@@ -55,7 +55,7 @@ class MovieFile(AbstractManifestFile, Extractable):
             return "skipped"
 
         if not self.path.exists():
-            raise FileNotFoundError(f"Video file tidak ditemukan: {self.path}")
+            raise FileNotFoundError(f"Video file not found: {self.path}")
 
         extract_dir = (
             self.path.parent.parent
@@ -80,8 +80,8 @@ class MovieFile(AbstractManifestFile, Extractable):
         )
         if usmtoolkit is None or not usmtoolkit.exists():
             msg = (
-                "UsmToolkit tidak ditemukan. "
-                "Konversi video dilewati (file mentah .usm tetap tersimpan)."
+                "UsmToolkit was not found. "
+                "Video conversion skipped (the raw .usm file was kept)."
             )
             if on_log:
                 on_log("warn", msg)
@@ -110,7 +110,7 @@ class MovieFile(AbstractManifestFile, Extractable):
         if proc.returncode != 0:
             err = (proc.stderr or proc.stdout or "").strip()
             raise RuntimeError(
-                f"UsmToolkit gagal (code {proc.returncode}) untuk {self.name}: {err}"
+                f"UsmToolkit failed (code {proc.returncode}) untuk {self.name}: {err}"
             )
 
         msg = f"EX {self.name} -> {extract_path.absolute()}"
