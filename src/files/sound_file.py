@@ -105,7 +105,7 @@ class SoundFile(AbstractManifestFile, Extractable):
         if proc.returncode != 0:
             err = (proc.stderr or proc.stdout or "").strip()
             raise RuntimeError(
-                f"vgmstream failed (code {proc.returncode}) untuk {self.name}: {err}"
+                f"vgmstream failed (code {proc.returncode}) for {self.name}: {err}"
             )
 
         matched_files = sorted(
