@@ -586,6 +586,25 @@ def _run_noninteractive(args: argparse.Namespace, settings: RuntimeSettings) -> 
     return 0
 
 
+def _print_cli_help() -> None:
+    print("\n================ KYOUKA ASSET EXPLORER HELP ================")
+    print("Kyouka Asset Explorer Beta helps you browse, download, and convert")
+    print("Princess Connect! Re:Dive assets using CDN manifests and local files.")
+    print()
+    print("Main workflow:")
+    print("  1. Choose a preset or browse CDN manifests.")
+    print("  2. Preview matching files and estimated download size.")
+    print("  3. Review file handling and conversion settings.")
+    print("  4. Start the download, then inspect the activity summary.")
+    print()
+    print("Optional converters:")
+    print("  UnityPy       - Unity AssetBundle extraction (.unity3d)")
+    print("  vgmstream-cli - Audio conversion (.awb to .wav)")
+    print("  UsmToolkit    - Video conversion (.usm to .mp4)")
+    print()
+    print("Use the --help option for command-line arguments.")
+    print("============================================================")
+
 def run_interactive() -> None:
     print("============================================================")
     print("   Kyouka Asset Explorer Beta · Princess Connect! Re:Dive")
@@ -619,6 +638,7 @@ def run_interactive() -> None:
         print("  [4] Open the Cygames Asset Glossary & Decoder")
         print(f"  [5] Retry Previously Failed Files{retry_badge}")
         print("  [6] Build Spine .skel from .cysp (Unit ID)")
+        print("  [7] Help & About")
         print("  [0] Exit")
 
         try:
@@ -660,8 +680,10 @@ def run_interactive() -> None:
                 _skel_builder_menu(get_dm(), settings)
             except Exception as exc:
                 print(f"[ERROR] An error occurred: {exc}")
+        elif choice == "7":
+            _print_cli_help()
         else:
-            print("Unknown selection. Enter a number from 0 to 6.")
+            print("Unknown selection. Enter a number from 0 to 7.")
 
 
 def main(argv: list[str] | None = None) -> None:
