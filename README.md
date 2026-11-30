@@ -1,92 +1,142 @@
-# PAE Studio — Princess Connect! Re:Dive Asset Extractor
+# Kyouka Asset Explorer Beta
 
-Tool desktop (**GUI** + **CLI**) untuk mengunduh, menjelajahi manifest CDN, mengekstrak, dan mengonversi aset **Princess Connect! Re:Dive** tanpa perlu mengedit kode Python secara manual.
+**Version 1.0.6** · A desktop and command-line utility for exploring, downloading, extracting, and converting **Princess Connect! Re:Dive** assets.
+
+Kyouka Asset Explorer combines CDN manifest browsing, targeted asset downloads, local conversion, asset-name decoding, and Spine .skel building in one application. The graphical interface is built with Python's standard Tkinter/ttk toolkit.
+
+> This is a community-made research utility. It is not affiliated with, endorsed by, or supported by Cygames.
 
 ---
 
-## Cara Menjalankan (1 Klik — Paling Mudah)
+## Quick Start
 
-### Persyaratan Python (Penting!)
-* **Disarankan: Python 3.12 atau 3.13** ([python.org](https://www.python.org/downloads/) — centang **Add Python to PATH** saat instalasi).
-* **Catatan untuk pengguna Python 3.15+:** Paket `UnityPy` dan `lz4` belum menyediakan *prebuilt wheel* Windows untuk Python 3.15, sehingga `pip` akan mencoba mengompilasi ekstensi C++ (butuh *Microsoft C++ Build Tools*).
-  * Jika Anda memiliki **Python 3.12/3.13** terpasang di samping 3.15, `run_gui.bat` akan **otomatis memilih Python 3.12/3.13**.
-  * Jika hanya ada Python 3.15, `run_gui.bat` tetap membuka **PAE Studio GUI** dalam mode *Download Mentah + Browser Manifest + Glosarium + Konverter Audio/Video*.
+### Requirements
+
+- **Python 3.12 or 3.13 is recommended on Windows**, especially when installing UnityPy and its native dependencies.
+- Python 3.10 or newer may work depending on available package wheels.
+- requests and Pillow are required by the graphical launcher. UnityPy is required for Unity AssetBundle extraction.
+- Audio and video conversion require optional third-party tools (see below).
 
 ### Windows
-1. **Klik dua kali `run_gui.bat`**.
-   - Script otomatis memilih versi Python yang kompatibel, memasang dependensi, lalu membuka jendela **PAE Studio GUI**.
-   - *(Opsional)* Klik dua kali `run_cli.bat` jika ingin memakai menu terminal.
+
+1. Install Python 3.12 or 3.13 from [python.org](https://www.python.org/downloads/). Enable **Add Python to PATH**.
+2. Download or clone this repository.
+3. Double-click **run_gui.bat** to install missing Python packages and launch the application.
+4. For the terminal interface, double-click **run_cli.bat**.
+
+The GUI can still open in a limited mode if UnityPy is unavailable. Raw downloads, manifest browsing, the glossary, and supported external converters remain available; Unity AssetBundle extraction will require UnityPy.
 
 ### Linux / macOS
-```bash
+
+~~~bash
 chmod +x run_gui.sh
 ./run_gui.sh
-```
+~~~
 
-### Menjalankan Langsung lewat Python
-```bash
+### Launch with Python
+
+~~~bash
 python -m pip install -r requirements.txt
 
-# Membuka Desktop GUI (default)
-python priconne_asset_extractor.py
-# atau langsung:
-python pae_gui.py
+# Desktop GUI
+python kyouka_asset_explorer.py
 
-# Membuka menu interaktif di terminal
-python priconne_asset_extractor.py --cli
-```
+# Interactive terminal menu
+python kyouka_asset_explorer.py --cli
+~~~
 
 ---
 
-## Fitur Utama PAE Studio
+## Features
 
-| Tab / Fitur | Fungsi |
+| Section | Description |
 | :--- | :--- |
-| **1. Download & Preset** | 12 preset siap pakai berbasis glosarium CDN (`storydata`, `hatsune`, `shiori`, `still`, `bg`, `v/` voice, `b/` BGM, `s/` SE, `m/` video, `spine`, `room`/`mypage`, atau filter kustom), toggle **Pencarian Biasa (tanpa Regex)** vs **Regex**, **Preview jumlah & ukuran (MB/GB)** sebelum mengunduh, progress bar live, log berwarna, dan tombol **Berhenti / Cancel**. |
-| **2. Jelajah Manifest CDN** | Memuat seluruh daftar manifest langsung dari CDN beserta penjelasan kategori dari glosarium, fitur pencarian instan, **Lihat Isi Manifest** (pop-up daftar file), dan download manifest terpilih. |
-| **3. Konverter Lokal (Offline)** | Mengonversi file mentah `.unity3d`, `.awb`, dan `.usm` yang sudah ada di disk **tanpa internet** (pilih file atau satu folder sekaligus). |
-| **4. Glosarium & Decoder ID** | Kamus lengkap prefix CDN (`a/`, `m/`, `v/`, `b/`, `s/`) dan codename developer Cygames, plus **Decoder Instan** untuk nama file/path, **Story ID 7-digit**, dan **Unit ID 6-digit**. |
-| **5. Retry File Gagal** | Menampilkan semua file yang gagal diunduh (`failed_tasks.json`) beserta pesan error-nya dan tombol **Retry Semua**. |
-| **6. Spine `.skel` Builder** | Input 6-digit Unit ID (dengan info decoder otomatis), tombol **1-klik Download Aset Spine Wajib** (`000000` + `common` + unit), lalu **Rakit `.skel`** (`master.db` diunduh otomatis). |
-| **7. Pengaturan (`pae_config.json`)** | Atur **Folder Output**, path `vgmstream-cli.exe` / `UsmToolkit.exe` (dengan file picker & auto-detect PATH), mode file lama (`skip` / `skip_any` / `redownload`), saklar konversi per tipe, format gambar (`.png`/`.webp`/`.jpg`), jumlah worker, timeout, retry, dan TruthVersion. |
+| **Download & Presets** | 12 ready-to-use CDN presets for storydata, events, CG artwork, backgrounds, character voices, BGM, sound effects, cutscenes, Spine assets, Guildhouse/MyPage, and custom filters. Supports regular expressions and literal search, target previews, size estimates, progress reporting, and cancellation. |
+| **CDN Manifest Browser** | Load and search CDN manifests, inspect manifest entries, view category descriptions, and send selected filters to the download tab. |
+| **Local Converter** | Convert previously downloaded .unity3d, .awb, and .usm files without downloading them again. |
+| **Glossary & ID Decoder** | Look up CDN prefixes, Cygames developer codenames, asset paths, 7-digit Story IDs, and 6-digit Unit IDs. |
+| **Failed Downloads** | Inspect failed_tasks.json and retry recorded failed downloads. |
+| **Spine .skel Builder** | Download shared and unit-specific Spine dependencies, then assemble a .skel file using the unit ID. |
+| **Settings** | Configure output paths, existing-file handling, conversion options, image format, worker count, timeouts, retries, TruthVersion, and external converter paths. |
+
+### Preview before downloading
+
+Use **Preview Targets** before starting a download. It reports matching manifests, estimated file count, and total size. Empty filters may match a very large portion of the game CDN, so review the preview carefully.
+
+### Conversion requirements
+
+- **Images, TextAssets, and storydata:** UnityPy is required for .unity3d extraction.
+- **Audio (.awb → .wav):** install [vgmstream](https://github.com/vgmstream/vgmstream) and select vgmstream-cli.exe in Settings.
+- **Video (.usm → .mp4):** install [UsmToolkit](https://github.com/Rikux3/UsmToolkit/releases) and select UsmToolkit.exe in Settings.
+
+Raw assets remain on disk when an optional converter is unavailable or conversion is disabled.
 
 ---
 
-## Konverter Eksternal Opsional (Audio & Video)
+## Custom Kyouka Artwork
 
-Untuk gambar (`.unity3d` -> `.png`/`.webp`), dialog (`storydata` -> `.json`), dan teks/Spine (`.txt`/`.cysp`), **tidak perlu tool tambahan** (semuanya bawaan Python/UnityPy).
+The visual assets are isolated in the **assets/** directory. You can personalize the splash screen and application icon without editing Python code.
 
-Jika Anda ingin mengonversi **Audio (`.awb` -> `.wav`)** atau **Video (`.usm` -> `.mp4`)**:
-1. Unduh [UsmToolkit](https://github.com/Rikux3/UsmToolkit/releases) dan ekstrak ke folder `usmtoolkit/` di root repo (atau pilih lokasi executable-nya lewat tab **Pengaturan** di GUI):
-   - Audio: `usmtoolkit/vgmstream/vgmstream-cli.exe`
-   - Video: `usmtoolkit/UsmToolkit.exe`
-2. Indikator status di pojok kanan atas GUI akan otomatis berubah menjadi hijau (**OK**) saat tool terdeteksi.
+### Splash screen
 
----
+Add your own JPEG artwork to assets/ using this filename pattern:
 
-## Mode CLI Otomatis (Non-Interaktif)
+- Splash_1.jpg
+- Splash_2.jpg
+- Splash_3.jpg
+- and so on
 
-```bash
-# Download mentah storydata tanpa konversi, skip file lama
-python priconne_asset_extractor.py --manifest story --bundle storydata --mode skip --no-convert
+Recommended size: **600 × 400 px** (3:2). The application discovers matching files automatically and chooses one at startup. A generated Kyouka-themed fallback is used when no custom splash image is present.
 
-# Pencarian literal biasa (tanpa regex) ke folder output khusus
-python priconne_asset_extractor.py --manifest bg --bundle still_unit_1001 --literal --output ./hasil --convert
+### Application icon
 
-# Ulangi file yang gagal dari sesi sebelumnya
-python priconne_asset_extractor.py --retry-failed
+Place a Windows multi-resolution icon at **assets/kyouka.ico**. The application prefers it over the generated fallback icon. Include common sizes such as 16, 24, 32, 48, 64, 128, and 256 px.
 
-# Decode nama aset atau Story/Unit ID lewat glosarium
-python priconne_asset_extractor.py --explain a/storydata_storydata_5001001.unity3d
-```
+### Artwork guidelines
+
+Only add artwork that you created or are authorized to redistribute. Preserve any attribution or license notice required by the artwork's creator. Do not assume that an image is reusable merely because it is publicly viewable. See [assets/README.md](assets/README.md) for the complete asset naming guide.
 
 ---
 
-## Penggunaan via Python API (`example.py`)
+## CLI Examples
 
-API `Dataminer` tetap kompatibel penuh dengan `example.py`:
+~~~bash
+# Download storydata bundles without conversion; skip matching local files
+python kyouka_asset_explorer.py --manifest story --bundle storydata --mode skip --no-convert
 
-```python
+# Use literal matching and a dedicated output folder
+python kyouka_asset_explorer.py --manifest bg --bundle still_unit_1001 --literal --output ./downloads --convert
+
+# Retry failed downloads from the previous run
+python kyouka_asset_explorer.py --retry-failed
+
+# Decode an asset path, Story ID, or Unit ID
+python kyouka_asset_explorer.py --explain a/storydata_storydata_5001001.unity3d
+~~~
+
+Run **python kyouka_asset_explorer.py --help** to see all command-line options.
+
+---
+
+## Configuration and Compatibility
+
+New settings are saved to **kyouka_config.json** in the working directory.
+
+For existing users, the application will read **pae_config.json** when the new Kyouka settings file does not exist. Saving settings creates or updates kyouka_config.json; the old file is left untouched.
+
+Other runtime files may include:
+
+- failed_tasks.json — retry information for failed downloads.
+- kyouka_log.txt — exported activity log (when saved from the GUI).
+- master.db — data file used by the Spine builder.
+
+---
+
+## Python API
+
+The existing Dataminer API remains available:
+
+~~~python
 from src import Dataminer, RuntimeSettings, DownloadMode
 
 settings = RuntimeSettings(
@@ -95,6 +145,26 @@ settings = RuntimeSettings(
     output_dir="./downloads",
     max_workers=4,
 )
+
 dm = Dataminer(settings=settings)
-dm.datamine(manifest_filter="bg", assetbundle_filter="still", file_filter="")
-```
+dm.datamine(
+    manifest_filter="bg",
+    assetbundle_filter="still",
+    file_filter="",
+)
+~~~
+
+See [example.py](example.py) for additional examples.
+
+---
+
+## Versioning
+
+- **1.0.5** — previous application version.
+- **1.0.6** — Kyouka Asset Explorer Beta rebrand, English interface, Kyouka splash and icon helpers, Help/About dialogs, settings-file compatibility, and localization/maintenance updates.
+
+The application's version number is separate from the game's **TruthVersion**, which identifies CDN data.
+
+## Credits and Disclaimer
+
+Kyouka Asset Explorer is an independent community utility. Princess Connect! Re:Dive, its assets, and related trademarks belong to their respective owners. Respect the game's terms, applicable laws, and the rights of asset creators when accessing, extracting, or sharing data.

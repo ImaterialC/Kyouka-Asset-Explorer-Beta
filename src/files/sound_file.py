@@ -58,7 +58,7 @@ class SoundFile(AbstractManifestFile, Extractable):
             return "skipped"
 
         if not self.path.exists():
-            raise FileNotFoundError(f"Audio file tidak ditemukan: {self.path}")
+            raise FileNotFoundError(f"Audio file not found: {self.path}")
 
         vgmstream = (
             settings.resolve_vgmstream_path()
@@ -67,8 +67,8 @@ class SoundFile(AbstractManifestFile, Extractable):
         )
         if vgmstream is None or not vgmstream.exists():
             msg = (
-                "vgmstream-cli tidak ditemukan. "
-                "Konversi audio dilewati (file mentah .awb tetap tersimpan)."
+                "vgmstream-cli was not found. "
+                "Audio conversion skipped (the raw .awb file was kept)."
             )
             if on_log:
                 on_log("warn", msg)
@@ -105,7 +105,7 @@ class SoundFile(AbstractManifestFile, Extractable):
         if proc.returncode != 0:
             err = (proc.stderr or proc.stdout or "").strip()
             raise RuntimeError(
-                f"vgmstream gagal (code {proc.returncode}) untuk {self.name}: {err}"
+                f"vgmstream failed (code {proc.returncode}) for {self.name}: {err}"
             )
 
         matched_files = sorted(

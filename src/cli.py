@@ -3,7 +3,7 @@
 """
 src/cli.py
 ==========
-Interactive user-friendly CLI for Princess Connect Asset Extractor (PAE).
+Interactive CLI for Kyouka Asset Explorer Beta.
 Eliminates manual script editing, integrates the Cygames asset glossary,
 provides upfront download/converter configuration, dry-run previews,
 and failed-download retries.
@@ -14,7 +14,7 @@ from __future__ import annotations
 import argparse
 import sys
 
-from .config import Config, DownloadMode, RuntimeSettings, SETTINGS_PATH
+from .config import Config, DownloadMode, RuntimeSettings, SETTINGS_PATH, LEGACY_SETTINGS_PATH
 from .dataminer import DataminePreview, Dataminer, DatamineSummary
 from .glossary import (
     ASSET_GLOSSARY,
@@ -31,7 +31,7 @@ PRESETS: list[dict[str, str]] = [
         "assetbundle_filter": "storydata",
         "file_filter": "",
         "cdn": "a/",
-        "desc": "Script dialog cerita ADV (target utama terjemahan).",
+        "desc": "ADV story dialogue scripts (a primary target for translation).",
     },
     {
         "label": "Story Event Bulanan (hatsune)",
@@ -39,7 +39,7 @@ PRESETS: list[dict[str, str]] = [
         "assetbundle_filter": "",
         "file_filter": "",
         "cdn": "a/",
-        "desc": "Aset Story Event bulanan (codename Cygames: hatsune).",
+        "desc": "Monthly Story Event assets (Cygames codename: hatsune).",
     },
     {
         "label": "Side Stories / Arsip Event Permanen (shiori)",
@@ -47,7 +47,7 @@ PRESETS: list[dict[str, str]] = [
         "assetbundle_filter": "",
         "file_filter": "",
         "cdn": "a/",
-        "desc": "Aset Side Story permanen (codename Cygames: shiori).",
+        "desc": "Permanent Side Story archive assets (Cygames codename: shiori).",
     },
     {
         "label": "Ilustrasi CG Story & Bond (still)",
@@ -55,7 +55,7 @@ PRESETS: list[dict[str, str]] = [
         "assetbundle_filter": "still",
         "file_filter": "",
         "cdn": "a/",
-        "desc": "Ilustrasi full-screen (CG) untuk cerita & bond karakter.",
+        "desc": "Full-screen CG illustrations for story and character bond episodes.",
     },
     {
         "label": "Background Cerita & Menu (bg)",
@@ -63,7 +63,7 @@ PRESETS: list[dict[str, str]] = [
         "assetbundle_filter": "",
         "file_filter": "",
         "cdn": "a/",
-        "desc": "Semua latar belakang visual novel (bg_adv) dan UI.",
+        "desc": "All visual novel backgrounds (bg_adv) and UI assets.",
     },
     {
         "label": "Character Voice Audio (v/ - vo_*)",
@@ -71,7 +71,7 @@ PRESETS: list[dict[str, str]] = [
         "assetbundle_filter": "",
         "file_filter": r"vo_",
         "cdn": "v/",
-        "desc": "Suara dialog cerita & karakter (.acb/.awb).",
+        "desc": "Story dialogue and character voice audio (.acb/.awb).",
     },
     {
         "label": "Background Music / BGM (b/ - bgm_*)",
@@ -79,7 +79,7 @@ PRESETS: list[dict[str, str]] = [
         "assetbundle_filter": "",
         "file_filter": r"bgm_",
         "cdn": "b/",
-        "desc": "Musik latar game (.acb/.awb).",
+        "desc": "Game background music (.acb/.awb).",
     },
     {
         "label": "Sound Effects / SE (s/ - se_*)",
@@ -87,7 +87,7 @@ PRESETS: list[dict[str, str]] = [
         "assetbundle_filter": "",
         "file_filter": r"se_",
         "cdn": "s/",
-        "desc": "Efek suara UI, battle, dan ambien (.acb/.awb).",
+        "desc": "UI, battle, and ambient sound effects (.acb/.awb).",
     },
     {
         "label": "Video Cutscene / Union Burst (m/ - .usm)",
@@ -95,7 +95,7 @@ PRESETS: list[dict[str, str]] = [
         "assetbundle_filter": "",
         "file_filter": "",
         "cdn": "m/",
-        "desc": "Video anime & cutscene Criware (.usm). Subtitle ada di bundle a/.",
+        "desc": "Criware anime and cutscene videos (.usm). Subtitles are stored in a/ bundles.",
     },
     {
         "label": "Spine2D Chibi Animation Rig (spine)",
@@ -103,7 +103,7 @@ PRESETS: list[dict[str, str]] = [
         "assetbundle_filter": "",
         "file_filter": "",
         "cdn": "a/",
-        "desc": "Model tulang 2D chibi (.cysp/.atlas/.png) untuk battle & Guildhouse.",
+        "desc": "2D chibi skeletal animation assets (.cysp/.atlas/.png) for battles and the Guildhouse.",
     },
     {
         "label": "Guildhouse / Furnitur (room) & MyPage (mypage)",
@@ -111,7 +111,7 @@ PRESETS: list[dict[str, str]] = [
         "assetbundle_filter": "",
         "file_filter": "",
         "cdn": "a/",
-        "desc": "Aset Guildhouse (room) dan layar Home (mypage).",
+        "desc": "Guildhouse (room) and Home screen (mypage) assets.",
     },
     {
         "label": "Filter Kustom (isi regex sendiri)",
@@ -119,7 +119,7 @@ PRESETS: list[dict[str, str]] = [
         "assetbundle_filter": "",
         "file_filter": "",
         "cdn": "*",
-        "desc": "Masukkan manifest_filter, assetbundle_filter, dan file_filter manual.",
+        "desc": "Enter manifest_filter, assetbundle_filter, and file_filter manually.",
     },
 ]
 
@@ -144,24 +144,24 @@ def _ask_yes_no(prompt: str, default: bool) -> bool:
             return default
         if ans in {"y", "yes", "ya"}:
             return True
-        if ans in {"n", "no", "tidak"}:
+        if ans in {"n", "no"}:
             return False
-        print("  Masukkan 'y' atau 'n'.")
+        print("  Enter 'y' or 'n'.")
 
 
 def _tool_status(path_exists: bool) -> str:
-    return "TERSEDIA" if path_exists else "TIDAK DITEMUKAN"
+    return "AVAILABLE" if path_exists else "NOT FOUND"
 
 
 def _print_settings_banner(settings: RuntimeSettings) -> None:
     mode_desc = {
-        DownloadMode.SKIP: "SKIP jika ukuran cocok (unduh ulang otomatis jika korup)",
-        DownloadMode.SKIP_ANY: "SKIP semua file yang sudah ada (tercepat)",
-        DownloadMode.REDOWNLOAD: "DOWNLOAD ULANG & timpa semua file",
+        DownloadMode.SKIP: "SKIP when size matches (automatically redownload if corrupted)",
+        DownloadMode.SKIP_ANY: "SKIP all existing files (fastest)",
+        DownloadMode.REDOWNLOAD: "REDOWNLOAD and overwrite all files",
     }[settings.mode]
 
     if not settings.enable_convert:
-        conv_desc = "OFF (hanya download file mentah)"
+        conv_desc = "OFF (raw downloads only)"
     else:
         enabled: list[str] = []
         if settings.convert_images:
@@ -174,14 +174,14 @@ def _print_settings_banner(settings: RuntimeSettings) -> None:
             enabled.append("Audio(.wav)")
         if settings.convert_video:
             enabled.append("Video(.mp4)")
-        conv_desc = "ON -> " + (", ".join(enabled) if enabled else "tidak ada tipe aktif")
+        conv_desc = "ON -> " + (", ".join(enabled) if enabled else "no conversion types enabled")
 
-    ver_desc = str(settings.version) if settings.version else "Auto-detect terbaru"
+    ver_desc = str(settings.version) if settings.version else "Auto-detect latest"
     print("\n------------------------------------------------------------")
-    print("  PENGATURAN AKTIF (pae_config.json)")
+    print("  ACTIVE SETTINGS (kyouka_config.json)")
     print("------------------------------------------------------------")
-    print(f"  Folder Output  : {settings.resolve_output_dir().resolve()}")
-    print(f"  Mode File Lama : {mode_desc}")
+    print(f"  Output Folder  : {settings.resolve_output_dir().resolve()}")
+    print(f"  Existing File Mode : {mode_desc}")
     print(f"  Converter      : {conv_desc}")
     print(
         f"  Stabilitas     : workers={settings.max_workers}, "
@@ -193,16 +193,16 @@ def _print_settings_banner(settings: RuntimeSettings) -> None:
 
 
 def configure_settings_wizard(settings: RuntimeSettings) -> RuntimeSettings:
-    print("\n================ PENGATURAN AWAL PAE ================")
+    print("\n================ INITIAL SETTINGS ================")
 
-    out_in = input(f"\n[0] Folder output hasil download [{settings.output_dir}]: ").strip()
+    out_in = input(f"\n[0] Output folder for downloaded files [{settings.output_dir}]: ").strip()
     if out_in:
         settings.output_dir = out_in
 
-    print("\n[1] Penanganan file yang sudah pernah di-download:")
-    print("    (1) Skip jika file sudah ada & ukurannya cocok (unduh ulang jika korup) [Disarankan]")
-    print("    (2) Skip semua file yang sudah ada tanpa cek ukuran (tercepat)")
-    print("    (3) Download ulang & timpa semua file (Redownload)")
+    print("\n[1] Handling files that have already been downloaded:")
+    print("    (1) Skip if the file exists and its size matches (redownload if corrupted) [Recommended]")
+    print("    (2) Skip all existing files without checking their size (fastest)")
+    print("    (3) Redownload and overwrite all files")
     mode_map = {
         "1": DownloadMode.SKIP.value,
         "2": DownloadMode.SKIP_ANY.value,
@@ -210,12 +210,12 @@ def configure_settings_wizard(settings: RuntimeSettings) -> RuntimeSettings:
     }
     rev_map = {v: k for k, v in mode_map.items()}
     cur_mode_key = rev_map.get(settings.download_mode, "1")
-    choice = input(f"    Pilih [1-3, default {cur_mode_key}]: ").strip() or cur_mode_key
+    choice = input(f"    Choose [1-3, default {cur_mode_key}]: ").strip() or cur_mode_key
     settings.download_mode = mode_map.get(choice, DownloadMode.SKIP.value)
 
-    print("\n[2] Pengaturan Converter (tidak otomatis kecuali diaktifkan):")
+    print("\n[2] Conversion Settings (disabled unless explicitly enabled):")
     settings.enable_convert = _ask_yes_no(
-        "    Aktifkan konversi otomatis setelah download selesai?",
+        "    Enable automatic conversion after downloads finish?",
         settings.enable_convert,
     )
     if settings.enable_convert:
@@ -251,9 +251,9 @@ def configure_settings_wizard(settings: RuntimeSettings) -> RuntimeSettings:
             settings.convert_video,
         )
 
-    print("\n[3] Pengaturan Stabilitas (anti-freeze & anti-crash):")
+    print("\n[3] Stability Settings (reduce freezes and crashes):")
     w_in = input(
-        f"    Jumlah thread download paralel (1=paling aman, disarankan 2-4) [{settings.max_workers}]: "
+        f"    Number of parallel download workers (1 = safest; 2-4 recommended) [{settings.max_workers}]: "
     ).strip()
     if w_in.isdigit():
         settings.max_workers = max(1, min(12, int(w_in)))
@@ -262,13 +262,13 @@ def configure_settings_wizard(settings: RuntimeSettings) -> RuntimeSettings:
     if t_in.isdigit():
         settings.read_timeout = max(5, int(t_in))
 
-    r_in = input(f"    Jumlah percobaan ulang (retry) saat gagal [{settings.max_retries}]: ").strip()
+    r_in = input(f"    Number of retries after a failure [{settings.max_retries}]: ").strip()
     if r_in.isdigit():
         settings.max_retries = max(0, min(10, int(r_in)))
 
     v_hint = str(settings.version) if settings.version else "auto"
     v_in = input(
-        f"    TruthVersion manual (ketik angka atau 'auto' untuk deteksi otomatis) [{v_hint}]: "
+        f"    Manual TruthVersion (enter a number or 'auto' for automatic detection) [{v_hint}]: "
     ).strip()
     if v_in.lower() == "auto":
         settings.version = None
@@ -276,24 +276,24 @@ def configure_settings_wizard(settings: RuntimeSettings) -> RuntimeSettings:
         settings.version = int(v_in)
 
     settings.save()
-    print(f"\n[OK] Pengaturan disimpan ke {SETTINGS_PATH.resolve()}.")
+    print(f"\n[OK] Settings saved to {SETTINGS_PATH.resolve()}.")
     return settings
 
 
 def _print_summary(summary: DatamineSummary) -> None:
-    print("\n================ RINGKASAN PROSES ================")
+    print("\n================ TASK SUMMARY ================")
     print(f"  Total Target      : {summary.total_targets}")
-    print(f"  Download Berhasil : {summary.downloaded}")
-    print(f"  Download Dilewati : {summary.skipped}")
-    print(f"  Download Gagal    : {summary.failed_downloads}")
+    print(f"  Downloaded : {summary.downloaded}")
+    print(f"  Skipped : {summary.skipped}")
+    print(f"  Download Failures    : {summary.failed_downloads}")
     if summary.converted or summary.skipped_convert or summary.failed_converts:
-        print(f"  Konversi Berhasil : {summary.converted}")
-        print(f"  Konversi Dilewati : {summary.skipped_convert}")
-        print(f"  Konversi Gagal    : {summary.failed_converts}")
+        print(f"  Converted : {summary.converted}")
+        print(f"  Conversion Skips : {summary.skipped_convert}")
+        print(f"  Conversion Failures    : {summary.failed_converts}")
     if summary.cancelled:
-        print("  Status            : Dihentikan oleh pengguna (Ctrl+C)")
+        print("  Status            : Cancelled by user (Ctrl+C)")
     if summary.failed_downloads > 0:
-        print("  Info              : File gagal dicatat di 'failed_tasks.json' (gunakan menu Retry).")
+        print("  Info              : Failed files were recorded in 'failed_tasks.json' (use the Retry menu).")
     print("==================================================")
 
 
@@ -306,7 +306,7 @@ def _confirm_and_run(
     file_filter: str,
     literal: bool = False,
 ) -> None:
-    print("\nMemeriksa manifest & menghitung target file (preview)...")
+    print("\nChecking manifests and counting target files (preview)...")
     preview: DataminePreview = dm.preview_targets(
         manifest_filter=manifest_filter,
         assetbundle_filter=assetbundle_filter,
@@ -315,20 +315,20 @@ def _confirm_and_run(
         settings=settings,
     )
 
-    print(f"\nManifest cocok ({len(preview.matched_manifests)}):")
+    print(f"\nMatching manifests ({len(preview.matched_manifests)}):")
     for mname in preview.matched_manifests[:12]:
         print(f"  - {mname:<32} | {explain_manifest_name(mname)}")
     if len(preview.matched_manifests) > 12:
-        print(f"  ... dan {len(preview.matched_manifests) - 12} manifest lainnya.")
+        print(f"  ... and {len(preview.matched_manifests) - 12} more manifests.")
 
     print(
-        f"\nTotal file cocok : {preview.total_files} "
+        f"\nMatching files : {preview.total_files} "
         f"(Bundle: {len(preview.bundles)}, Audio: {len(preview.sounds)}, Video: {len(preview.movies)})"
     )
-    print(f"Estimasi ukuran  : {_format_bytes(preview.total_bytes)}")
+    print(f"Estimated size  : {_format_bytes(preview.total_bytes)}")
 
     if preview.total_files == 0:
-        print("Tidak ada file yang cocok dengan filter tersebut.")
+        print("No files matched the selected filters.")
         return
 
     sample_names = (
@@ -336,12 +336,12 @@ def _confirm_and_run(
         + [s.name for s in preview.sounds[:5]]
         + [m.name for m in preview.movies[:5]]
     )[:6]
-    print("Contoh file:")
+    print("Sample files:")
     for name in sample_names:
         print(f"  * {name}")
 
-    if not _ask_yes_no("\nLanjutkan proses download dengan pengaturan aktif?", True):
-        print("Dibatalkan.")
+    if not _ask_yes_no("\nContinue downloading with the active settings?", True):
+        print("Cancelled.")
         return
 
     summary = dm.datamine(
@@ -356,23 +356,23 @@ def _confirm_and_run(
 
 
 def _preset_download_menu(dm: Dataminer, settings: RuntimeSettings) -> None:
-    print("\n================ PILIH TARGET DOWNLOAD ================")
+    print("\n================ SELECT DOWNLOAD TARGET ================")
     for idx, preset in enumerate(PRESETS, start=1):
         print(f"  [{idx:>2}] [{preset['cdn']:<2}] {preset['label']}")
         print(f"            {preset['desc']}")
-    print("  [ 0] Kembali")
+    print("  [ 0] Back")
 
-    raw = input("\nPilih nomor [0-12]: ").strip()
+    raw = input("\nChoose a number [0-12]: ").strip()
     if raw == "0" or not raw:
         return
     if not raw.isdigit() or not (1 <= int(raw) <= len(PRESETS)):
-        print("Pilihan tidak valid.")
+        print("Invalid selection.")
         return
 
     selected = PRESETS[int(raw) - 1]
     if selected["manifest_filter"] == "__CUSTOM__":
-        print("\nTips: Gunakan regex Python atau biarkan kosong untuk mengambil semua.")
-        print("      Contoh manifest: bg, story, hatsune, shiori, spine, sound, movie")
+        print("\nTips: Use Python regular expressions, or leave the field empty to match everything.")
+        print("      Example manifests: bg, story, hatsune, shiori, spine, sound, movie")
         manifest_filter = input("  manifest_filter    : ").strip()
         assetbundle_filter = input("  assetbundle_filter : ").strip()
         file_filter = input("  file_filter        : ").strip()
@@ -381,7 +381,7 @@ def _preset_download_menu(dm: Dataminer, settings: RuntimeSettings) -> None:
         assetbundle_filter = selected["assetbundle_filter"]
         file_filter = selected["file_filter"]
         extra = input(
-            "Filter tambahan opsional (misal ID karakter 1001, ID story, atau kosongkan): "
+            "Optional extra filter (for example, character ID 1001 or a story ID; leave blank to skip): "
         ).strip()
         if extra:
             if selected["cdn"] in ("v/", "b/", "s/", "m/"):
@@ -401,39 +401,39 @@ def _preset_download_menu(dm: Dataminer, settings: RuntimeSettings) -> None:
 
 
 def _browse_manifests_menu(dm: Dataminer, settings: RuntimeSettings) -> None:
-    print("\nMengambil daftar manifest dari CDN...")
+    print("\nFetching the manifest list from the CDN...")
     manifests = dm.list_available_manifests(settings=settings)
     if not manifests:
-        print("Tidak ada manifest ditemukan.")
+        print("No manifests were found.")
         return
 
-    kw = input("Filter nama manifest (kosongkan untuk tampilkan semua): ").strip().lower()
+    kw = input("Filter manifest names (leave empty to show all): ").strip().lower()
     filtered = [m for m in manifests if not kw or kw in m.name.lower()]
     if not filtered:
-        print(f"Tidak ada manifest yang cocok dengan '{kw}'.")
+        print(f"No manifests matched '{kw}'.")
         return
 
-    print(f"\nDaftar Manifest ({len(filtered)} ditemukan):")
+    print(f"\nManifest List ({len(filtered)} found):")
     for idx, manifest in enumerate(filtered, start=1):
         desc = explain_manifest_name(manifest.name)
         print(f"  [{idx:>3}] {manifest.name:<34} | {desc}")
 
-    pick = input("\nPilih nomor manifest untuk di-download (atau 0 untuk batal): ").strip()
+    pick = input("\nChoose a manifest number to download (or 0 to cancel): ").strip()
     if not pick.isdigit() or int(pick) == 0:
         return
     pos = int(pick) - 1
     if not (0 <= pos < len(filtered)):
-        print("Nomor di luar jangkauan.")
+        print("Number out of range.")
         return
 
     chosen = filtered[pos]
-    print(f"\nTerpilih: {chosen.name} ({explain_manifest_name(chosen.name)})")
+    print(f"\nSelected: {chosen.name} ({explain_manifest_name(chosen.name)})")
     if chosen.name in ("soundmanifest", "movie2manifest"):
         bundle_filter = ""
-        file_filter = input("file_filter opsional (regex, kosong = semua): ").strip()
+        file_filter = input("Optional file_filter (regex; leave empty for all): ").strip()
     else:
-        bundle_filter = input("assetbundle_filter opsional (regex, kosong = semua): ").strip()
-        file_filter = input("file_filter opsional saat extract (regex, kosong = semua): ").strip()
+        bundle_filter = input("Optional assetbundle_filter (regex; leave empty for all): ").strip()
+        file_filter = input("Optional file_filter for extraction (regex; leave empty for all): ").strip()
 
     _confirm_and_run(
         dm,
@@ -446,102 +446,102 @@ def _browse_manifests_menu(dm: Dataminer, settings: RuntimeSettings) -> None:
 
 def _glossary_menu() -> None:
     while True:
-        print("\n=========== GLOSARIUM & DECODER ASET CYGAMES ===========")
-        print("  [1] Peta Folder CDN Utama (a/, m/, v/, b/, s/)")
-        print("  [2] Daftar Lengkap Codename Developer (hatsune, shiori, dll.)")
-        print("  [3] Cari Istilah di Glosarium")
-        print("  [4] Decode Nama File / Path / Story ID (7 digit) / Unit ID (6 digit)")
-        print("  [0] Kembali")
-        sub = input("Pilih [0-4]: ").strip()
+        print("\n=========== CYGAMES ASSET GLOSSARY & DECODER ===========")
+        print("  [1] Main CDN Folder Map (a/, m/, v/, b/, s/)")
+        print("  [2] Full Developer Codename List (hatsune, shiori, etc.)")
+        print("  [3] Search the Glossary")
+        print("  [4] Decode File Names / Paths / Story IDs (7 digits) / Unit IDs (6 digits)")
+        print("  [0] Back")
+        sub = input("Choose [0-4]: ").strip()
 
         if sub == "0" or not sub:
             return
         if sub == "1":
-            print("\nPeta Folder CDN:")
+            print("\nCDN Folder Map:")
             for term in ASSET_GLOSSARY:
                 if term.scope == "CDN Path":
                     print(f"  {term.code:<6} | {term.meaning}")
                     print(f"         -> {term.notes}")
         elif sub == "2":
-            print("\nDaftar Codename & Istilah:")
+            print("\nCodename & Term List:")
             for term in ASSET_GLOSSARY:
                 print(f"  [{term.scope:<10}] {term.code:<16} -> {term.meaning}")
                 print(f"               {term.notes}")
         elif sub == "3":
-            kw = input("Kata kunci pencarian: ").strip()
+            kw = input("Search keyword: ").strip()
             results = search_glossary(kw)
             if not results:
-                print("  Tidak ada istilah yang cocok.")
+                print("  No matching terms were found.")
             for term in results:
                 print(f"  [{term.scope}] {term.code}: {term.meaning}")
                 print(f"      {term.notes}")
         elif sub == "4":
-            target = input("Masukkan path aset / nama tabel / ID numerik: ").strip()
+            target = input("Enter an asset path, table name, or numeric ID: ").strip()
             if target:
                 for line in explain_asset_name(target):
                     print(f"  * {line}")
         else:
-            print("Pilihan tidak valid.")
+            print("Invalid selection.")
 
 
 def _skel_builder_menu(dm: Dataminer, settings: RuntimeSettings) -> None:
-    print("\n=========== RAKIT SPINE .SKEL DARI .CYSP ===========")
-    uid_str = input("Masukkan 6-digit Unit ID (contoh: 100111, atau 0 untuk batal): ").strip()
+    print("\n=========== BUILD SPINE .SKEL FROM .CYSP ===========")
+    uid_str = input("Enter a 6-digit Unit ID (for example, 100111; enter 0 to cancel): ").strip()
     if not uid_str or uid_str == "0":
         return
     if not uid_str.isdigit() or len(uid_str) != 6:
-        print("Unit ID harus berupa angka 6 digit.")
+        print("Unit ID must be exactly 6 digits.")
         return
     print(f"Info Unit: {decode_unit_id(uid_str)}")
-    if _ask_yes_no("Download aset Spine wajib (000000 + common + unit) terlebih dahulu?", False):
+    if _ask_yes_no("Download the required Spine assets (000000 + common + unit) first?", False):
         summary = dm.download_spine_dependencies(int(uid_str), settings=settings)
         _print_summary(summary)
     try:
         dm.get_skel(int(uid_str))
     except Exception as exc:
-        print(f"[ERROR] Gagal merakit .skel: {exc}")
+        print(f"[ERROR] Failed to build .skel: {exc}")
 
 
 def _build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Princess Connect Asset Extractor (PAE Studio) - GUI & CLI Mode"
+        description="Kyouka Asset Explorer Beta 1.0.6 - GUI & CLI"
     )
-    parser.add_argument("--gui", action="store_true", help="Buka antarmuka Desktop GUI (default)")
-    parser.add_argument("--cli", action="store_true", help="Buka menu interaktif di terminal")
-    parser.add_argument("--manifest", help="Filter untuk nama manifest")
-    parser.add_argument("--bundle", default="", help="Filter untuk assetbundle")
-    parser.add_argument("--file", default="", help="Filter untuk file di dalam bundle/audio/video")
+    parser.add_argument("--gui", action="store_true", help="Launch the desktop GUI (default)")
+    parser.add_argument("--cli", action="store_true", help="Launch the interactive terminal menu")
+    parser.add_argument("--manifest", help="Filter manifest names")
+    parser.add_argument("--bundle", default="", help="Filter asset bundles")
+    parser.add_argument("--file", default="", help="Filter files inside bundles, audio, or video")
     parser.add_argument(
         "--literal",
         action="store_true",
-        help="Gunakan pencarian literal biasa (bukan regex)",
+        help="Use literal search instead of regular expressions",
     )
     parser.add_argument(
         "--mode",
         choices=[m.value for m in DownloadMode],
-        help="Mode file yang sudah ada: skip, skip_any, atau redownload",
+        help="Existing file handling mode: skip, skip_any, or redownload",
     )
     parser.add_argument(
         "--convert",
         action="store_true",
-        help="Aktifkan konversi untuk run CLI ini",
+        help="Enable conversion for this CLI run",
     )
     parser.add_argument(
         "--no-convert",
         action="store_true",
-        help="Matikan konversi (download file mentah saja)",
+        help="Disable conversion (raw downloads only)",
     )
-    parser.add_argument("--workers", type=int, help="Jumlah thread download paralel")
+    parser.add_argument("--workers", type=int, help="Number of parallel download workers")
     parser.add_argument("--version", type=int, help="Override TruthVersion secara manual")
-    parser.add_argument("--output", help="Folder output hasil download")
+    parser.add_argument("--output", help="Output folder for downloaded files")
     parser.add_argument(
         "--retry-failed",
         action="store_true",
-        help="Ulangi file yang gagal dari failed_tasks.json",
+        help="Retry failed files recorded in failed_tasks.json",
     )
     parser.add_argument(
         "--explain",
-        help="Jelaskan nama aset / codename / Story ID / Unit ID menggunakan glosarium lalu keluar",
+        help="Explain an asset name, codename, Story ID, or Unit ID using the glossary, then exit",
     )
     return parser
 
@@ -586,16 +586,35 @@ def _run_noninteractive(args: argparse.Namespace, settings: RuntimeSettings) -> 
     return 0
 
 
-def run_interactive() -> None:
-    print("============================================================")
-    print("   Princess Connect! Re:Dive Asset Extractor (PAE CLI)")
-    print("   Tips: Jalankan 'python pae_gui.py' untuk membuka GUI.")
+def _print_cli_help() -> None:
+    print("\n================ KYOUKA ASSET EXPLORER HELP ================")
+    print("Kyouka Asset Explorer Beta helps you browse, download, and convert")
+    print("Princess Connect! Re:Dive assets using CDN manifests and local files.")
+    print()
+    print("Main workflow:")
+    print("  1. Choose a preset or browse CDN manifests.")
+    print("  2. Preview matching files and estimated download size.")
+    print("  3. Review file handling and conversion settings.")
+    print("  4. Start the download, then inspect the activity summary.")
+    print()
+    print("Optional converters:")
+    print("  UnityPy       - Unity AssetBundle extraction (.unity3d)")
+    print("  vgmstream-cli - Audio conversion (.awb to .wav)")
+    print("  UsmToolkit    - Video conversion (.usm to .mp4)")
+    print()
+    print("Use the --help option for command-line arguments.")
     print("============================================================")
 
-    first_run = not SETTINGS_PATH.exists()
+def run_interactive() -> None:
+    print("============================================================")
+    print("   Kyouka Asset Explorer Beta · Princess Connect! Re:Dive")
+    print("   Tips: Run 'python kyouka_asset_explorer.py' to open the desktop GUI.")
+    print("============================================================")
+
+    first_run = not SETTINGS_PATH.exists() and not LEGACY_SETTINGS_PATH.exists()
     settings = RuntimeSettings.load()
     if first_run:
-        print("\nKonfigurasi awal belum ditemukan. Silakan atur preferensi Anda terlebih dahulu.")
+        print("\nNo settings file was found. Please configure your preferences first.")
         settings = configure_settings_wizard(settings)
 
     dm: Dataminer | None = None
@@ -611,35 +630,36 @@ def run_interactive() -> None:
     while True:
         _print_settings_banner(settings)
         failed_count = len(Dataminer.load_failed_records())
-        retry_badge = f" ({failed_count} file)" if failed_count else ""
+        retry_badge = f" ({failed_count} files)" if failed_count else ""
 
-        print("  [1] Download Cepat dengan Preset (Glosarium CDN)")
-        print("  [2] Jelajahi Daftar Manifest CDN (dengan Penjelasan)")
-        print("  [3] Ubah Pengaturan Awal (Skip/Redownload, Converter, Stabilitas)")
-        print("  [4] Buka Glosarium & Decoder Aset Cygames")
-        print(f"  [5] Retry File yang Gagal Sebelumnya{retry_badge}")
-        print("  [6] Rakit Spine .skel dari .cysp (Unit ID)")
-        print("  [0] Keluar")
+        print("  [1] Quick Download with Presets (CDN Glossary)")
+        print("  [2] Browse CDN Manifest List (with Descriptions)")
+        print("  [3] Configure Settings (Skip/Redownload, Conversion, Stability)")
+        print("  [4] Open the Cygames Asset Glossary & Decoder")
+        print(f"  [5] Retry Previously Failed Files{retry_badge}")
+        print("  [6] Build Spine .skel from .cysp (Unit ID)")
+        print("  [7] Help & About")
+        print("  [0] Exit")
 
         try:
-            choice = input("\nPilih menu [0-6]: ").strip()
+            choice = input("\nChoose a menu option [0-7]: ").strip()
         except (EOFError, KeyboardInterrupt):
-            print("\nKeluar.")
+            print("\nExit.")
             return
 
         if choice == "0":
-            print("Sampai jumpa!")
+            print("Goodbye!")
             return
         if choice == "1":
             try:
                 _preset_download_menu(get_dm(), settings)
             except Exception as exc:
-                print(f"[ERROR] Terjadi kesalahan: {exc}")
+                print(f"[ERROR] An error occurred: {exc}")
         elif choice == "2":
             try:
                 _browse_manifests_menu(get_dm(), settings)
             except Exception as exc:
-                print(f"[ERROR] Terjadi kesalahan: {exc}")
+                print(f"[ERROR] An error occurred: {exc}")
         elif choice == "3":
             settings = configure_settings_wizard(settings)
             if dm is not None:
@@ -648,20 +668,22 @@ def run_interactive() -> None:
             _glossary_menu()
         elif choice == "5":
             if failed_count == 0:
-                print("\nTidak ada daftar file gagal (failed_tasks.json kosong).")
+                print("\nNo failed files are listed (failed_tasks.json is empty).")
             else:
                 try:
                     summary = get_dm().retry_failed(settings=settings)
                     _print_summary(summary)
                 except Exception as exc:
-                    print(f"[ERROR] Gagal menjalankan retry: {exc}")
+                    print(f"[ERROR] Unable to retry failed files: {exc}")
         elif choice == "6":
             try:
                 _skel_builder_menu(get_dm(), settings)
             except Exception as exc:
-                print(f"[ERROR] Terjadi kesalahan: {exc}")
+                print(f"[ERROR] An error occurred: {exc}")
+        elif choice == "7":
+            _print_cli_help()
         else:
-            print("Pilihan tidak dikenali. Masukkan angka 0-6.")
+            print("Unknown selection. Enter a number from 0 to 7.")
 
 
 def main(argv: list[str] | None = None) -> None:

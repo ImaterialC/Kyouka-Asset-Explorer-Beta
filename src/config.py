@@ -17,7 +17,8 @@ try:
 except ImportError:
     HAS_UNITYPY = False
 
-SETTINGS_PATH = Path("pae_config.json")
+SETTINGS_PATH = Path("kyouka_config.json")
+LEGACY_SETTINGS_PATH = Path("pae_config.json")
 
 
 class ManifestType(Enum):
@@ -68,7 +69,7 @@ class Config:
 
 @dataclass
 class RuntimeSettings:
-    """User-configurable settings loaded at startup (saved to pae_config.json)."""
+    """User-configurable settings loaded at startup (saved to kyouka_config.json)."""
 
     # Existing file handling: "skip" | "skip_any" | "redownload"
     download_mode: str = DownloadMode.SKIP.value
@@ -164,6 +165,9 @@ class RuntimeSettings:
 
     @classmethod
     def load(cls, path: Path = SETTINGS_PATH) -> "RuntimeSettings":
+        # Prefer the new Kyouka settings file, but transparently read legacy PAE settings.
+        if not path.exists() and path == SETTINGS_PATH and LEGACY_SETTINGS_PATH.exists():
+            path = LEGACY_SETTINGS_PATH
         if not path.exists():
             return cls()
         try:

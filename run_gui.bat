@@ -3,12 +3,12 @@ setlocal EnableExtensions EnableDelayedExpansion
 cd /d "%~dp0"
 
 echo ========================================================
-echo   PAE Studio - Princess Connect Asset Extractor [GUI]
+echo   Kyouka Asset Explorer Beta 1.0.6 [GUI]
 echo ========================================================
 
 set "PY_CMD="
 
-REM 1. Cari Python 3.10-3.14 yang sudah punya requests + UnityPy
+REM 1. Find Python 3.10-3.14 with requests and UnityPy already installed
 where py >nul 2>&1
 if errorlevel 1 goto :check_default_ready
 for %%V in (3.12 3.13 3.11 3.14 3.10) do (
@@ -24,7 +24,7 @@ python -c "import requests, UnityPy" >nul 2>&1
 if not errorlevel 1 set "PY_CMD=python"
 if not "!PY_CMD!"=="" goto :found_python
 
-REM 2. Pilih Python 3.10-3.14 terlebih dahulu agar UnityPy/lz4 punya wheel
+REM 2. Prefer Python 3.10-3.14 so UnityPy/lz4 can use prebuilt wheels
 where py >nul 2>&1
 if errorlevel 1 goto :fallback_python
 for %%V in (3.12 3.13 3.11 3.14 3.10) do (
@@ -36,7 +36,7 @@ for %%V in (3.12 3.13 3.11 3.14 3.10) do (
 if not "!PY_CMD!"=="" goto :found_python
 
 :fallback_python
-REM 3. Fallback ke Python 3 default sistem
+REM 3. Fall back to the system default Python 3
 py -3 -V >nul 2>&1
 if not errorlevel 1 set "PY_CMD=py -3"
 if not "!PY_CMD!"=="" goto :found_python
@@ -45,64 +45,64 @@ python -V >nul 2>&1
 if not errorlevel 1 set "PY_CMD=python"
 if not "!PY_CMD!"=="" goto :found_python
 
-echo [ERROR] Python 3 tidak ditemukan di PATH!
-echo Silakan install Python 3.12 atau 3.13 dari https://www.python.org/downloads/
-echo Pastikan mencentang "Add Python to PATH" saat instalasi.
+echo [ERROR] Python 3 was not found on PATH!
+echo Please install Python 3.12 or 3.13 from https://www.python.org/downloads/
+echo Make sure to check "Add Python to PATH" during installation.
 pause
 exit /b 1
 
 :found_python
 set "PY_VER=unknown"
 for /f "tokens=2" %%I in ('!PY_CMD! -V 2^>^&1') do set "PY_VER=%%I"
-echo [INFO] Menggunakan Python !PY_VER! [!PY_CMD!]
+echo [INFO] Using Python !PY_VER! [!PY_CMD!]
 
-REM 4. Pastikan paket inti requests dan Pillow terpasang
+REM 4. Ensure the core requests and Pillow packages are installed
 !PY_CMD! -c "import requests, PIL" >nul 2>&1
 if not errorlevel 1 goto :check_unitypy
 
-echo [INFO] Memasang paket inti: requests dan Pillow...
+echo [INFO] Installing core packages: requests dan Pillow...
 !PY_CMD! -m pip install "requests>=2.31.0" "Pillow>=10.0.0"
 if errorlevel 1 goto :core_install_failed
 goto :check_unitypy
 
 :core_install_failed
-echo [ERROR] Gagal memasang paket inti [requests / Pillow].
-echo Periksa koneksi internet atau jalankan: !PY_CMD! -m pip install requests Pillow
+echo [ERROR] Unable to install core packages [requests / Pillow].
+echo Check your internet connection or run: !PY_CMD! -m pip install requests Pillow
 pause
 exit /b 1
 
 :check_unitypy
-REM 5. Cek / pasang UnityPy - jika gagal di Python 3.15+, GUI tetap dibuka
+REM 5. Check/install UnityPy - the GUI still opens if this fails on Python 3.15+
 !PY_CMD! -c "import UnityPy" >nul 2>&1
 if not errorlevel 1 goto :launch_app
 
-echo [INFO] Memasang UnityPy untuk ekstraksi .unity3d...
+echo [INFO] Installing UnityPy for .unity3d extraction...
 !PY_CMD! -m pip install "UnityPy>=1.10.18"
 if not errorlevel 1 goto :launch_app
 
 echo.
 echo ====================================================================
-echo [PERINGATAN] UnityPy gagal dipasang pada Python !PY_VER!.
+echo [WARNING] UnityPy could not be installed on Python !PY_VER!.
 echo.
-echo Penyebab: Python 3.15+ belum punya prebuilt wheel UnityPy dan lz4
-echo di Windows, sehingga pip butuh Microsoft C++ Build Tools.
+echo Reason: Python 3.15+ may not have prebuilt UnityPy and lz4 wheels yet
+echo on Windows, so pip may require Microsoft C++ Build Tools.
 echo.
-echo Solusi termudah tanpa C++ Build Tools:
-echo   Install Python 3.12 atau 3.13 dari https://www.python.org/downloads/
-echo   Lalu jalankan run_gui.bat lagi - launcher otomatis memilih 3.12/3.13.
+echo Easiest solution without C++ Build Tools:
+echo   Install Python 3.12 or 3.13 from https://www.python.org/downloads/
+echo   Then run run_gui.bat again - the launcher automatically selects 3.12/3.13.
 echo.
-echo PAE Studio tetap akan dibuka sekarang dalam mode Download Mentah
-echo + Browser Manifest + Glosarium + Konversi Audio/Video.
+echo Kyouka Asset Explorer will now open in Raw Download mode
+echo + Manifest Browser + Glossary + Audio/Video Conversion.
 echo ====================================================================
 echo.
 
 :launch_app
-echo [INFO] Membuka PAE Studio GUI...
-!PY_CMD! pae_gui.py
+echo [INFO] Launching Kyouka Asset Explorer GUI...
+!PY_CMD! kyouka_asset_explorer.py --gui
 set "APP_EXIT=!ERRORLEVEL!"
 if not "!APP_EXIT!"=="0" (
     echo.
-    echo [ERROR] Aplikasi ditutup dengan kode error !APP_EXIT!.
+    echo [ERROR] Application exited with error code !APP_EXIT!.
     pause
 )
 endlocal
