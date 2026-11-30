@@ -69,7 +69,7 @@ class Config:
 
 @dataclass
 class RuntimeSettings:
-    """User-configurable settings loaded at startup (saved to pae_config.json)."""
+    """User-configurable settings loaded at startup (saved to kyouka_config.json)."""
 
     # Existing file handling: "skip" | "skip_any" | "redownload"
     download_mode: str = DownloadMode.SKIP.value
