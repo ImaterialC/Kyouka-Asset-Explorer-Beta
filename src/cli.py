@@ -608,7 +608,7 @@ def _print_cli_help() -> None:
 def run_interactive() -> None:
     print("============================================================")
     print("   Kyouka Asset Explorer Beta · Princess Connect! Re:Dive")
-    print("   Tips: Run 'python pae_gui.py' to open the desktop GUI.")
+    print("   Tips: Run 'python kyouka_asset_explorer.py' to open the desktop GUI.")
     print("============================================================")
 
     first_run = not SETTINGS_PATH.exists() and not LEGACY_SETTINGS_PATH.exists()
