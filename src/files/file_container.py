@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import re
 from abc import abstractmethod
 from typing import Generic, TypeVar
@@ -5,6 +7,18 @@ from typing import Generic, TypeVar
 from ..protocols import File
 
 T = TypeVar("T", bound=File)
+
+
+def compile_filter(pattern: str, *, literal: bool = False) -> re.Pattern[str] | None:
+    """Compile a user filter pattern safely, supporting literal or regex mode."""
+    if not pattern:
+        return None
+    if literal:
+        return re.compile(re.escape(pattern), re.IGNORECASE)
+    try:
+        return re.compile(pattern)
+    except re.error as exc:
+        raise ValueError(f"Regex filter tidak valid ('{pattern}'): {exc}") from exc
 
 
 class FileContainer(Generic[T]):
@@ -21,15 +35,15 @@ class FileContainer(Generic[T]):
             self._files = self._read()
         return self._files
 
-    def get_file(self, match: str) -> T | None:
+    def get_file(self, match: str = "", *, literal: bool = False) -> T | None:
+        regex = compile_filter(match, literal=literal)
         for file in self.files:
-            if re.search(match, file.name):
+            if regex is None or regex.search(file.name):
                 return file
         return None
 
-    def get_files(self, match: str) -> list[T]:
-        files: list[T] = []
-        for file in self.files:
-            if re.search(match, file.name):
-                files.append(file)
-        return files
+    def get_files(self, match: str = "", *, literal: bool = False) -> list[T]:
+        regex = compile_filter(match, literal=literal)
+        if regex is None:
+            return list(self.files)
+        return [file for file in self.files if regex.search(file.name)]

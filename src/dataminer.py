@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import gc
 import json
-import re
+import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from . import version_finder
 from .asset_bundle import AssetBundle
@@ -13,6 +14,7 @@ from .config import Config, DownloadMode, RuntimeSettings
 from .cysp2skel import Cysp2Skel
 from .downloader import DownloadCancelledError, RobustDownloader
 from .files import MovieFile, SoundFile
+from .files.file_container import compile_filter
 from .manifests import AssetManifest, Manifest, MovieManifest, SoundManifest
 from .mdb import MDB
 
@@ -53,9 +55,45 @@ class DatamineSummary:
     errors: list[str] = field(default_factory=list)
 
 
+@dataclass
+class DatamineCallbacks:
+    """Optional hooks for GUI / progress UIs without coupling core logic to Tkinter."""
+
+    on_log: Callable[[str, str], None] | None = None  # (level, message)
+    on_stage: Callable[[str], None] | None = None
+    on_progress: Callable[[str, int, int, str, DatamineSummary], None] | None = None
+
+
+def _emit_log(
+    callbacks: DatamineCallbacks | None, level: str, message: str
+) -> None:
+    if callbacks is not None and callbacks.on_log is not None:
+        callbacks.on_log(level, message)
+    else:
+        print(message)
+
+
+def _emit_stage(callbacks: DatamineCallbacks | None, stage: str) -> None:
+    if callbacks is not None and callbacks.on_stage is not None:
+        callbacks.on_stage(stage)
+
+
+def _emit_progress(
+    callbacks: DatamineCallbacks | None,
+    stage: str,
+    done: int,
+    total: int,
+    current_item: str,
+    summary: DatamineSummary,
+) -> None:
+    if callbacks is not None and callbacks.on_progress is not None:
+        callbacks.on_progress(stage, done, total, current_item, summary)
+
+
 class Dataminer:
     _mdb: MDB | None = None
     _cysp2skel: Cysp2Skel | None = None
+    _cysp_base_dir: Path | None = None
 
     __slots__ = (
         "_version",
@@ -70,17 +108,28 @@ class Dataminer:
         *,
         version: int | None = None,
         settings: RuntimeSettings | None = None,
+        on_log: Callable[[str, str], None] | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> None:
         self._settings: RuntimeSettings = (
             settings if settings is not None else RuntimeSettings.for_legacy_api()
         )
         resolved_version = version if version is not None else self._settings.version
         if resolved_version is None:
-            resolved_version = version_finder.get_latest_version(Config.host)
+            resolved_version = version_finder.get_latest_version(
+                Config.host, on_log=on_log, cancel_event=cancel_event
+            )
         self._version: int = resolved_version
-        self._asset_manifest: AssetManifest = AssetManifest(resolved_version)
-        self._sound_manifest: SoundManifest = SoundManifest(resolved_version)
-        self._movie_manifest: MovieManifest = MovieManifest(resolved_version)
+        base_dir = self._settings.resolve_output_dir()
+        self._asset_manifest: AssetManifest = AssetManifest(
+            resolved_version, base_dir=base_dir
+        )
+        self._sound_manifest: SoundManifest = SoundManifest(
+            resolved_version, base_dir=base_dir
+        )
+        self._movie_manifest: MovieManifest = MovieManifest(
+            resolved_version, base_dir=base_dir
+        )
 
     @property
     def version(self) -> int:
@@ -95,9 +144,13 @@ class Dataminer:
         self._settings = value
 
     @staticmethod
-    def download_mdb(mdb_name: str = "master.db") -> str:
+    def download_mdb(
+        mdb_name: str = "master.db",
+        *,
+        on_log: Callable[[str, str], None] | None = None,
+    ) -> str:
         dest = Path(mdb_name)
-        dl = RobustDownloader()
+        dl = RobustDownloader(on_log=on_log)
         try:
             dl.download(MDB_URL, dest, mode=DownloadMode.SKIP_ANY)
         finally:
@@ -115,43 +168,77 @@ class Dataminer:
     @property
     def mdb(self) -> MDB:
         if Dataminer._mdb is None:
-            Dataminer._mdb = MDB(Dataminer.download_mdb())
+            mdb_path = self._settings.resolve_output_dir() / "master.db"
+            if not mdb_path.exists() and Path("master.db").exists():
+                mdb_path = Path("master.db")
+            Dataminer._mdb = MDB(Dataminer.download_mdb(str(mdb_path)))
         return Dataminer._mdb
 
     @property
     def cysp2skel(self) -> Cysp2Skel:
-        if Dataminer._cysp2skel is None:
-            Dataminer._cysp2skel = Cysp2Skel("a/spine/unitanimation", self.mdb)
+        base_dir = self._settings.resolve_output_dir()
+        if Dataminer._cysp2skel is None or Dataminer._cysp_base_dir != base_dir:
+            Dataminer._cysp_base_dir = base_dir
+            Dataminer._cysp2skel = Cysp2Skel(
+                base_dir / "a/spine/unitanimation", self.mdb
+            )
         return Dataminer._cysp2skel
+
+    def refresh_manifests(self) -> None:
+        """Clear in-memory manifest caches so subsequent calls re-read."""
+        self._asset_manifest.clear_cache()
+        self._sound_manifest.clear_cache()
+        self._movie_manifest.clear_cache()
 
     def get_manifests(
         self,
         match: str = "",
         *,
+        literal: bool = False,
         downloader: RobustDownloader | None = None,
         mode: DownloadMode | None = None,
+        base_dir: Path | None = None,
     ) -> list[Manifest | SoundManifest | MovieManifest]:
-        self._asset_manifest.bind_downloader(downloader, mode)
-        self._sound_manifest.bind_downloader(downloader, mode)
-        self._movie_manifest.bind_downloader(downloader, mode)
+        resolved_base = base_dir if base_dir is not None else self._settings.resolve_output_dir()
+        self._asset_manifest.bind_downloader(downloader, mode, base_dir=resolved_base)
+        self._sound_manifest.bind_downloader(downloader, mode, base_dir=resolved_base)
+        self._movie_manifest.bind_downloader(downloader, mode, base_dir=resolved_base)
 
+        regex = compile_filter(match, literal=literal)
         manifests: list[Manifest | SoundManifest | MovieManifest] = []
-        for asset_sub in self._asset_manifest.get_files(match):
-            asset_sub.bind_downloader(downloader, mode)
+        for asset_sub in self._asset_manifest.get_files(match, literal=literal):
+            asset_sub.bind_downloader(downloader, mode, base_dir=resolved_base)
             manifests.append(asset_sub)
 
         for extra in (self._sound_manifest, self._movie_manifest):
-            if re.search(match, extra.name):
+            if regex is None or regex.search(extra.name):
                 manifests.append(extra)
         return manifests
 
     def list_available_manifests(
-        self, *, settings: RuntimeSettings | None = None
+        self,
+        *,
+        settings: RuntimeSettings | None = None,
+        force_refresh: bool = False,
+        callbacks: DatamineCallbacks | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> list[Manifest | SoundManifest | MovieManifest]:
         active = settings or self._settings
-        dl = RobustDownloader(active)
+        if force_refresh:
+            self.refresh_manifests()
+        dl = RobustDownloader(
+            active,
+            cancel_event=cancel_event,
+            on_log=callbacks.on_log if callbacks else None,
+        )
+        mode = DownloadMode.REDOWNLOAD if force_refresh else DownloadMode.SKIP
         try:
-            return self.get_manifests("", downloader=dl, mode=DownloadMode.SKIP)
+            return self.get_manifests(
+                "",
+                downloader=dl,
+                mode=mode,
+                base_dir=active.resolve_output_dir(),
+            )
         finally:
             dl.close()
 
@@ -161,27 +248,63 @@ class Dataminer:
         manifest_filter: str,
         assetbundle_filter: str = "",
         file_filter: str = "",
+        literal: bool = False,
         settings: RuntimeSettings | None = None,
+        callbacks: DatamineCallbacks | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> DataminePreview:
         """Resolve all matching manifests and target files without downloading asset payloads."""
+        # Validate filters upfront so bad regexes fail cleanly & immediately
+        compile_filter(manifest_filter, literal=literal)
+        compile_filter(assetbundle_filter, literal=literal)
+        compile_filter(file_filter, literal=literal)
+
         active = settings or self._settings
-        dl = RobustDownloader(active)
+        dl = RobustDownloader(
+            active,
+            cancel_event=cancel_event,
+            on_log=callbacks.on_log if callbacks else None,
+        )
         preview = DataminePreview()
         try:
+            _emit_stage(callbacks, "Memeriksa daftar manifest...")
             manifests = self.get_manifests(
-                manifest_filter, downloader=dl, mode=DownloadMode.SKIP
+                manifest_filter,
+                literal=literal,
+                downloader=dl,
+                mode=DownloadMode.SKIP,
+                base_dir=active.resolve_output_dir(),
             )
-            for manifest in manifests:
+            total_m = len(manifests)
+            for idx, manifest in enumerate(manifests, start=1):
+                if cancel_event is not None and cancel_event.is_set():
+                    break
                 preview.matched_manifests.append(manifest.name)
+                _emit_stage(
+                    callbacks,
+                    f"Membaca manifest ({idx}/{total_m}): {manifest.name}",
+                )
                 try:
                     if isinstance(manifest, Manifest):
-                        preview.bundles.extend(manifest.get_files(assetbundle_filter))
+                        preview.bundles.extend(
+                            manifest.get_files(assetbundle_filter, literal=literal)
+                        )
                     elif isinstance(manifest, SoundManifest):
-                        preview.sounds.extend(manifest.get_files(file_filter))
+                        preview.sounds.extend(
+                            manifest.get_files(file_filter, literal=literal)
+                        )
                     elif isinstance(manifest, MovieManifest):
-                        preview.movies.extend(manifest.get_files(file_filter))
+                        preview.movies.extend(
+                            manifest.get_files(file_filter, literal=literal)
+                        )
+                except DownloadCancelledError:
+                    break
                 except Exception as exc:
-                    print(f"[WARN] Gagal membaca manifest {manifest.name}: {exc}")
+                    _emit_log(
+                        callbacks,
+                        "warn",
+                        f"[WARN] Gagal membaca manifest {manifest.name}: {exc}",
+                    )
         finally:
             dl.close()
         return preview
@@ -192,8 +315,11 @@ class Dataminer:
         manifest_filter: str,
         assetbundle_filter: str = "",
         file_filter: str = "",
+        literal: bool = False,
         settings: RuntimeSettings | None = None,
         preview: DataminePreview | None = None,
+        callbacks: DatamineCallbacks | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> DatamineSummary:
         """
         Execute a resilient 2-stage datamine pipeline:
@@ -203,41 +329,53 @@ class Dataminer:
                    to `settings`, isolated per-file so one error never crashes the run.
         """
         active = settings or self._settings
-        if Config.disable_multiprocessing:
-            workers = 1
-        else:
-            workers = max(1, active.max_workers)
+        workers = 1 if Config.disable_multiprocessing else max(1, active.max_workers)
 
         resolved = preview or self.preview_targets(
             manifest_filter=manifest_filter,
             assetbundle_filter=assetbundle_filter,
             file_filter=file_filter,
+            literal=literal,
             settings=active,
+            callbacks=callbacks,
+            cancel_event=cancel_event,
         )
+
+        if cancel_event is not None and cancel_event.is_set():
+            return DatamineSummary(cancelled=True)
 
         return self._run_pipeline(
             bundles=resolved.bundles,
             sounds=resolved.sounds,
             movies=resolved.movies,
             file_filter=file_filter,
+            literal=literal,
             settings=active,
             workers=workers,
+            callbacks=callbacks,
+            cancel_event=cancel_event,
         )
 
     def retry_failed(
-        self, *, settings: RuntimeSettings | None = None
+        self,
+        *,
+        settings: RuntimeSettings | None = None,
+        callbacks: DatamineCallbacks | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> DatamineSummary:
         """Re-run only the tasks saved in failed_tasks.json from a previous session."""
         active = settings or self._settings
         records = self.load_failed_records()
         if not records:
-            print("Tidak ada file gagal di failed_tasks.json.")
+            _emit_log(callbacks, "info", "Tidak ada file gagal di failed_tasks.json.")
             return DatamineSummary()
 
+        base_dir = active.resolve_output_dir()
         bundles: list[AssetBundle] = []
         sounds: list[SoundFile] = []
         movies: list[MovieFile] = []
         file_filter = ""
+        literal = False
 
         for rec in records:
             kind = rec.get("kind")
@@ -246,13 +384,15 @@ class Dataminer:
             size = int(rec.get("size", 0))
             if not file_filter and rec.get("file_filter"):
                 file_filter = str(rec["file_filter"])
+            if rec.get("literal"):
+                literal = True
 
             if kind == "asset_bundle":
-                bundles.append(AssetBundle(raw_path, hash_, size))
+                bundles.append(AssetBundle(raw_path, hash_, size, base_dir=base_dir))
             elif kind == "sound":
-                sounds.append(SoundFile(raw_path, hash_, size))
+                sounds.append(SoundFile(raw_path, hash_, size, base_dir=base_dir))
             elif kind == "movie":
-                movies.append(MovieFile(raw_path, hash_, size))
+                movies.append(MovieFile(raw_path, hash_, size, base_dir=base_dir))
 
         workers = 1 if Config.disable_multiprocessing else max(1, active.max_workers)
         return self._run_pipeline(
@@ -260,8 +400,154 @@ class Dataminer:
             sounds=sounds,
             movies=movies,
             file_filter=file_filter,
+            literal=literal,
             settings=active,
             workers=workers,
+            callbacks=callbacks,
+            cancel_event=cancel_event,
+        )
+
+    @staticmethod
+    def convert_local_files(
+        paths: list[Path],
+        *,
+        file_filter: str = "",
+        literal: bool = False,
+        settings: RuntimeSettings | None = None,
+        callbacks: DatamineCallbacks | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> DatamineSummary:
+        """
+        Convert already-downloaded local files (.unity3d, .awb, .usm) completely
+        offline without connecting to the CDN.
+        """
+        active = replace(settings or RuntimeSettings(), enable_convert=True)
+        discovered: list[Path] = []
+        supported_ext = {".unity3d", ".awb", ".usm"}
+
+        for raw in paths:
+            p = Path(raw)
+            if p.is_file() and p.suffix.lower() in supported_ext:
+                discovered.append(p)
+            elif p.is_dir():
+                for child in sorted(p.rglob("*")):
+                    if child.is_file() and child.suffix.lower() in supported_ext:
+                        discovered.append(child)
+
+        summary = DatamineSummary(total_targets=len(discovered))
+        if not discovered:
+            _emit_log(
+                callbacks,
+                "warn",
+                "Tidak ditemukan file .unity3d, .awb, atau .usm di lokasi yang dipilih.",
+            )
+            return summary
+
+        base_dir = active.resolve_output_dir()
+        _emit_stage(callbacks, f"Konversi Lokal ({len(discovered)} file)...")
+        _emit_log(
+            callbacks,
+            "info",
+            f"Memulai konversi offline untuk {len(discovered)} file lokal...",
+        )
+
+        for idx, file_path in enumerate(discovered, start=1):
+            if cancel_event is not None and cancel_event.is_set():
+                summary.cancelled = True
+                _emit_log(callbacks, "warn", "Konversi dibatalkan oleh pengguna.")
+                break
+
+            ext = file_path.suffix.lower()
+            try:
+                if ext == ".unity3d":
+                    if not active.should_extract_unity:
+                        summary.skipped_convert += 1
+                    else:
+                        bundle = AssetBundle.from_local(file_path, base_dir=base_dir)
+                        ex_cnt, sk_cnt, errs = bundle.extract_matching(
+                            file_filter,
+                            literal=literal,
+                            settings=active,
+                            on_log=callbacks.on_log if callbacks else None,
+                        )
+                        summary.converted += ex_cnt
+                        summary.skipped_convert += sk_cnt
+                        if errs:
+                            summary.failed_converts += len(errs)
+                            summary.errors.extend(errs)
+                            for err in errs:
+                                _emit_log(callbacks, "error", f"[CONV-FAIL] {err}")
+                elif ext == ".awb":
+                    sf = SoundFile.from_local(file_path)
+                    st = sf.convert(
+                        settings=active,
+                        on_log=callbacks.on_log if callbacks else None,
+                    )
+                    if st == "converted":
+                        summary.converted += 1
+                    else:
+                        summary.skipped_convert += 1
+                elif ext == ".usm":
+                    mf = MovieFile.from_local(file_path)
+                    st = mf.convert(
+                        settings=active,
+                        on_log=callbacks.on_log if callbacks else None,
+                    )
+                    if st == "converted":
+                        summary.converted += 1
+                    else:
+                        summary.skipped_convert += 1
+            except Exception as exc:
+                summary.failed_converts += 1
+                err_msg = f"Convert gagal untuk {file_path.name}: {exc}"
+                summary.errors.append(err_msg)
+                _emit_log(callbacks, "error", f"[CONV-FAIL] {err_msg}")
+
+            _emit_progress(
+                callbacks, "convert", idx, len(discovered), file_path.name, summary
+            )
+            if idx % 25 == 0:
+                gc.collect()
+
+        return summary
+
+    def download_spine_dependencies(
+        self,
+        unit_id: int,
+        *,
+        settings: RuntimeSettings | None = None,
+        callbacks: DatamineCallbacks | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> DatamineSummary:
+        """
+        One-click helper that downloads & extracts all required Spine .cysp bundles
+        (000000 base, common class motions, and unit variants) for a given 6-digit unit_id.
+        """
+        base = settings or self._settings
+        spine_settings = replace(
+            base,
+            enable_convert=True,
+            convert_text=True,
+            convert_images=False,
+            convert_storydata=False,
+            convert_audio=False,
+            convert_video=False,
+        )
+        prefix = str(unit_id // 100)
+        bundle_regex = rf"(?:000000|common|{prefix}[0-9]{{2}})"
+        _emit_log(
+            callbacks,
+            "info",
+            f"Mengunduh dependensi Spine .cysp untuk Unit {unit_id} (pola: {bundle_regex})...",
+        )
+        return self.datamine(
+            manifest_filter="spine",
+            assetbundle_filter=bundle_regex,
+            file_filter="cysp",
+            literal=False,
+            settings=spine_settings,
+            callbacks=callbacks,
+            cancel_event=cancel_event,
         )
 
     def _run_pipeline(
@@ -271,14 +557,17 @@ class Dataminer:
         sounds: list[SoundFile],
         movies: list[MovieFile],
         file_filter: str,
+        literal: bool,
         settings: RuntimeSettings,
         workers: int,
+        callbacks: DatamineCallbacks | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> DatamineSummary:
         summary = DatamineSummary(
             total_targets=len(bundles) + len(sounds) + len(movies)
         )
         if summary.total_targets == 0:
-            print("Tidak ada file yang cocok dengan filter.")
+            _emit_log(callbacks, "warn", "Tidak ada file yang cocok dengan filter.")
             return summary
 
         targets: list[tuple[str, AssetBundle | SoundFile | MovieFile]] = (
@@ -290,7 +579,11 @@ class Dataminer:
         failed_records: list[dict[str, Any]] = []
         ready_targets: list[tuple[str, AssetBundle | SoundFile | MovieFile]] = []
 
-        dl = RobustDownloader(settings)
+        dl = RobustDownloader(
+            settings,
+            cancel_event=cancel_event,
+            on_log=callbacks.on_log if callbacks else None,
+        )
 
         def _download_item(
             kind: str, item: AssetBundle | SoundFile | MovieFile
@@ -303,15 +596,22 @@ class Dataminer:
             except Exception as exc:
                 return kind, item, "failed", f"{type(exc).__name__}: {exc}"
 
-        print(
-            f"\n[Stage 1/2] Mengunduh {summary.total_targets} file "
-            f"(mode={settings.mode.value}, workers={workers})..."
+        _emit_stage(
+            callbacks,
+            f"Stage 1/2: Mengunduh {summary.total_targets} file (workers={workers})...",
+        )
+        _emit_log(
+            callbacks,
+            "info",
+            f"[Stage 1/2] Mengunduh {summary.total_targets} file "
+            f"(mode={settings.mode.value}, workers={workers})...",
         )
         done = 0
         try:
             if workers == 1:
                 for kind, item in targets:
                     if dl.is_cancelled:
+                        summary.cancelled = True
                         break
                     k, obj, status, msg = _download_item(kind, item)
                     done += 1
@@ -323,9 +623,11 @@ class Dataminer:
                         status,
                         msg,
                         file_filter,
+                        literal,
                         summary,
                         ready_targets,
                         failed_records,
+                        callbacks,
                     )
             else:
                 with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -344,65 +646,104 @@ class Dataminer:
                             status,
                             msg,
                             file_filter,
+                            literal,
                             summary,
                             ready_targets,
                             failed_records,
+                            callbacks,
                         )
         except KeyboardInterrupt:
             dl.cancel()
             summary.cancelled = True
-            print(
-                "\n[!] Download dihentikan oleh pengguna (Ctrl+C). "
-                "File sementara (.part) dibersihkan."
+            _emit_log(
+                callbacks,
+                "warn",
+                "[!] Download dihentikan oleh pengguna (Ctrl+C). File sementara (.part) dibersihkan.",
             )
         finally:
             dl.close()
             self._save_failed_records(failed_records)
 
-        if summary.cancelled or not settings.enable_convert or not ready_targets:
-            if not settings.enable_convert:
-                print("\n[Stage 2/2] Konversi dimatikan di pengaturan awal (hanya download file mentah).")
+        if summary.cancelled or (cancel_event is not None and cancel_event.is_set()):
+            summary.cancelled = True
+            _emit_stage(callbacks, "Dibatalkan oleh pengguna.")
             return summary
 
-        print(f"\n[Stage 2/2] Memproses konversi untuk {len(ready_targets)} file...")
+        if not settings.enable_convert or not ready_targets:
+            if not settings.enable_convert:
+                _emit_log(
+                    callbacks,
+                    "info",
+                    "[Stage 2/2] Konversi dimatikan di pengaturan awal (hanya download file mentah).",
+                )
+            _emit_stage(callbacks, "Selesai.")
+            return summary
+
+        total_conv = len(ready_targets)
+        _emit_stage(callbacks, f"Stage 2/2: Konversi {total_conv} file...")
+        _emit_log(
+            callbacks,
+            "info",
+            f"[Stage 2/2] Memproses konversi untuk {total_conv} file...",
+        )
         try:
             for idx, (kind, item) in enumerate(ready_targets, start=1):
+                if cancel_event is not None and cancel_event.is_set():
+                    summary.cancelled = True
+                    _emit_log(callbacks, "warn", "[!] Konversi dihentikan oleh pengguna.")
+                    break
                 try:
                     if kind == "asset_bundle" and isinstance(item, AssetBundle):
                         if not settings.should_extract_unity:
                             summary.skipped_convert += 1
-                            continue
-                        ex_cnt, sk_cnt, errs = item.extract_matching(
-                            file_filter, settings=settings
-                        )
-                        summary.converted += ex_cnt
-                        summary.skipped_convert += sk_cnt
-                        if errs:
-                            summary.failed_converts += len(errs)
-                            summary.errors.extend(errs)
-                            for err in errs:
-                                print(f"  [CONV-FAIL] {err}")
+                        else:
+                            ex_cnt, sk_cnt, errs = item.extract_matching(
+                                file_filter,
+                                literal=literal,
+                                settings=settings,
+                                on_log=callbacks.on_log if callbacks else None,
+                            )
+                            summary.converted += ex_cnt
+                            summary.skipped_convert += sk_cnt
+                            if errs:
+                                summary.failed_converts += len(errs)
+                                summary.errors.extend(errs)
+                                for err in errs:
+                                    _emit_log(callbacks, "error", f"  [CONV-FAIL] {err}")
                     elif kind == "sound" and isinstance(item, SoundFile):
-                        st = item.convert(settings=settings)
+                        st = item.convert(
+                            settings=settings,
+                            on_log=callbacks.on_log if callbacks else None,
+                        )
                         if st == "converted":
                             summary.converted += 1
                         else:
                             summary.skipped_convert += 1
                     elif kind == "movie" and isinstance(item, MovieFile):
-                        st = item.convert(settings=settings)
+                        st = item.convert(
+                            settings=settings,
+                            on_log=callbacks.on_log if callbacks else None,
+                        )
                         if st == "converted":
                             summary.converted += 1
                         else:
                             summary.skipped_convert += 1
                 except Exception as exc:
                     summary.failed_converts += 1
-                    err_msg = f"[{idx}/{len(ready_targets)}] Convert gagal untuk {item.name}: {exc}"
+                    err_msg = f"[{idx}/{total_conv}] Convert gagal untuk {item.name}: {exc}"
                     summary.errors.append(err_msg)
-                    print(f"  [CONV-FAIL] {err_msg}")
+                    _emit_log(callbacks, "error", f"  [CONV-FAIL] {err_msg}")
+
+                _emit_progress(callbacks, "convert", idx, total_conv, item.name, summary)
+                if idx % 25 == 0:
+                    gc.collect()
         except KeyboardInterrupt:
             summary.cancelled = True
-            print("\n[!] Konversi dihentikan oleh pengguna (Ctrl+C).")
+            _emit_log(
+                callbacks, "warn", "[!] Konversi dihentikan oleh pengguna (Ctrl+C)."
+            )
 
+        _emit_stage(callbacks, "Selesai." if not summary.cancelled else "Dibatalkan.")
         return summary
 
     @staticmethod
@@ -414,25 +755,37 @@ class Dataminer:
         status: str,
         msg: str,
         file_filter: str,
+        literal: bool,
         summary: DatamineSummary,
         ready_targets: list[tuple[str, AssetBundle | SoundFile | MovieFile]],
         failed_records: list[dict[str, Any]],
+        callbacks: DatamineCallbacks | None,
     ) -> None:
         if status == "downloaded":
             summary.downloaded += 1
             ready_targets.append((kind, obj))
-            print(f"  [{done}/{total}] [DL  ] {obj.name} -> {obj.path}")
+            _emit_log(
+                callbacks,
+                "success",
+                f"  [{done}/{total}] [DL  ] {obj.name} -> {obj.path}",
+            )
         elif status == "skipped":
             summary.skipped += 1
             ready_targets.append((kind, obj))
-            print(f"  [{done}/{total}] [SKIP] {obj.name}")
+            _emit_log(callbacks, "skip", f"  [{done}/{total}] [SKIP] {obj.name}")
         elif status == "cancelled":
             summary.cancelled = True
         else:
             summary.failed_downloads += 1
             summary.errors.append(f"DL {obj.name}: {msg}")
-            print(f"  [{done}/{total}] [FAIL] {obj.name} ({msg})")
-            raw_path = obj.raw_path if isinstance(obj, AssetBundle) else obj.path.as_posix()
+            _emit_log(
+                callbacks,
+                "error",
+                f"  [{done}/{total}] [FAIL] {obj.name} ({msg})",
+            )
+            raw_path = (
+                obj.raw_path if isinstance(obj, AssetBundle) else obj._path.as_posix()
+            )
             failed_records.append(
                 {
                     "kind": kind,
@@ -441,9 +794,11 @@ class Dataminer:
                     "size": obj.size,
                     "name": obj.name,
                     "file_filter": file_filter,
+                    "literal": literal,
                     "error": msg,
                 }
             )
+        _emit_progress(callbacks, "download", done, total, obj.name, summary)
 
     @staticmethod
     def _save_failed_records(records: list[dict[str, Any]]) -> None:
@@ -465,13 +820,33 @@ class Dataminer:
         except (OSError, json.JSONDecodeError):
             return []
 
-    def get_skel(self, unit_id: int) -> Path | None:
-        if (buffer := self.cysp2skel.get_skeleton_buffer(unit_id)) is None:
-            print(f"Could not find {unit_id=}")
+    @staticmethod
+    def clear_failed_records() -> None:
+        if FAILED_TASKS_PATH.exists():
+            FAILED_TASKS_PATH.unlink()
+
+    def get_skel(
+        self,
+        unit_id: int,
+        *,
+        on_log: Callable[[str, str], None] | None = None,
+    ) -> Path | None:
+        buffer = self.cysp2skel.get_skeleton_buffer(unit_id)
+        if buffer is None:
+            err = self.cysp2skel.last_error or f"Tidak dapat menemukan data untuk unit_id={unit_id}"
+            if on_log:
+                on_log("error", err)
+            else:
+                print(err)
             return None
-        path = Path(f"a/spine/sdnormal/spine_{unit_id}/{unit_id}.skel")
+        base_dir = self._settings.resolve_output_dir()
+        path = base_dir / f"a/spine/sdnormal/spine_{unit_id}/{unit_id}.skel"
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("wb") as f:
             f.write(buffer.read())
-        print(f"EX {path.absolute()}")
+        msg = f"EX {path.absolute()}"
+        if on_log:
+            on_log("success", msg)
+        else:
+            print(msg)
         return path
