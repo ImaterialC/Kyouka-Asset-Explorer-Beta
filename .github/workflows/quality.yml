@@ -23,7 +23,7 @@ jobs:
       - name: Install required test dependency
         run: python -m pip install requests
       - name: Compile Python sources
-        run: python -m compileall -q src assets pae_gui.py priconne_asset_extractor.py
+        run: python -m compileall -q src assets pae_gui.py priconne_asset_extractor.py kyouka_asset_explorer.py
       - name: Import GUI and visual assets
         run: python -c "import src.gui; from assets import KyoukaSplashScreen, apply_window_icon"
       - name: Run unit tests
