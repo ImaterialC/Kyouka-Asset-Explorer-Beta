@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import subprocess
+import sys
 from pathlib import Path
+from typing import Callable
 
 from ..abc import AbstractManifestFile
 from ..config import AssetType, Config, RuntimeSettings
@@ -9,15 +11,44 @@ from ..downloader import RobustDownloader
 from ..protocols import Extractable
 
 
+def _subprocess_creationflags() -> int:
+    if sys.platform == "win32":
+        return int(getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    return 0
+
+
 class SoundFile(AbstractManifestFile, Extractable):
-    def __init__(self, path: Path | str, hash_: str, size: int = 0) -> None:
+    def __init__(
+        self,
+        path: Path | str,
+        hash_: str = "",
+        size: int = 0,
+        *,
+        base_dir: Path | None = None,
+        local_path: Path | None = None,
+    ) -> None:
         super().__init__(path, hash_, AssetType.SOUND, size)
+        self._base_dir: Path = base_dir if base_dir is not None else Path(".")
+        self._local_override: Path | None = local_path
+
+    @classmethod
+    def from_local(cls, file_path: Path | str) -> "SoundFile":
+        p = Path(file_path)
+        size = p.stat().st_size if p.exists() else 0
+        return cls(p.name, "", size, local_path=p)
+
+    @property
+    def path(self) -> Path:
+        if self._local_override is not None:
+            return self._local_override
+        return self._base_dir / self._path
 
     def convert(
         self,
         *,
         overwrite: bool | None = None,
         settings: RuntimeSettings | None = None,
+        on_log: Callable[[str, str], None] | None = None,
     ) -> str:
         """Convert downloaded .awb audio into .wav using vgmstream-cli."""
         if settings is not None and not settings.should_convert_audio:
@@ -27,14 +58,22 @@ class SoundFile(AbstractManifestFile, Extractable):
             return "skipped"
 
         if not self.path.exists():
-            raise FileNotFoundError(f"Audio file not found: {self.path}")
+            raise FileNotFoundError(f"Audio file tidak ditemukan: {self.path}")
 
-        vgmstream = Config.vgmstream_path.resolve()
-        if not vgmstream.exists():
-            print(
-                f"[WARN] vgmstream-cli tidak ditemukan di '{vgmstream}'. "
+        vgmstream = (
+            settings.resolve_vgmstream_path()
+            if settings is not None
+            else (Config.vgmstream_path.resolve() if Config.vgmstream_path.exists() else None)
+        )
+        if vgmstream is None or not vgmstream.exists():
+            msg = (
+                "vgmstream-cli tidak ditemukan. "
                 "Konversi audio dilewati (file mentah .awb tetap tersimpan)."
             )
+            if on_log:
+                on_log("warn", msg)
+            else:
+                print(f"[WARN] {msg}")
             return "skipped"
 
         should_overwrite = (
@@ -43,7 +82,9 @@ class SoundFile(AbstractManifestFile, Extractable):
             else (settings.overwrite if settings is not None else False)
         )
 
-        extract_dir = self.path.parent.parent
+        extract_dir = self.path.parent.parent if self.path.parent.name.lower() == "awb" else self.path.parent
+        extract_dir.mkdir(parents=True, exist_ok=True)
+
         extract_path = extract_dir / (self.path.stem + ".wav")
         extract_path_2 = extract_dir / (self.path.stem + "_1.wav")
         if not should_overwrite and (extract_path.exists() or extract_path_2.exists()):
@@ -59,22 +100,30 @@ class SoundFile(AbstractManifestFile, Extractable):
             text=True,
             timeout=timeout,
             check=False,
+            creationflags=_subprocess_creationflags(),
         )
         if proc.returncode != 0:
             err = (proc.stderr or proc.stdout or "").strip()
             raise RuntimeError(
-                f"vgmstream failed (code {proc.returncode}) for {self.name}: {err}"
+                f"vgmstream gagal (code {proc.returncode}) untuk {self.name}: {err}"
             )
 
-        files = [*extract_dir.glob(f"{self.path.stem};*")] + [
-            *extract_dir.glob(f"{self.path.stem}_*")
-        ]
-        for file in files:
+        matched_files = sorted(
+            {
+                *extract_dir.glob(f"{self.path.stem};*.wav"),
+                *extract_dir.glob(f"{self.path.stem}_[0-9]*.wav"),
+            }
+        )
+        for file in matched_files:
             rename = file.stem.split(";")[0]
             target = file.with_stem(rename).resolve()
             if file.resolve() != target:
                 file = file.replace(target)
-            print(f"EX {self.name} -> {file.absolute()}")
+            msg = f"EX {self.name} -> {file.absolute()}"
+            if on_log:
+                on_log("success", msg)
+            else:
+                print(msg)
         return "converted"
 
     def extract(
@@ -83,6 +132,7 @@ class SoundFile(AbstractManifestFile, Extractable):
         downloader: RobustDownloader | None = None,
         settings: RuntimeSettings | None = None,
     ) -> str:
-        mode = settings.mode if settings is not None else None
-        self.download(downloader=downloader, mode=mode)
+        if self._local_override is None:
+            mode = settings.mode if settings is not None else None
+            self.download(downloader=downloader, mode=mode)
         return self.convert(settings=settings)
