@@ -258,7 +258,7 @@ def configure_settings_wizard(settings: RuntimeSettings) -> RuntimeSettings:
     if w_in.isdigit():
         settings.max_workers = max(1, min(12, int(w_in)))
 
-    t_in = input(f"    Read timeout per file dalam detik [{settings.read_timeout}]: ").strip()
+    t_in = input(f"    Read timeout per file (seconds) [{settings.read_timeout}]: ").strip()
     if t_in.isdigit():
         settings.read_timeout = max(5, int(t_in))
 
@@ -532,7 +532,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         help="Disable conversion (raw downloads only)",
     )
     parser.add_argument("--workers", type=int, help="Number of parallel download workers")
-    parser.add_argument("--version", type=int, help="Override TruthVersion secara manual")
+    parser.add_argument("--version", type=int, help="Override TruthVersion manually")
     parser.add_argument("--output", help="Output folder for downloaded files")
     parser.add_argument(
         "--retry-failed",
