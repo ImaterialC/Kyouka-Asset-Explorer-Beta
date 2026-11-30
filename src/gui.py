@@ -104,6 +104,7 @@ class KyoukaAssetExplorerApp:
         self._last_preview_key: tuple[str, str, str, bool] | None = None
         self._loaded_manifests: list[Any] = []
         self._local_paths: list[Path] = []
+        self._support_dialog: SupportAuthorDialog | None = None
 
         self._build_menubar()
         self._setup_style()
@@ -162,8 +163,18 @@ class KyoukaAssetExplorerApp:
     def _open_issue_tracker(self) -> None:
         self._open_external_url("https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues")
 
-    def _show_support(self) -> None:
-        SupportAuthorDialog(self.root)
+    def _show_support(self, parent: tk.Misc | None = None) -> None:
+        """Open one support dialog and keep it above the window that requested it."""
+        if self._support_dialog is not None:
+            try:
+                if self._support_dialog.window.winfo_exists():
+                    self._support_dialog.window.lift()
+                    self._support_dialog.window.focus_force()
+                    return
+            except tk.TclError:
+                pass
+            self._support_dialog = None
+        self._support_dialog = SupportAuthorDialog(parent or self.root)
 
     def _show_help(self) -> None:
         """Show a clean, scrollable guide without a selectable text overlay."""
@@ -380,7 +391,7 @@ class KyoukaAssetExplorerApp:
             actions,
             text="Support the Author",
             style="Primary.TButton",
-            command=self._show_support,
+            command=lambda: self._show_support(win),
         ).grid(row=0, column=1, sticky="ew", padx=(6, 0))
 
         ttk.Button(body, text="Close", command=win.destroy).pack(anchor="center")
