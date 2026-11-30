@@ -12,6 +12,7 @@
 !.github/**
 !example.py
 !pae_gui.py
+!kyouka_asset_explorer.py
 !priconne_asset_extractor.py
 !run_gui.bat
 !run_cli.bat
