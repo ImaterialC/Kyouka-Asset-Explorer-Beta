@@ -25,6 +25,6 @@ jobs:
       - name: Compile Python sources
         run: python -m compileall -q src assets pae_gui.py priconne_asset_extractor.py kyouka_asset_explorer.py
       - name: Import GUI and visual assets
-        run: python -c "import src.gui; from assets import KyoukaSplashScreen, apply_window_icon"
+        run: python -c "import src.gui; from assets import KyoukaSplashScreen, SupportAuthorDialog, apply_window_icon"
       - name: Run unit tests
         run: python -m unittest discover -s tests -v
