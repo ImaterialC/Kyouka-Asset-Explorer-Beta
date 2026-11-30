@@ -94,7 +94,7 @@ def get_latest_version(
         else:
             print(msg)
 
-    _log("info", "Mendeteksi TruthVersion terbaru dari CDN...")
+    _log("info", "Detecting the latest TruthVersion from the CDN...")
     default_version = 10068510
     versions: dict[str, int] = {}
     path = Path("versions.json")
@@ -126,10 +126,10 @@ def get_latest_version(
             if cached_version is not None:
                 _log(
                     "warn",
-                    f"Gagal menghubungi server versi ({exc}). Menggunakan versi cache: {cached_version}",
+                    f"Unable to contact version server ({exc}). Using cached version: {cached_version}",
                 )
                 return cached_version
-            _log("warn", f"Probe versi gagal ({exc}); mencoba endpoint cadangan...")
+            _log("warn", f"Version probe failed ({exc}); trying fallback endpoint...")
             version = find_version_fallback(host)
 
     assert version is not None
@@ -138,5 +138,5 @@ def get_latest_version(
         path.write_text(json.dumps(versions, indent=2), encoding="utf-8")
     except OSError:
         pass
-    _log("success", f"TruthVersion aktif: {version}")
+    _log("success", f"Active TruthVersion: {version}")
     return version
