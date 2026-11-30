@@ -444,11 +444,11 @@ class Dataminer:
             return summary
 
         base_dir = active.resolve_output_dir()
-        _emit_stage(callbacks, f"Local Conversion ({len(discovered)} file)...")
+        _emit_stage(callbacks, f"Local Conversion ({len(discovered)} files)...")
         _emit_log(
             callbacks,
             "info",
-            f"Starting offline conversion for {len(discovered)} file lokal...",
+            f"Starting offline conversion for {len(discovered)} local files...",
         )
 
         for idx, file_path in enumerate(discovered, start=1):
@@ -598,12 +598,12 @@ class Dataminer:
 
         _emit_stage(
             callbacks,
-            f"Stage 1/2: Downloading {summary.total_targets} file (workers={workers})...",
+            f"Stage 1/2: Downloading {summary.total_targets} files (workers={workers})...",
         )
         _emit_log(
             callbacks,
             "info",
-            f"[Stage 1/2] Downloading {summary.total_targets} file "
+            f"[Stage 1/2] Downloading {summary.total_targets} files "
             f"(mode={settings.mode.value}, workers={workers})...",
         )
         done = 0
@@ -680,11 +680,11 @@ class Dataminer:
             return summary
 
         total_conv = len(ready_targets)
-        _emit_stage(callbacks, f"Stage 2/2: Conversion {total_conv} file...")
+        _emit_stage(callbacks, f"Stage 2/2: Conversion {total_conv} files...")
         _emit_log(
             callbacks,
             "info",
-            f"[Stage 2/2] Processing conversions for {total_conv} file...",
+            f"[Stage 2/2] Processing conversions for {total_conv} files...",
         )
         try:
             for idx, (kind, item) in enumerate(ready_targets, start=1):
