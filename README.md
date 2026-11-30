@@ -39,10 +39,10 @@ chmod +x run_gui.sh
 python -m pip install -r requirements.txt
 
 # Desktop GUI
-python pae_gui.py
+python kyouka_asset_explorer.py
 
 # Interactive terminal menu
-python priconne_asset_extractor.py --cli
+python kyouka_asset_explorer.py --cli
 ~~~
 
 ---
@@ -102,19 +102,19 @@ Only add artwork that you created or are authorized to redistribute. Preserve an
 
 ~~~bash
 # Download storydata bundles without conversion; skip matching local files
-python priconne_asset_extractor.py --manifest story --bundle storydata --mode skip --no-convert
+python kyouka_asset_explorer.py --manifest story --bundle storydata --mode skip --no-convert
 
 # Use literal matching and a dedicated output folder
-python priconne_asset_extractor.py --manifest bg --bundle still_unit_1001 --literal --output ./downloads --convert
+python kyouka_asset_explorer.py --manifest bg --bundle still_unit_1001 --literal --output ./downloads --convert
 
 # Retry failed downloads from the previous run
-python priconne_asset_extractor.py --retry-failed
+python kyouka_asset_explorer.py --retry-failed
 
 # Decode an asset path, Story ID, or Unit ID
-python priconne_asset_extractor.py --explain a/storydata_storydata_5001001.unity3d
+python kyouka_asset_explorer.py --explain a/storydata_storydata_5001001.unity3d
 ~~~
 
-Run **python priconne_asset_extractor.py --help** to see all command-line options.
+Run **python kyouka_asset_explorer.py --help** to see all command-line options.
 
 ---
 
