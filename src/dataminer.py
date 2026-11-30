@@ -267,7 +267,7 @@ class Dataminer:
         )
         preview = DataminePreview()
         try:
-            _emit_stage(callbacks, "Memeriksa daftar manifest...")
+            _emit_stage(callbacks, "Checking manifest list...")
             manifests = self.get_manifests(
                 manifest_filter,
                 literal=literal,
@@ -282,7 +282,7 @@ class Dataminer:
                 preview.matched_manifests.append(manifest.name)
                 _emit_stage(
                     callbacks,
-                    f"Membaca manifest ({idx}/{total_m}): {manifest.name}",
+                    f"Reading manifest ({idx}/{total_m}): {manifest.name}",
                 )
                 try:
                     if isinstance(manifest, Manifest):
@@ -303,7 +303,7 @@ class Dataminer:
                     _emit_log(
                         callbacks,
                         "warn",
-                        f"[WARN] Gagal membaca manifest {manifest.name}: {exc}",
+                        f"[WARN] Failed to read manifest {manifest.name}: {exc}",
                     )
         finally:
             dl.close()
@@ -367,7 +367,7 @@ class Dataminer:
         active = settings or self._settings
         records = self.load_failed_records()
         if not records:
-            _emit_log(callbacks, "info", "Tidak ada file gagal di failed_tasks.json.")
+            _emit_log(callbacks, "info", "No failed files were found in failed_tasks.json.")
             return DatamineSummary()
 
         base_dir = active.resolve_output_dir()
@@ -439,22 +439,22 @@ class Dataminer:
             _emit_log(
                 callbacks,
                 "warn",
-                "Tidak ditemukan file .unity3d, .awb, atau .usm di lokasi yang dipilih.",
+                "No .unity3d, .awb, or .usm files were found in the selected location.",
             )
             return summary
 
         base_dir = active.resolve_output_dir()
-        _emit_stage(callbacks, f"Konversi Lokal ({len(discovered)} file)...")
+        _emit_stage(callbacks, f"Local Conversion ({len(discovered)} file)...")
         _emit_log(
             callbacks,
             "info",
-            f"Memulai konversi offline untuk {len(discovered)} file lokal...",
+            f"Starting offline conversion for {len(discovered)} file lokal...",
         )
 
         for idx, file_path in enumerate(discovered, start=1):
             if cancel_event is not None and cancel_event.is_set():
                 summary.cancelled = True
-                _emit_log(callbacks, "warn", "Konversi dibatalkan oleh pengguna.")
+                _emit_log(callbacks, "warn", "Conversion cancelled by user.")
                 break
 
             ext = file_path.suffix.lower()
@@ -499,7 +499,7 @@ class Dataminer:
                         summary.skipped_convert += 1
             except Exception as exc:
                 summary.failed_converts += 1
-                err_msg = f"Convert gagal untuk {file_path.name}: {exc}"
+                err_msg = f"Conversion failed for {file_path.name}: {exc}"
                 summary.errors.append(err_msg)
                 _emit_log(callbacks, "error", f"[CONV-FAIL] {err_msg}")
 
@@ -538,7 +538,7 @@ class Dataminer:
         _emit_log(
             callbacks,
             "info",
-            f"Mengunduh dependensi Spine .cysp untuk Unit {unit_id} (pola: {bundle_regex})...",
+            f"Downloading Spine .cysp dependencies for Unit {unit_id} (pattern: {bundle_regex})...",
         )
         return self.datamine(
             manifest_filter="spine",
@@ -567,7 +567,7 @@ class Dataminer:
             total_targets=len(bundles) + len(sounds) + len(movies)
         )
         if summary.total_targets == 0:
-            _emit_log(callbacks, "warn", "Tidak ada file yang cocok dengan filter.")
+            _emit_log(callbacks, "warn", "No files matched the selected filter.")
             return summary
 
         targets: list[tuple[str, AssetBundle | SoundFile | MovieFile]] = (
@@ -598,12 +598,12 @@ class Dataminer:
 
         _emit_stage(
             callbacks,
-            f"Stage 1/2: Mengunduh {summary.total_targets} file (workers={workers})...",
+            f"Stage 1/2: Downloading {summary.total_targets} file (workers={workers})...",
         )
         _emit_log(
             callbacks,
             "info",
-            f"[Stage 1/2] Mengunduh {summary.total_targets} file "
+            f"[Stage 1/2] Downloading {summary.total_targets} file "
             f"(mode={settings.mode.value}, workers={workers})...",
         )
         done = 0
@@ -658,7 +658,7 @@ class Dataminer:
             _emit_log(
                 callbacks,
                 "warn",
-                "[!] Download dihentikan oleh pengguna (Ctrl+C). File sementara (.part) dibersihkan.",
+                "[!] Download cancelled by user (Ctrl+C). Temporary (.part) files were cleaned up.",
             )
         finally:
             dl.close()
@@ -666,7 +666,7 @@ class Dataminer:
 
         if summary.cancelled or (cancel_event is not None and cancel_event.is_set()):
             summary.cancelled = True
-            _emit_stage(callbacks, "Dibatalkan oleh pengguna.")
+            _emit_stage(callbacks, "Cancelled by user.")
             return summary
 
         if not settings.enable_convert or not ready_targets:
@@ -674,23 +674,23 @@ class Dataminer:
                 _emit_log(
                     callbacks,
                     "info",
-                    "[Stage 2/2] Konversi dimatikan di pengaturan awal (hanya download file mentah).",
+                    "[Stage 2/2] Conversion is disabled in settings (raw downloads only).",
                 )
-            _emit_stage(callbacks, "Selesai.")
+            _emit_stage(callbacks, "Completed.")
             return summary
 
         total_conv = len(ready_targets)
-        _emit_stage(callbacks, f"Stage 2/2: Konversi {total_conv} file...")
+        _emit_stage(callbacks, f"Stage 2/2: Conversion {total_conv} file...")
         _emit_log(
             callbacks,
             "info",
-            f"[Stage 2/2] Memproses konversi untuk {total_conv} file...",
+            f"[Stage 2/2] Processing conversions for {total_conv} file...",
         )
         try:
             for idx, (kind, item) in enumerate(ready_targets, start=1):
                 if cancel_event is not None and cancel_event.is_set():
                     summary.cancelled = True
-                    _emit_log(callbacks, "warn", "[!] Konversi dihentikan oleh pengguna.")
+                    _emit_log(callbacks, "warn", "[!] Conversion cancelled by user.")
                     break
                 try:
                     if kind == "asset_bundle" and isinstance(item, AssetBundle):
@@ -730,7 +730,7 @@ class Dataminer:
                             summary.skipped_convert += 1
                 except Exception as exc:
                     summary.failed_converts += 1
-                    err_msg = f"[{idx}/{total_conv}] Convert gagal untuk {item.name}: {exc}"
+                    err_msg = f"[{idx}/{total_conv}] Conversion failed for {item.name}: {exc}"
                     summary.errors.append(err_msg)
                     _emit_log(callbacks, "error", f"  [CONV-FAIL] {err_msg}")
 
@@ -740,10 +740,10 @@ class Dataminer:
         except KeyboardInterrupt:
             summary.cancelled = True
             _emit_log(
-                callbacks, "warn", "[!] Konversi dihentikan oleh pengguna (Ctrl+C)."
+                callbacks, "warn", "[!] Conversion cancelled by user (Ctrl+C)."
             )
 
-        _emit_stage(callbacks, "Selesai." if not summary.cancelled else "Dibatalkan.")
+        _emit_stage(callbacks, "Completed." if not summary.cancelled else "Cancelled.")
         return summary
 
     @staticmethod
@@ -833,7 +833,7 @@ class Dataminer:
     ) -> Path | None:
         buffer = self.cysp2skel.get_skeleton_buffer(unit_id)
         if buffer is None:
-            err = self.cysp2skel.last_error or f"Tidak dapat menemukan data untuk unit_id={unit_id}"
+            err = self.cysp2skel.last_error or f"Unable to find data for unit_id={unit_id}"
             if on_log:
                 on_log("error", err)
             else:
