@@ -5,7 +5,7 @@ src/glossary.py
 ===============
 Developer Codename Glossary and Identifier Decoder for Princess Connect! Re:Dive.
 
-Translates internal Cygames asset prefixes, SQLite table codenames, PAE manifest
+Translates internal Cygames asset prefixes, SQLite table codenames, Kyouka Asset Explorer manifest
 names, and numeric Story/Unit IDs into clear, human-readable explanations.
 """
 
