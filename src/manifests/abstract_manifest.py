@@ -1,10 +1,12 @@
+from __future__ import annotations
+
 from abc import ABCMeta, abstractmethod
 from pathlib import Path
 from typing import Generic, TypeVar
-from urllib.request import urlretrieve
 
 from ..abc import AbstractFile
-from ..config import Config, ManifestType
+from ..config import Config, DownloadMode, ManifestType
+from ..downloader import DownloadStatus, RobustDownloader
 from ..files import FileContainer
 from ..protocols import Downloadable, File, Readable
 
@@ -19,7 +21,7 @@ class AbstractManifest(
     Generic[T],
     metaclass=ABCMeta,
 ):
-    __slots__ = ("_version",)
+    __slots__ = ("_version", "_downloader", "_download_mode")
 
     def __init__(
         self,
@@ -27,10 +29,13 @@ class AbstractManifest(
         version: int,
         type_: ManifestType,
         size: int = 0,
+        downloader: RobustDownloader | None = None,
     ) -> None:
         AbstractFile.__init__(self, path, type_, size)
         self._version: int = version
         self._files: list[T] | None = None
+        self._downloader: RobustDownloader | None = downloader
+        self._download_mode: DownloadMode | None = None
 
     @property
     def name(self) -> str:
@@ -55,14 +60,39 @@ class AbstractManifest(
             self._files = self._read()
         return self._files
 
+    def bind_downloader(
+        self,
+        downloader: RobustDownloader | None,
+        mode: DownloadMode | None = None,
+    ) -> None:
+        self._downloader = downloader
+        self._download_mode = mode
+
     @abstractmethod
     def _read(self) -> list[T]:
         ...
 
-    def download(self) -> None:
-        if self.path.exists():
-            if self.path.stat().st_size == self.size:
-                return
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        urlretrieve(self.url, self.path)
-        print(f"DL {self.url} -> {self.path.absolute()}")
+    def download(
+        self,
+        downloader: RobustDownloader | None = None,
+        *,
+        mode: DownloadMode | None = None,
+        quiet: bool = False,
+    ) -> DownloadStatus:
+        active_dl = downloader or self._downloader
+        owns_dl = active_dl is None
+        dl = active_dl or RobustDownloader()
+        active_mode = mode or self._download_mode
+        # Top-level manifests (size == 0) should refresh when redownload is requested
+        # or if not yet present; sub-manifests with exact size verify against manifest size.
+        try:
+            return dl.download(
+                self.url,
+                self.path,
+                expected_size=self.size,
+                mode=active_mode,
+                quiet=quiet,
+            )
+        finally:
+            if owns_dl:
+                dl.close()
