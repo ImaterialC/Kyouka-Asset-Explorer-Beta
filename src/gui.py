@@ -1554,7 +1554,7 @@ class KyoukaAssetExplorerApp:
                 + [m.name for m in preview.movies[:4]]
             )[:6]
             if samples:
-                lines.append("\nContoh file:")
+                lines.append("\nSample files:")
                 for s_name in samples:
                     lines.append(f"  * {s_name}")
 
@@ -1747,10 +1747,10 @@ class KyoukaAssetExplorerApp:
         pattern = "|".join(f"^{m.name}$" for m in selected)
         names = ", ".join(m.name for m in selected[:5])
         if len(selected) > 5:
-            names += f" (+{len(selected) - 5} lainnya)"
+            names += f" (+{len(selected) - 5} more)"
         if not messagebox.askyesno(
             "Konfirmasi Download",
-            f"Download seluruh isi dari {len(selected)} manifest terpilih?\n({names})",
+            f"Download the full contents of {len(selected)} selected manifests?\n({names})",
         ):
             return
         run_settings = replace(self.settings)
@@ -1839,7 +1839,7 @@ class KyoukaAssetExplorerApp:
     # ------------------------------------------------------------------
     def _run_decoder(self) -> None:
         target = self.decode_input_var.get().strip()
-        lines = explain_asset_name(target) if target else ["Masukkan path aset atau ID numerik."]
+        lines = explain_asset_name(target) if target else ["Enter an asset path or numeric ID."]
         self.decode_output.configure(state="normal")
         self.decode_output.delete("1.0", "end")
         self.decode_output.insert("1.0", "\n".join(f"• {line}" for line in lines))
@@ -1872,7 +1872,7 @@ class KyoukaAssetExplorerApp:
                     rec.get("error", ""),
                 ),
             )
-        self.failed_count_var.set(f"{len(records)} file gagal")
+        self.failed_count_var.set(f"{len(records)} failed files")
 
     def _clear_failed_list(self) -> None:
         Dataminer.clear_failed_records()
@@ -1901,7 +1901,7 @@ class KyoukaAssetExplorerApp:
         if uid.isdigit() and len(uid) == 6:
             self.spine_hint_var.set(f"Info Unit: {decode_unit_id(uid)}")
         else:
-            self.spine_hint_var.set("Masukkan 6 digit angka Unit ID (contoh: 100111 untuk Hiyori).")
+            self.spine_hint_var.set("Enter a 6-digit Unit ID (for example, 100111 for Hiyori).")
 
     def _validate_spine_uid(self) -> int | None:
         uid = self.spine_unit_var.get().strip()
