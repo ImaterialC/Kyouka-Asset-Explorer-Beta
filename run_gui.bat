@@ -98,7 +98,7 @@ echo.
 
 :launch_app
 echo [INFO] Launching Kyouka Asset Explorer GUI...
-!PY_CMD! pae_gui.py
+!PY_CMD! kyouka_asset_explorer.py --gui
 set "APP_EXIT=!ERRORLEVEL!"
 if not "!APP_EXIT!"=="0" (
     echo.
