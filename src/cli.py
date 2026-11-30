@@ -34,7 +34,7 @@ PRESETS: list[dict[str, str]] = [
         "desc": "ADV story dialogue scripts (a primary target for translation).",
     },
     {
-        "label": "Story Event Bulanan (hatsune)",
+        "label": "Story Event Assets (hatsune)",
         "manifest_filter": "hatsune",
         "assetbundle_filter": "",
         "file_filter": "",
@@ -42,7 +42,7 @@ PRESETS: list[dict[str, str]] = [
         "desc": "Monthly Story Event assets (Cygames codename: hatsune).",
     },
     {
-        "label": "Side Stories / Arsip Event Permanen (shiori)",
+        "label": "Side Stories / Permanent Event Archive (shiori)",
         "manifest_filter": "shiori",
         "assetbundle_filter": "",
         "file_filter": "",
@@ -50,7 +50,7 @@ PRESETS: list[dict[str, str]] = [
         "desc": "Permanent Side Story archive assets (Cygames codename: shiori).",
     },
     {
-        "label": "Ilustrasi CG Story & Bond (still)",
+        "label": "Story & Bond CG Illustrations (still)",
         "manifest_filter": "bg",
         "assetbundle_filter": "still",
         "file_filter": "",
@@ -58,7 +58,7 @@ PRESETS: list[dict[str, str]] = [
         "desc": "Full-screen CG illustrations for story and character bond episodes.",
     },
     {
-        "label": "Background Cerita & Menu (bg)",
+        "label": "Story & Menu Backgrounds (bg)",
         "manifest_filter": "bg",
         "assetbundle_filter": "",
         "file_filter": "",
@@ -106,7 +106,7 @@ PRESETS: list[dict[str, str]] = [
         "desc": "2D chibi skeletal animation assets (.cysp/.atlas/.png) for battles and the Guildhouse.",
     },
     {
-        "label": "Guildhouse / Furnitur (room) & MyPage (mypage)",
+        "label": "Guildhouse / Furniture (room) & MyPage (mypage)",
         "manifest_filter": r"room|mypage",
         "assetbundle_filter": "",
         "file_filter": "",
@@ -114,7 +114,7 @@ PRESETS: list[dict[str, str]] = [
         "desc": "Guildhouse (room) and Home screen (mypage) assets.",
     },
     {
-        "label": "Filter Kustom (isi regex sendiri)",
+        "label": "Custom Filters (enter your own regex)",
         "manifest_filter": "__CUSTOM__",
         "assetbundle_filter": "",
         "file_filter": "",
@@ -184,7 +184,7 @@ def _print_settings_banner(settings: RuntimeSettings) -> None:
     print(f"  Existing File Mode : {mode_desc}")
     print(f"  Converter      : {conv_desc}")
     print(
-        f"  Stabilitas     : workers={settings.max_workers}, "
+        f"  Stability       : workers={settings.max_workers}, "
         f"timeout={settings.connect_timeout}s/{settings.read_timeout}s, "
         f"retry={settings.max_retries}x"
     )
@@ -222,12 +222,12 @@ def configure_settings_wizard(settings: RuntimeSettings) -> RuntimeSettings:
         vgm_ok = settings.resolve_vgmstream_path() is not None
         usm_ok = settings.resolve_usmtoolkit_path() is not None
         settings.convert_images = _ask_yes_no(
-            f"      - Convert Gambar Unity (.unity3d -> {settings.image_format})?",
+            f"      - Convert Unity Images (.unity3d -> {settings.image_format})?",
             settings.convert_images,
         )
         if settings.convert_images:
             fmt = (
-                input(f"        Format gambar (.png / .webp) [{settings.image_format}]: ").strip()
+                input(f"        Image format (.png / .webp) [{settings.image_format}]: ").strip()
                 or settings.image_format
             )
             if not fmt.startswith("."):
