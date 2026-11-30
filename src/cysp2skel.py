@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import struct
 from io import BufferedReader, BytesIO, RawIOBase
 from pathlib import Path
@@ -11,7 +13,7 @@ class Cysp2Skel:
     _default_base_animation_count: int = 0
     _default_animation_count_index: int = 0
 
-    _unit_class_data: dict[str, str] | None = None
+    _unit_class_data: dict[str, dict[str, str]] | None = None
 
     __slots__ = (
         "_cysp_dir",
@@ -61,9 +63,9 @@ class Cysp2Skel:
             except FileNotFoundError as e:
                 print(f"Ignoring {e}")
         base.seek(self._current_animation_count_index)
-        base.write(bytes([self._current_base_animation_count]))
+        base.write(bytes([self._current_base_animation_count & 0xFF]))
         base.seek(0)
-        return base
+        return cast(RawIOBase, base)
 
     def get_default_base(self) -> BufferedReader:
         if Cysp2Skel._default_base is not None:
@@ -80,7 +82,7 @@ class Cysp2Skel:
 
         return Cysp2Skel._default_base
 
-    def get_unit_data(self) -> dict[str | dict[str | str]]:
+    def get_unit_data(self) -> dict[str, dict[str, str]]:
         unit_data = self.mdb.c.execute(
             "select unit_id,prefab_id,prefab_id_battle,motion_type from unit_data"
         ).fetchall()
@@ -108,7 +110,7 @@ class Cysp2Skel:
         return enemy_data_dict | unit_data_dict
 
     @property
-    def unit_data(self) -> dict:
+    def unit_data(self) -> dict[str, dict[str, str]]:
         if Cysp2Skel._unit_class_data is None:
             Cysp2Skel._unit_class_data = self.get_unit_data()
         return Cysp2Skel._unit_class_data
@@ -116,34 +118,43 @@ class Cysp2Skel:
     def get_skeleton_buffer(self, unit_id: int) -> BufferedReader | None:
         base_unit_id = str(unit_id // 100) + "01"
 
-        if (unit := self.unit_data.get(base_unit_id)) is None:
-            for unit in self.unit_data.values():
-                if unit.get("prefab_id") == base_unit_id:
-                    break
-                if unit.get("prefab_id_battle") == base_unit_id:
+        unit = self.unit_data.get(base_unit_id)
+        if unit is None:
+            for candidate in self.unit_data.values():
+                if (
+                    candidate.get("prefab_id") == base_unit_id
+                    or candidate.get("prefab_id_battle") == base_unit_id
+                ):
+                    unit = candidate
                     break
 
-        motion_type: str = unit.get("motion_type")
+        if unit is None:
+            return None
 
+        motion_type = unit.get("motion_type")
         if motion_type is None:
             return None
+
         if motion_type == "0":
             motion_type = base_unit_id
-            self._current_base = self._get_base(base_unit_id)
+            self._current_base = BufferedReader(self._get_base(base_unit_id))
         else:
             self._current_base = self.get_default_base()
 
         chara_class: str = motion_type.rjust(2, "0")
-        files: list[str] = []
-        files.append(f"{chara_class}_COMMON_BATTLE.cysp")
-        # files.append(f"{chara_class}_LOADING.cysp")
-        files.append(f"{unit.get('prefab_id')}_BATTLE.cysp")
+        files: list[str] = [
+            f"{chara_class}_COMMON_BATTLE.cysp",
+            f"{unit.get('prefab_id')}_BATTLE.cysp",
+        ]
         paths: list[Path] = [self._cysp_dir / file for file in files]
 
         skel = BytesIO()
         skel.write(self._current_base.read())
         class_animation_count = 0
         for file in paths:
+            if not file.exists():
+                print(f"[WARN] Missing required cysp file: {file}")
+                return None
             with file.open("rb") as f:
                 f.seek(12)
                 count = _read_varint(f)
@@ -152,7 +163,7 @@ class Cysp2Skel:
                 class_animation_count += count
         skel.seek(self._current_animation_count_index)
         anim_count = self._current_base_animation_count + class_animation_count
-        skel.write(bytes([anim_count]))
+        skel.write(bytes([anim_count & 0xFF]))
         skel.seek(0)
         return BufferedReader(cast(RawIOBase, skel))
 
@@ -164,8 +175,7 @@ def int32(x: int) -> int:
         x = 0x100000000 - x
         if x < 2147483648:
             return -x
-        else:
-            return -2147483648
+        return -2147483648
     return x
 
 

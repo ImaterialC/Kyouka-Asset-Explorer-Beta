@@ -116,42 +116,44 @@ class CommandId(Enum):
     SEASONAL_REWARD = 108
     MINI_GAME = 109
     MAX = 110
-    UNKNOWN = 112  # todo: find the actual name
+    UNKNOWN = 112  # fallback for newer/unknown command IDs
 
 
 def deserialize_command(data) -> tuple[CommandId, list[str]]:
     index = data[0]
-    args = []
-    if len(data) > 1:
-        args = data[1:]
-    array = []
+    args = data[1:] if len(data) > 1 else []
+    array: list[str] = []
     for arg in args:
-        array2 = []
-        for byte in arg:
-            if byte > 127:
-                array2.append(255 - byte)
-            else:
-                array2.append(byte)
-        str_ = base64.b64decode(bytearray(array2))
-        array.append(str_.decode())
-    return (CommandId(index), array)
+        array2 = bytearray(255 - byte if byte > 127 else byte for byte in arg)
+        try:
+            str_ = base64.b64decode(array2)
+            array.append(str_.decode("utf-8", errors="replace"))
+        except Exception:
+            array.append(bytes(array2).decode("utf-8", errors="replace"))
+
+    try:
+        cmd_id = CommandId(index)
+    except ValueError:
+        cmd_id = CommandId.UNKNOWN
+    return (cmd_id, array)
 
 
 def deserialize_story_raw(bytes_: bytes) -> list[tuple[CommandId, list[str]]]:
-    commands = []
+    commands: list[tuple[CommandId, list[str]]] = []
     fs = 0
-    raw_commands = []
+    raw_commands: list[list[bytes | int]] = []
+    total_len = len(bytes_)
     i = 2
-    while i < len(bytes_):
+    while i < total_len and fs + 2 <= total_len:
         args: list[bytes | int] = []
         index = int(unpack(">H", bytes_[fs : fs + 2])[0])
         fs += 2
         args.append(index)
         num = i
-        while True:
+        while fs + 4 <= total_len:
             length = int(unpack(">l", bytes_[fs : fs + 4])[0])
             fs += 4
-            if length == 0:
+            if length <= 0 or fs + length > total_len:
                 break
             array = bytes_[fs : fs + length]
             fs += length
@@ -171,31 +173,42 @@ def deserialize_story(bytes_: bytes) -> dict:
     story: dict[int, dict] = {}
     num = 0
     story[num] = {}
-    block: dict[str, str | tuple | dict] = story[num]
+    block: dict[str, str | tuple | dict | list] = story[num]
     for command_id, args in commands:
         match command_id:
             case CommandId.PRINT:
-                cmd = block.setdefault(command_id.name.lower(), {})
-                cmd.setdefault("name", args[0])
-                cmd["text"] = (cmd.get("text") or "") + clean_text(args[1])
+                if len(args) >= 2:
+                    cmd = block.setdefault(command_id.name.lower(), {})
+                    if isinstance(cmd, dict):
+                        cmd.setdefault("name", args[0])
+                        cmd["text"] = (cmd.get("text") or "") + clean_text(args[1])
             case CommandId.CHOICE:
-                block.setdefault(command_id.name.lower(), [])
-                block[command_id.name.lower()].append(
-                    {
-                        "text": args[0],
-                        "tag": args[1],
-                    }
-                )
+                if len(args) >= 2:
+                    choices = block.setdefault(command_id.name.lower(), [])
+                    if isinstance(choices, list):
+                        choices.append(
+                            {
+                                "text": args[0],
+                                "tag": args[1],
+                            }
+                        )
             case CommandId.BUSTUP:
                 num += 1
                 block = story.setdefault(num, {})
             case CommandId.TAG:
-                story.setdefault(num + 1, {})
-                story[num + 1][command_id.name.lower()] = args[0]
-            case CommandId.TITLE | CommandId.SITUATION | CommandId.OUTLINE | CommandId.VO | CommandId.GOTO:
-                if len(args) == 1:
-                    args = args[0]
-                block[command_id.name.lower()] = args
+                if args:
+                    story.setdefault(num + 1, {})
+                    story[num + 1][command_id.name.lower()] = args[0]
+            case (
+                CommandId.TITLE
+                | CommandId.SITUATION
+                | CommandId.OUTLINE
+                | CommandId.VO
+                | CommandId.GOTO
+            ):
+                if args:
+                    val: str | list[str] = args[0] if len(args) == 1 else args
+                    block[command_id.name.lower()] = val
     return story
 
 

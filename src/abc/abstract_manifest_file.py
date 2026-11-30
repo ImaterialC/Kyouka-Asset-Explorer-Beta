@@ -1,9 +1,11 @@
+from __future__ import annotations
+
 from abc import ABCMeta
 from pathlib import Path
 from typing import Generic, TypeVar
-from urllib.request import urlretrieve
 
-from ..config import Config, ManifestType
+from ..config import Config, DownloadMode, ManifestType
+from ..downloader import DownloadStatus, RobustDownloader
 from ..protocols import Downloadable
 from .abstract_file import AbstractFile
 
@@ -29,18 +31,35 @@ class AbstractManifestFile(
         self._version = version
 
     @property
+    def hash(self) -> str:
+        return self._hash
+
+    @property
     def url(self) -> str:
-        if type(self._type) == ManifestType:
-            endpoint = f"{self._type.value % (self._version,self.name)}"
+        if isinstance(self._type, ManifestType):
+            endpoint = f"{self._type.value % (self._version, self.name)}"
         else:
             endpoint = f"{self._type.value}/{self._hash[:2]}/{self._hash}"
 
         return f"https://{Config.host.value}/{endpoint}"
 
-    def download(self) -> None:
-        if self.path.exists():
-            if self.path.stat().st_size == self.size:
-                return
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        urlretrieve(self.url, self.path)
-        print(f"DL {self.url} -> {self.path.absolute()}")
+    def download(
+        self,
+        downloader: RobustDownloader | None = None,
+        *,
+        mode: DownloadMode | None = None,
+        quiet: bool = False,
+    ) -> DownloadStatus:
+        owns_downloader = downloader is None
+        dl = downloader or RobustDownloader()
+        try:
+            return dl.download(
+                self.url,
+                self.path,
+                expected_size=self.size,
+                mode=mode,
+                quiet=quiet,
+            )
+        finally:
+            if owns_downloader:
+                dl.close()
