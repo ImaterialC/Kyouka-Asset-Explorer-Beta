@@ -3,7 +3,7 @@
 """
 pae_gui.py
 ==========
-Dedicated desktop GUI launcher for Princess Connect! Re:Dive Asset Extractor.
+Dedicated desktop GUI launcher for Kyouka Asset Explorer Beta.
 Double-click `run_gui.bat` (Windows) or run `python pae_gui.py`.
 
 Note: Only `requests` is strictly required to open the GUI. If `UnityPy` is
@@ -45,14 +45,14 @@ def main() -> None:
     missing = _check_core_dependencies()
     if missing:
         msg = (
-            "Dependensi Python inti berikut belum terpasang: "
+            "The following required Python packages are missing: "
             + ", ".join(missing)
-            + "\n\nJalankan perintah berikut di terminal:\n"
+            + "\n\nRun the following command in a terminal:\n"
             + "    python -m pip install requests Pillow\n\n"
-            + "Untuk ekstraksi .unity3d, disarankan memakai Python 3.12 atau 3.13 "
+            + "For .unity3d extraction, Python 3.12 or 3.13 is recommended "
             + "lalu klik dua kali 'run_gui.bat'."
         )
-        _show_error_dialog("Dependensi Belum Terpasang — PAE Studio", msg)
+        _show_error_dialog("Missing Dependencies — Kyouka Asset Explorer", msg)
         sys.exit(1)
 
     try:
@@ -62,8 +62,8 @@ def main() -> None:
     except Exception:
         err_trace = traceback.format_exc()
         _show_error_dialog(
-            "Error Menjalankan PAE Studio",
-            "Terjadi kesalahan saat membuka PAE Studio GUI:\n\n" + err_trace,
+            "Kyouka Asset Explorer Startup Error",
+            "An error occurred while opening the Kyouka Asset Explorer GUI:\n\n" + err_trace,
         )
         sys.exit(1)
 
