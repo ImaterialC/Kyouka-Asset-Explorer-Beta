@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import subprocess
+import sys
 from pathlib import Path
+from typing import Callable
 
 from ..abc import AbstractManifestFile
 from ..config import AssetType, Config, RuntimeSettings
@@ -9,24 +11,60 @@ from ..downloader import RobustDownloader
 from ..protocols import Extractable
 
 
+def _subprocess_creationflags() -> int:
+    if sys.platform == "win32":
+        return int(getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    return 0
+
+
 class MovieFile(AbstractManifestFile, Extractable):
-    def __init__(self, path: Path | str, hash_: str, size: int = 0) -> None:
+    def __init__(
+        self,
+        path: Path | str,
+        hash_: str = "",
+        size: int = 0,
+        *,
+        base_dir: Path | None = None,
+        local_path: Path | None = None,
+    ) -> None:
         super().__init__(path, hash_, AssetType.MOVIE, size)
+        self._base_dir: Path = base_dir if base_dir is not None else Path(".")
+        self._local_override: Path | None = local_path
+
+    @classmethod
+    def from_local(cls, file_path: Path | str) -> "MovieFile":
+        p = Path(file_path)
+        size = p.stat().st_size if p.exists() else 0
+        return cls(p.name, "", size, local_path=p)
+
+    @property
+    def path(self) -> Path:
+        if self._local_override is not None:
+            return self._local_override
+        return self._base_dir / self._path
 
     def convert(
         self,
         *,
         overwrite: bool | None = None,
         settings: RuntimeSettings | None = None,
+        on_log: Callable[[str, str], None] | None = None,
     ) -> str:
         """Convert downloaded .usm video into .mp4 using UsmToolkit (opt-in)."""
         if settings is not None and not settings.should_convert_video:
             return "skipped"
 
         if not self.path.exists():
-            raise FileNotFoundError(f"Movie file not found: {self.path}")
+            raise FileNotFoundError(f"Video file tidak ditemukan: {self.path}")
 
-        extract_path = self.path.parent.parent / (self.path.stem + ".mp4")
+        extract_dir = (
+            self.path.parent.parent
+            if self.path.parent.name.lower() == "usm"
+            else self.path.parent
+        )
+        extract_dir.mkdir(parents=True, exist_ok=True)
+        extract_path = extract_dir / (self.path.stem + ".mp4")
+
         should_overwrite = (
             overwrite
             if overwrite is not None
@@ -35,12 +73,20 @@ class MovieFile(AbstractManifestFile, Extractable):
         if not should_overwrite and extract_path.exists():
             return "skipped"
 
-        usmtoolkit = Config.usmtoolkit_path.resolve()
-        if not usmtoolkit.exists():
-            print(
-                f"[WARN] UsmToolkit tidak ditemukan di '{usmtoolkit}'. "
+        usmtoolkit = (
+            settings.resolve_usmtoolkit_path()
+            if settings is not None
+            else (Config.usmtoolkit_path.resolve() if Config.usmtoolkit_path.exists() else None)
+        )
+        if usmtoolkit is None or not usmtoolkit.exists():
+            msg = (
+                "UsmToolkit tidak ditemukan. "
                 "Konversi video dilewati (file mentah .usm tetap tersimpan)."
             )
+            if on_log:
+                on_log("warn", msg)
+            else:
+                print(f"[WARN] {msg}")
             return "skipped"
 
         timeout = settings.converter_timeout if settings is not None else 180
@@ -50,7 +96,7 @@ class MovieFile(AbstractManifestFile, Extractable):
             "-c",
             str(self.path.resolve()),
             "-o",
-            str(extract_path.parent.resolve()),
+            str(extract_dir.resolve()),
         ]
         proc = subprocess.run(
             cmd,
@@ -59,14 +105,19 @@ class MovieFile(AbstractManifestFile, Extractable):
             text=True,
             timeout=timeout,
             check=False,
+            creationflags=_subprocess_creationflags(),
         )
         if proc.returncode != 0:
             err = (proc.stderr or proc.stdout or "").strip()
             raise RuntimeError(
-                f"UsmToolkit failed (code {proc.returncode}) for {self.name}: {err}"
+                f"UsmToolkit gagal (code {proc.returncode}) untuk {self.name}: {err}"
             )
 
-        print(f"EX {self.name} -> {extract_path.absolute()}")
+        msg = f"EX {self.name} -> {extract_path.absolute()}"
+        if on_log:
+            on_log("success", msg)
+        else:
+            print(msg)
         return "converted"
 
     def extract(
@@ -75,6 +126,7 @@ class MovieFile(AbstractManifestFile, Extractable):
         downloader: RobustDownloader | None = None,
         settings: RuntimeSettings | None = None,
     ) -> str:
-        mode = settings.mode if settings is not None else None
-        self.download(downloader=downloader, mode=mode)
+        if self._local_override is None:
+            mode = settings.mode if settings is not None else None
+            self.download(downloader=downloader, mode=mode)
         return self.convert(settings=settings)

@@ -4,7 +4,7 @@ import os
 import threading
 import time
 from pathlib import Path
-from typing import Literal
+from typing import Callable, Literal
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -30,12 +30,19 @@ class RobustDownloader:
     - Streaming writes to a temporary `.part` file followed by atomic `os.replace`.
     - Exact size verification against manifest size when known.
     - Configurable skip vs. redownload policies.
-    - Thread-safe cancellation via `cancel()`.
+    - Thread-safe cancellation via shared `cancel_event` or `cancel()`.
     """
 
-    def __init__(self, settings: RuntimeSettings | None = None) -> None:
+    def __init__(
+        self,
+        settings: RuntimeSettings | None = None,
+        *,
+        cancel_event: threading.Event | None = None,
+        on_log: Callable[[str, str], None] | None = None,
+    ) -> None:
         self.settings = settings or RuntimeSettings()
-        self._cancel_event = threading.Event()
+        self._cancel_event = cancel_event or threading.Event()
+        self._on_log = on_log
         self._session = self._build_session()
 
     def _build_session(self) -> requests.Session:
@@ -58,7 +65,7 @@ class RobustDownloader:
         )
         session.mount("http://", adapter)
         session.mount("https://", adapter)
-        session.headers.update({"User-Agent": "PAE-Downloader/2.0"})
+        session.headers.update({"User-Agent": "PAE-Downloader/2.1"})
         return session
 
     def cancel(self) -> None:
@@ -90,7 +97,6 @@ class RobustDownloader:
             return False
         if active_mode == DownloadMode.SKIP_ANY:
             return True
-        # DownloadMode.SKIP: verify manifest byte size if available
         if expected_size > 0:
             return local_size == expected_size
         return True
@@ -144,7 +150,11 @@ class RobustDownloader:
 
                 os.replace(part_path, dest)
                 if not quiet:
-                    print(f"DL {url} -> {dest.absolute()}")
+                    msg = f"DL {url} -> {dest.absolute()}"
+                    if self._on_log:
+                        self._on_log("info", msg)
+                    else:
+                        print(msg)
                 return "downloaded"
 
             except DownloadCancelledError:
@@ -155,7 +165,14 @@ class RobustDownloader:
                 last_exc = exc
                 if attempt < attempts:
                     sleep_s = min(10.0, 1.5 * attempt)
-                    time.sleep(sleep_s)
+                    # Sleep in short slices so cancellation responds quickly
+                    waited = 0.0
+                    while waited < sleep_s:
+                        if self._cancel_event.is_set():
+                            raise DownloadCancelledError("Download cancelled by user.")
+                        step = min(0.25, sleep_s - waited)
+                        time.sleep(step)
+                        waited += step
 
         assert last_exc is not None
         raise last_exc
