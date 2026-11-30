@@ -47,7 +47,7 @@ if not "!PY_CMD!"=="" goto :found_python
 
 echo [ERROR] Python 3 was not found on PATH!
 echo Please install Python 3.12 or 3.13 from https://www.python.org/downloads/
-echo Make sure to check "Add Python to PATH" saat instalasi.
+echo Make sure to check "Add Python to PATH" during installation.
 pause
 exit /b 1
 
