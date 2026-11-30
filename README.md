@@ -6,10 +6,15 @@ Tool desktop (**GUI** + **CLI**) untuk mengunduh, menjelajahi manifest CDN, meng
 
 ## Cara Menjalankan (1 Klik — Paling Mudah)
 
+### Persyaratan Python (Penting!)
+* **Disarankan: Python 3.12 atau 3.13** ([python.org](https://www.python.org/downloads/) — centang **Add Python to PATH** saat instalasi).
+* **Catatan untuk pengguna Python 3.15+:** Paket `UnityPy` dan `lz4` belum menyediakan *prebuilt wheel* Windows untuk Python 3.15, sehingga `pip` akan mencoba mengompilasi ekstensi C++ (butuh *Microsoft C++ Build Tools*).
+  * Jika Anda memiliki **Python 3.12/3.13** terpasang di samping 3.15, `run_gui.bat` akan **otomatis memilih Python 3.12/3.13**.
+  * Jika hanya ada Python 3.15, `run_gui.bat` tetap membuka **PAE Studio GUI** dalam mode *Download Mentah + Browser Manifest + Glosarium + Konverter Audio/Video*.
+
 ### Windows
-1. Pastikan **Python 3.10+** sudah terpasang ([python.org](https://www.python.org/downloads/) — centang **Add Python to PATH** saat instalasi).
-2. **Klik dua kali `run_gui.bat`**.
-   - Script otomatis mengecek & memasang dependensi dari `requirements.txt`, lalu langsung membuka jendela **PAE Studio GUI**.
+1. **Klik dua kali `run_gui.bat`**.
+   - Script otomatis memilih versi Python yang kompatibel, memasang dependensi, lalu membuka jendela **PAE Studio GUI**.
    - *(Opsional)* Klik dua kali `run_cli.bat` jika ingin memakai menu terminal.
 
 ### Linux / macOS
