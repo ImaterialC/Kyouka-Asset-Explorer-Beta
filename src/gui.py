@@ -3,7 +3,7 @@
 """
 src/gui.py
 ==========
-Modern desktop GUI ("PAE Studio") for Princess Connect! Re:Dive Asset Extractor.
+Kyouka Asset Explorer Beta desktop GUI for Princess Connect! Re:Dive assets.
 Built on Python's built-in Tkinter/ttk so it works out-of-the-box without heavy
 extra GUI dependencies, while remaining non-blocking via background worker threads.
 """
@@ -1068,7 +1068,7 @@ class KyoukaAssetExplorerApp:
         ).grid(row=3, column=0, columnspan=2, sticky="w", pady=(12, 0))
 
     # ------------------------------------------------------------------
-    # Tab 7: Settings (pae_config.json)
+    # Tab 7: Settings (kyouka_config.json)
     # ------------------------------------------------------------------
     def _build_tab_settings(self) -> None:
         tab = ttk.Frame(self.notebook, padding=10)
