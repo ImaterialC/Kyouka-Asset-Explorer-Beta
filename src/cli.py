@@ -418,7 +418,7 @@ def _browse_manifests_menu(dm: Dataminer, settings: RuntimeSettings) -> None:
         desc = explain_manifest_name(manifest.name)
         print(f"  [{idx:>3}] {manifest.name:<34} | {desc}")
 
-    pick = input("\nChoose a number manifest untuk di-download (atau 0 untuk batal): ").strip()
+    pick = input("\nChoose a manifest number to download (or 0 to cancel): ").strip()
     if not pick.isdigit() or int(pick) == 0:
         return
     pos = int(pick) - 1
@@ -519,7 +519,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--mode",
         choices=[m.value for m in DownloadMode],
-        help="Existing file handling mode: skip, skip_any, atau redownload",
+        help="Existing file handling mode: skip, skip_any, or redownload",
     )
     parser.add_argument(
         "--convert",
@@ -614,7 +614,7 @@ def run_interactive() -> None:
         retry_badge = f" ({failed_count} files)" if failed_count else ""
 
         print("  [1] Quick Download with Presets (CDN Glossary)")
-        print("  [2] Jelajahi Manifest List CDN (dengan Penjelasan)")
+        print("  [2] Browse CDN Manifest List (with Descriptions)")
         print("  [3] Configure Settings (Skip/Redownload, Conversion, Stability)")
         print("  [4] Open the Cygames Asset Glossary & Decoder")
         print(f"  [5] Retry Previously Failed Files{retry_badge}")
