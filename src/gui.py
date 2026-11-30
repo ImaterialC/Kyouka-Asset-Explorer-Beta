@@ -559,7 +559,7 @@ class KyoukaAssetExplorerApp:
         self.preset_tree.bind("<<TreeviewSelect>>", self._on_preset_selected)
 
         self.preset_desc_var = tk.StringVar(
-            value="Klik salah satu preset di atas untuk mengisi filter secara otomatis."
+            value="Select a preset above to populate the filters automatically."
         )
         ttk.Label(
             left,
@@ -586,9 +586,9 @@ class KyoukaAssetExplorerApp:
 
         rows = [
             ("Manifest Filter:", self.manifest_filter_var, "Examples: story, bg, hatsune, sound, movie"),
-            ("AssetBundle Filter:", self.bundle_filter_var, "Contoh: storydata, still, 1001"),
-            ("File Filter:", self.file_filter_var, "Contoh: vo_, bgm_, cysp (opsional)"),
-            ("ID / Kata Tambahan:", self.extra_filter_var, "Opsional: ID karakter (1001) atau ID story"),
+            ("AssetBundle Filter:", self.bundle_filter_var, "Examples: storydata, still, 1001"),
+            ("File Filter:", self.file_filter_var, "Examples: vo_, bgm_, cysp (optional)"),
+            ("ID / Kata Tambahan:", self.extra_filter_var, "Optional: character ID (1001) or story ID"),
         ]
         for r_idx, (label, var, hint) in enumerate(rows):
             ttk.Label(filter_box, text=label, style="Card.TLabel").grid(
@@ -847,7 +847,7 @@ class KyoukaAssetExplorerApp:
 
         self.local_overwrite_var = tk.BooleanVar(value=False)
         ttk.Checkbutton(
-            opt, text="Timpa hasil konversi yang sudah ada (Overwrite)", variable=self.local_overwrite_var
+            opt, text="Overwrite existing converted files", variable=self.local_overwrite_var
         ).grid(row=0, column=2, padx=(12, 0))
 
         chk_row = ttk.Frame(opt, style="Card.TFrame")
@@ -979,7 +979,7 @@ class KyoukaAssetExplorerApp:
         ttk.Button(top, text="Reload List", command=self._refresh_failed_table).pack(
             side="left", padx=(0, 8)
         )
-        ttk.Button(top, text="Clear List Gagal", command=self._clear_failed_list).pack(
+        ttk.Button(top, text="Clear Failed List", command=self._clear_failed_list).pack(
             side="left"
         )
         self.failed_count_var = tk.StringVar(value="0 failed files")
@@ -1060,7 +1060,7 @@ class KyoukaAssetExplorerApp:
         ttk.Label(
             card,
             text=(
-                "Notes: master.db akan diunduh otomatis saat merakit .skel. "
+                "Note: master.db is downloaded automatically when building a .skel file. "
                 "Hasil akan disimpan ke a/spine/sdnormal/spine_<unit_id>/<unit_id>.skel."
             ),
             style="Muted.TLabel",
@@ -1154,7 +1154,7 @@ class KyoukaAssetExplorerApp:
         ).grid(row=1, column=1, sticky="w", padx=6)
 
         toggles = [
-            ("Aktifkan konversi otomatis setelah download", self.set_enable_conv),
+            ("Enable automatic conversion after download", self.set_enable_conv),
             ("Convert Gambar Unity (.unity3d -> png/webp)", self.set_conv_img),
             ("Convert Storydata Dialog (.unity3d -> .json)", self.set_conv_story),
             ("Extract Text & Spine .cysp", self.set_conv_text),
@@ -1170,7 +1170,7 @@ class KyoukaAssetExplorerApp:
         btn_save_row.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(10, 0))
         ttk.Button(
             btn_save_row,
-            text="Simpan Settings ke pae_config.json",
+            text="Save Settings to kyouka_config.json",
             style="Primary.TButton",
             command=self._save_settings_from_tab,
         ).pack(side="left", padx=(0, 8))
@@ -1284,8 +1284,8 @@ class KyoukaAssetExplorerApp:
             self._dm = None
         self._sync_settings_to_widgets()
         self._refresh_tool_badges()
-        self._append_log("success", f"Settings disimpan ke {SETTINGS_PATH.resolve()}")
-        messagebox.showinfo("Saved", "Settings berhasil disimpan.")
+        self._append_log("success", f"Settings saved to {SETTINGS_PATH.resolve()}")
+        messagebox.showinfo("Saved", "Settings were saved successfully.")
 
     def _reset_settings_to_default(self) -> None:
         self.settings = RuntimeSettings()
@@ -1294,7 +1294,7 @@ class KyoukaAssetExplorerApp:
             self._dm = None
         self._sync_settings_to_widgets()
         self._refresh_tool_badges()
-        self._append_log("info", "Settings di-reset ke default.")
+        self._append_log("info", "Settings were reset to defaults.")
 
     def _refresh_tool_badges(self) -> None:
         vgm_ok = self.settings.resolve_vgmstream_path() is not None
@@ -1505,7 +1505,7 @@ class KyoukaAssetExplorerApp:
 
         def _err(exc: Exception) -> None:
             if not silent_if_cached:
-                messagebox.showwarning("Detect Version Gagal", str(exc))
+                messagebox.showwarning("Version Detection Failed", str(exc))
 
         self._run_in_background(_detect, on_done=_done, on_error=_err)
 
@@ -1639,7 +1639,7 @@ class KyoukaAssetExplorerApp:
             self.stage_var.set(f"Loaded {len(manifests)} manifest.")
             self.progress_bar.configure(maximum=100, value=100)
             self.progress_pct_var.set("100%")
-            self._append_log("success", f"Dimuat {len(manifests)} manifests from the CDN.")
+            self._append_log("success", f"Loaded {len(manifests)} manifests from the CDN.")
 
         self._run_in_background(_task, on_done=_done)
 
@@ -1681,9 +1681,9 @@ class KyoukaAssetExplorerApp:
             return ms[0].get_files("")
 
         def _done(files: list[Any]) -> None:
-            self.stage_var.set(f"Isi {manifest.name}: {len(files)} file.")
+            self.stage_var.set(f"Contents of {manifest.name}: {len(files)} files.")
             win = tk.Toplevel(self.root)
-            win.title(f"Isi Manifests: {manifest.name} ({len(files)} file)")
+            win.title(f"Manifest Contents: {manifest.name} ({len(files)} files)")
             win.geometry("760x500")
             win.configure(bg=COLORS["bg"])
             win.columnconfigure(0, weight=1)
@@ -1877,11 +1877,11 @@ class KyoukaAssetExplorerApp:
     def _clear_failed_list(self) -> None:
         Dataminer.clear_failed_records()
         self._refresh_failed_table()
-        self._append_log("info", "Daftar file gagal (failed_tasks.json) telah dihapus.")
+        self._append_log("info", "The failed download list (failed_tasks.json) was cleared.")
 
     def _start_retry_failed(self) -> None:
         if not Dataminer.load_failed_records():
-            messagebox.showinfo("Kosong", "No failed files were found in failed_tasks.json.")
+            messagebox.showinfo("Empty", "No failed files were found in failed_tasks.json.")
             return
         run_settings = replace(self.settings)
 
@@ -1930,7 +1930,7 @@ class KyoukaAssetExplorerApp:
             return
 
         def _task(cb: DatamineCallbacks, cancel: threading.Event) -> Path | None:
-            cb.on_stage(f"Merakit Spine .skel untuk Unit {uid}...")
+            cb.on_stage(f"Building Spine .skel for Unit {uid}...")
             dm = self._get_dataminer(cb, cancel)
             return dm.get_skel(uid, on_log=cb.on_log)
 
