@@ -79,6 +79,6 @@ echo [WARNING] UnityPy installation failed - Python 3.12/3.13 is recommended for
 echo Continuing with the CLI in Raw Download mode...
 
 :launch_cli
-!PY_CMD! priconne_asset_extractor.py --cli
+!PY_CMD! kyouka_asset_explorer.py --cli
 pause
 endlocal
