@@ -18,7 +18,7 @@ def compile_filter(pattern: str, *, literal: bool = False) -> re.Pattern[str] | 
     try:
         return re.compile(pattern)
     except re.error as exc:
-        raise ValueError(f"Regex filter tidak valid ('{pattern}'): {exc}") from exc
+        raise ValueError(f"Invalid regular expression filter ('{pattern}'): {exc}") from exc
 
 
 class FileContainer(Generic[T]):
