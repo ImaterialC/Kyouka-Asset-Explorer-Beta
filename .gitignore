@@ -5,7 +5,11 @@
 !src
 !src/**
 !example.py
+!pae_gui.py
 !priconne_asset_extractor.py
+!run_gui.bat
+!run_cli.bat
+!run_gui.sh
 !requirements.txt
 !README.md
 
