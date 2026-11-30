@@ -8,6 +8,8 @@
 !assets/**
 !tests
 !tests/**
+!.github
+!.github/**
 !example.py
 !pae_gui.py
 !priconne_asset_extractor.py
