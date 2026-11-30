@@ -110,7 +110,7 @@ class MovieFile(AbstractManifestFile, Extractable):
         if proc.returncode != 0:
             err = (proc.stderr or proc.stdout or "").strip()
             raise RuntimeError(
-                f"UsmToolkit failed (code {proc.returncode}) untuk {self.name}: {err}"
+                f"UsmToolkit failed (code {proc.returncode}) for {self.name}: {err}"
             )
 
         msg = f"EX {self.name} -> {extract_path.absolute()}"
