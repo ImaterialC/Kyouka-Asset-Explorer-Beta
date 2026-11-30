@@ -1061,7 +1061,7 @@ class KyoukaAssetExplorerApp:
             card,
             text=(
                 "Note: master.db is downloaded automatically when building a .skel file. "
-                "Hasil akan disimpan ke a/spine/sdnormal/spine_<unit_id>/<unit_id>.skel."
+                "Output will be saved to a/spine/sdnormal/spine_<unit_id>/<unit_id>.skel."
             ),
             style="Muted.TLabel",
             wraplength=820,
@@ -1573,7 +1573,7 @@ class KyoukaAssetExplorerApp:
         mf, bf, ff, literal = self._effective_filters()
         if not mf and not bf and not ff:
             if not messagebox.askyesno(
-                "Konfirmasi Download Semua",
+                "Confirm Download Semua",
                 "All filters are empty. This may download EVERY game asset (potentially tens of gigabytes). Continue?",
             ):
                 return
@@ -1749,7 +1749,7 @@ class KyoukaAssetExplorerApp:
         if len(selected) > 5:
             names += f" (+{len(selected) - 5} more)"
         if not messagebox.askyesno(
-            "Konfirmasi Download",
+            "Confirm Download",
             f"Download the full contents of {len(selected)} selected manifests?\n({names})",
         ):
             return
@@ -1776,11 +1776,11 @@ class KyoukaAssetExplorerApp:
         picked = filedialog.askopenfilenames(
             title="Select Raw Asset Files",
             filetypes=[
-                ("Priconne Raw Assets", "*.unity3d *.awb *.usm"),
+                ("Game Raw Assets", "*.unity3d *.awb *.usm"),
                 ("Unity AssetBundle", "*.unity3d"),
                 ("Audio Archive", "*.awb"),
                 ("Criware Video", "*.usm"),
-                ("Semua File", "*.*"),
+                ("All Files", "*.*"),
             ],
         )
         for p_str in picked:
@@ -1899,7 +1899,7 @@ class KyoukaAssetExplorerApp:
     def _update_spine_hint(self) -> None:
         uid = self.spine_unit_var.get().strip()
         if uid.isdigit() and len(uid) == 6:
-            self.spine_hint_var.set(f"Info Unit: {decode_unit_id(uid)}")
+            self.spine_hint_var.set(f"Unit Info: {decode_unit_id(uid)}")
         else:
             self.spine_hint_var.set("Enter a 6-digit Unit ID (for example, 100111 for Hiyori).")
 
@@ -1959,7 +1959,7 @@ class KyoukaAssetExplorerApp:
     def _browse_exe(self, target_var: tk.StringVar, tool_name: str) -> None:
         chosen = filedialog.askopenfilename(
             title=f"Select executable {tool_name}",
-            filetypes=[("Executable", "*.exe"), ("Semua File", "*.*")],
+            filetypes=[("Executable", "*.exe"), ("All Files", "*.*")],
         )
         if chosen:
             target_var.set(chosen)
@@ -1994,7 +1994,7 @@ class KyoukaAssetExplorerApp:
             title="Save Activity Log",
             defaultextension=".txt",
             initialfile="kyouka_log.txt",
-            filetypes=[("Text File", "*.txt"), ("Semua File", "*.*")],
+            filetypes=[("Text File", "*.txt"), ("All Files", "*.*")],
         )
         if dest:
             Path(dest).write_text(self.log_text.get("1.0", "end"), encoding="utf-8")
