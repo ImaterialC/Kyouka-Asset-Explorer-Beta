@@ -5,7 +5,7 @@ src/glossary.py
 ===============
 Developer Codename Glossary and Identifier Decoder for Princess Connect! Re:Dive.
 
-Translates internal Cygames asset prefixes, SQLite table codenames, PAE manifest
+Translates internal Cygames asset prefixes, SQLite table codenames, Kyouka Asset Explorer manifest
 names, and numeric Story/Unit IDs into clear, human-readable explanations.
 """
 
@@ -196,19 +196,19 @@ ASSET_GLOSSARY: List[GlossaryTerm] = [
 
 # Additional hints for common Priconne manifest names discovered on CDN
 MANIFEST_HINTS: Dict[str, str] = {
-    "soundmanifest": "Semua audio: Character Voice (v/), BGM (b/), dan Sound Effects (s/) (.acb/.awb)",
-    "movie2manifest": "Semua video Criware (.usm): Cutscene anime, Opening, Union Burst (m/)",
+    "soundmanifest": "All audio: character voices (v/), BGM (b/), and sound effects (s/) (.acb/.awb)",
+    "movie2manifest": "All Criware videos (.usm): anime cutscenes, openings, and Union Bursts (m/)",
     "bg": "Background cerita/menu & CG ilustrasi (still / bg_adv)",
     "storydata": "Script dialog visual novel ADV (.unity3d -> storydata .json)",
     "story": "Aset cerita & narasi (script, properti adegan, subtitle)",
     "spine": "Rig animasi Spine2D chibi battle & Guildhouse (.cysp/.atlas/.png)",
     "unit": "Aset karakter & unit (potret, kartu, ilustrasi unit)",
-    "icon": "Ikon item, equipment, skill, dan karakter",
+    "icon": "Item, equipment, skill, and character icons",
     "hatsune": "Story Event bulanan (codename: hatsune)",
     "shiori": "Side Stories / arsip event permanen (codename: shiori)",
-    "room": "Guildhouse: furnitur, dekorasi, dan aset ruangan",
+    "room": "Guildhouse furniture, decorations, and room assets",
     "mypage": "Layar Home / MyPage: banner, latar dinamis, properti",
-    "still": "Ilustrasi CG full-screen untuk story & bond",
+    "still": "Full-screen CG illustrations for stories and bond episodes",
     "prefab": "Layout UI Unity (tombol, dialog, menu)",
     "comic": "Komik 4-koma loading screen",
     "wac": "Birthday / Calendar / Special daily artwork (WAC)",

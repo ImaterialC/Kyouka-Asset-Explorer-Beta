@@ -36,8 +36,8 @@ class Cysp2Skel:
         base_file = self._cysp_dir / f"{str_id}_CHARA_BASE.cysp"
         if not base_file.exists():
             raise FileNotFoundError(
-                f"File wajib tidak ditemukan: {base_file}. "
-                "Download dulu aset Spine '000000', 'common', dan unit target (dengan konversi Text aktif)."
+                f"Required file not found: {base_file}. "
+                "Download the Spine assets '000000', 'common', and the target unit first (with Text conversion enabled)."
             )
 
         files: list[str] = [
@@ -139,12 +139,12 @@ class Cysp2Skel:
                     break
 
         if unit is None:
-            self.last_error = f"Unit ID {unit_id} (base {base_unit_id}) tidak ditemukan di master.db."
+            self.last_error = f"Unit ID {unit_id} (base {base_unit_id}) was not found in master.db."
             return None
 
         motion_type = unit.get("motion_type")
         if motion_type is None:
-            self.last_error = f"motion_type tidak tersedia untuk Unit ID {unit_id}."
+            self.last_error = f"motion_type is not available for Unit ID {unit_id}."
             return None
 
         if motion_type == "0":
@@ -163,7 +163,7 @@ class Cysp2Skel:
         missing = [str(p) for p in paths if not p.exists()]
         if missing:
             self.last_error = (
-                "File .cysp wajib tidak ditemukan:\n  - " + "\n  - ".join(missing)
+                "Required .cysp files were not found:\n  - " + "\n  - ".join(missing)
             )
             return None
 

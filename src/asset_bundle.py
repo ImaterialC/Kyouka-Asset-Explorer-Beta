@@ -89,7 +89,7 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
     ) -> list[BundleFile]:
         if UnityPy is None:
             raise RuntimeError(
-                "UnityPy belum terpasang. Jalankan: python -m pip install -r requirements.txt"
+                "UnityPy is not installed. Run: python -m pip install -r requirements.txt"
             )
         if auto_download and self._local_override is None:
             self.download()
@@ -101,7 +101,7 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
                 try:
                     files.append(BundleFile(self, obj))
                 except Exception as exc:
-                    msg = f"Melewati objek rusak di {self.name}: {exc}"
+                    msg = f"Skipping corrupted object in {self.name}: {exc}"
                     if on_log is not None:
                         on_log("warn", msg)
                     else:
@@ -129,7 +129,7 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
         errors: list[str] = []
 
         if not self.path.exists():
-            return 0, 0, [f"Bundle tidak ditemukan di disk: {self.path}"]
+            return 0, 0, [f"Bundle was not found on disk: {self.path}"]
 
         try:
             regex = compile_filter(file_filter, literal=literal)
@@ -139,7 +139,7 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
         try:
             bundle_files = self._read(auto_download=False, on_log=on_log)
         except Exception as exc:
-            return 0, 0, [f"Gagal membuka UnityPy bundle {self.name}: {exc}"]
+            return 0, 0, [f"Unable to open UnityPy bundle {self.name}: {exc}"]
 
         try:
             for bfile in bundle_files:
