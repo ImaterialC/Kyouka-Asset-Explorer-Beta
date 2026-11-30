@@ -633,7 +633,7 @@ class KyoukaAssetExplorerApp:
             state="readonly",
             values=[
                 "skip — Skip when file size matches (recommended)",
-                "skip_any  — Lewati semua file yg sudah ada",
+                "skip_any — Skip all files that already exist",
                 "redownload  — Paksa download ulang & timpa",
             ],
         )
@@ -1533,11 +1533,11 @@ class KyoukaAssetExplorerApp:
             self.progress_bar.configure(maximum=100, value=100)
             self.progress_pct_var.set("Complete")
             self.stage_var.set(
-                f"Preview complete: {preview.total_files} file ({_format_bytes(preview.total_bytes)})"
+                f"Preview complete: {preview.total_files} files ({_format_bytes(preview.total_bytes)})"
             )
             lines = [
                 f"Matching manifests: {len(preview.matched_manifests)}",
-                f"Total file     : {preview.total_files} "
+                f"Total files    : {preview.total_files} "
                 f"(Bundle: {len(preview.bundles)}, Audio: {len(preview.sounds)}, Video: {len(preview.movies)})",
                 f"Estimated size: {_format_bytes(preview.total_bytes)}",
                 "",
@@ -1561,7 +1561,7 @@ class KyoukaAssetExplorerApp:
             self._set_preview_text("\n".join(lines))
             self._append_log(
                 "info",
-                f"Preview: {preview.total_files} file cocok, estimasi {_format_bytes(preview.total_bytes)}.",
+                f"Preview: {preview.total_files} matching files, estimated size {_format_bytes(preview.total_bytes)}.",
             )
 
         self._run_in_background(_task, on_done=_done)
