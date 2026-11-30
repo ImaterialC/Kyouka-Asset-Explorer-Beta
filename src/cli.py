@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import argparse
 import sys
-from typing import Any
 
 from .config import Config, DownloadMode, RuntimeSettings, SETTINGS_PATH
 from .dataminer import DataminePreview, Dataminer, DatamineSummary
@@ -181,6 +180,7 @@ def _print_settings_banner(settings: RuntimeSettings) -> None:
     print("\n------------------------------------------------------------")
     print("  PENGATURAN AKTIF (pae_config.json)")
     print("------------------------------------------------------------")
+    print(f"  Folder Output  : {settings.resolve_output_dir().resolve()}")
     print(f"  Mode File Lama : {mode_desc}")
     print(f"  Converter      : {conv_desc}")
     print(
@@ -194,6 +194,10 @@ def _print_settings_banner(settings: RuntimeSettings) -> None:
 
 def configure_settings_wizard(settings: RuntimeSettings) -> RuntimeSettings:
     print("\n================ PENGATURAN AWAL PAE ================")
+
+    out_in = input(f"\n[0] Folder output hasil download [{settings.output_dir}]: ").strip()
+    if out_in:
+        settings.output_dir = out_in
 
     print("\n[1] Penanganan file yang sudah pernah di-download:")
     print("    (1) Skip jika file sudah ada & ukurannya cocok (unduh ulang jika korup) [Disarankan]")
@@ -215,8 +219,8 @@ def configure_settings_wizard(settings: RuntimeSettings) -> RuntimeSettings:
         settings.enable_convert,
     )
     if settings.enable_convert:
-        vgm_ok = Config.vgmstream_path.exists()
-        usm_ok = Config.usmtoolkit_path.exists()
+        vgm_ok = settings.resolve_vgmstream_path() is not None
+        usm_ok = settings.resolve_usmtoolkit_path() is not None
         settings.convert_images = _ask_yes_no(
             f"      - Convert Gambar Unity (.unity3d -> {settings.image_format})?",
             settings.convert_images,
@@ -300,12 +304,14 @@ def _confirm_and_run(
     manifest_filter: str,
     assetbundle_filter: str,
     file_filter: str,
+    literal: bool = False,
 ) -> None:
     print("\nMemeriksa manifest & menghitung target file (preview)...")
     preview: DataminePreview = dm.preview_targets(
         manifest_filter=manifest_filter,
         assetbundle_filter=assetbundle_filter,
         file_filter=file_filter,
+        literal=literal,
         settings=settings,
     )
 
@@ -342,6 +348,7 @@ def _confirm_and_run(
         manifest_filter=manifest_filter,
         assetbundle_filter=assetbundle_filter,
         file_filter=file_filter,
+        literal=literal,
         settings=settings,
         preview=preview,
     )
@@ -477,16 +484,18 @@ def _glossary_menu() -> None:
             print("Pilihan tidak valid.")
 
 
-def _skel_builder_menu(dm: Dataminer) -> None:
+def _skel_builder_menu(dm: Dataminer, settings: RuntimeSettings) -> None:
     print("\n=========== RAKIT SPINE .SKEL DARI .CYSP ===========")
-    print("Pastikan aset spine (000000, common, dan unit) sudah didownload & diextract.")
     uid_str = input("Masukkan 6-digit Unit ID (contoh: 100111, atau 0 untuk batal): ").strip()
     if not uid_str or uid_str == "0":
         return
-    if not uid_str.isdigit():
+    if not uid_str.isdigit() or len(uid_str) != 6:
         print("Unit ID harus berupa angka 6 digit.")
         return
     print(f"Info Unit: {decode_unit_id(uid_str)}")
+    if _ask_yes_no("Download aset Spine wajib (000000 + common + unit) terlebih dahulu?", False):
+        summary = dm.download_spine_dependencies(int(uid_str), settings=settings)
+        _print_summary(summary)
     try:
         dm.get_skel(int(uid_str))
     except Exception as exc:
@@ -495,11 +504,18 @@ def _skel_builder_menu(dm: Dataminer) -> None:
 
 def _build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Princess Connect Asset Extractor (PAE) - Interactive & CLI Mode"
+        description="Princess Connect Asset Extractor (PAE Studio) - GUI & CLI Mode"
     )
-    parser.add_argument("--manifest", help="Regex filter untuk nama manifest")
-    parser.add_argument("--bundle", default="", help="Regex filter untuk assetbundle")
-    parser.add_argument("--file", default="", help="Regex filter untuk file di dalam bundle/audio/video")
+    parser.add_argument("--gui", action="store_true", help="Buka antarmuka Desktop GUI (default)")
+    parser.add_argument("--cli", action="store_true", help="Buka menu interaktif di terminal")
+    parser.add_argument("--manifest", help="Filter untuk nama manifest")
+    parser.add_argument("--bundle", default="", help="Filter untuk assetbundle")
+    parser.add_argument("--file", default="", help="Filter untuk file di dalam bundle/audio/video")
+    parser.add_argument(
+        "--literal",
+        action="store_true",
+        help="Gunakan pencarian literal biasa (bukan regex)",
+    )
     parser.add_argument(
         "--mode",
         choices=[m.value for m in DownloadMode],
@@ -517,6 +533,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--workers", type=int, help="Jumlah thread download paralel")
     parser.add_argument("--version", type=int, help="Override TruthVersion secara manual")
+    parser.add_argument("--output", help="Folder output hasil download")
     parser.add_argument(
         "--retry-failed",
         action="store_true",
@@ -545,6 +562,8 @@ def _run_noninteractive(args: argparse.Namespace, settings: RuntimeSettings) -> 
         settings.max_workers = max(1, min(12, args.workers))
     if args.version:
         settings.version = args.version
+    if args.output:
+        settings.output_dir = args.output
 
     dm = Dataminer(version=settings.version, settings=settings)
 
@@ -558,6 +577,7 @@ def _run_noninteractive(args: argparse.Namespace, settings: RuntimeSettings) -> 
             manifest_filter=args.manifest,
             assetbundle_filter=args.bundle,
             file_filter=args.file,
+            literal=args.literal,
             settings=settings,
         )
         _print_summary(summary)
@@ -568,7 +588,8 @@ def _run_noninteractive(args: argparse.Namespace, settings: RuntimeSettings) -> 
 
 def run_interactive() -> None:
     print("============================================================")
-    print("   Princess Connect! Re:Dive Asset Extractor (PAE v2)")
+    print("   Princess Connect! Re:Dive Asset Extractor (PAE CLI)")
+    print("   Tips: Jalankan 'python pae_gui.py' untuk membuka GUI.")
     print("============================================================")
 
     first_run = not SETTINGS_PATH.exists()
@@ -636,7 +657,7 @@ def run_interactive() -> None:
                     print(f"[ERROR] Gagal menjalankan retry: {exc}")
         elif choice == "6":
             try:
-                _skel_builder_menu(get_dm())
+                _skel_builder_menu(get_dm(), settings)
             except Exception as exc:
                 print(f"[ERROR] Terjadi kesalahan: {exc}")
         else:
