@@ -1,11 +1,13 @@
-from .config import Config, DownloadMode, RuntimeSettings
-from .dataminer import DataminePreview, Dataminer, DatamineSummary
+from .config import Config, DownloadMode, HAS_UNITYPY, RuntimeSettings
+from .dataminer import DatamineCallbacks, DataminePreview, Dataminer, DatamineSummary
 
 __all__ = [
     "Config",
     "Dataminer",
+    "DatamineCallbacks",
     "DataminePreview",
     "DatamineSummary",
     "DownloadMode",
+    "HAS_UNITYPY",
     "RuntimeSettings",
 ]

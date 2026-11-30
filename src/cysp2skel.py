@@ -21,6 +21,7 @@ class Cysp2Skel:
         "_current_base",
         "_current_base_animation_count",
         "_current_animation_count_index",
+        "last_error",
     )
 
     def __init__(self, cysp_dir: str | Path, mdb: MDB) -> None:
@@ -29,8 +30,16 @@ class Cysp2Skel:
         self._current_base: BufferedReader | None = None
         self._current_base_animation_count: int = 0
         self._current_animation_count_index: int = 0
+        self.last_error: str = ""
 
     def _get_base(self, str_id: str) -> RawIOBase:
+        base_file = self._cysp_dir / f"{str_id}_CHARA_BASE.cysp"
+        if not base_file.exists():
+            raise FileNotFoundError(
+                f"File wajib tidak ditemukan: {base_file}. "
+                "Download dulu aset Spine '000000', 'common', dan unit target (dengan konversi Text aktif)."
+            )
+
         files: list[str] = [
             f"{str_id}_{name}.cysp"
             for name in [
@@ -47,6 +56,7 @@ class Cysp2Skel:
         paths: list[Path] = [self._cysp_dir / file for file in files]
 
         self._current_base_animation_count = 0
+        self._current_animation_count_index = 0
         base = BytesIO()
         for file in paths:
             try:
@@ -60,8 +70,8 @@ class Cysp2Skel:
                         base.write(b"\0")
                     else:
                         self._current_base_animation_count += count
-            except FileNotFoundError as e:
-                print(f"Ignoring {e}")
+            except FileNotFoundError:
+                pass
         base.seek(self._current_animation_count_index)
         base.write(bytes([self._current_base_animation_count & 0xFF]))
         base.seek(0)
@@ -83,13 +93,12 @@ class Cysp2Skel:
         return Cysp2Skel._default_base
 
     def get_unit_data(self) -> dict[str, dict[str, str]]:
-        unit_data = self.mdb.c.execute(
+        unit_data = self.mdb.fetchall(
             "select unit_id,prefab_id,prefab_id_battle,motion_type from unit_data"
-        ).fetchall()
-
-        unit_enemy_data = self.mdb.c.execute(
+        )
+        unit_enemy_data = self.mdb.fetchall(
             "select unit_id,prefab_id,motion_type from unit_enemy_data"
-        ).fetchall()
+        )
 
         unit_data_dict = {
             str(unit_id): {
@@ -116,6 +125,7 @@ class Cysp2Skel:
         return Cysp2Skel._unit_class_data
 
     def get_skeleton_buffer(self, unit_id: int) -> BufferedReader | None:
+        self.last_error = ""
         base_unit_id = str(unit_id // 100) + "01"
 
         unit = self.unit_data.get(base_unit_id)
@@ -129,10 +139,12 @@ class Cysp2Skel:
                     break
 
         if unit is None:
+            self.last_error = f"Unit ID {unit_id} (base {base_unit_id}) tidak ditemukan di master.db."
             return None
 
         motion_type = unit.get("motion_type")
         if motion_type is None:
+            self.last_error = f"motion_type tidak tersedia untuk Unit ID {unit_id}."
             return None
 
         if motion_type == "0":
@@ -148,13 +160,17 @@ class Cysp2Skel:
         ]
         paths: list[Path] = [self._cysp_dir / file for file in files]
 
+        missing = [str(p) for p in paths if not p.exists()]
+        if missing:
+            self.last_error = (
+                "File .cysp wajib tidak ditemukan:\n  - " + "\n  - ".join(missing)
+            )
+            return None
+
         skel = BytesIO()
         skel.write(self._current_base.read())
         class_animation_count = 0
         for file in paths:
-            if not file.exists():
-                print(f"[WARN] Missing required cysp file: {file}")
-                return None
             with file.open("rb") as f:
                 f.seek(12)
                 count = _read_varint(f)

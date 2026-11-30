@@ -4,14 +4,14 @@ from pathlib import Path
 
 from ..abc.abstract_manifest_file import AbstractManifestFile
 from ..asset_bundle import AssetBundle
-from ..config import ManifestType
-from ..downloader import RobustDownloader
+from ..config import DownloadMode, ManifestType
+from ..downloader import DownloadStatus, RobustDownloader
 from .abstract_manifest import AbstractManifest
 
 
 class Manifest(
-    AbstractManifestFile,
     AbstractManifest[AssetBundle],
+    AbstractManifestFile,
 ):
     def __init__(
         self,
@@ -21,14 +21,34 @@ class Manifest(
         type_: ManifestType,
         size: int = 0,
         downloader: RobustDownloader | None = None,
+        base_dir: Path | None = None,
     ) -> None:
         AbstractManifest.__init__(
-            self, path, version, type_, size, downloader=downloader
+            self,
+            path,
+            version,
+            type_,
+            size,
+            downloader=downloader,
+            base_dir=base_dir,
         )
-        AbstractManifestFile.__init__(self, path, hash_, type_, size, version)
+        # Keep hash metadata from AbstractManifestFile without clobbering the
+        # versioned manifest path managed by AbstractManifest.
+        self._hash = hash_
+
+    def download(
+        self,
+        downloader: RobustDownloader | None = None,
+        *,
+        mode: DownloadMode | None = None,
+        quiet: bool = False,
+    ) -> DownloadStatus:
+        return AbstractManifest.download(
+            self, downloader=downloader, mode=mode, quiet=quiet
+        )
 
     def _read(self) -> list[AssetBundle]:
-        self.download(downloader=self._downloader, mode=self._download_mode)
+        self.download(downloader=self._downloader, mode=self._download_mode, quiet=True)
         with self.path.open("r", encoding="utf-8", errors="replace") as f:
             rows = f.readlines()
         files: list[AssetBundle] = []
@@ -40,5 +60,7 @@ class Manifest(
             if len(parts) < 5:
                 continue
             path, _old_hash, new_hash, _, size, *_ = parts
-            files.append(AssetBundle(path, new_hash, int(size)))
+            files.append(
+                AssetBundle(path, new_hash, int(size), base_dir=self._base_dir)
+            )
         return files

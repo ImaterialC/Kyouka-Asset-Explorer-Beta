@@ -21,7 +21,7 @@ class AbstractManifest(
     Generic[T],
     metaclass=ABCMeta,
 ):
-    __slots__ = ("_version", "_downloader", "_download_mode")
+    __slots__ = ("_version", "_downloader", "_download_mode", "_base_dir")
 
     def __init__(
         self,
@@ -30,12 +30,19 @@ class AbstractManifest(
         type_: ManifestType,
         size: int = 0,
         downloader: RobustDownloader | None = None,
+        base_dir: Path | None = None,
     ) -> None:
-        AbstractFile.__init__(self, path, type_, size)
+        raw_name = Path(path).name
+        resolved_base = base_dir if base_dir is not None else Path(".")
+        # Store manifests under manifests/<version>/<name> so version updates
+        # never read stale manifests from older TruthVersions.
+        versioned_path = resolved_base / "manifests" / str(version) / raw_name
+        AbstractFile.__init__(self, versioned_path, type_, size)
         self._version: int = version
         self._files: list[T] | None = None
         self._downloader: RobustDownloader | None = downloader
         self._download_mode: DownloadMode | None = None
+        self._base_dir: Path = resolved_base
 
     @property
     def name(self) -> str:
@@ -60,13 +67,22 @@ class AbstractManifest(
             self._files = self._read()
         return self._files
 
+    def clear_cache(self) -> None:
+        """Drop parsed manifest entries so next access re-reads from disk/CDN."""
+        self._files = None
+
     def bind_downloader(
         self,
         downloader: RobustDownloader | None,
         mode: DownloadMode | None = None,
+        base_dir: Path | None = None,
     ) -> None:
         self._downloader = downloader
         self._download_mode = mode
+        if base_dir is not None and base_dir != self._base_dir:
+            self._base_dir = base_dir
+            self._path = base_dir / "manifests" / str(self._version) / self._name
+            self._files = None
 
     @abstractmethod
     def _read(self) -> list[T]:
@@ -83,8 +99,6 @@ class AbstractManifest(
         owns_dl = active_dl is None
         dl = active_dl or RobustDownloader()
         active_mode = mode or self._download_mode
-        # Top-level manifests (size == 0) should refresh when redownload is requested
-        # or if not yet present; sub-manifests with exact size verify against manifest size.
         try:
             return dl.download(
                 self.url,

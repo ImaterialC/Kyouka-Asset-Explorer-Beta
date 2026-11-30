@@ -1,13 +1,21 @@
 from __future__ import annotations
 
 import json
+import shutil
 import warnings
 from dataclasses import asdict, dataclass
 from enum import Enum
 from pathlib import Path
 from typing import Any
 
-import UnityPy.config
+try:
+    import UnityPy.config  # type: ignore[import]
+
+    UnityPy.config.FALLBACK_UNITY_VERSION = "6000.0.58f2"
+    warnings.filterwarnings("ignore", module="UnityPy")
+    HAS_UNITYPY = True
+except ImportError:
+    HAS_UNITYPY = False
 
 SETTINGS_PATH = Path("pae_config.json")
 
@@ -49,6 +57,16 @@ class DownloadMode(str, Enum):
 
 
 @dataclass
+class Config:
+    image_format: str = ".png"
+    bundle_source: BundleSource = BundleSource.WEB
+    host: PricoHost = PricoHost.JP
+    usmtoolkit_path: Path = Path("usmtoolkit/UsmToolkit.exe")
+    vgmstream_path: Path = Path("usmtoolkit/vgmstream/vgmstream-cli.exe")
+    disable_multiprocessing: bool = False
+
+
+@dataclass
 class RuntimeSettings:
     """User-configurable settings loaded at startup (saved to pae_config.json)."""
 
@@ -73,6 +91,11 @@ class RuntimeSettings:
 
     # Optional pinned TruthVersion (None = auto-detect latest)
     version: int | None = None
+
+    # Output folder and optional external tool paths
+    output_dir: str = "."
+    vgmstream_path: str = ""
+    usmtoolkit_path: str = ""
 
     @property
     def mode(self) -> DownloadMode:
@@ -99,7 +122,41 @@ class RuntimeSettings:
     def should_convert_video(self) -> bool:
         return self.enable_convert and self.convert_video
 
+    def resolve_output_dir(self) -> Path:
+        raw = (self.output_dir or ".").strip()
+        return Path(raw).expanduser() if raw else Path(".")
+
+    def resolve_vgmstream_path(self) -> Path | None:
+        candidates: list[Path] = []
+        if self.vgmstream_path.strip():
+            candidates.append(Path(self.vgmstream_path.strip()).expanduser())
+        candidates.append(Config.vgmstream_path)
+        for exe_name in ("vgmstream-cli", "vgmstream-cli.exe"):
+            found = shutil.which(exe_name)
+            if found:
+                candidates.append(Path(found))
+        for path in candidates:
+            if path.is_file():
+                return path.resolve()
+        return None
+
+    def resolve_usmtoolkit_path(self) -> Path | None:
+        candidates: list[Path] = []
+        if self.usmtoolkit_path.strip():
+            candidates.append(Path(self.usmtoolkit_path.strip()).expanduser())
+        candidates.append(Config.usmtoolkit_path)
+        for exe_name in ("UsmToolkit", "UsmToolkit.exe"):
+            found = shutil.which(exe_name)
+            if found:
+                candidates.append(Path(found))
+        for path in candidates:
+            if path.is_file():
+                return path.resolve()
+        return None
+
     def save(self, path: Path = SETTINGS_PATH) -> None:
+        if self.image_format and not self.image_format.startswith("."):
+            self.image_format = "." + self.image_format
         path.write_text(
             json.dumps(asdict(self), indent=2, ensure_ascii=False),
             encoding="utf-8",
@@ -115,6 +172,12 @@ class RuntimeSettings:
             filtered = {k: v for k, v in raw.items() if k in valid}
             settings = cls(**filtered)
             settings.max_workers = max(1, min(12, int(settings.max_workers)))
+            settings.connect_timeout = max(3, int(settings.connect_timeout))
+            settings.read_timeout = max(5, int(settings.read_timeout))
+            settings.max_retries = max(0, min(10, int(settings.max_retries)))
+            settings.converter_timeout = max(10, int(settings.converter_timeout))
+            if settings.image_format and not settings.image_format.startswith("."):
+                settings.image_format = "." + settings.image_format
             return settings
         except (OSError, json.JSONDecodeError, TypeError, ValueError):
             return cls()
@@ -133,19 +196,3 @@ class RuntimeSettings:
             image_format=Config.image_format,
             max_workers=1 if Config.disable_multiprocessing else 4,
         )
-
-
-@dataclass
-class Config:
-    image_format: str = ".png"
-    bundle_source: BundleSource = BundleSource.WEB
-    host: PricoHost = PricoHost.JP
-    usmtoolkit_path: Path = Path("usmtoolkit/UsmToolkit.exe")
-    vgmstream_path: Path = Path("usmtoolkit/vgmstream/vgmstream-cli.exe")
-    disable_multiprocessing: bool = False
-
-
-UnityPy.config.FALLBACK_UNITY_VERSION = "6000.0.58f2"
-
-# disables UnityPy warnings
-warnings.filterwarnings("ignore", module="UnityPy")

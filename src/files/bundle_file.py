@@ -2,10 +2,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
-
-import UnityPy  # type: ignore[import]
+from typing import TYPE_CHECKING, Any, Callable
 
 from src.story_deserializer import deserialize_story
 
@@ -15,10 +14,21 @@ from ..protocols import Extractable
 if TYPE_CHECKING:
     from ..asset_bundle import AssetBundle
 
+_INVALID_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+_CONTAINER_PREFIX_RE = re.compile(
+    r"^/?assets/_elementsresources/resources", flags=re.IGNORECASE
+)
+
+
+def _sanitize_filename(name: str) -> str:
+    cleaned = _INVALID_FILENAME_CHARS.sub("_", name).strip(" .")
+    return cleaned or "unnamed_asset"
+
 
 class BundleFile(Extractable):
     __slots__ = (
         "_parent_path",
+        "_base_dir",
         "_object",
         "_type",
         "_data",
@@ -33,11 +43,10 @@ class BundleFile(Extractable):
         "_size",
     )
 
-    def __init__(
-        self, pcr_file: AssetBundle, obj: UnityPy.environment.ObjectReader
-    ) -> None:
+    def __init__(self, pcr_file: AssetBundle, obj: Any) -> None:
+        self._base_dir: Path = getattr(pcr_file, "base_dir", Path("."))
         self._parent_path: Path = pcr_file.path.parent.parent
-        self._object: UnityPy.environment.ObjectReader | None = obj
+        self._object: Any = obj
         self._type: BundleType = BundleType(obj.type.name)
         self._data: Any = None
         self.image: Any = None
@@ -89,7 +98,11 @@ class BundleFile(Extractable):
     def name(self) -> str:
         if self._asset_name is None and self.data is not None:
             raw_name = getattr(self.data, "m_Name", None)
-            self._asset_name = str(raw_name).strip() if raw_name else f"unnamed_{self._path_id}"
+            self._asset_name = (
+                _sanitize_filename(str(raw_name))
+                if raw_name
+                else f"unnamed_{self._path_id}"
+            )
         base = self._asset_name or f"unnamed_{self._path_id}"
         return base + self.extention
 
@@ -101,10 +114,9 @@ class BundleFile(Extractable):
     def path(self) -> Path:
         _ = self.data  # ensures container is populated if available
         if self.container:
-            str_path = self.container.replace(
-                "assets/_elementsresources/resources", "a"
-            )
-            return Path(str_path).parent / self.name
+            str_path = _CONTAINER_PREFIX_RE.sub("a", self.container).lstrip("/")
+            rel_parent = Path(str_path).parent
+            return self._base_dir / rel_parent / self.name
         return self._parent_path / self.name
 
     @property
@@ -133,6 +145,7 @@ class BundleFile(Extractable):
         *,
         overwrite: bool | None = None,
         settings: RuntimeSettings | None = None,
+        on_log: Callable[[str, str], None] | None = None,
     ) -> str:
         if not self._is_enabled_by_settings(settings):
             return "skipped"
@@ -155,11 +168,19 @@ class BundleFile(Extractable):
 
         if self.image is not None:
             self._extract_image(target_path)
-            print(f"EX {self.name} -> {target_path.absolute()}")
+            msg = f"EX {self.name} -> {target_path.absolute()}"
+            if on_log:
+                on_log("success", msg)
+            else:
+                print(msg)
             return "extracted"
         if self.script is not None:
             self._extract_text(target_path)
-            print(f"EX {self.name} -> {target_path.absolute()}")
+            msg = f"EX {self.name} -> {target_path.absolute()}"
+            if on_log:
+                on_log("success", msg)
+            else:
+                print(msg)
             return "extracted"
         return "skipped"
 
@@ -168,7 +189,14 @@ class BundleFile(Extractable):
             f".{target_path.stem}.tmp{target_path.suffix}"
         )
         try:
-            self.image.save(tmp_path, lossless=True)
+            img = self.image
+            suffix = target_path.suffix.lower()
+            save_kwargs: dict[str, Any] = {}
+            if suffix == ".webp":
+                save_kwargs["lossless"] = True
+            elif suffix in (".jpg", ".jpeg") and getattr(img, "mode", "") not in ("RGB", "L"):
+                img = img.convert("RGB")
+            img.save(tmp_path, **save_kwargs)
             os.replace(tmp_path, target_path)
         finally:
             tmp_path.unlink(missing_ok=True)
@@ -179,13 +207,9 @@ class BundleFile(Extractable):
         tmp_path = target_path.with_name(f".{target_path.name}.tmp")
         try:
             if "storydata" in self.name.lower():
+                parsed = deserialize_story(self.script)
                 with tmp_path.open("w", encoding="utf-8") as f:
-                    json.dump(
-                        deserialize_story(self.script),
-                        f,
-                        indent=4,
-                        ensure_ascii=False,
-                    )
+                    json.dump(parsed, f, indent=4, ensure_ascii=False)
             else:
                 tmp_path.write_bytes(self.script)
             os.replace(tmp_path, target_path)
@@ -208,7 +232,7 @@ class BundleFile(Extractable):
                 )
         raw_name = getattr(self.data, "m_Name", None)
         if raw_name:
-            self._asset_name = str(raw_name).strip()
+            self._asset_name = _sanitize_filename(str(raw_name))
         self._data = None
 
     def __getstate__(self) -> tuple[None, dict]:
