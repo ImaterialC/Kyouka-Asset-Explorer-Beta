@@ -1,3 +1,11 @@
-from .dataminer import Dataminer
+from .config import Config, DownloadMode, RuntimeSettings
+from .dataminer import DataminePreview, Dataminer, DatamineSummary
 
-__all__ = ["Dataminer"]
+__all__ = [
+    "Config",
+    "Dataminer",
+    "DataminePreview",
+    "DatamineSummary",
+    "DownloadMode",
+    "RuntimeSettings",
+]
