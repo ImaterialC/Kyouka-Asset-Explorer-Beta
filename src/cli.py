@@ -14,7 +14,7 @@ from __future__ import annotations
 import argparse
 import sys
 
-from .config import Config, DownloadMode, RuntimeSettings, SETTINGS_PATH
+from .config import Config, DownloadMode, RuntimeSettings, SETTINGS_PATH, LEGACY_SETTINGS_PATH
 from .dataminer import DataminePreview, Dataminer, DatamineSummary
 from .glossary import (
     ASSET_GLOSSARY,
@@ -592,7 +592,7 @@ def run_interactive() -> None:
     print("   Tips: Run 'python pae_gui.py' to open the desktop GUI.")
     print("============================================================")
 
-    first_run = not SETTINGS_PATH.exists()
+    first_run = not SETTINGS_PATH.exists() and not LEGACY_SETTINGS_PATH.exists()
     settings = RuntimeSettings.load()
     if first_run:
         print("\nNo settings file was found. Please configure your preferences first.")
