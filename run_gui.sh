@@ -22,21 +22,21 @@ if [ -z "$PY_CMD" ]; then
 fi
 
 if [ -z "$PY_CMD" ]; then
-  echo "[ERROR] Python 3 tidak ditemukan. Install Python 3.12 atau 3.13 terlebih dahulu."
+  echo "[ERROR] Python 3 was not found. Please install Python 3.12 or 3.13 first."
   exit 1
 fi
 
-echo "[INFO] Menggunakan $PY_CMD ($("$PY_CMD" -V 2>&1))"
+echo "[INFO] Using $PY_CMD ($("$PY_CMD" -V 2>&1))"
 
 if ! "$PY_CMD" -c "import requests, PIL" >/dev/null 2>&1; then
-  echo "[INFO] Memasang paket inti (requests, Pillow)..."
+  echo "[INFO] Installing core packages (requests, Pillow)..."
   "$PY_CMD" -m pip install "requests>=2.31.0" "Pillow>=10.0.0"
 fi
 
 if ! "$PY_CMD" -c "import UnityPy" >/dev/null 2>&1; then
   echo "[INFO] Memasang UnityPy..."
   if ! "$PY_CMD" -m pip install "UnityPy>=1.10.18"; then
-    echo "[PERINGATAN] UnityPy gagal dipasang (disarankan Python 3.12/3.13). Membuka PAE Studio dalam mode Download Mentah..."
+    echo "[WARNING] UnityPy installation failed (Python 3.12/3.13 is recommended). Launching Kyouka Asset Explorer in Raw Download mode..."
   fi
 fi
 
