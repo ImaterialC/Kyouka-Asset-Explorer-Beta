@@ -845,7 +845,7 @@ class KyoukaAssetExplorerApp:
         self.quick_conv_video = tk.BooleanVar(value=False)
 
         self._quick_conv_checks = [
-            ttk.Checkbutton(sub_conv, text="Gambar (.png/.webp)", variable=self.quick_conv_img, command=self._push_quick_settings),
+            ttk.Checkbutton(sub_conv, text="Images (.png/.webp)", variable=self.quick_conv_img, command=self._push_quick_settings),
             ttk.Checkbutton(sub_conv, text="Storydata (.json)", variable=self.quick_conv_story, command=self._push_quick_settings),
             ttk.Checkbutton(sub_conv, text="Text / .cysp", variable=self.quick_conv_text, command=self._push_quick_settings),
             ttk.Checkbutton(sub_conv, text="Audio (.wav)", variable=self.quick_conv_audio, command=self._push_quick_settings),
@@ -1045,7 +1045,7 @@ class KyoukaAssetExplorerApp:
         self.local_audio_var = tk.BooleanVar(value=True)
         self.local_video_var = tk.BooleanVar(value=False)
         for text, var in [
-            ("Gambar (.png/.webp)", self.local_img_var),
+            ("Images (.png/.webp)", self.local_img_var),
             ("Storydata (.json)", self.local_story_var),
             ("Text / .cysp", self.local_text_var),
             ("Audio (.awb -> .wav)", self.local_audio_var),
@@ -1331,7 +1331,7 @@ class KyoukaAssetExplorerApp:
             width=16,
         ).grid(row=0, column=1, sticky="w", padx=6)
 
-        ttk.Label(right, text="Format Gambar:", style="Card.TLabel").grid(row=1, column=0, sticky="w", pady=4)
+        ttk.Label(right, text="Image Format:", style="Card.TLabel").grid(row=1, column=0, sticky="w", pady=4)
         ttk.Combobox(
             right,
             textvariable=self.set_img_fmt,
@@ -1342,7 +1342,7 @@ class KyoukaAssetExplorerApp:
 
         toggles = [
             ("Enable automatic conversion after download", self.set_enable_conv),
-            ("Convert Gambar Unity (.unity3d -> png/webp)", self.set_conv_img),
+            ("Convert Unity Images (.unity3d -> png/webp)", self.set_conv_img),
             ("Convert Storydata Dialog (.unity3d -> .json)", self.set_conv_story),
             ("Extract Text & Spine .cysp", self.set_conv_text),
             ("Convert Audio (.awb -> .wav, butuh vgmstream)", self.set_conv_audio),
