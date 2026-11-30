@@ -16,6 +16,21 @@ from __future__ import annotations
 
 import importlib.util
 import sys
+import traceback
+
+
+def _show_error_dialog(title: str, message: str) -> None:
+    print(message, file=sys.stderr)
+    try:
+        import tkinter as tk
+        from tkinter import messagebox
+
+        root = tk.Tk()
+        root.withdraw()
+        messagebox.showerror(title, message)
+        root.destroy()
+    except Exception:
+        pass
 
 
 def _check_core_dependencies() -> list[str]:
@@ -37,21 +52,20 @@ def main() -> None:
             + "Untuk ekstraksi .unity3d, disarankan memakai Python 3.12 atau 3.13 "
             + "lalu klik dua kali 'run_gui.bat'."
         )
-        try:
-            import tkinter as tk
-            from tkinter import messagebox
-
-            root = tk.Tk()
-            root.withdraw()
-            messagebox.showerror("Dependensi Belum Terpasang — PAE Studio", msg)
-            root.destroy()
-        except Exception:
-            print(msg, file=sys.stderr)
+        _show_error_dialog("Dependensi Belum Terpasang — PAE Studio", msg)
         sys.exit(1)
 
-    from src.gui import launch_gui
+    try:
+        from src.gui import launch_gui
 
-    launch_gui()
+        launch_gui()
+    except Exception:
+        err_trace = traceback.format_exc()
+        _show_error_dialog(
+            "Error Menjalankan PAE Studio",
+            "Terjadi kesalahan saat membuka PAE Studio GUI:\n\n" + err_trace,
+        )
+        sys.exit(1)
 
 
 if __name__ == "__main__":
