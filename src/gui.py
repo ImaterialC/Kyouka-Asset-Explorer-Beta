@@ -83,7 +83,7 @@ def _open_folder_in_os(folder: Path) -> None:
 
 
 class KyoukaAssetExplorerApp:
-    """Main Tkinter desktop application for Princess Connect Asset Extractor."""
+    """Main Tkinter desktop application for Kyouka Asset Explorer Beta."""
 
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
@@ -143,6 +143,7 @@ class KyoukaAssetExplorerApp:
         help_menu.add_command(label="About Kyouka Asset Explorer", command=self._show_about)
         help_menu.add_separator()
         help_menu.add_command(label="Project Repository", command=lambda: webbrowser.open("https://github.com/ImaterialC/PAE-temp"))
+        help_menu.add_command(label="Support & Feedback", command=lambda: webbrowser.open("https://github.com/ImaterialC/PAE-temp/issues"))
         menubar.add_cascade(label="Help", menu=help_menu)
         self.root.configure(menu=menubar)
         self.root.bind("<F1>", lambda _event: self._show_help())
@@ -262,8 +263,8 @@ class KyoukaAssetExplorerApp:
         )
         style.map(
             "TButton",
-            background=[("active", COLORS["border"]), ("disabled", "#172033")],
-            foreground=[("disabled", "#475569")],
+            background=[("active", COLORS["border"]), ("disabled", COLORS["border"])],
+            foreground=[("disabled", COLORS["muted"])],
         )
 
         style.configure(
@@ -276,8 +277,8 @@ class KyoukaAssetExplorerApp:
         )
         style.map(
             "Primary.TButton",
-            background=[("active", COLORS["accent_hover"]), ("disabled", "#312e81")],
-            foreground=[("disabled", "#94a3b8")],
+            background=[("active", COLORS["accent_hover"]), ("disabled", "#D8CDE9")],
+            foreground=[("disabled", COLORS["muted"])],
         )
 
         style.configure(
@@ -290,7 +291,7 @@ class KyoukaAssetExplorerApp:
         )
         style.map(
             "Danger.TButton",
-            background=[("active", COLORS["danger_hover"]), ("disabled", "#451a1a")],
+            background=[("active", COLORS["danger_hover"]), ("disabled", "#EAD1D9")],
             foreground=[("disabled", "#94a3b8")],
         )
 
@@ -521,7 +522,7 @@ class KyoukaAssetExplorerApp:
         ttk.Button(log_btns, text="Save Log...", command=self._save_log).pack(side="left")
 
     # ------------------------------------------------------------------
-    # Tab 1: Quick Download & Presetss
+    # Tab 1: Quick Download & Presets
     # ------------------------------------------------------------------
     def _build_tab_download(self) -> None:
         tab = ttk.Frame(self.notebook, padding=10)
