@@ -642,7 +642,7 @@ def run_interactive() -> None:
         print("  [0] Exit")
 
         try:
-            choice = input("\nChoose a menu option [0-6]: ").strip()
+            choice = input("\nChoose a menu option [0-7]: ").strip()
         except (EOFError, KeyboardInterrupt):
             print("\nExit.")
             return
