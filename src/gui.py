@@ -24,7 +24,7 @@ from tkinter import filedialog, messagebox, ttk
 from typing import Any, Callable
 
 from . import __version__, version_finder
-from assets import KyoukaSplashScreen, apply_window_icon
+from assets import KyoukaSplashScreen, SupportAuthorDialog, apply_window_icon
 from .cli import PRESETS, _format_bytes
 from .config import (
     Config,
@@ -142,69 +142,255 @@ class KyoukaAssetExplorerApp:
         help_menu.add_command(label="Quick Guide", command=self._show_help, accelerator="F1")
         help_menu.add_command(label="About Kyouka Asset Explorer", command=self._show_about)
         help_menu.add_separator()
-        help_menu.add_command(label="Project Repository", command=lambda: webbrowser.open("https://github.com/ImaterialC/PAE-temp"))
-        help_menu.add_command(label="Support & Feedback", command=lambda: webbrowser.open("https://github.com/ImaterialC/PAE-temp/issues"))
+        help_menu.add_command(label="Support the Author...", command=self._show_support)
+        help_menu.add_command(label="Project Repository", command=self._open_project_repository)
+        help_menu.add_command(label="Report an Issue", command=self._open_issue_tracker)
         menubar.add_cascade(label="Help", menu=help_menu)
         self.root.configure(menu=menubar)
         self.root.bind("<F1>", lambda _event: self._show_help())
 
+    @staticmethod
+    def _open_external_url(url: str) -> None:
+        try:
+            webbrowser.open(url, new=2)
+        except Exception:
+            pass
+
+    def _open_project_repository(self) -> None:
+        self._open_external_url("https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta")
+
+    def _open_issue_tracker(self) -> None:
+        self._open_external_url("https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues")
+
+    def _show_support(self) -> None:
+        SupportAuthorDialog(self.root)
+
     def _show_help(self) -> None:
+        """Show a clean, scrollable guide without a selectable text overlay."""
         win = tk.Toplevel(self.root)
-        win.title("Kyouka Asset Explorer · Quick Guide")
-        win.geometry("680x560")
+        win.title("Kyouka Asset Explorer Beta — Quick Guide")
+        win.geometry("740x620")
         win.minsize(560, 440)
+        win.configure(bg=COLORS["bg"])
         win.transient(self.root)
-        body = ttk.Frame(win, padding=18)
-        body.pack(fill="both", expand=True)
-        ttk.Label(body, text="Quick Guide", style="Title.TLabel").pack(anchor="w")
-        guide = (
-            "Kyouka Asset Explorer Beta is a community desktop utility for exploring, "
-            "downloading, and converting Princess Connect! Re:Dive assets.\n\n"
-            "1. Download & Presets — choose a common asset category or enter custom manifest, "
-            "bundle, and file filters. Preview first to estimate the number and size of files.\n\n"
-            "2. CDN Manifest Browser — load manifests, inspect their entries, search, and send "
-            "a selected manifest filter to the download tab.\n\n"
-            "3. Local Converter — convert previously downloaded .unity3d, .awb, and .usm files "
-            "without downloading them again.\n\n"
-            "4. Glossary & ID Decoder — look up CDN prefixes, developer codenames, Story IDs, "
-            "Unit IDs, and asset paths.\n\n"
-            "5. Failed Downloads — inspect failed_tasks.json and retry recorded downloads.\n\n"
-            "6. Spine .skel Builder — download the required Spine dependencies for a Unit ID "
-            "and assemble a .skel file.\n\n"
-            "7. Settings — choose the output folder, file handling mode, conversion options, "
-            "worker count, retry limits, and optional external converter paths.\n\n"
-            "Tips: Preview broad downloads first. UnityPy is required for .unity3d extraction. "
-            "Audio conversion needs vgmstream-cli; video conversion needs UsmToolkit. "
-            "Raw downloads remain available when optional converters are missing."
+
+        outer = ttk.Frame(win, style="Card.TFrame", padding=18)
+        outer.pack(fill="both", expand=True, padx=12, pady=12)
+        outer.columnconfigure(0, weight=1)
+        outer.rowconfigure(1, weight=1)
+
+        header = ttk.Frame(outer, style="Card.TFrame")
+        header.grid(row=0, column=0, sticky="ew")
+        ttk.Label(header, text="Quick Guide", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(
+            header,
+            text="A practical overview of the main tools and their workflows.",
+            style="Muted.TLabel",
+        ).pack(anchor="w", pady=(4, 0))
+
+        content_frame = tk.Frame(outer, bg=COLORS["surface"], highlightthickness=0, bd=0)
+        content_frame.grid(row=1, column=0, sticky="nsew", pady=(14, 12))
+        content_frame.columnconfigure(0, weight=1)
+        content_frame.rowconfigure(0, weight=1)
+
+        canvas = tk.Canvas(
+            content_frame,
+            bg=COLORS["surface"],
+            highlightthickness=0,
+            bd=0,
+            relief="flat",
         )
-        text_box = tk.Text(body, wrap="word", height=20, padx=10, pady=10, relief="flat",
-                           bg=COLORS["input_bg"], fg=COLORS["text"], insertbackground=COLORS["text"])
-        scroll = ttk.Scrollbar(body, orient="vertical", command=text_box.yview)
-        text_box.configure(yscrollcommand=scroll.set)
-        text_box.pack(side="left", fill="both", expand=True, pady=(12, 12))
-        scroll.pack(side="right", fill="y", pady=(12, 12))
-        text_box.insert("1.0", guide)
-        text_box.configure(state="disabled")
-        ttk.Button(body, text="Close", command=win.destroy).pack(anchor="e")
+        scrollbar = ttk.Scrollbar(content_frame, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=scrollbar.set)
+        canvas.grid(row=0, column=0, sticky="nsew")
+        scrollbar.grid(row=0, column=1, sticky="ns")
+
+        inner = tk.Frame(canvas, bg=COLORS["surface"], padx=14, pady=12)
+        inner_id = canvas.create_window((0, 0), window=inner, anchor="nw")
+        descriptions: list[tk.Label] = []
+
+        sections = (
+            (
+                "1. Download & Presets",
+                "Choose a ready-made asset category or enter custom manifest, bundle, and file filters. "
+                "Use Preview Targets first to estimate the number of matching files and total download size. "
+                "Review the preview before starting broad downloads.",
+            ),
+            (
+                "2. CDN Manifest Browser",
+                "Load the latest manifest list, search by name, inspect a manifest, or send selected "
+                "manifests to the Download tab. The browser helps you discover available CDN content.",
+            ),
+            (
+                "3. Local Converter",
+                "Add existing .unity3d, .awb, or .usm files (or a folder containing them) to convert "
+                "local assets without downloading them again.",
+            ),
+            (
+                "4. Glossary & ID Decoder",
+                "Search CDN folder prefixes and Cygames codenames, or decode asset paths, 7-digit Story IDs, "
+                "and 6-digit Unit IDs.",
+            ),
+            (
+                "5. Failed Downloads",
+                "Review failed_tasks.json and retry files recorded by the previous download session. "
+                "The raw partial files are cleaned up when a download is cancelled.",
+            ),
+            (
+                "6. Spine .skel Builder",
+                "Enter a 6-digit Unit ID, download the required shared and unit-specific Spine dependencies, "
+                "then assemble the .skel file.",
+            ),
+            (
+                "7. Settings",
+                "Choose the output directory, existing-file policy, conversion formats, worker count, "
+                "timeouts, retry limit, TruthVersion, and optional external converter paths.",
+            ),
+            (
+                "Optional conversion tools",
+                "UnityPy is required to extract Unity AssetBundles. Audio conversion uses vgmstream-cli; "
+                "video conversion uses UsmToolkit. Raw downloads remain available when optional converters "
+                "are not installed.",
+            ),
+        )
+
+        for heading, description in sections:
+            title_label = tk.Label(
+                inner,
+                text=heading,
+                anchor="w",
+                justify="left",
+                font=("Segoe UI", 10, "bold"),
+                fg=COLORS["text"],
+                bg=COLORS["surface"],
+                bd=0,
+                highlightthickness=0,
+                padx=0,
+                pady=5,
+            )
+            title_label.pack(fill="x", anchor="w")
+            body_label = tk.Label(
+                inner,
+                text=description,
+                anchor="w",
+                justify="left",
+                font=("Segoe UI", 10),
+                fg=COLORS["text"],
+                bg=COLORS["surface"],
+                bd=0,
+                highlightthickness=0,
+                padx=0,
+                pady=(0, 8),
+            )
+            body_label.pack(fill="x", anchor="w")
+            descriptions.append(body_label)
+
+        def _resize_content(event: tk.Event) -> None:
+            canvas.itemconfigure(inner_id, width=event.width)
+            wrap = max(300, event.width - 30)
+            for label in descriptions:
+                label.configure(wraplength=wrap)
+
+        def _update_scroll_region(_event: tk.Event) -> None:
+            canvas.configure(scrollregion=canvas.bbox("all"))
+
+        def _on_mousewheel(event: tk.Event) -> None:
+            delta = getattr(event, "delta", 0)
+            if delta:
+                canvas.yview_scroll(int(-delta / 120), "units")
+
+        canvas.bind("<Configure>", _resize_content)
+        inner.bind("<Configure>", _update_scroll_region)
+        canvas.bind("<MouseWheel>", _on_mousewheel)
+        canvas.bind("<Button-4>", lambda _event: canvas.yview_scroll(-1, "units"))
+        canvas.bind("<Button-5>", lambda _event: canvas.yview_scroll(1, "units"))
+
+        footer = ttk.Frame(outer, style="Card.TFrame")
+        footer.grid(row=2, column=0, sticky="e")
+        ttk.Button(footer, text="Close", command=win.destroy).pack(side="right")
+
+        win.bind("<Escape>", lambda _event: win.destroy())
+        win.update_idletasks()
+        width, height = win.winfo_width(), win.winfo_height()
+        x = max(0, self.root.winfo_rootx() + (self.root.winfo_width() - width) // 2)
+        y = max(0, self.root.winfo_rooty() + (self.root.winfo_height() - height) // 2)
+        win.geometry(f"+{x}+{y}")
 
     def _show_about(self) -> None:
+        """Show application identity, credits, and the two primary actions."""
         win = tk.Toplevel(self.root)
         win.title("About Kyouka Asset Explorer")
-        win.geometry("440x300")
+        win.geometry("560x390")
+        win.minsize(500, 360)
+        win.configure(bg=COLORS["bg"])
         win.resizable(False, False)
         win.transient(self.root)
-        body = ttk.Frame(win, padding=22)
-        body.pack(fill="both", expand=True)
-        ttk.Label(body, text="Kyouka Asset Explorer Beta", style="Title.TLabel").pack(pady=(8, 4))
-        ttk.Label(body, text=f"Version {__version__}", style="Section.TLabel").pack()
-        ttk.Label(body, text="Princess Connect! Re:Dive Asset Explorer", style="Muted.TLabel").pack(pady=(4, 16))
-        ttk.Label(body, text="A community-made utility for asset research and data extraction.",
-                  wraplength=380, justify="center").pack(pady=4)
-        ttk.Label(body, text="Not affiliated with or endorsed by Cygames.",
-                  style="Muted.TLabel").pack(pady=4)
-        ttk.Button(body, text="Project Repository",
-                   command=lambda: webbrowser.open("https://github.com/ImaterialC/PAE-temp")).pack(pady=(12, 0))
-        ttk.Button(body, text="Close", command=win.destroy).pack(pady=(8, 0))
+
+        body = ttk.Frame(win, style="Card.TFrame", padding=(28, 24))
+        body.pack(fill="both", expand=True, padx=12, pady=12)
+
+        ttk.Label(
+            body,
+            text="Kyouka Asset Explorer Beta",
+            style="Title.TLabel",
+        ).pack(anchor="center", pady=(6, 4))
+        ttk.Label(
+            body,
+            text=f"Version {__version__}",
+            style="Section.TLabel",
+        ).pack(anchor="center")
+        ttk.Label(
+            body,
+            text="Princess Connect! Re:Dive Asset Explorer",
+            style="Muted.TLabel",
+        ).pack(anchor="center", pady=(6, 18))
+
+        ttk.Separator(body, orient="horizontal").pack(fill="x", pady=(0, 16))
+        ttk.Label(
+            body,
+            text=(
+                "A community-built desktop utility for exploring, downloading, "
+                "extracting, and converting game assets."
+            ),
+            style="Card.TLabel",
+            wraplength=460,
+            justify="center",
+        ).pack(anchor="center", pady=(0, 12))
+        ttk.Label(
+            body,
+            text="Created by ImaterialC",
+            style="Section.TLabel",
+        ).pack(anchor="center", pady=(0, 4))
+        ttk.Label(
+            body,
+            text="Not affiliated with or endorsed by Cygames.",
+            style="Muted.TLabel",
+        ).pack(anchor="center", pady=(0, 18))
+
+        actions = ttk.Frame(body, style="Card.TFrame")
+        actions.pack(fill="x", pady=(0, 12))
+        actions.columnconfigure(0, weight=1)
+        actions.columnconfigure(1, weight=1)
+        ttk.Button(
+            actions,
+            text="Project Repository",
+            command=self._open_project_repository,
+        ).grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        ttk.Button(
+            actions,
+            text="Support the Author",
+            style="Primary.TButton",
+            command=self._show_support,
+        ).grid(row=0, column=1, sticky="ew", padx=(6, 0))
+
+        ttk.Button(body, text="Close", command=win.destroy).pack(anchor="center")
+        win.bind("<Escape>", lambda _event: win.destroy())
+
+        win.update_idletasks()
+        width, height = win.winfo_width(), win.winfo_height()
+        x = max(0, self.root.winfo_rootx() + (self.root.winfo_width() - width) // 2)
+        y = max(0, self.root.winfo_rooty() + (self.root.winfo_height() - height) // 2)
+        win.geometry(f"+{x}+{y}")
 
     # ------------------------------------------------------------------
     # Styling
@@ -1574,7 +1760,7 @@ class KyoukaAssetExplorerApp:
         mf, bf, ff, literal = self._effective_filters()
         if not mf and not bf and not ff:
             if not messagebox.askyesno(
-                "Confirm Download Semua",
+                "Confirm Download All",
                 "All filters are empty. This may download EVERY game asset (potentially tens of gigabytes). Continue?",
             ):
                 return
@@ -1999,7 +2185,7 @@ class KyoukaAssetExplorerApp:
         )
         if dest:
             Path(dest).write_text(self.log_text.get("1.0", "end"), encoding="utf-8")
-            self._append_log("success", f"Log disimpan ke {dest}")
+            self._append_log("success", f"Log saved to {dest}")
 
     def _on_close(self) -> None:
         if self._busy:
