@@ -14,7 +14,7 @@ import tkinter as tk
 from pathlib import Path
 
 try:
-    from PIL import Image, ImageDraw, ImageTk
+    from PIL import Image, ImageDraw, ImageOps, ImageTk
     HAS_PIL = True
 except ImportError:  # pragma: no cover - Pillow is listed as a dependency.
     HAS_PIL = False
