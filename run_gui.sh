@@ -40,4 +40,4 @@ if ! "$PY_CMD" -c "import UnityPy" >/dev/null 2>&1; then
   fi
 fi
 
-exec "$PY_CMD" pae_gui.py "$@"
+exec "$PY_CMD" kyouka_asset_explorer.py --gui "$@"
