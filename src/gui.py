@@ -4986,31 +4986,52 @@ class KyoukaAssetExplorerApp:
         )
 
     def _on_preset_double_click(self, event: Any) -> str | None:
-        """Double-click a preset to run the same live verification as the Apply button."""
+        """Double-click a preset to execute the instant, preview-confirmed path."""
         row = self.preset_tree.identify_row(event.y)
         if not row:
             return None
         self.preset_tree.selection_set(row)
         self._on_preset_selected()
-        self._apply_selected_quick_preset()
+        self._download_selected_preset()
         return "break"
 
     def _on_preset_selected(self, _event: Any = None) -> None:
-        """Show a compact status line; the full explanation is available on hover."""
+        """Show the selected recipe and enable only actions relevant to its type."""
         selection = self.preset_tree.selection()
         if not selection:
             return
-        preset = PRESETS[int(selection[0])]
-        if preset["manifest_filter"] == "__CUSTOM__":
-            self.preset_desc_var.set(
-                "Custom Filters is a manual-entry shortcut. Set the three filter fields "
-                "yourself; no automatic manifest matching is possible."
+        index = int(selection[0])
+        preset = self._preset_entries[index]
+        kind = preset.get("preset_type", "builtin")
+        if hasattr(self, "btn_delete_preset"):
+            self.btn_delete_preset.configure(
+                state="normal" if kind == "custom" else "disabled"
             )
-            return
-        self.preset_desc_var.set(
-            f"Selected: {preset['label']} · Double-click or click Verify & Apply. "
-            "Hover for the full explanation."
-        )
+        if kind == "delta":
+            self.preset_desc_var.set(
+                "DELTA UPDATE · Compare actual CDN manifest content (added/hash/size changes) "
+                "and Master DB record changes. Select All, Event-linked or Unit-linked scope below, "
+                "then Download Now. The first run may create a baseline."
+            )
+            self.btn_apply_preset.configure(state="disabled")
+            self.delta_scope_combo.configure(state="readonly")
+            self.delta_include_media_check.configure(state="normal")
+        elif kind == "custom":
+            self.preset_desc_var.set(
+                f"SAVED RECIPE · {preset['name']} · Double-click or Download Now restores "
+                "the saved filters, exclusions, content profile, download mode and conversion options."
+            )
+            self.btn_apply_preset.configure(state="normal")
+            self.delta_scope_combo.configure(state="disabled")
+            self.delta_include_media_check.configure(state="disabled")
+        else:
+            self.preset_desc_var.set(
+                f"QUICK SHORTCUT · {preset['label']} · Download Now verifies live matches, "
+                "previews the exact targets and asks before downloading. Apply Filters prepares it for editing."
+            )
+            self.btn_apply_preset.configure(state="normal")
+            self.delta_scope_combo.configure(state="disabled")
+            self.delta_include_media_check.configure(state="disabled")
 
     def _on_manual_filter_edit(self) -> None:
         """Clear a stale preset highlight when its target filters are edited manually."""
@@ -5049,8 +5070,8 @@ class KyoukaAssetExplorerApp:
         if sections is not None:
             sections.select(0)
 
-    def _apply_selected_quick_preset(self) -> None:
-        """Resolve a selected shortcut against real files in the active CDN manifests."""
+    def _apply_selected_quick_preset(self, *, download_after_apply: bool = False) -> None:
+        """Resolve a built-in shortcut against live CDN manifests before applying filters."""
         selection = self.preset_tree.selection()
         if not selection:
             messagebox.showinfo(
@@ -5059,8 +5080,19 @@ class KyoukaAssetExplorerApp:
             )
             return
 
-        preset = dict(PRESETS[int(selection[0])])
-        if preset["manifest_filter"] == "__CUSTOM__":
+        preset_index = int(selection[0])
+        preset = dict(self._preset_entries[preset_index])
+        preset_type = preset.get("preset_type", "builtin")
+        if preset_type == "delta":
+            self.preset_desc_var.set(
+                "Delta Update compares version snapshots and cannot be represented as fixed filename filters. "
+                "Choose Download Now to run Delta Update."
+            )
+            return
+        if preset_type == "custom":
+            self._apply_saved_preset(preset)
+            return
+        if preset.get("manifest_filter") == "__CUSTOM__":
             self.preset_desc_var.set(
                 "Custom Filters selected. Enter Manifest Filter, AssetBundle Filter, "
                 "and File Filter manually; then use Preview Targets."
@@ -5068,7 +5100,7 @@ class KyoukaAssetExplorerApp:
             self._show_download_targets_tab()
             return
 
-        preset_index = int(selection[0])
+
         self._preset_status_by_index[preset_index] = (
             f"Checking TruthVersion {self.version_var.get()}..."
         )
@@ -5140,6 +5172,8 @@ class KyoukaAssetExplorerApp:
                 f"{len(resolution.manifest_names)} exact manifest(s) and "
                 f"{targets:,} matching target(s).",
             )
+            if download_after_apply:
+                self._start_preview(confirm_download=True)
 
         def _error(exc: Exception) -> None:
             self._preset_status_by_index[preset_index] = (
