@@ -16,11 +16,29 @@ def create_metadata_db(path: Path, *, singular_room_table: bool = False) -> None
             "(id INTEGER PRIMARY KEY, unit_id INTEGER, description TEXT)"
         )
         conn.execute(
-            "CREATE TABLE skill_data "
-            "(skill_id INTEGER PRIMARY KEY, name TEXT, description TEXT)"
+            "CREATE TABLE unit_skill_data "
+            "(unit_id INTEGER PRIMARY KEY, union_burst INTEGER, main_skill_1 INTEGER, ex_skill_1 INTEGER)"
         )
         conn.execute(
-            "CREATE TABLE skill_action (action_id INTEGER PRIMARY KEY, description TEXT)"
+            "CREATE TABLE skill_data "
+            "(skill_id INTEGER PRIMARY KEY, name TEXT, description TEXT, name_jp TEXT, "
+            "description_jp TEXT, action_1 INTEGER, action_2 INTEGER, "
+            "depend_action_2 INTEGER, skill_cast_time REAL)"
+        )
+        conn.execute(
+            "CREATE TABLE skill_action "
+            "(action_id INTEGER PRIMARY KEY, action_type INTEGER, class_id INTEGER, "
+            "action_detail_1 INTEGER, action_detail_2 INTEGER, action_detail_3 INTEGER, "
+            "action_value_1 REAL, action_value_2 REAL, action_value_3 REAL, "
+            "action_value_4 REAL, action_value_5 REAL, action_value_6 REAL, "
+            "action_value_7 REAL, description TEXT, level_up_disp TEXT, "
+            "target_assignment INTEGER, target_area INTEGER, target_type INTEGER, "
+            "target_number INTEGER, target_range INTEGER, target_count INTEGER)"
+        )
+        conn.execute(
+            "CREATE TABLE unit_skill_data_rf "
+            "(id INTEGER PRIMARY KEY, skill_id INTEGER, rf_skill_id INTEGER, "
+            "min_lv INTEGER, max_lv INTEGER)"
         )
         room_table = "room_unit_comment" if singular_room_table else "room_unit_comments"
         conn.execute(
@@ -86,11 +104,52 @@ def create_metadata_db(path: Path, *, singular_room_table: bool = False) -> None
             "(1001001, 100101, 'Homescreen greeting: welcome back')"
         )
         conn.execute(
-            "INSERT INTO skill_data VALUES "
-            "(100101, 'Princess Strike', 'A focused physical attack')"
+            "INSERT INTO skill_data "
+            "(skill_id, name, description, name_jp, description_jp, action_1, action_2, depend_action_2, skill_cast_time) "
+            "VALUES (1001001, 'Hiyori Rush', 'Deals large P.DMG to an enemy directly in front.', "
+            "'ヒヨリラッシュ', '目の前の敵１キャラに物理大ダメージを与える。', "
+            "100100101, 0, 0, 0.0)"
         )
         conn.execute(
-            "INSERT INTO skill_action VALUES (900001, 'Physical damage increase')"
+            "INSERT INTO skill_action "
+            "(action_id, action_type, class_id, action_detail_1, action_value_1, "
+            "action_value_2, action_value_3, action_value_4, description, level_up_disp) "
+            "VALUES (100100101, 1, 1, 1, 30, 30, 2.4, 0, "
+            "'敵単体に{0}の物理ダメージ', '物理ダメージ+{0}')"
+        )
+        conn.execute(
+            "INSERT INTO skill_action "
+            "(action_id, action_type, class_id, action_detail_1, action_value_1, "
+            "action_value_2, action_value_3, action_value_4, description, level_up_disp, "
+            "target_assignment, target_area, target_type, target_number, target_range, target_count) "
+            "VALUES (100100302, 1, 1, 1, 22.5, 22.5, 1.8, 0, "
+            "'敵単体に{0}の物理ダメージ', '物理ダメージ+{0}', 1, 1, 3, 0, -1, 1)"
+        )
+        conn.execute(
+            "INSERT INTO skill_action "
+            "(action_id, action_type, class_id, action_detail_1, action_value_1, "
+            "action_value_2, action_value_3, action_value_4, description, level_up_disp, "
+            "target_assignment, target_area, target_type, target_number, target_range, target_count) "
+            "VALUES (100100301, 10, 1, 10, 1, 30, 30, 180, "
+            "'自分の物理攻撃力を{0}アップ', '物理攻撃力アップ+{0}', 2, 1, 7, 0, 0, 1)"
+        )
+        conn.execute(
+            "INSERT INTO skill_action "
+            "(action_id, action_type, class_id, action_detail_1, action_value_1, "
+            "action_value_2, action_value_3, action_value_4, description, level_up_disp, "
+            "target_assignment, target_area, target_type, target_number, target_range, target_count) "
+            "VALUES (100150101, 90, 1, 2, 1, 15, 15, 1, "
+            "'自分の物理攻撃力を{0}アップ', '物理攻撃力アップ+{0}', 0, 0, 0, 0, 0, 0)"
+        )
+        conn.execute(
+            "INSERT INTO skill_data "
+            "(skill_id, name, description, action_1) VALUES "
+            "(1001003, 'Kitty Combo', 'Deals small P.DMG to an enemy directly in front. Boosts own P.ATK.', 100100301)"
+        )
+        conn.execute(
+            "INSERT INTO skill_data "
+            "(skill_id, name, description, action_1) VALUES "
+            "(1001501, 'Paw Power', 'Moderate boost to own physical attack.', 100150101)"
         )
         conn.execute(
             f'INSERT INTO "{room_table}" VALUES '
@@ -139,6 +198,13 @@ def create_metadata_db(path: Path, *, singular_room_table: bool = False) -> None
         conn.execute(
             "INSERT INTO unit_data VALUES "
             "(100101, 'Hiyori', 'Unit flavor comment')"
+        )
+        conn.execute(
+            "INSERT INTO unit_skill_data VALUES (100101, 1001001, 1001003, 1001501)"
+        )
+        conn.execute(
+            "INSERT INTO unit_skill_data_rf VALUES "
+            "(1001001, 1001001, 1001002, 261, -1)"
         )
         conn.execute(
             "INSERT INTO login_bonus_message_data VALUES "
@@ -219,12 +285,17 @@ class MetadataCatalogTests(unittest.TestCase):
             create_metadata_db(path)
             with _database_context(path) as db:
                 results = MetadataCatalog(db).search(
-                    "900001", category="Unit skills"
+                    "100100101", category="Unit skills"
                 )
 
             self.assertEqual(len(results), 1)
-            self.assertEqual(results[0].table_name, "skill_action")
-            self.assertEqual(results[0].key, "action_id=900001")
+            self.assertEqual(
+                results[0].table_name,
+                "unit_skill_data → skill_data → skill_action",
+            )
+            action = results[0].derived["Resolved skill actions"][0]
+            self.assertEqual(action["action_id"], 100100101)
+            self.assertEqual(results[0].key, "unit_id=100101; slot=union_burst; skill_id=1001001")
 
     def test_searches_voice_group_labels_by_name_and_primary_key(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -315,6 +386,134 @@ class MetadataCatalogTests(unittest.TestCase):
             )
             self.assertEqual(result.derived["Previous Story ID"], 1001011)
 
+    def test_unit_skill_search_resolves_character_slots_and_damage_formula(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "master.db"
+            create_metadata_db(path)
+            with _database_context(path) as db:
+                results = MetadataCatalog(db).search(
+                    "1001001", category="Unit skills", skill_level=10
+                )
+
+            self.assertEqual(len(results), 1)
+            union_burst = next(
+                result for result in results if "Union Burst" in result.title
+            )
+            action = union_burst.derived["Resolved skill actions"][0]
+            analysis = action["level_analysis"]
+            self.assertEqual(action["action_id"], 100100101)
+            self.assertEqual(analysis["formula_status"], "verified_pattern")
+            self.assertEqual(
+                analysis["formula"],
+                "30 + 30 × Skill Lv + 2.4 × Physical ATK",
+            )
+            self.assertEqual(analysis["level_component"], 330)
+            self.assertIn("330 + 2.4 × Physical ATK", analysis["resolved_description"])
+            self.assertEqual(
+                union_burst.values["active_skill_data"]["description_jp"],
+                "目の前の敵１キャラに物理大ダメージを与える。",
+            )
+
+    def test_unit_skill_search_calculates_regular_level_scaled_buff(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "master.db"
+            create_metadata_db(path)
+            with _database_context(path) as db:
+                results = MetadataCatalog(db).search(
+                    "1001003", category="Unit skills", skill_level=10
+                )
+
+            self.assertEqual(len(results), 1)
+            action = results[0].derived["Resolved skill actions"][0]
+            analysis = action["level_analysis"]
+            self.assertEqual(action["action_id"], 100100301)
+            self.assertEqual(action["action_type"], 10)
+            self.assertEqual(analysis["formula_status"], "verified_pattern")
+            self.assertEqual(analysis["formula"], "30 + 30 × Skill Lv")
+            self.assertEqual(analysis["calculated_amount"], 330)
+            self.assertEqual(
+                analysis["resolved_description"],
+                "自分の物理攻撃力を330アップ",
+            )
+            self.assertEqual(action["target_assignment"], 2)
+            self.assertEqual(action["target_area"], 1)
+            self.assertEqual(action["target_number"], 0)
+
+    def test_unit_skill_search_calculates_start_battle_ex_skill_at_selected_level(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "master.db"
+            create_metadata_db(path)
+            with _database_context(path) as db:
+                results = MetadataCatalog(db).search(
+                    "1001501", category="Unit skills", skill_level=10
+                )
+
+            self.assertEqual(len(results), 1)
+            action = results[0].derived["Resolved skill actions"][0]
+            analysis = action["level_analysis"]
+            self.assertEqual(analysis["formula_status"], "verified_pattern")
+            self.assertEqual(analysis["formula"], "15 + 15 × Skill Lv")
+            self.assertEqual(analysis["calculated_amount"], 165)
+            self.assertEqual(
+                analysis["resolved_description"], "自分の物理攻撃力を165アップ"
+            )
+
+    def test_unit_skill_search_applies_rf_skill_override_at_minimum_level(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "master.db"
+            create_metadata_db(path)
+            with sqlite3.connect(path) as conn:
+                conn.execute(
+                    "UPDATE unit_skill_data SET union_burst=1001001 WHERE unit_id=100101"
+                )
+                conn.execute(
+                    "INSERT INTO skill_data (skill_id, name, description, action_1) "
+                    "VALUES (1001002, 'Hiyori Rush RF', 'RF replacement skill', 100100101)"
+                )
+                conn.execute(
+                    "UPDATE unit_skill_data_rf SET skill_id=1001001, rf_skill_id=1001002 "
+                    "WHERE id=1001001"
+                )
+                conn.commit()
+            with _database_context(path) as db:
+                before = MetadataCatalog(db).search(
+                    "Hiyori", category="Unit skills", skill_level=260
+                )
+                after = MetadataCatalog(db).search(
+                    "Hiyori", category="Unit skills", skill_level=261
+                )
+
+            before_ub = next(item for item in before if "Union Burst" in item.title)
+            after_ub = next(item for item in after if "Union Burst" in item.title)
+            self.assertEqual(
+                before_ub.derived["Active skill ID at selected level"], 1001001
+            )
+            self.assertEqual(
+                after_ub.derived["Active skill ID at selected level"], 1001002
+            )
+            rules = after_ub.derived["Level-based replacement rules"]
+            self.assertTrue(rules[0]["active_at_selected_level"])
+
+    def test_unsupported_skill_action_types_preserve_raw_values_without_formula_claim(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "master.db"
+            create_metadata_db(path)
+            with sqlite3.connect(path) as conn:
+                conn.execute(
+                    "UPDATE skill_action SET action_type=42, action_value_1=1, "
+                    "action_value_2=30, action_value_3=30 WHERE action_id=100100101"
+                )
+                conn.commit()
+            with _database_context(path) as db:
+                results = MetadataCatalog(db).search(
+                    "Hiyori", category="Unit skills", skill_level=99
+                )
+
+            action = results[0].derived["Resolved skill actions"][0]
+            self.assertEqual(action["level_analysis"]["formula_status"], "raw_only")
+            self.assertEqual(action["raw_action_values"]["action_value_2"], 30)
+            self.assertIn("No verified level formula", action["level_analysis"]["note"])
+
     def test_story_id_prefix_selects_expected_story_source_tables(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "master.db"
@@ -387,7 +586,7 @@ class MetadataCatalogTests(unittest.TestCase):
             self.assertFalse(audit.warnings)
             self.assertEqual(
                 next(e for e in audit.entries if e.group == "skill_actions").row_count,
-                1,
+                4,
             )
             self.assertEqual(
                 next(e for e in audit.entries if e.group == "seven_event_comments").row_count,

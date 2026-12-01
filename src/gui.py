@@ -10,6 +10,7 @@ extra GUI dependencies, while remaining non-blocking via background worker threa
 
 from __future__ import annotations
 
+import json
 import os
 import queue
 import subprocess
@@ -1747,13 +1748,35 @@ class KyoukaAssetExplorerApp:
                 "Story ID prefixes: 0 System/other · 1 Character · 2 Main · 3 Guild · "
                 "4 Special · 5 Event · 6 Dear/intimacy · 7 Luna Tower · 9 Anniversary/raid. "
                 "Prefix 5 searches both event_story_detail and seven_story_data. "
-                "Comment search also includes unit/enemy overrides, additional navi tables, "
-                "login messages, and Hatsune diary text found in this database."
+                "For Unit skills, search a Unit ID/name or skill/action ID; the viewer follows "
+                "unit_skill_data → skill_data → skill_action."
             ),
             style="Muted.TLabel",
             wraplength=1050,
             justify="left",
         ).grid(row=3, column=0, columnspan=5, sticky="w", pady=(8, 0))
+
+        skill_level_bar = ttk.Frame(intro, style="Card.TFrame")
+        skill_level_bar.grid(row=4, column=0, columnspan=5, sticky="w", pady=(8, 0))
+        ttk.Label(skill_level_bar, text="Skill Level:", style="Card.TLabel").pack(side="left")
+        self.metadata_skill_level_var = tk.StringVar(value="1")
+        self.metadata_skill_level_spinbox = ttk.Spinbox(
+            skill_level_bar,
+            from_=1,
+            to=999,
+            increment=1,
+            width=7,
+            textvariable=self.metadata_skill_level_var,
+        )
+        self.metadata_skill_level_spinbox.pack(side="left", padx=(6, 12))
+        ttk.Label(
+            skill_level_bar,
+            text=(
+                "Unit Skills only: known formula patterns are calculated; unsupported "
+                "action types keep their original raw parameters."
+            ),
+            style="Muted.TLabel",
+        ).pack(side="left")
 
         body = ttk.Frame(tab)
         body.grid(row=2, column=0, sticky="nsew", pady=(10, 0))
@@ -1841,6 +1864,22 @@ class KyoukaAssetExplorerApp:
             )
             return
         category = self.metadata_category_var.get()
+        skill_level = 1
+        if category == "Unit skills":
+            try:
+                skill_level = int(self.metadata_skill_level_var.get() or "1")
+            except ValueError:
+                messagebox.showerror(
+                    "Invalid Skill Level",
+                    "Skill Level must be a whole number from 1 to 999.",
+                )
+                return
+            if not 1 <= skill_level <= 999:
+                messagebox.showerror(
+                    "Invalid Skill Level",
+                    "Skill Level must be a whole number from 1 to 999.",
+                )
+                return
 
         def _task(cb: DatamineCallbacks, cancel: threading.Event) -> list[MetadataSearchResult]:
             if cancel.is_set():
@@ -1848,7 +1887,10 @@ class KyoukaAssetExplorerApp:
             cb.on_stage("Opening the validated master.db and searching metadata...")
             dm = self._get_dataminer(cb, cancel)
             return dm.get_metadata_catalog().search(
-                query, category=category, limit=250
+                query,
+                category=category,
+                limit=250,
+                skill_level=skill_level,
             )
 
         def _done(results: list[MetadataSearchResult]) -> None:
@@ -1902,15 +1944,26 @@ class KyoukaAssetExplorerApp:
             "",
         ]
         if result.derived:
-            lines.extend(["Story ID interpretation (derived from DB relationships)", ""])
+            heading = (
+                "Skill interpretation and level calculations"
+                if "Resolved skill actions" in result.derived
+                else "Story ID interpretation (derived from DB relationships)"
+            )
+            lines.extend([heading, ""])
             for name, value in result.derived.items():
-                lines.append(f"{name}\n{value}\n")
-            lines.append("Original database row\n")
+                if isinstance(value, (dict, list, tuple)):
+                    display = json.dumps(value, ensure_ascii=False, indent=2, default=str)
+                else:
+                    display = str(value)
+                lines.append(f"{name}\n{display}\n")
+            lines.append("Original database records\n")
         for name, value in result.values.items():
             if isinstance(value, bytes):
                 display = f"<binary value: {len(value)} bytes>"
             elif value is None:
                 display = "NULL"
+            elif isinstance(value, (dict, list, tuple)):
+                display = json.dumps(value, ensure_ascii=False, indent=2, default=str)
             else:
                 display = str(value)
             lines.append(f"{name}\n{display}\n")

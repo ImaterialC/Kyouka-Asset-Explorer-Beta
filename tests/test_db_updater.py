@@ -30,9 +30,17 @@ def create_full_master_db(path: Path) -> None:
             "CREATE TABLE unit_comments "
             "(id INTEGER, unit_id INTEGER, description TEXT)"
         )
-        conn.execute("CREATE TABLE skill_data (skill_id INTEGER, name TEXT, description TEXT)")
         conn.execute(
-            "CREATE TABLE skill_action (action_id INTEGER, description TEXT)"
+            "CREATE TABLE unit_skill_data "
+            "(unit_id INTEGER, union_burst INTEGER, main_skill_1 INTEGER)"
+        )
+        conn.execute(
+            "CREATE TABLE skill_data "
+            "(skill_id INTEGER, name TEXT, description TEXT, action_1 INTEGER)"
+        )
+        conn.execute(
+            "CREATE TABLE skill_action "
+            "(action_id INTEGER, action_type INTEGER, description TEXT, level_up_disp TEXT)"
         )
         conn.execute(
             "CREATE TABLE room_unit_comments "
@@ -136,7 +144,7 @@ class DatabaseUpdaterTests(unittest.TestCase):
             self.assertIn("core metadata coverage verified", result.message)
 
     def test_requires_skill_action_and_seven_year_navigation_tables(self) -> None:
-        for missing_table in ("skill_action", "seven_navi_comment"):
+        for missing_table in ("unit_skill_data", "skill_action", "seven_navi_comment"):
             with self.subTest(missing_table=missing_table):
                 with tempfile.TemporaryDirectory() as temp_dir:
                     db_path = Path(temp_dir) / "master.db"
@@ -226,7 +234,7 @@ class DatabaseUpdaterTests(unittest.TestCase):
             metadata = json.loads(updater.meta_path.read_text(encoding="utf-8"))
             self.assertEqual(metadata["source"], "Robo Ninon")
             self.assertEqual(metadata["version"], "10071800")
-            self.assertEqual(metadata["table_count"], 62)
+            self.assertEqual(metadata["table_count"], 63)
             self.assertEqual(metadata["size_bytes"], len(database_bytes))
             self.assertTrue(metadata["sha256"])
 
