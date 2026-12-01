@@ -82,6 +82,14 @@ def create_metadata_db(path: Path, *, singular_room_table: bool = False) -> None
             "(10002, 10038, 'Karin', 'Event mission comment')"
         )
         conn.execute("CREATE TABLE arbitrary_extra_table (id INTEGER, payload TEXT)")
+        conn.execute(
+            "CREATE TABLE future_dialogue_source "
+            "(id INTEGER, comment_text TEXT, locale TEXT)"
+        )
+        conn.execute(
+            "INSERT INTO future_dialogue_source VALUES "
+            "(1, 'Unlisted narrative phrase', 'ja-JP')"
+        )
         conn.commit()
 
 
@@ -196,6 +204,31 @@ class MetadataCatalogTests(unittest.TestCase):
             self.assertEqual(
                 {result.table_name for result in results},
                 {"unit_comments", "caravan_navi_comment"},
+            )
+
+    def test_discovers_and_searches_comment_fields_outside_curated_groups(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "master.db"
+            create_metadata_db(path)
+            with _database_context(path) as db:
+                catalog = MetadataCatalog(db)
+                inventory = catalog.comment_field_inventory()
+                results = catalog.search(
+                    "Unlisted narrative phrase",
+                    category="Detected comment/text fields",
+                )
+
+            candidate = next(
+                field
+                for field in inventory
+                if field["table_name"] == "future_dialogue_source"
+                and field["column_name"] == "comment_text"
+            )
+            self.assertEqual(candidate["non_empty_rows"], 1)
+            self.assertEqual(len(results), 1)
+            self.assertEqual(results[0].table_name, "future_dialogue_source")
+            self.assertEqual(
+                results[0].values["comment_text"], "Unlisted narrative phrase"
             )
 
     def test_rejects_empty_search_and_unknown_category(self) -> None:
