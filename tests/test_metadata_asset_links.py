@@ -176,6 +176,27 @@ class MetadataAssetLinkTests(unittest.TestCase):
         )
         self.assertTrue(all(match.path for match in matches))
 
+    def test_manifest_search_preserves_same_filename_from_different_paths(self) -> None:
+        first = AssetBundle(
+            "same_name.unity3d", 2048, "a/one/assetbundle/same_name.unity3d", "hash-one"
+        )
+        second = AssetBundle(
+            "same_name.unity3d", 2048, "a/two/assetbundle/same_name.unity3d", "hash-two"
+        )
+        manifest = Manifest([first, second], Path("."))
+
+        matches = iter_manifest_asset_matches([manifest], "same_name", limit=10)
+
+        self.assertEqual(len(matches), 2)
+        self.assertEqual(
+            {match.path for match in matches},
+            {
+                "a/one/assetbundle/same_name.unity3d",
+                "a/two/assetbundle/same_name.unity3d",
+            },
+        )
+        self.assertEqual({match.hash for match in matches}, {"hash-one", "hash-two"})
+
     def test_download_api_routes_exact_objects_and_bypasses_unrelated_profile(self) -> None:
         miner = Dataminer.__new__(Dataminer)
         calls = []
