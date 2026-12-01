@@ -2715,27 +2715,50 @@ class KyoukaAssetExplorerApp:
             dm = self._get_dataminer(cb, cancel)
             combined: dict[tuple[str, str, str, str, str], MetadataAssetMatch] = {}
             queries = plan.search_queries
-            per_query_limit = max(25, 500 // max(1, len(queries)))
-            for search_query in queries:
+            typed_queries = plan.typed_queries
+            per_query_limit = max(25, 500 // max(1, len(typed_queries)))
+            for asset_query in typed_queries:
                 if cancel.is_set() or len(combined) >= 500:
                     break
                 found = dm.find_cdn_assets(
-                    search_query,
+                    asset_query.value,
                     limit=min(per_query_limit, 500 - len(combined)),
                     settings=self.settings,
                     callbacks=cb,
                     cancel_event=cancel,
+                    query_role=asset_query.role,
+                    query_evidence=asset_query.evidence,
+                    allowed_kinds=asset_query.manifest_kinds,
                 )
                 for match in found:
-                    combined.setdefault(
-                        (
-                            match.manifest_name,
-                            match.asset_name,
-                            match.kind,
-                            match.path,
-                            match.hash,
-                        ),
-                        match,
+                    key = (
+                        match.manifest_name,
+                        match.asset_name,
+                        match.kind,
+                        match.path,
+                        match.hash,
+                    )
+                    existing = combined.get(key)
+                    if existing is None:
+                        combined[key] = match
+                        continue
+                    provenance = list(zip(
+                        existing.matched_queries,
+                        existing.match_roles,
+                        existing.match_evidence,
+                    ))
+                    for record in zip(
+                        match.matched_queries,
+                        match.match_roles,
+                        match.match_evidence,
+                    ):
+                        if record not in provenance:
+                            provenance.append(record)
+                    combined[key] = replace(
+                        existing,
+                        matched_queries=tuple(item[0] for item in provenance),
+                        match_roles=tuple(item[1] for item in provenance),
+                        match_evidence=tuple(item[2] for item in provenance),
                     )
 
             indexed_objects: list[dict[str, object]] | None
@@ -2843,16 +2866,17 @@ class KyoukaAssetExplorerApp:
 
         tree = ttk.Treeview(
             cdn_tab,
-            columns=("manifest", "asset", "path", "kind", "size"),
+            columns=("manifest", "asset", "matched_by", "path", "kind", "size"),
             show="headings",
             selectmode="extended",
         )
         for key, label, width in (
-            ("manifest", "CDN Manifest", 180),
-            ("asset", "Target File", 290),
-            ("path", "Manifest-relative Path", 390),
-            ("kind", "Type", 95),
-            ("size", "Size", 100),
+            ("manifest", "CDN Manifest", 160),
+            ("asset", "Target File", 260),
+            ("matched_by", "Matched By", 190),
+            ("path", "Manifest-relative Path", 330),
+            ("kind", "Type", 85),
+            ("size", "Size", 90),
         ):
             tree.heading(key, text=label)
             tree.column(key, width=width, minwidth=70, anchor="w")
@@ -2868,6 +2892,10 @@ class KyoukaAssetExplorerApp:
                 values=(
                     match.manifest_name,
                     match.asset_name,
+                    ", ".join(
+                        f"{role}={query}"
+                        for query, role in zip(match.matched_queries, match.match_roles)
+                    ),
                     match.path,
                     match.kind,
                     _format_bytes(match.size),
@@ -2884,7 +2912,24 @@ class KyoukaAssetExplorerApp:
                 else "There are no CDN targets to queue or download."
             )
         )
-        ttk.Label(footer, textvariable=status_var, style="Muted.TLabel").pack(side="left")
+        ttk.Label(footer, textvariable=status_var, style="Muted.TLabel", wraplength=1120).pack(side="left")
+
+        def _on_candidate_select(_event: Any = None) -> None:
+            selected_ids = tree.selection()
+            if not selected_ids:
+                return
+            match = matches[int(selected_ids[0])]
+            matched_by = ", ".join(
+                f"{role}={query}"
+                for query, role in zip(match.matched_queries, match.match_roles)
+            ) or "unclassified identifier"
+            evidence = " ".join(dict.fromkeys(match.match_evidence))
+            status_var.set(
+                f"Matched by {matched_by}. {evidence} "
+                "A filename match is a candidate, not proof of semantic ownership."
+            )
+
+        tree.bind("<<TreeviewSelect>>", _on_candidate_select)
 
         def _use_target_index(index: int) -> None:
             if not 0 <= index < len(matches):
