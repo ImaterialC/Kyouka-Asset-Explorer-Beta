@@ -10,6 +10,7 @@ from typing import Any, Iterable, Mapping, Sequence
 from .mdb import MDB
 from .translation_export import (
     JAPANESE_TEXT_GLOB,
+    build_translation_context,
     build_translation_entry,
     contains_japanese_text,
 )
@@ -575,11 +576,10 @@ class MetadataCatalog:
                     digest = hashlib.sha256(repr(tuple(row)).encode("utf-8")).hexdigest()[:16]
                     record_key = f"row_sha256={digest}"
                 title = self._record_title(values)
-                context = {
-                    name: value
-                    for name, value in values.items()
-                    if name not in japanese_columns and value is not None
-                }
+                context = build_translation_context(
+                    values,
+                    excluded_fields=japanese_columns,
+                )
 
                 for item in fields:
                     field_name = item["name"]
@@ -805,8 +805,13 @@ class MetadataCatalog:
             parameters: list[Any] = []
 
             if needle.isdigit():
+                available_columns = (
+                    {item["name"] for item in schema}
+                    if category == "All Japanese text"
+                    else set(searchable)
+                )
                 for column in _ID_COLUMNS:
-                    if column in searchable:
+                    if column in available_columns:
                         clauses.append(f"{_quote_identifier(column)} = ?")
                         parameters.append(int(needle))
 
