@@ -394,7 +394,7 @@ def build_metadata_search_plan(result: Any) -> MetadataAssetSearchPlan:
                         identifier,
                         "story_id",
                         ("asset_bundle",),
-                        "Story ID from a story metadata table; the filename match must still be checked against the bundle's internal content.",
+                        "Story ID from the story_id column of a story metadata table; the filename match must still be checked against the bundle's internal content.",
                     ),
                 ),
             )
