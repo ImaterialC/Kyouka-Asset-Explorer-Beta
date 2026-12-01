@@ -696,7 +696,10 @@ class MetadataCatalog:
                         title=self._record_title(values),
                         preview=self._record_preview(values),
                         values=values,
-                        derived=self._story_annotations(table_name, values),
+                        derived={
+                            **self._story_annotations(table_name, values),
+                            **self._unit_asset_annotations(table_name, values),
+                        },
                     )
                 )
                 if len(results) >= active_limit:
@@ -1250,6 +1253,29 @@ class MetadataCatalog:
             name: rows[0][index]
             for index, name in enumerate(selected)
         }
+
+    def _unit_asset_annotations(
+        self, table_name: str, values: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Resolve character IDs to prefab IDs used by CDN asset filenames."""
+        if table_name not in {
+            "unit_comments", "room_unit_comments", "room_unit_comment", "unit_profile"
+        }:
+            return {}
+        unit_id = values.get("unit_id")
+        if unit_id in (None, 0, "0", ""):
+            return {}
+        unit_row = self._related_row(
+            "unit_data",
+            "unit_id",
+            unit_id,
+            ("unit_id", "unit_name", "unit_name_jp", "prefab_id", "prefab_id_battle"),
+        )
+        if not unit_row:
+            return {}
+        # Keep only stable identifiers and display names; do not infer a mapping
+        # from unrelated character records.
+        return {"Related unit data for CDN search": unit_row}
 
     def _story_annotations(
         self, table_name: str, values: dict[str, Any]

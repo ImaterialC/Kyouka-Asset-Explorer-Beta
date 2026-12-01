@@ -3,7 +3,7 @@ setlocal EnableExtensions EnableDelayedExpansion
 cd /d "%~dp0"
 
 echo ========================================================
-echo   Kyouka Asset Explorer Beta 1.0.6 [CLI]
+echo   Kyouka Asset Explorer Beta 1.0.7 [CLI]
 echo ========================================================
 
 set "PY_CMD="
@@ -74,8 +74,11 @@ if not errorlevel 1 goto :launch_cli
 
 echo [INFO] Installing UnityPy...
 !PY_CMD! -m pip install "UnityPy>=1.10.18"
+if errorlevel 1 goto :unitypy_install_failed
+!PY_CMD! -c "import UnityPy" >nul 2>&1
 if not errorlevel 1 goto :launch_cli
-echo [WARNING] UnityPy installation failed - Python 3.12/3.13 is recommended for .unity3d extraction.
+:unitypy_install_failed
+echo [WARNING] UnityPy could not be installed/imported - Python 3.12/3.13 is recommended for .unity3d extraction.
 echo Continuing with the CLI in Raw Download mode...
 
 :launch_cli
