@@ -91,7 +91,7 @@ PRESETS: list[dict[str, str]] = [
     },
     {
         "label": "Video Cutscene / Union Burst (.usm)",
-        "manifest_filter": "^movie2manifest$",
+        "manifest_filter": "movie2manifest",
         "assetbundle_filter": "",
         "file_filter": "",
         "cdn": "m/",
