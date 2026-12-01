@@ -568,15 +568,24 @@ class MetadataCatalog:
 
         for table_name, fields in sorted(self._japanese_text_fields_by_table().items()):
             schema = self._columns(table_name)
-            column_names = [item["name"] for item in schema]
+            # Translation provenance/context never uses binary payload columns.
+            # Excluding declared BLOBs avoids reading large opaque values for every row.
+            selected_columns = [
+                item["name"] for item in schema
+                if "BLOB" not in item["type"].upper()
+            ]
+            column_names = selected_columns
             japanese_columns = {item["name"] for item in fields}
             where = " OR ".join(
                 f"CAST({_quote_identifier(item['name'])} AS TEXT) GLOB ?"
                 for item in fields
             )
             parameters = tuple(JAPANESE_TEXT_GLOB for _item in fields)
+            selected_sql = ", ".join(
+                _quote_identifier(name) for name in selected_columns
+            )
             batches = self.database.iter_batches(
-                f"SELECT * FROM {_quote_identifier(table_name)} WHERE ({where})",
+                f"SELECT {selected_sql} FROM {_quote_identifier(table_name)} WHERE ({where})",
                 parameters,
                 batch_size=active_batch_size,
             )
