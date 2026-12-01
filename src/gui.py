@@ -283,7 +283,15 @@ class KyoukaAssetExplorerApp:
                 "then assemble the .skel file.",
             ),
             (
-                "7. Settings",
+                "7. Master DB Metadata",
+                "Search homescreen dialogue (unit_comments), unit skills (skill_data / skill_action), "
+                "Guildhouse chirps (room_unit_comments), monster descriptions (unit_enemy_data), "
+                "story metadata, Caravan comments, and event navigation comments. Audit Expected Tables "
+                "checks required table/column coverage; All DB Tables lists the actual SQLite schema. "
+                "Prefix 5 story IDs searches both event_story_detail and seven_story_data.",
+            ),
+            (
+                "8. Settings",
                 "Choose the output directory, existing-file policy, conversion formats, worker count, "
                 "timeouts, retry limit, TruthVersion, and optional external converter paths.",
             ),
