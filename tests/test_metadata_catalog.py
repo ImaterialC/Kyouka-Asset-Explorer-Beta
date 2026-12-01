@@ -247,8 +247,8 @@ class MetadataCatalogTests(unittest.TestCase):
                 conn.execute("ALTER TABLE unit_data ADD COLUMN prefab_id INTEGER")
                 conn.execute("ALTER TABLE unit_data ADD COLUMN prefab_id_battle INTEGER")
                 conn.execute(
-                    "INSERT INTO unit_data (unit_id, unit_name, prefab_id, prefab_id_battle) "
-                    "VALUES (100101, 'Hiyori', 101001, 0)"
+                    "UPDATE unit_data SET prefab_id=101001, prefab_id_battle=0 "
+                    "WHERE unit_id=100101"
                 )
             with _database_context(path) as db:
                 catalog = MetadataCatalog(db)
