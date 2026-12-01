@@ -22,7 +22,7 @@ import webbrowser
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 from typing import Any, Callable
 
 from . import __version__, version_finder
@@ -45,6 +45,22 @@ from .dataminer import (
     DataminePreview,
     Dataminer,
     DatamineSummary,
+)
+from .delta_update import (
+    ManifestTarget,
+    build_manifest_targets,
+    discover_cached_manifest_versions,
+    prepare_delta_plan,
+    resolve_delta_targets,
+)
+from .downloader import RobustDownloader
+from .manifests.asset_manifest import AssetManifest
+from .manifests.sound_manifest import SoundManifest
+from .manifests.movie_manifest import MovieManifest
+from .preset_store import (
+    delete_user_preset,
+    load_user_presets,
+    save_user_preset,
 )
 from .db_updater import (
     DatabaseUpdateCancelledError,
@@ -98,6 +114,80 @@ def describe_filter_scope(manifest_filter: str) -> str:
         "File Filter selects Unity object names INSIDE each downloaded bundle, so it only "
         "limits extraction and does not reduce the number of .unity3d downloads."
     )
+
+
+
+DELTA_PRESET = {
+    "id": "builtin-delta-update",
+    "preset_type": "delta",
+    "label": "Delta Update — New / Changed Content",
+    "name": "Delta Update",
+    "manifest_filter": "__DELTA__",
+    "assetbundle_filter": "",
+    "file_filter": "",
+    "except_filter": "",
+    "literal": False,
+    "cdn": "Δ",
+    "desc": (
+        "Compare the saved CDN manifest snapshot and Master DB records with the current "
+        "TruthVersion. Finds additions and hash/size changes, then links changed Unit/Event "
+        "records to possible CDN bundles using typed IDs. The first run creates a baseline "
+        "when no previous manifest snapshot is available."
+    ),
+}
+
+
+def _load_cached_manifest_snapshot(
+    truth_version: int,
+    output_dir: Path,
+    *,
+    on_log: Callable[[str, str], None] | None = None,
+) -> list[ManifestTarget] | None:
+    """Load a complete older manifest snapshot only from already-cached manifest files."""
+    version_dir = output_dir / "manifests" / str(int(truth_version))
+    required = (
+        version_dir / "manifest_assetmanifest",
+        version_dir / "soundmanifest",
+        version_dir / "movie2manifest",
+    )
+    if not all(path.is_file() for path in required):
+        return None
+
+    settings = RuntimeSettings(output_dir=str(output_dir), version=int(truth_version))
+    downloader = RobustDownloader(settings, on_log=on_log)
+    try:
+        asset_root = AssetManifest(
+            int(truth_version), downloader=downloader, base_dir=output_dir
+        )
+        asset_root.bind_downloader(downloader, DownloadMode.SKIP, base_dir=output_dir)
+        asset_manifests = asset_root.files
+        if not asset_manifests or any(not item.path.is_file() for item in asset_manifests):
+            return None
+        for item in asset_manifests:
+            item.bind_downloader(downloader, DownloadMode.SKIP, base_dir=output_dir)
+
+        sound_manifest = SoundManifest(
+            int(truth_version), downloader=downloader, base_dir=output_dir
+        )
+        movie_manifest = MovieManifest(
+            int(truth_version), downloader=downloader, base_dir=output_dir
+        )
+        sound_manifest.bind_downloader(downloader, DownloadMode.SKIP, base_dir=output_dir)
+        movie_manifest.bind_downloader(downloader, DownloadMode.SKIP, base_dir=output_dir)
+        if not sound_manifest.path.is_file() or not movie_manifest.path.is_file():
+            return None
+        manifests = [*asset_manifests, sound_manifest, movie_manifest]
+        return build_manifest_targets(manifests)
+    except Exception as exc:
+        if on_log is not None:
+            on_log(
+                "warn",
+                f"Could not use cached TruthVersion {truth_version} as a complete Delta baseline: "
+                f"{type(exc).__name__}: {exc}",
+            )
+        return None
+    finally:
+        downloader.close()
 
 
 COLORS = {
@@ -273,6 +363,10 @@ class KyoukaAssetExplorerApp:
         self.root.configure(bg=COLORS["bg"])
 
         self.settings: RuntimeSettings = RuntimeSettings.load()
+        self._user_presets = load_user_presets()
+        self._preset_entries: list[dict[str, Any]] = []
+        self._preset_status_by_index: dict[int, str] = {}
+        self._refresh_preset_entries()
         self._dm: Dataminer | None = None
         self._dm_lock = threading.Lock()
         self._ui_queue: queue.Queue[tuple[str, Any]] = queue.Queue(maxsize=5000)
@@ -298,6 +392,7 @@ class KyoukaAssetExplorerApp:
         self._build_menubar()
         self._setup_style()
         self._build_layout()
+        self._install_control_tooltips()
         self._sync_settings_to_widgets()
         self._refresh_tool_badges()
         self._refresh_master_db_status()
