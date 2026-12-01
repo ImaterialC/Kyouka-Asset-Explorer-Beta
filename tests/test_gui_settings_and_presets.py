@@ -154,6 +154,11 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
             KyoukaAssetExplorerApp._effective_filters(app),
             ("movie2manifest", "should-not-be-joined", "cutscene_1001", False),
         )
+        app.literal_search_var.set(True)
+        self.assertEqual(
+            KyoukaAssetExplorerApp._effective_filters(app),
+            ("movie2manifest", "should-not-be-joined", "cutscene_1001", True),
+        )
 
     def test_video_scope_explains_raw_download_vs_mp4_conversion(self) -> None:
         help_text = describe_filter_scope("movie2manifest")
