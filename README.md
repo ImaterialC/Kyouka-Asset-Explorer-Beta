@@ -76,6 +76,30 @@ The three positive filters are **not interchangeable**:
 For example, to download videos, choose **Video Cutscene / Union Burst**. It selects the exact `movie2manifest` index. Leave File Filter empty for all listed videos, or enter a filename pattern to narrow the `.usm` targets. The application always supports downloading raw `.usm` files; converting them to `.mp4` is optional and requires conversion to be enabled and UsmToolkit configured. A missing converter must not be confused with a failed raw download.
 
 For Unity AssetBundles, **File Filter does not reduce network downloads**. It limits which objects are extracted after a selected `.unity3d` bundle has been downloaded. Use **AssetBundle Filter** when you need fewer bundle downloads.
+### Content-aware `.unity3d` filtering
+
+A `.unity3d` extension identifies a Unity AssetBundle container; it does not tell the application whether that container holds labels, story scripts, images, or Spine data. The **Content Inside .unity3d Bundles** selector inspects supported Unity objects and offers these profiles:
+
+| Profile | Bundles included when they contain |
+| :--- | :--- |
+| **All supported content** | At least one supported object |
+| **Text + Story (no images / Spine)** | An ordinary TextAsset or a recognized Storydata TextAsset |
+| **Storydata only** | A Storydata TextAsset |
+| **TextAssets only (no Story / Spine)** | An ordinary TextAsset |
+| **Images only** | A Texture2D or Sprite |
+| **Spine .cysp only** | A TextAsset whose internal name identifies a `.cysp` file |
+
+**First use versus later runs matters:**
+
+- A bundle with no content-index entry is *unknown*. In normal mode, the first run downloads that bundle once, inspects its internal objects with UnityPy, stores the result in `.kyouka_bundle_index.json` in the selected output directory, and then keeps or removes the newly downloaded bundle according to the selected profile.
+- Later previews use the hash-and-size keyed index to exclude known non-matching bundles **before download**. If the CDN hash or size changes, the old entry is not trusted.
+- **Strict cache-only** skips unknown bundles without downloading them. This can miss new content, so use it only when you prefer not to fetch unindexed bundles.
+- A mixed bundle is still one indivisible `.unity3d` download. For example, if a bundle contains both a label TextAsset and a background texture, selecting Text + Story still downloads the complete container on first use, but only the matching text/story objects are extracted when conversion is enabled. The texture bytes are not downloaded separately because they are inside that same bundle.
+- If an existing local bundle has a size different from the current manifest, its contents are not indexed under the new hash. Refresh it with **Skip** (which redownloads size-mismatched files) or **Redownload** rather than relying on **Skip any** for content indexing.
+
+The current Unity extractor recognizes `TextAsset`, `Texture2D`, and `Sprite` objects. Storydata TextAssets are deserialized to JSON; ordinary TextAssets are saved as text; `.cysp` TextAssets are handled by the separate Spine option. This is not yet a general Unity serialized-object text extractor: `MonoBehaviour` and `ScriptableObject` objects are not currently parsed as label sources.
+
+The GUI offers the selector and strict-cache checkbox on the Download tab. The CLI accepts `--content-profile all|text_story|story|text|images|spine` and `--skip-unindexed-content-bundles`.
 
 The **Except** field accepts comma-separated plain-text keywords. Matching is case-insensitive; keywords are not regular expressions. Preview reports how many downloadable targets were excluded.
 
