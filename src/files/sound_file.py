@@ -70,11 +70,9 @@ class SoundFile(AbstractManifestFile, Extractable):
                 "vgmstream-cli was not found. "
                 "Audio conversion skipped (the raw .awb file was kept)."
             )
-            if on_log:
-                on_log("warn", msg)
-            else:
-                print(f"[WARN] {msg}")
-            return "skipped"
+            # Conversion was enabled by the user; missing tooling is a failure.
+            # The raw .awb is retained for later retry.
+            raise RuntimeError(msg)
 
         should_overwrite = (
             overwrite
@@ -89,6 +87,24 @@ class SoundFile(AbstractManifestFile, Extractable):
         extract_path_2 = extract_dir / (self.path.stem + "_1.wav")
         if not should_overwrite and (extract_path.exists() or extract_path_2.exists()):
             return "skipped"
+
+        def _candidate_wave_outputs() -> set[Path]:
+            return {
+                *extract_dir.glob(f"{self.path.stem};*.wav"),
+                *extract_dir.glob(f"{self.path.stem}_[0-9]*.wav"),
+                *([extract_path] if extract_path.exists() else []),
+                *([extract_path_2] if extract_path_2.exists() else []),
+            }
+
+        previous_output_signatures: dict[Path, tuple[int, int]] = {}
+        if should_overwrite:
+            for output in _candidate_wave_outputs():
+                if output.is_file():
+                    stat = output.stat()
+                    previous_output_signatures[output.resolve()] = (
+                        stat.st_size,
+                        stat.st_mtime_ns,
+                    )
 
         timeout = settings.converter_timeout if settings is not None else 180
         output_pattern = str(extract_dir.resolve() / "?n_?s.wav")
@@ -112,8 +128,35 @@ class SoundFile(AbstractManifestFile, Extractable):
             {
                 *extract_dir.glob(f"{self.path.stem};*.wav"),
                 *extract_dir.glob(f"{self.path.stem}_[0-9]*.wav"),
+                *([extract_path] if extract_path.is_file() else []),
+                *([extract_path_2] if extract_path_2.is_file() else []),
             }
         )
+        matched_files = [
+            file for file in matched_files
+            if file.is_file() and file.stat().st_size > 0
+        ]
+        matched_files = [
+            file for file in matched_files
+            if file.is_file() and file.stat().st_size > 0
+        ]
+        if not matched_files:
+            raise RuntimeError(
+                f"vgmstream returned success but did not produce a non-empty WAV for {self.name}."
+            )
+        if should_overwrite:
+            refreshed_files = []
+            for file in matched_files:
+                stat = file.stat()
+                signature = (stat.st_size, stat.st_mtime_ns)
+                if previous_output_signatures.get(file.resolve()) != signature:
+                    refreshed_files.append(file)
+            if not refreshed_files:
+                raise RuntimeError(
+                    f"vgmstream returned success but did not refresh any existing WAV output for {self.name}."
+                )
+            matched_files = refreshed_files
+
         for file in matched_files:
             rename = file.stem.split(";")[0]
             target = file.with_stem(rename).resolve()

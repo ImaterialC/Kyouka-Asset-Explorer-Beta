@@ -1,12 +1,22 @@
 # Kyouka Asset Explorer — AI Engineering Ledger
 
-**Ledger revision:** 1.0.9  
+**Ledger revision:** 1.0.10  
 **Repository:** ImaterialC/Kyouka-Asset-Explorer-Beta  
 **Project type:** Python desktop + CLI application  
 **Primary data target:** Japanese Princess Connect! Re:Dive  
 **Source license:** MIT (see LICENSE). Game assets and third-party tools have separate ownership and licensing terms.
 
 This document is the technical reference for AI agents, maintainers, researchers, and developers who want to understand, reuse, extract, clone, or independently reimplement parts of Kyouka Asset Explorer. It records the current architecture, data relationships, evidence rules, reverse-engineering observations, and known limitations. It is intentionally more detailed than README.md.
+
+### Current engineering snapshot (1.0.10)
+
+- Previous merged baseline: application **1.0.9**, merge commit `35fd0da`, PR [#23](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/23).
+- Master DB category corpus export is implemented for Homescreen, Unit Skills, Guildhouse chirps, and Monster descriptions; see Section 10 and PR #23.
+- The network downloader uses per-thread HTTP sessions, explicit cancellable retries, temporary partial files, and expected-size verification.
+- Download and conversion are separate stages. Raw files remain on disk when conversion is unavailable or fails.
+- **Current reliability work:** bounded in-flight download futures; stage-aware persistent retry records; conversion failures visible in the Failed list; exact filter/profile retention for retries; per-item two-decimal GUI progress; bounded GUI update/log retention.
+- Application version 1.0.10 is the release candidate for PR [#24](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/24). Always verify that PR's merged state and the current `main` version before treating a branch build as a released version.
+
 
 ---
 
@@ -39,15 +49,24 @@ The application helps users discover/download selected resources, inspect local 
 
 ## 2. Quick orientation for AI agents
 
-### Recommended reading order
+### Mandatory reading protocol — token-efficient, not optional
 
-1. README.md — short product overview and usage.
-2. This LEDGER.md — architecture, relationships, evidence model, and reuse guidance.
-3. src/config.py and src/dataminer.py — runtime settings and orchestration.
-4. src/metadata_catalog.py — Master DB schema discovery and search.
-5. src/metadata_asset_links.py and src/metadata_unity_links.py — DB/CDN/Unity correlation.
-6. src/asset_bundle.py, src/unity_text.py, and src/asset_inventory.py — Unity inspection and indexing.
-7. Relevant tests under tests/ before changing a behavior.
+For any engineering task, first read `AGENTS.md` and the quick orientation in this section. Then read the relevant headings in this ledger and only the source/tests that implement the requested behavior. The ledger itself must be consulted before development, but **do not dump or reread all of it by default**.
+
+- First-time repository orientation: read `README.md`, Sections 1–2 of this ledger, and the relevant module map in Section 4.
+- Focused bug/feature work: read only the relevant ledger subsection(s), source files, and tests.
+- Milestone/history questions: use the PR map in Section 16, then inspect the one or few relevant PR(s). PRs are the authoritative detailed milestone records; this ledger is the compact map. **Never fetch/read all closed PRs as a routine preflight.**
+- Before editing: inspect the current branch and current source; do not assume the code matches an earlier chat or a stale summary.
+- After every accepted code change: update affected ledger facts/test coverage, version/README where required, and the PR map only when a new milestone is merged.
+
+### Recommended reading order when starting from zero
+
+1. `README.md` — human product overview and usage.
+2. `AGENTS.md` — mandatory AI workflow.
+3. Sections 1–2 of this ledger — operating model, evidence rules, and selective reading protocol.
+4. The relevant source-map entry in Section 4.
+5. Relevant implementation modules and tests under `tests/`.
+6. The relevant PR(s), only when historical rationale, milestone scope, or regression context matters.
 
 ### Rules for future AI changes
 
@@ -210,7 +229,9 @@ Do not strip the prefix from the stored basename. Older files using historical n
 
 **src/downloader.py** provides:
 - thread-local requests.Session instances rather than one mutable shared session;
-- bounded retries and exponential backoff for transient failures;
+- one explicit, bounded retry loop with exponential backoff that checks cancellation; urllib3 adapter-level retries are disabled to avoid multiplying retry attempts;
+- per-thread .part files and session cleanup when the pipeline finishes;
+- a bounded in-flight thread-pool scheduler (at most twice the configured worker count in pending futures), instead of allocating one Future for every selected target;
 - connect/read timeouts;
 - streaming to a per-thread .part file;
 - expected-size validation when manifest size is available;
@@ -219,6 +240,19 @@ Do not strip the prefix from the stored basename. Older files using historical n
 - skip, skip-any, and redownload policies.
 
 A failed or interrupted download should not leave a partial destination file.
+
+### Persistent failed-task queue
+
+`failed_tasks.json` is a retry queue, not a report for only the most recent run.
+
+- Entries distinguish `source` (CDN/local) and `failure_stage` (download/conversion).
+- The task identity preserves kind, path/hash, stage, File Filter, literal mode, and content profile. Retry grouping must preserve those options; never silently broaden a failed filtered extraction.
+- A new unrelated run must not erase existing failures. An item is removed only when the same source/stage/scope has demonstrably succeeded or the user explicitly clears the list.
+- Enabled audio/video conversion with a missing converter, a failing process, or a successful exit that produced no non-empty output is a conversion failure. The raw source remains available.
+- Conversion disabled by the user, existing output selected by skip policy, and deliberately unsupported types are not download failures.
+- The GUI Failed tab displays source and failed stage separately. Retry Failed covers both CDN and local conversion sources.
+- Live and final GUI activity counters report failed downloads and failed conversions separately; the final warning status considers both.
+- Queue updates should be atomic and must preserve unprocessed entries when a run is cancelled.
 
 ---
 
@@ -524,7 +558,9 @@ Test areas include:
 - Unity inventory schema migration, indexing, exact text search and identifier token boundaries;
 - DB metadata search, table audit, skill/action resolution and level overrides;
 - DB ↔ Unity evidence levels, hash matching, and selected inspection target validation;
-- downloader retries, size checks, cancellation and file handling;
+- downloader session isolation, real concurrent download overlap, retries, size checks, cancellation and file handling;
+- failed-task queue merging, stage separation, filter/profile identity, and converter fallback/output verification;
+- resource release after failed Unity extraction and bounded GUI event/log retention;
 - presets/content filtering and manifest selection;
 - settings migration, GUI behavior and localization;
 - translation export, story extraction, and support artwork.
@@ -589,3 +625,27 @@ This makes a clone auditable and lets researchers re-evaluate claims when the DB
 - Keep README short and human-readable; put detailed module maps, findings, and AI reuse notes here.
 - Add tests and update the ledger when capabilities or meaningful reverse-engineering facts change.
 - The source is MIT licensed. Preserve the MIT notice when reusing substantial portions of code. Game assets, third-party artwork, and external utilities are not automatically relicensed by the repository's MIT license.
+
+---
+
+## 16. Milestone and historical PR index
+
+Use this index to find the relevant historical discussion. Open the smallest relevant PR set; do not read the entire closed-PR archive by default. Each link is a durable record of scope, rationale, implementation, and review/CI context.
+
+| PR | Milestone |
+| :--- | :--- |
+| [#1](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/1) | Interactive CLI, settings and core stability |
+| [#2](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/2) | Desktop GUI, launchers and offline converter |
+| [#3–4](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/3) · [#4](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/4) | Python launcher compatibility and Windows batch fixes |
+| [#5–6](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/5) · [#6](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/6) | 1.0.6 branding, English UI and support/about polish |
+| [#7](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/7) | Settings persistence and preset hand-off |
+| [#8–10](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/8) · [#9](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/9) · [#10](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/10) | Master DB metadata, content filters and metadata-to-CDN links |
+| [#11](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/11) | Parallel conversion and Metadata/preset/preview refinement |
+| [#12–16](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/12) · [#13](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/13) · [#14](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/14) · [#15](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/15) · [#16](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/16) | Original CDN filenames, Unity inventory, typed ID correlation and runtime state |
+| [#17](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/17) | Master DB Japanese-text search/export |
+| [#18](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/18) | Japanese text extraction from local Unity AssetBundles |
+| [#19–21](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/19) · [#20](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/20) · [#21](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/21) | DB/Unity evidence, selected CDN candidate inspection and typed identifiers |
+| [#22](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/22) | README/ledger baseline and Metadata Explorer/Unit browsing |
+| [#23](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/23) | Category-scoped Master DB corpus export; application 1.0.9 |
+| [#24](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/24) | Parallel download reliability, stage-aware failure recovery, AI onboarding and precise progress; application 1.0.10 |
+

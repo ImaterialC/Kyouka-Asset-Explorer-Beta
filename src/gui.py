@@ -272,7 +272,8 @@ class KyoukaAssetExplorerApp:
         self.settings: RuntimeSettings = RuntimeSettings.load()
         self._dm: Dataminer | None = None
         self._dm_lock = threading.Lock()
-        self._ui_queue: queue.Queue[tuple[str, Any]] = queue.Queue()
+        self._ui_queue: queue.Queue[tuple[str, Any]] = queue.Queue(maxsize=5000)
+        self._dropped_ui_events = 0
         self._cancel_event = threading.Event()
         self._worker_thread: threading.Thread | None = None
         self._busy: bool = False
@@ -911,9 +912,9 @@ class KyoukaAssetExplorerApp:
             prog_row, mode="determinate", maximum=100
         )
         self.progress_bar.grid(row=0, column=0, sticky="ew", padx=(0, 8))
-        self.progress_pct_var = tk.StringVar(value="0%")
+        self.progress_pct_var = tk.StringVar(value="0.00%")
         ttk.Label(
-            prog_row, textvariable=self.progress_pct_var, style="Card.TLabel", width=12, anchor="e"
+            prog_row, textvariable=self.progress_pct_var, style="Card.TLabel", width=22, anchor="e"
         ).grid(row=0, column=1, padx=(0, 8))
 
         self.btn_cancel = ttk.Button(
@@ -1704,17 +1705,21 @@ class KyoukaAssetExplorerApp:
 
         self.failed_tree = ttk.Treeview(
             t_frame,
-            columns=("name", "kind", "size", "error"),
+            columns=("name", "source", "kind", "stage", "size", "error"),
             show="headings",
         )
         self.failed_tree.heading("name", text="File Name")
+        self.failed_tree.heading("source", text="Source")
         self.failed_tree.heading("kind", text="Type")
+        self.failed_tree.heading("stage", text="Failed Stage")
         self.failed_tree.heading("size", text="Size")
         self.failed_tree.heading("error", text="Last Error")
-        self.failed_tree.column("name", width=260, anchor="w")
-        self.failed_tree.column("kind", width=110, anchor="center", stretch=False)
-        self.failed_tree.column("size", width=100, anchor="e", stretch=False)
-        self.failed_tree.column("error", width=460, anchor="w")
+        self.failed_tree.column("name", width=220, anchor="w")
+        self.failed_tree.column("source", width=75, anchor="center", stretch=False)
+        self.failed_tree.column("kind", width=105, anchor="center", stretch=False)
+        self.failed_tree.column("stage", width=105, anchor="center", stretch=False)
+        self.failed_tree.column("size", width=85, anchor="e", stretch=False)
+        self.failed_tree.column("error", width=390, anchor="w")
 
         f_scroll = ttk.Scrollbar(t_frame, orient="vertical", command=self.failed_tree.yview)
         self.failed_tree.configure(yscrollcommand=f_scroll.set)
@@ -5021,22 +5026,38 @@ class KyoukaAssetExplorerApp:
         self.progress_pct_var.set("...")
 
         callbacks = DatamineCallbacks(
-            on_log=lambda lvl, msg: self._ui_queue.put(("log", (lvl, msg))),
-            on_stage=lambda st: self._ui_queue.put(("stage", st)),
-            on_progress=lambda stg, done, tot, item, summ: self._ui_queue.put(
-                ("progress", (stg, done, tot, item, summ))
+            on_log=lambda lvl, msg: self._queue_ui_event("log", (lvl, msg)),
+            on_stage=lambda st: self._queue_ui_event("stage", st),
+            on_progress=lambda stg, done, tot, item, summ: self._queue_ui_event(
+                "progress", (stg, done, tot, item, summ)
             ),
         )
 
         def _worker() -> None:
             try:
                 result = task_fn(callbacks, self._cancel_event)
-                self._ui_queue.put(("done", (on_done, result)))
+                self._queue_ui_event("done", (on_done, result))
             except Exception as exc:
-                self._ui_queue.put(("error", (on_error, exc)))
+                self._queue_ui_event("error", (on_error, exc))
 
         self._worker_thread = threading.Thread(target=_worker, daemon=True)
         self._worker_thread.start()
+
+    def _queue_ui_event(self, kind: str, payload: Any) -> None:
+        """Queue UI updates without allowing an unbounded worker-to-GUI backlog."""
+        event = (kind, payload)
+        for _ in range(4):
+            try:
+                self._ui_queue.put_nowait(event)
+                return
+            except queue.Full:
+                try:
+                    self._ui_queue.get_nowait()
+                    self._dropped_ui_events += 1
+                except queue.Empty:
+                    continue
+        # A producer racing the UI thread should not block a download/converter.
+        self._dropped_ui_events += 1
 
     def _drain_queue(self) -> None:
         try:
@@ -5048,15 +5069,21 @@ class KyoukaAssetExplorerApp:
                 elif kind == "stage":
                     self.stage_var.set(str(payload))
                 elif kind == "progress":
-                    stg, done, tot, _item, summ = payload
+                    stg, done, tot, item, summ = payload
                     if tot > 0:
                         self.progress_bar.stop()
                         self.progress_bar.configure(mode="determinate", maximum=tot, value=done)
-                        pct = int((done / tot) * 100)
-                        self.progress_pct_var.set(f"{pct}% ({done}/{tot})")
+                        pct = (done / tot) * 100.0
+                        self.progress_pct_var.set(f"{pct:.2f}% ({done:,}/{tot:,})")
+                        item_label = str(item or "").strip()
+                        self.stage_var.set(
+                            f"{stg}: {item_label} — {pct:.2f}%"
+                            if item_label else f"{stg} — {pct:.2f}%"
+                        )
                     self.stats_var.set(
                         f"DL: {summ.downloaded}  |  SKIP: {summ.skipped}  |  "
-                        f"FAIL: {summ.failed_downloads}  |  CONV: {summ.converted}"
+                        f"FAIL DL: {summ.failed_downloads}  |  CONV: {summ.converted}  |  "
+                        f"FAIL CONV: {summ.failed_converts}"
                     )
                 elif kind == "version":
                     self.version_var.set(str(payload))
@@ -5080,7 +5107,18 @@ class KyoukaAssetExplorerApp:
                         messagebox.showerror("Error", str(exc))
         except queue.Empty:
             pass
-        self.root.after(60, self._drain_queue)
+        if self._dropped_ui_events and self._ui_queue.empty():
+            dropped = self._dropped_ui_events
+            self._dropped_ui_events = 0
+            self._append_log(
+                "warn",
+                f"[GUI] {dropped:,} stale UI update(s) were discarded to keep the activity queue bounded.",
+            )
+        try:
+            self.root.after(60, self._drain_queue)
+        except tk.TclError:
+            # The main window may be closed while a worker is responding to cancellation.
+            return
 
     def _get_dataminer(
         self,
@@ -5098,7 +5136,7 @@ class KyoukaAssetExplorerApp:
                     on_log=callbacks.on_log if callbacks else None,
                     cancel_event=cancel_event,
                 )
-                self._ui_queue.put(("version", self._dm.version))
+                self._queue_ui_event("version", self._dm.version)
             else:
                 self._dm.settings = self.settings
             return self._dm
@@ -5287,20 +5325,20 @@ class KyoukaAssetExplorerApp:
         self._refresh_failed_table()
         self.stats_var.set(
             f"DL: {summary.downloaded}  |  SKIP: {summary.skipped}  |  "
-            f"FAIL: {summary.failed_downloads}  |  FILTERED: {summary.content_filtered_bundles}  |  "
-            f"CONV: {summary.converted}"
+            f"FAIL DL: {summary.failed_downloads}  |  CONV: {summary.converted}  |  "
+            f"FAIL CONV: {summary.failed_converts}"
         )
         status_txt = "Cancelled" if summary.cancelled else "Complete"
         self.stage_var.set(
             f"{status_txt} — DL: {summary.downloaded}, Skip: {summary.skipped}, "
-            f"Failed: {summary.failed_downloads}, Excluded: {summary.excluded_targets}, "
-            f"Content-filtered bundles: {summary.content_filtered_bundles}, "
+            f"Failed downloads: {summary.failed_downloads}, Failed conversions: {summary.failed_converts}, "
+            f"Excluded: {summary.excluded_targets}, Content-filtered bundles: {summary.content_filtered_bundles}, "
             f"Indexed: {summary.content_indexed_bundles}, "
             f"Scan warnings: {summary.content_scan_failures}, "
             f"Unknown skipped: {summary.unknown_content_skipped}, Converted: {summary.converted}"
         )
         self._append_log(
-            "warn" if (summary.failed_downloads or summary.cancelled) else "success",
+            "warn" if (summary.failed_downloads or summary.failed_converts or summary.cancelled) else "success",
             f"=== RINGKASAN ({status_txt}) === Target: {summary.total_targets} | "
             f"DL: {summary.downloaded} | SKIP: {summary.skipped} | "
             f"FAIL DL: {summary.failed_downloads} | CONV: {summary.converted} | "
@@ -5682,12 +5720,14 @@ class KyoukaAssetExplorerApp:
                 "end",
                 values=(
                     rec.get("name", ""),
+                    rec.get("source", "cdn"),
                     rec.get("kind", ""),
+                    rec.get("failure_stage", "download"),
                     _format_bytes(int(rec.get("size", 0))),
                     rec.get("error", ""),
                 ),
             )
-        self.failed_count_var.set(f"{len(records)} failed files")
+        self.failed_count_var.set(f"{len(records)} failed tasks")
 
     def _clear_failed_list(self) -> None:
         Dataminer.clear_failed_records()
@@ -5796,6 +5836,11 @@ class KyoukaAssetExplorerApp:
         tag = level if level in ("info", "success", "skip", "warn", "error") else "info"
         self.log_text.configure(state="normal")
         self.log_text.insert("end", f"[{ts}] {message}\n", tag)
+        # Keep the long-running GUI responsive and memory use predictable.
+        line_count = int(self.log_text.index("end-1c").split(".")[0])
+        excess = line_count - 5000
+        if excess > 0:
+            self.log_text.delete("1.0", f"{excess + 1}.0")
         self.log_text.see("end")
         self.log_text.configure(state="disabled")
 
