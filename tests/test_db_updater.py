@@ -13,6 +13,7 @@ from src.db_updater import (
     DatabaseUpdateCancelledError,
     DatabaseUpdateError,
     DatabaseUpdater,
+    RemoteDatabaseInfo,
     bundled_database_candidates,
     parse_remote_database_info,
 )
@@ -314,9 +315,7 @@ class DatabaseUpdaterTests(unittest.TestCase):
             with patch("src.db_updater.urlopen", return_value=response):
                 with self.assertRaises(DatabaseUpdateCancelledError):
                     updater.download_and_install(
-                        remote=updater.inspect_remote.__self__ and __import__(
-                            "src.db_updater", fromlist=["RemoteDatabaseInfo"]
-                        ).RemoteDatabaseInfo(
+                        remote=RemoteDatabaseInfo(
                             url=updater.remote_url,
                             filename="PriconneMasterDatabase_10071800.db",
                             version="10071800",
