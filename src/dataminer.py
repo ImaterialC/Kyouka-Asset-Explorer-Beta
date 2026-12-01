@@ -90,6 +90,7 @@ def _preview_request_key(
     except_terms: tuple[str, ...],
     literal: bool,
     settings: RuntimeSettings,
+    resolved_version: int,
 ) -> tuple[Any, ...]:
     return (
         manifest_filter,
@@ -101,7 +102,13 @@ def _preview_request_key(
         settings.skip_unindexed_content_bundles,
         str(settings.resolve_output_dir()),
         settings.version,
+        resolved_version,
     )
+
+
+def _bundle_identity(bundle: AssetBundle) -> str:
+    """Stable identity for distinguishing this run's new downloads from existing files."""
+    return f"{bundle.hash.casefold()}|{bundle.raw_path.casefold()}"
 
 
 def _emit_log(
@@ -343,6 +350,7 @@ class Dataminer:
             except_terms,
             literal,
             active,
+            self.version,
         )
         content_index = (
             BundleContentIndex(active.resolve_output_dir() / ".kyouka_bundle_index.json")
@@ -390,7 +398,15 @@ class Dataminer:
                                 content = content_index.lookup(
                                     bundle.hash, bundle.size, bundle.raw_path
                                 )
-                                if content is None and bundle.path.is_file():
+                                local_is_current = False
+                                if content is None and bundle.size > 0 and bundle.path.is_file():
+                                    try:
+                                        local_is_current = (
+                                            bundle.path.stat().st_size == bundle.size
+                                        )
+                                    except OSError:
+                                        local_is_current = False
+                                if content is None and local_is_current:
                                     try:
                                         content = bundle.inspect_content()
                                         content_index.store(
@@ -487,6 +503,7 @@ class Dataminer:
             requested_except_terms,
             literal,
             active,
+            self.version,
         )
         resolved = (
             preview
@@ -516,9 +533,10 @@ class Dataminer:
             workers=workers,
             excluded_targets=resolved.excluded_targets,
             content_profile=resolved.content_profile,
-            prefiltered_bundles=(
-                resolved.content_filtered_bundles + resolved.unknown_content_skipped
-            ),
+            prefiltered_bundles=resolved.content_filtered_bundles,
+            unknown_content_skipped=resolved.unknown_content_skipped,
+            content_scan_failures=resolved.content_scan_failures,
+            indexed_local_bundles=resolved.indexed_local_bundles,
             callbacks=callbacks,
             cancel_event=cancel_event,
         )
@@ -701,11 +719,14 @@ class Dataminer:
         spine_settings = replace(
             base,
             enable_convert=True,
-            convert_text=True,
+            convert_text=False,
+            convert_spine=True,
             convert_images=False,
             convert_storydata=False,
             convert_audio=False,
             convert_video=False,
+            asset_content_profile=BundleContentProfile.SPINE_ONLY.value,
+            skip_unindexed_content_bundles=False,
         )
         prefix = str(unit_id // 100)
         bundle_regex = rf"(?:000000|common|{prefix}[0-9]{{2}})"
@@ -737,6 +758,9 @@ class Dataminer:
         excluded_targets: int = 0,
         content_profile: str = BundleContentProfile.ALL.value,
         prefiltered_bundles: int = 0,
+        unknown_content_skipped: int = 0,
+        content_scan_failures: int = 0,
+        indexed_local_bundles: int = 0,
         callbacks: DatamineCallbacks | None = None,
         cancel_event: threading.Event | None = None,
     ) -> DatamineSummary:
@@ -744,6 +768,9 @@ class Dataminer:
             total_targets=len(bundles) + len(sounds) + len(movies),
             excluded_targets=excluded_targets,
             content_filtered_bundles=prefiltered_bundles,
+            unknown_content_skipped=unknown_content_skipped,
+            content_scan_failures=content_scan_failures,
+            content_indexed_bundles=indexed_local_bundles,
         )
         if summary.total_targets == 0:
             _emit_log(callbacks, "warn", "No files matched the selected filter.")
@@ -757,6 +784,7 @@ class Dataminer:
 
         failed_records: list[dict[str, Any]] = []
         ready_targets: list[tuple[str, AssetBundle | SoundFile | MovieFile]] = []
+        newly_downloaded_bundles: set[str] = set()
 
         dl = RobustDownloader(
             settings,
@@ -793,6 +821,8 @@ class Dataminer:
                         summary.cancelled = True
                         break
                     k, obj, status, msg = _download_item(kind, item)
+                    if status == "downloaded" and isinstance(obj, AssetBundle):
+                        newly_downloaded_bundles.add(_bundle_identity(obj))
                     done += 1
                     self._handle_download_result(
                         done,
@@ -817,6 +847,8 @@ class Dataminer:
                     }
                     for fut in as_completed(future_map):
                         k, obj, status, msg = fut.result()
+                        if status == "downloaded" and isinstance(obj, AssetBundle):
+                            newly_downloaded_bundles.add(_bundle_identity(obj))
                         done += 1
                         self._handle_download_result(
                             done,
@@ -883,21 +915,26 @@ class Dataminer:
                 if content.matches(content_profile):
                     content_ready.append((kind, item))
                 else:
-                    try:
-                        item.path.unlink(missing_ok=True)
-                    except OSError as exc:
-                        _emit_log(
-                            callbacks,
-                            "warn",
-                            f"[CONTENT INDEX] Could not remove non-matching cached bundle "
-                            f"{item.name}: {exc}",
-                        )
+                    # Remove only files fetched by this run. If the downloader skipped
+                    # an existing local bundle, leave that user-owned copy untouched.
+                    was_downloaded_now = _bundle_identity(item) in newly_downloaded_bundles
+                    if was_downloaded_now:
+                        try:
+                            item.path.unlink(missing_ok=True)
+                        except OSError as exc:
+                            _emit_log(
+                                callbacks,
+                                "warn",
+                                f"[CONTENT INDEX] Could not remove new non-matching bundle "
+                                f"{item.name}: {exc}",
+                            )
                     summary.content_filtered_bundles += 1
                     _emit_log(
                         callbacks,
                         "info",
                         f"[CONTENT INDEX] {item.name}: no objects for profile "
-                        f"'{content_profile}'; raw bundle removed from output.",
+                        f"'{content_profile}'; "
+                        f"{'new download removed' if was_downloaded_now else 'existing local file kept'}.",
                     )
             ready_targets = content_ready
 
