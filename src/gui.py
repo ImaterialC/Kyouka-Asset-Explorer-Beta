@@ -2809,13 +2809,16 @@ class KyoukaAssetExplorerApp:
             return
         try:
             result = self._metadata_results[int(selected[0])]
-            plan = build_metadata_search_plan(result)
         except (IndexError, ValueError) as exc:
             messagebox.showwarning("Cannot Cross-check Metadata", str(exc))
             return
 
+        entity_label = (
+            str(result.title or "").strip()
+            or str(result.table_name or "Metadata row")
+        )
         self._set_metadata_detail(
-            f"{plan.entity_label}\n\n{plan.explanation}\n\n"
+            f"{entity_label}\n\n"
             "The cross-check compares complete Japanese strings from this DB result with serialized "
             "Unity text in the active TruthVersion inventory. CDN filename matches remain candidates. "
             "Combined evidence is stronger, but is not proof of semantic ownership."
