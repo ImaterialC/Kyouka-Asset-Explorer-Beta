@@ -2516,11 +2516,14 @@ class KyoukaAssetExplorerApp:
                 self._dm = None
             if hasattr(self, "_metadata_units_cache_signature"):
                 self._metadata_units_cache_signature = None
-                self._metadata_units = []
-                self._metadata_units_by_label = {}
                 self._metadata_units_request_generation += 1
                 if self.metadata_category_var.get() == "Specific Unit (ID)":
+                    # Keep the old label map until the new list is loaded so the
+                    # selected Unit ID can be restored when it still exists.
                     self._refresh_metadata_unit_choices(force=True)
+                else:
+                    self._metadata_units = []
+                    self._metadata_units_by_label = {}
             self.stage_var.set(f"Master DB validated and ready (version {version}).")
             self._append_log(
                 "success",
