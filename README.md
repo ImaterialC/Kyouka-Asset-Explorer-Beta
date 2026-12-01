@@ -134,6 +134,18 @@ The metadata result is now the starting point for a CDN cross-reference workflow
 5. For a selected Unity bundle, the exact-target action uses all supported content for that run only; your saved content profile is unchanged. A stale path/hash selection is rejected before any file is queued. Run **Preview Targets** before **Start Download**.
 6. Use **Export Search Results (JSON)** to save the text/metadata currently shown in the search result list. This is important for homescreen and Guildhouse comments: the dialogue strings are already in master.db, so they should be exported directly rather than re-downloaded from a .unity3d bundle.
 
+### Japanese text is database content, not necessarily a CDN file
+
+Several translation-critical strings are already stored directly in `master.db`. For example, homescreen dialogue is in `unit_comments.description`; Guildhouse chibi dialogue is in `room_unit_comments.description`; Japanese skill names/descriptions and action text are in `skill_data` and `skill_action`; and monster descriptions are in `unit_enemy_data.comment` / `enemy_comment_override.comment`. These are database records, not individual `.unity3d` download targets. A missing CDN filename match for one of these rows does not mean the Japanese text is unavailable.
+
+The Metadata category **All Japanese text** searches every detected text column that actually contains Japanese characters. It is not restricted to column names such as `comment` or `description`, so it can find fields such as `quest_name`, `equipment_name`, and `name_jp` in otherwise uncurated tables.
+
+- **Export Translation Entries** flattens the Japanese strings in the currently displayed search results into translation-ready entries. Each entry includes a stable ID, source table, record key, field path, original Japanese text, context, and an empty `translation` field.
+- **Export All Japanese Text** scans the full active `master.db` and exports every detected Japanese-bearing text cell with its source provenance. Use this when building a broader translation corpus rather than exporting one search.
+- **Find Supporting CDN Assets** is a separate workflow for resources such as voice archives, images, and Unity bundles. It searches current CDN manifests for candidate supporting assets; it does not download the database text itself.
+
+This separation is intentional: Kyouka should make every Japanese string searchable and exportable even when that string has no one-file-per-record resource in the CDN.
+
 Unit-skill rows use their nested `unit_data`, `active_skill_data`, `base_skill_data`, and `skill_action_records` to search the owning Unit ID, prefab aliases, skill IDs, and action IDs. Voice-group rows use their actual `group_id` or `group_unit_id` key. These remain candidate filename searches; not every metadata ID is guaranteed to appear in a CDN filename.
 
 For unit_comments, the cross-reference starts with unit_id; the known homescreen voice filename convention is vo_cmn_<unit_id>. For room_unit_comments, it starts with unit_id and the known Guildhouse voice convention is vo_room_<unit_id>. The cross-reference verifies matches against the actual current manifests and does not invent a CDN target when none is found.
