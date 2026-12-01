@@ -542,7 +542,7 @@ class MetadataCatalog:
                 column = _quote_identifier(item["name"])
                 count_expressions.append(
                     "COALESCE(SUM(CASE WHEN "
-                    f"{column} IS NOT NULL AND CAST({column} AS TEXT) <> '' "
+                    f"{column} IS NOT NULL AND TRIM(CAST({column} AS TEXT)) <> '' "
                     "THEN 1 ELSE 0 END), 0)"
                 )
             rows = self.database.fetchall(
