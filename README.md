@@ -125,6 +125,19 @@ For unit_comments, the cross-reference starts with unit_id; the known homescreen
 
 A filename match is a candidate, not proof that every visual resource is linked to that DB row. Some homepage presentation assets can use prefab IDs, base-character IDs, or shared resource IDs instead of the exact unit_id; the UI therefore lists concrete matches and does not claim that every homepage visual has been resolved.
 
+### Homepage and My Page asset relationships
+
+For character rows and homescreen comments, the cross-reference also follows optional relationships found in the active master.db schema:
+
+- `unit_comments` / `room_unit_comments` → `unit_data` to include `prefab_id` and `prefab_id_battle` aliases.
+- `unit_comments` / character profile rows → `unit_background` to include the explicit `bg_id` used by homepage background bundles.
+- Character-story rows in `story_detail` are selected by `requirement_id = unit_id`; their related `still` rows are included only when `my_page_flag = 1`. The search then checks each `still_id` and its `unit_id_1` visual-character identifier.
+
+For Hiyori (`unit_id=100101`) in the supplied database, these relationships include homepage background `bg_id=500040`, My Page still `still_id=100100201`, and still-character ID `100111`. These are DB-backed search identifiers; the application still verifies each resulting filename against the active CDN manifests before displaying it.
+
+Because these are optional schema relationships, missing tables or columns are ignored rather than guessed. The UI presents filename matches as candidates; a DB relationship does not prove that the matching bundle contains a particular object until that bundle is downloaded and inspected.
+
+
 ### Metadata categories
 
 | Category | Database tables |
