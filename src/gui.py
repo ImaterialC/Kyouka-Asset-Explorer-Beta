@@ -5082,7 +5082,8 @@ class KyoukaAssetExplorerApp:
                         )
                     self.stats_var.set(
                         f"DL: {summ.downloaded}  |  SKIP: {summ.skipped}  |  "
-                        f"FAIL: {summ.failed_downloads}  |  CONV: {summ.converted}"
+                        f"FAIL DL: {summ.failed_downloads}  |  CONV: {summ.converted}  |  "
+                        f"FAIL CONV: {summ.failed_converts}"
                     )
                 elif kind == "version":
                     self.version_var.set(str(payload))
@@ -5324,20 +5325,20 @@ class KyoukaAssetExplorerApp:
         self._refresh_failed_table()
         self.stats_var.set(
             f"DL: {summary.downloaded}  |  SKIP: {summary.skipped}  |  "
-            f"FAIL: {summary.failed_downloads}  |  FILTERED: {summary.content_filtered_bundles}  |  "
-            f"CONV: {summary.converted}"
+            f"FAIL DL: {summary.failed_downloads}  |  CONV: {summary.converted}  |  "
+            f"FAIL CONV: {summary.failed_converts}"
         )
         status_txt = "Cancelled" if summary.cancelled else "Complete"
         self.stage_var.set(
             f"{status_txt} — DL: {summary.downloaded}, Skip: {summary.skipped}, "
-            f"Failed: {summary.failed_downloads}, Excluded: {summary.excluded_targets}, "
-            f"Content-filtered bundles: {summary.content_filtered_bundles}, "
+            f"Failed downloads: {summary.failed_downloads}, Failed conversions: {summary.failed_converts}, "
+            f"Excluded: {summary.excluded_targets}, Content-filtered bundles: {summary.content_filtered_bundles}, "
             f"Indexed: {summary.content_indexed_bundles}, "
             f"Scan warnings: {summary.content_scan_failures}, "
             f"Unknown skipped: {summary.unknown_content_skipped}, Converted: {summary.converted}"
         )
         self._append_log(
-            "warn" if (summary.failed_downloads or summary.cancelled) else "success",
+            "warn" if (summary.failed_downloads or summary.failed_converts or summary.cancelled) else "success",
             f"=== RINGKASAN ({status_txt}) === Target: {summary.total_targets} | "
             f"DL: {summary.downloaded} | SKIP: {summary.skipped} | "
             f"FAIL DL: {summary.failed_downloads} | CONV: {summary.converted} | "
@@ -5726,7 +5727,7 @@ class KyoukaAssetExplorerApp:
                     rec.get("error", ""),
                 ),
             )
-        self.failed_count_var.set(f"{len(records)} failed files")
+        self.failed_count_var.set(f"{len(records)} failed tasks")
 
     def _clear_failed_list(self) -> None:
         Dataminer.clear_failed_records()
