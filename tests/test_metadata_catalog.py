@@ -181,6 +181,20 @@ class MetadataCatalogTests(unittest.TestCase):
             self.assertTrue(any(e.group == "seven_event_comments" and e.status == "MISSING" for e in audit.warnings))
             self.assertEqual(inventory[0]["table_name"], "arbitrary_extra_table")
 
+    def test_unified_comments_category_searches_all_comment_families(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "master.db"
+            create_metadata_db(path)
+            with _database_context(path) as db:
+                catalog = MetadataCatalog(db)
+                results = catalog.search(
+                    "greeting",
+                    category="Comments & dialogues",
+                )
+
+            self.assertEqual(len(results), 1)
+            self.assertEqual(results[0].table_name, "unit_comments")
+
     def test_rejects_empty_search_and_unknown_category(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "master.db"
