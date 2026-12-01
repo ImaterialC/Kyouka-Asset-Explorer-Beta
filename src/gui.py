@@ -917,8 +917,9 @@ class KyoukaAssetExplorerApp:
             content_box,
             text=(
                 "First use downloads unknown bundles once to inspect them. Later runs can skip "
-                "known non-matching bundles. A mixed bundle still downloads as one file; "
-                "only matching internal objects are extracted."
+                "known non-matching bundles. A mixed bundle is still downloaded as one file; "
+                "when conversion is enabled, only matching internal objects are extracted. "
+                "This profile does not split a mixed bundle into separate network downloads."
             ),
             style="Muted.TLabel",
             wraplength=620,
