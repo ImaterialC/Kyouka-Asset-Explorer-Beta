@@ -1539,7 +1539,7 @@ class Dataminer:
         callbacks: DatamineCallbacks | None = None,
         cancel_event: threading.Event | None = None,
     ) -> DatamineSummary:
-        """Retry persisted CDN and local conversion failures with their saved filters."""
+        """Retry failed tasks through the stage that originally failed."""
         active = settings or self._settings
         records = self.load_failed_records()
         if not records:
@@ -1574,21 +1574,69 @@ class Dataminer:
             aggregate.errors.extend(part.errors)
             aggregate.cancelled = aggregate.cancelled or part.cancelled
 
-        local_groups: dict[tuple[str, bool, str], list[Path]] = {}
-        cdn_groups: dict[tuple[str, bool, str], list[dict[str, Any]]] = {}
-        for record in records:
-            scope = (
+        def retry_scope(record: dict[str, Any]) -> tuple[str, bool, str]:
+            return (
                 str(record.get("file_filter", "") or ""),
                 bool(record.get("literal", False)),
                 str(record.get("asset_content_profile", active.asset_content_profile)),
             )
-            if str(record.get("source", "cdn")).casefold() == "local":
+
+        def retry_task_key(record: dict[str, Any]) -> tuple[str, str, str, str, bool, str]:
+            raw_path = str(record.get("raw_path") or record.get("local_path") or "")
+            return (
+                str(record.get("kind", "") or "").casefold(),
+                raw_path.replace("\\", "/").casefold(),
+                str(record.get("hash", "") or "").casefold(),
+                str(record.get("file_filter", "") or ""),
+                bool(record.get("literal", False)),
+                str(record.get("asset_content_profile", active.asset_content_profile)),
+            )
+
+        local_groups: dict[tuple[str, bool, str], list[Path]] = {}
+        cdn_download_groups: dict[tuple[str, bool, str], list[dict[str, Any]]] = {}
+        cdn_conversion_groups: dict[tuple[str, bool, str], list[dict[str, Any]]] = {}
+        download_task_keys: set[tuple[str, str, str, str, bool, str]] = set()
+
+        for record in records:
+            source = str(record.get("source", "cdn") or "cdn").casefold()
+            stage = str(record.get("failure_stage", "download") or "download").casefold()
+            scope = retry_scope(record)
+
+            if source == "local":
+                if stage != "conversion":
+                    _emit_log(
+                        callbacks,
+                        "warn",
+                        f"[RETRY] Unsupported local failure stage '{stage}' remains queued.",
+                    )
+                    continue
                 raw_path = str(record.get("local_path") or record.get("raw_path") or "")
                 if raw_path:
                     local_groups.setdefault(scope, []).append(Path(raw_path))
-            else:
-                cdn_groups.setdefault(scope, []).append(record)
+                continue
 
+            if source != "cdn":
+                _emit_log(
+                    callbacks,
+                    "warn",
+                    f"[RETRY] Unknown failure source '{source}' remains queued.",
+                )
+                continue
+
+            if stage == "download":
+                cdn_download_groups.setdefault(scope, []).append(record)
+                download_task_keys.add(retry_task_key(record))
+            elif stage == "conversion":
+                cdn_conversion_groups.setdefault(scope, []).append(record)
+            else:
+                _emit_log(
+                    callbacks,
+                    "warn",
+                    f"[RETRY] Unknown CDN failure stage '{stage}' remains queued.",
+                )
+
+        # Local failures are already raw files on disk. Keep the existing explicit
+        # local-conversion behavior, including its per-type conversion toggles.
         for (file_filter, literal, content_profile), paths in local_groups.items():
             if cancel_event is not None and cancel_event.is_set():
                 aggregate.cancelled = True
@@ -1604,25 +1652,43 @@ class Dataminer:
             )
             merge_summary(part)
 
-        for (file_filter, literal, content_profile), group in cdn_groups.items():
+        # A failed download must go through the normal network stage. If the same
+        # target also has a conversion failure, this pipeline owns that target for
+        # this retry attempt so it cannot be converted twice or from stale bytes.
+        for (file_filter, literal, content_profile), group in cdn_download_groups.items():
             if cancel_event is not None and cancel_event.is_set():
                 aggregate.cancelled = True
                 return aggregate
+
             base_dir = active.resolve_output_dir()
             bundles: list[AssetBundle] = []
             sounds: list[SoundFile] = []
             movies: list[MovieFile] = []
             for record in group:
-                kind = record.get("kind")
-                raw_path = record.get("raw_path", "")
-                hash_ = record.get("hash", "")
-                size = int(record.get("size", 0))
-                if kind == "asset_bundle":
+                kind = str(record.get("kind", "") or "")
+                raw_path = str(record.get("raw_path", "") or "")
+                hash_ = str(record.get("hash", "") or "")
+                try:
+                    size = max(0, int(record.get("size", 0) or 0))
+                except (TypeError, ValueError):
+                    size = 0
+                if not raw_path:
+                    _emit_log(callbacks, "warn", "[RETRY] A CDN download record has no raw path.")
+                elif kind == "asset_bundle":
                     bundles.append(AssetBundle(raw_path, hash_, size, base_dir=base_dir))
                 elif kind == "sound":
                     sounds.append(SoundFile(raw_path, hash_, size, base_dir=base_dir))
                 elif kind == "movie":
                     movies.append(MovieFile(raw_path, hash_, size, base_dir=base_dir))
+                else:
+                    _emit_log(
+                        callbacks,
+                        "warn",
+                        f"[RETRY] Unsupported CDN download kind '{kind}' remains queued.",
+                    )
+
+            if not (bundles or sounds or movies):
+                continue
 
             workers = 1 if Config.disable_multiprocessing else max(1, active.max_workers)
             part = self._run_pipeline(
@@ -1638,6 +1704,238 @@ class Dataminer:
                 cancel_event=cancel_event,
             )
             merge_summary(part)
+
+        # A CDN conversion failure is different: the raw download is already
+        # available, so retry conversion directly. This deliberately bypasses
+        # DownloadMode.REDOWNLOAD. Only missing/size-mismatched raw files fall back
+        # to the normal CDN pipeline. Manual retry enables the master conversion
+        # switch but still respects each user's per-type conversion toggles.
+        base_dir = active.resolve_output_dir()
+        for (file_filter, literal, content_profile), group in cdn_conversion_groups.items():
+            if cancel_event is not None and cancel_event.is_set():
+                aggregate.cancelled = True
+                return aggregate
+
+            conversion_settings = replace(
+                active,
+                enable_convert=True,
+                asset_content_profile=content_profile,
+            )
+            ready_targets: list[tuple[str, AssetBundle | SoundFile | MovieFile, dict[str, Any]]] = []
+            missing_targets: list[dict[str, Any]] = []
+
+            for record in group:
+                kind = str(record.get("kind", "") or "")
+                task_key = retry_task_key(record)
+                paired_download_retry = task_key in download_task_keys
+
+                if kind not in {"asset_bundle", "sound", "movie"}:
+                    _emit_log(
+                        callbacks,
+                        "warn",
+                        f"[RETRY] Unsupported CDN conversion kind '{kind}' remains queued.",
+                    )
+                    continue
+
+                if not _conversion_enabled_for_kind(kind, conversion_settings):
+                    _emit_log(
+                        callbacks,
+                        "info",
+                        f"[RETRY] {record.get('name') or record.get('raw_path')}: "
+                        "conversion remains pending because its per-type conversion option is disabled.",
+                    )
+                    continue
+
+                # When the master conversion switch and this target's type are both
+                # enabled, the paired download retry already runs conversion stage 2.
+                if paired_download_retry and active.enable_convert:
+                    continue
+
+                raw_path = str(record.get("raw_path") or record.get("local_path") or "")
+                if not raw_path:
+                    _emit_log(
+                        callbacks,
+                        "warn",
+                        "[RETRY] A CDN conversion record has no raw path; it remains queued.",
+                    )
+                    continue
+
+                hash_ = str(record.get("hash", "") or "")
+                try:
+                    size = max(0, int(record.get("size", 0) or 0))
+                except (TypeError, ValueError):
+                    size = 0
+
+                if kind == "asset_bundle":
+                    item: AssetBundle | SoundFile | MovieFile = AssetBundle(
+                        raw_path, hash_, size, base_dir=base_dir
+                    )
+                elif kind == "sound":
+                    item = SoundFile(raw_path, hash_, size, base_dir=base_dir)
+                else:
+                    item = MovieFile(raw_path, hash_, size, base_dir=base_dir)
+
+                try:
+                    actual_size = item.path.stat().st_size if item.path.is_file() else 0
+                    raw_is_current = actual_size > 0 and (size <= 0 or actual_size == size)
+                except OSError:
+                    raw_is_current = False
+
+                if raw_is_current:
+                    ready_targets.append((kind, item, record))
+                elif paired_download_retry:
+                    # The matching download stage has already attempted recovery.
+                    # Do not start a second download or consume an unverified old file.
+                    _emit_log(
+                        callbacks,
+                        "warn",
+                        f"[RETRY] {item.name}: raw file is still missing or does not match "
+                        "the manifest size after the download retry; conversion remains queued.",
+                    )
+                else:
+                    missing_targets.append(record)
+
+            if missing_targets:
+                bundles: list[AssetBundle] = []
+                sounds: list[SoundFile] = []
+                movies: list[MovieFile] = []
+                for record in missing_targets:
+                    kind = str(record.get("kind", "") or "")
+                    raw_path = str(record.get("raw_path") or record.get("local_path") or "")
+                    hash_ = str(record.get("hash", "") or "")
+                    try:
+                        size = max(0, int(record.get("size", 0) or 0))
+                    except (TypeError, ValueError):
+                        size = 0
+                    if kind == "asset_bundle":
+                        bundles.append(AssetBundle(raw_path, hash_, size, base_dir=base_dir))
+                    elif kind == "sound":
+                        sounds.append(SoundFile(raw_path, hash_, size, base_dir=base_dir))
+                    elif kind == "movie":
+                        movies.append(MovieFile(raw_path, hash_, size, base_dir=base_dir))
+
+                if bundles or sounds or movies:
+                    _emit_log(
+                        callbacks,
+                        "info",
+                        f"[RETRY] {len(missing_targets)} conversion source file(s) are missing "
+                        "or have the wrong size; recovering them through the CDN before conversion.",
+                    )
+                    workers = 1 if Config.disable_multiprocessing else max(1, active.max_workers)
+                    part = self._run_pipeline(
+                        bundles=bundles,
+                        sounds=sounds,
+                        movies=movies,
+                        file_filter=file_filter,
+                        literal=literal,
+                        # This fallback exists because the raw file is missing or
+                        # fails the manifest-size check. SKIP revalidates expected size;
+                        # SKIP_ANY would incorrectly accept a non-empty stale file.
+                        settings=replace(
+                            conversion_settings,
+                            download_mode=DownloadMode.SKIP.value,
+                        ),
+                        workers=workers,
+                        content_profile=content_profile,
+                        callbacks=callbacks,
+                        cancel_event=cancel_event,
+                    )
+                    merge_summary(part)
+
+            if not ready_targets:
+                continue
+
+            workers = _conversion_worker_count(conversion_settings, len(ready_targets))
+            _emit_stage(
+                callbacks,
+                f"Retrying conversion for {len(ready_targets)} existing raw file(s) "
+                f"({workers} process worker(s))...",
+            )
+            _emit_log(
+                callbacks,
+                "info",
+                f"[RETRY] Conversion-only pass for {len(ready_targets)} CDN file(s); "
+                "the existing raw files will not be downloaded again.",
+            )
+            jobs = [
+                (
+                    kind,
+                    str(item.path),
+                    str(base_dir),
+                    conversion_settings,
+                    file_filter,
+                    literal,
+                    content_profile,
+                )
+                for kind, item, _record in ready_targets
+            ]
+
+            failed_records: list[dict[str, Any]] = []
+            resolved_records: list[dict[str, Any]] = []
+            completed = 0
+            try:
+                for index, result, error in _iter_worker_results(
+                    _convert_target_worker,
+                    jobs,
+                    max_workers=workers,
+                    cancel_event=cancel_event,
+                ):
+                    completed += 1
+                    kind, item, original_record = ready_targets[index]
+                    worker_errors: list[str] = []
+                    if error is not None:
+                        worker_errors.append(
+                            f"Conversion worker failed for {item.name}: "
+                            f"{type(error).__name__}: {error}"
+                        )
+                    else:
+                        result = result or {}
+                        aggregate.converted += int(result.get("converted", 0) or 0)
+                        aggregate.skipped_convert += int(result.get("skipped", 0) or 0)
+                        for level, message in result.get("logs", ()) or ():
+                            _emit_log(callbacks, level, message)
+                        worker_errors.extend(str(value) for value in result.get("errors", ()) or ())
+
+                    if worker_errors:
+                        aggregate.failed_converts += len(worker_errors)
+                        aggregate.errors.extend(worker_errors)
+                        for err_msg in worker_errors:
+                            _emit_log(callbacks, "error", f"[CONV-FAIL] {err_msg}")
+                        failed_records.append(
+                            {**original_record, "failure_stage": "conversion", "error": "; ".join(worker_errors)}
+                        )
+                    else:
+                        resolved_records.append(original_record)
+
+                    _emit_progress(
+                        callbacks,
+                        "convert",
+                        completed,
+                        len(ready_targets),
+                        item.name,
+                        aggregate,
+                    )
+                    if completed % 25 == 0:
+                        gc.collect()
+            except KeyboardInterrupt:
+                aggregate.cancelled = True
+                _emit_log(callbacks, "warn", "[!] Conversion retry cancelled by user (Ctrl+C).")
+            finally:
+                Dataminer._save_failed_records(
+                    failed_records,
+                    resolved_records=resolved_records,
+                )
+
+            if cancel_event is not None and cancel_event.is_set():
+                aggregate.cancelled = True
+                _emit_log(
+                    callbacks,
+                    "warn",
+                    "Conversion retry cancelled; unprocessed failed records were retained.",
+                )
+                return aggregate
+
+        _emit_stage(callbacks, "Cancelled." if aggregate.cancelled else "Completed.")
         return aggregate
 
     @staticmethod
