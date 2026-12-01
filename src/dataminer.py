@@ -442,6 +442,15 @@ class Dataminer:
                                         preview.unknown_content_bundles += 1
                                         preview.bundles.append(bundle)
                                 elif content.matches(content_profile):
+                                    if content.unparsed_script_objects:
+                                        _emit_log(
+                                            callbacks,
+                                            "warn",
+                                            f"[CONTENT INDEX] {bundle.name} contains "
+                                            f"{content.unparsed_script_objects} MonoBehaviour/"
+                                            "ScriptableObject object(s). The bundle is kept "
+                                            "conservatively, but those objects are not parsed yet.",
+                                        )
                                     preview.bundles.append(bundle)
                                 else:
                                     preview.content_filtered_bundles += 1
@@ -986,6 +995,15 @@ class Dataminer:
                         )
                         continue
                 if content.matches(content_profile):
+                    if content.unparsed_script_objects:
+                        _emit_log(
+                            callbacks,
+                            "warn",
+                            f"[CONTENT INDEX] {item.name} contains "
+                            f"{content.unparsed_script_objects} MonoBehaviour/"
+                            "ScriptableObject object(s). Raw bundle is retained; "
+                            "those objects are not parsed yet.",
+                        )
                     content_ready.append((kind, item))
                 else:
                     # Remove only files fetched by this run. If the downloader skipped
