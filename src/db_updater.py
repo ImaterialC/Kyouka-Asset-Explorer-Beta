@@ -13,6 +13,8 @@ from typing import Callable, Mapping
 from urllib.parse import quote, unquote
 from urllib.request import Request, urlopen
 
+from .metadata_catalog import validate_metadata_connection
+
 
 ROBONINON_DATABASE_URL = "https://roboninon.win/db/download"
 APP_ROOT = Path(__file__).resolve().parents[1]
@@ -177,9 +179,16 @@ class DatabaseUpdater:
                             + ", ".join(missing),
                             table_count,
                         )
+
+                metadata_ok, metadata_message = validate_metadata_connection(conn)
+                if not metadata_ok:
+                    return DatabaseValidation(
+                        False, metadata_message, table_count
+                    )
                 return DatabaseValidation(
                     True,
-                    f"SQLite quick_check passed; {table_count} tables and required Spine columns verified.",
+                    f"SQLite quick_check passed; {table_count} tables, Spine dependencies, "
+                    f"and core metadata coverage verified. {metadata_message}",
                     table_count,
                 )
             finally:
