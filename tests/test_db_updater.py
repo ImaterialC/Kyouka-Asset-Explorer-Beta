@@ -5,9 +5,21 @@ import sqlite3
 import threading
 import tempfile
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.error import URLError
 from unittest.mock import patch
+
+@contextmanager
+def _sqlite_connection(path: Path):
+    """Commit test fixture writes and always release the file handle (Windows-safe)."""
+    connection = sqlite3.connect(path)
+    try:
+        with connection:
+            yield connection
+    finally:
+        connection.close()
+
 
 from src.db_updater import (
     DatabaseUpdateCancelledError,
@@ -21,7 +33,7 @@ from src.db_updater import (
 
 def create_full_master_db(path: Path) -> None:
     """Create a compact SQLite fixture with all core metadata and Spine tables."""
-    with sqlite3.connect(path) as conn:
+    with _sqlite_connection(path) as conn:
         conn.execute(
             "CREATE TABLE unit_data "
             "(unit_id INTEGER, prefab_id TEXT, prefab_id_battle TEXT, motion_type TEXT)"
@@ -206,7 +218,7 @@ class DatabaseUpdaterTests(unittest.TestCase):
                 with tempfile.TemporaryDirectory() as temp_dir:
                     db_path = Path(temp_dir) / "master.db"
                     create_full_master_db(db_path)
-                    with sqlite3.connect(db_path) as conn:
+                    with _sqlite_connection(db_path) as conn:
                         conn.execute(f'DROP TABLE "{missing_table}"')
 
                     result = DatabaseUpdater.validate_database_file(db_path)
@@ -218,7 +230,7 @@ class DatabaseUpdaterTests(unittest.TestCase):
     def test_rejects_incomplete_schema(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             db_path = Path(temp_dir) / "partial.db"
-            with sqlite3.connect(db_path) as conn:
+            with _sqlite_connection(db_path) as conn:
                 conn.execute(
                     "CREATE TABLE unit_data "
                     "(unit_id INTEGER, prefab_id TEXT, prefab_id_battle TEXT, motion_type TEXT)"
@@ -235,7 +247,7 @@ class DatabaseUpdaterTests(unittest.TestCase):
     def test_rejects_database_with_spine_tables_but_missing_comment_metadata(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             db_path = Path(temp_dir) / "incomplete.db"
-            with sqlite3.connect(db_path) as conn:
+            with _sqlite_connection(db_path) as conn:
                 conn.execute(
                     "CREATE TABLE unit_data "
                     "(unit_id INTEGER, prefab_id TEXT, prefab_id_battle TEXT, motion_type TEXT)"

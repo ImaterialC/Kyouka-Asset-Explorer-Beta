@@ -60,7 +60,7 @@ python kyouka_asset_explorer.py --help
 | **Glossary & ID Decoder** | Explains CDN prefixes, asset paths, developer codenames, 7-digit Story IDs, and 6-digit Unit IDs. |
 | **Failed Downloads** | Reads failed_tasks.json and retries previously failed downloads. |
 | **Spine .skel Builder** | Downloads shared and unit-specific Spine dependencies, then assembles a .skel file from a Unit ID. |
-| **Settings** | Controls the output folder, existing-file policy, conversion options, image format, parallel workers, timeouts, retry count, TruthVersion, and external converter paths. |
+| **Settings** | Controls the output folder, existing-file policy, conversion formats, separate download/conversion worker counts, timeouts, retry count, TruthVersion, and external converter paths. |
 
 ### Download filter meanings
 
@@ -73,7 +73,7 @@ The three positive filters are **not interchangeable**:
 | **File Filter** | For asset manifests, Unity object names inside each bundle. For sound/movie manifests, downloadable `.awb`/`.usm` target filenames. | After bundle download for Unity objects; before download for audio/video files. |
 | **Except** | Comma-separated filename keywords to skip. | Before download: a target is skipped if its filename contains any keyword. |
 
-To use a Quick Target Preset, select it and click **Verify & Apply Preset**. The application reads the active TruthVersion manifest index, checks the relevant manifest entries with the correct target filter, and applies an anchored exact-name filter only for manifests that contain at least one matching downloadable file. If there are no matching targets, the current filters are left unchanged. The displayed CDN path is reference information; it is not itself a filter. In **CDN Manifest Browser → Inspect Manifest**, double-click a filename-unique `.unity3d`, `.awb`, or `.usm` entry to prepare it in the Download tab. Unity bundles are placed in AssetBundle Filter; audio/video targets are placed in File Filter. If the same displayed filename appears more than once in a manifest, the filename-only handoff is blocked to avoid selecting the wrong item. This action only prepares filters and does not start a download. Run Preview Targets before downloading.
+To use a Quick Target Preset, double-click its row or select it and click **Verify & Apply Preset**. Both actions run the same live verification against the active TruthVersion before changing any filters. Hover over a preset for its full explanation; the tooltip appears after a short delay so the preset list stays compact. The application reads the active TruthVersion manifest index, checks the relevant manifest entries with the correct target filter, and applies an anchored exact-name filter only for manifests that contain at least one matching downloadable file. If there are no matching targets, the attempted preset is unselected and the current filters are left unchanged. The diagnostic distinguishes a manifest-pattern miss from a filename-pattern miss and lists the manifest names, target patterns, and per-manifest match counts that were checked; this is shown as a normal **Preset Not Applied** warning rather than a runtime error. Hover over the preset to see its last verification status. The displayed CDN path is reference information; it is not itself a filter. In **CDN Manifest Browser → Inspect Manifest**, double-click a filename-unique `.unity3d`, `.awb`, or `.usm` entry to prepare it in the Download tab. Unity bundles are placed in AssetBundle Filter; audio/video targets are placed in File Filter. If the same displayed filename appears more than once in a manifest, the filename-only handoff is blocked to avoid selecting the wrong item. This action only prepares filters and does not start a download. Run **Preview Targets** before downloading; the GUI opens the dedicated Preview subtab automatically and lists every resolved target (type, filename, local path, and size) in a scrollable table. The preview is not a sample and is not truncated.
 
 For example, to download videos, choose **Video Cutscene / Union Burst** and click **Verify & Apply Preset**. The application checks the actual `movie2manifest` entries and applies the exact manifest name only if it contains downloadable videos. Leave File Filter empty for all listed videos, or enter a filename pattern to narrow the `.usm` targets. The application always supports downloading raw `.usm` files; converting them to `.mp4` is optional and requires conversion to be enabled and UsmToolkit configured. A missing converter must not be confused with a failed raw download.
 
@@ -103,6 +103,8 @@ The current Unity extractor recognizes `TextAsset`, `Texture2D`, and `Sprite` ob
 
 The GUI offers the selector and strict-cache checkbox on the Download tab. The CLI accepts `--content-profile all|text_story|story|text|images|spine` and `--skip-unindexed-content-bundles`.
 
+Parsing/inspection and extraction now use a separate bounded process pool, independent of the network download threads. **Settings → Parallel Conversion / Parse Processes** controls this pool (1–8, default 2). UnityPy bundle loads and extraction run in worker processes so CPU-heavy work can use multiple cores. Audio/video conversion jobs are dispatched in parallel as well; each worker launches its own converter process. The scheduler keeps only a small number of tasks in flight rather than submitting the whole library at once. Cancellation stops scheduling new files and lets already-running file operations finish safely. Use 1 worker for the most conservative memory profile, or raise the value gradually if RAM and CPU resources permit.
+
 The **Except** field accepts comma-separated plain-text keywords. Matching is case-insensitive; keywords are not regular expressions. Preview reports how many downloadable targets were excluded.
 
 An empty positive filter can match a very large portion of the game CDN. Always preview broad searches before downloading.
@@ -111,7 +113,7 @@ An empty positive filter can match a very large portion of the game CDN. Always 
 
 ## Master DB Metadata Explorer
 
-The **Master DB Metadata** tab reads metadata from a validated local `master.db`. The canonical runtime file `master.db` is not committed; however, this repository already contains the versioned snapshot `PriconneMasterDatabase_10071800.db` as an offline recovery/update candidate. The tab reports whether the canonical local file exists and provides **Check / Download Latest**, which validates an existing local DB, adopts a valid versioned snapshot when the canonical file is missing or corrupt, compares it with the version published through Robo Ninon's database endpoint, and downloads it when missing or outdated. The SQLite file and required schema are validated before activation. The adjacent Robo Ninon site link opens its main site; Robo Ninon is not presented as only a database host. This database version is separate from the game's CDN TruthVersion.
+The **Master DB Metadata** tab reads metadata from a validated local `master.db`. The canonical runtime file `master.db` is not committed; however, this repository already contains the versioned snapshot `PriconneMasterDatabase_10071800.db` as an offline recovery/update candidate. The tab shows a compact visible Master DB state (Missing, Snapshot available, Present, Checking, or Ready) and puts the full local-file/version/validation explanation in a short-delay tooltip beside **Master DB**. **Check / Download Latest** validates an existing local DB, adopts a valid versioned snapshot when the canonical file is missing or corrupt, compares it with the version published through Robo Ninon's database endpoint, and downloads it when missing or outdated. The update button, Search Metadata, JSON export, and related-CDN lookup also have concise hover guidance. The SQLite file and required schema are validated before activation. Category routing, Story ID prefixes, and skill-level details are available through short-delay tooltips rather than explanatory paragraphs that shrink the results area. The Skill Level control is shown only for Unit Skills. Search status appears on the right side of the Matching Database Records header. Audit, table inventory, and comment-field discovery actions are kept on a separate compact row. The adjacent Robo Ninon site link opens its main site; Robo Ninon is not presented as only a database host. This database version is separate from the game's CDN TruthVersion.
 
 ### Search, export, and download from a metadata row
 
@@ -120,7 +122,7 @@ The metadata result is now the starting point for a CDN cross-reference workflow
 1. Confirm that **Master DB Metadata** reports a validated database; use **Check / Download Latest** when needed.
 2. Search a character, dialogue, story, skill, or other record. Double-click a result row to inspect related CDN files, or select it and choose **Find Related CDN Files...**.
 3. The application reads the CDN manifests for the active TruthVersion and searches actual manifest filenames for the selected row's identifier. This step downloads/reads manifest indexes only, not the matching game assets.
-4. Review the returned manifest, filename, manifest-relative path, type, and size. **Download Selected CDN Files** resolves each selected entry by manifest, path, size, and hash before queuing it, so same-named files in different folders remain distinct. Double-click one filename-unique entry / choose **Use as Download Target** to prepare a single filename filter in the Download tab.
+4. Review the returned manifest, filename, manifest-relative path, type, and size. **Add Selected to Download Queue** stages the selected rows in the exact Metadata queue for the current app session; double-clicking a row queues that one exact item. The queue retains manifest, relative path, and hash, so same-named files in different folders remain distinct. Open the Download tab and choose **Download Metadata (N)** to download the queued targets. The staged queue is cleared when the app closes. **Download Selected CDN Files** remains available for immediate direct downloads. **Use as Download Target** prepares a filename filter only when the selected filename is unique.
 5. For a selected Unity bundle, the exact-target action uses all supported content for that run only; your saved content profile is unchanged. A stale path/hash selection is rejected before any file is queued. Run **Preview Targets** before **Start Download**.
 6. Use **Export Search Results (JSON)** to save the text/metadata currently shown in the search result list. This is important for homescreen and Guildhouse comments: the dialogue strings are already in master.db, so they should be exported directly rather than re-downloaded from a .unity3d bundle.
 
@@ -210,7 +212,7 @@ The complete search and audit run in a background worker to keep the GUI respons
 | Audio archives (.awb) | [vgmstream](https://github.com/vgmstream/vgmstream) | .wav |
 | Criware video (.usm) | [UsmToolkit](https://github.com/Rikux3/UsmToolkit) | .mp4 |
 
-Install optional converters separately and select their executable paths in **Settings**. The GUI's Audio (vgmstream) and Video (UsmToolkit) status badges are clickable shortcuts to their respective upstream repositories. Raw downloads remain available when a converter is missing or conversion is disabled.
+Install optional converters separately and select their executable paths in **Settings**. The GUI's Audio (vgmstream) and Video (UsmToolkit) status badges are clickable shortcuts to their respective upstream repositories. Raw downloads remain available when a converter is missing or conversion is disabled. The Settings tab has independent controls for parallel network downloads and parallel parsing/conversion processes. The latter defaults to 2 workers and can be set from 1 to 8.
 
 ---
 
@@ -276,8 +278,8 @@ python kyouka_asset_explorer.py --manifest story --bundle storydata --mode skip 
 # Exclude downloadable filenames containing any of these keywords
 python kyouka_asset_explorer.py --manifest bg --except "seasonal,event,unused"
 
-# Use literal matching and a separate output folder
-python kyouka_asset_explorer.py --manifest bg --bundle still_unit_1001 --literal --output ./downloads --convert
+# Use literal matching, a separate output folder, and four conversion workers
+python kyouka_asset_explorer.py --manifest bg --bundle still_unit_1001 --literal --output ./downloads --convert --convert-workers 4
 
 # Retry previously failed downloads
 python kyouka_asset_explorer.py --retry-failed
@@ -342,6 +344,7 @@ settings = RuntimeSettings(
     enable_convert=False,
     output_dir="./downloads",
     max_workers=4,
+    max_convert_workers=2,
 )
 
 dataminer = Dataminer(settings=settings)

@@ -11,7 +11,12 @@ from unittest.mock import Mock, patch
 import src.config as config_module
 from src.config import RuntimeSettings
 from src.cli import PRESETS
-from src.gui import KyoukaAssetExplorerApp, describe_filter_scope
+from src.gui import (
+    KyoukaAssetExplorerApp,
+    _preview_display_rows,
+    describe_filter_scope,
+)
+from src.preset_resolver import PresetResolutionError
 
 
 class FakeValue:
@@ -38,6 +43,7 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
             app.set_vgm_path = FakeValue("C:/tools/vgmstream.exe")
             app.set_usm_path = FakeValue("C:/tools/UsmToolkit.exe")
             app.set_workers = FakeValue(8)
+            app.set_convert_workers = FakeValue(4)
             app.set_conn_timeout = FakeValue(31)
             app.set_read_timeout = FakeValue(92)
             app.set_retries = FakeValue(5)
@@ -74,6 +80,7 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
             self.assertEqual(app.settings.resolve_output_dir(), output_dir.resolve())
             self.assertEqual(loaded.resolve_output_dir(), output_dir.resolve())
             self.assertEqual(loaded.max_workers, 8)
+            self.assertEqual(loaded.max_convert_workers, 4)
             self.assertEqual(loaded.connect_timeout, 31)
             self.assertEqual(loaded.read_timeout, 92)
             self.assertEqual(loaded.max_retries, 5)
@@ -200,7 +207,12 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         self.assertEqual(app.file_filter_var.get(), "manual_file")
         self.assertIn("Verify & Apply", app.preset_desc_var.get())
         self.assertIn(".usm", app.preset_desc_var.get())
-        self.assertIn("UsmToolkit", app.preset_desc_var.get())
+        self.assertIn("Hover", app.preset_desc_var.get())
+        app.preset_tree.identify_row.return_value = app.preset_tree.selection.return_value[0]
+        tooltip = KyoukaAssetExplorerApp._preset_tooltip_text(
+            app, SimpleNamespace(y=1)
+        )
+        self.assertIn("UsmToolkit", tooltip)
         self.assertIn("movie2manifest", describe_filter_scope("movie2manifest"))
         self.assertIsNotNone(app._last_preview)
         self.assertIsNotNone(app._last_preview_key)
@@ -234,6 +246,7 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         app.preset_tree = Mock()
         app.preset_tree.selection.return_value = ("0",)
         app.preset_desc_var = FakeValue("")
+        app._preset_status_by_index = {0: "Verified"}
         app._validate_filters_live = Mock()
 
         KyoukaAssetExplorerApp._on_manual_filter_edit(app)
@@ -241,6 +254,7 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         app._validate_filters_live.assert_called_once()
         app.preset_tree.selection_remove.assert_called_once_with("0")
         self.assertIn("Manual filters are active", app.preset_desc_var.get())
+        self.assertIn("Manual filters modified", app._preset_status_by_index[0])
 
     def test_manual_edit_during_preset_application_keeps_verified_selection(self) -> None:
         app = object.__new__(KyoukaAssetExplorerApp)
@@ -254,6 +268,206 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
 
         app._validate_filters_live.assert_called_once()
         app.preset_tree.selection_remove.assert_not_called()
+
+
+    def test_expected_preset_no_match_clears_selection_and_preserves_filters(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app._preset_status_by_index = {}
+        app.preset_tree = Mock()
+        app.preset_tree.selection.return_value = ("0",)
+        app.preset_desc_var = FakeValue("")
+        app.stage_var = FakeValue("")
+        app.manifest_filter_var = FakeValue("^(?:soundmanifest)$")
+        app.bundle_filter_var = FakeValue("")
+        app.file_filter_var = FakeValue("bgm_")
+        app._append_log = Mock()
+        preset = dict(PRESETS[0])
+        error = PresetResolutionError(
+            preset_label=preset["label"],
+            manifest_pattern="story",
+            checked_manifests=[("storydata2_assetmanifest", "storydata", 0)],
+        )
+
+        with patch("src.gui.messagebox.showwarning") as warning:
+            KyoukaAssetExplorerApp._handle_preset_no_match(app, 0, preset, error)
+
+        app.preset_tree.selection_remove.assert_called_once_with("0")
+        self.assertEqual(app.manifest_filter_var.get(), "^(?:soundmanifest)$")
+        self.assertEqual(app.file_filter_var.get(), "bgm_")
+        self.assertIn("Not applied", app._preset_status_by_index[0])
+        self.assertIn("Existing Download filters were preserved", app.stage_var.get())
+        app._append_log.assert_called_once()
+        warning.assert_called_once()
+        self.assertIn("No filter was changed", warning.call_args.args[1])
+
+    def test_preset_tooltip_shows_last_verification_status(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app.preset_tree = Mock()
+        app.preset_tree.identify_row.return_value = "6"
+        app._preset_status_by_index = {6: "Verified · 2,504 target(s)"}
+
+        tooltip = KyoukaAssetExplorerApp._preset_tooltip_text(
+            app, SimpleNamespace(y=12)
+        )
+
+        self.assertIn("Verified · 2,504 target(s)", tooltip)
+
+
+    def test_double_clicking_preset_triggers_verification_and_application(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app.preset_tree = Mock()
+        app.preset_tree.identify_row.return_value = "2"
+        app._on_preset_selected = Mock()
+        app._apply_selected_quick_preset = Mock()
+
+        result = KyoukaAssetExplorerApp._on_preset_double_click(
+            app, SimpleNamespace(y=12)
+        )
+
+        self.assertEqual(result, "break")
+        app.preset_tree.selection_set.assert_called_once_with("2")
+        app._on_preset_selected.assert_called_once()
+        app._apply_selected_quick_preset.assert_called_once()
+
+    def test_preview_display_rows_include_every_real_target(self) -> None:
+        bundles = [
+            SimpleNamespace(
+                name=f"bundle_{index}.unity3d",
+                path=Path("downloads") / f"bundle_{index}.unity3d",
+                size=100 + index,
+            )
+            for index in range(15)
+        ]
+        sounds = [
+            SimpleNamespace(
+                name="voice.awb",
+                path=Path("downloads/audio/voice.awb"),
+                size=250,
+            )
+        ]
+        movies = [
+            SimpleNamespace(
+                name="movie.usm",
+                path=Path("downloads/movie.usm"),
+                size=500,
+            )
+        ]
+        preview = SimpleNamespace(
+            bundles=bundles,
+            sounds=sounds,
+            movies=movies,
+        )
+
+        rows = _preview_display_rows(preview)
+
+        self.assertEqual(len(rows), 17)
+        self.assertEqual(rows[0][1], "bundle_0.unity3d")
+        self.assertEqual(rows[14][1], "bundle_14.unity3d")
+        self.assertEqual(rows[15][0], "Audio (.awb)")
+        self.assertEqual(rows[16][0], "Video (.usm)")
+        self.assertTrue(rows[0][2].endswith("bundle_0.unity3d"))
+
+    def test_start_preview_switches_to_preview_subtab_before_running(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app._validate_filters_live = Mock(return_value=True)
+        app._effective_filters = Mock(return_value=("assetmanifest", "", "", False))
+        app.except_filter_var = FakeValue("")
+        app._current_preview_key = Mock(return_value=("preview-key",))
+        app._settings_for_current_target = Mock(return_value=RuntimeSettings())
+        app.download_sections = Mock()
+        app.preview_tree = Mock()
+        app.preview_tree.get_children.return_value = ()
+        app.preview_summary_var = FakeValue("")
+        app._last_preview = object()
+        app._last_preview_key = object()
+        app._update_download_action_summary = Mock()
+        app._run_in_background = Mock()
+
+        KyoukaAssetExplorerApp._start_preview(app)
+
+        app.download_sections.select.assert_called_once_with(3)
+        app._run_in_background.assert_called_once()
+
+    def test_master_db_status_has_compact_visible_state_and_tooltip_details(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app.master_db_status_var = FakeValue("")
+        app.master_db_info_label = Mock()
+
+        KyoukaAssetExplorerApp._set_master_db_status(
+            app,
+            "Ready · 10071800",
+            "Validated database version 10071800 with 1,000 tables.",
+        )
+
+        self.assertEqual(
+            app.master_db_info_label.configure.call_args.kwargs["text"],
+            "Master DB: Ready · 10071800 ⓘ",
+        )
+        self.assertEqual(
+            app.master_db_status_var.get(),
+            "Validated database version 10071800 with 1,000 tables.",
+        )
+
+
+    def test_metadata_category_only_shows_skill_level_for_unit_skills(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app.metadata_category_var = FakeValue("All metadata categories")
+        app.metadata_skill_level_bar = Mock()
+
+        KyoukaAssetExplorerApp._on_metadata_category_changed(app)
+        app.metadata_skill_level_bar.grid_remove.assert_called_once()
+
+        app.metadata_category_var.set("Unit skills")
+        KyoukaAssetExplorerApp._on_metadata_category_changed(app)
+        app.metadata_skill_level_bar.grid.assert_called_once()
+
+
+    def test_metadata_queue_keeps_exact_path_and_hash_targets(self) -> None:
+        from src.metadata_asset_links import MetadataAssetMatch
+
+        first = MetadataAssetMatch(
+            "assetmanifest", "same.unity3d", "asset_bundle", 100, "a/same.unity3d", "hash-a"
+        )
+        duplicate = MetadataAssetMatch(
+            "assetmanifest", "same.unity3d", "asset_bundle", 100, "a/same.unity3d", "hash-a"
+        )
+        different_path = MetadataAssetMatch(
+            "assetmanifest", "same.unity3d", "asset_bundle", 120, "b/same.unity3d", "hash-b"
+        )
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app._metadata_download_queue = []
+        app.btn_metadata_queue = Mock()
+        app.btn_clear_metadata_queue = Mock()
+        app.notebook = Mock()
+        app.download_sections = Mock()
+        app.stage_var = FakeValue("")
+        app._append_log = Mock()
+
+        added = KyoukaAssetExplorerApp._queue_metadata_targets(
+            app, [first, duplicate, different_path]
+        )
+
+        self.assertEqual(added, 2)
+        self.assertEqual(len(app._metadata_download_queue), 2)
+        self.assertEqual(
+            {item.path for item in app._metadata_download_queue},
+            {"a/same.unity3d", "b/same.unity3d"},
+        )
+        app.notebook.select.assert_called_once_with(0)
+        app.download_sections.select.assert_called_once_with(0)
+        app.btn_metadata_queue.configure.assert_called_with(
+            text="Download Metadata (2)", state="normal"
+        )
+
+    def test_metadata_queue_identity_includes_hash(self) -> None:
+        from src.metadata_asset_links import MetadataAssetMatch
+
+        left = MetadataAssetMatch("m", "same.awb", "sound", 10, "audio/same.awb", "aaa")
+        right = MetadataAssetMatch("m", "same.awb", "sound", 10, "audio/same.awb", "bbb")
+        self.assertNotEqual(
+            KyoukaAssetExplorerApp._metadata_match_identity(left),
+            KyoukaAssetExplorerApp._metadata_match_identity(right),
+        )
 
 
 if __name__ == "__main__":

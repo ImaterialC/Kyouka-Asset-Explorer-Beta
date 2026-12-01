@@ -13,6 +13,41 @@ from typing import Any, Iterable, Mapping
 from .files.file_container import compile_filter
 
 
+class PresetResolutionError(ValueError):
+    """Explain exactly why a quick preset could not be verified for this TruthVersion."""
+
+    def __init__(
+        self,
+        *,
+        preset_label: str,
+        manifest_pattern: str,
+        checked_manifests: list[tuple[str, str, int]],
+    ) -> None:
+        self.preset_label = preset_label
+        self.manifest_pattern = manifest_pattern
+        self.checked_manifests = tuple(checked_manifests)
+        if not checked_manifests:
+            message = (
+                f"No CDN manifest matched the manifest filter '{manifest_pattern}' "
+                f"for preset '{preset_label}' in the active TruthVersion. "
+                "The preset definition may not match the current manifest naming."
+            )
+        else:
+            details = "; ".join(
+                f"{name}: {count} target(s) matched '{target_pattern}'"
+                for name, target_pattern, count in checked_manifests[:6]
+            )
+            if len(checked_manifests) > 6:
+                details += f"; plus {len(checked_manifests) - 6} more manifest(s)"
+            message = (
+                f"No downloadable files matched preset '{preset_label}'. "
+                f"Manifest filter: '{manifest_pattern}'. Checked: {details}. "
+                "This indicates that the selected target pattern did not match the "
+                "files currently listed in those manifest(s)."
+            )
+        super().__init__(message)
+
+
 @dataclass(frozen=True)
 class PresetResolution:
     """Exact manifest selection proven to contain matching downloadable files."""
@@ -45,8 +80,10 @@ def resolve_preset_targets(
     assetbundle_filter = str(preset.get("assetbundle_filter", "")).strip()
     file_filter = str(preset.get("file_filter", "")).strip()
 
+    preset_label = str(preset.get("label", "Quick Target Preset"))
     matched_names: list[str] = []
     target_counts: list[int] = []
+    checked_manifests: list[tuple[str, str, int]] = []
     seen: set[str] = set()
 
     for manifest in manifests:
@@ -66,6 +103,7 @@ def resolve_preset_targets(
 
         targets = manifest.get_files(target_pattern)
         target_count = len(targets)
+        checked_manifests.append((name, target_pattern, target_count))
         if target_count <= 0:
             continue
 
@@ -74,10 +112,10 @@ def resolve_preset_targets(
         target_counts.append(target_count)
 
     if not matched_names:
-        raise ValueError(
-            "No downloadable files matched this preset in the active TruthVersion. "
-            "Nothing was applied. Load the Manifest Browser and inspect the actual "
-            "manifest contents, or use Custom Filters."
+        raise PresetResolutionError(
+            preset_label=preset_label,
+            manifest_pattern=manifest_pattern,
+            checked_manifests=checked_manifests,
         )
 
     exact_names = "|".join(re.escape(name) for name in matched_names)
@@ -146,6 +184,7 @@ def build_exact_target_filters(
 __all__ = [
     "ExactTargetFilters",
     "PresetResolution",
+    "PresetResolutionError",
     "build_exact_target_filters",
     "resolve_preset_targets",
 ]
