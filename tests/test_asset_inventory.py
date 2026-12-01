@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from src.asset_inventory import AssetInventory, UnityObjectRecord
+from src.asset_inventory import AssetInventory, UnityObjectRecord, UnityTextField
 
 
 class AssetInventoryTests(unittest.TestCase):
@@ -73,6 +73,125 @@ class AssetInventoryTests(unittest.TestCase):
                 truth_version=123456,
             )
             self.assertEqual(len(exact_bundle), 2)
+
+    def test_indexes_and_exports_japanese_fields_with_exact_unity_provenance(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            inventory = AssetInventory(root / "inventory.sqlite3")
+            inventory.index_bundle(
+                truth_version=987654,
+                manifest_name="unit2_assetmanifest",
+                raw_path="a/unit_chara_100101.unity3d",
+                original_name="unit_chara_100101.unity3d",
+                content_hash="bundle-hash",
+                expected_size=8192,
+                local_path=root / "unit_chara_100101.unity3d",
+                objects=[
+                    UnityObjectRecord(
+                        path_id=3001,
+                        object_type="MonoBehaviour",
+                        object_name="unit_skill_label",
+                        container="assets/resources/unit/unit_skill_label",
+                        script_name="UnitSkillLabel",
+                        script_namespace="Game.Localization",
+                        script_assembly="Assembly-CSharp",
+                        japanese_texts=(
+                            UnityTextField("m_Data.labels[0].text", "ヒヨリのスキル"),
+                            UnityTextField("m_Data.labels[1].text", "物理ダメージ"),
+                        ),
+                    )
+                ],
+            )
+
+            stats = inventory.stats()
+            self.assertEqual(stats.bundle_count, 1)
+            self.assertEqual(stats.object_count, 1)
+            self.assertEqual(stats.japanese_text_count, 2)
+
+            object_row = inventory.search_objects("UnitSkillLabel")[0]
+            self.assertEqual(object_row["script_name"], "UnitSkillLabel")
+            self.assertEqual(object_row["script_namespace"], "Game.Localization")
+            self.assertEqual(object_row["script_assembly"], "Assembly-CSharp")
+            self.assertEqual(object_row["japanese_text_count"], 2)
+
+            results = inventory.search_japanese_text("物理")
+            self.assertEqual(len(results), 1)
+            self.assertEqual(results[0]["field_path"], "m_Data.labels[1].text")
+            self.assertEqual(results[0]["source_text"], "物理ダメージ")
+            self.assertEqual(results[0]["path_id"], 3001)
+            self.assertEqual(results[0]["raw_path"], "a/unit_chara_100101.unity3d")
+
+            entries = list(inventory.iter_japanese_text_entries(batch_size=1))
+            self.assertEqual(len(entries), 2)
+            self.assertEqual(
+                {entry["field_path"] for entry in entries},
+                {"m_Data.labels[0].text", "m_Data.labels[1].text"},
+            )
+            self.assertTrue(all(entry["source_table"] == "unity_assetbundle" for entry in entries))
+            self.assertTrue(all(entry["translation"] == "" for entry in entries))
+            self.assertTrue(
+                all(entry["context"]["path_id"] == 3001 for entry in entries)
+            )
+            self.assertTrue(all(entry["entry_id"] for entry in entries))
+
+    def test_v1_inventory_migrates_without_losing_existing_bundle_objects(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "legacy_inventory.sqlite3"
+            connection = sqlite3.connect(path)
+            try:
+                connection.executescript(
+                    """
+                    CREATE TABLE bundles (
+                        bundle_id INTEGER PRIMARY KEY,
+                        truth_version INTEGER NOT NULL DEFAULT 0,
+                        manifest_name TEXT NOT NULL DEFAULT '',
+                        raw_path TEXT NOT NULL,
+                        original_name TEXT NOT NULL,
+                        content_hash TEXT NOT NULL DEFAULT '',
+                        expected_size INTEGER NOT NULL DEFAULT 0,
+                        local_path TEXT NOT NULL,
+                        indexed_at TEXT NOT NULL,
+                        UNIQUE (truth_version, manifest_name, raw_path, content_hash)
+                    );
+                    CREATE TABLE unity_objects (
+                        object_id INTEGER PRIMARY KEY,
+                        bundle_id INTEGER NOT NULL REFERENCES bundles(bundle_id) ON DELETE CASCADE,
+                        path_id INTEGER NOT NULL,
+                        object_type TEXT NOT NULL,
+                        object_name TEXT NOT NULL DEFAULT '',
+                        container TEXT NOT NULL DEFAULT '',
+                        name_error TEXT NOT NULL DEFAULT '',
+                        UNIQUE (bundle_id, path_id, object_type)
+                    );
+                    INSERT INTO bundles VALUES
+                        (1, 100, 'assetmanifest', 'a/unit_100101.unity3d',
+                         'unit_100101.unity3d', 'old-hash', 500,
+                         'C:/assets/unit_100101.unity3d', '2026-01-01T00:00:00+00:00');
+                    INSERT INTO unity_objects VALUES
+                        (1, 1, 101, 'TextAsset', 'old_label', 'assets/old_label', '');
+                    PRAGMA user_version = 1;
+                    """
+                )
+                connection.commit()
+            finally:
+                connection.close()
+
+            inventory = AssetInventory(path)
+
+            self.assertEqual(inventory.stats().bundle_count, 1)
+            self.assertEqual(inventory.stats().object_count, 1)
+            self.assertEqual(
+                inventory.search_objects("old_label")[0]["object_name"],
+                "old_label",
+            )
+            with sqlite3.connect(path) as upgraded:
+                self.assertEqual(upgraded.execute("PRAGMA user_version").fetchone()[0], 2)
+                columns = {
+                    row[1] for row in upgraded.execute("PRAGMA table_info(unity_objects)")
+                }
+            self.assertIn("script_name", columns)
+            self.assertIn("script_namespace", columns)
+            self.assertIn("script_assembly", columns)
 
     def test_reindexing_replaces_stale_object_rows_atomically(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
