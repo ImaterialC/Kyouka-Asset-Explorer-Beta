@@ -166,7 +166,13 @@ def build_metadata_search_plan(result: Any) -> MetadataAssetSearchPlan:
         identifier = _nonempty_identifier(values, ("story_id",))
         label = f"Story ID {identifier}" if identifier else "Story metadata"
         requirement_id = _nonempty_identifier(values, ("requirement_id",))
-        if identifier and table == "story_detail" and requirement_id:
+        if (
+            identifier
+            and table == "story_detail"
+            and len(identifier) == 7
+            and identifier.startswith("1")
+            and requirement_id
+        ):
             related_ids, related_notes = _related_unit_search_ids(result, requirement_id)
             alternates = tuple(dict.fromkeys((requirement_id, *related_ids)))
             detail = (
