@@ -3176,6 +3176,7 @@ class KyoukaAssetExplorerApp:
                     f"File: {target.asset_name}\n"
                     f"Manifest: {target.manifest_name}\n"
                     f"Path: {target.path}\n"
+                    f"TruthVersion: {version}\n"
                     f"Estimated size: {size_text}\n\n"
                     "The application will revalidate the current manifest path/hash, download this one "
                     "target if needed, parse it with UnityPy, update the local inventory, and refresh "
@@ -3184,6 +3185,13 @@ class KyoukaAssetExplorerApp:
                 parent=win,
             )
             if not confirmed:
+                return
+            if self._busy:
+                messagebox.showinfo(
+                    "Task in Progress",
+                    "Finish or cancel the current task before inspecting another AssetBundle.",
+                    parent=win,
+                )
                 return
 
             run_settings = replace(self.settings)
