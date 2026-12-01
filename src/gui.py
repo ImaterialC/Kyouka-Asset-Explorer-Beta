@@ -1302,11 +1302,11 @@ class KyoukaAssetExplorerApp:
         ttk.Button(left, text="Browse...", command=lambda: self._browse_exe(self.set_usm_path, "UsmToolkit")).grid(row=2, column=2)
 
         spin_rows = [
-            ("Thread Download Paralel (1-12):", self.set_workers, 1, 12),
-            ("Connect Timeout (detik):", self.set_conn_timeout, 3, 120),
-            ("Read Timeout (detik):", self.set_read_timeout, 5, 300),
-            ("Maksimal Auto-Retry:", self.set_retries, 0, 10),
-            ("Timeout Converter (detik):", self.set_conv_timeout, 15, 900),
+            ("Parallel Download Threads (1-12):", self.set_workers, 1, 12),
+            ("Connect Timeout (seconds):", self.set_conn_timeout, 3, 120),
+            ("Read Timeout (seconds):", self.set_read_timeout, 5, 300),
+            ("Maximum Auto-Retries:", self.set_retries, 0, 10),
+            ("Converter Timeout (seconds):", self.set_conv_timeout, 15, 900),
         ]
         for idx, (label, var, lo, hi) in enumerate(spin_rows, start=3):
             ttk.Label(left, text=label, style="Card.TLabel").grid(row=idx, column=0, sticky="w", pady=4)
