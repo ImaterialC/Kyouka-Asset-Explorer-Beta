@@ -246,6 +246,7 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         app.preset_tree = Mock()
         app.preset_tree.selection.return_value = ("0",)
         app.preset_desc_var = FakeValue("")
+        app._preset_status_by_index = {0: "Verified"}
         app._validate_filters_live = Mock()
 
         KyoukaAssetExplorerApp._on_manual_filter_edit(app)
@@ -253,6 +254,7 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         app._validate_filters_live.assert_called_once()
         app.preset_tree.selection_remove.assert_called_once_with("0")
         self.assertIn("Manual filters are active", app.preset_desc_var.get())
+        self.assertIn("Manual filters modified", app._preset_status_by_index[0])
 
     def test_manual_edit_during_preset_application_keeps_verified_selection(self) -> None:
         app = object.__new__(KyoukaAssetExplorerApp)
