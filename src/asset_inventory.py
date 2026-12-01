@@ -748,43 +748,42 @@ class AssetInventory:
         results: list[dict[str, object]] = []
         seen_matches: set[tuple[object, ...]] = set()
         with self._connection() as connection:
-            rows = connection.execute(sql, tuple(parameters)).fetchall()
-
-        for row in rows:
-            record = dict(row)
-            fields = (
-                ("object_name", str(record.get("object_name", "") or "")),
-                ("container", str(record.get("container", "") or "")),
-            )
-            for value, role, evidence in queries:
-                pattern = token_patterns[value]
-                for field_name, field_value in fields:
-                    if not field_value or not pattern.search(field_value):
-                        continue
-                    identity = (
-                        record.get("truth_version"),
-                        record.get("manifest_name"),
-                        record.get("raw_path"),
-                        record.get("content_hash"),
-                        record.get("path_id"),
-                        record.get("object_type"),
-                        field_name,
-                        value.casefold(),
-                        role.casefold(),
-                    )
-                    if identity in seen_matches:
-                        continue
-                    seen_matches.add(identity)
-                    results.append({
-                        **record,
-                        "matched_query": value,
-                        "match_role": role,
-                        "match_evidence": evidence,
-                        "matched_field": field_name,
-                        "matched_value": field_value,
-                    })
-                    if len(results) >= active_limit:
-                        return results
+            rows = connection.execute(sql, tuple(parameters))
+            for row in rows:
+                record = dict(row)
+                fields = (
+                    ("object_name", str(record.get("object_name", "") or "")),
+                    ("container", str(record.get("container", "") or "")),
+                )
+                for value, role, evidence in queries:
+                    pattern = token_patterns[value]
+                    for field_name, field_value in fields:
+                        if not field_value or not pattern.search(field_value):
+                            continue
+                        identity = (
+                            record.get("truth_version"),
+                            record.get("manifest_name"),
+                            record.get("raw_path"),
+                            record.get("content_hash"),
+                            record.get("path_id"),
+                            record.get("object_type"),
+                            field_name,
+                            value.casefold(),
+                            role.casefold(),
+                        )
+                        if identity in seen_matches:
+                            continue
+                        seen_matches.add(identity)
+                        results.append({
+                            **record,
+                            "matched_query": value,
+                            "match_role": role,
+                            "match_evidence": evidence,
+                            "matched_field": field_name,
+                            "matched_value": field_value,
+                        })
+                        if len(results) >= active_limit:
+                            return results
         return results
 
     def find_exact_japanese_texts(
