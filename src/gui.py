@@ -811,7 +811,7 @@ class KyoukaAssetExplorerApp:
         targets_tab.rowconfigure(0, weight=1)
 
         left = ttk.LabelFrame(
-            targets_tab, text="Quick Target Presets (live-verified)", padding=8
+            targets_tab, text="Quick Target Presets (verify before use)", padding=8
         )
         left.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
         left.columnconfigure(0, weight=1)
