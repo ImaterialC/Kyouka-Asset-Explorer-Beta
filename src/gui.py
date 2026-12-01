@@ -49,7 +49,11 @@ from .db_updater import (
     bundled_database_candidates,
 )
 from .metadata_asset_links import MetadataAssetMatch, build_metadata_search_plan
-from .preset_resolver import build_exact_target_filters, resolve_preset_targets
+from .preset_resolver import (
+    PresetResolutionError,
+    build_exact_target_filters,
+    resolve_preset_targets,
+)
 from .metadata_catalog import (
     CATEGORY_TABLES,
     MetadataAudit,
@@ -1009,6 +1013,7 @@ class KyoukaAssetExplorerApp:
             )
         self.preset_tree.bind("<<TreeviewSelect>>", self._on_preset_selected)
         self.preset_tree.bind("<Double-1>", self._on_preset_double_click)
+        self._preset_status_by_index: dict[int, str] = {}
         self._preset_tooltip = HoverTooltip(
             self.preset_tree, self._preset_tooltip_text, delay_ms=110
         )
@@ -3271,10 +3276,14 @@ class KyoukaAssetExplorerApp:
             preset = PRESETS[int(row)]
         except (IndexError, ValueError):
             return ""
+        status = getattr(self, "_preset_status_by_index", {}).get(
+            int(row), "Not checked in this session."
+        )
         return (
             f"{preset['label']}\n"
             f"CDN path (reference only): {preset['cdn']}\n\n"
             f"{preset['desc']}\n\n"
+            f"Verification status: {status}\n\n"
             "Double-click or choose Verify & Apply to check the current TruthVersion. "
             "Filters change only after live matching files are confirmed."
         )
@@ -3352,12 +3361,18 @@ class KyoukaAssetExplorerApp:
             self._show_download_targets_tab()
             return
 
+        preset_index = int(selection[0])
+        self._preset_status_by_index[preset_index] = (
+            f"Checking TruthVersion {self.version_var.get()}..."
+        )
         self.preset_desc_var.set(
             f"Checking '{preset['label']}' against TruthVersion "
             f"{self.version_var.get()}..."
         )
 
-        def _task(cb: DatamineCallbacks, cancel: threading.Event) -> Any:
+        def _task(
+            cb: DatamineCallbacks, cancel: threading.Event
+        ) -> tuple[str, Any]:
             if cancel.is_set():
                 raise RuntimeError("Preset verification cancelled.")
             dm = self._get_dataminer(cb, cancel)
@@ -3370,9 +3385,17 @@ class KyoukaAssetExplorerApp:
             )
             if cancel.is_set():
                 raise RuntimeError("Preset verification cancelled.")
-            return resolve_preset_targets(preset, manifests)
+            try:
+                return ("resolved", resolve_preset_targets(preset, manifests))
+            except PresetResolutionError as exc:
+                return ("no_match", exc)
 
-        def _done(resolution: Any) -> None:
+        def _done(result: tuple[str, Any]) -> None:
+            outcome, payload = result
+            if outcome == "no_match":
+                self._handle_preset_no_match(preset_index, preset, payload)
+                return
+            resolution = payload
             self._applying_preset = True
             try:
                 self.manifest_filter_var.set(resolution.manifest_filter)
@@ -3385,6 +3408,10 @@ class KyoukaAssetExplorerApp:
             self._last_preview = None
             self._last_preview_key = None
             targets = resolution.total_targets
+            self._preset_status_by_index[preset_index] = (
+                f"Verified · {targets:,} target(s) across "
+                f"{len(resolution.manifest_names)} manifest(s)"
+            )
             resolved_names = ", ".join(resolution.manifest_names[:4])
             if len(resolution.manifest_names) > 4:
                 resolved_names += f" (+{len(resolution.manifest_names) - 4} more)"
@@ -3408,15 +3435,56 @@ class KyoukaAssetExplorerApp:
             )
 
         def _error(exc: Exception) -> None:
-            self.preset_desc_var.set(
-                f"[NOT APPLIED] {exc} Existing filter values were left unchanged."
+            self._preset_status_by_index[preset_index] = (
+                f"Verification failed: {type(exc).__name__}"
             )
-            if isinstance(exc, ValueError):
-                messagebox.showwarning("Preset Has No Matching Targets", str(exc))
-            else:
-                messagebox.showerror("Preset Verification Failed", str(exc))
+            selected = self.preset_tree.selection()
+            if str(preset_index) in selected:
+                self.preset_tree.selection_remove(str(preset_index))
+            self.preset_desc_var.set(
+                f"[NOT APPLIED] Technical verification failure: {exc}"
+            )
+            self.stage_var.set(
+                "Preset verification failed; existing filters were preserved."
+            )
+            messagebox.showerror(
+                "Preset Verification Failed",
+                f"Could not verify '{preset['label']}'.\n\n{exc}\n\n"
+                "Your previous Download filters were not changed.",
+            )
 
         self._run_in_background(_task, on_done=_done, on_error=_error)
+
+    def _handle_preset_no_match(
+        self,
+        preset_index: int,
+        preset: dict[str, str],
+        error: PresetResolutionError,
+    ) -> None:
+        """Report an expected no-match result without treating it as a runtime error."""
+        detail = str(error)
+        self._preset_status_by_index[preset_index] = f"Not applied · {detail}"
+        selected = self.preset_tree.selection()
+        if str(preset_index) in selected:
+            self.preset_tree.selection_remove(str(preset_index))
+        self.preset_desc_var.set(
+            f"[NOT APPLIED] {detail} Previous filters remain active."
+        )
+        self.stage_var.set(
+            f"Preset '{preset['label']}' did not match this TruthVersion. "
+            "Existing Download filters were preserved."
+        )
+        self._append_log(
+            "warn",
+            f"[PRESET NOT APPLIED] {preset['label']}: {detail} "
+            "Existing filters were preserved.",
+        )
+        messagebox.showwarning(
+            "Preset Not Applied",
+            f"{detail}\n\n"
+            "No filter was changed. Your previous Download filters remain active. "
+            "Inspect the listed manifest(s) or choose another preset.",
+        )
 
     def _effective_filters(self) -> tuple[str, str, str, bool]:
         """Return the three explicitly scoped filters without hidden ID concatenation."""
