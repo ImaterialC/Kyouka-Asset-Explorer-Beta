@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import uuid
 import warnings
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from enum import Enum
 from pathlib import Path
 from typing import Any
@@ -23,6 +24,29 @@ except ImportError:
 APP_ROOT = Path(__file__).resolve().parents[1]
 SETTINGS_PATH = APP_ROOT / "kyouka_config.json"
 LEGACY_SETTINGS_PATH = APP_ROOT / "pae_config.json"
+
+# Download threads are I/O-bound. Unity parsing/conversion uses separate
+# processes and is more memory intensive, so its process ceiling stays lower.
+MAX_DOWNLOAD_WORKERS = 12
+MAX_CONVERSION_WORKERS = 8
+
+
+def available_cpu_count() -> int:
+    """Return CPUs available to this process, respecting container/job affinity."""
+    affinity = getattr(os, "sched_getaffinity", None)
+    if callable(affinity):
+        try:
+            return max(1, len(affinity(0)))
+        except OSError:
+            pass
+    return max(1, int(os.cpu_count() or 1))
+
+
+def default_conversion_workers() -> int:
+    """Use multiple cores by default without consuming every core on small hosts."""
+    cpu_count = available_cpu_count()
+    responsive_count = cpu_count if cpu_count <= 2 else cpu_count - 1
+    return max(1, min(MAX_CONVERSION_WORKERS, responsive_count))
 
 
 def runtime_state_path(filename: str) -> Path:
@@ -136,7 +160,7 @@ class RuntimeSettings:
     # Stability & performance settings
     max_workers: int = 4
     # CPU-heavy parsing and conversion are independent from network download workers.
-    max_convert_workers: int = 2
+    max_convert_workers: int = field(default_factory=default_conversion_workers)
     connect_timeout: int = 15
     read_timeout: int = 45
     max_retries: int = 4
@@ -248,8 +272,8 @@ class RuntimeSettings:
             valid = cls.__dataclass_fields__.keys()
             filtered = {k: v for k, v in raw.items() if k in valid}
             settings = cls(**filtered)
-            settings.max_workers = max(1, min(12, int(settings.max_workers)))
-            settings.max_convert_workers = max(1, min(8, int(settings.max_convert_workers)))
+            settings.max_workers = max(1, min(MAX_DOWNLOAD_WORKERS, int(settings.max_workers)))
+            settings.max_convert_workers = max(1, min(MAX_CONVERSION_WORKERS, available_cpu_count(), int(settings.max_convert_workers)))
             settings.connect_timeout = max(3, int(settings.connect_timeout))
             settings.read_timeout = max(5, int(settings.read_timeout))
             settings.max_retries = max(0, min(10, int(settings.max_retries)))
