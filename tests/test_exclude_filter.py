@@ -4,6 +4,7 @@ from __future__ import annotations
 import unittest
 from dataclasses import dataclass
 
+from src.cli import _build_arg_parser
 from src.files.file_container import exclude_files_by_terms, parse_exclude_terms
 
 
@@ -13,6 +14,12 @@ class NamedTarget:
 
 
 class ExcludeFilterTests(unittest.TestCase):
+    def test_cli_accepts_comma_separated_except_keywords(self) -> None:
+        args = _build_arg_parser().parse_args(
+            ["--manifest", "bg", "--except", "seasonal,event"]
+        )
+        self.assertEqual(args.except_filter, "seasonal,event")
+
     def test_terms_are_trimmed_casefolded_and_deduplicated(self) -> None:
         self.assertEqual(
             parse_exclude_terms(" voice, boss ,BGM,, voice,   "),
