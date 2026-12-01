@@ -39,6 +39,7 @@ class StartupSplashTests(unittest.TestCase):
         app._startup_ready = False
         app._startup_truth_version = None
         app._startup_status = "Detecting..."
+        app._busy = False
         app._dm_lock = threading.Lock()
         app._dm = object()
         app.version_var = FakeValue()
