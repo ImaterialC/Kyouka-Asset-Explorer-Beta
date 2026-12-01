@@ -144,7 +144,7 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
                         raise RuntimeError(
                             f"Unable to inspect TextAsset in {self.name}: {exc}"
                         ) from exc
-                    category = classify_text_asset_name(internal_name)
+                    category = classify_text_asset_name(internal_name, self.name)
                     if category == BundleContentProfile.STORY_ONLY.value:
                         counts["story_assets"] += 1
                     elif category == BundleContentProfile.SPINE_ONLY.value:
