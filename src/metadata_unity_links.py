@@ -180,8 +180,8 @@ def _candidate_matches_bundle(
     )
     bundle_manifest, bundle_path, bundle_hash = _normalise_bundle_identity(
         bundle.get("manifest_name"),
-        bundle.get("raw_path"),
-        bundle.get("content_hash"),
+        bundle.get("raw_path", bundle.get("path")),
+        bundle.get("content_hash", bundle.get("hash")),
     )
     if not candidate_manifest or not candidate_path:
         return False
