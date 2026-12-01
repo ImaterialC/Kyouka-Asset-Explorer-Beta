@@ -223,6 +223,45 @@ class AssetBundleInspectionTests(unittest.TestCase):
                 "Synthetic Story",
             )
 
+    def test_storydata_parse_failure_preserves_raw_bytes_without_overwriting_old_backup(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            parent = FakeParentBundle(
+                Path(temp_dir) / "a" / "assetbundle" / "storydata_5001001.unity3d",
+                "storydata_5001001.unity3d",
+            )
+            obj = FakeUnityObject(
+                "TextAsset", "script_5001001", script=b"new unparsed story bytes"
+            )
+            item = BundleFile(parent, obj)
+            settings = RuntimeSettings(
+                enable_convert=True,
+                convert_images=False,
+                convert_storydata=True,
+                convert_text=False,
+                convert_spine=False,
+            )
+            output_dir = Path(temp_dir) / "a"
+            output_dir.mkdir(parents=True, exist_ok=True)
+            existing_raw = output_dir / "script_5001001.raw"
+            existing_raw.write_bytes(b"older recovery copy")
+
+            with (
+                patch(
+                    "src.files.bundle_file.deserialize_story",
+                    side_effect=ValueError("synthetic malformed story"),
+                ),
+                self.assertRaisesRegex(RuntimeError, "original bytes were preserved"),
+            ):
+                item.extract(settings=settings, overwrite=False)
+
+            self.assertEqual(existing_raw.read_bytes(), b"older recovery copy")
+            alternatives = list(output_dir.glob("script_5001001_1_*.raw"))
+            self.assertEqual(len(alternatives), 1)
+            self.assertEqual(
+                alternatives[0].read_bytes(), b"new unparsed story bytes"
+            )
+            self.assertFalse((output_dir / "script_5001001.json").exists())
+
     def test_spine_cysp_requires_its_own_setting(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "a" / "assetbundle" / "spine_bundle.unity3d"
