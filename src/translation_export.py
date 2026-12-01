@@ -77,6 +77,21 @@ def build_translation_entry(
     }
 
 
+def _source_table_for_path(result_table: str, field_path: str) -> str:
+    """Resolve nested Unit Skills fields to their actual originating table."""
+    if result_table != "unit_skill_data → skill_data → skill_action":
+        return result_table
+    if field_path.startswith("unit_data."):
+        return "unit_data"
+    if field_path.startswith(("base_skill_data.", "active_skill_data.")):
+        return "skill_data"
+    if field_path.startswith("skill_action_records["):
+        return "skill_action"
+    if field_path.startswith("unit_skill_data_rf"):
+        return "unit_skill_data_rf"
+    return result_table
+
+
 def extract_translation_entries(
     results: Iterable[Any],
 ) -> list[dict[str, Any]]:
@@ -121,13 +136,17 @@ def extract_translation_entries(
             if not contains_japanese_text(value):
                 return
 
+            resolved_table = _source_table_for_path(source_table, path)
+            entry_context = dict(context)
+            if resolved_table != source_table:
+                entry_context["metadata_search_table"] = source_table
             entry = build_translation_entry(
-                source_table=source_table,
+                source_table=resolved_table,
                 record_key=record_key,
                 field_path=path,
                 source_text=value,
                 title=title,
-                context=context,
+                context=entry_context,
             )
             if entry["entry_id"] not in seen:
                 seen.add(entry["entry_id"])
