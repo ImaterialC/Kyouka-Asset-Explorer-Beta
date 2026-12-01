@@ -131,7 +131,13 @@ def _skill_links(catalog: MetadataCatalog):
                         links.append(replacement_link)
 
     skill_cols = set(_columns(catalog, "skill_data"))
-    action_columns = [name for name in skill_cols if _ACTION.fullmatch(name)]
+    action_columns = sorted(
+        (name for name in skill_cols if _ACTION.fullmatch(name)),
+        key=lambda name: (
+            int(re.search(r"(\\d+)$", name).group(1)),
+            name.startswith("depend_"),
+        ),
+    )
     info_columns = [
         name for name in ("skill_id", "name", "name_jp")
         if name in skill_cols
@@ -166,16 +172,18 @@ def _skill_links(catalog: MetadataCatalog):
     return skill_to_units, action_to_skills, skill_info, replacements, skill_to_actions
 
 
-def _enemy_parameter_matches(catalog: MetadataCatalog) -> dict[int, list[dict[str, Any]]]:
+def _enemy_parameter_matches(
+    catalog: MetadataCatalog,
+) -> tuple[dict[int, list[dict[str, Any]]], bool]:
     """Resolve override IDs only by exact enemy_parameter.enemy_id equality."""
     tables = catalog._table_names()
     if not {"enemy_comment_override", "enemy_parameter"}.issubset(tables):
-        return {}
+        return {}, False
     if "enemy_id" not in set(_columns(catalog, "enemy_comment_override")):
-        return {}
+        return {}, False
     parameter_columns = set(_columns(catalog, "enemy_parameter"))
     if "enemy_id" not in parameter_columns:
-        return {}
+        return {}, False
     ids = sorted({
         value
         for row in catalog.database.fetchall(
@@ -201,7 +209,7 @@ def _enemy_parameter_matches(catalog: MetadataCatalog) -> dict[int, list[dict[st
             enemy_id = _positive_id(values.get("enemy_id"))
             if enemy_id is not None:
                 matches.setdefault(enemy_id, []).append(values)
-    return matches
+    return matches, True
 
 
 def _category_tables(
@@ -249,10 +257,10 @@ def iter_category_translation_entries(
     """
     table_names = _category_tables(catalog, category)
     skill_data = _skill_links(catalog) if category == "Unit skills" else ({}, {}, {}, {}, {})
-    enemy_matches = (
+    enemy_matches, enemy_lookup_available = (
         _enemy_parameter_matches(catalog)
         if category == "Monster descriptions"
-        else {}
+        else ({}, False)
     )
     iterator = catalog.iter_japanese_text_entries(
         limit=limit, batch_size=batch_size, table_names=table_names
@@ -303,7 +311,7 @@ def iter_category_translation_entries(
                 matches = enemy_matches.get(enemy_id, []) if enemy_id is not None else []
                 context["enemy_parameter_relationship"] = {
                     "status": "matched" if matches else (
-                        "no_exact_match" if enemy_matches else "source_unavailable"
+                        "no_exact_match" if enemy_lookup_available else "source_unavailable"
                     ),
                     "join": "enemy_comment_override.enemy_id = enemy_parameter.enemy_id",
                     "matches": matches,
