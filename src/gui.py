@@ -143,6 +143,7 @@ class KyoukaAssetExplorerApp:
         self._last_preview: DataminePreview | None = None
         self._last_preview_key: tuple[Any, ...] | None = None
         self._exact_target_requires_all_content = False
+        self._metadata_download_queue: list[MetadataAssetMatch] = []
         self._loaded_manifests: list[Any] = []
         self._local_paths: list[Path] = []
         self._support_dialog: SupportAuthorDialog | None = None
@@ -314,7 +315,8 @@ class KyoukaAssetExplorerApp:
             ),
             (
                 "8. Settings",
-                "Choose the output directory, existing-file policy, conversion formats, worker count, "
+                "Choose the output directory, existing-file policy, conversion formats, download threads, "
+                "and independent conversion/parse processes, "
                 "timeouts, retry limit, TruthVersion, and optional external converter paths.",
             ),
             (
@@ -496,6 +498,22 @@ class KyoukaAssetExplorerApp:
             background=COLORS["bg"],
             borderwidth=0,
             tabmargins=(6, 4, 6, 0),
+        )
+        style.configure("Main.TNotebook", background=COLORS["bg"], borderwidth=0, tabmargins=(6, 4, 6, 0))
+        style.configure("Main.TNotebook.Tab", width=14, padding=(10, 7), font=base_font)
+        style.map(
+            "Main.TNotebook.Tab",
+            background=[("selected", COLORS["surface"]), ("active", COLORS["surface_alt"])],
+            foreground=[("selected", COLORS["accent"]), ("active", COLORS["text"])],
+            font=[("selected", bold_font), ("!selected", base_font)],
+        )
+        style.configure("Section.TNotebook", background=COLORS["bg"], borderwidth=0, tabmargins=(4, 3, 4, 0))
+        style.configure("Section.TNotebook.Tab", width=21, padding=(8, 6), font=base_font)
+        style.map(
+            "Section.TNotebook.Tab",
+            background=[("selected", COLORS["surface"]), ("active", COLORS["surface_alt"])],
+            foreground=[("selected", COLORS["accent"]), ("active", COLORS["text"])],
+            font=[("selected", bold_font), ("!selected", base_font)],
         )
         style.configure(
             "TNotebook.Tab",
@@ -703,7 +721,7 @@ class KyoukaAssetExplorerApp:
         paned = ttk.Panedwindow(self.root, orient="vertical")
         paned.grid(row=1, column=0, sticky="nsew", padx=10, pady=(8, 10))
 
-        self.notebook = ttk.Notebook(paned)
+        self.notebook = ttk.Notebook(paned, style="Main.TNotebook")
         paned.add(self.notebook, weight=5)
 
         self._build_tab_download()
@@ -813,7 +831,7 @@ class KyoukaAssetExplorerApp:
 
         # The nested notebook keeps advanced controls from pushing the run
         # buttons below the visible area on shorter screens.
-        sections = ttk.Notebook(tab)
+        sections = ttk.Notebook(tab, style="Section.TNotebook")
         sections.grid(row=0, column=0, sticky="nsew")
         self.download_sections = sections
 
@@ -862,6 +880,10 @@ class KyoukaAssetExplorerApp:
                 "", "end", iid=str(idx), values=(preset["cdn"], preset["label"])
             )
         self.preset_tree.bind("<<TreeviewSelect>>", self._on_preset_selected)
+        self.preset_tree.bind("<Double-1>", self._on_preset_double_click)
+        self._preset_tooltip = HoverTooltip(
+            self.preset_tree, self._preset_tooltip_text, delay_ms=110
+        )
 
         self.preset_desc_var = tk.StringVar(
             value=(
@@ -877,23 +899,13 @@ class KyoukaAssetExplorerApp:
             wraplength=360,
             justify="left",
         ).grid(row=1, column=0, columnspan=2, sticky="ew", pady=(8, 4))
-        ttk.Label(
-            left,
-            text=(
-                "CDN Path is reference information only. Presets are not trusted until "
-                "their matching files are found in the live manifest."
-            ),
-            style="Muted.TLabel",
-            wraplength=360,
-            justify="left",
-        ).grid(row=2, column=0, columnspan=2, sticky="ew", pady=(0, 8))
         self.btn_apply_preset = ttk.Button(
             left,
             text="Verify & Apply Preset",
             style="Primary.TButton",
             command=self._apply_selected_quick_preset,
         )
-        self.btn_apply_preset.grid(row=3, column=0, columnspan=2, sticky="ew")
+        self.btn_apply_preset.grid(row=2, column=0, columnspan=2, sticky="ew")
 
         right = ttk.Frame(targets_tab)
         right.grid(row=0, column=1, sticky="nsew")
@@ -1224,6 +1236,20 @@ class KyoukaAssetExplorerApp:
             command=self._start_download,
         )
         self.btn_download.pack(side="left")
+        self.btn_metadata_queue = ttk.Button(
+            action_buttons,
+            text="Metadata Queue (0)",
+            command=self._download_metadata_queue,
+            state="disabled",
+        )
+        self.btn_metadata_queue.pack(side="left", padx=(8, 0))
+        self.btn_clear_metadata_queue = ttk.Button(
+            action_buttons,
+            text="Clear",
+            command=self._clear_metadata_queue,
+            state="disabled",
+        )
+        self.btn_clear_metadata_queue.pack(side="left", padx=(4, 0))
 
         # Select the first preset so the filter fields start with a useful example.
         self._validate_filters_live()
@@ -1610,6 +1636,7 @@ class KyoukaAssetExplorerApp:
         self.set_vgm_path = tk.StringVar()
         self.set_usm_path = tk.StringVar()
         self.set_workers = tk.IntVar(value=4)
+        self.set_convert_workers = tk.IntVar(value=2)
         self.set_conn_timeout = tk.IntVar(value=15)
         self.set_read_timeout = tk.IntVar(value=45)
         self.set_retries = tk.IntVar(value=4)
@@ -1630,6 +1657,7 @@ class KyoukaAssetExplorerApp:
 
         spin_rows = [
             ("Parallel Download Threads (1-12):", self.set_workers, 1, 12),
+            ("Parallel Conversion / Parse Processes (1-8):", self.set_convert_workers, 1, 8),
             ("Connect Timeout (seconds):", self.set_conn_timeout, 3, 120),
             ("Read Timeout (seconds):", self.set_read_timeout, 5, 300),
             ("Maximum Auto-Retries:", self.set_retries, 0, 10),
@@ -1642,9 +1670,9 @@ class KyoukaAssetExplorerApp:
             )
 
         ttk.Label(left, text="TruthVersion ('auto' / number):", style="Card.TLabel").grid(
-            row=8, column=0, sticky="w", pady=4
+            row=9, column=0, sticky="w", pady=4
         )
-        ttk.Entry(left, textvariable=self.set_version, width=16).grid(row=8, column=1, sticky="w", padx=6)
+        ttk.Entry(left, textvariable=self.set_version, width=16).grid(row=9, column=1, sticky="w", padx=6)
 
         # Right: Default Conversion & Save
         right = ttk.LabelFrame(tab, text="Default Conversion & Format", padding=10)
@@ -1717,6 +1745,7 @@ class KyoukaAssetExplorerApp:
         self.set_vgm_path.set(s.vgmstream_path)
         self.set_usm_path.set(s.usmtoolkit_path)
         self.set_workers.set(s.max_workers)
+        self.set_convert_workers.set(s.max_convert_workers)
         self.set_conn_timeout.set(s.connect_timeout)
         self.set_read_timeout.set(s.read_timeout)
         self.set_retries.set(s.max_retries)
@@ -2819,6 +2848,7 @@ class KyoukaAssetExplorerApp:
                 vgmstream_path=self.set_vgm_path.get().strip(),
                 usmtoolkit_path=self.set_usm_path.get().strip(),
                 max_workers=max(1, min(12, int(self.set_workers.get()))),
+                max_convert_workers=max(1, min(8, int(self.set_convert_workers.get()))),
                 connect_timeout=max(3, int(self.set_conn_timeout.get())),
                 read_timeout=max(5, int(self.set_read_timeout.get())),
                 max_retries=max(0, min(10, int(self.set_retries.get()))),
