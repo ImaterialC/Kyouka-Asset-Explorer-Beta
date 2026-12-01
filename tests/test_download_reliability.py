@@ -391,7 +391,7 @@ class StageAwareRetryTests(unittest.TestCase):
             self.assertEqual(job[4], "intro")
             self.assertTrue(job[5])
             self.assertEqual(job[6], "all")
-            self.assertEqual(json.loads(failed_path.read_text(encoding="utf-8")), [])
+            self.assertFalse(failed_path.exists())
 
     def test_cdn_conversion_failure_remains_queued_after_conversion_retry_fails(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -486,7 +486,7 @@ class StageAwareRetryTests(unittest.TestCase):
             download_pipeline.assert_called_once()
             kwargs = download_pipeline.call_args.kwargs
             self.assertEqual(len(kwargs["movies"]), 1)
-            self.assertEqual(kwargs["movies"][0].raw_path, "a/usm/missing.usm")
+            self.assertEqual(kwargs["movies"][0]._path.as_posix(), "a/usm/missing.usm")
             self.assertTrue(kwargs["settings"].enable_convert)
             self.assertTrue(kwargs["settings"].convert_video)
             self.assertEqual(kwargs["file_filter"], "video-name")
