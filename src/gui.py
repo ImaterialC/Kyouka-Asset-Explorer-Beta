@@ -3496,7 +3496,8 @@ class KyoukaAssetExplorerApp:
             self.stage_var.set(f"Contents of {manifest.name}: {len(files)} files.")
             win = tk.Toplevel(self.root)
             win.title(f"Manifest Contents: {manifest.name} ({len(files)} files)")
-            win.geometry("760x500")
+            win.geometry("1000x520")
+            win.minsize(780, 420)
             win.configure(bg=COLORS["bg"])
             win.columnconfigure(0, weight=1)
             win.rowconfigure(1, weight=1)
@@ -3508,11 +3509,15 @@ class KyoukaAssetExplorerApp:
             q_var = tk.StringVar()
             ttk.Entry(top, textvariable=q_var).grid(row=0, column=1, sticky="ew")
 
-            tree = ttk.Treeview(win, columns=("name", "size"), show="headings")
+            tree = ttk.Treeview(
+                win, columns=("name", "path", "size"), show="headings"
+            )
             tree.heading("name", text="File Name / Bundle")
+            tree.heading("path", text="Manifest-relative Path")
             tree.heading("size", text="Size")
-            tree.column("name", width=560, anchor="w")
-            tree.column("size", width=120, anchor="e", stretch=False)
+            tree.column("name", width=300, anchor="w")
+            tree.column("path", width=500, anchor="w")
+            tree.column("size", width=110, anchor="e", stretch=False)
             sb = ttk.Scrollbar(win, orient="vertical", command=tree.yview)
             tree.configure(yscrollcommand=sb.set)
             tree.grid(row=1, column=0, sticky="nsew", padx=(8, 0), pady=8)
@@ -3526,9 +3531,23 @@ class KyoukaAssetExplorerApp:
                 for index, f in enumerate(files):
                     if q and q not in f.name.lower():
                         continue
+                    item_path = Path(getattr(f, "path", ""))
+                    base_dir = getattr(manifest, "_base_dir", None)
+                    try:
+                        relative_path = (
+                            item_path.relative_to(Path(base_dir)).as_posix()
+                            if base_dir is not None
+                            else item_path.as_posix()
+                        )
+                    except ValueError:
+                        relative_path = item_path.as_posix()
                     tree.insert(
                         "", "end", iid=str(index),
-                        values=(f.name, _format_bytes(getattr(f, "size", 0))),
+                        values=(
+                            f.name,
+                            relative_path,
+                            _format_bytes(getattr(f, "size", 0)),
+                        ),
                     )
                     count += 1
                     if count >= 2000:
