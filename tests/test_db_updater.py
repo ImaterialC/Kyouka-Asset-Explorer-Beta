@@ -24,19 +24,20 @@ def create_full_master_db(path: Path) -> None:
         )
         conn.execute(
             "CREATE TABLE unit_enemy_data "
-            "(unit_id INTEGER, prefab_id TEXT, motion_type TEXT, comment TEXT)"
+            "(unit_id INTEGER, unit_name TEXT, prefab_id TEXT, motion_type TEXT, comment TEXT)"
         )
         conn.execute(
             "CREATE TABLE unit_comments "
             "(id INTEGER, unit_id INTEGER, description TEXT)"
         )
-        conn.execute("CREATE TABLE skill_data (skill_id INTEGER, skill_name TEXT)")
+        conn.execute("CREATE TABLE skill_data (skill_id INTEGER, name TEXT, description TEXT)")
         conn.execute(
             "CREATE TABLE skill_action (action_id INTEGER, description TEXT)"
         )
         conn.execute(
             "CREATE TABLE room_unit_comments "
-            "(id INTEGER, unit_id INTEGER, description TEXT)"
+            "(voice_id INTEGER, time INTEGER, trigger INTEGER, unit_id INTEGER, "
+            "description TEXT, PRIMARY KEY (voice_id, time, trigger, unit_id))"
         )
         for table_name in (
             "story_detail",
