@@ -206,6 +206,44 @@ class MetadataUnityLinkTests(unittest.TestCase):
         self.assertEqual(links[2]["matched_text_count"], 0)
         self.assertIn("not proof", links[0]["evidence_note"].casefold())
 
+    def test_hash_mismatch_keeps_exact_text_and_cdn_candidate_separate(self) -> None:
+        references = (
+            MetadataJapaneseTextReference(
+                "unit_comments", "id=11", "values.description", "こんにちは。"
+            ),
+        )
+        indexed = [{
+            "manifest_name": "unit2_assetmanifest",
+            "original_name": "unit_100101.unity3d",
+            "raw_path": "a/unit/assetbundle/unit_100101.unity3d",
+            "content_hash": "local-hash",
+            "truth_version": 777,
+            "source_text": "こんにちは。",
+            "field_path": "m_Text",
+            "path_id": 1001,
+            "object_type": "TextAsset",
+        }]
+        candidate = MetadataAssetMatch(
+            "unit2_assetmanifest",
+            "unit_100101.unity3d",
+            "asset_bundle",
+            100,
+            "a/unit/assetbundle/unit_100101.unity3d",
+            "different-cdn-hash",
+            ("100101",),
+            ("unit_id",),
+            ("DB unit_id",),
+        )
+
+        links = build_metadata_unity_link_rows(references, indexed, [candidate])
+
+        self.assertEqual(
+            {row["evidence_level"] for row in links},
+            {"exact_text_match", "identifier_candidate"},
+        )
+        self.assertEqual(len(links), 2)
+        self.assertFalse(any(row["evidence_level"] == "combined" for row in links))
+
     def test_dataminer_cross_reference_filters_to_current_version_and_merges_evidence(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
