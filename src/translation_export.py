@@ -32,16 +32,59 @@ _CONTEXT_KEYS = frozenset(
         "group_id",
         "group_unit_id",
         "event_id",
+        "quest_id",
+        "area_id",
+        "equip_id",
+        "item_id",
+        "boss_id",
+        "mission_id",
         "time",
         "trigger",
         "slot",
         "action_type",
+        "use_type",
+        "face_id",
         "name",
         "unit_name",
         "skill_name",
         "title",
+        "sub_title",
+        "description",
+        "comment",
+        "message",
+        "text",
+        "level_up_disp",
     }
 )
+
+
+def _is_context_field(name: str) -> bool:
+    key = name.casefold()
+    return (
+        key in _CONTEXT_KEYS
+        or key.endswith("_id")
+        or key.endswith(("_en", "_english", "_en_us", "_en_gb"))
+    )
+
+
+def build_translation_context(
+    values: Mapping[str, Any],
+    *,
+    excluded_fields: Iterable[str] = (),
+) -> dict[str, Any]:
+    """Keep only compact IDs and non-Japanese label/English counterpart fields."""
+    excluded = {name.casefold() for name in excluded_fields}
+    context: dict[str, Any] = {}
+    for name, value in values.items():
+        key = str(name).casefold()
+        if key in excluded or not _is_context_field(key):
+            continue
+        if value is None or isinstance(value, (Mapping, list, tuple, bytes, bytearray)):
+            continue
+        if isinstance(value, str) and contains_japanese_text(value):
+            continue
+        context[str(name)] = value
+    return context
 
 
 def contains_japanese_text(value: Any) -> bool:
@@ -116,13 +159,7 @@ def extract_translation_entries(
         ) -> None:
             if isinstance(value, Mapping):
                 local_context = dict(context)
-                for key, item in value.items():
-                    key_text = str(key)
-                    if key_text.casefold() in _CONTEXT_KEYS and not isinstance(
-                        item, (Mapping, list, tuple)
-                    ):
-                        if item is not None and not contains_japanese_text(item):
-                            local_context[key_text] = item
+                local_context.update(build_translation_context(value))
                 for key, item in value.items():
                     child_path = f"{path}.{key}" if path else str(key)
                     walk(item, child_path, local_context)
@@ -160,6 +197,7 @@ def extract_translation_entries(
 
 __all__ = [
     "JAPANESE_TEXT_GLOB",
+    "build_translation_context",
     "build_translation_entry",
     "contains_japanese_text",
     "extract_translation_entries",
