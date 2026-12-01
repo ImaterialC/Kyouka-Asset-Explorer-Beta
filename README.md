@@ -33,6 +33,7 @@ Raw downloads remain available when UnityPy is absent. Reading or extracting Uni
 - **Unit browser:** loads Unit names and IDs from the active Master DB, then browses records linked to a selected Unit. Its choices are rebuilt after a Master DB update; IDs are not hard-coded.
 - **Unity inventory:** indexes local bundles, Unity object names, containers, Path IDs, script metadata, and Japanese text fields in a separate SQLite inventory.
 - **DB ↔ Unity evidence:** compares exact Japanese strings and typed IDs with indexed Unity objects, then relates those observations to CDN manifest candidates. The report preserves evidence levels and does not claim semantic ownership from matching numbers alone.
+- **Failure recovery:** stores download and conversion failures as distinct retry tasks, preserves the original filter/profile, and keeps unrelated unresolved failures until they are actually fixed or cleared by the user.
 - **Spine builder, glossary, and retry tools:** decodes asset/Unit/Story identifiers, explains common CDN paths, builds .skel files from dependencies, and retries failed downloads and conversions without losing unrelated pending failures.
 
 ## Download filters
