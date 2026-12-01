@@ -284,9 +284,8 @@ class MetadataCatalogTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             database_path = Path(temp_dir) / "master.db"
             create_metadata_db(database_path)
-            catalog = MetadataCatalog(MDB(database_path))
-
-            units = catalog.list_units()
+            with _database_context(database_path) as db:
+                units = MetadataCatalog(db).list_units()
 
             self.assertEqual(len(units), 1)
             self.assertEqual(units[0]["unit_id"], 100101)
@@ -298,14 +297,13 @@ class MetadataCatalogTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             database_path = Path(temp_dir) / "master.db"
             create_metadata_db(database_path)
-            catalog = MetadataCatalog(MDB(database_path))
-
-            results = catalog.search(
-                "",
-                category="Specific Unit (ID)",
-                unit_id=100101,
-                limit=100,
-            )
+            with _database_context(database_path) as db:
+                results = MetadataCatalog(db).search(
+                    "",
+                    category="Specific Unit (ID)",
+                    unit_id=100101,
+                    limit=100,
+                )
 
             tables = {item.table_name for item in results}
             self.assertIn("unit_data", tables)
@@ -328,14 +326,13 @@ class MetadataCatalogTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             database_path = Path(temp_dir) / "master.db"
             create_metadata_db(database_path)
-            catalog = MetadataCatalog(MDB(database_path))
-
-            results = catalog.search(
-                "Homescreen greeting",
-                category="Specific Unit (ID)",
-                unit_id=100101,
-                limit=100,
-            )
+            with _database_context(database_path) as db:
+                results = MetadataCatalog(db).search(
+                    "Homescreen greeting",
+                    category="Specific Unit (ID)",
+                    unit_id=100101,
+                    limit=100,
+                )
 
             self.assertTrue(results)
             self.assertTrue(all(item.table_name == "unit_comments" for item in results))
@@ -345,14 +342,13 @@ class MetadataCatalogTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             database_path = Path(temp_dir) / "master.db"
             create_metadata_db(database_path)
-            catalog = MetadataCatalog(MDB(database_path))
-
-            results = catalog.search(
-                "",
-                category="Homescreen dialogue",
-                limit=50,
-                browse=True,
-            )
+            with _database_context(database_path) as db:
+                results = MetadataCatalog(db).search(
+                    "",
+                    category="Homescreen dialogue",
+                    limit=50,
+                    browse=True,
+                )
 
             self.assertEqual(len(results), 1)
             self.assertEqual(results[0].table_name, "unit_comments")
