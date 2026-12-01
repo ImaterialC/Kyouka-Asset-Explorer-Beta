@@ -24,6 +24,7 @@ from .files.file_container import (
 from .manifests import AssetManifest, Manifest, MovieManifest, SoundManifest
 from .mdb import MDB
 from .metadata_catalog import MetadataCatalog
+from .metadata_asset_links import MetadataAssetMatch, build_exact_regex, iter_manifest_asset_matches
 
 FAILED_TASKS_PATH = Path("failed_tasks.json")
 
@@ -248,6 +249,113 @@ class Dataminer:
     def get_metadata_catalog(self) -> MetadataCatalog:
         """Return a schema-aware reader for the locally validated master database."""
         return MetadataCatalog(self.mdb)
+    def find_cdn_assets(
+        self,
+        query: str,
+        *,
+        limit: int = 500,
+        settings: RuntimeSettings | None = None,
+        callbacks: DatamineCallbacks | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> list[MetadataAssetMatch]:
+        """Search actual manifest filenames; this reads indexes but downloads no game assets."""
+        needle = str(query or '').strip()
+        if not needle:
+            raise ValueError('Enter a Unit, Story, Skill, or other metadata ID first.')
+        active = settings or self._settings
+        active_limit = max(1, int(limit))
+        dl = RobustDownloader(
+            active,
+            cancel_event=cancel_event,
+            on_log=callbacks.on_log if callbacks else None,
+        )
+        try:
+            _emit_stage(callbacks, 'Loading CDN manifests for metadata cross-reference...')
+            manifests = self.get_manifests(
+                '',
+                downloader=dl,
+                mode=DownloadMode.SKIP,
+                base_dir=active.resolve_output_dir(),
+            )
+            results: list[MetadataAssetMatch] = []
+            total = len(manifests)
+            for index, manifest in enumerate(manifests, start=1):
+                if cancel_event is not None and cancel_event.is_set():
+                    break
+                _emit_stage(callbacks, f'Searching manifest {index}/{total}: {manifest.name}')
+                try:
+                    found = iter_manifest_asset_matches(
+                        (manifest,), needle, limit=max(1, active_limit - len(results))
+                    )
+                    results.extend(found)
+                except DownloadCancelledError:
+                    break
+                except Exception as exc:
+                    _emit_log(callbacks, 'warn', f'Could not search manifest {manifest.name}: {exc}')
+                if len(results) >= active_limit:
+                    _emit_log(
+                        callbacks, 'warn',
+                        f'CDN search reached the {active_limit}-match display limit; narrow the identifier.',
+                    )
+                    break
+            return results
+        finally:
+            dl.close()
+
+    def download_cdn_assets(
+        self,
+        matches: list[MetadataAssetMatch],
+        *,
+        settings: RuntimeSettings | None = None,
+        callbacks: DatamineCallbacks | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> DatamineSummary:
+        """Download only the exact CDN manifest entries selected in the metadata UI."""
+        if not matches:
+            raise ValueError('Select at least one CDN asset match to download.')
+        active = settings or self._settings
+        summary = DatamineSummary()
+        numeric_fields = (
+            'total_targets', 'downloaded', 'skipped', 'failed_downloads',
+            'converted', 'skipped_convert', 'failed_converts', 'excluded_targets',
+            'content_filtered_bundles', 'content_indexed_bundles',
+            'content_scan_failures', 'unknown_content_skipped',
+        )
+        for kind in ('asset_bundle', 'sound', 'movie'):
+            selected = [match for match in matches if match.kind == kind]
+            if not selected:
+                continue
+            if cancel_event is not None and cancel_event.is_set():
+                summary.cancelled = True
+                break
+            manifest_filter = build_exact_regex(match.manifest_name for match in selected)
+            if kind == 'asset_bundle':
+                bundle_filter = build_exact_regex(match.asset_name for match in selected)
+                file_filter = ''
+            else:
+                bundle_filter = ''
+                file_filter = build_exact_regex(match.asset_name for match in selected)
+            _emit_log(
+                callbacks, 'info',
+                f'[METADATA CDN] Downloading {len(selected)} selected {kind} target(s) from '
+                f'{len({match.manifest_name for match in selected})} manifest(s).',
+            )
+            partial = self.datamine(
+                manifest_filter=manifest_filter,
+                assetbundle_filter=bundle_filter,
+                file_filter=file_filter,
+                literal=False,
+                settings=active,
+                callbacks=callbacks,
+                cancel_event=cancel_event,
+            )
+            for field_name in numeric_fields:
+                setattr(summary, field_name, getattr(summary, field_name) + getattr(partial, field_name))
+            summary.errors.extend(partial.errors)
+            summary.cancelled = summary.cancelled or partial.cancelled
+            if summary.cancelled:
+                break
+        return summary
 
     @property
     def cysp2skel(self) -> Cysp2Skel:
