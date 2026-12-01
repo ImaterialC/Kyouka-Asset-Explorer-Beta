@@ -154,6 +154,43 @@ class CategoryTranslationExportTests(unittest.TestCase):
         self.assertEqual(unmatched["status"], "no_exact_match")
         self.assertEqual(unmatched["matches"], [])
 
+    def test_monster_overrides_report_no_exact_match_when_lookup_table_exists(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "master.db"
+            connection = sqlite3.connect(path)
+            connection.executescript(
+                """
+                CREATE TABLE unit_enemy_data (
+                    unit_id INTEGER PRIMARY KEY, unit_name TEXT, comment TEXT
+                );
+                CREATE TABLE enemy_comment_override (
+                    enemy_id INTEGER PRIMARY KEY, comment TEXT
+                );
+                CREATE TABLE enemy_parameter (
+                    enemy_id INTEGER PRIMARY KEY, unit_id INTEGER, name TEXT, level INTEGER
+                );
+                INSERT INTO enemy_comment_override VALUES (105790499, '対応先が見つからない説明');
+                INSERT INTO enemy_parameter VALUES (105790400, 300606, 'Needle Creeper', 42);
+                """
+            )
+            connection.commit()
+            connection.close()
+            database, catalog = self._open(path)
+            try:
+                entries = list(
+                    iter_category_translation_entries(catalog, "Monster descriptions")
+                )
+            finally:
+                database.close()
+
+        override = next(
+            item for item in entries
+            if item["source_table"] == "enemy_comment_override"
+        )
+        relationship = override["context"]["enemy_parameter_relationship"]
+        self.assertEqual(relationship["status"], "no_exact_match")
+        self.assertEqual(relationship["matches"], [])
+
     def test_singular_guildhouse_table_alias_is_supported(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "master.db"
