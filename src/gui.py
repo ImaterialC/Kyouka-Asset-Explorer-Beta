@@ -2038,6 +2038,7 @@ class KyoukaAssetExplorerApp:
         intro = ttk.LabelFrame(tab, text="Master Database — Metadata Explorer", padding=10)
         intro.grid(row=0, column=0, sticky="ew")
         intro.columnconfigure(1, weight=1)
+        intro.columnconfigure(3, weight=1)
         db_source_bar = ttk.Frame(intro, style="Card.TFrame")
         db_source_bar.grid(row=0, column=0, columnspan=5, sticky="ew", pady=(0, 6))
         db_source_bar.columnconfigure(0, weight=1)
@@ -2094,7 +2095,7 @@ class KyoukaAssetExplorerApp:
             textvariable=self.metadata_category_var,
             state="readonly",
             values=list(CATEGORY_TABLES),
-            width=38,
+            width=29,
         )
         self.metadata_category_combo.grid(row=1, column=1, sticky="ew", padx=(0, 8))
         self._metadata_category_tooltip = HoverTooltip(
@@ -2115,7 +2116,48 @@ class KyoukaAssetExplorerApp:
             add="+",
         )
 
-        ttk.Label(intro, text="ID / Japanese / English text:", style="Card.TLabel").grid(
+        # This picker is populated from the active Master DB's unit_data table.
+        # It is never backed by a hard-coded list of character IDs.
+        self.metadata_unit_var = tk.StringVar(value="")
+        self._metadata_units: list[dict[str, Any]] = []
+        self._metadata_units_by_label: dict[str, int] = {}
+        self._metadata_units_cache_signature: tuple[Any, ...] | None = None
+        self._metadata_units_loading = False
+        self._metadata_units_request_generation = 0
+        self.metadata_unit_label = ttk.Label(
+            intro, text="Unit:", style="Card.TLabel"
+        )
+        self.metadata_unit_label.grid(
+            row=1, column=2, sticky="w", padx=(8, 6)
+        )
+        self.metadata_unit_combo = ttk.Combobox(
+            intro,
+            textvariable=self.metadata_unit_var,
+            state="disabled",
+            values=(),
+            width=39,
+        )
+        self.metadata_unit_combo.grid(
+            row=1, column=3, columnspan=2, sticky="ew", padx=(0, 0)
+        )
+        self._metadata_unit_tooltip = HoverTooltip(
+            self.metadata_unit_combo,
+            lambda _event: (
+                "Choose a playable Unit from the current Master DB. The list is rebuilt "
+                "from unit_data after the database changes; each choice displays its "
+                "English/Japanese name and exact Unit ID."
+            ),
+            delay_ms=110,
+        )
+        self.metadata_unit_label.grid_remove()
+        self.metadata_unit_combo.grid_remove()
+
+        self.metadata_query_label = ttk.Label(
+            intro, text="ID / Japanese / English text:", style="Card.TLabel"
+        )
+            row=2, column=0, sticky="w", padx=(0, 6), pady=(6, 0)
+        )
+        self.metadata_query_label.grid(
             row=2, column=0, sticky="w", padx=(0, 6), pady=(6, 0)
         )
         self.metadata_query_var = tk.StringVar()
@@ -2130,7 +2172,7 @@ class KyoukaAssetExplorerApp:
         )
 
         actions = ttk.Frame(intro, style="Card.TFrame")
-        actions.grid(row=2, column=2, sticky="e", padx=(8, 0))
+        actions.grid(row=2, column=2, columnspan=3, sticky="e", padx=(8, 0))
         self.btn_metadata_search = ttk.Button(
             actions,
             text="Search Metadata",
@@ -2149,7 +2191,7 @@ class KyoukaAssetExplorerApp:
         )
 
         secondary_actions = ttk.Frame(intro, style="Card.TFrame")
-        secondary_actions.grid(row=3, column=0, columnspan=3, sticky="w", pady=(6, 0))
+        secondary_actions.grid(row=3, column=0, columnspan=5, sticky="w", pady=(6, 0))
         self.btn_metadata_audit = ttk.Button(
             secondary_actions,
             text="Audit Tables",
@@ -2187,7 +2229,7 @@ class KyoukaAssetExplorerApp:
         )
 
         skill_level_bar = ttk.Frame(intro, style="Card.TFrame")
-        skill_level_bar.grid(row=4, column=0, columnspan=3, sticky="w", pady=(6, 0))
+        skill_level_bar.grid(row=4, column=0, columnspan=5, sticky="w", pady=(6, 0))
         self.metadata_skill_level_bar = skill_level_bar
         ttk.Label(skill_level_bar, text="Skill Level:", style="Card.TLabel").pack(side="left")
         self.metadata_skill_level_var = tk.StringVar(value="1")
