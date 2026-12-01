@@ -395,6 +395,26 @@ class MetadataCatalogTests(unittest.TestCase):
                     "CREATE TABLE chara_story_status "
                     "(story_id INTEGER PRIMARY KEY, chara_id_1 INTEGER, unlock_story_name TEXT)"
                 )
+                conn.execute("ALTER TABLE unit_data ADD COLUMN prefab_id INTEGER")
+                conn.execute("ALTER TABLE unit_data ADD COLUMN prefab_id_battle INTEGER")
+                conn.execute(
+                    "UPDATE unit_data SET prefab_id=100101, prefab_id_battle=100111 "
+                    "WHERE unit_id=100101"
+                )
+                conn.execute(
+                    "CREATE TABLE unit_background "
+                    "(unit_id INTEGER, bg_name TEXT, bg_id INTEGER)"
+                )
+                conn.execute(
+                    "INSERT INTO unit_background VALUES (100101, 'Guildhouse', 500040)"
+                )
+                conn.execute(
+                    "CREATE TABLE still "
+                    "(my_page_flag INTEGER, story_id INTEGER, still_id INTEGER, unit_id_1 INTEGER)"
+                )
+                conn.execute(
+                    "INSERT INTO still VALUES (1, 1001012, 100101201, 100111)"
+                )
                 conn.execute(
                     "INSERT INTO chara_story_status VALUES "
                     "(1001012, 1001, 'ヒヨリのエピソード第12話')"
@@ -430,6 +450,18 @@ class MetadataCatalogTests(unittest.TestCase):
                 result.derived["Unlock story name"], "ヒヨリのエピソード第12話"
             )
             self.assertEqual(result.derived["Previous Story ID"], 1001011)
+            self.assertEqual(
+                result.derived["Related unit data for CDN search"]["prefab_id"],
+                100101,
+            )
+            self.assertEqual(
+                result.derived["Related homepage background for CDN search"]["bg_id"],
+                500040,
+            )
+            self.assertEqual(
+                result.derived["My Page still assets for CDN search"][0]["still_id"],
+                100101201,
+            )
 
     def test_unit_skill_search_resolves_character_slots_and_damage_formula(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
