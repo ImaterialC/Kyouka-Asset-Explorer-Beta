@@ -4,7 +4,7 @@ import sqlite3
 import threading
 from pathlib import Path
 from urllib.parse import quote
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 
 
 class MDB:
@@ -37,12 +37,47 @@ class MDB:
                 raise RuntimeError("The master database connection is closed.")
             return self._mdb.execute(query, tuple(parameters)).fetchall()
 
+    def iter_batches(
+        self,
+        query: str,
+        parameters: Sequence[object] = (),
+        *,
+        batch_size: int = 500,
+    ) -> Iterator[list[tuple]]:
+        """Yield bounded row batches without materializing the full result set."""
+        active_batch_size = max(1, int(batch_size))
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("The master database connection is closed.")
+            cursor = self._mdb.execute(query, tuple(parameters))
+        try:
+            while True:
+                with self._lock:
+                    if self._closed:
+                        raise RuntimeError("The master database connection is closed.")
+                    rows = cursor.fetchmany(active_batch_size)
+                if not rows:
+                    break
+                yield rows
+        finally:
+            with self._lock:
+                try:
+                    cursor.close()
+                except sqlite3.Error:
+                    pass
+
     def close(self) -> None:
-        if not self._closed:
+        with self._lock:
+            if self._closed:
+                return
             self._closed = True
             try:
+                self._c.close()
+            except sqlite3.Error:
+                pass
+            try:
                 self._mdb.close()
-            except Exception:
+            except sqlite3.Error:
                 pass
 
     def __del__(self) -> None:
