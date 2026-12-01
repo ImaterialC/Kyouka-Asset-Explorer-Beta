@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 from src.dataminer import DatamineSummary, Dataminer
 from src.metadata_asset_links import (
+    MetadataAssetMatch,
     build_exact_regex,
     build_metadata_search_plan,
     iter_manifest_asset_matches,
@@ -126,76 +127,12 @@ class MetadataAssetLinkTests(unittest.TestCase):
 
         self.assertEqual(summary.downloaded, 2)
         self.assertEqual(len(calls), 2)
-        self.assertEqual(calls[0]['manifest_filter'], '^unit2_assetmanifest
-        pattern = re.compile(build_exact_regex(['unit_a.unity3d', 'unit_b.unity3d']))
-        self.assertIsNotNone(pattern.fullmatch('unit_a.unity3d'))
-        self.assertIsNone(pattern.fullmatch('prefix_unit_a.unity3d'))
-
-    def test_missing_identifier_is_rejected(self) -> None:
-        with self.assertRaises(ValueError):
-            build_metadata_search_plan(
-                SimpleNamespace(table_name='unknown_table', values={'name': 'No ID'})
-            )
-        with self.assertRaises(ValueError):
-            iter_manifest_asset_matches([Manifest()], '')
-
-
-if __name__ == '__main__':
-    unittest.main()
-)
-        self.assertEqual(calls[0]['assetbundle_filter'], '^unit_chara_serif_100101\\.unity3d
-        pattern = re.compile(build_exact_regex(['unit_a.unity3d', 'unit_b.unity3d']))
-        self.assertIsNotNone(pattern.fullmatch('unit_a.unity3d'))
-        self.assertIsNone(pattern.fullmatch('prefix_unit_a.unity3d'))
-
-    def test_missing_identifier_is_rejected(self) -> None:
-        with self.assertRaises(ValueError):
-            build_metadata_search_plan(
-                SimpleNamespace(table_name='unknown_table', values={'name': 'No ID'})
-            )
-        with self.assertRaises(ValueError):
-            iter_manifest_asset_matches([Manifest()], '')
-
-
-if __name__ == '__main__':
-    unittest.main()
-)
+        self.assertEqual(calls[0]['manifest_filter'], '^unit2_assetmanifest$')
+        self.assertEqual(calls[0]['assetbundle_filter'], r'^unit_chara_serif_100101\.unity3d$')
         self.assertEqual(calls[0]['file_filter'], '')
-        self.assertEqual(calls[1]['manifest_filter'], '^soundmanifest
-        pattern = re.compile(build_exact_regex(['unit_a.unity3d', 'unit_b.unity3d']))
-        self.assertIsNotNone(pattern.fullmatch('unit_a.unity3d'))
-        self.assertIsNone(pattern.fullmatch('prefix_unit_a.unity3d'))
-
-    def test_missing_identifier_is_rejected(self) -> None:
-        with self.assertRaises(ValueError):
-            build_metadata_search_plan(
-                SimpleNamespace(table_name='unknown_table', values={'name': 'No ID'})
-            )
-        with self.assertRaises(ValueError):
-            iter_manifest_asset_matches([Manifest()], '')
-
-
-if __name__ == '__main__':
-    unittest.main()
-)
+        self.assertEqual(calls[1]['manifest_filter'], '^soundmanifest$')
         self.assertEqual(calls[1]['assetbundle_filter'], '')
-        self.assertEqual(calls[1]['file_filter'], '^vo_cmn_100101\\.awb
-        pattern = re.compile(build_exact_regex(['unit_a.unity3d', 'unit_b.unity3d']))
-        self.assertIsNotNone(pattern.fullmatch('unit_a.unity3d'))
-        self.assertIsNone(pattern.fullmatch('prefix_unit_a.unity3d'))
-
-    def test_missing_identifier_is_rejected(self) -> None:
-        with self.assertRaises(ValueError):
-            build_metadata_search_plan(
-                SimpleNamespace(table_name='unknown_table', values={'name': 'No ID'})
-            )
-        with self.assertRaises(ValueError):
-            iter_manifest_asset_matches([Manifest()], '')
-
-
-if __name__ == '__main__':
-    unittest.main()
-)
+        self.assertEqual(calls[1]['file_filter'], r'^vo_cmn_100101\.awb$')
         self.assertFalse(calls[0]['literal'])
         self.assertFalse(calls[1]['literal'])
 
