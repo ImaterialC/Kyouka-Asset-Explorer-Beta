@@ -286,6 +286,7 @@ def _print_summary(summary: DatamineSummary) -> None:
     print(f"  Downloaded : {summary.downloaded}")
     print(f"  Skipped : {summary.skipped}")
     print(f"  Download Failures    : {summary.failed_downloads}")
+    print(f"  Excluded by Except   : {summary.excluded_targets}")
     if summary.converted or summary.skipped_convert or summary.failed_converts:
         print(f"  Converted : {summary.converted}")
         print(f"  Conversion Skips : {summary.skipped_convert}")
