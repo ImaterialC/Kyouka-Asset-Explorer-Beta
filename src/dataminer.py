@@ -22,6 +22,7 @@ from .files.file_container import (
 )
 from .manifests import AssetManifest, Manifest, MovieManifest, SoundManifest
 from .mdb import MDB
+from .metadata_catalog import MetadataCatalog
 
 FAILED_TASKS_PATH = Path("failed_tasks.json")
 
@@ -203,6 +204,10 @@ class Dataminer:
             )
             Dataminer._mdb = MDB(db_path)
         return Dataminer._mdb
+
+    def get_metadata_catalog(self) -> MetadataCatalog:
+        """Return a schema-aware reader for the locally validated master database."""
+        return MetadataCatalog(self.mdb)
 
     @property
     def cysp2skel(self) -> Cysp2Skel:
