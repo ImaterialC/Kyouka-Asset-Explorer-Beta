@@ -1146,8 +1146,9 @@ class Dataminer:
                                             "warn",
                                             f"[CONTENT INDEX] {bundle.name} contains "
                                             f"{content.unparsed_script_objects} MonoBehaviour/"
-                                            "ScriptableObject object(s). The bundle is kept "
-                                            "conservatively, but those objects are not parsed yet.",
+                                            "ScriptableObject object(s) with unavailable TypeTrees. "
+                                            "The bundle is kept conservatively because their serialized "
+                                            "fields could not be searched for Japanese text.",
                                         )
                                     preview.bundles.append(bundle)
                                 else:
