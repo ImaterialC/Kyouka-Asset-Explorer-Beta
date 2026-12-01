@@ -94,12 +94,7 @@ class TranslationExportTests(unittest.TestCase):
 
         self.assertEqual(
             {item["field_path"] for item in entries},
-            {
-                "unit_data.unit_name_jp",
-                "active_skill_data.name_jp",
-                "active_skill_data.description_jp",
-                "skill_action_records[0].description",
-            },
+            {"unit_name_jp", "name_jp", "description_jp", "description"},
         )
         source_tables = {
             item["field_path"]: item["source_table"] for item in entries
@@ -107,10 +102,22 @@ class TranslationExportTests(unittest.TestCase):
         self.assertEqual(
             source_tables,
             {
-                "unit_data.unit_name_jp": "unit_data",
-                "active_skill_data.name_jp": "skill_data",
-                "active_skill_data.description_jp": "skill_data",
-                "skill_action_records[0].description": "skill_action",
+                "unit_name_jp": "unit_data",
+                "name_jp": "skill_data",
+                "description_jp": "skill_data",
+                "description": "skill_action",
+            },
+        )
+        source_keys = {
+            item["field_path"]: item["record_key"] for item in entries
+        }
+        self.assertEqual(
+            source_keys,
+            {
+                "unit_name_jp": "unit_id=100101",
+                "name_jp": "skill_id=1001001",
+                "description_jp": "skill_id=1001001",
+                "description": "action_id=100100101",
             },
         )
         self.assertTrue(
@@ -118,6 +125,16 @@ class TranslationExportTests(unittest.TestCase):
                 item["context"]["metadata_search_table"] == result.table_name
                 for item in entries
             )
+        )
+        action = next(
+            item for item in entries if item["source_table"] == "skill_action"
+        )
+        self.assertEqual(
+            action["context"]["metadata_search_field_path"],
+            "skill_action_records[0].description",
+        )
+        self.assertEqual(
+            action["context"]["metadata_search_record_key"], result.key
         )
         self.assertTrue(
             all(item["record_key"] == result.key for item in entries)
