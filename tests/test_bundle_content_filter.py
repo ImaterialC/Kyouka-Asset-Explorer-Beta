@@ -418,6 +418,37 @@ class StoryDeserializerTests(unittest.TestCase):
             story[0]["print"]["text"], "Hello\n{player_name}"
         )
 
+    def test_deserializes_game_encoded_japanese_story_text(self) -> None:
+        def encode_game_argument(text: str) -> bytes:
+            encoded = base64.b64encode(text.encode("utf-8"))
+            return bytes(255 - byte if byte > 127 else byte for byte in encoded)
+
+        def encode_game_command(command_id: CommandId, *args: str) -> bytes:
+            payload = bytearray(struct.pack(">H", command_id.value))
+            for arg in args:
+                encoded = encode_game_argument(arg)
+                payload.extend(struct.pack(">l", len(encoded)))
+                payload.extend(encoded)
+            payload.extend(struct.pack(">l", 0))
+            return bytes(payload)
+
+        raw = b"".join(
+            (
+                encode_game_command(CommandId.TITLE, "ヒヨリ 第12話"),
+                encode_game_command(
+                    CommandId.PRINT, "ヒヨリ", "こんにちは{0}！"
+                ),
+            )
+        )
+
+        story = deserialize_story(raw)
+
+        self.assertEqual(story[0]["title"], "ヒヨリ 第12話")
+        self.assertEqual(story[0]["print"]["name"], "ヒヨリ")
+        self.assertEqual(
+            story[0]["print"]["text"], "こんにちは{player_name}！"
+        )
+
     def test_empty_and_truncated_story_data_do_not_crash(self) -> None:
         self.assertEqual(deserialize_story_raw(b""), [])
         self.assertEqual(deserialize_story_raw(b"\x00\x06\x00\x00\x00\xff"), [])

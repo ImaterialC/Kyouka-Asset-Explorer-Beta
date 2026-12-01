@@ -150,6 +150,10 @@ The first digit is a discovery hint, not proof that a CDN file exists:
 
 Each story table is searched by its actual `story_id` column. The explorer returns the database row; it does not assume an asset filename or queue a CDN download unless a separate, verified manifest mapping is available.
 
+**Verified character-story example: `1001012`.** The supplied real bundle is named `1001012.unity3d` and contains a `TextAsset` named `storydata_1001012`. In the supplied `PriconneMasterDatabase_10071800.db`, the matching `story_detail` row has `story_group_id=1001`, `love_level=12`, `requirement_id=100101`, and `pre_story_id=1001011`. The related `unit_data` row resolves `unit_id=100101` to Hiyori (`ヒヨリ`), and `chara_story_status` has `chara_id_1=1001` plus the localized unlock name.
+
+For this verified prefix-1, seven-digit character-story format, the ID can therefore be displayed as `1 | 001 | 012`: prefix `1` is the Character Story category; prefix plus the next three digits yields the database `story_group_id=1001` (also matched by `chara_id_1)); the final three digits yield `love_level=12`. The actual character Unit ID is `requirement_id=100101`, not the three-digit segment `001`. The explorer verifies these segments against the row before labeling the layout as verified. Do not generalize this exact slicing to other story prefixes or database releases without matching their own schema fields.
+
 ### Integrity and coverage audit
 
 The database updater checks SQLite `quick_check`, table count, Spine-required columns, and the required metadata families above before replacing the active database. In the GUI, **Audit Expected Tables** reports the actual table name, row count, columns, and missing fields for each category. **All DB Tables** lists the database's complete actual table inventory, including tables outside the curated search categories.
