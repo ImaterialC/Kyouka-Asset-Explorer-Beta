@@ -732,7 +732,7 @@ class Dataminer:
             _emit_log(
                 callbacks,
                 "warn",
-                "[DB ↔ UNITY] CDN manifest lookup failed; continuing with local exact-text evidence: "
+                "[DB-UNITY] CDN manifest lookup failed; continuing with local exact-text evidence: "
                 + cdn_error,
             )
         if cancel_event is not None and cancel_event.is_set():
@@ -769,7 +769,7 @@ class Dataminer:
                 _emit_log(
                     callbacks,
                     "warn",
-                    "[DB ↔ UNITY] Local Unity text inventory search failed: " + inventory_error,
+                    "[DB-UNITY] Local Unity text inventory search failed: " + inventory_error,
                 )
 
         links = build_metadata_unity_link_rows(
