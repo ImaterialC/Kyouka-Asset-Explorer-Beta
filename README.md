@@ -305,7 +305,7 @@ The Metadata Explorer searches the validated database and resolves selected reco
 Other runtime files include:
 
 - failed_tasks.json — retry records for failed downloads.
-- master.db — validated deobfuscated game database used by the Spine builder.
+- master.db — validated deobfuscated game database used by the Metadata Explorer and Spine Builder.
 - master.db.meta.json — source/version and integrity metadata for the local DB.
 - master.db.bak — previous DB preserved before a successful replacement.
 - kyouka_log.txt — an activity log when exported from the GUI.
