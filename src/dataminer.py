@@ -1036,7 +1036,6 @@ class Dataminer:
             )
             return summary
 
-        base_dir = active.resolve_output_dir()
         workers = _conversion_worker_count(active, len(discovered))
         _emit_stage(
             callbacks,
@@ -1057,7 +1056,7 @@ class Dataminer:
                     else "movie"
                 ),
                 str(path),
-                str(base_dir),
+                str(path.parent),
                 active,
                 file_filter,
                 literal,
