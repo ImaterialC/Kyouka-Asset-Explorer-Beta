@@ -991,7 +991,10 @@ class MetadataCatalog:
                 for item in _append_table_rows(
                     "story_detail",
                     ("requirement_id",),
-                    extra_where=("CAST(\"story_id\" AS TEXT) LIKE '1%'",),
+                    extra_where=(
+                        "length(CAST(\"story_id\" AS TEXT)) = 7 "
+                        "AND CAST(\"story_id\" AS TEXT) LIKE '1%'",
+                    ),
                     table_cap=100,
                 ):
                     result = item["result"]
