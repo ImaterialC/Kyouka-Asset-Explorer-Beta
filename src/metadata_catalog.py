@@ -1,11 +1,18 @@
 from __future__ import annotations
 
+import hashlib
 import re
 import sqlite3
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping, Sequence
 
 from .mdb import MDB
+from .translation_export import (
+    JAPANESE_TEXT_GLOB,
+    build_translation_entry,
+    contains_japanese_text,
+)
 
 
 @dataclass(frozen=True)
@@ -176,6 +183,7 @@ CATEGORY_TABLES: dict[str, tuple[str, ...]] = {
         for group in METADATA_GROUPS
         for table in group.tables
     ),
+    "All Japanese text": (),
     "Detected comment/text fields": (),
     "Comments & dialogues": (
         "unit_comments",
@@ -424,6 +432,7 @@ class MetadataCatalog:
     def __init__(self, database: MDB, *, max_results: int = 250) -> None:
         self.database = database
         self.max_results = max(1, min(int(max_results), 1000))
+        self._japanese_text_fields_cache: dict[str, list[dict[str, Any]]] | None = None
 
     def _table_names(self) -> set[str]:
         rows = self.database.fetchall(
