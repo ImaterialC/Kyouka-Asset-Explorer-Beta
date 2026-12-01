@@ -2247,17 +2247,33 @@ class KyoukaAssetExplorerApp:
 
         metadata_actions = ttk.Frame(results_box, style="Card.TFrame")
         metadata_actions.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(8, 0))
-        ttk.Button(
+        self.btn_export_metadata = ttk.Button(
             metadata_actions,
             text="Export Search Results (JSON)",
             command=self._export_metadata_results,
-        ).pack(side="left", padx=(0, 8))
-        ttk.Button(
+        )
+        self.btn_export_metadata.pack(side="left", padx=(0, 8))
+        self._export_metadata_tooltip = HoverTooltip(
+            self.btn_export_metadata,
+            lambda _event: "Save the currently displayed database search records and their complete fields to JSON.",
+            delay_ms=110,
+        )
+        self.btn_find_related_cdn = ttk.Button(
             metadata_actions,
             text="Find Related CDN Files...",
             style="Primary.TButton",
             command=self._start_metadata_asset_search,
-        ).pack(side="left")
+        )
+        self.btn_find_related_cdn.pack(side="left")
+        self._find_related_cdn_tooltip = HoverTooltip(
+            self.btn_find_related_cdn,
+            lambda _event: (
+                "Search the current TruthVersion CDN manifests for filename candidates "
+                "related to the selected database record. This reads manifest indexes; "
+                "it does not download the selected game assets."
+            ),
+            delay_ms=110,
+        )
 
         self.metadata_tree.bind(
             "<<TreeviewSelect>>", self._show_selected_metadata_record
