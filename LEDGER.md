@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — AI Engineering Ledger
 
-**Ledger revision:** 1.0.8  
+**Ledger revision:** 1.0.9  
 **Repository:** ImaterialC/Kyouka-Asset-Explorer-Beta  
 **Project type:** Python desktop + CLI application  
 **Primary data target:** Japanese Princess Connect! Re:Dive  
@@ -149,7 +149,7 @@ Splash artwork convention: assets/Splash_1.jpg, Splash_2.jpg, and so on. assets/
 | Unity index | src/asset_inventory.py | Separate SQLite index for bundle/object/serialized-text provenance. |
 | Content profiles | src/bundle_content_index.py | Bundle content classification and JSON cache. |
 | Presets | src/preset_resolver.py | Resolve target presets against actual live manifest entries. |
-| Translation | src/translation_export.py | Japanese detection, stable entry IDs, provenance/context, flattening. |
+| Translation | src/translation_export.py, src/master_db_translation.py | Japanese detection, stable entry IDs, provenance/context, category-scoped streaming, and typed DB relationship enrichment. |
 | Story payload | src/story_deserializer.py | Decode binary story command streams. |
 | Spine | src/cysp2skel.py | Build skeleton buffers/files from CYSP data and Master DB mappings. |
 | Glossary | src/glossary.py | Explain CDN prefixes/codenames and decode Unit/Story IDs. |
@@ -283,6 +283,9 @@ The updater keeps local metadata/backup information and installs a validated dat
 - calculates known action formula patterns while preserving raw values for unsupported action types;
 - builds a live Unit name/ID picker from the current unit_data table;
 - browses records for a selected Unit through known source relationships.
+
+**Category translation corpus export** is implemented by `src/master_db_translation.py`. It streams all Japanese-bearing cells from the selected category's actual tables rather than exporting only the GUI's first 250 search hits. `All Japanese text` remains database-wide; curated categories scan only their own tables. Skill entries preserve explicit `unit_skill_data` slot → `skill_data.skill_id` → `skill_data.action_N/depend_action_N` links, and RF replacement mappings remain explicitly labeled. `enemy_comment_override` context is enriched only when `enemy_comment_override.enemy_id = enemy_parameter.enemy_id` matches exactly; unmatched overrides remain exported and are marked as unmatched. The `Specific Unit (ID)` view is relationship-derived and should be exported from its selected search results, not treated as a table category.
+
 
 ### Important Master DB source tables
 
