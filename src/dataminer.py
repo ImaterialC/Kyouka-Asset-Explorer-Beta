@@ -1356,13 +1356,43 @@ class Dataminer:
                 settings.resolve_output_dir() / ".kyouka_bundle_index.json"
             )
             content_ready: list[tuple[str, AssetBundle | SoundFile | MovieFile]] = []
-            scan_targets = [
+
+            inventory: AssetInventory | None = None
+            inventory_open_error = ""
+            try:
+                inventory = AssetInventory(
+                    settings.resolve_output_dir() / INVENTORY_FILENAME
+                )
+            except Exception as inventory_exc:
+                inventory_open_error = (
+                    f"{type(inventory_exc).__name__}: {inventory_exc}"
+                )
+                _emit_log(
+                    callbacks,
+                    "warn",
+                    "[ASSET INVENTORY] Could not open the local object inventory; "
+                    f"content filtering will continue without it: {inventory_open_error}",
+                )
+
+            asset_bundles = [
                 item
                 for kind, item in ready_targets
-                if kind == "asset_bundle"
-                and isinstance(item, AssetBundle)
-                and content_index.lookup(item.hash, item.size, item.raw_path) is None
+                if kind == "asset_bundle" and isinstance(item, AssetBundle)
             ]
+            scan_targets: list[AssetBundle] = []
+            for item in asset_bundles:
+                content_missing = (
+                    content_index.lookup(item.hash, item.size, item.raw_path) is None
+                )
+                inventory_missing = inventory is not None and not inventory.contains_bundle(
+                    truth_version=item.truth_version or self.version,
+                    manifest_name=item.manifest_name,
+                    raw_path=item.raw_path,
+                    content_hash=item.hash,
+                )
+                if content_missing or inventory_missing:
+                    scan_targets.append(item)
+
             safe_scan_targets: list[AssetBundle] = []
             unsafe_scan_ids: set[str] = set()
             for item in scan_targets:
@@ -1387,7 +1417,7 @@ class Dataminer:
             if safe_scan_targets:
                 _emit_stage(
                     callbacks,
-                    f"Inspecting {len(safe_scan_targets)} unindexed bundle(s) "
+                    f"Inspecting {len(safe_scan_targets)} bundle(s) for content and object metadata "
                     f"({scan_workers} process worker(s))...",
                 )
                 scan_jobs = [
@@ -1411,25 +1441,9 @@ class Dataminer:
                     item = safe_scan_targets[index]
                     identity = _bundle_identity(item)
                     if error is not None:
-                        scan_errors[identity] = (
-                            f"{type(error).__name__}: {error}"
-                        )
+                        scan_errors[identity] = f"{type(error).__name__}: {error}"
                     else:
                         scan_results[identity] = result
-
-            inventory: AssetInventory | None = None
-            if safe_scan_targets:
-                try:
-                    inventory = AssetInventory(
-                        settings.resolve_output_dir() / INVENTORY_FILENAME
-                    )
-                except Exception as inventory_exc:
-                    _emit_log(
-                        callbacks,
-                        "warn",
-                        "[ASSET INVENTORY] Could not open the local object inventory; "
-                        f"content filtering will continue without it: {inventory_exc}",
-                    )
 
             if cancel_event is not None and cancel_event.is_set():
                 summary.cancelled = True
@@ -1447,15 +1461,22 @@ class Dataminer:
                     content_ready.append((kind, item))
                     continue
 
+                identity = _bundle_identity(item)
                 content = content_index.lookup(item.hash, item.size, item.raw_path)
-                scanned_this_bundle = content is None
-                if scanned_this_bundle:
+                scan_result = scan_results.get(identity)
+                scan_was_scheduled = (
+                    identity in scan_results
+                    or identity in scan_errors
+                    or identity in unsafe_scan_ids
+                )
+                if scan_was_scheduled:
                     scan_done += 1
-                    identity = _bundle_identity(item)
                     _emit_stage(
                         callbacks,
-                        f"Checking unindexed bundle ({scan_done}/{scan_total}): {item.name}",
+                        f"Checking bundle index ({scan_done}/{scan_total}): {item.name}",
                     )
+
+                if content is None:
                     if identity in unsafe_scan_ids:
                         summary.content_scan_failures += 1
                         _emit_log(
@@ -1466,9 +1487,10 @@ class Dataminer:
                             "without indexing; use Skip or Redownload to refresh it.",
                         )
                         content_ready.append((kind, item))
-                        _emit_progress(
-                            callbacks, "content_index", scan_done, scan_total, item.name, summary
-                        )
+                        if scan_was_scheduled and scan_total:
+                            _emit_progress(
+                                callbacks, "content_index", scan_done, scan_total, item.name, summary
+                            )
                         continue
                     if identity in scan_errors:
                         summary.content_scan_failures += 1
@@ -1479,12 +1501,11 @@ class Dataminer:
                             f"keeping the raw bundle rather than excluding it: {scan_errors[identity]}",
                         )
                         content_ready.append((kind, item))
-                        _emit_progress(
-                            callbacks, "content_index", scan_done, scan_total, item.name, summary
-                        )
+                        if scan_was_scheduled and scan_total:
+                            _emit_progress(
+                                callbacks, "content_index", scan_done, scan_total, item.name, summary
+                            )
                         continue
-
-                    scan_result = scan_results.get(identity)
                     if scan_result is None:
                         summary.content_scan_failures += 1
                         _emit_log(
@@ -1493,20 +1514,32 @@ class Dataminer:
                             f"[CONTENT INDEX] No inspection result was returned for {item.name}; keeping it.",
                         )
                         content_ready.append((kind, item))
-                        _emit_progress(
-                            callbacks, "content_index", scan_done, scan_total, item.name, summary
-                        )
+                        if scan_was_scheduled and scan_total:
+                            _emit_progress(
+                                callbacks, "content_index", scan_done, scan_total, item.name, summary
+                            )
                         continue
 
-                    content, object_records = scan_result
+                    content = scan_result[0]
                     content_index.store(
                         item.hash, item.size, item.raw_path, item.name, content,
                         persist=False,
                     )
                     summary.content_indexed_bundles += 1
 
-                    if inventory is not None:
-                        try:
+                # A pre-existing content-profile cache can outlive the object
+                # inventory. In that case the scan above is deliberately repeated
+                # once to populate the richer index without changing the cached
+                # classification result.
+                if scan_result is not None and inventory is not None:
+                    try:
+                        already_indexed = inventory.contains_bundle(
+                            truth_version=item.truth_version or self.version,
+                            manifest_name=item.manifest_name,
+                            raw_path=item.raw_path,
+                            content_hash=item.hash,
+                        )
+                        if not already_indexed:
                             object_count = inventory.index_bundle(
                                 truth_version=item.truth_version or self.version,
                                 manifest_name=item.manifest_name,
@@ -1515,7 +1548,7 @@ class Dataminer:
                                 content_hash=item.hash,
                                 expected_size=item.size,
                                 local_path=item.path,
-                                objects=object_records,
+                                objects=scan_result[1],
                             )
                             summary.asset_inventory_indexed_bundles += 1
                             summary.asset_inventory_indexed_objects += object_count
@@ -1525,16 +1558,18 @@ class Dataminer:
                                 f"[ASSET INVENTORY] Indexed {object_count} Unity object(s) "
                                 f"from {item.name}.",
                             )
-                        except Exception as inventory_exc:
-                            summary.asset_inventory_failures += 1
-                            _emit_log(
-                                callbacks,
-                                "warn",
-                                f"[ASSET INVENTORY] Could not index {item.name}: "
-                                f"{type(inventory_exc).__name__}: {inventory_exc}",
-                            )
-                    else:
+                    except Exception as inventory_exc:
                         summary.asset_inventory_failures += 1
+                        _emit_log(
+                            callbacks,
+                            "warn",
+                            f"[ASSET INVENTORY] Could not index {item.name}: "
+                            f"{type(inventory_exc).__name__}: {inventory_exc}",
+                        )
+                elif scan_was_scheduled and (
+                    inventory is None or identity in scan_errors or identity in unsafe_scan_ids
+                ):
+                    summary.asset_inventory_failures += 1
 
                 if content.matches(content_profile):
                     if content.unparsed_script_objects:
@@ -1567,7 +1602,7 @@ class Dataminer:
                         f"'{content_profile}'; "
                         f"{'new download removed' if was_downloaded_now else 'existing local file kept'}.",
                     )
-                if scanned_this_bundle and scan_total:
+                if scan_was_scheduled and scan_total:
                     _emit_progress(
                         callbacks, "content_index", scan_done, scan_total, item.name, summary
                     )
