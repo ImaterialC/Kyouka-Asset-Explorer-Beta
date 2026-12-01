@@ -55,6 +55,28 @@ class MetadataAssetLinkTests(unittest.TestCase):
         self.assertIn('vo_cmn_100101', plan.explanation)
         self.assertIn('already stored in master.db', plan.explanation)
 
+    def test_homescreen_dialogue_also_searches_related_prefab_id(self) -> None:
+        result = SimpleNamespace(
+            table_name='unit_comments',
+            values={'unit_id': 905801, 'voice_id': 1},
+            derived={
+                'Related unit data for CDN search': {
+                    'unit_id': 905801, 'prefab_id': 105801, 'prefab_id_battle': 0
+                }
+            },
+        )
+        plan = build_metadata_search_plan(result)
+        self.assertEqual(plan.search_queries, ('905801', '105801'))
+        self.assertIn('105801', plan.explanation)
+
+    def test_unit_data_search_uses_prefab_aliases(self) -> None:
+        result = SimpleNamespace(
+            table_name='unit_data',
+            values={'unit_id': 115801, 'prefab_id': 115801, 'prefab_id_battle': 116101},
+        )
+        plan = build_metadata_search_plan(result)
+        self.assertEqual(plan.search_queries, ('115801', '116101'))
+
     def test_guildhouse_dialogue_uses_room_voice_convention(self) -> None:
         result = SimpleNamespace(
             table_name='room_unit_comments', values={'unit_id': 100101, 'voice_id': 2}
