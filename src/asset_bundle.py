@@ -17,8 +17,8 @@ from .bundle_content_index import (
 )
 from .asset_inventory import UnityObjectRecord
 from .unity_text import (
-    decode_text_asset_payload,
     extract_japanese_text_fields,
+    extract_text_asset_fields,
     read_monoscript_metadata,
 )
 from .files import BundleFile, FileContainer
@@ -216,11 +216,7 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
                         if isinstance(data, dict)
                         else getattr(data, "m_Script", None)
                     )
-                    decoded_payload = decode_text_asset_payload(raw_payload)
-                    if decoded_payload:
-                        japanese_texts = extract_japanese_text_fields(
-                            {"m_Script": decoded_payload}
-                        )
+                    japanese_texts = extract_text_asset_fields(raw_payload)
 
                 if object_type in ("MonoBehaviour", "ScriptableObject") and data is not None:
                     if object_type == "MonoBehaviour":
