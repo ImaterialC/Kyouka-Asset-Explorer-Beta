@@ -49,6 +49,7 @@ from .db_updater import (
     bundled_database_candidates,
 )
 from .metadata_asset_links import MetadataAssetMatch, build_metadata_search_plan
+from .metadata_unity_links import build_unity_inspection_target
 from .preset_resolver import (
     PresetResolutionError,
     build_exact_target_filters,
@@ -2877,6 +2878,15 @@ class KyoukaAssetExplorerApp:
             summary_parts.append("No DB identifier; text-only local comparison")
         if report.get("inventory_error"):
             summary_parts.append("Unity inventory could not be searched")
+        inspection = report.get("inspection_summary")
+        if isinstance(inspection, dict):
+            summary_parts.append(
+                "Inspection: "
+                f"{inspection.get('downloaded', 0)} downloaded / "
+                f"{inspection.get('skipped', 0)} skipped / "
+                f"{inspection.get('failed_downloads', 0)} failed; "
+                f"{inspection.get('indexed_objects', 0)} Unity object(s) indexed"
+            )
         ttk.Label(
             win,
             text=" · ".join(summary_parts),
@@ -3019,12 +3029,26 @@ class KyoukaAssetExplorerApp:
             status_messages.append("No supported DB identifier was found; CDN filename lookup was skipped.")
         if report.get("inventory_error"):
             status_messages.append("Unity inventory error: " + str(report["inventory_error"]))
-        status = " ".join(item for item in status_messages if item)
+        inspection = report.get("inspection_summary")
+        if isinstance(inspection, dict):
+            status_messages.append(
+                "Selected bundle inspection: "
+                f"{inspection.get('downloaded', 0)} downloaded, "
+                f"{inspection.get('skipped', 0)} skipped, "
+                f"{inspection.get('failed_downloads', 0)} failed; "
+                f"{inspection.get('indexed_bundles', 0)} bundle(s) and "
+                f"{inspection.get('indexed_objects', 0)} object(s) indexed."
+            )
+            if inspection.get("inventory_failures"):
+                status_messages.append(
+                    f"{inspection['inventory_failures']} inventory indexing warning(s)."
+                )
+        status_var = tk.StringVar(value=" ".join(item for item in status_messages if item))
         ttk.Label(
             footer,
-            text=status,
+            textvariable=status_var,
             style="Muted.TLabel",
-            wraplength=900,
+            wraplength=720,
             justify="left",
         ).grid(row=0, column=0, sticky="w")
 
@@ -3059,11 +3083,170 @@ class KyoukaAssetExplorerApp:
                 parent=win,
             )
 
+        inspect_button = ttk.Button(
+            footer,
+            text="Download & Inspect Selected Bundle",
+            style="Primary.TButton",
+            command=_inspect_selected_bundle,
+            state="disabled",
+        )
+        inspect_button.grid(row=0, column=1, sticky="e", padx=(8, 0))
+        HoverTooltip(
+            inspect_button,
+            lambda _event: (
+                "Download only the selected identifier-only Unity AssetBundle, inspect its serialized objects "
+                "with UnityPy, and refresh the DB ↔ Unity evidence report. Requires UnityPy; audio/video and "
+                "bundles already matched by exact Japanese text are not eligible."
+            ),
+            delay_ms=110,
+        )
         ttk.Button(
             footer,
             text="Export Evidence Report (JSON)",
             command=_export_report,
-        ).grid(row=0, column=1, sticky="e", padx=(8, 0))
+        ).grid(row=0, column=2, sticky="e", padx=(8, 0))
+
+        def _selected_evidence_link() -> dict[str, Any] | None:
+            selected_rows = tree.selection()
+            if not selected_rows:
+                return None
+            index = int(selected_rows[0])
+            return links[index] if 0 <= index < len(links) else None
+
+        def _update_inspect_button() -> None:
+            link = _selected_evidence_link()
+            eligible = (
+                HAS_UNITYPY
+                and link is not None
+                and str(link.get("evidence_level", "")) == "identifier_candidate"
+                and str(link.get("kind", "")) == "asset_bundle"
+                and bool(link.get("manifest_name"))
+                and bool(link.get("asset_name"))
+                and bool(link.get("path"))
+            )
+            inspect_button.configure(state="normal" if eligible else "disabled")
+            if not HAS_UNITYPY:
+                status_var.set(
+                    "UnityPy is unavailable; this application cannot inspect selected Unity bundles."
+                )
+
+        def _inspect_selected_bundle() -> None:
+            link = _selected_evidence_link()
+            if link is None:
+                messagebox.showinfo(
+                    "Select a Bundle Candidate",
+                    "Select one identifier-only Unity AssetBundle candidate first.",
+                    parent=win,
+                )
+                return
+            if not HAS_UNITYPY:
+                messagebox.showwarning(
+                    "UnityPy Unavailable",
+                    "UnityPy is required to inspect serialized AssetBundle contents.",
+                    parent=win,
+                )
+                return
+            try:
+                target = build_unity_inspection_target(link)
+            except ValueError as exc:
+                messagebox.showwarning(
+                    "Bundle Cannot Be Inspected",
+                    str(exc),
+                    parent=win,
+                )
+                return
+
+            size_text = _format_bytes(target.size) if target.size else "unknown size"
+            confirmed = messagebox.askyesno(
+                "Download & Inspect Selected Bundle",
+                (
+                    f"Download and inspect only this Unity AssetBundle?\\n\\n"
+                    f"File: {target.asset_name}\\n"
+                    f"Manifest: {target.manifest_name}\\n"
+                    f"Path: {target.path}\\n"
+                    f"Estimated size: {size_text}\\n\\n"
+                    "The application will revalidate the current manifest path/hash, download this one "
+                    "target if needed, parse it with UnityPy, update the local inventory, and refresh "
+                    "the evidence report. No other candidate will be downloaded."
+                ),
+                parent=win,
+            )
+            if not confirmed:
+                return
+
+            run_settings = replace(self.settings)
+            inspect_button.configure(state="disabled")
+            status_var.set(
+                f"Inspecting {target.asset_name}; downloading only this selected AssetBundle..."
+            )
+
+            def _task(
+                cb: DatamineCallbacks, cancel: threading.Event
+            ) -> tuple[DatamineSummary, dict[str, Any] | None]:
+                dm = self._get_dataminer(cb, cancel)
+                summary = dm.download_cdn_assets(
+                    [target],
+                    settings=run_settings,
+                    callbacks=cb,
+                    cancel_event=cancel,
+                )
+                if summary.cancelled or cancel.is_set():
+                    return summary, None
+                if cb.on_stage is not None:
+                    cb.on_stage("Refreshing exact Japanese text evidence after bundle inspection...")
+                refreshed = dm.cross_reference_metadata_with_indexed_unity_text(
+                    result,
+                    settings=run_settings,
+                    callbacks=cb,
+                    cancel_event=cancel,
+                )
+                if refreshed.get("cancelled"):
+                    return summary, None
+                refreshed["inspection_summary"] = {
+                    "downloaded": summary.downloaded,
+                    "skipped": summary.skipped,
+                    "failed_downloads": summary.failed_downloads,
+                    "indexed_bundles": summary.asset_inventory_indexed_bundles,
+                    "indexed_objects": summary.asset_inventory_indexed_objects,
+                    "inventory_failures": summary.asset_inventory_failures,
+                    "errors": list(summary.errors),
+                }
+                return summary, refreshed
+
+            def _done(
+                outcome: tuple[DatamineSummary, dict[str, Any] | None]
+            ) -> None:
+                summary, refreshed = outcome
+                self._on_pipeline_finished(summary)
+                if refreshed is None:
+                    status_var.set("Bundle inspection cancelled; the current evidence report is unchanged.")
+                    _update_inspect_button()
+                    return
+                win.destroy()
+                self._show_metadata_unity_cross_reference(refreshed)
+
+            def _error(exc: Exception) -> None:
+                status_var.set(f"Bundle inspection failed: {type(exc).__name__}: {exc}")
+                _update_inspect_button()
+                messagebox.showerror(
+                    "Selected Bundle Inspection Failed",
+                    str(exc),
+                    parent=win,
+                )
+
+            self._run_in_background(
+                _task,
+                on_done=_done,
+                on_error=_error,
+            )
+
+        def _on_link_selection_changed(_event: Any = None) -> None:
+            _show_link_detail()
+            _update_inspect_button()
+
+        tree.bind("<<TreeviewSelect>>", _on_link_selection_changed)
+        if links:
+            _update_inspect_button()
 
         if links:
             first = tree.get_children()[0]
