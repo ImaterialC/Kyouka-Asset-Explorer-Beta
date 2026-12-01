@@ -653,7 +653,7 @@ class MetadataCatalog:
                 results.append(
                     MetadataSearchResult(
                         table_name=table_name,
-                        key=self._record_key(values),
+                        key=self._record_key(values, schema),
                         title=self._record_title(values),
                         preview=self._record_preview(values),
                         values=values,
@@ -675,7 +675,30 @@ class MetadataCatalog:
         return STORY_ID_TYPES.get(value[0], "Unknown Story ID prefix")
 
     @staticmethod
-    def _record_key(values: dict[str, Any]) -> str:
+    def _record_key(
+        values: dict[str, Any],
+        schema: Sequence[dict[str, Any]] | None = None,
+    ) -> str:
+        # Prefer the real SQLite primary key. This matters for dialogue tables:
+        # multiple unit_comments rows share unit_id but have distinct id values,
+        # and room_unit_comments uses a composite primary key.
+        if schema is not None:
+            primary_key = sorted(
+                (
+                    item
+                    for item in schema
+                    if int(item.get("primary_key_order", 0)) > 0
+                ),
+                key=lambda item: int(item["primary_key_order"]),
+            )
+            primary_values = [
+                f"{item['name']}={_as_text(values[item['name']])}"
+                for item in primary_key
+                if item["name"] in values and values[item["name"]] is not None
+            ]
+            if primary_values:
+                return ", ".join(primary_values)
+
         for name in _ID_COLUMNS:
             if name in values and values[name] is not None:
                 return f"{name}={_as_text(values[name])}"
