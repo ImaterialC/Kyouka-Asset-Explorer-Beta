@@ -14,7 +14,11 @@ from .config import Config, DownloadMode, RuntimeSettings
 from .cysp2skel import Cysp2Skel
 from .downloader import DownloadCancelledError, RobustDownloader
 from .files import MovieFile, SoundFile
-from .files.file_container import compile_filter
+from .files.file_container import (
+    compile_filter,
+    exclude_files_by_terms,
+    parse_exclude_terms,
+)
 from .manifests import AssetManifest, Manifest, MovieManifest, SoundManifest
 from .mdb import MDB
 
@@ -28,6 +32,8 @@ class DataminePreview:
     bundles: list[AssetBundle] = field(default_factory=list)
     sounds: list[SoundFile] = field(default_factory=list)
     movies: list[MovieFile] = field(default_factory=list)
+    excluded_targets: int = 0
+    except_terms: tuple[str, ...] = ()
 
     @property
     def total_files(self) -> int:
@@ -51,6 +57,7 @@ class DatamineSummary:
     converted: int = 0
     skipped_convert: int = 0
     failed_converts: int = 0
+    excluded_targets: int = 0
     cancelled: bool = False
     errors: list[str] = field(default_factory=list)
 
@@ -248,16 +255,18 @@ class Dataminer:
         manifest_filter: str,
         assetbundle_filter: str = "",
         file_filter: str = "",
+        except_filter: str = "",
         literal: bool = False,
         settings: RuntimeSettings | None = None,
         callbacks: DatamineCallbacks | None = None,
         cancel_event: threading.Event | None = None,
     ) -> DataminePreview:
-        """Resolve all matching manifests and target files without downloading asset payloads."""
-        # Validate filters upfront so bad regexes fail cleanly & immediately
+        """Resolve matching targets and apply exclusions before any asset download."""
+        # Validate regex filters upfront so bad patterns fail cleanly and immediately.
         compile_filter(manifest_filter, literal=literal)
         compile_filter(assetbundle_filter, literal=literal)
         compile_filter(file_filter, literal=literal)
+        except_terms = parse_exclude_terms(except_filter)
 
         active = settings or self._settings
         dl = RobustDownloader(
@@ -265,7 +274,7 @@ class Dataminer:
             cancel_event=cancel_event,
             on_log=callbacks.on_log if callbacks else None,
         )
-        preview = DataminePreview()
+        preview = DataminePreview(except_terms=except_terms)
         try:
             _emit_stage(callbacks, "Checking manifest list...")
             manifests = self.get_manifests(
@@ -286,17 +295,20 @@ class Dataminer:
                 )
                 try:
                     if isinstance(manifest, Manifest):
-                        preview.bundles.extend(
-                            manifest.get_files(assetbundle_filter, literal=literal)
-                        )
+                        selected = manifest.get_files(assetbundle_filter, literal=literal)
+                        included, excluded = exclude_files_by_terms(selected, except_terms)
+                        preview.bundles.extend(included)
+                        preview.excluded_targets += excluded
                     elif isinstance(manifest, SoundManifest):
-                        preview.sounds.extend(
-                            manifest.get_files(file_filter, literal=literal)
-                        )
+                        selected = manifest.get_files(file_filter, literal=literal)
+                        included, excluded = exclude_files_by_terms(selected, except_terms)
+                        preview.sounds.extend(included)
+                        preview.excluded_targets += excluded
                     elif isinstance(manifest, MovieManifest):
-                        preview.movies.extend(
-                            manifest.get_files(file_filter, literal=literal)
-                        )
+                        selected = manifest.get_files(file_filter, literal=literal)
+                        included, excluded = exclude_files_by_terms(selected, except_terms)
+                        preview.movies.extend(included)
+                        preview.excluded_targets += excluded
                 except DownloadCancelledError:
                     break
                 except Exception as exc:
@@ -307,6 +319,12 @@ class Dataminer:
                     )
         finally:
             dl.close()
+        if preview.excluded_targets:
+            _emit_log(
+                callbacks,
+                "info",
+                f"[EXCEPT] Excluded {preview.excluded_targets} downloadable targets by keyword.",
+            )
         return preview
 
     def datamine(
@@ -315,6 +333,7 @@ class Dataminer:
         manifest_filter: str,
         assetbundle_filter: str = "",
         file_filter: str = "",
+        except_filter: str = "",
         literal: bool = False,
         settings: RuntimeSettings | None = None,
         preview: DataminePreview | None = None,
@@ -331,14 +350,20 @@ class Dataminer:
         active = settings or self._settings
         workers = 1 if Config.disable_multiprocessing else max(1, active.max_workers)
 
-        resolved = preview or self.preview_targets(
-            manifest_filter=manifest_filter,
-            assetbundle_filter=assetbundle_filter,
-            file_filter=file_filter,
-            literal=literal,
-            settings=active,
-            callbacks=callbacks,
-            cancel_event=cancel_event,
+        requested_except_terms = parse_exclude_terms(except_filter)
+        resolved = (
+            preview
+            if preview is not None and preview.except_terms == requested_except_terms
+            else self.preview_targets(
+                manifest_filter=manifest_filter,
+                assetbundle_filter=assetbundle_filter,
+                file_filter=file_filter,
+                except_filter=except_filter,
+                literal=literal,
+                settings=active,
+                callbacks=callbacks,
+                cancel_event=cancel_event,
+            )
         )
 
         if cancel_event is not None and cancel_event.is_set():
@@ -352,6 +377,7 @@ class Dataminer:
             literal=literal,
             settings=active,
             workers=workers,
+            excluded_targets=resolved.excluded_targets,
             callbacks=callbacks,
             cancel_event=cancel_event,
         )
@@ -560,11 +586,13 @@ class Dataminer:
         literal: bool,
         settings: RuntimeSettings,
         workers: int,
+        excluded_targets: int = 0,
         callbacks: DatamineCallbacks | None = None,
         cancel_event: threading.Event | None = None,
     ) -> DatamineSummary:
         summary = DatamineSummary(
-            total_targets=len(bundles) + len(sounds) + len(movies)
+            total_targets=len(bundles) + len(sounds) + len(movies),
+            excluded_targets=excluded_targets,
         )
         if summary.total_targets == 0:
             _emit_log(callbacks, "warn", "No files matched the selected filter.")
