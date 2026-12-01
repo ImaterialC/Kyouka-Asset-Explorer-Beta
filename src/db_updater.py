@@ -401,6 +401,7 @@ class DatabaseUpdater:
         _raise_if_cancelled(cancel_event)
         remote = remote or self.inspect_remote()
         _raise_if_cancelled(cancel_event)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
         temporary = self.db_path.with_name(self.db_path.name + ".downloading")
         temporary.unlink(missing_ok=True)
         digest = hashlib.sha256()
