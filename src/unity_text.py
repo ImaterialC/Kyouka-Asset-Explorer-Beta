@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -92,6 +93,28 @@ def decode_text_asset_payload(value: Any) -> str | None:
     return None
 
 
+def extract_text_asset_fields(value: Any) -> tuple[UnityTextField, ...]:
+    """Extract Japanese strings from a UTF-8 TextAsset payload.
+
+    JSON TextAssets are decoded into their nested key/array paths so translation
+    rows remain individually addressable. Non-JSON text remains one raw field.
+    """
+    decoded = decode_text_asset_payload(value)
+    if not decoded:
+        return ()
+    stripped = decoded.lstrip()
+    if stripped.startswith(("{", "[")):
+        try:
+            payload = json.loads(decoded)
+        except (json.JSONDecodeError, UnicodeError, ValueError):
+            payload = None
+        if isinstance(payload, (Mapping, list, tuple)):
+            fields = extract_japanese_text_fields(payload, root_path="m_Script")
+            if fields:
+                return fields
+    return extract_japanese_text_fields({"m_Script": decoded})
+
+
 def read_monoscript_metadata(data: Any) -> tuple[str, str, str]:
     """Resolve a MonoBehaviour m_Script pointer to class, namespace, and assembly.
 
@@ -139,5 +162,6 @@ __all__ = [
     "DEFAULT_MAX_TEXT_LENGTH",
     "decode_text_asset_payload",
     "extract_japanese_text_fields",
+    "extract_text_asset_fields",
     "read_monoscript_metadata",
 ]
