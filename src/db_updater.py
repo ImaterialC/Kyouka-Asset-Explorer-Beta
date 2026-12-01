@@ -225,12 +225,14 @@ class DatabaseUpdater:
         local_etag = str(metadata.get("etag") or "")
         local_size = self.db_path.stat().st_size
 
-        if remote.version and local_version:
+        if remote.version:
+            # A local file without version metadata must not be treated as current
+            # just because its byte size happens to match the remote copy.
             return remote.version != local_version
         if remote.etag and local_etag:
             return remote.etag != local_etag
         if remote.size_bytes:
-            return remote.size_bytes != local_size
+            return remote.size_bytes != local_size or not metadata
         # A valid but untracked legacy DB should be refreshed once from Robo Ninon.
         return not metadata
 
