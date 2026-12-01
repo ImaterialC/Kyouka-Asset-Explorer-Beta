@@ -115,6 +115,44 @@ def extract_text_asset_fields(value: Any) -> tuple[UnityTextField, ...]:
     return extract_japanese_text_fields({"m_Script": decoded})
 
 
+def has_game_specific_typetree(
+    obj: Any,
+    environment: Any,
+    *,
+    script_name: str = "",
+    script_namespace: str = "",
+    script_assembly: str = "",
+) -> bool:
+    """Return whether the object has a game-specific serialized TypeTree.
+
+    A generic MonoBehaviour header TypeTree (m_Name/m_Script and Unity base
+    fields) is not sufficient evidence that game-specific fields were parsed.
+    UnityPy exposes custom nodes through serialized_type.node or, for
+    MonoBehaviours, through an attached TypeTreeGenerator.
+    """
+    serialized_type = getattr(obj, "serialized_type", None)
+    nodes = getattr(serialized_type, "node", None)
+    if nodes:
+        return True
+
+    if not script_name:
+        return False
+    generator = getattr(environment, "typetree_generator", None)
+    get_nodes_up = getattr(generator, "get_nodes_up", None)
+    if not callable(get_nodes_up) or not script_assembly:
+        return False
+
+    full_name = (
+        f"{script_namespace}.{script_name}"
+        if script_namespace
+        else script_name
+    )
+    try:
+        return bool(get_nodes_up(script_assembly, full_name))
+    except Exception:
+        return False
+
+
 def read_monoscript_metadata(data: Any) -> tuple[str, str, str]:
     """Resolve a MonoBehaviour m_Script pointer to class, namespace, and assembly.
 
@@ -163,5 +201,6 @@ __all__ = [
     "decode_text_asset_payload",
     "extract_japanese_text_fields",
     "extract_text_asset_fields",
+    "has_game_specific_typetree",
     "read_monoscript_metadata",
 ]
