@@ -385,7 +385,7 @@ class StageAwareRetryTests(unittest.TestCase):
             self.assertEqual(len(captured_jobs), 1)
             job = captured_jobs[0]
             self.assertEqual(job[0], "movie")
-            self.assertEqual(Path(job[1]), raw)
+            self.assertTrue(Path(job[1]).samefile(raw))
             self.assertTrue(job[3].enable_convert)
             self.assertTrue(job[3].convert_video)
             self.assertEqual(job[4], "intro")
