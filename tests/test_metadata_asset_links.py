@@ -362,6 +362,62 @@ class MetadataAssetLinkTests(unittest.TestCase):
                 ("unit_data relation", "prefab relation"),
             )
 
+    def test_batched_cdn_lookup_reserves_results_for_specific_related_ids(self) -> None:
+        miner = Dataminer.__new__(Dataminer)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            assets = [
+                AssetBundle(
+                    f"unit_asset_100101_{index}.unity3d",
+                    2048,
+                    root / f"a/unit/assetbundle/unit_asset_100101_{index}.unity3d",
+                    f"unit-hash-{index}",
+                )
+                for index in range(55)
+            ]
+            assets.append(
+                AssetBundle(
+                    "unit_prefab_100111.unity3d",
+                    2048,
+                    root / "a/unit/assetbundle/unit_prefab_100111.unity3d",
+                    "prefab-hash",
+                )
+            )
+            manifest = Manifest(assets, root)
+            queries = (
+                MetadataAssetQuery(
+                    "100101",
+                    "unit_id",
+                    ("asset_bundle",),
+                    "Owning unit ID",
+                ),
+                MetadataAssetQuery(
+                    "100111",
+                    "prefab_id_battle",
+                    ("asset_bundle",),
+                    "Related battle prefab ID",
+                ),
+            )
+            with (
+                patch.object(Dataminer, "get_manifests", return_value=[manifest]),
+                patch("src.dataminer.RobustDownloader") as downloader_cls,
+            ):
+                matches = miner.find_cdn_asset_queries(
+                    queries,
+                    limit=50,
+                    settings=RuntimeSettings(output_dir=str(root)),
+                )
+
+            downloader_cls.return_value.close.assert_called_once()
+            self.assertEqual(len(matches), 26)
+            prefab_matches = [
+                item for item in matches
+                if item.asset_name == "unit_prefab_100111.unity3d"
+            ]
+            self.assertEqual(len(prefab_matches), 1)
+            self.assertEqual(prefab_matches[0].matched_queries, ("100111",))
+            self.assertEqual(prefab_matches[0].match_roles, ("prefab_id_battle",))
+
     def test_dataminer_cdn_lookup_honors_manifest_scope_and_keeps_query_evidence(self) -> None:
         miner = Dataminer.__new__(Dataminer)
         with tempfile.TemporaryDirectory() as temp_dir:
