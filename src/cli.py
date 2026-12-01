@@ -567,7 +567,7 @@ def _skel_builder_menu(dm: Dataminer, settings: RuntimeSettings) -> None:
 
 def _build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Kyouka Asset Explorer Beta 1.0.6 - GUI & CLI"
+        description="Kyouka Asset Explorer Beta 1.0.7 - GUI & CLI"
     )
     parser.add_argument("--gui", action="store_true", help="Launch the desktop GUI (default)")
     parser.add_argument("--cli", action="store_true", help="Launch the interactive terminal menu")
