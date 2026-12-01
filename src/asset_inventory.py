@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -48,8 +49,17 @@ class AssetInventory:
         connection.execute("PRAGMA busy_timeout = 30000")
         return connection
 
+    @contextmanager
+    def _connection(self):
+        connection = self._connect()
+        try:
+            with connection:
+                yield connection
+        finally:
+            connection.close()
+
     def _initialize(self) -> None:
-        with self._connect() as connection:
+        with self._connection() as connection:
             current_version = int(connection.execute("PRAGMA user_version").fetchone()[0])
             if current_version > INVENTORY_SCHEMA_VERSION:
                 raise RuntimeError(
@@ -154,7 +164,7 @@ class AssetInventory:
         timestamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
         rows = [self._record_values(record) for record in objects]
 
-        with self._connect() as connection:
+        with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             connection.execute(
                 """
@@ -220,7 +230,7 @@ class AssetInventory:
         content_hash: str,
     ) -> bool:
         """Check whether this exact CDN bundle identity has an inventory row."""
-        with self._connect() as connection:
+        with self._connection() as connection:
             row = connection.execute(
                 """
                 SELECT 1 FROM bundles
@@ -285,7 +295,7 @@ class AssetInventory:
         sql += " ORDER BY b.truth_version DESC, b.raw_path, o.object_type, o.path_id LIMIT ?"
         parameters.append(active_limit)
 
-        with self._connect() as connection:
+        with self._connection() as connection:
             return [dict(row) for row in connection.execute(sql, parameters).fetchall()]
 
     def list_bundle_objects(
@@ -314,11 +324,11 @@ class AssetInventory:
             parameters.append(max(0, int(truth_version)))
         sql += " ORDER BY o.object_type, o.path_id"
 
-        with self._connect() as connection:
+        with self._connection() as connection:
             return [dict(row) for row in connection.execute(sql, parameters).fetchall()]
 
     def stats(self) -> AssetInventoryStats:
-        with self._connect() as connection:
+        with self._connection() as connection:
             bundle_count = int(
                 connection.execute("SELECT COUNT(*) FROM bundles").fetchone()[0]
             )
