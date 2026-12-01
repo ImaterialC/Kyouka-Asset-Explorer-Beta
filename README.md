@@ -95,6 +95,7 @@ The **Master DB Metadata** tab reads metadata from the validated Robo Ninon `mas
 | Unit skills | `skill_data`, `skill_action` |
 | Guildhouse chibi chirps | `room_unit_comments` (singular `room_unit_comment` alias also checked) |
 | Unit descriptions | `unit_data` |
+| Voice group labels | `voice_group`, `voice_group_chara` |
 | Monster descriptions | `unit_enemy_data`, `enemy_comment_override` |
 | Character / main / guild / special / anniversary stories | `story_detail` |
 | Legacy event stories | `event_story_detail` |
@@ -105,7 +106,7 @@ The **Master DB Metadata** tab reads metadata from the validated Robo Ninon `mas
 | Detected comment/text fields | Dynamic scan of all tables for comment/description/dialogue/text-like column names |
 | Additional dialogue / message sources | `login_bonus_message_data`, `hatsune_diary_script`, plus other discovered text-bearing tables |
 
-**Comments & dialogues** searches the known comment-bearing families, including the generic and event-specific navigation-comment tables. It also covers `unit_data.comment`, `enemy_comment_override.comment`, login-bonus messages, and Hatsune diary script text. The additional **Detected comment/text fields** category dynamically selects tables with text-affinity columns named like `comment`, `description`, `dialog`, `message`, `text`, `line`, `script`, or `detail`, so uncurated tables can also be searched. **Find Comment Fields** reports those candidate columns and counts non-empty rows across the database; numeric IDs and other non-text fields are excluded from this inventory. Text search inspects every non-BLOB column in each selected table, rather than assuming all text is stored in a column named `description`. For example, monster text is stored in `unit_enemy_data.comment`, homescreen text in `unit_comments.description`, and skill actions use `skill_action.description` / `level_up_disp`.
+**Comments & dialogues** searches the known comment-bearing families, including the generic and event-specific navigation-comment tables. It also covers `unit_data.comment`, `enemy_comment_override.comment`, login-bonus messages, and Hatsune diary script text. Voice group names are searchable separately through **Voice group labels**. The additional **Detected comment/text fields** category dynamically selects tables with text-affinity columns named like `comment`, `description`, `dialog`, `message`, `text`, `line`, `script`, or `detail`, so uncurated tables can also be searched. **Find Comment Fields** reports those candidate columns and counts non-empty rows across the database; numeric IDs and other non-text fields are excluded from this inventory. Text search inspects every non-BLOB column in each selected table, rather than assuming all text is stored in a column named `description`. For example, monster text is stored in `unit_enemy_data.comment`, homescreen text in `unit_comments.description`, and skill actions use `skill_action.description` / `level_up_disp`.
 
 ### Story ID routing
 
