@@ -304,6 +304,7 @@ def _confirm_and_run(
     manifest_filter: str,
     assetbundle_filter: str,
     file_filter: str,
+    except_filter: str = "",
     literal: bool = False,
 ) -> None:
     print("\nChecking manifests and counting target files (preview)...")
@@ -311,6 +312,7 @@ def _confirm_and_run(
         manifest_filter=manifest_filter,
         assetbundle_filter=assetbundle_filter,
         file_filter=file_filter,
+        except_filter=except_filter,
         literal=literal,
         settings=settings,
     )
@@ -325,6 +327,7 @@ def _confirm_and_run(
         f"\nMatching files : {preview.total_files} "
         f"(Bundle: {len(preview.bundles)}, Audio: {len(preview.sounds)}, Video: {len(preview.movies)})"
     )
+    print(f"Excluded by Except: {preview.excluded_targets}")
     print(f"Estimated size  : {_format_bytes(preview.total_bytes)}")
 
     if preview.total_files == 0:
@@ -348,6 +351,7 @@ def _confirm_and_run(
         manifest_filter=manifest_filter,
         assetbundle_filter=assetbundle_filter,
         file_filter=file_filter,
+        except_filter=except_filter,
         literal=literal,
         settings=settings,
         preview=preview,
@@ -391,12 +395,16 @@ def _preset_download_menu(dm: Dataminer, settings: RuntimeSettings) -> None:
                     f"{assetbundle_filter}.*{extra}" if assetbundle_filter else extra
                 )
 
+    except_filter = input(
+        "Optional Except keywords (comma-separated; matching downloadable filenames are skipped): "
+    ).strip()
     _confirm_and_run(
         dm,
         settings,
         manifest_filter=manifest_filter,
         assetbundle_filter=assetbundle_filter,
         file_filter=file_filter,
+        except_filter=except_filter,
     )
 
 
@@ -435,12 +443,16 @@ def _browse_manifests_menu(dm: Dataminer, settings: RuntimeSettings) -> None:
         bundle_filter = input("Optional assetbundle_filter (regex; leave empty for all): ").strip()
         file_filter = input("Optional file_filter for extraction (regex; leave empty for all): ").strip()
 
+    except_filter = input(
+        "Optional Except keywords (comma-separated; matching downloadable filenames are skipped): "
+    ).strip()
     _confirm_and_run(
         dm,
         settings,
         manifest_filter=f"^{chosen.name}$",
         assetbundle_filter=bundle_filter,
         file_filter=file_filter,
+        except_filter=except_filter,
     )
 
 
@@ -512,6 +524,12 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--bundle", default="", help="Filter asset bundles")
     parser.add_argument("--file", default="", help="Filter files inside bundles, audio, or video")
     parser.add_argument(
+        "--except",
+        dest="except_filter",
+        default="",
+        help="Skip downloadable filenames containing any comma-separated keyword (case-insensitive)",
+    )
+    parser.add_argument(
         "--literal",
         action="store_true",
         help="Use literal search instead of regular expressions",
@@ -577,6 +595,7 @@ def _run_noninteractive(args: argparse.Namespace, settings: RuntimeSettings) -> 
             manifest_filter=args.manifest,
             assetbundle_filter=args.bundle,
             file_filter=args.file,
+            except_filter=args.except_filter,
             literal=args.literal,
             settings=settings,
         )
@@ -595,7 +614,8 @@ def _print_cli_help() -> None:
     print("  1. Choose a preset or browse CDN manifests.")
     print("  2. Preview matching files and estimated download size.")
     print("  3. Review file handling and conversion settings.")
-    print("  4. Start the download, then inspect the activity summary.")
+    print("  4. Optionally exclude comma-separated keywords with the --except argument.")
+    print("  5. Start the download, then inspect the activity summary.")
     print()
     print("Optional converters:")
     print("  UnityPy       - Unity AssetBundle extraction (.unity3d)")
