@@ -11,16 +11,25 @@ from src.metadata_catalog import MetadataCatalog
 
 def create_metadata_db(path: Path, *, singular_room_table: bool = False) -> None:
     with sqlite3.connect(path) as conn:
-        conn.execute("CREATE TABLE unit_comments (id INTEGER, unit_id INTEGER, description TEXT)")
-        conn.execute("CREATE TABLE skill_data (skill_id INTEGER, skill_name TEXT)")
         conn.execute(
-            "CREATE TABLE skill_action (action_id INTEGER, description TEXT)"
+            "CREATE TABLE unit_comments "
+            "(id INTEGER PRIMARY KEY, unit_id INTEGER, description TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE skill_data (skill_id INTEGER PRIMARY KEY, skill_name TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE skill_action (action_id INTEGER PRIMARY KEY, description TEXT)"
         )
         room_table = "room_unit_comment" if singular_room_table else "room_unit_comments"
-        conn.execute(f'CREATE TABLE "{room_table}" (id INTEGER, unit_id INTEGER, description TEXT)')
+        conn.execute(
+            f'CREATE TABLE "{room_table}" '
+            "(voice_id INTEGER, time INTEGER, trigger INTEGER, unit_id INTEGER, "
+            "description TEXT, PRIMARY KEY (voice_id, time, trigger, unit_id))"
+        )
         conn.execute(
             "CREATE TABLE unit_enemy_data "
-            "(unit_id INTEGER, unit_name TEXT, prefab_id INTEGER, motion_type INTEGER, comment TEXT)"
+            "(unit_id INTEGER PRIMARY KEY, unit_name TEXT, prefab_id INTEGER, motion_type INTEGER, comment TEXT)"
         )
         for table_name in (
             "story_detail",
@@ -31,34 +40,34 @@ def create_metadata_db(path: Path, *, singular_room_table: bool = False) -> None
         ):
             conn.execute(
                 f'CREATE TABLE "{table_name}" '
-                "(story_id INTEGER, title TEXT, sub_title TEXT, start_time TEXT, end_time TEXT)"
+                "(story_id INTEGER PRIMARY KEY, title TEXT, sub_title TEXT, start_time TEXT, end_time TEXT)"
             )
         conn.execute(
             "CREATE TABLE caravan_navi_comment "
-            "(comment_id INTEGER, character_name TEXT, description TEXT)"
+            "(comment_id INTEGER PRIMARY KEY, character_name TEXT, description TEXT)"
         )
         conn.execute(
             "CREATE TABLE event_navi_comment "
-            "(comment_id INTEGER, event_id INTEGER, character_name TEXT, description TEXT)"
+            "(comment_id INTEGER PRIMARY KEY, event_id INTEGER, character_name TEXT, description TEXT)"
         )
         conn.execute(
             "CREATE TABLE seven_navi_comment "
-            "(comment_id INTEGER, event_id INTEGER, character_name TEXT, description TEXT)"
+            "(comment_id INTEGER PRIMARY KEY, event_id INTEGER, character_name TEXT, description TEXT)"
         )
         conn.execute(
-            "CREATE TABLE enemy_comment_override (enemy_id INTEGER, comment TEXT)"
+            "CREATE TABLE enemy_comment_override (enemy_id INTEGER PRIMARY KEY, comment TEXT)"
         )
         conn.execute(
-            "CREATE TABLE unit_data (unit_id INTEGER, unit_name TEXT, comment TEXT)"
+            "CREATE TABLE unit_data (unit_id INTEGER PRIMARY KEY, unit_name TEXT, comment TEXT)"
         )
         conn.execute(
-            "CREATE TABLE login_bonus_message_data (id INTEGER, message TEXT)"
+            "CREATE TABLE login_bonus_message_data (id INTEGER PRIMARY KEY, message TEXT)"
         )
         conn.execute(
-            "CREATE TABLE hatsune_diary_script (id INTEGER, diary_text TEXT)"
+            "CREATE TABLE hatsune_diary_script (id INTEGER PRIMARY KEY, diary_text TEXT)"
         )
         conn.execute(
-            "CREATE TABLE navi_comment (comment_id INTEGER, description TEXT)"
+            "CREATE TABLE navi_comment (comment_id INTEGER PRIMARY KEY, description TEXT)"
         )
         conn.execute(
             "CREATE TABLE future_numeric_line_table (line_id INTEGER, comment_id INTEGER)"
@@ -75,7 +84,7 @@ def create_metadata_db(path: Path, *, singular_room_table: bool = False) -> None
         )
         conn.execute(
             f'INSERT INTO "{room_table}" VALUES '
-            "(1, 100101, 'Guildhouse chibi chirp sample')"
+            "(1, 1, 1, 100101, 'Guildhouse chibi chirp sample')"
         )
         conn.execute(
             "INSERT INTO unit_enemy_data VALUES "
@@ -136,7 +145,7 @@ def create_metadata_db(path: Path, *, singular_room_table: bool = False) -> None
         conn.execute("CREATE TABLE arbitrary_extra_table (id INTEGER, payload TEXT)")
         conn.execute(
             "CREATE TABLE future_dialogue_source "
-            "(id INTEGER, comment_text TEXT, locale TEXT)"
+            "(id INTEGER PRIMARY KEY, comment_text TEXT, locale TEXT)"
         )
         conn.execute(
             "INSERT INTO future_dialogue_source VALUES "
@@ -158,6 +167,7 @@ class MetadataCatalogTests(unittest.TestCase):
             self.assertEqual(results[0].table_name, "unit_comments")
             self.assertEqual(results[0].values["unit_id"], 100101)
             self.assertIn("Homescreen greeting", results[0].values["description"])
+            self.assertEqual(results[0].key, "id=1001001")
 
     def test_searches_monster_description_from_comment_column(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -239,6 +249,10 @@ class MetadataCatalogTests(unittest.TestCase):
                 )
 
             self.assertEqual(guildhouse[0].table_name, "room_unit_comments")
+            self.assertEqual(
+                guildhouse[0].key,
+                "voice_id=1, time=1, trigger=1, unit_id=100101",
+            )
             self.assertEqual(caravan[0].table_name, "caravan_navi_comment")
             self.assertEqual(event[0].table_name, "event_navi_comment")
 
