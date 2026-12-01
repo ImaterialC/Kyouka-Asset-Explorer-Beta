@@ -4,8 +4,12 @@ import re
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
+from src.config import RuntimeSettings
+from src.dataminer import DatamineSummary, Dataminer
 from src.metadata_asset_links import (
+    MetadataAssetMatch,
     build_exact_regex,
     build_metadata_search_plan,
     iter_manifest_asset_matches,
@@ -69,6 +73,28 @@ class MetadataAssetLinkTests(unittest.TestCase):
         self.assertEqual(plan.search_queries, ('905801', '105801'))
         self.assertIn('105801', plan.explanation)
 
+    def test_homescreen_plan_includes_database_linked_background_and_my_page_stills(self) -> None:
+        result = SimpleNamespace(
+            table_name='unit_comments',
+            values={'unit_id': 100101},
+            derived={
+                'Related unit data for CDN search': {
+                    'unit_id': 100101, 'prefab_id': 100101, 'prefab_id_battle': 0
+                },
+                'Related homepage background for CDN search': {
+                    'unit_id': 100101, 'bg_name': 'Guildhouse', 'bg_id': 500040
+                },
+                'My Page still assets for CDN search': [
+                    {'story_id': 1001001, 'still_id': 100100101, 'my_page_flag': 1, 'unit_id_1': 100111}
+                ],
+            },
+        )
+        plan = build_metadata_search_plan(result)
+        self.assertEqual(plan.search_queries, ('100101', '500040', '100100101', '100111'))
+        self.assertIn('homepage background bg_id=500040', plan.explanation)
+        self.assertIn('My Page still ID(s): 100100101', plan.explanation)
+        self.assertIn('My Page still character ID(s): 100111', plan.explanation)
+
     def test_unit_data_search_uses_prefab_aliases(self) -> None:
         result = SimpleNamespace(
             table_name='unit_data',
@@ -101,6 +127,51 @@ class MetadataAssetLinkTests(unittest.TestCase):
                 ('movie2manifest', 'movie_100101.usm', 'movie', 8192),
             ],
         )
+
+    def test_download_api_routes_exact_targets_and_bypasses_unrelated_profile(self) -> None:
+        miner = Dataminer.__new__(Dataminer)
+        calls = []
+
+        def fake_datamine(_self, **kwargs):
+            calls.append(kwargs)
+            return DatamineSummary(total_targets=1, downloaded=1)
+
+        selected = [
+            MetadataAssetMatch(
+                'unit2_assetmanifest', 'unit_chara_serif_100101.unity3d',
+                'asset_bundle', 2048, 'a/unit_chara_serif_100101.unity3d'
+            ),
+            MetadataAssetMatch(
+                'soundmanifest', 'vo_cmn_100101.awb',
+                'sound', 4096, 'v/awb/vo_cmn_100101.awb'
+            ),
+        ]
+        settings = RuntimeSettings(
+            asset_content_profile='text_story',
+            skip_unindexed_content_bundles=True,
+        )
+        with patch.object(Dataminer, 'datamine', new=fake_datamine):
+            summary = miner.download_cdn_assets(selected, settings=settings)
+
+        self.assertEqual(summary.downloaded, 2)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0]['manifest_filter'], '^(?:unit2_assetmanifest)$')
+        self.assertEqual(calls[0]['assetbundle_filter'], r'^(?:unit_chara_serif_100101\.unity3d)$')
+        self.assertEqual(calls[0]['file_filter'], '')
+        self.assertEqual(calls[0]['settings'].asset_content_profile, 'all')
+        self.assertFalse(calls[0]['settings'].skip_unindexed_content_bundles)
+        self.assertEqual(settings.asset_content_profile, 'text_story')
+        self.assertTrue(settings.skip_unindexed_content_bundles)
+        self.assertEqual(calls[1]['manifest_filter'], '^(?:soundmanifest)$')
+        self.assertEqual(calls[1]['assetbundle_filter'], '')
+        self.assertEqual(calls[1]['file_filter'], r'^(?:vo_cmn_100101\.awb)$')
+        self.assertFalse(calls[0]['literal'])
+        self.assertFalse(calls[1]['literal'])
+
+    def test_download_api_rejects_empty_selection(self) -> None:
+        miner = Dataminer.__new__(Dataminer)
+        with self.assertRaises(ValueError):
+            miner.download_cdn_assets([], settings=RuntimeSettings())
 
     def test_exact_regex_rejects_partial_filename(self) -> None:
         pattern = re.compile(build_exact_regex(['unit_a.unity3d', 'unit_b.unity3d']))
