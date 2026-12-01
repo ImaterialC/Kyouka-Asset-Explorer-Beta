@@ -11,6 +11,7 @@ from unittest.mock import patch
 from src.db_updater import (
     DatabaseUpdateError,
     DatabaseUpdater,
+    bundled_database_candidates,
     parse_remote_database_info,
 )
 
@@ -124,6 +125,47 @@ class DatabaseUpdaterTests(unittest.TestCase):
         self.assertEqual(info.version, "10071800")
         self.assertEqual(info.size_bytes, 52_428_800)
         self.assertEqual(info.etag, '"abc123"')
+
+    def test_bundled_database_candidates_are_version_sorted(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            older = root / "PriconneMasterDatabase_10071800.db"
+            newer = root / "PriconneMasterDatabase_10072000.db"
+            invalid = root / "PriconneMasterDatabase_backup.db"
+            older.touch()
+            newer.touch()
+            invalid.touch()
+
+            self.assertEqual(
+                bundled_database_candidates(root),
+                (newer, older),
+            )
+
+    def test_offline_adopts_bundled_versioned_snapshot_and_records_version(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            snapshot = root / "PriconneMasterDatabase_10071800.db"
+            create_full_master_db(snapshot)
+            updater = DatabaseUpdater(root / "app" / "master.db")
+
+            with patch(
+                "src.db_updater.urlopen",
+                side_effect=URLError("offline"),
+            ):
+                installed = updater.ensure_latest(
+                    legacy_candidates=(snapshot,),
+                )
+
+            self.assertTrue(DatabaseUpdater.validate_database_file(installed).valid)
+            self.assertEqual(installed.read_bytes(), snapshot.read_bytes())
+            metadata = updater.get_local_metadata()
+            self.assertEqual(metadata["version"], "10071800")
+            self.assertEqual(
+                metadata["source"],
+                "Repository database snapshot",
+            )
+            self.assertEqual(metadata["source_filename"], snapshot.name)
+            self.assertEqual(metadata["table_count"], 63)
 
     def test_accepts_rfc5987_filename(self) -> None:
         info = parse_remote_database_info(
