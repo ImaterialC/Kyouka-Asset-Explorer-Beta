@@ -3,14 +3,26 @@ from __future__ import annotations
 import sqlite3
 import tempfile
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
+
+@contextmanager
+def _sqlite_connection(path: Path):
+    """Commit test fixture writes and always release the file handle (Windows-safe)."""
+    connection = sqlite3.connect(path)
+    try:
+        with connection:
+            yield connection
+    finally:
+        connection.close()
+
 
 from src.mdb import MDB
 from src.metadata_catalog import MetadataCatalog
 
 
 def create_metadata_db(path: Path, *, singular_room_table: bool = False) -> None:
-    with sqlite3.connect(path) as conn:
+    with _sqlite_connection(path) as conn:
         conn.execute(
             "CREATE TABLE unit_comments "
             "(id INTEGER PRIMARY KEY, unit_id INTEGER, description TEXT)"
@@ -243,7 +255,7 @@ class MetadataCatalogTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "master.db"
             create_metadata_db(path)
-            with sqlite3.connect(path) as conn:
+            with _sqlite_connection(path) as conn:
                 conn.execute("ALTER TABLE unit_data ADD COLUMN prefab_id INTEGER")
                 conn.execute("ALTER TABLE unit_data ADD COLUMN prefab_id_battle INTEGER")
                 conn.execute(
@@ -367,7 +379,7 @@ class MetadataCatalogTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "master.db"
             create_metadata_db(path)
-            with sqlite3.connect(path) as conn:
+            with _sqlite_connection(path) as conn:
                 conn.execute(
                     "ALTER TABLE story_detail ADD COLUMN story_group_id INTEGER DEFAULT 0"
                 )
@@ -539,7 +551,7 @@ class MetadataCatalogTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "master.db"
             create_metadata_db(path)
-            with sqlite3.connect(path) as conn:
+            with _sqlite_connection(path) as conn:
                 conn.execute(
                     "UPDATE unit_skill_data SET union_burst=1001001 WHERE unit_id=100101"
                 )
@@ -575,7 +587,7 @@ class MetadataCatalogTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "master.db"
             create_metadata_db(path)
-            with sqlite3.connect(path) as conn:
+            with _sqlite_connection(path) as conn:
                 conn.execute(
                     "UPDATE skill_action SET action_type=42, action_value_1=1, "
                     "action_value_2=30, action_value_3=30 WHERE action_id=100100101"

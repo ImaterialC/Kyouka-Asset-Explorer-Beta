@@ -50,6 +50,7 @@ class SettingsMigrationTests(unittest.TestCase):
                 convert_video=True,
                 image_format=".webp",
                 max_workers=8,
+                max_convert_workers=6,
                 connect_timeout=33,
                 read_timeout=88,
                 max_retries=6,
@@ -66,6 +67,17 @@ class SettingsMigrationTests(unittest.TestCase):
                     self.assertEqual(
                         getattr(loaded, field_name), getattr(settings, field_name)
                     )
+
+    def test_conversion_worker_count_is_clamped_when_loading_legacy_values(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "kyouka_config.json"
+            path.write_text(json.dumps({"max_convert_workers": 99}), encoding="utf-8")
+            loaded = config_module.RuntimeSettings.load(path=path)
+            self.assertEqual(loaded.max_convert_workers, 8)
+
+            path.write_text(json.dumps({"max_convert_workers": 0}), encoding="utf-8")
+            loaded = config_module.RuntimeSettings.load(path=path)
+            self.assertEqual(loaded.max_convert_workers, 1)
 
     def test_legacy_pae_settings_are_read_and_saved_as_kyouka(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

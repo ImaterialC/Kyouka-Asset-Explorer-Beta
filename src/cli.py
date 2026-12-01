@@ -294,6 +294,12 @@ def configure_settings_wizard(settings: RuntimeSettings) -> RuntimeSettings:
     if w_in.isdigit():
         settings.max_workers = max(1, min(12, int(w_in)))
 
+    c_in = input(
+        f"    Number of parallel conversion / parse processes (1-8) [{settings.max_convert_workers}]: "
+    ).strip()
+    if c_in.isdigit():
+        settings.max_convert_workers = max(1, min(8, int(c_in)))
+
     t_in = input(f"    Read timeout per file (seconds) [{settings.read_timeout}]: ").strip()
     if t_in.isdigit():
         settings.read_timeout = max(5, int(t_in))
@@ -632,6 +638,11 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         help="Disable conversion (raw downloads only)",
     )
     parser.add_argument("--workers", type=int, help="Number of parallel download workers")
+    parser.add_argument(
+        "--convert-workers",
+        type=int,
+        help="Number of parallel parsing/conversion worker processes (1-8)",
+    )
     parser.add_argument("--version", type=int, help="Override TruthVersion manually")
     parser.add_argument("--output", help="Output folder for downloaded files")
     parser.add_argument(
@@ -660,6 +671,8 @@ def _run_noninteractive(args: argparse.Namespace, settings: RuntimeSettings) -> 
         settings.enable_convert = False
     if args.workers:
         settings.max_workers = max(1, min(12, args.workers))
+    if args.convert_workers is not None:
+        settings.max_convert_workers = max(1, min(8, args.convert_workers))
     if args.version:
         settings.version = args.version
     if args.output:

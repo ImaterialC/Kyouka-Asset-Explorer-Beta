@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
@@ -224,7 +225,7 @@ class BundleFile(Extractable):
 
     def _extract_image(self, target_path: Path) -> None:
         tmp_path = target_path.with_name(
-            f".{target_path.stem}.tmp{target_path.suffix}"
+            f".{target_path.stem}.{os.getpid()}.{uuid.uuid4().hex}.tmp{target_path.suffix}"
         )
         try:
             img = self.image
@@ -244,7 +245,9 @@ class BundleFile(Extractable):
         self, target_path: Path, *, overwrite: bool = False
     ) -> None:
         assert self.script is not None
-        tmp_path = target_path.with_name(f".{target_path.name}.tmp")
+        tmp_path = target_path.with_name(
+            f".{target_path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
+        )
         try:
             if self.is_storydata:
                 try:
@@ -266,7 +269,7 @@ class BundleFile(Extractable):
 
                     if not fallback_path.exists() or overwrite:
                         fallback_tmp = fallback_path.with_name(
-                            f".{fallback_path.name}.tmp"
+                            f".{fallback_path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
                         )
                         try:
                             fallback_tmp.write_bytes(self.script)
