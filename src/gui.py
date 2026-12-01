@@ -2181,9 +2181,9 @@ class KyoukaAssetExplorerApp:
         self._metadata_search_tooltip = HoverTooltip(
             self.btn_metadata_search,
             lambda _event: (
-                "Search the validated local master.db by ID, Japanese/English name, "
-                "or text keyword. Choose All Japanese text to search every Japanese-bearing "
-                "text column, then export translation entries directly from the database."
+                "Search the validated local master.db by ID, Japanese/English name, or text keyword. "
+                "Leave the query empty to browse the first 250 records in the selected category. "
+                "Choose Specific Unit (ID) to browse records linked to a Unit selected from the current unit_data table."
             ),
             delay_ms=110,
         )
@@ -2514,6 +2514,13 @@ class KyoukaAssetExplorerApp:
             Dataminer.reset_database_cache()
             with self._dm_lock:
                 self._dm = None
+            if hasattr(self, "_metadata_units_cache_signature"):
+                self._metadata_units_cache_signature = None
+                self._metadata_units = []
+                self._metadata_units_by_label = {}
+                self._metadata_units_request_generation += 1
+                if self.metadata_category_var.get() == "Specific Unit (ID)":
+                    self._refresh_metadata_unit_choices(force=True)
             self.stage_var.set(f"Master DB validated and ready (version {version}).")
             self._append_log(
                 "success",
