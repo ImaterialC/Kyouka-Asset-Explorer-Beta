@@ -1,0 +1,211 @@
+from __future__ import annotations
+
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+
+from src.mdb import MDB
+from src.metadata_catalog import MetadataCatalog
+
+
+def create_metadata_db(path: Path, *, singular_room_table: bool = False) -> None:
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE unit_comments (id INTEGER, unit_id INTEGER, description TEXT)")
+        conn.execute("CREATE TABLE skill_data (skill_id INTEGER, skill_name TEXT)")
+        room_table = "room_unit_comment" if singular_room_table else "room_unit_comments"
+        conn.execute(f'CREATE TABLE "{room_table}" (id INTEGER, unit_id INTEGER, description TEXT)')
+        conn.execute(
+            "CREATE TABLE unit_enemy_data "
+            "(unit_id INTEGER, unit_name TEXT, prefab_id INTEGER, motion_type INTEGER, comment TEXT)"
+        )
+        for table_name in (
+            "story_detail",
+            "event_story_detail",
+            "seven_story_data",
+            "dear_story_detail",
+            "tower_story_detail",
+        ):
+            conn.execute(
+                f'CREATE TABLE "{table_name}" '
+                "(story_id INTEGER, title TEXT, sub_title TEXT, start_time TEXT, end_time TEXT)"
+            )
+        conn.execute(
+            "CREATE TABLE caravan_navi_comment "
+            "(comment_id INTEGER, character_name TEXT, description TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE event_navi_comment "
+            "(comment_id INTEGER, event_id INTEGER, character_name TEXT, description TEXT)"
+        )
+        conn.execute(
+            "INSERT INTO unit_comments VALUES "
+            "(1001001, 100101, 'Homescreen greeting: welcome back')"
+        )
+        conn.execute(
+            "INSERT INTO skill_data VALUES (100101, 'Princess Strike')"
+        )
+        conn.execute(
+            f'INSERT INTO "{room_table}" VALUES '
+            "(1, 100101, 'Guildhouse chibi chirp sample')"
+        )
+        conn.execute(
+            "INSERT INTO unit_enemy_data VALUES "
+            "(200100, 'Monkey King', 200100, 0, '[Physical] A fiendish monkey attacks from afar')"
+        )
+        conn.execute(
+            "INSERT INTO story_detail VALUES "
+            "(1058001, 'Pecorine Episode 1', 'A character story', '', '')"
+        )
+        conn.execute(
+            "INSERT INTO event_story_detail VALUES "
+            "(5001001, 'Old event episode', 'Before seven-alpha', '', '')"
+        )
+        conn.execute(
+            "INSERT INTO seven_story_data VALUES "
+            "(5203052, 'Seven-year event episode', 'After seven-alpha', '', '')"
+        )
+        conn.execute(
+            "INSERT INTO dear_story_detail VALUES "
+            "(6001001, 'Dear story episode', 'Intimacy', '', '')"
+        )
+        conn.execute(
+            "INSERT INTO tower_story_detail VALUES "
+            "(7001001, 'Luna Tower episode', 'Chapter one', '', '')"
+        )
+        conn.execute(
+            "INSERT INTO caravan_navi_comment VALUES "
+            "(10001, 'Croce', 'Caravan shop greeting')"
+        )
+        conn.execute(
+            "INSERT INTO event_navi_comment VALUES "
+            "(10002, 10038, 'Karin', 'Event mission comment')"
+        )
+        conn.execute("CREATE TABLE arbitrary_extra_table (id INTEGER, payload TEXT)")
+        conn.commit()
+
+
+class MetadataCatalogTests(unittest.TestCase):
+    def test_searches_homescreen_dialogue_by_text_and_returns_full_row(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "master.db"
+            create_metadata_db(path)
+            with _database_context(path) as db:
+                catalog = MetadataCatalog(db)
+                results = catalog.search("welcome back", category="Homescreen dialogue")
+
+            self.assertEqual(len(results), 1)
+            self.assertEqual(results[0].table_name, "unit_comments")
+            self.assertEqual(results[0].values["unit_id"], 100101)
+            self.assertIn("Homescreen greeting", results[0].values["description"])
+
+    def test_searches_monster_description_from_comment_column(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "master.db"
+            create_metadata_db(path)
+            with _database_context(path) as db:
+                results = MetadataCatalog(db).search(
+                    "fiendish monkey", category="Monster descriptions"
+                )
+
+            self.assertEqual(len(results), 1)
+            self.assertEqual(results[0].table_name, "unit_enemy_data")
+            self.assertIn("[Physical]", results[0].preview)
+
+    def test_story_id_prefix_selects_expected_story_source_tables(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "master.db"
+            create_metadata_db(path)
+            with _database_context(path) as db:
+                catalog = MetadataCatalog(db)
+                character = catalog.search("1058001", category="Story metadata")
+                event = catalog.search("5203052", category="Story metadata")
+
+            self.assertEqual(character[0].table_name, "story_detail")
+            self.assertEqual(event[0].table_name, "seven_story_data")
+            self.assertEqual(
+                MetadataCatalog.story_id_type("1058001"), "Character story"
+            )
+            self.assertEqual(
+                MetadataCatalog.story_id_type("5203052"), "Event story"
+            )
+            self.assertEqual(
+                MetadataCatalog.story_id_type("6001001"), "Dear / intimacy story"
+            )
+            self.assertEqual(
+                MetadataCatalog.story_id_type("7001001"), "Luna Tower story"
+            )
+
+    def test_searches_guildhouse_caravan_and_event_navigation_comments(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "master.db"
+            create_metadata_db(path)
+            with _database_context(path) as db:
+                catalog = MetadataCatalog(db)
+                guildhouse = catalog.search(
+                    "chibi chirp", category="Guildhouse chibi chirps"
+                )
+                caravan = catalog.search(
+                    "Caravan shop", category="Caravan / event navigation comments"
+                )
+                event = catalog.search(
+                    "Event mission", category="Caravan / event navigation comments"
+                )
+
+            self.assertEqual(guildhouse[0].table_name, "room_unit_comments")
+            self.assertEqual(caravan[0].table_name, "caravan_navi_comment")
+            self.assertEqual(event[0].table_name, "event_navi_comment")
+
+    def test_room_unit_comment_singular_alias_is_supported(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "master.db"
+            create_metadata_db(path, singular_room_table=True)
+            with _database_context(path) as db:
+                audit = MetadataCatalog(db).audit()
+
+            room_entry = next(entry for entry in audit.entries if entry.group == "guildhouse")
+            self.assertEqual(room_entry.table_name, "room_unit_comment")
+            self.assertEqual(room_entry.status, "OK")
+
+    def test_audit_reports_missing_optional_tables_and_all_actual_tables(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "master.db"
+            create_metadata_db(path)
+            with _database_context(path) as db:
+                catalog = MetadataCatalog(db)
+                audit = catalog.audit()
+                inventory = catalog.table_inventory("arbitrary_extra")
+
+            self.assertTrue(audit.is_complete)
+            self.assertTrue(any(e.group == "skill_actions" and e.status == "MISSING" for e in audit.warnings))
+            self.assertTrue(any(e.group == "seven_event_comments" and e.status == "MISSING" for e in audit.warnings))
+            self.assertEqual(inventory[0]["table_name"], "arbitrary_extra_table")
+
+    def test_rejects_empty_search_and_unknown_category(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "master.db"
+            create_metadata_db(path)
+            with _database_context(path) as db:
+                catalog = MetadataCatalog(db)
+                with self.assertRaises(ValueError):
+                    catalog.search("")
+                with self.assertRaises(ValueError):
+                    catalog.search("test", category="not a real category")
+
+
+class _database_context:
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.database: MDB | None = None
+
+    def __enter__(self) -> MDB:
+        self.database = MDB(self.path)
+        return self.database
+
+    def __exit__(self, *_args) -> None:
+        if self.database is not None:
+            self.database.close()
+
+
+if __name__ == "__main__":
+    unittest.main()
