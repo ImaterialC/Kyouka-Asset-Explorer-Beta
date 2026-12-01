@@ -329,6 +329,12 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         app._current_preview_key = Mock(return_value=("preview-key",))
         app._settings_for_current_target = Mock(return_value=RuntimeSettings())
         app.download_sections = Mock()
+        app.preview_tree = Mock()
+        app.preview_tree.get_children.return_value = ()
+        app.preview_summary_var = FakeValue("")
+        app._last_preview = object()
+        app._last_preview_key = object()
+        app._update_download_action_summary = Mock()
         app._run_in_background = Mock()
 
         KyoukaAssetExplorerApp._start_preview(app)
