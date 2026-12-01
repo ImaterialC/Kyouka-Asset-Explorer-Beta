@@ -183,6 +183,18 @@ class MetadataAssetLinkTests(unittest.TestCase):
         )
         self.assertIn("character-story requirement Unit ID", plan.explanation)
 
+    def test_non_character_story_does_not_treat_requirement_as_unit_id(self) -> None:
+        result = SimpleNamespace(
+            table_name="story_detail",
+            values={"story_id": 2001001, "requirement_id": 100101},
+            derived={},
+        )
+
+        plan = build_metadata_search_plan(result)
+
+        self.assertEqual(plan.query, "2001001")
+        self.assertEqual(plan.alternate_queries, ())
+
     def test_unit_skill_results_use_nested_unit_skill_and_action_ids(self) -> None:
         result = SimpleNamespace(
             table_name="unit_skill_data → skill_data → skill_action",
