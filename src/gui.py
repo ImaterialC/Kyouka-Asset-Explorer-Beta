@@ -16,6 +16,7 @@ import queue
 import subprocess
 import sys
 import threading
+import time
 import tkinter as tk
 import webbrowser
 from dataclasses import replace
@@ -281,6 +282,13 @@ class KyoukaAssetExplorerApp:
         self._loaded_manifests: list[Any] = []
         self._local_paths: list[Path] = []
         self._support_dialog: SupportAuthorDialog | None = None
+        self._startup_ready = self.settings.version is not None
+        self._startup_truth_version: int | None = self.settings.version
+        self._startup_status = (
+            f"Using pinned TruthVersion {self.settings.version}."
+            if self.settings.version is not None
+            else "Detecting the latest TruthVersion..."
+        )
 
         self._build_menubar()
         self._setup_style()
@@ -298,10 +306,18 @@ class KyoukaAssetExplorerApp:
         cached = self.settings.version or version_finder.get_cached_version(Config.host)
         if cached:
             self.version_var.set(str(cached))
+            self._startup_truth_version = int(cached)
         else:
             self.version_var.set("Detecting...")
         if self.settings.version is None:
+            self._startup_ready = False
+            self._startup_status = (
+                f"Checking the latest TruthVersion (cached {cached})..."
+                if cached else "Checking the latest TruthVersion..."
+            )
             self._start_version_detection(silent_if_cached=True)
+        else:
+            self._startup_ready = True
 
         if not HAS_UNITYPY:
             self._append_log(
@@ -4821,13 +4837,25 @@ class KyoukaAssetExplorerApp:
             return ver
 
         def _done(ver: int) -> None:
+            self._startup_ready = True
+            self._startup_truth_version = int(ver)
+            self._startup_status = f"Ready · TruthVersion {ver}"
             self.version_var.set(str(ver))
             self.stage_var.set(f"Ready (TruthVersion {ver}).")
             self.progress_pct_var.set("100%")
             self.progress_bar.configure(maximum=100, value=100)
 
         def _err(exc: Exception) -> None:
-            if not silent_if_cached:
+            self._startup_status = f"TruthVersion detection failed: {exc}"
+            # A cached value is usable when the CDN is unavailable. Without a
+            # cached value, the splash timeout will reveal the GUI honestly.
+            if self._startup_truth_version is not None:
+                self._startup_ready = True
+                self._startup_status = (
+                    f"Continuing with cached TruthVersion {self._startup_truth_version}"
+                )
+                self.stage_var.set(self._startup_status + ".")
+            elif not silent_if_cached:
                 messagebox.showwarning("Version Detection Failed", str(exc))
 
         self._run_in_background(_detect, on_done=_done, on_error=_err)
