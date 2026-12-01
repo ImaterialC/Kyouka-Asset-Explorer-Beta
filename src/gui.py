@@ -5196,6 +5196,389 @@ class KyoukaAssetExplorerApp:
 
         self._run_in_background(_task, on_done=_done, on_error=_error)
 
+
+    def _download_selected_preset(self) -> None:
+        """Run a saved/built-in shortcut through verification, preview, and confirmation."""
+        selection = self.preset_tree.selection()
+        if not selection:
+            messagebox.showinfo("Select a Preset", "Select Delta Update or a Quick Target Preset first.")
+            return
+        preset = self._preset_entries[int(selection[0])]
+        kind = preset.get("preset_type", "builtin")
+        if kind == "delta":
+            self._start_delta_update()
+        elif kind == "custom":
+            self._apply_saved_preset(preset)
+            self._start_preview(confirm_download=True)
+        else:
+            self._apply_selected_quick_preset(download_after_apply=True)
+
+    def _apply_saved_preset(self, preset: dict[str, Any]) -> None:
+        """Restore all user-recorded filters and download/conversion decisions."""
+        self._applying_preset = True
+        try:
+            self.manifest_filter_var.set(str(preset.get("manifest_filter", "") or ""))
+            self.bundle_filter_var.set(str(preset.get("assetbundle_filter", "") or ""))
+            self.file_filter_var.set(str(preset.get("file_filter", "") or ""))
+            self.except_filter_var.set(str(preset.get("except_filter", "") or ""))
+            self.literal_search_var.set(bool(preset.get("literal", False)))
+            profile = str(preset.get("asset_content_profile", BundleContentProfile.ALL.value))
+            if profile not in BundleContentProfile.choices():
+                profile = BundleContentProfile.ALL.value
+            self.asset_content_profile_var.set(BundleContentProfile.label(profile))
+            self.skip_unindexed_content_var.set(
+                bool(preset.get("skip_unindexed_content_bundles", False))
+            )
+            for mode_label in self.quick_mode_combo.cget("values"):
+                if str(mode_label).split(" ", 1)[0] == str(preset.get("download_mode", "skip")):
+                    self.quick_mode_combo.set(mode_label)
+                    break
+            self.quick_enable_conv_var.set(bool(preset.get("enable_convert", False)))
+            self.quick_conv_img.set(bool(preset.get("convert_images", True)))
+            self.quick_conv_text.set(bool(preset.get("convert_text", True)))
+            self.quick_conv_story.set(bool(preset.get("convert_storydata", True)))
+            self.quick_conv_spine.set(bool(preset.get("convert_spine", False)))
+            self.quick_conv_audio.set(bool(preset.get("convert_audio", False)))
+            self.quick_conv_video.set(bool(preset.get("convert_video", False)))
+            self._exact_target_requires_all_content = False
+        finally:
+            self._applying_preset = False
+
+        self._on_asset_content_profile_changed()
+        self._on_quick_mode_changed()
+        self._on_quick_conv_toggled()
+        self._validate_filters_live()
+        self._last_preview = None
+        self._last_preview_key = None
+        self._update_download_action_summary()
+        self._show_download_targets_tab()
+        self.preset_desc_var.set(
+            f"SAVED RECIPE APPLIED · {preset['name']} · The recorded filters and handling/conversion choices are active."
+        )
+        self.stage_var.set(f"Saved preset '{preset['name']}' applied. Preview or choose Download Now.")
+        self._append_log("success", f"Restored saved user preset: {preset['name']}.")
+
+    def _save_current_preset(self) -> None:
+        """Save the complete current download recipe, not just its visible filter strings."""
+        name = simpledialog.askstring(
+            "Save Download Preset",
+            "Name this download recipe (for example: Event text translation):",
+            parent=self.root,
+        )
+        if name is None:
+            return
+        profile = self.asset_content_profile_options.get(
+            self.asset_content_profile_var.get(),
+            self.settings.asset_content_profile,
+        )
+        recipe = {
+            "manifest_filter": self.manifest_filter_var.get().strip(),
+            "assetbundle_filter": self.bundle_filter_var.get().strip(),
+            "file_filter": self.file_filter_var.get().strip(),
+            "except_filter": self.except_filter_var.get().strip(),
+            "literal": bool(self.literal_search_var.get()),
+            "asset_content_profile": profile,
+            "skip_unindexed_content_bundles": bool(self.skip_unindexed_content_var.get()),
+            "download_mode": self.quick_mode_combo.get().split(" ", 1)[0].strip() or self.settings.mode.value,
+            "enable_convert": bool(self.quick_enable_conv_var.get()),
+            "convert_images": bool(self.quick_conv_img.get()),
+            "convert_text": bool(self.quick_conv_text.get()),
+            "convert_storydata": bool(self.quick_conv_story.get()),
+            "convert_spine": bool(self.quick_conv_spine.get()),
+            "convert_audio": bool(self.quick_conv_audio.get()),
+            "convert_video": bool(self.quick_conv_video.get()),
+            "desc": "User-recorded recipe for filters, content selection, existing-file handling, and conversion.",
+        }
+        try:
+            saved = save_user_preset(name, recipe)
+        except (OSError, TypeError, ValueError) as exc:
+            messagebox.showerror("Unable to Save Preset", str(exc))
+            return
+        self._refresh_preset_entries()
+        for index, item in enumerate(self._preset_entries):
+            if item.get("id") == saved["id"]:
+                self.preset_tree.selection_set(str(index))
+                self.preset_tree.see(str(index))
+                break
+        self._on_preset_selected()
+        self._append_log("success", f"Saved user preset '{saved['name']}'.")
+        messagebox.showinfo(
+            "Preset Saved",
+            f"'{saved['name']}' was saved with its filters, content profile, download mode, and conversion choices.",
+        )
+
+    def _delete_selected_preset(self) -> None:
+        selection = self.preset_tree.selection()
+        if not selection:
+            return
+        preset = self._preset_entries[int(selection[0])]
+        if preset.get("preset_type") != "custom":
+            messagebox.showinfo(
+                "Built-in Preset",
+                "Built-in shortcuts and Delta Update cannot be deleted. Only user-saved recipes can be removed.",
+            )
+            return
+        if not messagebox.askyesno(
+            "Delete Saved Preset",
+            f"Delete the saved recipe '{preset['name']}'?",
+            parent=self.root,
+        ):
+            return
+        try:
+            deleted = delete_user_preset(str(preset["id"]))
+        except OSError as exc:
+            messagebox.showerror("Unable to Delete Preset", str(exc))
+            return
+        if deleted:
+            self._refresh_preset_entries()
+            self.preset_desc_var.set("Saved preset deleted. Your active Download filters were not changed.")
+            self._append_log("info", f"Deleted saved user preset '{preset['name']}'.")
+        else:
+            messagebox.showwarning("Preset Not Found", "The saved recipe no longer exists.")
+
+    @staticmethod
+    def _merge_download_summaries(
+        first: DatamineSummary,
+        second: DatamineSummary,
+    ) -> DatamineSummary:
+        for name in (
+            "total_targets",
+            "downloaded",
+            "skipped",
+            "failed_downloads",
+            "converted",
+            "skipped_convert",
+            "failed_converts",
+            "excluded_targets",
+            "content_filtered_bundles",
+            "content_indexed_bundles",
+            "content_scan_failures",
+            "unknown_content_skipped",
+            "asset_inventory_indexed_bundles",
+            "asset_inventory_indexed_objects",
+            "asset_inventory_failures",
+        ):
+            setattr(first, name, int(getattr(first, name)) + int(getattr(second, name)))
+        first.errors.extend(second.errors)
+        first.cancelled = first.cancelled or second.cancelled
+        return first
+
+    def _start_delta_update(self) -> None:
+        """Compare CDN/Master DB state, present typed candidate scope, and download in one flow."""
+        try:
+            requested_scope = self.delta_scope_var.get()
+            scope = {
+                "All new / changed": "all",
+                "Event-linked only": "event",
+                "Unit-linked only": "unit",
+            }[requested_scope]
+        except (KeyError, AttributeError):
+            scope = "all"
+        include_media = bool(getattr(self, "delta_include_media_var", tk.BooleanVar(value=False)).get())
+        output_dir = self.settings.resolve_output_dir()
+        master_db = MASTER_DB_PATH
+        previous_db = master_db.with_name(master_db.name + ".bak")
+
+        self.preset_desc_var.set(
+            f"Scanning current CDN TruthVersion {self.version_var.get()} and comparing its manifest entries and Master DB records..."
+        )
+        self.stage_var.set("Delta Update: comparing CDN and Master DB snapshots...")
+
+        def _task(
+            callbacks: DatamineCallbacks,
+            cancel: threading.Event,
+        ) -> tuple[Any, list[ManifestTarget], dict[str, Any]]:
+            dm = self._get_dataminer(callbacks, cancel)
+            callbacks.on_stage(f"Loading current TruthVersion {dm.version} manifests...")
+            current_manifests = dm.get_manifests(
+                "",
+                downloader=None,
+                mode=DownloadMode.SKIP,
+                base_dir=output_dir,
+            )
+            if cancel.is_set():
+                raise RuntimeError("Delta Update cancelled.")
+            current_targets = build_manifest_targets(current_manifests)
+
+            baseline_targets = None
+            baseline_version = None
+            state_path = output_dir / ".kyouka_delta_state.json"
+            state_exists = state_path.is_file()
+            cached_versions = (
+                discover_cached_manifest_versions(output_dir, dm.version)
+                if not state_exists
+                else []
+            )
+            for candidate_version in cached_versions:
+                if cancel.is_set():
+                    raise RuntimeError("Delta Update cancelled.")
+                callbacks.on_stage(
+                    f"Checking cached previous manifest snapshot {candidate_version}..."
+                )
+                candidate = _load_cached_manifest_snapshot(
+                    candidate_version,
+                    output_dir,
+                    on_log=callbacks.on_log,
+                )
+                if candidate is not None:
+                    baseline_targets = candidate
+                    baseline_version = candidate_version
+                    break
+
+            if cancel.is_set():
+                raise RuntimeError("Delta Update cancelled.")
+            callbacks.on_stage("Comparing CDN path/hash/size and changed Master DB records...")
+            plan = prepare_delta_plan(
+                output_dir=output_dir,
+                current_truth_version=dm.version,
+                current_targets=current_targets,
+                master_db_path=master_db if master_db.is_file() else None,
+                previous_master_db_path=previous_db if previous_db.is_file() else None,
+                baseline_truth_version=baseline_version,
+                baseline_targets=baseline_targets,
+            )
+            selected = plan.select(scope, include_media=include_media)
+            totals = {
+                "scope": scope,
+                "include_media": include_media,
+                "scope_label": requested_scope,
+                "estimated_bytes": sum(item.size for item in selected),
+                "current_target_count": len(current_targets),
+                "baseline_available": baseline_targets is not None,
+                "cached_versions": cached_versions,
+            }
+            return plan, selected, totals
+
+        def _done(result: tuple[Any, list[ManifestTarget], dict[str, Any]]) -> None:
+            plan, selected, totals = result
+            estimated = _format_bytes(totals["estimated_bytes"])
+            breakdown = (
+                f"Added: {plan.added_count:,}\n"
+                f"Changed hash/size: {plan.changed_count:,}\n"
+                f"Changed/new Master DB records: {plan.changed_master_records:,}\n"
+                f"Pending Unit candidates: {plan.unit_candidate_count:,}\n"
+                f"Pending Event candidates: {plan.event_candidate_count:,}\n"
+                f"Targets selected ({totals['scope_label']}): {len(selected):,}\n"
+                f"Estimated download: {estimated}"
+            )
+            if plan.baseline_initialized and not totals["baseline_available"]:
+                baseline_note = (
+                    "\n\nNo complete previous CDN manifest snapshot was available. "
+                    "The current snapshot has been saved as a baseline; CDN additions/changes "
+                    "cannot be proven until a later TruthVersion is compared. A previous Master DB "
+                    "backup, when available, can still contribute typed Unit/Event candidates."
+                )
+            else:
+                baseline_note = (
+                    f"\n\nCDN baseline: TruthVersion {plan.baseline_truth_version or 'saved local state'}."
+                )
+            evidence_note = (
+                "\n\nUnit/Event tags are candidates derived from changed typed Master DB IDs "
+                "found as exact numeric tokens in CDN path/name fields. They are not semantic proof; "
+                "targets without sufficient linkage remain available in All new / changed."
+            )
+            self.preset_desc_var.set(
+                f"DELTA READY · {len(selected):,} selected target(s) · {estimated}. "
+                "Review the breakdown and confirm to download."
+            )
+            self.stage_var.set(
+                f"Delta Update ready: {len(selected):,} target(s), estimated {estimated}."
+            )
+            self._append_log(
+                "info",
+                f"[DELTA] TruthVersion {plan.current_truth_version}; "
+                f"added={plan.added_count}, changed={plan.changed_count}, "
+                f"Master DB changed records={plan.changed_master_records}, selected={len(selected)}.",
+            )
+            if not selected:
+                messagebox.showinfo(
+                    "Delta Update",
+                    breakdown + baseline_note + "\n\nNo targets match the selected scope. "
+                    "Unselected Event/Unit candidates remain pending in the delta state.",
+                    parent=self.root,
+                )
+                return
+            if not messagebox.askyesno(
+                "Confirm Delta Update",
+                breakdown
+                + baseline_note
+                + evidence_note
+                + "\n\nDownload these targets now?",
+                parent=self.root,
+            ):
+                self._append_log(
+                    "info",
+                    "[DELTA] Download was not started. Pending targets remain recorded for the next run.",
+                )
+                return
+            self._download_delta_selection(plan, selected, callbacks=None)
+
+        self._run_in_background(_task, on_done=_done)
+
+    def _download_delta_selection(
+        self,
+        plan: Any,
+        selected: list[ManifestTarget],
+        *,
+        callbacks: DatamineCallbacks | None = None,
+    ) -> None:
+        """Download changed assets safely, redownloading changed hashes even at equal size."""
+        if not selected:
+            return
+        run_settings = replace(
+            self.settings,
+            enable_convert=True,
+            asset_content_profile=BundleContentProfile.TEXT_STORY.value,
+            skip_unindexed_content_bundles=False,
+            convert_images=False,
+            convert_text=True,
+            convert_storydata=True,
+            convert_spine=False,
+            convert_audio=bool(self.delta_include_media_var.get()),
+            convert_video=False,
+        )
+        changed = [item for item in selected if item.reason == "changed"]
+        other = [item for item in selected if item.reason != "changed"]
+
+        def _task(cb: DatamineCallbacks, cancel: threading.Event) -> DatamineSummary:
+            dm = self._get_dataminer(cb, cancel)
+            aggregate = DatamineSummary()
+            if other and not cancel.is_set():
+                other_settings = replace(run_settings, download_mode=DownloadMode.SKIP.value)
+                part = dm.download_cdn_assets(
+                    [item.to_metadata_match() for item in other],
+                    settings=other_settings,
+                    callbacks=cb,
+                    cancel_event=cancel,
+                )
+                self._merge_download_summaries(aggregate, part)
+            if changed and not cancel.is_set():
+                changed_settings = replace(
+                    run_settings,
+                    download_mode=DownloadMode.REDOWNLOAD.value,
+                )
+                part = dm.download_cdn_assets(
+                    [item.to_metadata_match() for item in changed],
+                    settings=changed_settings,
+                    callbacks=cb,
+                    cancel_event=cancel,
+                )
+                self._merge_download_summaries(aggregate, part)
+            if not cancel.is_set() and not aggregate.cancelled and aggregate.failed_downloads == 0:
+                removed = resolve_delta_targets(plan, selected, successful=True)
+                cb.on_log(
+                    "success",
+                    f"[DELTA] Download stage completed; resolved {removed:,} queued Delta target(s).",
+                )
+            else:
+                cb.on_log(
+                    "warn",
+                    "[DELTA] One or more downloads did not complete. Pending targets were retained.",
+                )
+            return aggregate
+
+        self._run_in_background(_task, on_done=self._on_pipeline_finished)
+
     def _handle_preset_no_match(
         self,
         preset_index: int,
