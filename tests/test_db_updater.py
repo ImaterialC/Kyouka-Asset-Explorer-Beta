@@ -92,7 +92,8 @@ class DatabaseUpdaterTests(unittest.TestCase):
             db_path = Path(temp_dir) / "partial.db"
             with sqlite3.connect(db_path) as conn:
                 conn.execute(
-                    "CREATE TABLE unit_data (unit_id INTEGER, prefab_id TEXT)"
+                    "CREATE TABLE unit_data "
+                    "(unit_id INTEGER, prefab_id TEXT, prefab_id_battle TEXT, motion_type TEXT)"
                 )
                 for index in range(50):
                     conn.execute(f"CREATE TABLE other_{index:02d} (id INTEGER)")
