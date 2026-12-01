@@ -99,7 +99,11 @@ def read_monoscript_metadata(data: Any) -> tuple[str, str, str]:
     Both forms are attempted for compatibility. Unavailable script references
     return empty metadata rather than aborting bundle inspection.
     """
-    reference = getattr(data, "m_Script", None)
+    reference = (
+        data.get("m_Script")
+        if isinstance(data, Mapping)
+        else getattr(data, "m_Script", None)
+    )
     if reference is None:
         return "", "", ""
 
@@ -117,9 +121,14 @@ def read_monoscript_metadata(data: Any) -> tuple[str, str, str]:
     if script is None:
         return "", "", ""
 
-    class_name = str(getattr(script, "m_ClassName", "") or "").strip()
-    namespace = str(getattr(script, "m_Namespace", "") or "").strip()
-    assembly = str(getattr(script, "m_AssemblyName", "") or "").strip()
+    if isinstance(script, Mapping):
+        class_name = str(script.get("m_ClassName", "") or "").strip()
+        namespace = str(script.get("m_Namespace", "") or "").strip()
+        assembly = str(script.get("m_AssemblyName", "") or "").strip()
+    else:
+        class_name = str(getattr(script, "m_ClassName", "") or "").strip()
+        namespace = str(getattr(script, "m_Namespace", "") or "").strip()
+        assembly = str(getattr(script, "m_AssemblyName", "") or "").strip()
     return class_name, namespace, assembly
 
 
