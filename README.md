@@ -140,6 +140,8 @@ For unit_comments, the cross-reference starts with unit_id; the known homescreen
 
 A filename match is a candidate, not proof that every visual resource is linked to that DB row. Some homepage presentation assets can use prefab IDs, base-character IDs, or shared resource IDs instead of the exact unit_id; the UI therefore lists concrete matches and does not claim that every homepage visual has been resolved.
 
+When a local Unity object inventory exists, **Find Related CDN Files** also shows an **Indexed Unity objects** tab. It searches previously inspected object names, container paths, and bundle filenames for the same DB-derived identifiers and displays the matched query, Unity object type, Path ID, TruthVersion, manifest, original CDN path, and local bundle path. These are literal substring candidates, not semantic database links: a matching number or name alone does not prove that the object belongs to the selected record. Double-clicking a row is not a download action; use **Copy Local Bundle Path** to inspect its source bundle. The inventory is built by content-aware previews/downloads using a profile other than **All**.
+
 ### Homepage and My Page asset relationships
 
 For character rows and homescreen comments, the cross-reference also follows optional relationships found in the active master.db schema:
