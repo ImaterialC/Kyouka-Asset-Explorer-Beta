@@ -10,7 +10,8 @@ from typing import Any, Callable
 
 from . import version_finder
 from .asset_bundle import AssetBundle
-from .config import Config, DownloadMode, RuntimeSettings
+from .bundle_content_index import BundleContentIndex, BundleContentProfile
+from .config import Config, DownloadMode, HAS_UNITYPY, RuntimeSettings
 from .cysp2skel import Cysp2Skel
 from .db_updater import DatabaseUpdater, MASTER_DB_PATH
 from .downloader import DownloadCancelledError, RobustDownloader
@@ -35,6 +36,13 @@ class DataminePreview:
     movies: list[MovieFile] = field(default_factory=list)
     excluded_targets: int = 0
     except_terms: tuple[str, ...] = ()
+    content_profile: str = BundleContentProfile.ALL.value
+    request_key: tuple[Any, ...] = ()
+    content_filtered_bundles: int = 0
+    unknown_content_bundles: int = 0
+    unknown_content_skipped: int = 0
+    indexed_local_bundles: int = 0
+    content_scan_failures: int = 0
 
     @property
     def total_files(self) -> int:
@@ -61,6 +69,9 @@ class DatamineSummary:
     cancelled: bool = False
     errors: list[str] = field(default_factory=list)
     excluded_targets: int = 0
+    content_filtered_bundles: int = 0
+    content_indexed_bundles: int = 0
+    content_scan_failures: int = 0
 
 
 @dataclass
@@ -70,6 +81,27 @@ class DatamineCallbacks:
     on_log: Callable[[str, str], None] | None = None  # (level, message)
     on_stage: Callable[[str], None] | None = None
     on_progress: Callable[[str, int, int, str, DatamineSummary], None] | None = None
+
+
+def _preview_request_key(
+    manifest_filter: str,
+    assetbundle_filter: str,
+    file_filter: str,
+    except_terms: tuple[str, ...],
+    literal: bool,
+    settings: RuntimeSettings,
+) -> tuple[Any, ...]:
+    return (
+        manifest_filter,
+        assetbundle_filter,
+        file_filter,
+        except_terms,
+        literal,
+        settings.asset_content_profile,
+        settings.skip_unindexed_content_bundles,
+        str(settings.resolve_output_dir()),
+        settings.version,
+    )
 
 
 def _emit_log(
@@ -289,20 +321,44 @@ class Dataminer:
         callbacks: DatamineCallbacks | None = None,
         cancel_event: threading.Event | None = None,
     ) -> DataminePreview:
-        """Resolve matching targets and apply exclusions before any asset download."""
-        # Validate regex filters upfront so bad patterns fail cleanly and immediately.
+        """Resolve targets and apply filename/content filters before asset downloads."""
         compile_filter(manifest_filter, literal=literal)
         compile_filter(assetbundle_filter, literal=literal)
         compile_filter(file_filter, literal=literal)
         except_terms = parse_exclude_terms(except_filter)
 
         active = settings or self._settings
+        content_profile = active.asset_content_profile
+        if content_profile not in BundleContentProfile.choices():
+            raise ValueError(f"Unknown AssetBundle content profile: {content_profile}")
+        if content_profile != BundleContentProfile.ALL.value and not HAS_UNITYPY:
+            raise RuntimeError(
+                "Content-aware bundle filtering requires UnityPy. "
+                "Install it with: python -m pip install -r requirements.txt"
+            )
+        request_key = _preview_request_key(
+            manifest_filter,
+            assetbundle_filter,
+            file_filter,
+            except_terms,
+            literal,
+            active,
+        )
+        content_index = (
+            BundleContentIndex(active.resolve_output_dir() / ".kyouka_bundle_index.json")
+            if content_profile != BundleContentProfile.ALL.value
+            else None
+        )
         dl = RobustDownloader(
             active,
             cancel_event=cancel_event,
             on_log=callbacks.on_log if callbacks else None,
         )
-        preview = DataminePreview(except_terms=except_terms)
+        preview = DataminePreview(
+            except_terms=except_terms,
+            content_profile=content_profile,
+            request_key=request_key,
+        )
         try:
             _emit_stage(callbacks, "Checking manifest list...")
             manifests = self.get_manifests(
@@ -325,8 +381,44 @@ class Dataminer:
                     if isinstance(manifest, Manifest):
                         selected = manifest.get_files(assetbundle_filter, literal=literal)
                         included, excluded = exclude_files_by_terms(selected, except_terms)
-                        preview.bundles.extend(included)
                         preview.excluded_targets += excluded
+                        if content_profile == BundleContentProfile.ALL.value:
+                            preview.bundles.extend(included)
+                        else:
+                            assert content_index is not None
+                            for bundle in included:
+                                content = content_index.lookup(
+                                    bundle.hash, bundle.size, bundle.raw_path
+                                )
+                                if content is None and bundle.path.is_file():
+                                    try:
+                                        content = bundle.inspect_content()
+                                        content_index.store(
+                                            bundle.hash,
+                                            bundle.size,
+                                            bundle.raw_path,
+                                            bundle.name,
+                                            content,
+                                        )
+                                        preview.indexed_local_bundles += 1
+                                    except Exception as exc:
+                                        preview.content_scan_failures += 1
+                                        _emit_log(
+                                            callbacks,
+                                            "warn",
+                                            f"[CONTENT INDEX] Could not inspect cached bundle "
+                                            f"{bundle.name}; keeping it as unknown: {exc}",
+                                        )
+                                if content is None:
+                                    if active.skip_unindexed_content_bundles:
+                                        preview.unknown_content_skipped += 1
+                                    else:
+                                        preview.unknown_content_bundles += 1
+                                        preview.bundles.append(bundle)
+                                elif content.matches(content_profile):
+                                    preview.bundles.append(bundle)
+                                else:
+                                    preview.content_filtered_bundles += 1
                     elif isinstance(manifest, SoundManifest):
                         selected = manifest.get_files(file_filter, literal=literal)
                         included, excluded = exclude_files_by_terms(selected, except_terms)
@@ -352,6 +444,15 @@ class Dataminer:
                 callbacks,
                 "info",
                 f"[EXCEPT] Excluded {preview.excluded_targets} downloadable targets by keyword.",
+            )
+        if content_profile != BundleContentProfile.ALL.value:
+            _emit_log(
+                callbacks,
+                "info",
+                f"[CONTENT] Profile={content_profile}; "
+                f"{preview.content_filtered_bundles} cached non-matching bundle(s) skipped, "
+                f"{preview.unknown_content_bundles} unknown bundle(s) queued for first-time inspection, "
+                f"{preview.unknown_content_skipped} unknown bundle(s) skipped by strict cache-only mode.",
             )
         return preview
 
@@ -379,9 +480,17 @@ class Dataminer:
         workers = 1 if Config.disable_multiprocessing else max(1, active.max_workers)
 
         requested_except_terms = parse_exclude_terms(except_filter)
+        requested_key = _preview_request_key(
+            manifest_filter,
+            assetbundle_filter,
+            file_filter,
+            requested_except_terms,
+            literal,
+            active,
+        )
         resolved = (
             preview
-            if preview is not None and preview.except_terms == requested_except_terms
+            if preview is not None and preview.request_key == requested_key
             else self.preview_targets(
                 manifest_filter=manifest_filter,
                 assetbundle_filter=assetbundle_filter,
@@ -406,6 +515,10 @@ class Dataminer:
             settings=active,
             workers=workers,
             excluded_targets=resolved.excluded_targets,
+            content_profile=resolved.content_profile,
+            prefiltered_bundles=(
+                resolved.content_filtered_bundles + resolved.unknown_content_skipped
+            ),
             callbacks=callbacks,
             cancel_event=cancel_event,
         )
@@ -430,6 +543,11 @@ class Dataminer:
         movies: list[MovieFile] = []
         file_filter = ""
         literal = False
+        content_profile = str(
+            records[0].get(
+                "asset_content_profile", active.asset_content_profile
+            )
+        )
 
         for rec in records:
             kind = rec.get("kind")
@@ -457,6 +575,7 @@ class Dataminer:
             literal=literal,
             settings=active,
             workers=workers,
+            content_profile=content_profile,
             callbacks=callbacks,
             cancel_event=cancel_event,
         )
@@ -522,6 +641,7 @@ class Dataminer:
                             file_filter,
                             literal=literal,
                             settings=active,
+                            content_profile=active.asset_content_profile,
                             on_log=callbacks.on_log if callbacks else None,
                         )
                         summary.converted += ex_cnt
@@ -615,12 +735,15 @@ class Dataminer:
         settings: RuntimeSettings,
         workers: int,
         excluded_targets: int = 0,
+        content_profile: str = BundleContentProfile.ALL.value,
+        prefiltered_bundles: int = 0,
         callbacks: DatamineCallbacks | None = None,
         cancel_event: threading.Event | None = None,
     ) -> DatamineSummary:
         summary = DatamineSummary(
             total_targets=len(bundles) + len(sounds) + len(movies),
             excluded_targets=excluded_targets,
+            content_filtered_bundles=prefiltered_bundles,
         )
         if summary.total_targets == 0:
             _emit_log(callbacks, "warn", "No files matched the selected filter.")
@@ -684,6 +807,7 @@ class Dataminer:
                         ready_targets,
                         failed_records,
                         callbacks,
+                        content_profile,
                     )
             else:
                 with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -707,6 +831,7 @@ class Dataminer:
                             ready_targets,
                             failed_records,
                             callbacks,
+                            content_profile,
                         )
         except KeyboardInterrupt:
             dl.cancel()
@@ -724,6 +849,57 @@ class Dataminer:
             summary.cancelled = True
             _emit_stage(callbacks, "Cancelled by user.")
             return summary
+
+        # Unknown bundles are downloaded once so their Unity object types can be
+        # indexed. Known non-matching bundles were already removed by preview and
+        # therefore never enter the download queue.
+        if content_profile != BundleContentProfile.ALL.value and ready_targets:
+            content_index = BundleContentIndex(
+                settings.resolve_output_dir() / ".kyouka_bundle_index.json"
+            )
+            content_ready: list[tuple[str, AssetBundle | SoundFile | MovieFile]] = []
+            for kind, item in ready_targets:
+                if kind != "asset_bundle" or not isinstance(item, AssetBundle):
+                    content_ready.append((kind, item))
+                    continue
+                content = content_index.lookup(item.hash, item.size, item.raw_path)
+                if content is None:
+                    try:
+                        content = item.inspect_content()
+                        content_index.store(
+                            item.hash, item.size, item.raw_path, item.name, content
+                        )
+                        summary.content_indexed_bundles += 1
+                    except Exception as exc:
+                        summary.content_scan_failures += 1
+                        _emit_log(
+                            callbacks,
+                            "warn",
+                            f"[CONTENT INDEX] Could not inspect {item.name}; "
+                            f"keeping the raw bundle rather than excluding it: {exc}",
+                        )
+                        content_ready.append((kind, item))
+                        continue
+                if content.matches(content_profile):
+                    content_ready.append((kind, item))
+                else:
+                    try:
+                        item.path.unlink(missing_ok=True)
+                    except OSError as exc:
+                        _emit_log(
+                            callbacks,
+                            "warn",
+                            f"[CONTENT INDEX] Could not remove non-matching cached bundle "
+                            f"{item.name}: {exc}",
+                        )
+                    summary.content_filtered_bundles += 1
+                    _emit_log(
+                        callbacks,
+                        "info",
+                        f"[CONTENT INDEX] {item.name}: no objects for profile "
+                        f"'{content_profile}'; raw bundle removed from output.",
+                    )
+            ready_targets = content_ready
 
         if not settings.enable_convert or not ready_targets:
             if not settings.enable_convert:
@@ -757,6 +933,7 @@ class Dataminer:
                                 file_filter,
                                 literal=literal,
                                 settings=settings,
+                                content_profile=content_profile,
                                 on_log=callbacks.on_log if callbacks else None,
                             )
                             summary.converted += ex_cnt
@@ -816,6 +993,7 @@ class Dataminer:
         ready_targets: list[tuple[str, AssetBundle | SoundFile | MovieFile]],
         failed_records: list[dict[str, Any]],
         callbacks: DatamineCallbacks | None,
+        content_profile: str = BundleContentProfile.ALL.value,
     ) -> None:
         if status == "downloaded":
             summary.downloaded += 1
@@ -851,6 +1029,7 @@ class Dataminer:
                     "name": obj.name,
                     "file_filter": file_filter,
                     "literal": literal,
+                    "asset_content_profile": content_profile,
                     "error": msg,
                 }
             )
