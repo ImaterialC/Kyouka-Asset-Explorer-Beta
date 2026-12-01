@@ -175,12 +175,27 @@ def extract_translation_entries(
 
             resolved_table = _source_table_for_path(source_table, path)
             entry_context = dict(context)
+            resolved_record_key = record_key
+            field_path = path
             if resolved_table != source_table:
                 entry_context["metadata_search_table"] = source_table
+                entry_context["metadata_search_record_key"] = record_key
+                entry_context["metadata_search_field_path"] = path
+                field_path = path.rsplit(".", 1)[-1]
+                primary_keys = {
+                    "unit_data": ("unit_id",),
+                    "skill_data": ("skill_id",),
+                    "skill_action": ("action_id",),
+                    "unit_skill_data_rf": ("id", "skill_id"),
+                }
+                for key_name in primary_keys.get(resolved_table, ()):
+                    if entry_context.get(key_name) not in (None, "", 0, "0"):
+                        resolved_record_key = f"{key_name}={entry_context[key_name]}"
+                        break
             entry = build_translation_entry(
                 source_table=resolved_table,
-                record_key=record_key,
-                field_path=path,
+                record_key=resolved_record_key,
+                field_path=field_path,
                 source_text=value,
                 title=title,
                 context=entry_context,
