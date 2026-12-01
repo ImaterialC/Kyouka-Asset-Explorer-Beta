@@ -256,6 +256,8 @@ class KyoukaAssetExplorerApp:
         sections = (
             (
                 "1. Download & Presets",
+                "The Download workspace is divided into Targets & Filters, Bundle Content, Download Options, and Preview. "
+                "Preview Targets and Start Download remain pinned at the bottom of the tab. "
                 "Choose a category, then use Manifest Filter to select a CDN index, AssetBundle Filter to select .unity3d downloads, and File Filter to select inner objects or media targets. "
                 "Use Preview Targets first to estimate the number of matching files and total download size. "
                 "Review the preview before starting broad downloads. Except is a separate pre-download exclusion for comma-separated filename keywords.",
