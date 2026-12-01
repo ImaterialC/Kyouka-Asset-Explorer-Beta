@@ -90,12 +90,12 @@ PRESETS: list[dict[str, str]] = [
         "desc": "UI, battle, and ambient sound effects (.acb/.awb).",
     },
     {
-        "label": "Video Cutscene / Union Burst (m/ - .usm)",
-        "manifest_filter": "movie",
+        "label": "Video Cutscene / Union Burst (.usm)",
+        "manifest_filter": "^movie2manifest$",
         "assetbundle_filter": "",
         "file_filter": "",
         "cdn": "m/",
-        "desc": "Criware anime and cutscene videos (.usm). Subtitles are stored in a/ bundles.",
+        "desc": "Downloads raw Criware .usm video targets from movie2manifest. MP4 conversion is optional and requires UsmToolkit; subtitles are separate a/ AssetBundles.",
     },
     {
         "label": "Spine2D Chibi Animation Rig (spine)",
@@ -386,7 +386,7 @@ def _preset_download_menu(dm: Dataminer, settings: RuntimeSettings) -> None:
         assetbundle_filter = selected["assetbundle_filter"]
         file_filter = selected["file_filter"]
         extra = input(
-            "Optional extra filter (for example, character ID 1001 or a story ID; leave blank to skip): "
+            "Optional additional name pattern (bundle filename for a/ assets; target filename for audio/video; leave blank for all): "
         ).strip()
         if extra:
             if selected["cdn"] in ("v/", "b/", "s/", "m/"):
