@@ -269,7 +269,8 @@ class AssetBundleInspectionTests(unittest.TestCase):
             with patch("src.asset_bundle.UnityPy", SimpleNamespace(load=lambda _path: env)):
                 summary, records = bundle.inspect_bundle_details()
 
-            self.assertEqual(summary.unparsed_script_objects, 1)
+            self.assertEqual(summary.unparsed_script_objects, 0)
+            self.assertEqual(summary.parsed_script_objects, 1)
             self.assertEqual(summary.text_assets, 2)
             self.assertEqual(
                 [(item.field_path, item.source_text) for item in records[0].japanese_texts],
