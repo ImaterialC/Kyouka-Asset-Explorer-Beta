@@ -19,6 +19,7 @@ from src.manifests.manifest import Manifest
 class FakeDownloader:
     def __init__(self, *_args, **_kwargs) -> None:
         self.closed = False
+        self.is_cancelled = False
 
     def close(self) -> None:
         self.closed = True
@@ -132,6 +133,59 @@ class DataminerContentPreviewTests(unittest.TestCase):
             self.assertEqual(preview.unknown_content_bundles, 0)
             self.assertEqual(preview.unknown_content_skipped, 2)
             self.assertEqual(preview.content_filtered_bundles, 0)
+
+    def test_skip_any_stale_local_bundle_is_not_cached_under_current_hash(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            settings = RuntimeSettings(
+                output_dir=str(root),
+                download_mode="skip_any",
+                enable_convert=False,
+                asset_content_profile=BundleContentProfile.TEXT_AND_STORY.value,
+            )
+            bundle = AssetBundle(
+                "a/stale_bundle.unity3d",
+                "current-manifest-hash",
+                100,
+                base_dir=root,
+            )
+            bundle.path.parent.mkdir(parents=True)
+            bundle.path.write_bytes(b"old")
+            miner = Dataminer(version=123456, settings=settings)
+
+            with (
+                patch("src.dataminer.RobustDownloader", FakeDownloader),
+                patch.object(AssetBundle, "download", return_value="skipped"),
+                patch.object(
+                    AssetBundle,
+                    "inspect_content",
+                    side_effect=AssertionError("stale local data must not be indexed"),
+                ),
+                patch.object(Dataminer, "_save_failed_records"),
+            ):
+                summary = miner._run_pipeline(
+                    bundles=[bundle],
+                    sounds=[],
+                    movies=[],
+                    file_filter="",
+                    literal=False,
+                    settings=settings,
+                    workers=1,
+                    content_profile=BundleContentProfile.TEXT_AND_STORY.value,
+                )
+
+            index = BundleContentIndex(root / ".kyouka_bundle_index.json")
+            self.assertTrue(bundle.path.is_file())
+            self.assertEqual(bundle.path.read_bytes(), b"old")
+            self.assertIsNone(
+                index.lookup(
+                    "current-manifest-hash",
+                    100,
+                    "a/stale_bundle.unity3d",
+                )
+            )
+            self.assertEqual(summary.content_scan_failures, 1)
+            self.assertEqual(summary.content_filtered_bundles, 0)
 
     def test_first_use_preview_queues_unknown_bundles_for_one_time_scan(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
