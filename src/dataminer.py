@@ -339,7 +339,11 @@ class Dataminer:
         content_profile = active.asset_content_profile
         if content_profile not in BundleContentProfile.choices():
             raise ValueError(f"Unknown AssetBundle content profile: {content_profile}")
-        if content_profile != BundleContentProfile.ALL.value and not HAS_UNITYPY:
+        if (
+            content_profile != BundleContentProfile.ALL.value
+            and not HAS_UNITYPY
+            and not active.skip_unindexed_content_bundles
+        ):
             raise RuntimeError(
                 "Content-aware bundle filtering requires UnityPy. "
                 "Install it with: python -m pip install -r requirements.txt"
