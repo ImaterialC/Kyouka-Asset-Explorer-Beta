@@ -351,6 +351,7 @@ class MetadataCatalogTests(unittest.TestCase):
                 "",
                 category="Homescreen dialogue",
                 limit=50,
+                browse=True,
             )
 
             self.assertEqual(len(results), 1)
