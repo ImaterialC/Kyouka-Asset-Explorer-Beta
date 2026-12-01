@@ -37,6 +37,51 @@ class SettingsMigrationTests(unittest.TestCase):
             self.assertEqual(loaded.max_workers, 9)
             self.assertEqual(loaded.read_timeout, 91)
 
+    def test_runtime_state_file_is_adopted_from_legacy_working_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            app_root = root / "application"
+            legacy_root = root / "old_launch_folder"
+            legacy_root.mkdir()
+            legacy_file = legacy_root / "versions.json"
+            payload = '{"prd-priconne-redive.akamaized.net": 123456}'
+            legacy_file.write_text(payload, encoding="utf-8")
+
+            with (
+                patch.object(config_module, "APP_ROOT", app_root),
+                patch.object(Path, "cwd", return_value=legacy_root),
+            ):
+                resolved = config_module.runtime_state_path("versions.json")
+
+            self.assertEqual(resolved, app_root / "versions.json")
+            self.assertEqual(resolved.read_text(encoding="utf-8"), payload)
+            # Migration leaves the previous copy intact as a recovery file.
+            self.assertEqual(legacy_file.read_text(encoding="utf-8"), payload)
+
+    def test_runtime_state_path_prefers_application_file_and_rejects_nested_names(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            app_root = root / "application"
+            legacy_root = root / "legacy"
+            app_root.mkdir()
+            legacy_root.mkdir()
+            canonical = app_root / "failed_tasks.json"
+            canonical.write_text("[]", encoding="utf-8")
+            (legacy_root / "failed_tasks.json").write_text(
+                '[{"error":"old"}]', encoding="utf-8"
+            )
+
+            with (
+                patch.object(config_module, "APP_ROOT", app_root),
+                patch.object(Path, "cwd", return_value=legacy_root),
+            ):
+                resolved = config_module.runtime_state_path("failed_tasks.json")
+                with self.assertRaises(ValueError):
+                    config_module.runtime_state_path("../failed_tasks.json")
+
+            self.assertEqual(resolved, canonical)
+            self.assertEqual(resolved.read_text(encoding="utf-8"), "[]")
+
     def test_settings_round_trip_preserves_all_gui_options(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "kyouka_config.json"
