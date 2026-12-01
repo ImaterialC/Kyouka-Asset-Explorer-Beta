@@ -671,7 +671,7 @@ def _run_noninteractive(args: argparse.Namespace, settings: RuntimeSettings) -> 
         settings.enable_convert = False
     if args.workers:
         settings.max_workers = max(1, min(12, args.workers))
-    if args.convert_workers:
+    if args.convert_workers is not None:
         settings.max_convert_workers = max(1, min(8, args.convert_workers))
     if args.version:
         settings.version = args.version
