@@ -666,12 +666,12 @@ class Dataminer:
         max_object_identifier_matches: int = 2500,
         max_cdn_candidates: int = 500,
     ) -> dict[str, Any]:
-        """Cross-reference one master.db result with CDN candidates and indexed Unity text.
+        """Cross-reference one master.db result with CDN candidates and indexed Unity evidence.
 
-        CDN matches remain identifier/name candidates. An exact Japanese string
-        match is separately required before the report marks a Unity bundle as
-        having both kinds of evidence. Even combined evidence is not presented
-        as proof of semantic ownership.
+        Japanese text is matched by exact equality. Typed DB identifiers are
+        separately searched as complete tokens in Unity object names/containers.
+        CDN manifest matches remain filename candidates. None of these signals,
+        alone or combined, proves semantic ownership.
         """
         active = settings or self._settings
         try:
@@ -733,7 +733,7 @@ class Dataminer:
             _emit_log(
                 callbacks,
                 "warn",
-                "[DB-UNITY] CDN manifest lookup failed; continuing with local exact-text evidence: "
+                "[DB-UNITY] CDN manifest lookup failed; continuing with local Unity evidence: "
                 + cdn_error,
             )
         if cancel_event is not None and cancel_event.is_set():
@@ -825,10 +825,11 @@ class Dataminer:
             "links": links,
             "evidence_policy": (
                 "Identifier-only filename matches are candidates. Exact Japanese text matches "
-                "mean the same string exists in a serialized Unity field. A combined link means "
-                "both were observed for the same TruthVersion, manifest, CDN-relative path, and "
-                "compatible content hash. Typed object identifiers are separately reported as token-only evidence. "
-                "Numeric namespaces can collide, so an identifier token does not establish semantic ownership."
+                "mean the same string exists in a serialized Unity field. A combined link specifically means "
+                "the CDN candidate and exact Japanese text match the same TruthVersion, manifest, CDN-relative path, "
+                "and equal non-empty content hash. Typed object identifiers are separately reported as complete-token "
+                "evidence from object_name/container fields only. Numeric namespaces can collide, so an identifier "
+                "token does not establish semantic ownership."
             ),
         }
 
