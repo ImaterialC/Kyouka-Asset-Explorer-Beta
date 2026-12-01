@@ -17,8 +17,9 @@ try:
 except ImportError:
     HAS_UNITYPY = False
 
-SETTINGS_PATH = Path("kyouka_config.json")
-LEGACY_SETTINGS_PATH = Path("pae_config.json")
+APP_ROOT = Path(__file__).resolve().parents[1]
+SETTINGS_PATH = APP_ROOT / "kyouka_config.json"
+LEGACY_SETTINGS_PATH = APP_ROOT / "pae_config.json"
 
 
 class ManifestType(Enum):
@@ -62,8 +63,8 @@ class Config:
     image_format: str = ".png"
     bundle_source: BundleSource = BundleSource.WEB
     host: PricoHost = PricoHost.JP
-    usmtoolkit_path: Path = Path("usmtoolkit/UsmToolkit.exe")
-    vgmstream_path: Path = Path("usmtoolkit/vgmstream/vgmstream-cli.exe")
+    usmtoolkit_path: Path = APP_ROOT / "usmtoolkit" / "UsmToolkit.exe"
+    vgmstream_path: Path = APP_ROOT / "usmtoolkit" / "vgmstream" / "vgmstream-cli.exe"
     disable_multiprocessing: bool = False
 
 
@@ -124,8 +125,12 @@ class RuntimeSettings:
         return self.enable_convert and self.convert_video
 
     def resolve_output_dir(self) -> Path:
+        """Resolve relative output paths against the application directory, not CWD."""
         raw = (self.output_dir or ".").strip()
-        return Path(raw).expanduser() if raw else Path(".")
+        target = Path(raw or ".").expanduser()
+        if not target.is_absolute():
+            target = APP_ROOT / target
+        return target.resolve()
 
     def resolve_vgmstream_path(self) -> Path | None:
         candidates: list[Path] = []
@@ -155,23 +160,40 @@ class RuntimeSettings:
                 return path.resolve()
         return None
 
-    def save(self, path: Path = SETTINGS_PATH) -> None:
+    def save(self, path: Path | None = None) -> None:
+        """Atomically save settings to the stable application config location."""
+        target = Path(path) if path is not None else SETTINGS_PATH
         if self.image_format and not self.image_format.startswith("."):
             self.image_format = "." + self.image_format
-        path.write_text(
-            json.dumps(asdict(self), indent=2, ensure_ascii=False),
-            encoding="utf-8",
-        )
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temporary = target.with_name(target.name + ".tmp")
+        try:
+            temporary.write_text(
+                json.dumps(asdict(self), indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            temporary.replace(target)
+        finally:
+            if temporary.exists():
+                temporary.unlink()
 
     @classmethod
-    def load(cls, path: Path = SETTINGS_PATH) -> "RuntimeSettings":
-        # Prefer the new Kyouka settings file, but transparently read legacy PAE settings.
-        if not path.exists() and path == SETTINGS_PATH and LEGACY_SETTINGS_PATH.exists():
-            path = LEGACY_SETTINGS_PATH
-        if not path.exists():
+    def load(cls, path: Path | None = None) -> "RuntimeSettings":
+        """Load settings from the app directory, with legacy/CWD migration fallback."""
+        target = Path(path) if path is not None else SETTINGS_PATH
+        candidates = [target]
+        if target == SETTINGS_PATH:
+            candidates.append(LEGACY_SETTINGS_PATH)
+        if path is None:
+            # Older direct launches may have written the config in the launcher's CWD.
+            cwd = Path.cwd()
+            if cwd != APP_ROOT:
+                candidates.extend((cwd / "kyouka_config.json", cwd / "pae_config.json"))
+        source = next((candidate for candidate in candidates if candidate.is_file()), None)
+        if source is None:
             return cls()
         try:
-            raw: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+            raw: dict[str, Any] = json.loads(source.read_text(encoding="utf-8"))
             valid = cls.__dataclass_fields__.keys()
             filtered = {k: v for k, v in raw.items() if k in valid}
             settings = cls(**filtered)
