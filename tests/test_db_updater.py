@@ -1,0 +1,175 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+from urllib.error import URLError
+from unittest.mock import patch
+
+from src.db_updater import (
+    DatabaseUpdateError,
+    DatabaseUpdater,
+    parse_remote_database_info,
+)
+
+
+def create_full_master_db(path: Path) -> None:
+    """Create a compact SQLite fixture with the required schema and table coverage."""
+    with sqlite3.connect(path) as conn:
+        conn.execute(
+            "CREATE TABLE unit_data "
+            "(unit_id INTEGER, prefab_id TEXT, prefab_id_battle TEXT, motion_type TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE unit_enemy_data "
+            "(unit_id INTEGER, prefab_id TEXT, motion_type TEXT)"
+        )
+        for index in range(48):
+            conn.execute(f"CREATE TABLE sample_table_{index:02d} (id INTEGER)")
+        conn.commit()
+
+
+class FakeResponse:
+    def __init__(self, headers: dict[str, str], body: bytes = b"") -> None:
+        self.headers = headers
+        self._body = body
+        self._offset = 0
+
+    def __enter__(self) -> "FakeResponse":
+        return self
+
+    def __exit__(self, *_args) -> None:
+        return None
+
+    def read(self, size: int = -1) -> bytes:
+        if size < 0:
+            chunk = self._body[self._offset :]
+            self._offset = len(self._body)
+            return chunk
+        chunk = self._body[self._offset : self._offset + size]
+        self._offset += len(chunk)
+        return chunk
+
+
+class DatabaseUpdaterTests(unittest.TestCase):
+    def test_parses_roboninon_versioned_filename_and_headers(self) -> None:
+        info = parse_remote_database_info(
+            {
+                "Content-Disposition": (
+                    'attachment; filename="PriconneMasterDatabase_10071800.db"'
+                ),
+                "Content-Length": "52428800",
+                "ETag": '"abc123"',
+                "Last-Modified": "Tue, 01 Dec 2026 00:00:00 GMT",
+            }
+        )
+        self.assertEqual(info.filename, "PriconneMasterDatabase_10071800.db")
+        self.assertEqual(info.version, "10071800")
+        self.assertEqual(info.size_bytes, 52_428_800)
+        self.assertEqual(info.etag, '"abc123"')
+
+    def test_accepts_rfc5987_filename(self) -> None:
+        info = parse_remote_database_info(
+            {"Content-Disposition": "attachment; filename*=UTF-8''PriconneMasterDatabase_10071800.db"}
+        )
+        self.assertEqual(info.version, "10071800")
+
+    def test_validates_full_database_and_required_spine_columns(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            db_path = Path(temp_dir) / "master.db"
+            create_full_master_db(db_path)
+
+            result = DatabaseUpdater.validate_database_file(db_path)
+
+            self.assertTrue(result.valid, result.message)
+            self.assertEqual(result.table_count, 50)
+            self.assertIn("quick_check", result.message)
+
+    def test_rejects_incomplete_schema(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            db_path = Path(temp_dir) / "partial.db"
+            with sqlite3.connect(db_path) as conn:
+                conn.execute(
+                    "CREATE TABLE unit_data (unit_id INTEGER, prefab_id TEXT)"
+                )
+                for index in range(50):
+                    conn.execute(f"CREATE TABLE other_{index:02d} (id INTEGER)")
+                conn.commit()
+
+            result = DatabaseUpdater.validate_database_file(db_path)
+
+            self.assertFalse(result.valid)
+            self.assertIn("unit_enemy_data", result.message)
+
+    def test_downloads_and_atomically_installs_roboninon_database(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source_path = root / "source.db"
+            create_full_master_db(source_path)
+            database_bytes = source_path.read_bytes()
+            headers = {
+                "Content-Disposition": (
+                    'attachment; filename="PriconneMasterDatabase_10071800.db"'
+                ),
+                "Content-Length": str(len(database_bytes)),
+                "ETag": '"version-10071800"',
+                "Last-Modified": "Tue, 01 Dec 2026 00:00:00 GMT",
+            }
+            destination = root / "app" / "master.db"
+            updater = DatabaseUpdater(destination)
+            requests: list[str] = []
+
+            def fake_urlopen(request, timeout=30):
+                method = request.get_method()
+                requests.append(method)
+                if method == "HEAD":
+                    return FakeResponse(headers)
+                return FakeResponse(headers, database_bytes)
+
+            with patch("src.db_updater.urlopen", side_effect=fake_urlopen):
+                installed = updater.ensure_latest()
+
+            self.assertEqual(installed, destination.resolve())
+            self.assertEqual(requests, ["HEAD", "GET"])
+            self.assertEqual(installed.read_bytes(), database_bytes)
+            validation = DatabaseUpdater.validate_database_file(installed)
+            self.assertTrue(validation.valid, validation.message)
+
+            metadata = json.loads(updater.meta_path.read_text(encoding="utf-8"))
+            self.assertEqual(metadata["source"], "Robo Ninon")
+            self.assertEqual(metadata["version"], "10071800")
+            self.assertEqual(metadata["table_count"], 50)
+            self.assertEqual(metadata["size_bytes"], len(database_bytes))
+            self.assertTrue(metadata["sha256"])
+
+    def test_valid_local_database_is_used_when_remote_is_unreachable(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            db_path = Path(temp_dir) / "master.db"
+            create_full_master_db(db_path)
+            updater = DatabaseUpdater(db_path)
+
+            with patch(
+                "src.db_updater.urlopen",
+                side_effect=URLError("offline"),
+            ):
+                result = updater.ensure_latest()
+
+            self.assertEqual(result, db_path.resolve())
+            self.assertTrue(DatabaseUpdater.validate_database_file(result).valid)
+
+    def test_missing_local_database_and_offline_source_raises_clear_error(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            updater = DatabaseUpdater(Path(temp_dir) / "master.db")
+            with patch(
+                "src.db_updater.urlopen",
+                side_effect=URLError("offline"),
+            ):
+                with self.assertRaises(DatabaseUpdateError) as raised:
+                    updater.ensure_latest()
+            self.assertIn("No valid local master.db", str(raised.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()
