@@ -342,6 +342,29 @@ class DatabaseUpdaterTests(unittest.TestCase):
             self.assertEqual(result, db_path.resolve())
             self.assertTrue(DatabaseUpdater.validate_database_file(result).valid)
 
+    def test_offline_replaces_corrupt_active_database_with_valid_snapshot(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            snapshot = root / "PriconneMasterDatabase_10071800.db"
+            create_full_master_db(snapshot)
+            active = root / "app" / "master.db"
+            active.parent.mkdir(parents=True)
+            active.write_bytes(b"corrupt local database")
+            updater = DatabaseUpdater(active)
+
+            with patch(
+                "src.db_updater.urlopen",
+                side_effect=URLError("offline"),
+            ):
+                installed = updater.ensure_latest(legacy_candidates=(snapshot,))
+
+            validation = DatabaseUpdater.validate_database_file(installed)
+            self.assertTrue(validation.valid, validation.message)
+            self.assertEqual(installed.read_bytes(), snapshot.read_bytes())
+            metadata = updater.get_local_metadata()
+            self.assertEqual(metadata["version"], "10071800")
+            self.assertEqual(metadata["source_filename"], snapshot.name)
+
     def test_missing_local_database_and_offline_source_raises_clear_error(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             updater = DatabaseUpdater(Path(temp_dir) / "master.db")
