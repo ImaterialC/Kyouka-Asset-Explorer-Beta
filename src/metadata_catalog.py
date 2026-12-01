@@ -555,15 +555,15 @@ class MetadataCatalog:
         return inventory
 
     def iter_japanese_text_entries(
-        self, *, limit: int | None = None
+        self, *, limit: int | None = None, batch_size: int = 500
     ) -> Iterator[dict[str, Any]]:
-        """Yield each Japanese text value with stable database provenance.
+        """Yield Japanese text cells with stable provenance using bounded DB batches.
 
-        One output entry represents one Japanese-bearing table cell. Its context
-        keeps the other fields from the same row so IDs, English counterparts,
-        skill/action values, and related labels are not lost.
+        Each entry represents one Japanese-bearing table cell. The iterator never
+        fetches every matching row from a large table into memory at once.
         """
         active_limit = None if limit is None else max(1, int(limit))
+        active_batch_size = max(1, int(batch_size))
         emitted = 0
 
         for table_name, fields in sorted(self._japanese_text_fields_by_table().items()):
@@ -575,42 +575,49 @@ class MetadataCatalog:
                 for item in fields
             )
             parameters = tuple(JAPANESE_TEXT_GLOB for _item in fields)
-            rows = self.database.fetchall(
+            batches = self.database.iter_batches(
                 f"SELECT * FROM {_quote_identifier(table_name)} WHERE ({where})",
                 parameters,
+                batch_size=active_batch_size,
             )
+            try:
+                for batch in batches:
+                    for row in batch:
+                        values = {
+                            column_names[index]: row[index]
+                            for index in range(min(len(column_names), len(row)))
+                        }
+                        record_key = self._record_key(values, schema)
+                        if not record_key:
+                            digest = hashlib.sha256(
+                                repr(tuple(row)).encode("utf-8")
+                            ).hexdigest()[:16]
+                            record_key = f"row_sha256={digest}"
+                        title = self._record_title(values)
+                        context = build_translation_context(
+                            values,
+                            excluded_fields=japanese_columns,
+                        )
 
-            for row in rows:
-                values = {
-                    column_names[index]: row[index]
-                    for index in range(min(len(column_names), len(row)))
-                }
-                record_key = self._record_key(values, schema)
-                if not record_key:
-                    digest = hashlib.sha256(repr(tuple(row)).encode("utf-8")).hexdigest()[:16]
-                    record_key = f"row_sha256={digest}"
-                title = self._record_title(values)
-                context = build_translation_context(
-                    values,
-                    excluded_fields=japanese_columns,
-                )
+                        for item in fields:
+                            field_name = item["name"]
+                            source_text = _as_text(values.get(field_name))
+                            if not contains_japanese_text(source_text):
+                                continue
+                            yield build_translation_entry(
+                                source_table=table_name,
+                                record_key=record_key,
+                                field_path=field_name,
+                                source_text=source_text,
+                                title=title,
+                                context=context,
+                            )
+                            emitted += 1
+                            if active_limit is not None and emitted >= active_limit:
+                                return
+            finally:
+                batches.close()
 
-                for item in fields:
-                    field_name = item["name"]
-                    source_text = _as_text(values.get(field_name))
-                    if not contains_japanese_text(source_text):
-                        continue
-                    yield build_translation_entry(
-                        source_table=table_name,
-                        record_key=record_key,
-                        field_path=field_name,
-                        source_text=source_text,
-                        title=title,
-                        context=context,
-                    )
-                    emitted += 1
-                    if active_limit is not None and emitted >= active_limit:
-                        return
     def _columns(self, table_name: str, known_tables: set[str] | None = None) -> list[dict[str, Any]]:
         tables = known_tables if known_tables is not None else self._table_names()
         if table_name not in tables:
