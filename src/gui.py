@@ -2320,6 +2320,22 @@ class KyoukaAssetExplorerApp:
             delay_ms=110,
         )
 
+        self.btn_cross_reference_unity = ttk.Button(
+            metadata_actions,
+            text="Cross-check DB ↔ Unity Text",
+            command=self._start_metadata_unity_cross_reference,
+        )
+        self.btn_cross_reference_unity.pack(side="left", padx=(8, 0))
+        self._cross_reference_unity_tooltip = HoverTooltip(
+            self.btn_cross_reference_unity,
+            lambda _event: (
+                "Compare Japanese strings in the selected master.db record with exact serialized text "
+                "in the indexed local Unity inventory, then combine that evidence with DB-linked CDN "
+                "filename candidates. Identifier-only matches are never labelled as verified."
+            ),
+            delay_ms=110,
+        )
+
         self.metadata_tree.bind(
             "<<TreeviewSelect>>", self._show_selected_metadata_record
         )
@@ -2781,6 +2797,282 @@ class KyoukaAssetExplorerApp:
             self._show_selected_metadata_record()
         self._start_metadata_asset_search()
         return "break"
+
+    def _start_metadata_unity_cross_reference(self) -> None:
+        """Compare the selected master.db row with indexed Unity text and CDN candidates."""
+        selected = self.metadata_tree.selection()
+        if not selected:
+            messagebox.showinfo(
+                "Select a Metadata Record",
+                "Select one Master DB result first, then cross-check its text against indexed Unity objects.",
+            )
+            return
+        try:
+            result = self._metadata_results[int(selected[0])]
+            plan = build_metadata_search_plan(result)
+        except (IndexError, ValueError) as exc:
+            messagebox.showwarning("Cannot Cross-check Metadata", str(exc))
+            return
+
+        self._set_metadata_detail(
+            f"{plan.entity_label}\n\n{plan.explanation}\n\n"
+            "The cross-check compares complete Japanese strings from this DB result with serialized "
+            "Unity text in the active TruthVersion inventory. CDN filename matches remain candidates. "
+            "Combined evidence is stronger, but is not proof of semantic ownership."
+        )
+
+        def _task(cb: DatamineCallbacks, cancel: threading.Event) -> dict[str, Any]:
+            dm = self._get_dataminer(cb, cancel)
+            return dm.cross_reference_metadata_with_indexed_unity_text(
+                result,
+                settings=self.settings,
+                callbacks=cb,
+                cancel_event=cancel,
+            )
+
+        self._run_in_background(
+            _task,
+            on_done=self._show_metadata_unity_cross_reference,
+        )
+
+    def _show_metadata_unity_cross_reference(self, report: dict[str, Any]) -> None:
+        """Display the evidence layers and exact source/object provenance."""
+        if report.get("cancelled"):
+            self.stage_var.set("Metadata ↔ Unity cross-reference cancelled.")
+            return
+
+        entity_label = str(report.get("entity_label", "Selected metadata record"))
+        win = tk.Toplevel(self.root)
+        win.title(f"DB ↔ Unity Evidence — {entity_label}")
+        win.geometry("1280x760")
+        win.minsize(960, 560)
+        win.configure(bg=COLORS["bg"])
+        win.columnconfigure(0, weight=1)
+        win.rowconfigure(1, weight=3)
+        win.rowconfigure(2, weight=2)
+
+        reference_count = int(report.get("metadata_text_reference_count", 0) or 0)
+        exact_count = int(report.get("exact_text_match_count", 0) or 0)
+        candidate_count = int(report.get("cdn_candidate_count", 0) or 0)
+        link_count = int(report.get("link_count", 0) or 0)
+        version = report.get("truth_version", "")
+        inventory_available = bool(report.get("inventory_available"))
+        summary_parts = [
+            f"TruthVersion {version}",
+            f"{reference_count} DB Japanese field(s)",
+            f"{exact_count} exact Unity field match(es)",
+            f"{candidate_count} CDN candidate(s)",
+            f"{link_count} combined/evidence row(s)",
+        ]
+        if not inventory_available:
+            summary_parts.append("Unity text inventory not built")
+        if report.get("metadata_text_references_truncated"):
+            summary_parts.append("DB text reference cap reached")
+        ttk.Label(
+            win,
+            text=" · ".join(summary_parts),
+            style="Section.TLabel",
+            wraplength=1220,
+        ).grid(row=0, column=0, sticky="ew", padx=12, pady=12)
+
+        links = list(report.get("links", []) or [])
+        tree = ttk.Treeview(
+            win,
+            columns=("evidence", "asset", "manifest", "text_count", "matched_by", "path"),
+            show="headings",
+            selectmode="browse",
+        )
+        for key, label, width in (
+            ("evidence", "Evidence", 230),
+            ("asset", "CDN / Unity Bundle", 230),
+            ("manifest", "Manifest", 190),
+            ("text_count", "Exact Text Fields", 105),
+            ("matched_by", "DB Identifier", 180),
+            ("path", "Manifest-relative Path", 330),
+        ):
+            tree.heading(key, text=label)
+            tree.column(key, width=width, minwidth=75, anchor="w")
+        tree.grid(row=1, column=0, sticky="nsew", padx=(12, 0), pady=(0, 6))
+        y_scroll = ttk.Scrollbar(win, orient="vertical", command=tree.yview)
+        y_scroll.grid(row=1, column=1, sticky="ns", padx=(0, 12), pady=(0, 6))
+        tree.configure(yscrollcommand=y_scroll.set)
+
+        for index, link in enumerate(links):
+            queries = [
+                f"{role}={query}"
+                for query, role in zip(
+                    link.get("matched_queries", []) or [],
+                    link.get("match_roles", []) or [],
+                )
+            ]
+            tree.insert(
+                "",
+                "end",
+                iid=str(index),
+                values=(
+                    link.get("evidence_label", link.get("evidence_level", "")),
+                    link.get("asset_name", ""),
+                    link.get("manifest_name", ""),
+                    link.get("matched_text_count", 0),
+                    ", ".join(queries),
+                    link.get("path", ""),
+                ),
+            )
+
+        detail = tk.Text(
+            win,
+            wrap="word",
+            bg=COLORS["input_bg"],
+            fg=COLORS["text"],
+            insertbackground=COLORS["text"],
+            relief="flat",
+            font=("Consolas", 9) if sys.platform == "win32" else ("Monospace", 9),
+            state="disabled",
+        )
+        detail.grid(row=2, column=0, sticky="nsew", padx=12, pady=(0, 8))
+        detail_scroll = ttk.Scrollbar(win, orient="vertical", command=detail.yview)
+        detail_scroll.grid(row=2, column=1, sticky="ns", padx=(0, 12), pady=(0, 8))
+        detail.configure(yscrollcommand=detail_scroll.set)
+
+        def _set_detail(value: str) -> None:
+            detail.configure(state="normal")
+            detail.delete("1.0", "end")
+            detail.insert("1.0", value)
+            detail.configure(state="disabled")
+
+        def _show_link_detail(_event: Any = None) -> None:
+            selected_rows = tree.selection()
+            if not selected_rows:
+                return
+            link = links[int(selected_rows[0])]
+            lines = [
+                str(link.get("evidence_label", "")),
+                "",
+                str(link.get("evidence_note", "")),
+                "",
+                "CDN / bundle provenance:",
+                f"  Manifest: {link.get('manifest_name', '')}",
+                f"  CDN path: {link.get('path', '')}",
+                f"  Hash: {link.get('hash', '')}",
+                f"  TruthVersion: {link.get('truth_version') or version}",
+                f"  Local path: {link.get('local_path', '')}",
+            ]
+            if link.get("matched_queries"):
+                lines.extend(["", "DB-derived CDN candidate evidence:"])
+                for query, role, evidence in zip(
+                    link.get("matched_queries", []) or [],
+                    link.get("match_roles", []) or [],
+                    link.get("match_evidence", []) or [],
+                ):
+                    lines.append(f"  {role}={query} — {evidence}")
+            if link.get("metadata_fields"):
+                lines.extend(["", "Exact master.db source fields:"])
+                for item in link["metadata_fields"][:20]:
+                    lines.extend([
+                        f"  {item.get('source_table')} · {item.get('record_key')}",
+                        f"  {item.get('field_path')}: {item.get('source_text')}",
+                    ])
+                if len(link["metadata_fields"]) > 20:
+                    lines.append(
+                        f"  … {len(link['metadata_fields']) - 20} more source field(s) omitted from this view"
+                    )
+            if link.get("unity_text_matches"):
+                lines.extend(["", "Serialized Unity text matches:"])
+                for item in link["unity_text_matches"][:20]:
+                    lines.extend([
+                        (
+                            f"  {item.get('object_type')} · path_id={item.get('path_id')} · "
+                            f"{item.get('object_name')}"
+                        ),
+                        f"  Script: {item.get('script_name') or '(not available)'}",
+                        f"  Unity field: {item.get('field_path')}",
+                        f"  Exact Japanese text: {item.get('source_text')}",
+                        f"  Container: {item.get('container')}",
+                    ])
+                if len(link["unity_text_matches"]) > 20:
+                    lines.append(
+                        f"  … {len(link['unity_text_matches']) - 20} more Unity field match(es) omitted from this view"
+                    )
+            _set_detail("\\n".join(lines))
+
+        tree.bind("<<TreeviewSelect>>", _show_link_detail)
+
+        footer = ttk.Frame(win, style="Card.TFrame", padding=8)
+        footer.grid(row=3, column=0, columnspan=2, sticky="ew", padx=12, pady=(0, 12))
+        footer.columnconfigure(0, weight=1)
+        status = (
+            str(report.get("evidence_policy", ""))
+            + " Text matches are exact string equality; identifier-only rows remain candidates."
+        )
+        ttk.Label(
+            footer,
+            text=status,
+            style="Muted.TLabel",
+            wraplength=900,
+            justify="left",
+        ).grid(row=0, column=0, sticky="w")
+
+        def _export_report() -> None:
+            target = filedialog.asksaveasfilename(
+                parent=win,
+                title="Export DB to Unity Cross-reference Report",
+                defaultextension=".json",
+                filetypes=[("JSON files", "*.json"), ("All files", "*.*")],
+                initialfile="metadata_unity_cross_reference.json",
+            )
+            if not target:
+                return
+            output = Path(target)
+            temporary = output.with_name(output.name + ".tmp")
+            try:
+                with temporary.open("w", encoding="utf-8") as stream:
+                    json.dump(report, stream, ensure_ascii=False, indent=2, default=str)
+                    stream.write("\\n")
+                os.replace(temporary, output)
+            except Exception as exc:
+                temporary.unlink(missing_ok=True)
+                messagebox.showerror(
+                    "Cross-reference Export Failed",
+                    str(exc),
+                    parent=win,
+                )
+                return
+            messagebox.showinfo(
+                "Cross-reference Exported",
+                f"Saved {link_count} evidence row(s) to:\\n{output}",
+                parent=win,
+            )
+
+        ttk.Button(
+            footer,
+            text="Export Evidence Report (JSON)",
+            command=_export_report,
+        ).grid(row=0, column=1, sticky="e", padx=(8, 0))
+
+        if links:
+            first = tree.get_children()[0]
+            tree.selection_set(first)
+            tree.focus(first)
+            _show_link_detail()
+        else:
+            note_parts = [
+                "No cross-reference row was found.",
+                f"DB Japanese source fields collected: {reference_count}.",
+                f"CDN filename candidates: {candidate_count}.",
+            ]
+            if not inventory_available:
+                note_parts.append(
+                    "Build the local Unity text inventory with a content-aware bundle inspection first."
+                )
+            elif not reference_count:
+                note_parts.append(
+                    "The selected master.db row did not contain Japanese scalar text fields to compare."
+                )
+            else:
+                note_parts.append(
+                    "No exact source-text string was found in the active TruthVersion inventory."
+                )
+            _set_detail("\\n".join(note_parts))
 
     def _start_metadata_asset_search(self) -> None:
         selected = self.metadata_tree.selection()
