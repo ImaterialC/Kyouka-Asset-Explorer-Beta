@@ -101,9 +101,10 @@ The **Master DB Metadata** tab reads metadata from the validated Robo Ninon `mas
 | Dear / intimacy stories | `dear_story_detail` |
 | Luna Tower stories | `tower_story_detail` |
 | Caravan navigation comments | `caravan_navi_comment` |
+| Detected comment/text fields | Dynamic scan of all tables for comment/description/dialogue/text-like column names |
 | Event navigation comments | `event_navi_comment`, `seven_navi_comment` |
 
-**Comments & dialogues** searches the comment-bearing families together. Text search inspects every non-BLOB column in each selected table, rather than assuming all text is stored in a column named `description`. For example, monster text is stored in `unit_enemy_data.comment`, while homescreen text is in `unit_comments.description`.
+**Comments & dialogues** searches the curated comment-bearing families together. The additional **Detected comment/text fields** category dynamically selects tables with schema columns named like `comment`, `description`, `dialog`, `message`, `text`, `line`, `script`, or `detail`, so uncurated tables can also be searched. **Find Comment Fields** reports those candidate columns and counts non-empty rows across the database. Text search inspects every non-BLOB column in each selected table, rather than assuming all text is stored in a column named `description`. For example, monster text is stored in `unit_enemy_data.comment`, while homescreen text is in `unit_comments.description`.
 
 ### Story ID routing
 
@@ -129,7 +130,7 @@ The database updater checks SQLite `quick_check`, table count, Spine-required co
 
 Release-specific tables such as `skill_action` and `seven_navi_comment` are reported as optional warnings when absent; they do not silently become fabricated data or invalidate otherwise usable core metadata. A green core audit means the listed required categories are present and structurally usable. It does **not** mean every one of the database's hundreds of tables has a dedicated search view.
 
-The complete search and audit run in a background worker to keep the GUI responsive. Results show their source table and complete row values, so column provenance remains visible.
+The complete search and audit run in a background worker to keep the GUI responsive. Results show their source table and complete row values, so column provenance remains visible. Automatic field discovery is heuristic and name-based: it helps surface uncurated candidates, but does not prove that every candidate contains player-facing dialogue or guarantee that a field with an unusual name is found. The All DB Tables inventory remains the authoritative view of the actual schema.
 
 ## Conversion Tools
 
