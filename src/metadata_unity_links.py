@@ -346,7 +346,7 @@ def build_metadata_unity_link_rows(
         link["evidence_note"] = {
             "combined": (
                 "The exact CDN manifest/path candidate is linked to this metadata result by its DB-derived identifier, "
-                "and at least one Japanese source string from the selected DB result was found byte-for-byte equal "
+                "and at least one Japanese source string from the selected DB result was found character-for-character identical "
                 "as a serialized string in this indexed Unity bundle. This is strong cross-evidence, not proof that "
                 "the object implements or owns the DB record."
             ),
