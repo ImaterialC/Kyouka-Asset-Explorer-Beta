@@ -673,7 +673,25 @@ class Dataminer:
         as proof of semantic ownership.
         """
         active = settings or self._settings
-        plan = build_metadata_search_plan(result)
+        try:
+            plan = build_metadata_search_plan(result)
+            entity_label = plan.entity_label
+            explanation = plan.explanation
+            typed_queries = plan.typed_queries
+        except ValueError as exc:
+            # A text-only DB row can still be compared with locally indexed Unity
+            # strings even when it has no usable identifier for CDN filename search.
+            plan = None
+            entity_label = (
+                str(getattr(result, "title", "") or "").strip()
+                or str(getattr(result, "table_name", "") or "Metadata row")
+            )
+            explanation = (
+                "No supported DB identifier was available for CDN filename lookup. "
+                "The selected row's Japanese strings can still be compared with the "
+                "local Unity text inventory. " + str(exc)
+            )
+            typed_queries = ()
         reference_limit = max(1, min(999, int(max_metadata_texts)))
         collected_references = collect_metadata_japanese_texts(
             result,
@@ -683,8 +701,8 @@ class Dataminer:
         references_truncated = len(collected_references) > reference_limit
         if cancel_event is not None and cancel_event.is_set():
             return {
-                "entity_label": plan.entity_label,
-                "explanation": plan.explanation,
+                "entity_label": entity_label,
+                "explanation": explanation,
                 "cancelled": True,
                 "links": [],
             }
@@ -692,20 +710,21 @@ class Dataminer:
         cdn_matches: list[MetadataAssetMatch] = []
         cdn_error = ""
         try:
-            if callbacks is not None:
-                _emit_stage(callbacks, "Searching CDN manifests for DB-linked resource candidates...")
-            cdn_matches = self.find_cdn_asset_queries(
-                plan.typed_queries,
-                limit=max_cdn_candidates,
-                settings=active,
-                callbacks=callbacks,
-                cancel_event=cancel_event,
-            )
+            if typed_queries:
+                if callbacks is not None:
+                    _emit_stage(callbacks, "Searching CDN manifests for DB-linked resource candidates...")
+                cdn_matches = self.find_cdn_asset_queries(
+                    typed_queries,
+                    limit=max_cdn_candidates,
+                    settings=active,
+                    callbacks=callbacks,
+                    cancel_event=cancel_event,
+                )
         except Exception as exc:
             if cancel_event is not None and cancel_event.is_set():
                 return {
-                    "entity_label": plan.entity_label,
-                    "explanation": plan.explanation,
+                    "entity_label": entity_label,
+                    "explanation": explanation,
                     "cancelled": True,
                     "links": [],
                 }
@@ -718,8 +737,8 @@ class Dataminer:
             )
         if cancel_event is not None and cancel_event.is_set():
             return {
-                "entity_label": plan.entity_label,
-                "explanation": plan.explanation,
+                "entity_label": entity_label,
+                "explanation": explanation,
                 "cancelled": True,
                 "links": [],
             }
@@ -759,8 +778,8 @@ class Dataminer:
             cdn_matches,
         )
         return {
-            "entity_label": plan.entity_label,
-            "explanation": plan.explanation,
+            "entity_label": entity_label,
+            "explanation": explanation,
             "truth_version": active_version,
             "inventory_available": inventory_available,
             "inventory_error": inventory_error,
@@ -770,6 +789,7 @@ class Dataminer:
             "metadata_text_references_truncated": references_truncated,
             "exact_text_match_count": len(indexed_text_matches),
             "cdn_candidate_count": len(cdn_matches),
+            "cdn_lookup_skipped": not bool(typed_queries),
             "link_count": len(links),
             "metadata_text_references": [
                 {
