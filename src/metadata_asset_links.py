@@ -11,6 +11,11 @@ class MetadataAssetSearchPlan:
     query: str
     entity_label: str
     explanation: str
+    alternate_queries: tuple[str, ...] = ()
+
+    @property
+    def search_queries(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys((self.query, *self.alternate_queries)))
 
 
 @dataclass(frozen=True)
@@ -38,17 +43,45 @@ def build_metadata_search_plan(result: Any) -> MetadataAssetSearchPlan:
     if table == 'unit_comments':
         unit_id = _nonempty_identifier(values, ('unit_id',))
         if unit_id:
+            related = dict((getattr(result, 'derived', {}) or {}).get(
+                'Related unit data for CDN search', {}
+            ) or {})
+            prefab_ids = tuple(
+                str(related[name]).strip()
+                for name in ('prefab_id', 'prefab_id_battle')
+                if related.get(name) not in (None, '', 0, '0')
+                and str(related[name]).strip() != unit_id
+            )
+            prefab_note = (
+                f' Related prefab IDs also searched: {", ".join(prefab_ids)}.'
+                if prefab_ids else ''
+            )
             return MetadataAssetSearchPlan(
                 unit_id, f'Homescreen dialogue · Unit {unit_id}',
                 f'The known homescreen voice filename convention is vo_cmn_{unit_id}; '
-                'the dialogue text itself is already stored in master.db.'
+                'the dialogue text itself is already stored in master.db.' + prefab_note,
+                prefab_ids,
             )
     if table in {'room_unit_comments', 'room_unit_comment'}:
         unit_id = _nonempty_identifier(values, ('unit_id',))
         if unit_id:
+            related = dict((getattr(result, 'derived', {}) or {}).get(
+                'Related unit data for CDN search', {}
+            ) or {})
+            prefab_ids = tuple(
+                str(related[name]).strip()
+                for name in ('prefab_id', 'prefab_id_battle')
+                if related.get(name) not in (None, '', 0, '0')
+                and str(related[name]).strip() != unit_id
+            )
+            prefab_note = (
+                f' Related prefab IDs also searched: {", ".join(prefab_ids)}.'
+                if prefab_ids else ''
+            )
             return MetadataAssetSearchPlan(
                 unit_id, f'Guildhouse dialogue · Unit {unit_id}',
-                f'The known Guildhouse voice filename convention is vo_room_{unit_id}.'
+                f'The known Guildhouse voice filename convention is vo_room_{unit_id}.' + prefab_note,
+                prefab_ids,
             )
 
     if 'story' in table:
@@ -66,10 +99,20 @@ def build_metadata_search_plan(result: Any) -> MetadataAssetSearchPlan:
         raise ValueError(
             'The selected row has no supported Unit, Story, Skill, Action, Comment, or Enemy ID.'
         )
+    alternates: tuple[str, ...] = ()
+    if table == 'unit_data':
+        alternates = tuple(
+            str(values[name]).strip()
+            for name in ('prefab_id', 'prefab_id_battle')
+            if values.get(name) not in (None, '', 0, '0')
+            and str(values[name]).strip() != identifier
+        )
+    alias_note = f' Related prefab IDs also searched: {", ".join(alternates)}.' if alternates else ''
     return MetadataAssetSearchPlan(
         identifier, label,
         f'Search actual CDN manifest filenames for identifier {identifier}. '
-        'Matches are candidates; review names and sizes before downloading.'
+        'Matches are candidates; review names and sizes before downloading.' + alias_note,
+        alternates,
     )
 
 
