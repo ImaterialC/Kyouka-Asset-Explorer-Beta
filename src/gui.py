@@ -2868,6 +2868,10 @@ class KyoukaAssetExplorerApp:
             summary_parts.append("Unity text inventory not built")
         if report.get("metadata_text_references_truncated"):
             summary_parts.append("DB text reference cap reached")
+        if report.get("cdn_error"):
+            summary_parts.append("CDN lookup failed; local text checks retained")
+        if report.get("inventory_error"):
+            summary_parts.append("Unity inventory could not be searched")
         ttk.Label(
             win,
             text=" · ".join(summary_parts),
@@ -3000,10 +3004,15 @@ class KyoukaAssetExplorerApp:
         footer = ttk.Frame(win, style="Card.TFrame", padding=8)
         footer.grid(row=3, column=0, columnspan=2, sticky="ew", padx=12, pady=(0, 12))
         footer.columnconfigure(0, weight=1)
-        status = (
-            str(report.get("evidence_policy", ""))
-            + " Text matches are exact string equality; identifier-only rows remain candidates."
-        )
+        status_messages = [
+            str(report.get("evidence_policy", "")),
+            "Text matches are exact string equality; identifier-only rows remain candidates.",
+        ]
+        if report.get("cdn_error"):
+            status_messages.append("CDN manifest lookup error: " + str(report["cdn_error"]))
+        if report.get("inventory_error"):
+            status_messages.append("Unity inventory error: " + str(report["inventory_error"]))
+        status = " ".join(item for item in status_messages if item)
         ttk.Label(
             footer,
             text=status,
@@ -3060,6 +3069,10 @@ class KyoukaAssetExplorerApp:
                 f"DB Japanese source fields collected: {reference_count}.",
                 f"CDN filename candidates: {candidate_count}.",
             ]
+            if report.get("cdn_error"):
+                note_parts.append("CDN manifest lookup failed: " + str(report["cdn_error"]))
+            if report.get("inventory_error"):
+                note_parts.append("Unity inventory search failed: " + str(report["inventory_error"]))
             if not inventory_available:
                 note_parts.append(
                     "Build the local Unity text inventory with a content-aware bundle inspection first."
