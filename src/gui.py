@@ -806,6 +806,7 @@ class KyoukaAssetExplorerApp:
         # buttons below the visible area on shorter screens.
         sections = ttk.Notebook(tab)
         sections.grid(row=0, column=0, sticky="nsew")
+        self.download_sections = sections
 
         targets_tab = ttk.Frame(sections, padding=8)
         content_tab = ttk.Frame(sections, padding=8)
@@ -2907,6 +2908,13 @@ class KyoukaAssetExplorerApp:
                 "the target filters were edited. Select and verify a preset to replace them."
             )
 
+    def _show_download_targets_tab(self) -> None:
+        """Navigate to the visible tab containing the active Download filters."""
+        self.notebook.select(0)
+        sections = getattr(self, "download_sections", None)
+        if sections is not None:
+            sections.select(0)
+
     def _apply_selected_quick_preset(self) -> None:
         """Resolve a selected shortcut against real files in the active CDN manifests."""
         selection = self.preset_tree.selection()
@@ -2923,7 +2931,7 @@ class KyoukaAssetExplorerApp:
                 "Custom Filters selected. Enter Manifest Filter, AssetBundle Filter, "
                 "and File Filter manually; then use Preview Targets."
             )
-            self.notebook.select(0)
+            self._show_download_targets_tab()
             return
 
         self.preset_desc_var.set(
@@ -3554,7 +3562,7 @@ class KyoukaAssetExplorerApp:
         self.preset_desc_var.set(
             f"[Exact target · {source}] {manifest_name} → {target_name}. {detail}"
         )
-        self.notebook.select(0)
+        self._show_download_targets_tab()
         self._validate_filters_live()
         self._update_download_action_summary()
         self.stage_var.set(
@@ -3589,7 +3597,7 @@ class KyoukaAssetExplorerApp:
         self.preset_desc_var.set(
             f"[Manual CDN manifest] {len(selected)} selected. Choose a preset to replace this filter."
         )
-        self.notebook.select(0)
+        self._show_download_targets_tab()
         self._update_download_action_summary()
         self._append_log("info", f"Manifest filter sent to Download tab: {pattern}")
 
