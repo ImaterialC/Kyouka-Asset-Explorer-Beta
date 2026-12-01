@@ -713,7 +713,7 @@ class AssetInventory:
             )
             for value, _role, _evidence in queries
         }
-        sql = """
+        select_sql = """
             SELECT
                 b.truth_version, b.manifest_name, b.raw_path, b.original_name,
                 b.content_hash, b.expected_size, b.local_path, b.indexed_at,
@@ -721,8 +721,8 @@ class AssetInventory:
                 o.name_error, o.script_name, o.script_namespace, o.script_assembly
             FROM unity_objects AS o
             JOIN bundles AS b ON b.bundle_id = o.bundle_id
-            WHERE instr(lower(o.object_name), lower(?)) > 0
-               OR instr(lower(o.container), lower(?)) > 0
+        """
+        order_sql = """
             ORDER BY b.truth_version DESC, b.raw_path, o.object_type, o.path_id
         """
         results: list[dict[str, object]] = []
@@ -730,17 +730,17 @@ class AssetInventory:
 
         with self._connection() as connection:
             for value, role, evidence in queries:
-                parameters: list[object] = [value, value]
-                query_sql = sql
+                parameters: list[object] = []
+                where_parts: list[str] = []
                 if truth_version is not None:
-                    query_sql = query_sql.replace(
-                        "            WHERE instr(lower(o.object_name)",
-                        "            WHERE b.truth_version = ?\n              AND (instr(lower(o.object_name)",
-                    ).replace(
-                        "               OR instr(lower(o.container), lower(?)) > 0\n",
-                        "               OR instr(lower(o.container), lower(?)) > 0)\n",
-                    )
-                    parameters.insert(0, max(0, int(truth_version)))
+                    where_parts.append("b.truth_version = ?")
+                    parameters.append(max(0, int(truth_version)))
+                where_parts.append(
+                    "(instr(lower(o.object_name), lower(?)) > 0 "
+                    "OR instr(lower(o.container), lower(?)) > 0)"
+                )
+                parameters.extend((value, value))
+                query_sql = select_sql + " WHERE " + " AND ".join(where_parts) + order_sql
                 rows = connection.execute(query_sql, tuple(parameters)).fetchall()
                 pattern = token_patterns[value]
                 for row in rows:
