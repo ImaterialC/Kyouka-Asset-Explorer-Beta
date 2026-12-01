@@ -922,6 +922,27 @@ class Dataminer:
                 content = content_index.lookup(item.hash, item.size, item.raw_path)
                 scanned_this_bundle = content is None
                 if scanned_this_bundle:
+                    was_downloaded_now = _bundle_identity(item) in newly_downloaded_bundles
+                    local_is_current = was_downloaded_now
+                    if not local_is_current and item.size > 0 and item.path.is_file():
+                        try:
+                            local_is_current = item.path.stat().st_size == item.size
+                        except OSError:
+                            local_is_current = False
+                    if not local_is_current:
+                        # skip_any may preserve an older local file regardless of size.
+                        # Never cache its contents under the current manifest hash.
+                        summary.content_scan_failures += 1
+                        _emit_log(
+                            callbacks,
+                            "warn",
+                            f"[CONTENT INDEX] Cannot safely inspect {item.name}: the local file "
+                            "is absent or its size differs from the current manifest. Keeping it "
+                            "without indexing; use Skip or Redownload to refresh it.",
+                        )
+                        content_ready.append((kind, item))
+                        continue
+
                     scan_done += 1
                     _emit_stage(
                         callbacks,
