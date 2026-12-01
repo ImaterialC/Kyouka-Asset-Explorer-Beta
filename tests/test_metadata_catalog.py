@@ -815,17 +815,23 @@ class MetadataCatalogTests(unittest.TestCase):
             with _sqlite_connection(path) as conn:
                 conn.execute(
                     "CREATE TABLE bulk_japanese_text "
-                    "(id INTEGER PRIMARY KEY, message TEXT, message_en TEXT)"
+                    "(id INTEGER PRIMARY KEY, message TEXT, message_en TEXT, raw_payload BLOB)"
                 )
                 conn.executemany(
-                    "INSERT INTO bulk_japanese_text VALUES (?, ?, ?)",
+                    "INSERT INTO bulk_japanese_text VALUES (?, ?, ?, ?)",
                     (
-                        (index, f"テスト文章 {index}", f"Test entry {index}")
+                        (
+                            index,
+                            f"テスト文章 {index}",
+                            f"Test entry {index}",
+                            b"x" * 1000000 if index == 1 else None,
+                        )
                         for index in range(1, 1104)
                     ),
                 )
 
             batch_sizes: list[int] = []
+            executed_queries: list[str] = []
             original_iter_batches = MDB.iter_batches
 
             def _record_batches(
@@ -835,6 +841,7 @@ class MetadataCatalogTests(unittest.TestCase):
                 *,
                 batch_size: int = 500,
             ):
+                executed_queries.append(query)
                 for batch in original_iter_batches(
                     database,
                     query,
@@ -861,6 +868,11 @@ class MetadataCatalogTests(unittest.TestCase):
             self.assertTrue(batch_sizes)
             self.assertLessEqual(max(batch_sizes), 100)
             self.assertGreaterEqual(sum(batch_sizes), 1103)
+            bulk_query = next(
+                query for query in executed_queries
+                if "bulk_japanese_text" in query
+            )
+            self.assertNotIn("raw_payload", bulk_query)
 
     def test_closing_translation_iterator_releases_database_cursor(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
