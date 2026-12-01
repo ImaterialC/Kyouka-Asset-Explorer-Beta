@@ -442,11 +442,19 @@ class AssetInventory:
             WHERE (
                 o.object_name LIKE ? ESCAPE '\\'
                 OR o.container LIKE ? ESCAPE '\\'
+                OR o.script_name LIKE ? ESCAPE '\\'
                 OR b.original_name LIKE ? ESCAPE '\\'
                 OR b.raw_path LIKE ? ESCAPE '\\'
+                OR EXISTS (
+                    SELECT 1 FROM unity_object_texts AS t
+                    WHERE t.object_id = o.object_id
+                      AND t.source_text LIKE ? ESCAPE '\\'
+                )
             )
         """
-        parameters: list[object] = [pattern, pattern, pattern, pattern]
+        parameters: list[object] = [
+            pattern, pattern, pattern, pattern, pattern, pattern
+        ]
         if object_type:
             sql += " AND o.object_type = ?"
             parameters.append(str(object_type))
