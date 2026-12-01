@@ -1,0 +1,561 @@
+from __future__ import annotations
+
+import sqlite3
+from dataclasses import dataclass
+from typing import Any, Iterable, Sequence
+
+from .mdb import MDB
+
+
+@dataclass(frozen=True)
+class MetadataGroup:
+    key: str
+    label: str
+    tables: tuple[str, ...]
+    required: bool = True
+    required_columns: tuple[str, ...] = ()
+    required_any_columns: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class MetadataAuditEntry:
+    group: str
+    label: str
+    table_name: str | None
+    required: bool
+    row_count: int | None
+    columns: tuple[str, ...]
+    missing_columns: tuple[str, ...]
+    status: str
+
+
+@dataclass(frozen=True)
+class MetadataAudit:
+    total_tables: int
+    entries: tuple[MetadataAuditEntry, ...]
+
+    @property
+    def missing_required(self) -> tuple[MetadataAuditEntry, ...]:
+        return tuple(
+            entry
+            for entry in self.entries
+            if entry.required and entry.status != "OK"
+        )
+
+    @property
+    def warnings(self) -> tuple[MetadataAuditEntry, ...]:
+        return tuple(
+            entry
+            for entry in self.entries
+            if not entry.required and entry.status != "OK"
+        )
+
+    @property
+    def is_complete(self) -> bool:
+        return not self.missing_required
+
+
+@dataclass(frozen=True)
+class MetadataSearchResult:
+    table_name: str
+    key: str
+    title: str
+    preview: str
+    values: dict[str, Any]
+
+
+# Core, human-readable metadata tables expected from the deobfuscated JP DB.
+# Aliases are listed together where different releases/tools use a singular name.
+METADATA_GROUPS: tuple[MetadataGroup, ...] = (
+    MetadataGroup(
+        "homescreen",
+        "Homescreen dialogue",
+        ("unit_comments",),
+        required_columns=("unit_id",),
+        required_any_columns=("description", "comment"),
+    ),
+    MetadataGroup(
+        "skills",
+        "Unit skills",
+        ("skill_data",),
+        required_columns=("skill_id",),
+    ),
+    MetadataGroup(
+        "skill_actions",
+        "Skill action details",
+        ("skill_action",),
+        required=False,
+    ),
+    MetadataGroup(
+        "guildhouse",
+        "Guildhouse chibi chirps",
+        ("room_unit_comments", "room_unit_comment"),
+        required_columns=("unit_id",),
+        required_any_columns=("description", "comment"),
+    ),
+    MetadataGroup(
+        "monsters",
+        "Monster descriptions",
+        ("unit_enemy_data",),
+        required_columns=("unit_id",),
+        required_any_columns=("comment", "description"),
+    ),
+    MetadataGroup(
+        "main_story",
+        "Character / Main / Guild / Special / Anniversary stories (1, 2, 3, 4, 9)",
+        ("story_detail",),
+        required_columns=("story_id",),
+    ),
+    MetadataGroup(
+        "event_story_legacy",
+        "Older event stories (before 7th anniversary rollout)",
+        ("event_story_detail",),
+        required_columns=("story_id",),
+    ),
+    MetadataGroup(
+        "event_story_seven",
+        "Newer event stories (7th anniversary rollout onward)",
+        ("seven_story_data",),
+        required_columns=("story_id",),
+    ),
+    MetadataGroup(
+        "dear_stories",
+        "Dear / intimacy stories",
+        ("dear_story_detail",),
+        required_columns=("story_id",),
+    ),
+    MetadataGroup(
+        "tower_stories",
+        "Luna Tower stories",
+        ("tower_story_detail",),
+        required_columns=("story_id",),
+    ),
+    MetadataGroup(
+        "caravan_comments",
+        "Caravan navigation comments",
+        ("caravan_navi_comment",),
+        required_any_columns=("description", "comment"),
+    ),
+    MetadataGroup(
+        "event_comments",
+        "Event navigation comments",
+        ("event_navi_comment",),
+        required_any_columns=("description", "comment"),
+    ),
+    MetadataGroup(
+        "seven_event_comments",
+        "Seven-year event navigation comments",
+        ("seven_navi_comment",),
+        required=False,
+        required_any_columns=("description", "comment"),
+    ),
+)
+
+CATEGORY_TABLES: dict[str, tuple[str, ...]] = {
+    "All metadata categories": tuple(
+        table
+        for group in METADATA_GROUPS
+        for table in group.tables
+    ),
+    "Homescreen dialogue": ("unit_comments",),
+    "Unit skills": ("skill_data", "skill_action"),
+    "Guildhouse chibi chirps": ("room_unit_comments", "room_unit_comment"),
+    "Monster descriptions": ("unit_enemy_data",),
+    "Story metadata": (
+        "story_detail",
+        "event_story_detail",
+        "seven_story_data",
+        "dear_story_detail",
+        "tower_story_detail",
+    ),
+    "Caravan / event navigation comments": (
+        "caravan_navi_comment",
+        "event_navi_comment",
+        "seven_navi_comment",
+    ),
+}
+
+STORY_TABLES_BY_PREFIX: dict[str, tuple[str, ...]] = {
+    "0": (
+        "story_detail",
+        "event_story_detail",
+        "seven_story_data",
+        "dear_story_detail",
+        "tower_story_detail",
+    ),
+    "1": ("story_detail",),
+    "2": ("story_detail",),
+    "3": ("story_detail",),
+    "4": ("story_detail",),
+    "5": ("event_story_detail", "seven_story_data"),
+    "6": ("dear_story_detail",),
+    "7": ("tower_story_detail",),
+    "9": ("story_detail",),
+}
+
+STORY_ID_TYPES: dict[str, str] = {
+    "0": "System / other",
+    "1": "Character story",
+    "2": "Main story",
+    "3": "Guild story",
+    "4": "Special story (Guild / Arena / Dungeon / April Fool)",
+    "5": "Event story",
+    "6": "Dear / intimacy story",
+    "7": "Luna Tower story",
+    "9": "Anniversary / raid story",
+}
+
+_ID_COLUMNS = (
+    "story_id",
+    "unit_id",
+    "skill_id",
+    "enemy_id",
+    "comment_id",
+    "id",
+    "character_id",
+    "event_id",
+)
+_TITLE_COLUMNS = (
+    "title",
+    "unit_name",
+    "character_name",
+    "skill_name",
+    "name",
+    "sub_title",
+)
+_TEXT_COLUMNS = (
+    "description",
+    "comment",
+    "skill_description",
+    "skill_name",
+    "name",
+    "title",
+    "sub_title",
+    "detail",
+    "memo",
+    "text",
+)
+
+
+def _quote_identifier(value: str) -> str:
+    """Quote an SQLite identifier. Callers still validate it against sqlite_master."""
+    return '"' + value.replace('"', '""') + '"'
+
+
+def _as_text(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return str(value)
+
+
+def _present_any(columns: set[str], choices: Iterable[str]) -> bool:
+    return any(choice in columns for choice in choices)
+
+
+def validate_metadata_connection(
+    connection: sqlite3.Connection,
+    *,
+    include_optional: bool = False,
+) -> tuple[bool, str]:
+    """
+    Validate the metadata tables that make this a useful deobfuscated master DB.
+
+    This deliberately checks the user's documented metadata families rather than
+    trusting a table-count threshold alone. Optional release-specific tables are
+    reported by the browser but do not prevent a valid core database from opening.
+    """
+    table_names = {
+        str(row[0])
+        for row in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+        )
+    }
+    missing: list[str] = []
+    invalid: list[str] = []
+
+    for group in METADATA_GROUPS:
+        if not group.required and not include_optional:
+            continue
+        actual = next((name for name in group.tables if name in table_names), None)
+        if actual is None:
+            if group.required or include_optional:
+                missing.append(group.label)
+            continue
+        columns = {
+            str(row[1])
+            for row in connection.execute(
+                f"PRAGMA table_info({_quote_identifier(actual)})"
+            )
+        }
+        absent = [name for name in group.required_columns if name not in columns]
+        if group.required_any_columns and not _present_any(columns, group.required_any_columns):
+            absent.append("one of: " + ", ".join(group.required_any_columns))
+        if absent:
+            invalid.append(f"{actual} missing {', '.join(absent)}")
+
+    if missing or invalid:
+        details: list[str] = []
+        if missing:
+            details.append("missing tables: " + "; ".join(missing))
+        if invalid:
+            details.append("invalid schema: " + "; ".join(invalid))
+        return False, "Metadata coverage incomplete (" + " | ".join(details) + ")."
+
+    return True, "Core metadata tables and required lookup columns are present."
+
+
+class MetadataCatalog:
+    """Read-only, schema-aware search and audit API for Priconne master.db."""
+
+    def __init__(self, database: MDB, *, max_results: int = 250) -> None:
+        self.database = database
+        self.max_results = max(1, min(int(max_results), 1000))
+
+    def _table_names(self) -> set[str]:
+        rows = self.database.fetchall(
+            "SELECT name FROM sqlite_master "
+            "WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+        )
+        return {str(row[0]) for row in rows}
+
+    def _columns(self, table_name: str, known_tables: set[str] | None = None) -> list[dict[str, Any]]:
+        tables = known_tables if known_tables is not None else self._table_names()
+        if table_name not in tables:
+            raise ValueError(f"Unknown database table: {table_name}")
+        rows = self.database.fetchall(
+            f"PRAGMA table_info({_quote_identifier(table_name)})"
+        )
+        return [
+            {
+                "cid": int(row[0]),
+                "name": str(row[1]),
+                "type": str(row[2] or ""),
+                "not_null": bool(row[3]),
+                "default": row[4],
+                "primary_key_order": int(row[5]),
+            }
+            for row in rows
+        ]
+
+    def audit(self) -> MetadataAudit:
+        """Return a verified presence/column/row-count report for every documented table."""
+        tables = self._table_names()
+        entries: list[MetadataAuditEntry] = []
+
+        for group in METADATA_GROUPS:
+            actual = next((name for name in group.tables if name in tables), None)
+            if actual is None:
+                entries.append(
+                    MetadataAuditEntry(
+                        group=group.key,
+                        label=group.label,
+                        table_name=None,
+                        required=group.required,
+                        row_count=None,
+                        columns=(),
+                        missing_columns=(),
+                        status="MISSING",
+                    )
+                )
+                continue
+
+            columns = self._columns(actual, tables)
+            column_names = {item["name"] for item in columns}
+            missing = [name for name in group.required_columns if name not in column_names]
+            if (
+                group.required_any_columns
+                and not _present_any(column_names, group.required_any_columns)
+            ):
+                missing.append(
+                    "one of: " + ", ".join(group.required_any_columns)
+                )
+            count_row = self.database.fetchall(
+                f"SELECT COUNT(*) FROM {_quote_identifier(actual)}"
+            )
+            count = int(count_row[0][0]) if count_row else 0
+            status = "INCOMPLETE" if missing else "OK"
+            entries.append(
+                MetadataAuditEntry(
+                    group=group.key,
+                    label=group.label,
+                    table_name=actual,
+                    required=group.required,
+                    row_count=count,
+                    columns=tuple(item["name"] for item in columns),
+                    missing_columns=tuple(missing),
+                    status=status,
+                )
+            )
+
+        return MetadataAudit(total_tables=len(tables), entries=tuple(entries))
+
+    def table_inventory(self, query: str = "", *, limit: int = 1000) -> list[dict[str, Any]]:
+        """List actual tables without assuming that the curated list is exhaustive."""
+        needle = query.casefold().strip()
+        tables = sorted(self._table_names())
+        output: list[dict[str, Any]] = []
+        for table_name in tables:
+            if needle and needle not in table_name.casefold():
+                continue
+            columns = self._columns(table_name, set(tables))
+            output.append(
+                {
+                    "table_name": table_name,
+                    "column_count": len(columns),
+                    "columns": tuple(item["name"] for item in columns),
+                }
+            )
+            if len(output) >= max(1, limit):
+                break
+        return output
+
+    def _resolve_tables(self, category: str, query: str) -> list[str]:
+        tables = self._table_names()
+        candidates = CATEGORY_TABLES.get(category)
+        if candidates is None:
+            raise ValueError(f"Unknown metadata category: {category}")
+
+        ordered = list(candidates)
+        # For seven-digit story IDs, search only the documented source table(s)
+        # first. Prefix 5 intentionally checks both legacy and seven-year tables.
+        if category == "Story metadata" and query.isdigit() and len(query) == 7:
+            preferred = STORY_TABLES_BY_PREFIX.get(query[0], ())
+            ordered = list(preferred) + [
+                name for name in ordered if name not in preferred
+            ]
+        return [name for name in ordered if name in tables]
+
+    def search(
+        self,
+        query: str,
+        *,
+        category: str = "All metadata categories",
+        limit: int | None = None,
+    ) -> list[MetadataSearchResult]:
+        """
+        Search curated metadata tables by ID or text.
+
+        Text search includes every non-BLOB column, not only columns named
+        'description'. Numeric searches also perform exact matches against common
+        identifier columns. The GUI calls this API from a worker thread.
+        """
+        needle = query.strip()
+        if not needle:
+            raise ValueError("Enter an ID, character name, or Japanese/English keyword.")
+
+        active_limit = self.max_results if limit is None else max(
+            1, min(int(limit), self.max_results)
+        )
+        tables = self._resolve_tables(category, needle)
+        if not tables:
+            return []
+
+        escaped = needle.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+        pattern = f"%{escaped}%"
+        results: list[MetadataSearchResult] = []
+
+        for table_name in tables:
+            schema = self._columns(table_name)
+            searchable = [
+                item["name"]
+                for item in schema
+                if "BLOB" not in item["type"].upper()
+            ]
+            if not searchable:
+                continue
+
+            clauses: list[str] = []
+            parameters: list[Any] = []
+
+            if needle.isdigit():
+                for column in _ID_COLUMNS:
+                    if column in searchable:
+                        clauses.append(f"{_quote_identifier(column)} = ?")
+                        parameters.append(int(needle))
+
+            like_parts = [
+                f"CAST({_quote_identifier(column)} AS TEXT) LIKE ? ESCAPE '!'"
+                for column in searchable
+            ]
+            clauses.append("(" + " OR ".join(like_parts) + ")")
+            parameters.extend([pattern] * len(searchable))
+
+            query_sql = (
+                f"SELECT * FROM {_quote_identifier(table_name)} "
+                f"WHERE {' OR '.join(clauses)} LIMIT ?"
+            )
+            remaining = active_limit - len(results)
+            if remaining <= 0:
+                break
+            table_limit = min(remaining, 40)
+            parameters.append(table_limit)
+            rows = self.database.fetchall(query_sql, tuple(parameters))
+            names = [item["name"] for item in schema]
+
+            for row in rows:
+                values = {
+                    names[index]: row[index]
+                    for index in range(min(len(names), len(row)))
+                }
+                results.append(
+                    MetadataSearchResult(
+                        table_name=table_name,
+                        key=self._record_key(values),
+                        title=self._record_title(values),
+                        preview=self._record_preview(values),
+                        values=values,
+                    )
+                )
+                if len(results) >= active_limit:
+                    break
+
+            if len(results) >= active_limit:
+                break
+
+        return results
+
+    @staticmethod
+    def story_id_type(story_id: str | int) -> str:
+        value = str(story_id).strip()
+        if not value or not value.isdigit():
+            return "Unknown / not a numeric Story ID"
+        return STORY_ID_TYPES.get(value[0], "Unknown Story ID prefix")
+
+    @staticmethod
+    def _record_key(values: dict[str, Any]) -> str:
+        for name in _ID_COLUMNS:
+            if name in values and values[name] is not None:
+                return f"{name}={_as_text(values[name])}"
+        return ""
+
+    @staticmethod
+    def _record_title(values: dict[str, Any]) -> str:
+        for name in _TITLE_COLUMNS:
+            value = _as_text(values.get(name)).strip()
+            if value:
+                return value.replace("\r", " ").replace("\n", " ")[:180]
+        return ""
+
+    @staticmethod
+    def _record_preview(values: dict[str, Any]) -> str:
+        for name in _TEXT_COLUMNS:
+            value = _as_text(values.get(name)).strip()
+            if value:
+                return value.replace("\r", " ").replace("\n", " ")[:220]
+        return ""
+
+
+__all__ = [
+    "CATEGORY_TABLES",
+    "METADATA_GROUPS",
+    "STORY_ID_TYPES",
+    "STORY_TABLES_BY_PREFIX",
+    "MetadataAudit",
+    "MetadataAuditEntry",
+    "MetadataCatalog",
+    "MetadataGroup",
+    "MetadataSearchResult",
+    "validate_metadata_connection",
+]
