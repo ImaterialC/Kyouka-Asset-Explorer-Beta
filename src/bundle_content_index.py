@@ -92,6 +92,7 @@ class BundleContentIndex:
     def __init__(self, path: Path | str) -> None:
         self.path = Path(path)
         self._bundles: dict[str, dict[str, Any]] = {}
+        self._dirty = False
         self._load()
 
     @staticmethod
@@ -148,6 +149,8 @@ class BundleContentIndex:
         raw_path: str,
         bundle_name: str,
         summary: BundleContentSummary,
+        *,
+        persist: bool = True,
     ) -> None:
         self._bundles[self._key(bundle_hash, raw_path)] = {
             "hash": bundle_hash,
@@ -156,7 +159,9 @@ class BundleContentIndex:
             "name": bundle_name,
             "content": asdict(summary),
         }
-        self.save()
+        self._dirty = True
+        if persist:
+            self.save()
 
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -171,8 +176,13 @@ class BundleContentIndex:
                 encoding="utf-8",
             )
             temporary.replace(self.path)
+            self._dirty = False
         finally:
             temporary.unlink(missing_ok=True)
+
+    @property
+    def dirty(self) -> bool:
+        return self._dirty
 
     @property
     def indexed_bundles(self) -> int:
