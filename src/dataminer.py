@@ -674,10 +674,13 @@ class Dataminer:
         """
         active = settings or self._settings
         plan = build_metadata_search_plan(result)
-        references = collect_metadata_japanese_texts(
+        reference_limit = max(1, min(999, int(max_metadata_texts)))
+        collected_references = collect_metadata_japanese_texts(
             result,
-            limit=max_metadata_texts,
+            limit=reference_limit + 1,
         )
+        references = collected_references[:reference_limit]
+        references_truncated = len(collected_references) > reference_limit
         if cancel_event is not None and cancel_event.is_set():
             return {
                 "entity_label": plan.entity_label,
@@ -686,15 +689,33 @@ class Dataminer:
                 "links": [],
             }
 
-        if callbacks is not None:
-            _emit_stage(callbacks, "Searching CDN manifests for DB-linked resource candidates...")
-        cdn_matches = self.find_cdn_asset_queries(
-            plan.typed_queries,
-            limit=max_cdn_candidates,
-            settings=active,
-            callbacks=callbacks,
-            cancel_event=cancel_event,
-        )
+        cdn_matches: list[MetadataAssetMatch] = []
+        cdn_error = ""
+        try:
+            if callbacks is not None:
+                _emit_stage(callbacks, "Searching CDN manifests for DB-linked resource candidates...")
+            cdn_matches = self.find_cdn_asset_queries(
+                plan.typed_queries,
+                limit=max_cdn_candidates,
+                settings=active,
+                callbacks=callbacks,
+                cancel_event=cancel_event,
+            )
+        except Exception as exc:
+            if cancel_event is not None and cancel_event.is_set():
+                return {
+                    "entity_label": plan.entity_label,
+                    "explanation": plan.explanation,
+                    "cancelled": True,
+                    "links": [],
+                }
+            cdn_error = f"{type(exc).__name__}: {exc}"
+            _emit_log(
+                callbacks,
+                "warn",
+                "[DB ↔ UNITY] CDN manifest lookup failed; continuing with local exact-text evidence: "
+                + cdn_error,
+            )
         if cancel_event is not None and cancel_event.is_set():
             return {
                 "entity_label": plan.entity_label,
@@ -706,22 +727,31 @@ class Dataminer:
         inventory_path = active.resolve_output_dir() / INVENTORY_FILENAME
         inventory_available = inventory_path.is_file()
         indexed_text_matches: list[dict[str, object]] = []
+        inventory_error = ""
         active_version = max(
             0,
             int(getattr(self, "_version", active.version or 0) or 0),
         )
         if inventory_available and references:
-            if callbacks is not None:
-                _emit_stage(
-                    callbacks,
-                    "Comparing exact Japanese strings against the local Unity text inventory...",
+            try:
+                if callbacks is not None:
+                    _emit_stage(
+                        callbacks,
+                        "Comparing exact Japanese strings against the local Unity text inventory...",
+                    )
+                inventory = AssetInventory(inventory_path)
+                indexed_text_matches = inventory.find_exact_japanese_texts(
+                    (item.source_text for item in references),
+                    truth_version=active_version,
+                    limit=max_exact_text_matches,
                 )
-            inventory = AssetInventory(inventory_path)
-            indexed_text_matches = inventory.find_exact_japanese_texts(
-                (item.source_text for item in references),
-                truth_version=active_version,
-                limit=max_exact_text_matches,
-            )
+            except Exception as exc:
+                inventory_error = f"{type(exc).__name__}: {exc}"
+                _emit_log(
+                    callbacks,
+                    "warn",
+                    "[DB ↔ UNITY] Local Unity text inventory search failed: " + inventory_error,
+                )
 
         links = build_metadata_unity_link_rows(
             references,
@@ -733,11 +763,11 @@ class Dataminer:
             "explanation": plan.explanation,
             "truth_version": active_version,
             "inventory_available": inventory_available,
+            "inventory_error": inventory_error,
+            "cdn_error": cdn_error,
             "metadata_text_reference_count": len(references),
-            "metadata_text_reference_limit": max(1, int(max_metadata_texts)),
-            "metadata_text_references_truncated": (
-                len(references) >= max(1, int(max_metadata_texts))
-            ),
+            "metadata_text_reference_limit": reference_limit,
+            "metadata_text_references_truncated": references_truncated,
             "exact_text_match_count": len(indexed_text_matches),
             "cdn_candidate_count": len(cdn_matches),
             "link_count": len(links),
