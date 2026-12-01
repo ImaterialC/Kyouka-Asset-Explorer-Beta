@@ -2083,10 +2083,12 @@ class KyoukaAssetExplorerApp:
         self._metadata_category_tooltip = HoverTooltip(
             self.metadata_category_combo,
             lambda _event: (
-                "Story ID prefixes: 0 system/other, 1 character, 2 main, 3 guild, "
-                "4 special, 5 event, 6 dear/intimacy, 7 Luna Tower, 9 anniversary/raid. "
-                "Prefix 5 searches both event_story_detail and seven_story_data. "
-                "Unit Skills follows unit_skill_data → skill_data → skill_action."
+                "All Japanese text scans the actual text values in every database table, "
+                "including fields not named comment or description. Story ID prefixes: "
+                "0 system/other, 1 character, 2 main, 3 guild, 4 special, 5 event, "
+                "6 dear/intimacy, 7 Luna Tower, 9 anniversary/raid. Prefix 5 searches "
+                "both event_story_detail and seven_story_data. Unit Skills follows "
+                "unit_skill_data → skill_data → skill_action."
             ),
             delay_ms=110,
         )
@@ -2123,7 +2125,8 @@ class KyoukaAssetExplorerApp:
             self.btn_metadata_search,
             lambda _event: (
                 "Search the validated local master.db by ID, Japanese/English name, "
-                "or text keyword. This does not download game assets."
+                "or text keyword. Choose All Japanese text to search every Japanese-bearing "
+                "text column, then export translation entries directly from the database."
             ),
             delay_ms=110,
         )
@@ -2789,14 +2792,16 @@ class KyoukaAssetExplorerApp:
             self._set_metadata_detail(
                 f"{plan.entity_label}\n\n{plan.explanation}\n\n"
                 "No CDN filename match was found in the readable manifests for the current "
-                "TruthVersion. The Master DB text remains available for JSON export. "
-                "A missing filename match does not prove that the game has no related asset.\n\n"
+                "TruthVersion. The Japanese text is already in master.db and can be exported "
+                "with Export Translation Entries or Export All Japanese Text. CDN lookup is "
+                "only for supporting voices, images, and bundles; a missing filename match "
+                "does not make the database text unavailable.\n\n"
                 f"{inventory_note}"
             )
             messagebox.showinfo(
                 "No Related Resource Matches",
                 "No CDN filename matches or indexed Unity object candidates were found. "
-                "The metadata results can still be exported as JSON.",
+                "The database text can still be exported as translation entries.",
             )
             return
 
