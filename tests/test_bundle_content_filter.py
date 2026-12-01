@@ -110,6 +110,37 @@ class BundleContentIndexTests(unittest.TestCase):
                 reloaded.lookup("abcdef", 1235, "a/sample_bundle.unity3d")
             )
 
+    def test_same_hash_on_different_bundle_paths_has_separate_classification(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / ".kyouka_bundle_index.json"
+            index = BundleContentIndex(path)
+            story = BundleContentSummary(story_assets=1)
+            plain_text = BundleContentSummary(text_assets=1)
+
+            index.store(
+                "same-hash",
+                100,
+                "a/storydata_5001001.unity3d",
+                "storydata_5001001.unity3d",
+                story,
+            )
+            index.store(
+                "same-hash",
+                100,
+                "a/other_assets.unity3d",
+                "other_assets.unity3d",
+                plain_text,
+            )
+
+            self.assertEqual(
+                index.lookup("same-hash", 100, "a/storydata_5001001.unity3d"),
+                story,
+            )
+            self.assertEqual(
+                index.lookup("same-hash", 100, "a/other_assets.unity3d"),
+                plain_text,
+            )
+
     def test_corrupt_index_falls_back_to_unknown_without_crashing(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / ".kyouka_bundle_index.json"
