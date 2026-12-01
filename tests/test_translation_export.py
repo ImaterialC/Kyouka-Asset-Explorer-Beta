@@ -4,6 +4,7 @@ import unittest
 from types import SimpleNamespace
 
 from src.translation_export import (
+    build_translation_context,
     build_translation_entry,
     contains_japanese_text,
     extract_translation_entries,
@@ -35,6 +36,30 @@ class TranslationExportTests(unittest.TestCase):
         self.assertEqual(first["entry_id"], second["entry_id"])
         self.assertEqual(first["translation"], "")
         self.assertEqual(first["source_language"], "ja")
+
+    def test_translation_context_keeps_ids_and_english_labels_only(self) -> None:
+        context = build_translation_context(
+            {
+                "unit_id": 100101,
+                "skill_id": 1001001,
+                "description": "Deals physical damage",
+                "description_jp": "物理ダメージ",
+                "internal_cache_index": 42,
+                "name_jp": "ヒヨリ",
+                "quest_name_en": "Start Quest",
+            },
+            excluded_fields={"description_jp", "name_jp"},
+        )
+
+        self.assertEqual(
+            context,
+            {
+                "unit_id": 100101,
+                "skill_id": 1001001,
+                "description": "Deals physical damage",
+                "quest_name_en": "Start Quest",
+            },
+        )
 
     def test_search_results_are_flattened_to_original_japanese_fields(self) -> None:
         result = SimpleNamespace(
@@ -76,8 +101,23 @@ class TranslationExportTests(unittest.TestCase):
                 "skill_action_records[0].description",
             },
         )
+        source_tables = {
+            item["field_path"]: item["source_table"] for item in entries
+        }
+        self.assertEqual(
+            source_tables,
+            {
+                "unit_data.unit_name_jp": "unit_data",
+                "active_skill_data.name_jp": "skill_data",
+                "active_skill_data.description_jp": "skill_data",
+                "skill_action_records[0].description": "skill_action",
+            },
+        )
         self.assertTrue(
-            all(item["source_table"] == result.table_name for item in entries)
+            all(
+                item["context"]["metadata_search_table"] == result.table_name
+                for item in entries
+            )
         )
         self.assertTrue(
             all(item["record_key"] == result.key for item in entries)
