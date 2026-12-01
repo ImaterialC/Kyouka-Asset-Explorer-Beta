@@ -110,7 +110,7 @@ class PresetResolverTests(unittest.TestCase):
 
     def test_manifest_names_are_escaped_and_filter_is_anchored(self) -> None:
         preset = {
-            "manifest_filter": "unit",
+            "manifest_filter": r"^unit\+2",
             "assetbundle_filter": "icon",
             "file_filter": "",
         }
