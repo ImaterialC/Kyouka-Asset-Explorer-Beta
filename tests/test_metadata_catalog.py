@@ -368,31 +368,21 @@ class MetadataCatalogTests(unittest.TestCase):
                     "WHERE unit_id=100101"
                 )
                 conn.execute(
-                    "CREATE TABLE unit_background "
-                    "(unit_id INTEGER PRIMARY KEY, unit_name TEXT, bg_name TEXT, bg_id INTEGER)"
+                    "UPDATE unit_background SET bg_name='Guildhouse' WHERE unit_id=100101"
                 )
-                conn.execute(
-                    "INSERT INTO unit_background VALUES "
-                    "(100101, 'Hiyori', 'Guildhouse', 500040)"
-                )
-                conn.execute("ALTER TABLE story_detail ADD COLUMN requirement_id INTEGER")
                 conn.execute(
                     "INSERT INTO story_detail "
                     "(story_id, title, sub_title, requirement_id) "
                     "VALUES (1001001, 'Hiyori Episode 1', 'Sample', 100101)"
                 )
-                conn.execute(
-                    "CREATE TABLE still "
-                    "(my_page_flag INTEGER, story_id INTEGER, still_id INTEGER, unit_id_1 INTEGER)"
-                )
                 # More than the old 250-row pre-filter cap: the My Page still must
                 # still be found even though earlier rows are not My Page assets.
                 conn.executemany(
-                    "INSERT INTO still VALUES (0, 1001001, ?, 100111)",
+                    "INSERT INTO still VALUES (1001001, ?, 0, 100111)",
                     ((100200000 + index,) for index in range(260)),
                 )
                 conn.execute(
-                    "INSERT INTO still VALUES (1, 1001001, 100100101, 100111)"
+                    "INSERT INTO still VALUES (1001001, 100100101, 1, 100111)"
                 )
             with _database_context(path) as db:
                 catalog = MetadataCatalog(db)
@@ -492,18 +482,12 @@ class MetadataCatalogTests(unittest.TestCase):
                     "ALTER TABLE story_detail ADD COLUMN love_level INTEGER DEFAULT 0"
                 )
                 conn.execute(
-                    "ALTER TABLE story_detail ADD COLUMN requirement_id INTEGER DEFAULT 0"
-                )
-                conn.execute(
                     "ALTER TABLE story_detail ADD COLUMN pre_story_id INTEGER DEFAULT 0"
                 )
                 conn.execute(
                     "UPDATE story_detail SET story_id=1001012, title='ヒヨリ 第12話', "
                     "sub_title='ドキドキがくれるパワー', story_group_id=1001, "
                     "love_level=12, requirement_id=100101, pre_story_id=1001011"
-                )
-                conn.execute(
-                    "ALTER TABLE unit_data ADD COLUMN unit_name_jp TEXT"
                 )
                 conn.execute(
                     "UPDATE unit_data SET unit_name_jp='ヒヨリ' WHERE unit_id=100101"
@@ -519,18 +503,10 @@ class MetadataCatalogTests(unittest.TestCase):
                     "WHERE unit_id=100101"
                 )
                 conn.execute(
-                    "CREATE TABLE unit_background "
-                    "(unit_id INTEGER, bg_name TEXT, bg_id INTEGER)"
+                    "UPDATE unit_background SET bg_name='Guildhouse' WHERE unit_id=100101"
                 )
                 conn.execute(
-                    "INSERT INTO unit_background VALUES (100101, 'Guildhouse', 500040)"
-                )
-                conn.execute(
-                    "CREATE TABLE still "
-                    "(my_page_flag INTEGER, story_id INTEGER, still_id INTEGER, unit_id_1 INTEGER)"
-                )
-                conn.execute(
-                    "INSERT INTO still VALUES (1, 1001012, 100101201, 100111)"
+                    "INSERT INTO still VALUES (1001012, 100101201, 1, 100111)"
                 )
                 conn.execute(
                     "INSERT INTO chara_story_status VALUES "
