@@ -94,6 +94,8 @@ class RuntimeSettings:
 
     # Stability & performance settings
     max_workers: int = 4
+    # CPU-heavy parsing and conversion are independent from network download workers.
+    max_convert_workers: int = 2
     connect_timeout: int = 15
     read_timeout: int = 45
     max_retries: int = 4
@@ -206,6 +208,7 @@ class RuntimeSettings:
             filtered = {k: v for k, v in raw.items() if k in valid}
             settings = cls(**filtered)
             settings.max_workers = max(1, min(12, int(settings.max_workers)))
+            settings.max_convert_workers = max(1, min(8, int(settings.max_convert_workers)))
             settings.connect_timeout = max(3, int(settings.connect_timeout))
             settings.read_timeout = max(5, int(settings.read_timeout))
             settings.max_retries = max(0, min(10, int(settings.max_retries)))
