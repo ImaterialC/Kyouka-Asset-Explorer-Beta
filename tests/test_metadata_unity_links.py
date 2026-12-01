@@ -202,5 +202,51 @@ class MetadataUnityLinkTests(unittest.TestCase):
             self.assertEqual(report["links"][0]["unity_text_matches"][0]["path_id"], 1001)
 
 
+    def test_keeps_exact_text_evidence_when_cdn_lookup_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            inventory = AssetInventory(root / INVENTORY_FILENAME)
+            inventory.index_bundle(
+                truth_version=778,
+                manifest_name="unit2_assetmanifest",
+                raw_path="a/unit/assetbundle/unit_100101.unity3d",
+                original_name="unit_100101.unity3d",
+                content_hash="hash-a",
+                expected_size=100,
+                local_path=root / "unit_100101.unity3d",
+                objects=[
+                    UnityObjectRecord(
+                        1001,
+                        "TextAsset",
+                        "unit_label",
+                        japanese_texts=(UnityTextField("m_Text", "こんにちは。"),),
+                    )
+                ],
+            )
+            miner = Dataminer.__new__(Dataminer)
+            miner._settings = RuntimeSettings(output_dir=str(root), version=778)
+            miner._version = 778
+            result = SimpleNamespace(
+                table_name="unit_comments",
+                key="id=11",
+                title="ホーム会話",
+                values={"unit_id": 100101, "description": "こんにちは。"},
+                derived={},
+            )
+
+            with patch.object(
+                Dataminer,
+                "find_cdn_asset_queries",
+                side_effect=RuntimeError("manifest unavailable"),
+            ):
+                report = miner.cross_reference_metadata_with_indexed_unity_text(result)
+
+            self.assertIn("manifest unavailable", report["cdn_error"])
+            self.assertEqual(report["exact_text_match_count"], 1)
+            self.assertEqual(report["link_count"], 1)
+            self.assertEqual(report["links"][0]["evidence_level"], "exact_text_match")
+
+
+
 if __name__ == "__main__":
     unittest.main()
