@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -250,14 +251,26 @@ class BundleFile(Extractable):
                         json.dump(parsed, f, indent=4, ensure_ascii=False)
                 except Exception as exc:
                     fallback_path = target_path.with_suffix(".raw")
-                    fallback_tmp = fallback_path.with_name(
-                        f".{fallback_path.name}.tmp"
-                    )
-                    try:
-                        fallback_tmp.write_bytes(self.script)
-                        os.replace(fallback_tmp, fallback_path)
-                    finally:
-                        fallback_tmp.unlink(missing_ok=True)
+                    if fallback_path.exists() and not should_overwrite:
+                        try:
+                            existing_bytes = fallback_path.read_bytes()
+                        except OSError:
+                            existing_bytes = None
+                        if existing_bytes != self.script:
+                            digest = hashlib.sha256(self.script).hexdigest()[:10]
+                            fallback_path = target_path.with_name(
+                                f"{target_path.stem}_{self._path_id}_{digest}.raw"
+                            )
+
+                    if not fallback_path.exists() or should_overwrite:
+                        fallback_tmp = fallback_path.with_name(
+                            f".{fallback_path.name}.tmp"
+                        )
+                        try:
+                            fallback_tmp.write_bytes(self.script)
+                            os.replace(fallback_tmp, fallback_path)
+                        finally:
+                            fallback_tmp.unlink(missing_ok=True)
                     raise RuntimeError(
                         "Storydata deserialization failed; original bytes were "
                         f"preserved at {fallback_path.name}: {exc}"
