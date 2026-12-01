@@ -781,7 +781,7 @@ class MetadataCatalogTests(unittest.TestCase):
             with _sqlite_connection(path) as conn:
                 conn.execute(
                     "CREATE TABLE uncurated_locale_data "
-                    "(id INTEGER PRIMARY KEY, quest_name TEXT, english_label TEXT)"
+                    "(id INTEGER PRIMARY KEY, quest_name TEXT, quest_name_en TEXT)"
                 )
                 conn.execute(
                     "INSERT INTO uncurated_locale_data VALUES "
@@ -804,7 +804,7 @@ class MetadataCatalogTests(unittest.TestCase):
             self.assertEqual(entry["field_path"], "quest_name")
             self.assertEqual(entry["source_text"], "クエスト開始")
             self.assertEqual(entry["translation"], "")
-            self.assertEqual(entry["context"]["english_label"], "Start Quest")
+            self.assertEqual(entry["context"]["quest_name_en"], "Start Quest")
             self.assertTrue(entry["entry_id"])
 
     def test_rejects_empty_search_and_unknown_category(self) -> None:
