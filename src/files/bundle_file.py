@@ -130,10 +130,9 @@ class BundleFile(Extractable):
         if self.is_image:
             return self._image_format or Config.image_format
         if self.is_text:
-            asset_name = self._asset_name or ""
-            if "storydata" in asset_name.lower():
+            if self.is_storydata:
                 return ".json"
-            if ".cysp" in asset_name.lower():
+            if self.is_spine:
                 return ""
             return ".txt"
         return ""
@@ -245,9 +244,24 @@ class BundleFile(Extractable):
         tmp_path = target_path.with_name(f".{target_path.name}.tmp")
         try:
             if self.is_storydata:
-                parsed = deserialize_story(self.script)
-                with tmp_path.open("w", encoding="utf-8") as f:
-                    json.dump(parsed, f, indent=4, ensure_ascii=False)
+                try:
+                    parsed = deserialize_story(self.script)
+                    with tmp_path.open("w", encoding="utf-8") as f:
+                        json.dump(parsed, f, indent=4, ensure_ascii=False)
+                except Exception as exc:
+                    fallback_path = target_path.with_suffix(".raw")
+                    fallback_tmp = fallback_path.with_name(
+                        f".{fallback_path.name}.tmp"
+                    )
+                    try:
+                        fallback_tmp.write_bytes(self.script)
+                        os.replace(fallback_tmp, fallback_path)
+                    finally:
+                        fallback_tmp.unlink(missing_ok=True)
+                    raise RuntimeError(
+                        "Storydata deserialization failed; original bytes were "
+                        f"preserved at {fallback_path.name}: {exc}"
+                    ) from exc
             else:
                 tmp_path.write_bytes(self.script)
             os.replace(tmp_path, target_path)
