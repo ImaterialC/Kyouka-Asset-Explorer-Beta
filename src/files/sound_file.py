@@ -70,11 +70,9 @@ class SoundFile(AbstractManifestFile, Extractable):
                 "vgmstream-cli was not found. "
                 "Audio conversion skipped (the raw .awb file was kept)."
             )
-            if on_log:
-                on_log("warn", msg)
-            else:
-                print(f"[WARN] {msg}")
-            return "skipped"
+            # Conversion was enabled by the user; missing tooling is a failure.
+            # The raw .awb is retained for later retry.
+            raise RuntimeError(msg)
 
         should_overwrite = (
             overwrite
@@ -112,8 +110,23 @@ class SoundFile(AbstractManifestFile, Extractable):
             {
                 *extract_dir.glob(f"{self.path.stem};*.wav"),
                 *extract_dir.glob(f"{self.path.stem}_[0-9]*.wav"),
+                *([extract_path] if extract_path.is_file() else []),
+                *([extract_path_2] if extract_path_2.is_file() else []),
             }
         )
+        matched_files = [
+            file for file in matched_files
+            if file.is_file() and file.stat().st_size > 0
+        ]
+        matched_files = [
+            file for file in matched_files
+            if file.is_file() and file.stat().st_size > 0
+        ]
+        if not matched_files:
+            raise RuntimeError(
+                f"vgmstream returned success but did not produce a non-empty WAV for {self.name}."
+            )
+
         for file in matched_files:
             rename = file.stem.split(";")[0]
             target = file.with_stem(rename).resolve()

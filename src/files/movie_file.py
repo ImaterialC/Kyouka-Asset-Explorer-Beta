@@ -83,11 +83,9 @@ class MovieFile(AbstractManifestFile, Extractable):
                 "UsmToolkit was not found. "
                 "Video conversion skipped (the raw .usm file was kept)."
             )
-            if on_log:
-                on_log("warn", msg)
-            else:
-                print(f"[WARN] {msg}")
-            return "skipped"
+            # Conversion was enabled by the user; a missing converter is a
+            # failed conversion, not an intentional skip. The raw .usm is retained.
+            raise RuntimeError(msg)
 
         timeout = settings.converter_timeout if settings is not None else 180
         cmd = [
@@ -111,6 +109,10 @@ class MovieFile(AbstractManifestFile, Extractable):
             err = (proc.stderr or proc.stdout or "").strip()
             raise RuntimeError(
                 f"UsmToolkit failed (code {proc.returncode}) for {self.name}: {err}"
+            )
+        if not extract_path.is_file() or extract_path.stat().st_size <= 0:
+            raise RuntimeError(
+                f"UsmToolkit returned success but did not produce a non-empty MP4 for {self.name}."
             )
 
         msg = f"EX {self.name} -> {extract_path.absolute()}"

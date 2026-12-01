@@ -8,7 +8,6 @@ from typing import Callable, Literal
 
 import requests
 from requests.adapters import HTTPAdapter
-from urllib3.util.retry import Retry
 
 from .config import DownloadMode, RuntimeSettings
 
@@ -69,19 +68,12 @@ class RobustDownloader:
 
     def _build_session(self) -> requests.Session:
         session = requests.Session()
-        retry = Retry(
-            total=self.settings.max_retries,
-            connect=self.settings.max_retries,
-            read=self.settings.max_retries,
-            status=self.settings.max_retries,
-            backoff_factor=1.5,
-            status_forcelist=(429, 500, 502, 503, 504),
-            allowed_methods=("GET", "HEAD"),
-            raise_on_status=False,
-        )
+        # The explicit loop in download() is the sole retry authority.
+        # urllib3-level retries would multiply attempts and sleep without checking
+        # the shared cancellation event.
         pool_size = max(8, self.settings.max_workers * 2)
         adapter = HTTPAdapter(
-            max_retries=retry,
+            max_retries=0,
             pool_connections=pool_size,
             pool_maxsize=pool_size,
         )
@@ -194,7 +186,7 @@ class RobustDownloader:
                 part_path.unlink(missing_ok=True)
                 last_exc = exc
                 if attempt < attempts:
-                    sleep_s = min(10.0, 1.5 * attempt)
+                    sleep_s = min(10.0, 1.5 * (2 ** (attempt - 1)))
                     # Sleep in short slices so cancellation responds quickly
                     waited = 0.0
                     while waited < sleep_s:

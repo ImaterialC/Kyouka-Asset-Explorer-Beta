@@ -4,7 +4,7 @@ import gc
 import json
 import multiprocessing
 import threading
-from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, ThreadPoolExecutor, as_completed, wait
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable
@@ -14,7 +14,6 @@ from .asset_bundle import AssetBundle
 from .asset_inventory import AssetInventory, INVENTORY_FILENAME
 from .bundle_content_index import BundleContentIndex, BundleContentProfile, BundleContentSummary
 from .config import (
-    APP_ROOT,
     Config,
     DownloadMode,
     HAS_UNITYPY,
@@ -44,9 +43,6 @@ from .metadata_unity_links import (
     build_metadata_unity_link_rows,
     collect_metadata_japanese_texts,
 )
-
-FAILED_TASKS_PATH = APP_ROOT / "failed_tasks.json"
-
 
 
 def _metadata_manifest_kind(manifest: object) -> str:
@@ -152,6 +148,66 @@ def _bundle_identity(bundle: AssetBundle) -> str:
 
 
 
+_FAILED_TASKS_LOCK = threading.RLock()
+
+
+def _failed_record_identity(
+    record: dict[str, Any],
+) -> tuple[str, str, str, str, str, str, bool, str]:
+    """Stable identity includes source, stage, and the exact conversion scope."""
+    target = str(record.get("local_path") or record.get("raw_path") or "")
+    return (
+        str(record.get("source", "cdn") or "cdn").casefold(),
+        str(record.get("kind", "") or "").casefold(),
+        target.replace("\\", "/").casefold(),
+        str(record.get("hash", "") or "").casefold(),
+        str(record.get("failure_stage", "download") or "download").casefold(),
+        str(record.get("file_filter", "") or ""),
+        bool(record.get("literal", False)),
+        str(record.get("asset_content_profile", BundleContentProfile.ALL.value)),
+    )
+
+
+def _conversion_enabled_for_kind(kind: str, settings: RuntimeSettings) -> bool:
+    if kind == "asset_bundle":
+        return settings.should_extract_unity
+    if kind == "sound":
+        return settings.should_convert_audio
+    if kind == "movie":
+        return settings.should_convert_video
+    return False
+
+
+def _failed_record_for_target(
+    kind: str,
+    item: AssetBundle | SoundFile | MovieFile,
+    *,
+    failure_stage: str,
+    error: str,
+    file_filter: str,
+    literal: bool,
+    content_profile: str,
+    source: str = "cdn",
+) -> dict[str, Any]:
+    raw_path = (
+        item.raw_path if isinstance(item, AssetBundle) else item._path.as_posix()
+    )
+    return {
+        "source": source,
+        "failure_stage": failure_stage,
+        "kind": kind,
+        "raw_path": raw_path,
+        "hash": item.hash,
+        "size": item.size,
+        "name": item.name,
+        "file_filter": file_filter,
+        "literal": literal,
+        "asset_content_profile": content_profile,
+        "error": error,
+    }
+
+
+
 def _inspect_bundle_content_worker(
     payload: tuple[str, str, str, str, int, str, int | None]
 ) -> tuple[BundleContentSummary, list[dict[str, object]]]:
@@ -221,17 +277,20 @@ def _convert_target_worker(
                 skipped += 1
             else:
                 bundle = AssetBundle.from_local(path, base_dir=Path(base_dir))
-                extracted, ignored, failures = bundle.extract_matching(
-                    file_filter,
-                    literal=literal,
-                    settings=settings,
-                    content_profile=content_profile,
-                    on_log=on_log,
-                )
-                converted += extracted
-                skipped += ignored
-                errors.extend(failures)
-                bundle.release()
+                try:
+                    extracted, ignored, failures = bundle.extract_matching(
+                        file_filter,
+                        literal=literal,
+                        settings=settings,
+                        content_profile=content_profile,
+                        on_log=on_log,
+                    )
+                    converted += extracted
+                    skipped += ignored
+                    errors.extend(failures)
+                finally:
+                    # UnityPy resources must be released even when extraction fails.
+                    bundle.release()
         elif kind == "sound":
             status = SoundFile.from_local(path).convert(settings=settings, on_log=on_log)
             if status == "converted":
@@ -1480,55 +1539,106 @@ class Dataminer:
         callbacks: DatamineCallbacks | None = None,
         cancel_event: threading.Event | None = None,
     ) -> DatamineSummary:
-        """Re-run only the tasks saved in failed_tasks.json from a previous session."""
+        """Retry persisted CDN and local conversion failures with their saved filters."""
         active = settings or self._settings
         records = self.load_failed_records()
         if not records:
             _emit_log(callbacks, "info", "No failed files were found in failed_tasks.json.")
             return DatamineSummary()
 
-        base_dir = active.resolve_output_dir()
-        bundles: list[AssetBundle] = []
-        sounds: list[SoundFile] = []
-        movies: list[MovieFile] = []
-        file_filter = ""
-        literal = False
-        content_profile = str(
-            records[0].get(
-                "asset_content_profile", active.asset_content_profile
+        aggregate = DatamineSummary()
+
+        def merge_summary(part: DatamineSummary) -> None:
+            for name in (
+                "total_targets",
+                "downloaded",
+                "skipped",
+                "failed_downloads",
+                "converted",
+                "skipped_convert",
+                "failed_converts",
+                "excluded_targets",
+                "content_filtered_bundles",
+                "content_indexed_bundles",
+                "content_scan_failures",
+                "unknown_content_skipped",
+                "asset_inventory_indexed_bundles",
+                "asset_inventory_indexed_objects",
+                "asset_inventory_failures",
+            ):
+                setattr(
+                    aggregate,
+                    name,
+                    int(getattr(aggregate, name)) + int(getattr(part, name)),
+                )
+            aggregate.errors.extend(part.errors)
+            aggregate.cancelled = aggregate.cancelled or part.cancelled
+
+        local_groups: dict[tuple[str, bool, str], list[Path]] = {}
+        cdn_groups: dict[tuple[str, bool, str], list[dict[str, Any]]] = {}
+        for record in records:
+            scope = (
+                str(record.get("file_filter", "") or ""),
+                bool(record.get("literal", False)),
+                str(record.get("asset_content_profile", active.asset_content_profile)),
             )
-        )
+            if str(record.get("source", "cdn")).casefold() == "local":
+                raw_path = str(record.get("local_path") or record.get("raw_path") or "")
+                if raw_path:
+                    local_groups.setdefault(scope, []).append(Path(raw_path))
+            else:
+                cdn_groups.setdefault(scope, []).append(record)
 
-        for rec in records:
-            kind = rec.get("kind")
-            raw_path = rec.get("raw_path", "")
-            hash_ = rec.get("hash", "")
-            size = int(rec.get("size", 0))
-            if not file_filter and rec.get("file_filter"):
-                file_filter = str(rec["file_filter"])
-            if rec.get("literal"):
-                literal = True
+        for (file_filter, literal, content_profile), paths in local_groups.items():
+            if cancel_event is not None and cancel_event.is_set():
+                aggregate.cancelled = True
+                return aggregate
+            group_settings = replace(active, asset_content_profile=content_profile)
+            part = self.convert_local_files(
+                paths,
+                file_filter=file_filter,
+                literal=literal,
+                settings=group_settings,
+                callbacks=callbacks,
+                cancel_event=cancel_event,
+            )
+            merge_summary(part)
 
-            if kind == "asset_bundle":
-                bundles.append(AssetBundle(raw_path, hash_, size, base_dir=base_dir))
-            elif kind == "sound":
-                sounds.append(SoundFile(raw_path, hash_, size, base_dir=base_dir))
-            elif kind == "movie":
-                movies.append(MovieFile(raw_path, hash_, size, base_dir=base_dir))
+        for (file_filter, literal, content_profile), group in cdn_groups.items():
+            if cancel_event is not None and cancel_event.is_set():
+                aggregate.cancelled = True
+                return aggregate
+            base_dir = active.resolve_output_dir()
+            bundles: list[AssetBundle] = []
+            sounds: list[SoundFile] = []
+            movies: list[MovieFile] = []
+            for record in group:
+                kind = record.get("kind")
+                raw_path = record.get("raw_path", "")
+                hash_ = record.get("hash", "")
+                size = int(record.get("size", 0))
+                if kind == "asset_bundle":
+                    bundles.append(AssetBundle(raw_path, hash_, size, base_dir=base_dir))
+                elif kind == "sound":
+                    sounds.append(SoundFile(raw_path, hash_, size, base_dir=base_dir))
+                elif kind == "movie":
+                    movies.append(MovieFile(raw_path, hash_, size, base_dir=base_dir))
 
-        workers = 1 if Config.disable_multiprocessing else max(1, active.max_workers)
-        return self._run_pipeline(
-            bundles=bundles,
-            sounds=sounds,
-            movies=movies,
-            file_filter=file_filter,
-            literal=literal,
-            settings=active,
-            workers=workers,
-            content_profile=content_profile,
-            callbacks=callbacks,
-            cancel_event=cancel_event,
-        )
+            workers = 1 if Config.disable_multiprocessing else max(1, active.max_workers)
+            part = self._run_pipeline(
+                bundles=bundles,
+                sounds=sounds,
+                movies=movies,
+                file_filter=file_filter,
+                literal=literal,
+                settings=active,
+                workers=workers,
+                content_profile=content_profile,
+                callbacks=callbacks,
+                cancel_event=cancel_event,
+            )
+            merge_summary(part)
+        return aggregate
 
     @staticmethod
     def convert_local_files(
@@ -1598,6 +1708,8 @@ class Dataminer:
         ]
 
         completed = 0
+        local_failed_records: list[dict[str, Any]] = []
+        resolved_local_records: list[dict[str, Any]] = []
         try:
             for index, result, error in _iter_worker_results(
                 _convert_target_worker,
@@ -1607,24 +1719,44 @@ class Dataminer:
             ):
                 completed += 1
                 file_path = discovered[index]
+                kind = jobs[index][0]
+                worker_errors: list[str] = []
                 if error is not None:
-                    summary.failed_converts += 1
-                    err_msg = (
+                    worker_errors.append(
                         f"Conversion worker failed for {file_path.name}: "
                         f"{type(error).__name__}: {error}"
                     )
-                    summary.errors.append(err_msg)
-                    _emit_log(callbacks, "error", f"[CONV-FAIL] {err_msg}")
                 else:
                     summary.converted += int(result["converted"])
                     summary.skipped_convert += int(result["skipped"])
                     for level, message in result["logs"]:
                         _emit_log(callbacks, level, message)
-                    if result["errors"]:
-                        summary.failed_converts += len(result["errors"])
-                        summary.errors.extend(result["errors"])
-                        for err_msg in result["errors"]:
-                            _emit_log(callbacks, "error", f"[CONV-FAIL] {err_msg}")
+                    worker_errors.extend(str(value) for value in result["errors"] or ())
+
+                if worker_errors:
+                    summary.failed_converts += len(worker_errors)
+                    summary.errors.extend(worker_errors)
+                    for err_msg in worker_errors:
+                        _emit_log(callbacks, "error", f"[CONV-FAIL] {err_msg}")
+
+                if _conversion_enabled_for_kind(kind, active):
+                    record = {
+                        "source": "local",
+                        "failure_stage": "conversion",
+                        "kind": kind,
+                        "raw_path": str(file_path.resolve()),
+                        "local_path": str(file_path.resolve()),
+                        "hash": "",
+                        "size": file_path.stat().st_size if file_path.is_file() else 0,
+                        "name": file_path.name,
+                        "file_filter": file_filter,
+                        "literal": literal,
+                        "asset_content_profile": active.asset_content_profile,
+                    }
+                    if worker_errors:
+                        local_failed_records.append({**record, "error": "; ".join(worker_errors)})
+                    else:
+                        resolved_local_records.append(record)
 
                 _emit_progress(
                     callbacks, "convert", completed, len(discovered), file_path.name, summary
@@ -1639,6 +1771,10 @@ class Dataminer:
             summary.cancelled = True
             _emit_log(callbacks, "warn", "Conversion cancelled; active files were allowed to finish safely.")
 
+        self._save_failed_records(
+            local_failed_records,
+            resolved_records=resolved_local_records,
+        )
         _emit_stage(callbacks, "Cancelled." if summary.cancelled else "Completed.")
         return summary
 
@@ -1931,6 +2067,23 @@ class Dataminer:
             f"(mode={settings.mode.value}, workers={workers})...",
         )
         done = 0
+        resolved_download_records: list[dict[str, Any]] = []
+
+        def _resolve_download_failure(
+            kind: str, item: AssetBundle | SoundFile | MovieFile
+        ) -> None:
+            resolved_download_records.append(
+                _failed_record_for_target(
+                    kind,
+                    item,
+                    failure_stage="download",
+                    error="",
+                    file_filter=file_filter,
+                    literal=literal,
+                    content_profile=content_profile,
+                )
+            )
+
         try:
             if workers == 1:
                 for kind, item in targets:
@@ -1940,6 +2093,8 @@ class Dataminer:
                     k, obj, status, msg = _download_item(kind, item)
                     if status == "downloaded" and isinstance(obj, AssetBundle):
                         newly_downloaded_bundles.add(_bundle_identity(obj))
+                    if status in {"downloaded", "skipped"}:
+                        _resolve_download_failure(k, obj)
                     done += 1
                     self._handle_download_result(
                         done,
@@ -1957,31 +2112,66 @@ class Dataminer:
                         content_profile,
                     )
             else:
+                # Bound queued futures instead of submitting every manifest entry.
+                # This keeps scheduler memory proportional to worker count.
                 with ThreadPoolExecutor(max_workers=workers) as pool:
-                    future_map = {
-                        pool.submit(_download_item, kind, item): (kind, item)
-                        for kind, item in targets
-                    }
-                    for fut in as_completed(future_map):
-                        k, obj, status, msg = fut.result()
-                        if status == "downloaded" and isinstance(obj, AssetBundle):
-                            newly_downloaded_bundles.add(_bundle_identity(obj))
-                        done += 1
-                        self._handle_download_result(
-                            done,
-                            summary.total_targets,
-                            k,
-                            obj,
-                            status,
-                            msg,
-                            file_filter,
-                            literal,
-                            summary,
-                            ready_targets,
-                            failed_records,
-                            callbacks,
-                            content_profile,
+                    pending: dict[Any, tuple[str, AssetBundle | SoundFile | MovieFile]] = {}
+                    next_index = 0
+                    pending_limit = max(workers, workers * 2)
+                    while pending or next_index < len(targets):
+                        if dl.is_cancelled:
+                            summary.cancelled = True
+                            for future in tuple(pending):
+                                future.cancel()
+
+                        while (
+                            not dl.is_cancelled
+                            and next_index < len(targets)
+                            and len(pending) < pending_limit
+                        ):
+                            kind, item = targets[next_index]
+                            future = pool.submit(_download_item, kind, item)
+                            pending[future] = (kind, item)
+                            next_index += 1
+
+                        if not pending:
+                            break
+
+                        completed, _ = wait(
+                            tuple(pending),
+                            timeout=0.2,
+                            return_when=FIRST_COMPLETED,
                         )
+                        for future in completed:
+                            original_kind, original_item = pending.pop(future)
+                            if future.cancelled():
+                                continue
+                            try:
+                                k, obj, status, msg = future.result()
+                            except Exception as exc:
+                                k, obj = original_kind, original_item
+                                status = "failed"
+                                msg = f"{type(exc).__name__}: {exc}"
+                            if status == "downloaded" and isinstance(obj, AssetBundle):
+                                newly_downloaded_bundles.add(_bundle_identity(obj))
+                            if status in {"downloaded", "skipped"}:
+                                _resolve_download_failure(k, obj)
+                            done += 1
+                            self._handle_download_result(
+                                done,
+                                summary.total_targets,
+                                k,
+                                obj,
+                                status,
+                                msg,
+                                file_filter,
+                                literal,
+                                summary,
+                                ready_targets,
+                                failed_records,
+                                callbacks,
+                                content_profile,
+                            )
         except KeyboardInterrupt:
             dl.cancel()
             summary.cancelled = True
@@ -1992,7 +2182,10 @@ class Dataminer:
             )
         finally:
             dl.close()
-            self._save_failed_records(failed_records)
+            self._save_failed_records(
+                failed_records,
+                resolved_records=resolved_download_records,
+            )
 
         if summary.cancelled or (cancel_event is not None and cancel_event.is_set()):
             summary.cancelled = True
@@ -2330,6 +2523,8 @@ class Dataminer:
             for kind, item in ready_targets
         ]
         completed = 0
+        conversion_failed_records: list[dict[str, Any]] = []
+        resolved_conversion_records: list[dict[str, Any]] = []
         try:
             for index, result, error in _iter_worker_results(
                 _convert_target_worker,
@@ -2339,24 +2534,47 @@ class Dataminer:
             ):
                 completed += 1
                 kind, item = ready_targets[index]
+                worker_errors: list[str] = []
                 if error is not None:
-                    summary.failed_converts += 1
-                    err_msg = (
+                    worker_errors.append(
                         f"Conversion worker failed for {item.name}: "
                         f"{type(error).__name__}: {error}"
                     )
-                    summary.errors.append(err_msg)
-                    _emit_log(callbacks, "error", f"  [CONV-FAIL] {err_msg}")
                 else:
                     summary.converted += int(result["converted"])
                     summary.skipped_convert += int(result["skipped"])
                     for level, message in result["logs"]:
                         _emit_log(callbacks, level, message)
-                    if result["errors"]:
-                        summary.failed_converts += len(result["errors"])
-                        summary.errors.extend(result["errors"])
-                        for err_msg in result["errors"]:
-                            _emit_log(callbacks, "error", f"  [CONV-FAIL] {err_msg}")
+                    worker_errors.extend(str(value) for value in result["errors"] or ())
+
+                if worker_errors:
+                    summary.failed_converts += len(worker_errors)
+                    summary.errors.extend(worker_errors)
+                    for err_msg in worker_errors:
+                        _emit_log(callbacks, "error", f"  [CONV-FAIL] {err_msg}")
+                    conversion_failed_records.append(
+                        _failed_record_for_target(
+                            kind,
+                            item,
+                            failure_stage="conversion",
+                            error="; ".join(worker_errors),
+                            file_filter=file_filter,
+                            literal=literal,
+                            content_profile=content_profile,
+                        )
+                    )
+                elif _conversion_enabled_for_kind(kind, settings):
+                    resolved_conversion_records.append(
+                        _failed_record_for_target(
+                            kind,
+                            item,
+                            failure_stage="conversion",
+                            error="",
+                            file_filter=file_filter,
+                            literal=literal,
+                            content_profile=content_profile,
+                        )
+                    )
 
                 _emit_progress(
                     callbacks, "convert", completed, total_conv, item.name, summary
@@ -2366,6 +2584,11 @@ class Dataminer:
         except KeyboardInterrupt:
             summary.cancelled = True
             _emit_log(callbacks, "warn", "[!] Conversion cancelled by user (Ctrl+C).")
+        finally:
+            self._save_failed_records(
+                conversion_failed_records,
+                resolved_records=resolved_conversion_records,
+            )
 
         if cancel_event is not None and cancel_event.is_set():
             summary.cancelled = True
@@ -2421,6 +2644,8 @@ class Dataminer:
             )
             failed_records.append(
                 {
+                    "source": "cdn",
+                    "failure_stage": "download",
                     "kind": kind,
                     "raw_path": raw_path,
                     "hash": obj.hash,
@@ -2435,33 +2660,62 @@ class Dataminer:
         _emit_progress(callbacks, "download", done, total, obj.name, summary)
 
     @staticmethod
-    def _save_failed_records(records: list[dict[str, Any]]) -> None:
+    def _save_failed_records(
+        records: list[dict[str, Any]],
+        *,
+        resolved_records: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
+    ) -> None:
+        """Merge failures; remove only the exact source/stage keys proven resolved."""
         path = runtime_state_path("failed_tasks.json")
-        if records:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(
-                json.dumps(records, indent=2, ensure_ascii=False),
-                encoding="utf-8",
-            )
-        elif path.exists():
-            path.unlink()
+        with _FAILED_TASKS_LOCK:
+            existing = Dataminer.load_failed_records()
+            resolved_keys = {
+                _failed_record_identity(record) for record in resolved_records
+            }
+            merged = {
+                _failed_record_identity(record): record
+                for record in existing
+                if _failed_record_identity(record) not in resolved_keys
+            }
+            for record in records:
+                merged[_failed_record_identity(record)] = dict(record)
+
+            if merged:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                temporary = path.with_name(
+                    f".{path.name}.{threading.get_ident()}.tmp"
+                )
+                try:
+                    temporary.write_text(
+                        json.dumps(list(merged.values()), indent=2, ensure_ascii=False),
+                        encoding="utf-8",
+                    )
+                    temporary.replace(path)
+                finally:
+                    temporary.unlink(missing_ok=True)
+            elif path.exists():
+                path.unlink()
 
     @staticmethod
     def load_failed_records() -> list[dict[str, Any]]:
         path = runtime_state_path("failed_tasks.json")
-        if not path.exists():
-            return []
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            return data if isinstance(data, list) else []
-        except (OSError, json.JSONDecodeError):
-            return []
+        with _FAILED_TASKS_LOCK:
+            if not path.exists():
+                return []
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                return [
+                    item for item in data if isinstance(item, dict)
+                ] if isinstance(data, list) else []
+            except (OSError, json.JSONDecodeError):
+                return []
 
     @staticmethod
     def clear_failed_records() -> None:
         path = runtime_state_path("failed_tasks.json")
-        if path.exists():
-            path.unlink()
+        with _FAILED_TASKS_LOCK:
+            if path.exists():
+                path.unlink()
 
     def get_skel(
         self,
