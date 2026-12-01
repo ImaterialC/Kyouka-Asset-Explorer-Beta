@@ -1331,7 +1331,7 @@ class KyoukaAssetExplorerApp:
         preview_y_scroll.grid(row=1, column=1, sticky="ns")
         preview_x_scroll.grid(row=2, column=0, sticky="ew")
         self._preview_tooltip = HoverTooltip(
-            self.preview_summary_var._root if False else self.preview_tree,
+            self.preview_tree,
             lambda _event: (
                 "This table lists every target returned by the current preview. "
                 "No sample-only or first-N truncation is applied."
@@ -2010,24 +2010,13 @@ class KyoukaAssetExplorerApp:
         tab = ttk.Frame(self.notebook, padding=10)
         self.notebook.add(tab, text="Metadata")
         tab.columnconfigure(0, weight=1)
-        tab.rowconfigure(2, weight=1)
+        tab.rowconfigure(1, weight=1)
 
         intro = ttk.LabelFrame(tab, text="Master Database — Metadata Explorer", padding=10)
         intro.grid(row=0, column=0, sticky="ew")
         intro.columnconfigure(1, weight=1)
-        ttk.Label(
-            intro,
-            text=(
-                "Search game text and metadata stored in master.db. Results show the source table "
-                "and every field from the matching row."
-            ),
-            style="Card.TLabel",
-            wraplength=900,
-            justify="left",
-        ).grid(row=0, column=0, columnspan=5, sticky="w", pady=(0, 8))
-
         db_source_bar = ttk.Frame(intro, style="Card.TFrame")
-        db_source_bar.grid(row=1, column=0, columnspan=5, sticky="ew", pady=(0, 8))
+        db_source_bar.grid(row=0, column=0, columnspan=5, sticky="ew", pady=(0, 6))
         db_source_bar.columnconfigure(0, weight=1)
         self.master_db_status_var = tk.StringVar(
             value="Checking local Master DB state..."
@@ -2106,7 +2095,7 @@ class KyoukaAssetExplorerApp:
         )
 
         actions = ttk.Frame(intro, style="Card.TFrame")
-        actions.grid(row=1, column=2, rowspan=2, sticky="e")
+        actions.grid(row=3, column=0, columnspan=3, sticky="w", pady=(6, 0))
         self.btn_metadata_search = ttk.Button(
             actions,
             text="Search Metadata",
@@ -2116,19 +2105,19 @@ class KyoukaAssetExplorerApp:
         self.btn_metadata_search.pack(side="left", padx=(0, 6))
         self.btn_metadata_audit = ttk.Button(
             actions,
-            text="Audit",
+            text="Audit Tables",
             command=self._start_metadata_audit,
         )
         self.btn_metadata_audit.pack(side="left", padx=(0, 6))
         self.btn_metadata_inventory = ttk.Button(
             actions,
-            text="All Tables",
+            text="All DB Tables",
             command=self._start_metadata_inventory,
         )
         self.btn_metadata_inventory.pack(side="left", padx=(0, 6))
         self.btn_metadata_comment_fields = ttk.Button(
             actions,
-            text="Comment Fields",
+            text="Find Comment Fields",
             command=self._start_metadata_comment_inventory,
         )
         self.btn_metadata_comment_fields.pack(side="left")
@@ -2150,20 +2139,9 @@ class KyoukaAssetExplorerApp:
             ),
         )
 
-        secondary_actions = ttk.Frame(intro, style="Card.TFrame")
-        secondary_actions.grid(row=3, column=0, columnspan=3, sticky="w", pady=(7, 0))
-        self.btn_metadata_audit.pack_forget()
-        self.btn_metadata_inventory.pack_forget()
-        self.btn_metadata_comment_fields.pack_forget()
-        self.btn_metadata_audit.configure(text="Audit Expected Tables")
-        self.btn_metadata_inventory.configure(text="All DB Tables")
-        self.btn_metadata_comment_fields.configure(text="Find Comment Fields")
-        self.btn_metadata_audit.pack(in_=secondary_actions, side="left", padx=(0, 6))
-        self.btn_metadata_inventory.pack(in_=secondary_actions, side="left", padx=(0, 6))
-        self.btn_metadata_comment_fields.pack(in_=secondary_actions, side="left")
-
         skill_level_bar = ttk.Frame(intro, style="Card.TFrame")
         skill_level_bar.grid(row=4, column=0, columnspan=3, sticky="w", pady=(6, 0))
+        self.metadata_skill_level_bar = skill_level_bar
         ttk.Label(skill_level_bar, text="Skill Level:", style="Card.TLabel").pack(side="left")
         self.metadata_skill_level_var = tk.StringVar(value="1")
         self.metadata_skill_level_spinbox = ttk.Spinbox(
@@ -2186,7 +2164,7 @@ class KyoukaAssetExplorerApp:
         skill_level_bar.grid_remove()
 
         body = ttk.Frame(tab)
-        body.grid(row=2, column=0, sticky="nsew", pady=(10, 0))
+        body.grid(row=1, column=0, sticky="nsew", pady=(8, 0))
         body.columnconfigure(0, weight=3)
         body.columnconfigure(1, weight=2)
         body.rowconfigure(0, weight=1)
@@ -2451,6 +2429,15 @@ class KyoukaAssetExplorerApp:
                 )
 
         self._run_in_background(_task, on_done=_done)
+
+    def _on_metadata_category_changed(self) -> None:
+        """Show the skill-level control only when the selected category uses it."""
+        if not hasattr(self, "metadata_skill_level_bar"):
+            return
+        if self.metadata_category_var.get() == "Unit skills":
+            self.metadata_skill_level_bar.grid()
+        else:
+            self.metadata_skill_level_bar.grid_remove()
 
     def _export_metadata_results(self) -> None:
         """Export the currently displayed master.db search results without CDN access."""
