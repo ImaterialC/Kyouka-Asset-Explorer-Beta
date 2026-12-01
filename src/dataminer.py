@@ -33,7 +33,12 @@ from .files.file_container import (
 from .manifests import AssetManifest, Manifest, MovieManifest, SoundManifest
 from .mdb import MDB
 from .metadata_catalog import MetadataCatalog
-from .metadata_asset_links import MetadataAssetMatch, build_exact_regex, iter_manifest_asset_matches
+from .metadata_asset_links import (
+    MetadataAssetMatch,
+    MetadataAssetQuery,
+    build_exact_regex,
+    iter_manifest_asset_matches,
+)
 
 FAILED_TASKS_PATH = APP_ROOT / "failed_tasks.json"
 
@@ -446,10 +451,50 @@ class Dataminer:
         query_evidence: str = "",
         allowed_kinds: tuple[str, ...] | None = None,
     ) -> list[MetadataAssetMatch]:
-        """Search actual manifest filenames; this reads indexes but downloads no game assets."""
-        needle = str(query or '').strip()
+        """Compatibility wrapper for a single typed CDN filename lookup."""
+        needle = str(query or "").strip()
         if not needle:
-            raise ValueError('Enter a Unit, Story, Skill, or other metadata ID first.')
+            raise ValueError("Enter a Unit, Story, Skill, or other metadata ID first.")
+        kinds = (
+            tuple(str(value) for value in allowed_kinds)
+            if allowed_kinds is not None
+            else ("asset_bundle", "sound", "movie")
+        )
+        return self.find_cdn_asset_queries(
+            (
+                MetadataAssetQuery(
+                    value=needle,
+                    role=query_role,
+                    manifest_kinds=kinds,
+                    evidence=query_evidence,
+                ),
+            ),
+            limit=limit,
+            settings=settings,
+            callbacks=callbacks,
+            cancel_event=cancel_event,
+        )
+
+    def find_cdn_asset_queries(
+        self,
+        queries: tuple[MetadataAssetQuery, ...] | list[MetadataAssetQuery],
+        *,
+        limit: int = 500,
+        settings: RuntimeSettings | None = None,
+        callbacks: DatamineCallbacks | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> list[MetadataAssetMatch]:
+        """Search multiple typed DB identifiers against the CDN manifests in one pass.
+
+        Each match retains the exact query value, semantic role, and DB relationship
+        explanation. Duplicate manifest entries are merged without losing provenance.
+        """
+        active_queries = tuple(
+            query for query in queries if str(getattr(query, "value", "")).strip()
+        )
+        if not active_queries:
+            raise ValueError("At least one typed metadata identifier is required.")
+
         active = settings or self._settings
         active_limit = max(1, int(limit))
         dl = RobustDownloader(
@@ -458,14 +503,14 @@ class Dataminer:
             on_log=callbacks.on_log if callbacks else None,
         )
         try:
-            _emit_stage(callbacks, 'Loading CDN manifests for metadata cross-reference...')
+            _emit_stage(callbacks, "Loading CDN manifests for metadata cross-reference...")
             manifests = self.get_manifests(
-                '',
+                "",
                 downloader=dl,
                 mode=DownloadMode.SKIP,
                 base_dir=active.resolve_output_dir(),
-            )            # The sound manifest is checked first so a broad Unit ID search
-            # cannot consume the result cap before homescreen/Guildhouse audio appears.
+            )
+            # Preserve deterministic ordering while loading/parsing the manifests only once.
             manifests.sort(
                 key=lambda item: (
                     0 if isinstance(item, SoundManifest)
@@ -473,276 +518,103 @@ class Dataminer:
                     else 1
                 )
             )
-            if allowed_kinds is not None:
-                accepted_kinds = {str(value) for value in allowed_kinds}
-                manifests = [
-                    manifest
-                    for manifest in manifests
-                    if (
+
+            results: dict[
+                tuple[str, str, str, str, str], MetadataAssetMatch
+            ] = {}
+            for query_index, query in enumerate(active_queries, start=1):
+                if cancel_event is not None and cancel_event.is_set():
+                    break
+                needle = str(query.value).strip()
+                allowed = set(query.manifest_kinds)
+                if not allowed:
+                    continue
+
+                for manifest_index, manifest in enumerate(manifests, start=1):
+                    if cancel_event is not None and cancel_event.is_set():
+                        break
+                    kind = (
                         "sound" if isinstance(manifest, SoundManifest)
                         else "movie" if isinstance(manifest, MovieManifest)
                         else "asset_bundle" if isinstance(manifest, Manifest)
                         else ""
-                    ) in accepted_kinds
-                ]
-            results: list[MetadataAssetMatch] = []
-            total = len(manifests)
-            for index, manifest in enumerate(manifests, start=1):
-                if cancel_event is not None and cancel_event.is_set():
-                    break
-                _emit_stage(callbacks, f'Searching manifest {index}/{total}: {manifest.name}')
-                try:
-                    found = iter_manifest_asset_matches(
-                        (manifest,),
-                        needle,
-                        limit=max(1, active_limit - len(results)),
-                        query_role=query_role,
-                        query_evidence=query_evidence,
-                        allowed_kinds=allowed_kinds,
                     )
-                    results.extend(found)
-                except DownloadCancelledError:
-                    break
-                except Exception as exc:
-                    _emit_log(callbacks, 'warn', f'Could not search manifest {manifest.name}: {exc}')
+                    if kind not in allowed:
+                        continue
+
+                    _emit_stage(
+                        callbacks,
+                        f"Searching CDN query {query_index}/{len(active_queries)} "
+                        f"({query.role}={needle}) in manifest {manifest_index}/{len(manifests)}: "
+                        f"{manifest.name}",
+                    )
+                    try:
+                        found = iter_manifest_asset_matches(
+                            (manifest,),
+                            needle,
+                            limit=active_limit,
+                            query_role=query.role,
+                            query_evidence=query.evidence,
+                            allowed_kinds=query.manifest_kinds,
+                        )
+                    except DownloadCancelledError:
+                        break
+                    except Exception as exc:
+                        _emit_log(
+                            callbacks,
+                            "warn",
+                            f"Could not search manifest {manifest.name} for "
+                            f"{query.role}={needle}: {exc}",
+                        )
+                        continue
+
+                    for match in found:
+                        key = (
+                            match.manifest_name,
+                            match.asset_name,
+                            match.kind,
+                            match.path,
+                            match.hash,
+                        )
+                        existing = results.get(key)
+                        if existing is None:
+                            results[key] = match
+                            continue
+                        provenance = list(
+                            zip(
+                                existing.matched_queries,
+                                existing.match_roles,
+                                existing.match_evidence,
+                            )
+                        )
+                        for record in zip(
+                            match.matched_queries,
+                            match.match_roles,
+                            match.match_evidence,
+                        ):
+                            if record not in provenance:
+                                provenance.append(record)
+                        results[key] = replace(
+                            existing,
+                            matched_queries=tuple(item[0] for item in provenance),
+                            match_roles=tuple(item[1] for item in provenance),
+                            match_evidence=tuple(item[2] for item in provenance),
+                        )
+
+                    if len(results) >= active_limit:
+                        _emit_log(
+                            callbacks,
+                            "warn",
+                            f"CDN search reached the {active_limit}-match display limit; "
+                            "narrow the metadata search.",
+                        )
+                        break
                 if len(results) >= active_limit:
-                    _emit_log(
-                        callbacks, 'warn',
-                        f'CDN search reached the {active_limit}-match display limit; narrow the identifier.',
-                    )
                     break
-            return results
+
+            return list(results.values())
         finally:
             dl.close()
-
-    def find_indexed_unity_objects(
-        self,
-        queries: list[str] | tuple[str, ...],
-        *,
-        limit: int = 250,
-        settings: RuntimeSettings | None = None,
-    ) -> list[dict[str, object]] | None:
-        """Search the local Unity object inventory for DB-derived identifier candidates.
-
-        Returns None when no inventory has been generated yet, and an empty list
-        when an existing inventory contains no matching names/paths. These are
-        literal substring hits, not proof of a semantic DB-to-object relationship.
-        """
-        active = settings or self._settings
-        inventory_path = active.resolve_output_dir() / INVENTORY_FILENAME
-        if not inventory_path.is_file():
-            return None
-
-        search_queries = tuple(dict.fromkeys(
-            str(value).strip() for value in queries if str(value).strip()
-        ))
-        if not search_queries:
-            return []
-
-        active_limit = max(1, min(1000, int(limit)))
-        per_query_limit = max(1, active_limit // len(search_queries))
-        inventory = AssetInventory(inventory_path)
-        found: dict[tuple[str, str, str, str, int, str], dict[str, object]] = {}
-
-        for query in search_queries:
-            for row in inventory.search_objects(query, limit=per_query_limit):
-                identity = (
-                    str(row.get("truth_version", "")),
-                    str(row.get("manifest_name", "")),
-                    str(row.get("raw_path", "")),
-                    str(row.get("content_hash", "")),
-                    int(row.get("path_id", 0) or 0),
-                    str(row.get("object_type", "")),
-                )
-                existing = found.get(identity)
-                if existing is None:
-                    candidate = dict(row)
-                    candidate["matched_queries"] = [query]
-                    found[identity] = candidate
-                else:
-                    matched = existing.get("matched_queries")
-                    if isinstance(matched, list) and query not in matched:
-                        matched.append(query)
-                if len(found) >= active_limit:
-                    break
-            if len(found) >= active_limit:
-                break
-
-        return sorted(
-            found.values(),
-            key=lambda row: (
-                str(row.get("original_name", "")).casefold(),
-                str(row.get("raw_path", "")).casefold(),
-                int(row.get("path_id", 0) or 0),
-            ),
-        )
-
-    def download_cdn_assets(
-        self,
-        matches: list[MetadataAssetMatch],
-        *,
-        settings: RuntimeSettings | None = None,
-        callbacks: DatamineCallbacks | None = None,
-        cancel_event: threading.Event | None = None,
-    ) -> DatamineSummary:
-        """Download only the exact manifest entries selected in the metadata UI.
-
-        Resolve each item by manifest, exposed filename, relative CDN path, size,
-        and hash before starting any downloads. Filename-only filters can select
-        multiple AssetBundles when their displayed names collide across folders.
-        """
-        if not matches:
-            raise ValueError('Select at least one CDN asset match to download.')
-
-        active = settings or self._settings
-        manifest_filter = build_exact_regex(match.manifest_name for match in matches)
-        downloader = RobustDownloader(
-            active,
-            cancel_event=cancel_event,
-            on_log=callbacks.on_log if callbacks else None,
-        )
-        try:
-            manifests = self.get_manifests(
-                manifest_filter,
-                downloader=downloader,
-                mode=DownloadMode.SKIP,
-                base_dir=active.resolve_output_dir(),
-            )
-            manifest_by_name = {str(item.name): item for item in manifests}
-            if cancel_event is not None and cancel_event.is_set():
-                return DatamineSummary(cancelled=True)
-
-            bundles: list[AssetBundle] = []
-            sounds: list[SoundFile] = []
-            movies: list[MovieFile] = []
-            seen: set[tuple[str, str, str, str]] = set()
-
-            expected_classes = {
-                "asset_bundle": "AssetBundle",
-                "sound": "SoundFile",
-                "movie": "MovieFile",
-            }
-
-            for match in matches:
-                if cancel_event is not None and cancel_event.is_set():
-                    return DatamineSummary(cancelled=True)
-                manifest = manifest_by_name.get(match.manifest_name)
-                if manifest is None:
-                    raise ValueError(
-                        f"Manifest '{match.manifest_name}' is no longer available. "
-                        "Reload the metadata CDN search and try again."
-                    )
-                if type(manifest).__name__ != {
-                    "asset_bundle": "Manifest",
-                    "sound": "SoundManifest",
-                    "movie": "MovieManifest",
-                }.get(match.kind):
-                    raise ValueError(
-                        f"Manifest type changed for '{match.manifest_name}'. "
-                        "Reload the metadata CDN search and try again."
-                    )
-
-                candidates = []
-                for item in manifest.get_files(""):
-                    if str(getattr(item, "name", "")) != match.asset_name:
-                        continue
-                    item_size = max(0, int(getattr(item, "size", 0) or 0))
-                    if match.size and item_size != match.size:
-                        continue
-                    item_hash = str(getattr(item, "hash", "") or "")
-                    if match.hash and item_hash != match.hash:
-                        continue
-
-                    item_path_obj = Path(getattr(item, "path", ""))
-                    base_dir = getattr(manifest, "_base_dir", None)
-                    try:
-                        relative_path = (
-                            item_path_obj.relative_to(Path(base_dir)).as_posix()
-                            if base_dir is not None
-                            else item_path_obj.as_posix()
-                        )
-                    except ValueError:
-                        relative_path = item_path_obj.as_posix()
-                    expected_path = str(match.path or "").replace("\\", "/")
-                    actual_path = (
-                        item_path_obj.as_posix()
-                        if Path(match.path or "").is_absolute()
-                        else relative_path
-                    )
-                    if expected_path and expected_path != actual_path:
-                        continue
-                    candidates.append(item)
-
-                if len(candidates) != 1:
-                    reason = "not found" if not candidates else "ambiguous"
-                    raise ValueError(
-                        f"Selected CDN entry '{match.asset_name}' in "
-                        f"'{match.manifest_name}' is {reason} in the current manifest. "
-                        "No files were queued. Refresh the metadata CDN search and retry."
-                    )
-
-                item = candidates[0]
-                expected_class = expected_classes.get(match.kind)
-                if type(item).__name__ != expected_class:
-                    raise ValueError(
-                        f"Selected CDN entry '{match.asset_name}' has an unexpected "
-                        "manifest item type. No files were queued."
-                    )
-
-                identity = (
-                    match.kind,
-                    match.manifest_name,
-                    str(getattr(item, "path", "")),
-                    str(getattr(item, "hash", "")),
-                )
-                if identity in seen:
-                    continue
-                seen.add(identity)
-
-                if match.kind == "asset_bundle":
-                    bundles.append(item)
-                elif match.kind == "sound":
-                    sounds.append(item)
-                elif match.kind == "movie":
-                    movies.append(item)
-                else:
-                    raise ValueError(f"Unknown metadata CDN match kind: {match.kind}")
-
-        finally:
-            downloader.close()
-
-        if cancel_event is not None and cancel_event.is_set():
-            return DatamineSummary(cancelled=True)
-
-        run_settings = replace(active)
-        if bundles:
-            # A metadata CDN result is already an explicit file selection.
-            # Do not let the unrelated global content profile silently drop
-            # a chosen image/Spine/model bundle after it has been selected.
-            run_settings.asset_content_profile = BundleContentProfile.ALL.value
-            run_settings.skip_unindexed_content_bundles = False
-
-        _emit_log(
-            callbacks,
-            "info",
-            f"[METADATA CDN] Downloading {len(bundles)} selected AssetBundle(s), "
-            f"{len(sounds)} audio file(s), and {len(movies)} video file(s) "
-            f"from {len({match.manifest_name for match in matches})} manifest(s).",
-        )
-        workers = 1 if Config.disable_multiprocessing else max(1, run_settings.max_workers)
-        return self._run_pipeline(
-            bundles=bundles,
-            sounds=sounds,
-            movies=movies,
-            file_filter="",
-            literal=False,
-            settings=run_settings,
-            workers=workers,
-            content_profile=BundleContentProfile.ALL.value,
-            index_asset_inventory=bool(bundles),
-            callbacks=callbacks,
-            cancel_event=cancel_event,
-        )
 
     @property
     def cysp2skel(self) -> Cysp2Skel:
