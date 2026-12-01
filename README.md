@@ -54,7 +54,7 @@ python kyouka_asset_explorer.py --help
 
 | Tool | What it does |
 | :--- | :--- |
-| **Download & Presets** | Offers ready-made filters for storydata, events, CG artwork, backgrounds, voices, BGM, sound effects, cutscenes, Spine assets, Guildhouse/MyPage, and custom searches. |
+| **Download & Presets** | Offers ready-made filters for storydata, events, CG artwork, backgrounds, voices, BGM, sound effects, cutscenes, Spine assets, Guildhouse/MyPage, custom searches, and comma-separated filename exclusions. |
 | **CDN Manifest Browser** | Loads and searches available manifests, previews their entries, and forwards selected manifest filters to the download workflow. |
 | **Local Converter** | Converts existing .unity3d, .awb, and .usm files without downloading them again. |
 | **Glossary & ID Decoder** | Explains CDN prefixes, asset paths, developer codenames, 7-digit Story IDs, and 6-digit Unit IDs. |
@@ -70,7 +70,11 @@ python kyouka_asset_explorer.py --help
 4. Start the download only after checking the preview.
 5. Review the activity log and retry any recorded failures when needed.
 
-An empty filter can match a very large portion of the game CDN. Always preview broad searches before downloading.
+The **Except** field accepts comma-separated plain-text keywords. A downloadable target is skipped when its filename contains any listed keyword; matching is case-insensitive, and keywords are not regular expressions. Preview reports how many targets were excluded.
+
+For AssetBundles, exclusion is checked against the bundle filename before download. Objects stored *inside* a Unity AssetBundle are not separate CDN downloads, so their internal names cannot prevent the containing bundle from being downloaded; use **File Filter** to limit which objects are extracted after download.
+
+An empty positive filter can match a very large portion of the game CDN. Always preview broad searches before downloading.
 
 ---
 
@@ -144,6 +148,9 @@ Only add artwork you created or are authorized to redistribute. Keep any require
 ~~~bash
 # Download storydata without automatic conversion
 python kyouka_asset_explorer.py --manifest story --bundle storydata --mode skip --no-convert
+
+# Exclude downloadable filenames containing any of these keywords
+python kyouka_asset_explorer.py --manifest bg --except "seasonal,event,unused"
 
 # Use literal matching and a separate output folder
 python kyouka_asset_explorer.py --manifest bg --bundle still_unit_1001 --literal --output ./downloads --convert
