@@ -907,8 +907,11 @@ class Dataminer:
             )
             content_ready: list[tuple[str, AssetBundle | SoundFile | MovieFile]] = []
             scan_targets = [
-                item for kind, item in ready_targets
-                if kind == "asset_bundle" and isinstance(item, AssetBundle)
+                item
+                for kind, item in ready_targets
+                if kind == "asset_bundle"
+                and isinstance(item, AssetBundle)
+                and content_index.lookup(item.hash, item.size, item.raw_path) is None
             ]
             scan_total = len(scan_targets)
             scan_done = 0
@@ -939,6 +942,14 @@ class Dataminer:
                             f"keeping the raw bundle rather than excluding it: {exc}",
                         )
                         content_ready.append((kind, item))
+                        _emit_progress(
+                            callbacks,
+                            "content_index",
+                            scan_done,
+                            scan_total,
+                            item.name,
+                            summary,
+                        )
                         continue
                 if content.matches(content_profile):
                     content_ready.append((kind, item))
@@ -964,7 +975,7 @@ class Dataminer:
                         f"'{content_profile}'; "
                         f"{'new download removed' if was_downloaded_now else 'existing local file kept'}.",
                     )
-                if scan_total:
+                if content is not None and scan_total and scan_done:
                     _emit_progress(
                         callbacks,
                         "content_index",
