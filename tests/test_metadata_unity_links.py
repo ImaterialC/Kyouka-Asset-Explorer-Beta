@@ -456,6 +456,59 @@ class MetadataUnityLinkTests(unittest.TestCase):
             )
 
 
+    def test_db_record_without_japanese_text_can_match_typed_unity_object_id(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            inventory = AssetInventory(root / INVENTORY_FILENAME)
+            inventory.index_bundle(
+                truth_version=780,
+                manifest_name="storydata2_assetmanifest",
+                raw_path="a/storydata/assetbundle/storydata_1209003.unity3d",
+                original_name="storydata_1209003.unity3d",
+                content_hash="story-hash",
+                expected_size=100,
+                local_path=root / "storydata_1209003.unity3d",
+                objects=[
+                    UnityObjectRecord(
+                        1209,
+                        "TextAsset",
+                        "storydata_1209003",
+                        "assets/story/storydata_1209003",
+                    )
+                ],
+            )
+            miner = Dataminer.__new__(Dataminer)
+            miner._settings = RuntimeSettings(output_dir=str(root), version=780)
+            miner._version = 780
+            result = SimpleNamespace(
+                table_name="story_detail",
+                key="story_id=1209003",
+                title="Story 1209003",
+                values={"story_id": 1209003},
+                derived={},
+            )
+
+            with patch.object(
+                Dataminer,
+                "find_cdn_asset_queries",
+                return_value=[],
+            ) as find_cdn:
+                report = miner.cross_reference_metadata_with_indexed_unity_text(result)
+
+            find_cdn.assert_called_once()
+            self.assertEqual(report["metadata_text_reference_count"], 0)
+            self.assertEqual(report["exact_text_match_count"], 0)
+            self.assertEqual(report["object_identifier_match_count"], 2)
+            self.assertEqual(report["link_count"], 1)
+            self.assertEqual(
+                report["links"][0]["evidence_level"],
+                "unity_object_identifier",
+            )
+            self.assertEqual(
+                report["links"][0]["unity_identifier_matches"][0]["match_role"],
+                "story_id",
+            )
+
     def test_keeps_exact_text_evidence_when_cdn_lookup_fails(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
