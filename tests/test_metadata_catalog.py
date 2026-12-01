@@ -13,6 +13,9 @@ def create_metadata_db(path: Path, *, singular_room_table: bool = False) -> None
     with sqlite3.connect(path) as conn:
         conn.execute("CREATE TABLE unit_comments (id INTEGER, unit_id INTEGER, description TEXT)")
         conn.execute("CREATE TABLE skill_data (skill_id INTEGER, skill_name TEXT)")
+        conn.execute(
+            "CREATE TABLE skill_action (action_id INTEGER, description TEXT)"
+        )
         room_table = "room_unit_comment" if singular_room_table else "room_unit_comments"
         conn.execute(f'CREATE TABLE "{room_table}" (id INTEGER, unit_id INTEGER, description TEXT)')
         conn.execute(
@@ -39,11 +42,36 @@ def create_metadata_db(path: Path, *, singular_room_table: bool = False) -> None
             "(comment_id INTEGER, event_id INTEGER, character_name TEXT, description TEXT)"
         )
         conn.execute(
+            "CREATE TABLE seven_navi_comment "
+            "(comment_id INTEGER, event_id INTEGER, character_name TEXT, description TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE enemy_comment_override (enemy_id INTEGER, comment TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE unit_data (unit_id INTEGER, unit_name TEXT, comment TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE login_bonus_message_data (id INTEGER, message TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE hatsune_diary_script (id INTEGER, diary_text TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE navi_comment (comment_id INTEGER, description TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE future_numeric_line_table (line_id INTEGER, comment_id INTEGER)"
+        )
+        conn.execute(
             "INSERT INTO unit_comments VALUES "
             "(1001001, 100101, 'Homescreen greeting: welcome back')"
         )
         conn.execute(
             "INSERT INTO skill_data VALUES (100101, 'Princess Strike')"
+        )
+        conn.execute(
+            "INSERT INTO skill_action VALUES (900001, 'Physical damage increase')"
         )
         conn.execute(
             f'INSERT INTO "{room_table}" VALUES '
@@ -80,6 +108,30 @@ def create_metadata_db(path: Path, *, singular_room_table: bool = False) -> None
         conn.execute(
             "INSERT INTO event_navi_comment VALUES "
             "(10002, 10038, 'Karin', 'Event mission comment')"
+        )
+        conn.execute(
+            "INSERT INTO seven_navi_comment VALUES "
+            "(10003, 10039, 'Karin', 'Seven-year event mission comment')"
+        )
+        conn.execute(
+            "INSERT INTO enemy_comment_override VALUES "
+            "(200101, 'Override monster comment')"
+        )
+        conn.execute(
+            "INSERT INTO unit_data VALUES "
+            "(100101, 'Hiyori', 'Unit flavor comment')"
+        )
+        conn.execute(
+            "INSERT INTO login_bonus_message_data VALUES "
+            "(1, 'Daily login message sample')"
+        )
+        conn.execute(
+            "INSERT INTO hatsune_diary_script VALUES "
+            "(1, 'Diary script sample')"
+        )
+        conn.execute(
+            "INSERT INTO navi_comment VALUES "
+            "(10004, 'Generic navigation comment')"
         )
         conn.execute("CREATE TABLE arbitrary_extra_table (id INTEGER, payload TEXT)")
         conn.execute(
@@ -119,6 +171,32 @@ class MetadataCatalogTests(unittest.TestCase):
             self.assertEqual(len(results), 1)
             self.assertEqual(results[0].table_name, "unit_enemy_data")
             self.assertIn("[Physical]", results[0].preview)
+
+    def test_monster_description_search_includes_enemy_comment_overrides(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "master.db"
+            create_metadata_db(path)
+            with _database_context(path) as db:
+                results = MetadataCatalog(db).search(
+                    "Override monster comment", category="Monster descriptions"
+                )
+
+            self.assertEqual(len(results), 1)
+            self.assertEqual(results[0].table_name, "enemy_comment_override")
+            self.assertEqual(results[0].values["enemy_id"], 200101)
+
+    def test_searches_skill_action_by_its_action_id(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "master.db"
+            create_metadata_db(path)
+            with _database_context(path) as db:
+                results = MetadataCatalog(db).search(
+                    "900001", category="Unit skills"
+                )
+
+            self.assertEqual(len(results), 1)
+            self.assertEqual(results[0].table_name, "skill_action")
+            self.assertEqual(results[0].key, "action_id=900001")
 
     def test_story_id_prefix_selects_expected_story_source_tables(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -175,7 +253,7 @@ class MetadataCatalogTests(unittest.TestCase):
             self.assertEqual(room_entry.table_name, "room_unit_comment")
             self.assertEqual(room_entry.status, "OK")
 
-    def test_audit_reports_missing_optional_tables_and_all_actual_tables(self) -> None:
+    def test_audit_reports_complete_required_table_groups_and_inventory(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "master.db"
             create_metadata_db(path)
@@ -185,8 +263,15 @@ class MetadataCatalogTests(unittest.TestCase):
                 inventory = catalog.table_inventory("arbitrary_extra")
 
             self.assertTrue(audit.is_complete)
-            self.assertTrue(any(e.group == "skill_actions" and e.status == "MISSING" for e in audit.warnings))
-            self.assertTrue(any(e.group == "seven_event_comments" and e.status == "MISSING" for e in audit.warnings))
+            self.assertFalse(audit.warnings)
+            self.assertEqual(
+                next(e for e in audit.entries if e.group == "skill_actions").row_count,
+                1,
+            )
+            self.assertEqual(
+                next(e for e in audit.entries if e.group == "seven_event_comments").row_count,
+                1,
+            )
             self.assertEqual(inventory[0]["table_name"], "arbitrary_extra_table")
 
     def test_unified_comments_category_searches_all_comment_families(self) -> None:
@@ -225,6 +310,12 @@ class MetadataCatalogTests(unittest.TestCase):
                 and field["column_name"] == "comment_text"
             )
             self.assertEqual(candidate["non_empty_rows"], 1)
+            self.assertTrue(
+                all("TEXT" in field["declared_type"].upper() for field in inventory)
+            )
+            self.assertFalse(
+                any(field["column_name"] == "comment_id" for field in inventory)
+            )
             self.assertEqual(len(results), 1)
             self.assertEqual(results[0].table_name, "future_dialogue_source")
             self.assertEqual(
