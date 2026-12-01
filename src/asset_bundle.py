@@ -129,6 +129,7 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
             "text_assets": 0,
             "spine_assets": 0,
             "image_assets": 0,
+            "unparsed_script_objects": 0,
         }
         env = UnityPy.load(str(self.path))
         try:
@@ -151,6 +152,10 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
                         counts["spine_assets"] += 1
                     else:
                         counts["text_assets"] += 1
+                elif object_type in ("MonoBehaviour", "ScriptableObject"):
+                    # These serialized types can carry player-facing labels/story
+                    # data, but this extractor does not yet deserialize them.
+                    counts["unparsed_script_objects"] += 1
         finally:
             del env
 
