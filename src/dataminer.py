@@ -3,14 +3,14 @@ from __future__ import annotations
 import gc
 import json
 import threading
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, ThreadPoolExecutor, as_completed, wait
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable
 
 from . import version_finder
 from .asset_bundle import AssetBundle
-from .bundle_content_index import BundleContentIndex, BundleContentProfile
+from .bundle_content_index import BundleContentIndex, BundleContentProfile, BundleContentSummary
 from .config import Config, DownloadMode, HAS_UNITYPY, RuntimeSettings
 from .cysp2skel import Cysp2Skel
 from .db_updater import DatabaseUpdater, MASTER_DB_PATH, bundled_database_candidates
@@ -111,6 +111,137 @@ def _preview_request_key(
 def _bundle_identity(bundle: AssetBundle) -> str:
     """Stable identity for distinguishing this run's new downloads from existing files."""
     return f"{bundle.hash.casefold()}|{bundle.raw_path.casefold()}"
+
+
+
+def _inspect_bundle_content_worker(payload: tuple[str, str]) -> BundleContentSummary:
+    """Load and inspect one Unity bundle in an isolated worker process."""
+    raw_path, base_dir = payload
+    bundle = AssetBundle.from_local(Path(raw_path), base_dir=Path(base_dir))
+    try:
+        return bundle.inspect_content()
+    finally:
+        bundle.release()
+        gc.collect()
+
+
+def _convert_target_worker(
+    payload: tuple[str, str, str, RuntimeSettings, str, bool, str]
+) -> dict[str, Any]:
+    """Convert one file in an isolated worker; only plain data crosses process boundaries."""
+    kind, raw_path, base_dir, settings, file_filter, literal, content_profile = payload
+    path = Path(raw_path)
+    logs: list[tuple[str, str]] = []
+
+    def on_log(level: str, message: str) -> None:
+        logs.append((str(level), str(message)))
+
+    converted = 0
+    skipped = 0
+    errors: list[str] = []
+    try:
+        if kind == "asset_bundle":
+            if not settings.should_extract_unity:
+                skipped += 1
+            else:
+                bundle = AssetBundle.from_local(path, base_dir=Path(base_dir))
+                extracted, ignored, failures = bundle.extract_matching(
+                    file_filter,
+                    literal=literal,
+                    settings=settings,
+                    content_profile=content_profile,
+                    on_log=on_log,
+                )
+                converted += extracted
+                skipped += ignored
+                errors.extend(failures)
+                bundle.release()
+        elif kind == "sound":
+            status = SoundFile.from_local(path).convert(settings=settings, on_log=on_log)
+            if status == "converted":
+                converted += 1
+            else:
+                skipped += 1
+        elif kind == "movie":
+            status = MovieFile.from_local(path).convert(settings=settings, on_log=on_log)
+            if status == "converted":
+                converted += 1
+            else:
+                skipped += 1
+        else:
+            raise ValueError(f"Unsupported conversion target kind: {kind}")
+    except Exception as exc:
+        errors.append(f"Conversion failed for {path.name}: {type(exc).__name__}: {exc}")
+    finally:
+        gc.collect()
+
+    return {
+        "converted": converted,
+        "skipped": skipped,
+        "errors": errors,
+        "logs": logs,
+    }
+
+
+def _iter_worker_results(
+    worker: Callable[[Any], Any],
+    jobs: list[Any],
+    *,
+    max_workers: int,
+    cancel_event: threading.Event | None = None,
+):
+    """Yield bounded process-pool results without queueing the entire asset library."""
+    worker_count = max(1, min(8, int(max_workers), len(jobs) or 1))
+    if worker_count == 1:
+        for index, payload in enumerate(jobs):
+            if cancel_event is not None and cancel_event.is_set():
+                break
+            try:
+                yield index, worker(payload), None
+            except Exception as exc:
+                yield index, None, exc
+        return
+
+    pending: dict[Any, int] = {}
+    next_index = 0
+    stopped = False
+    with ProcessPoolExecutor(max_workers=worker_count) as pool:
+        while pending or not stopped:
+            if cancel_event is not None and cancel_event.is_set():
+                stopped = True
+                for future in tuple(pending):
+                    future.cancel()
+
+            while not stopped and next_index < len(jobs) and len(pending) < worker_count * 2:
+                if cancel_event is not None and cancel_event.is_set():
+                    stopped = True
+                    break
+                future = pool.submit(worker, jobs[next_index])
+                pending[future] = next_index
+                next_index += 1
+
+            if not pending:
+                break
+
+            completed, _ = wait(
+                tuple(pending),
+                timeout=0.2,
+                return_when=FIRST_COMPLETED,
+            )
+            for future in completed:
+                index = pending.pop(future)
+                if future.cancelled():
+                    continue
+                try:
+                    yield index, future.result(), None
+                except Exception as exc:
+                    yield index, None, exc
+
+
+def _conversion_worker_count(settings: RuntimeSettings, task_count: int) -> int:
+    if task_count <= 1 or Config.disable_multiprocessing:
+        return 1
+    return max(1, min(8, int(settings.max_convert_workers), task_count))
 
 
 def _emit_log(
@@ -873,22 +1004,24 @@ class Dataminer:
         callbacks: DatamineCallbacks | None = None,
         cancel_event: threading.Event | None = None,
     ) -> DatamineSummary:
-        """
-        Convert already-downloaded local files (.unity3d, .awb, .usm) completely
-        offline without connecting to the CDN.
-        """
+        """Convert local raw assets offline using bounded parallel worker processes."""
         active = replace(settings or RuntimeSettings(), enable_convert=True)
         discovered: list[Path] = []
+        seen: set[str] = set()
         supported_ext = {".unity3d", ".awb", ".usm"}
 
         for raw in paths:
-            p = Path(raw)
-            if p.is_file() and p.suffix.lower() in supported_ext:
-                discovered.append(p)
-            elif p.is_dir():
-                for child in sorted(p.rglob("*")):
-                    if child.is_file() and child.suffix.lower() in supported_ext:
-                        discovered.append(child)
+            path = Path(raw)
+            candidates = [path] if path.is_file() else (
+                sorted(path.rglob("*")) if path.is_dir() else []
+            )
+            for child in candidates:
+                if not child.is_file() or child.suffix.lower() not in supported_ext:
+                    continue
+                identity = str(child.resolve()).casefold()
+                if identity not in seen:
+                    seen.add(identity)
+                    discovered.append(child)
 
         summary = DatamineSummary(total_targets=len(discovered))
         if not discovered:
@@ -900,72 +1033,78 @@ class Dataminer:
             return summary
 
         base_dir = active.resolve_output_dir()
-        _emit_stage(callbacks, f"Local Conversion ({len(discovered)} files)...")
+        workers = _conversion_worker_count(active, len(discovered))
+        _emit_stage(
+            callbacks,
+            f"Local Conversion ({len(discovered)} files · {workers} process worker(s))...",
+        )
         _emit_log(
             callbacks,
             "info",
-            f"Starting offline conversion for {len(discovered)} local files...",
+            f"Starting offline conversion for {len(discovered)} local files "
+            f"(conversion workers={workers}; download workers are separate).",
         )
 
-        for idx, file_path in enumerate(discovered, start=1):
-            if cancel_event is not None and cancel_event.is_set():
-                summary.cancelled = True
-                _emit_log(callbacks, "warn", "Conversion cancelled by user.")
-                break
-
-            ext = file_path.suffix.lower()
-            try:
-                if ext == ".unity3d":
-                    if not active.should_extract_unity:
-                        summary.skipped_convert += 1
-                    else:
-                        bundle = AssetBundle.from_local(file_path, base_dir=base_dir)
-                        ex_cnt, sk_cnt, errs = bundle.extract_matching(
-                            file_filter,
-                            literal=literal,
-                            settings=active,
-                            content_profile=active.asset_content_profile,
-                            on_log=callbacks.on_log if callbacks else None,
-                        )
-                        summary.converted += ex_cnt
-                        summary.skipped_convert += sk_cnt
-                        if errs:
-                            summary.failed_converts += len(errs)
-                            summary.errors.extend(errs)
-                            for err in errs:
-                                _emit_log(callbacks, "error", f"[CONV-FAIL] {err}")
-                elif ext == ".awb":
-                    sf = SoundFile.from_local(file_path)
-                    st = sf.convert(
-                        settings=active,
-                        on_log=callbacks.on_log if callbacks else None,
-                    )
-                    if st == "converted":
-                        summary.converted += 1
-                    else:
-                        summary.skipped_convert += 1
-                elif ext == ".usm":
-                    mf = MovieFile.from_local(file_path)
-                    st = mf.convert(
-                        settings=active,
-                        on_log=callbacks.on_log if callbacks else None,
-                    )
-                    if st == "converted":
-                        summary.converted += 1
-                    else:
-                        summary.skipped_convert += 1
-            except Exception as exc:
-                summary.failed_converts += 1
-                err_msg = f"Conversion failed for {file_path.name}: {exc}"
-                summary.errors.append(err_msg)
-                _emit_log(callbacks, "error", f"[CONV-FAIL] {err_msg}")
-
-            _emit_progress(
-                callbacks, "convert", idx, len(discovered), file_path.name, summary
+        jobs = [
+            (
+                (
+                    "asset_bundle" if path.suffix.lower() == ".unity3d"
+                    else "sound" if path.suffix.lower() == ".awb"
+                    else "movie"
+                ),
+                str(path),
+                str(base_dir),
+                active,
+                file_filter,
+                literal,
+                active.asset_content_profile,
             )
-            if idx % 25 == 0:
-                gc.collect()
+            for path in discovered
+        ]
 
+        completed = 0
+        try:
+            for index, result, error in _iter_worker_results(
+                _convert_target_worker,
+                jobs,
+                max_workers=workers,
+                cancel_event=cancel_event,
+            ):
+                completed += 1
+                file_path = discovered[index]
+                if error is not None:
+                    summary.failed_converts += 1
+                    err_msg = (
+                        f"Conversion worker failed for {file_path.name}: "
+                        f"{type(error).__name__}: {error}"
+                    )
+                    summary.errors.append(err_msg)
+                    _emit_log(callbacks, "error", f"[CONV-FAIL] {err_msg}")
+                else:
+                    summary.converted += int(result["converted"])
+                    summary.skipped_convert += int(result["skipped"])
+                    for level, message in result["logs"]:
+                        _emit_log(callbacks, level, message)
+                    if result["errors"]:
+                        summary.failed_converts += len(result["errors"])
+                        summary.errors.extend(result["errors"])
+                        for err_msg in result["errors"]:
+                            _emit_log(callbacks, "error", f"[CONV-FAIL] {err_msg}")
+
+                _emit_progress(
+                    callbacks, "convert", completed, len(discovered), file_path.name, summary
+                )
+                if completed % 25 == 0:
+                    gc.collect()
+        except KeyboardInterrupt:
+            summary.cancelled = True
+            _emit_log(callbacks, "warn", "[!] Conversion cancelled by user (Ctrl+C).")
+
+        if cancel_event is not None and cancel_event.is_set():
+            summary.cancelled = True
+            _emit_log(callbacks, "warn", "Conversion cancelled; active files were allowed to finish safely.")
+
+        _emit_stage(callbacks, "Cancelled." if summary.cancelled else "Completed.")
         return summary
 
     def download_spine_dependencies(
@@ -1147,9 +1286,9 @@ class Dataminer:
             _emit_stage(callbacks, "Cancelled by user.")
             return summary
 
-        # Unknown bundles are downloaded once so their Unity object types can be
-        # indexed. Known non-matching bundles were already removed by preview and
-        # therefore never enter the download queue.
+        # Unknown bundles are downloaded once so their Unity object types can be indexed.
+        # Inspect independent bundles in separate processes, but keep index mutations in
+        # this parent process to avoid cross-process writes to the JSON cache.
         if content_profile != BundleContentProfile.ALL.value and ready_targets:
             content_index = BundleContentIndex(
                 settings.resolve_output_dir() / ".kyouka_bundle_index.json"
@@ -1162,6 +1301,54 @@ class Dataminer:
                 and isinstance(item, AssetBundle)
                 and content_index.lookup(item.hash, item.size, item.raw_path) is None
             ]
+            safe_scan_targets: list[AssetBundle] = []
+            unsafe_scan_ids: set[str] = set()
+            for item in scan_targets:
+                identity = _bundle_identity(item)
+                was_downloaded_now = identity in newly_downloaded_bundles
+                local_is_current = was_downloaded_now
+                if not local_is_current and item.size > 0 and item.path.is_file():
+                    try:
+                        local_is_current = item.path.stat().st_size == item.size
+                    except OSError:
+                        local_is_current = False
+                if local_is_current:
+                    safe_scan_targets.append(item)
+                else:
+                    unsafe_scan_ids.add(identity)
+
+            scan_results: dict[str, BundleContentSummary] = {}
+            scan_errors: dict[str, str] = {}
+            scan_workers = _conversion_worker_count(settings, len(safe_scan_targets))
+            if safe_scan_targets:
+                _emit_stage(
+                    callbacks,
+                    f"Inspecting {len(safe_scan_targets)} unindexed bundle(s) "
+                    f"({scan_workers} process worker(s))...",
+                )
+                scan_jobs = [
+                    (str(item.path), str(item.base_dir)) for item in safe_scan_targets
+                ]
+                for index, result, error in _iter_worker_results(
+                    _inspect_bundle_content_worker,
+                    scan_jobs,
+                    max_workers=scan_workers,
+                    cancel_event=cancel_event,
+                ):
+                    item = safe_scan_targets[index]
+                    identity = _bundle_identity(item)
+                    if error is not None:
+                        scan_errors[identity] = (
+                            f"{type(error).__name__}: {error}"
+                        )
+                    else:
+                        scan_results[identity] = result
+
+            if cancel_event is not None and cancel_event.is_set():
+                summary.cancelled = True
+                _emit_stage(callbacks, "Content inspection cancelled by user.")
+                return summary
+
             scan_total = len(scan_targets)
             scan_done = 0
             for kind, item in ready_targets:
@@ -1172,24 +1359,17 @@ class Dataminer:
                 if kind != "asset_bundle" or not isinstance(item, AssetBundle):
                     content_ready.append((kind, item))
                     continue
+
                 content = content_index.lookup(item.hash, item.size, item.raw_path)
                 scanned_this_bundle = content is None
                 if scanned_this_bundle:
                     scan_done += 1
+                    identity = _bundle_identity(item)
                     _emit_stage(
                         callbacks,
                         f"Checking unindexed bundle ({scan_done}/{scan_total}): {item.name}",
                     )
-                    was_downloaded_now = _bundle_identity(item) in newly_downloaded_bundles
-                    local_is_current = was_downloaded_now
-                    if not local_is_current and item.size > 0 and item.path.is_file():
-                        try:
-                            local_is_current = item.path.stat().st_size == item.size
-                        except OSError:
-                            local_is_current = False
-                    if not local_is_current:
-                        # skip_any may preserve an older local file regardless of size.
-                        # Never cache its contents under the current manifest hash.
+                    if identity in unsafe_scan_ids:
                         summary.content_scan_failures += 1
                         _emit_log(
                             callbacks,
@@ -1200,40 +1380,42 @@ class Dataminer:
                         )
                         content_ready.append((kind, item))
                         _emit_progress(
-                            callbacks,
-                            "content_index",
-                            scan_done,
-                            scan_total,
-                            item.name,
-                            summary,
+                            callbacks, "content_index", scan_done, scan_total, item.name, summary
                         )
                         continue
-
-                    try:
-                        content = item.inspect_content()
-                        content_index.store(
-                            item.hash, item.size, item.raw_path, item.name, content,
-                            persist=False,
-                        )
-                        summary.content_indexed_bundles += 1
-                    except Exception as exc:
+                    if identity in scan_errors:
                         summary.content_scan_failures += 1
                         _emit_log(
                             callbacks,
                             "warn",
                             f"[CONTENT INDEX] Could not inspect {item.name}; "
-                            f"keeping the raw bundle rather than excluding it: {exc}",
+                            f"keeping the raw bundle rather than excluding it: {scan_errors[identity]}",
                         )
                         content_ready.append((kind, item))
                         _emit_progress(
-                            callbacks,
-                            "content_index",
-                            scan_done,
-                            scan_total,
-                            item.name,
-                            summary,
+                            callbacks, "content_index", scan_done, scan_total, item.name, summary
                         )
                         continue
+
+                    content = scan_results.get(identity)
+                    if content is None:
+                        summary.content_scan_failures += 1
+                        _emit_log(
+                            callbacks,
+                            "warn",
+                            f"[CONTENT INDEX] No inspection result was returned for {item.name}; keeping it.",
+                        )
+                        content_ready.append((kind, item))
+                        _emit_progress(
+                            callbacks, "content_index", scan_done, scan_total, item.name, summary
+                        )
+                        continue
+                    content_index.store(
+                        item.hash, item.size, item.raw_path, item.name, content,
+                        persist=False,
+                    )
+                    summary.content_indexed_bundles += 1
+
                 if content.matches(content_profile):
                     if content.unparsed_script_objects:
                         _emit_log(
@@ -1246,8 +1428,6 @@ class Dataminer:
                         )
                     content_ready.append((kind, item))
                 else:
-                    # Remove only files fetched by this run. If the downloader skipped
-                    # an existing local bundle, leave that user-owned copy untouched.
                     was_downloaded_now = _bundle_identity(item) in newly_downloaded_bundles
                     if was_downloaded_now:
                         try:
@@ -1269,13 +1449,9 @@ class Dataminer:
                     )
                 if scanned_this_bundle and scan_total:
                     _emit_progress(
-                        callbacks,
-                        "content_index",
-                        scan_done,
-                        scan_total,
-                        item.name,
-                        summary,
+                        callbacks, "content_index", scan_done, scan_total, item.name, summary
                     )
+
             if content_index.dirty:
                 try:
                     content_index.save()
@@ -1304,68 +1480,73 @@ class Dataminer:
             return summary
 
         total_conv = len(ready_targets)
-        _emit_stage(callbacks, f"Stage 2/2: Conversion {total_conv} files...")
+        conversion_workers = _conversion_worker_count(settings, total_conv)
+        _emit_stage(
+            callbacks,
+            f"Stage 2/2: Converting {total_conv} files ({conversion_workers} process worker(s))...",
+        )
         _emit_log(
             callbacks,
             "info",
-            f"[Stage 2/2] Processing conversions for {total_conv} files...",
+            f"[Stage 2/2] Processing {total_conv} conversion/extraction task(s) "
+            f"with {conversion_workers} process worker(s)...",
         )
+        jobs = [
+            (
+                kind,
+                str(item.path),
+                str(settings.resolve_output_dir()),
+                settings,
+                file_filter,
+                literal,
+                content_profile,
+            )
+            for kind, item in ready_targets
+        ]
+        completed = 0
         try:
-            for idx, (kind, item) in enumerate(ready_targets, start=1):
-                if cancel_event is not None and cancel_event.is_set():
-                    summary.cancelled = True
-                    _emit_log(callbacks, "warn", "[!] Conversion cancelled by user.")
-                    break
-                try:
-                    if kind == "asset_bundle" and isinstance(item, AssetBundle):
-                        if not settings.should_extract_unity:
-                            summary.skipped_convert += 1
-                        else:
-                            ex_cnt, sk_cnt, errs = item.extract_matching(
-                                file_filter,
-                                literal=literal,
-                                settings=settings,
-                                content_profile=content_profile,
-                                on_log=callbacks.on_log if callbacks else None,
-                            )
-                            summary.converted += ex_cnt
-                            summary.skipped_convert += sk_cnt
-                            if errs:
-                                summary.failed_converts += len(errs)
-                                summary.errors.extend(errs)
-                                for err in errs:
-                                    _emit_log(callbacks, "error", f"  [CONV-FAIL] {err}")
-                    elif kind == "sound" and isinstance(item, SoundFile):
-                        st = item.convert(
-                            settings=settings,
-                            on_log=callbacks.on_log if callbacks else None,
-                        )
-                        if st == "converted":
-                            summary.converted += 1
-                        else:
-                            summary.skipped_convert += 1
-                    elif kind == "movie" and isinstance(item, MovieFile):
-                        st = item.convert(
-                            settings=settings,
-                            on_log=callbacks.on_log if callbacks else None,
-                        )
-                        if st == "converted":
-                            summary.converted += 1
-                        else:
-                            summary.skipped_convert += 1
-                except Exception as exc:
+            for index, result, error in _iter_worker_results(
+                _convert_target_worker,
+                jobs,
+                max_workers=conversion_workers,
+                cancel_event=cancel_event,
+            ):
+                completed += 1
+                kind, item = ready_targets[index]
+                if error is not None:
                     summary.failed_converts += 1
-                    err_msg = f"[{idx}/{total_conv}] Conversion failed for {item.name}: {exc}"
+                    err_msg = (
+                        f"Conversion worker failed for {item.name}: "
+                        f"{type(error).__name__}: {error}"
+                    )
                     summary.errors.append(err_msg)
                     _emit_log(callbacks, "error", f"  [CONV-FAIL] {err_msg}")
+                else:
+                    summary.converted += int(result["converted"])
+                    summary.skipped_convert += int(result["skipped"])
+                    for level, message in result["logs"]:
+                        _emit_log(callbacks, level, message)
+                    if result["errors"]:
+                        summary.failed_converts += len(result["errors"])
+                        summary.errors.extend(result["errors"])
+                        for err_msg in result["errors"]:
+                            _emit_log(callbacks, "error", f"  [CONV-FAIL] {err_msg}")
 
-                _emit_progress(callbacks, "convert", idx, total_conv, item.name, summary)
-                if idx % 25 == 0:
+                _emit_progress(
+                    callbacks, "convert", completed, total_conv, item.name, summary
+                )
+                if completed % 25 == 0:
                     gc.collect()
         except KeyboardInterrupt:
             summary.cancelled = True
+            _emit_log(callbacks, "warn", "[!] Conversion cancelled by user (Ctrl+C).")
+
+        if cancel_event is not None and cancel_event.is_set():
+            summary.cancelled = True
             _emit_log(
-                callbacks, "warn", "[!] Conversion cancelled by user (Ctrl+C)."
+                callbacks,
+                "warn",
+                "Conversion cancelled; active files were allowed to finish safely.",
             )
 
         _emit_stage(callbacks, "Completed." if not summary.cancelled else "Cancelled.")
