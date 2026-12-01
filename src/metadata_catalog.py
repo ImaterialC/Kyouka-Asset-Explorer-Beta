@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 import sqlite3
 from dataclasses import dataclass, field
-from typing import Any, Iterable, Sequence
+from typing import Any, Iterable, Mapping, Sequence
 
 from .mdb import MDB
 
@@ -1262,6 +1262,7 @@ class MetadataCatalog:
         wanted_columns: Sequence[str],
         *,
         limit: int = 250,
+        equals: Mapping[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
         """Read bounded related rows using an optional, schema-checked foreign key."""
         tables = self._table_names()
@@ -1275,14 +1276,22 @@ class MetadataCatalog:
         selected = [name for name in wanted_columns if name in available]
         if not selected:
             return []
-        placeholders = ", ".join("?" for _ in values)
+        predicates = [
+            f"{_quote_identifier(match_column)} IN ({', '.join('?' for _ in values)})"
+        ]
+        parameters: list[Any] = list(values)
+        for column, expected in (equals or {}).items():
+            if column not in available:
+                return []
+            predicates.append(f"{_quote_identifier(column)} = ?")
+            parameters.append(expected)
         rows = self.database.fetchall(
             "SELECT "
             + ", ".join(_quote_identifier(name) for name in selected)
             + f" FROM {_quote_identifier(table_name)}"
-            + f" WHERE {_quote_identifier(match_column)} IN ({placeholders})"
+            + " WHERE " + " AND ".join(predicates)
             + " LIMIT ?",
-            values + (max(1, min(int(limit), 1000)),),
+            tuple(parameters) + (max(1, min(int(limit), 1000)),),
         )
         return [
             {name: row[index] for index, name in enumerate(selected)}
@@ -1342,7 +1351,8 @@ class MetadataCatalog:
                 "story_id",
                 story_ids,
                 ("story_id", "still_id", "my_page_flag", "unit_id_1"),
-                limit=250,
+                limit=1000,
+                equals={"my_page_flag": 1},
             )
             my_page_stills = [
                 row for row in still_rows
