@@ -10,13 +10,13 @@ This document is the technical reference for AI agents, maintainers, researchers
 
 ### Current engineering snapshot (1.0.11)
 
-- Previous merged baseline: application **1.0.10**, merge commit `5b2381f`, PR [#24](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/24).
+- Previous merged baseline: application **1.0.11**, merge commit `2cee9f8`, PR [#25](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/25).
 - Master DB category corpus export is implemented for Homescreen, Unit Skills, Guildhouse chirps, and Monster descriptions; see Section 10 and PR #23.
 - The network downloader uses per-thread HTTP sessions, explicit cancellable retries, temporary partial files, and expected-size verification.
 - Download and conversion are separate stages. Raw files remain on disk when conversion is unavailable or fails.
 - **Merged reliability baseline (PR #24):** bounded in-flight download futures; persistent download/conversion failure records; exact filter/profile retention; per-item two-decimal GUI progress; bounded GUI update/log retention.
-- **1.0.11 retry hardening:** `retry_failed()` routes download failures through the downloader, while conversion failures reuse an existing raw file and run conversion only. A missing or manifest-size-mismatched raw file falls back to CDN recovery. Manual conversion retry enables the master conversion switch but respects per-type toggles. Failed and unprocessed records remain queued.
-- Application version 1.0.11 is the current development candidate. Verify the associated PR is merged and `main` contains 1.0.11 before describing it as a released version.
+- **Merged in PR #25 (application 1.0.11):** `retry_failed()` routes download failures through the downloader, while conversion failures reuse an existing raw file and run conversion only. A missing or manifest-size-mismatched raw file falls back to CDN recovery using size-verifying `DownloadMode.SKIP`, so `SKIP_ANY` cannot accept stale non-empty data. Manual conversion retry enables the master conversion switch but respects per-type toggles. Failed and unprocessed records remain queued.
+- The current `main` application version is **1.0.11**; PR [#25](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/25) is merged.
 
 
 ---
@@ -131,7 +131,7 @@ Settings persist in kyouka_config.json. Legacy config names and older working-di
 
 Do not confuse these version values:
 
-- **Application version:** this development line uses 1.0.x. Every accepted merge increments x by exactly one. Current development target revision is 1.0.11.
+- **Application version:** this development line uses 1.0.x. Every accepted merge increments x by exactly one. Current application version on `main` is 1.0.11.
 - **TruthVersion:** the game's CDN content version, a separate integer used to select the correct manifest set and bundle identity. It may be auto-detected or pinned in settings.
 
 The TruthVersion cache is stored per host in versions.json. The JP finder probes the CDN and has a fallback JSON endpoint. The GUI uses the latest result when no explicit version is pinned.
@@ -621,7 +621,7 @@ This makes a clone auditable and lets researchers re-evaluate claims when the DB
 
 ## 15. Versioning, contribution, and licensing
 
-- The application version follows 1.0.x for this development line. Every accepted merge increments the patch number by exactly one. The current development target is 1.0.11; verify the merged `main` version before treating a PR build as released.
+- The application version follows 1.0.x for this development line. Every accepted merge increments the patch number by exactly one. The current `main` application version is 1.0.11 (PR #25).
 - Update src/__init__.py and README.md in the same PR.
 - TruthVersion is independent from application version.
 - Keep README short and human-readable; put detailed module maps, findings, and AI reuse notes here.
@@ -649,7 +649,8 @@ Use this index to find the relevant historical discussion. Open the smallest rel
 | [#19–21](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/19) · [#20](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/20) · [#21](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/21) | DB/Unity evidence, selected CDN candidate inspection and typed identifiers |
 | [#22](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/22) | README/ledger baseline and Metadata Explorer/Unit browsing |
 | [#23](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/23) | Category-scoped Master DB corpus export; application 1.0.9 |
-| [#24](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/24) | Parallel download reliability, stage-aware failure recovery, AI onboarding and precise progress; application 1.0.10 |
+| [#24](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/24) | Bounded parallel download reliability, failure persistence, AI onboarding and precise progress; application 1.0.10 |
+| [#25](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/25) | Stage-aware failed-task retry, size-verified CDN recovery, cross-platform regression tests and persistent roadmap; application 1.0.11 |
 
 
 
@@ -659,7 +660,7 @@ Use this index to find the relevant historical discussion. Open the smallest rel
 
 This section is the hand-off point for a fresh AI session. Update it whenever a milestone is completed, reprioritized, or invalidated by new evidence. The repository and merged PRs remain authoritative; this section is a compact continuity map, not a substitute for checking live source and CI.
 
-### Active milestone: stage-aware failed-task retry (application 1.0.11)
+### Completed milestone: stage-aware failed-task retry (application 1.0.11, PR #25)
 
 **Problem confirmed in source before this change:** `retry_failed()` grouped CDN records by filter/profile but did not split them by `failure_stage`. Consequently, a CDN `conversion` failure was reconstructed as a normal CDN target and sent through `_run_pipeline()`, which always starts with the download stage. In `DownloadMode.REDOWNLOAD`, retrying a converter failure could download an already valid raw file again.
 
@@ -674,7 +675,7 @@ This section is the hand-off point for a fresh AI session. Update it whenever a 
 - A failed conversion remains in `failed_tasks.json`; successful conversion resolves only the exact matching source/stage/scope. Cancellation must leave unprocessed records intact.
 - Local conversion failures continue to use the offline local conversion path.
 
-**Validation status:** regression tests cover existing raw files under `redownload`, failed conversion retention, missing raw-file fallback, mismatched-size recovery even under `skip_any`, disabled per-type conversion retention, and paired download/conversion tasks. CI exposed test-fixture assumptions that were corrected: successful queue resolution deletes the queue file; `MovieFile` exposes its manifest path internally rather than through a `raw_path` property; and Windows may resolve the same temporary file through long and 8.3 paths, so the test now uses `Path.samefile()`. CI must pass on Windows and Ubuntu for the exact latest PR head before merge. No local execution result should be claimed when the environment cannot run the test suite.
+**Validation completed:** regression tests cover existing raw files under `redownload`, failed conversion retention, missing raw-file fallback, mismatched-size recovery even under `skip_any`, disabled per-type conversion retention, and paired download/conversion tasks. CI passed for the exact PR head `d9e5c9c`: Ubuntu ran 205 tests with no failures; Windows ran 205 tests with no failures and one platform-specific skip. UnityPy verification, Python compileall, and GUI/assets imports also passed on both systems. The PR was squash-merged into `main` at `2cee9f86fea881d9299a3d4f76f6f60f096149d1`. The development environment could not run the suite locally, so local test execution is not claimed.
 
 ### Next milestones (recommended order)
 
