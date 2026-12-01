@@ -2010,12 +2010,17 @@ class KyoukaAssetExplorerApp:
         def _task(cb: DatamineCallbacks, cancel: threading.Event) -> list[MetadataAssetMatch]:
             dm = self._get_dataminer(cb, cancel)
             combined: dict[tuple[str, str, str], MetadataAssetMatch] = {}
-            for search_query in plan.search_queries:
+            queries = plan.search_queries
+            per_query_limit = max(25, 500 // max(1, len(queries)))
+            for search_query in queries:
                 if cancel.is_set() or len(combined) >= 500:
                     break
                 found = dm.find_cdn_assets(
-                    search_query, limit=500 - len(combined), settings=self.settings,
-                    callbacks=cb, cancel_event=cancel,
+                    search_query,
+                    limit=min(per_query_limit, 500 - len(combined)),
+                    settings=self.settings,
+                    callbacks=cb,
+                    cancel_event=cancel,
                 )
                 for match in found:
                     combined.setdefault(
