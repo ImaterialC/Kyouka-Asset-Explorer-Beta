@@ -27,6 +27,7 @@ from . import __version__, version_finder
 from assets import KyoukaSplashScreen, SupportAuthorDialog, apply_window_icon
 from .cli import PRESETS, _format_bytes
 from .config import (
+    APP_ROOT,
     Config,
     DownloadMode,
     HAS_UNITYPY,
@@ -1388,7 +1389,7 @@ class KyoukaAssetExplorerApp:
     def _sync_settings_to_widgets(self) -> None:
         s = self.settings
         # Settings tab
-        self.set_output_dir.set(s.output_dir)
+        self.set_output_dir.set(str(s.resolve_output_dir()))
         self.set_vgm_path.set(s.vgmstream_path)
         self.set_usm_path.set(s.usmtoolkit_path)
         self.set_workers.set(s.max_workers)
@@ -1452,51 +1453,93 @@ class KyoukaAssetExplorerApp:
         self.settings.save()
 
     def _save_settings_from_tab(self) -> None:
-        s = self.settings
-        s.output_dir = self.set_output_dir.get().strip() or "."
-        s.vgmstream_path = self.set_vgm_path.get().strip()
-        s.usmtoolkit_path = self.set_usm_path.get().strip()
-        s.max_workers = max(1, min(12, int(self.set_workers.get())))
-        s.connect_timeout = max(3, int(self.set_conn_timeout.get()))
-        s.read_timeout = max(5, int(self.set_read_timeout.get()))
-        s.max_retries = max(0, min(10, int(self.set_retries.get())))
-        s.converter_timeout = max(10, int(self.set_conv_timeout.get()))
-        ver_raw = self.set_version.get().strip()
-        if ver_raw.lower() in ("", "auto"):
-            s.version = None
-        elif ver_raw.isdigit():
-            s.version = int(ver_raw)
-            self.version_var.set(str(s.version))
-        else:
-            messagebox.showwarning("Invalid Version", "TruthVersion must be a number or 'auto'.")
-            return
-        s.download_mode = self.set_mode.get()
-        s.image_format = self.set_img_fmt.get() or ".png"
-        Config.image_format = s.image_format
-        s.enable_convert = self.set_enable_conv.get()
-        s.convert_images = self.set_conv_img.get()
-        s.convert_storydata = self.set_conv_story.get()
-        s.convert_text = self.set_conv_text.get()
-        s.convert_audio = self.set_conv_audio.get()
-        s.convert_video = self.set_conv_video.get()
-        s.save()
+        """Validate, persist, and apply every field from the Settings tab."""
+        try:
+            output_raw = self.set_output_dir.get().strip() or str(APP_ROOT)
+            output_path = Path(output_raw).expanduser()
+            if not output_path.is_absolute():
+                output_path = APP_ROOT / output_path
+            output_path = output_path.resolve()
+            output_path.mkdir(parents=True, exist_ok=True)
 
-        # Reset Dataminer instance if version or output dir changed
+            version_raw = self.set_version.get().strip()
+            if version_raw.lower() in ("", "auto"):
+                version = None
+            elif version_raw.isdigit():
+                version = int(version_raw)
+            else:
+                raise ValueError("TruthVersion must be a number or 'auto'.")
+
+            mode = DownloadMode(self.set_mode.get()).value
+            image_format = self.set_img_fmt.get().strip() or ".png"
+            if not image_format.startswith("."):
+                image_format = "." + image_format
+            if image_format not in {".png", ".webp", ".jpg"}:
+                raise ValueError("Image format must be .png, .webp, or .jpg.")
+
+            updated = replace(
+                self.settings,
+                output_dir=str(output_path),
+                vgmstream_path=self.set_vgm_path.get().strip(),
+                usmtoolkit_path=self.set_usm_path.get().strip(),
+                max_workers=max(1, min(12, int(self.set_workers.get()))),
+                connect_timeout=max(3, int(self.set_conn_timeout.get())),
+                read_timeout=max(5, int(self.set_read_timeout.get())),
+                max_retries=max(0, min(10, int(self.set_retries.get()))),
+                converter_timeout=max(10, int(self.set_conv_timeout.get())),
+                version=version,
+                download_mode=mode,
+                image_format=image_format,
+                enable_convert=bool(self.set_enable_conv.get()),
+                convert_images=bool(self.set_conv_img.get()),
+                convert_storydata=bool(self.set_conv_story.get()),
+                convert_text=bool(self.set_conv_text.get()),
+                convert_audio=bool(self.set_conv_audio.get()),
+                convert_video=bool(self.set_conv_video.get()),
+            )
+            updated.save()
+        except (OSError, TypeError, ValueError) as exc:
+            messagebox.showerror("Unable to Save Settings", str(exc))
+            self._append_log("error", f"Settings were not saved: {exc}")
+            return
+
+        self.settings = updated
+        Config.image_format = updated.image_format
+        self.version_var.set(str(updated.version) if updated.version is not None else "auto")
+
+        # Drop cached objects bound to the previous version/output directory.
         with self._dm_lock:
             self._dm = None
+        self._last_preview = None
+        self._last_preview_key = None
         self._sync_settings_to_widgets()
         self._refresh_tool_badges()
-        self._append_log("success", f"Settings saved to {SETTINGS_PATH.resolve()}")
-        messagebox.showinfo("Saved", "Settings were saved successfully.")
+        self._append_log(
+            "success",
+            f"Settings saved to {SETTINGS_PATH} | Output: {updated.resolve_output_dir()}",
+        )
+        messagebox.showinfo(
+            "Saved",
+            f"Settings were saved successfully.\n\nOutput folder:\n{updated.resolve_output_dir()}",
+        )
 
     def _reset_settings_to_default(self) -> None:
-        self.settings = RuntimeSettings()
-        self.settings.save()
+        defaults = RuntimeSettings()
+        try:
+            defaults.save()
+        except OSError as exc:
+            messagebox.showerror("Unable to Reset Settings", str(exc))
+            self._append_log("error", f"Settings reset failed: {exc}")
+            return
+        self.settings = defaults
+        Config.image_format = defaults.image_format
         with self._dm_lock:
             self._dm = None
+        self._last_preview = None
+        self._last_preview_key = None
         self._sync_settings_to_widgets()
         self._refresh_tool_badges()
-        self._append_log("info", "Settings were reset to defaults.")
+        self._append_log("info", f"Settings were reset to defaults and saved to {SETTINGS_PATH}.")
 
     def _refresh_tool_badges(self) -> None:
         vgm_ok = self.settings.resolve_vgmstream_path() is not None
@@ -1945,6 +1988,16 @@ class KyoukaAssetExplorerApp:
         self.file_filter_var.set("")
         self.extra_filter_var.set("")
         self._last_preview = None
+        self._last_preview_key = None
+
+        # Clear the old preset selection so clicking that same preset again
+        # emits <<TreeviewSelect>> and replaces this manual manifest filter.
+        selected_presets = self.preset_tree.selection()
+        if selected_presets:
+            self.preset_tree.selection_remove(*selected_presets)
+        self.preset_desc_var.set(
+            f"[Manual CDN manifest] {len(selected)} selected. Choose a preset to replace this filter."
+        )
         self.notebook.select(0)
         self._append_log("info", f"Manifest filter sent to Download tab: {pattern}")
 
