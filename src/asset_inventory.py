@@ -542,22 +542,23 @@ class AssetInventory:
         active_batch_size = max(1, int(batch_size))
         active_limit = None if limit is None else max(1, int(limit))
         connection = self._connect()
-        cursor = connection.execute(
-            """
-            SELECT
-                t.field_path, t.source_text,
-                o.path_id, o.object_type, o.object_name, o.container,
-                o.script_name, o.script_namespace, o.script_assembly,
-                b.truth_version, b.manifest_name, b.raw_path, b.original_name,
-                b.content_hash, b.expected_size, b.local_path, b.indexed_at
-            FROM unity_object_texts AS t
-            JOIN unity_objects AS o ON o.object_id = t.object_id
-            JOIN bundles AS b ON b.bundle_id = o.bundle_id
-            ORDER BY b.truth_version DESC, b.raw_path, o.path_id, t.field_path
-            """
-        )
+        cursor = None
         emitted = 0
         try:
+            cursor = connection.execute(
+                """
+                SELECT
+                    t.field_path, t.source_text,
+                    o.path_id, o.object_type, o.object_name, o.container,
+                    o.script_name, o.script_namespace, o.script_assembly,
+                    b.truth_version, b.manifest_name, b.raw_path, b.original_name,
+                    b.content_hash, b.expected_size, b.local_path, b.indexed_at
+                FROM unity_object_texts AS t
+                JOIN unity_objects AS o ON o.object_id = t.object_id
+                JOIN bundles AS b ON b.bundle_id = o.bundle_id
+                ORDER BY b.truth_version DESC, b.raw_path, o.path_id, t.field_path
+                """
+            )
             while True:
                 rows = cursor.fetchmany(active_batch_size)
                 if not rows:
@@ -604,7 +605,8 @@ class AssetInventory:
                     if active_limit is not None and emitted >= active_limit:
                         return
         finally:
-            cursor.close()
+            if cursor is not None:
+                cursor.close()
             connection.close()
 
     def stats(self) -> AssetInventoryStats:
