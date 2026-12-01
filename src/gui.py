@@ -34,7 +34,10 @@ from .config import (
     Config,
     DownloadMode,
     HAS_UNITYPY,
+    MAX_CONVERSION_WORKERS,
+    MAX_DOWNLOAD_WORKERS,
     RuntimeSettings,
+    available_cpu_count,
     SETTINGS_PATH,
 )
 from .dataminer import (
@@ -1804,7 +1807,7 @@ class KyoukaAssetExplorerApp:
         self.set_vgm_path = tk.StringVar()
         self.set_usm_path = tk.StringVar()
         self.set_workers = tk.IntVar(value=4)
-        self.set_convert_workers = tk.IntVar(value=2)
+        self.set_convert_workers = tk.IntVar(value=self.settings.max_convert_workers)
         self.set_conn_timeout = tk.IntVar(value=15)
         self.set_read_timeout = tk.IntVar(value=45)
         self.set_retries = tk.IntVar(value=4)
@@ -1824,8 +1827,8 @@ class KyoukaAssetExplorerApp:
         ttk.Button(left, text="Browse...", command=lambda: self._browse_exe(self.set_usm_path, "UsmToolkit")).grid(row=2, column=2)
 
         spin_rows = [
-            ("Parallel Download Threads (1-12):", self.set_workers, 1, 12),
-            ("Parallel Conversion / Parse Processes (1-8):", self.set_convert_workers, 1, 8),
+            ("Parallel Download Threads (1-12):", self.set_workers, 1, MAX_DOWNLOAD_WORKERS),
+            (f"Parallel Conversion / Parse Processes (1-{MAX_CONVERSION_WORKERS}):", self.set_convert_workers, 1, MAX_CONVERSION_WORKERS),
             ("Connect Timeout (seconds):", self.set_conn_timeout, 3, 120),
             ("Read Timeout (seconds):", self.set_read_timeout, 5, 300),
             ("Maximum Auto-Retries:", self.set_retries, 0, 10),
