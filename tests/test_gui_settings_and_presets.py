@@ -491,6 +491,7 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
             limit=250,
             skill_level=1,
             unit_id=100101,
+            browse=False,
         )
 
     def test_metadata_queue_keeps_exact_path_and_hash_targets(self) -> None:
