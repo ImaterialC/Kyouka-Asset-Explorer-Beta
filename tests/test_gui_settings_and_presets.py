@@ -120,7 +120,7 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         self.assertIn("Manual CDN manifest", app.preset_desc_var.get())
         app.notebook.select.assert_called_once_with(0)
 
-    def test_video_preset_selects_the_exact_movie_manifest(self) -> None:
+    def test_video_preset_requires_live_verification_before_changing_filters(self) -> None:
         app = object.__new__(KyoukaAssetExplorerApp)
         app.preset_tree = Mock()
         app.preset_tree.selection.return_value = (str(
@@ -128,22 +128,23 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
                  if preset["label"].startswith("Video Cutscene"))
         ),)
         app.preset_desc_var = FakeValue("")
-        app.manifest_filter_var = FakeValue("story")
-        app.bundle_filter_var = FakeValue("storydata")
-        app.file_filter_var = FakeValue("bundle_inner_object")
+        app.manifest_filter_var = FakeValue("manual_manifest")
+        app.bundle_filter_var = FakeValue("manual_bundle")
+        app.file_filter_var = FakeValue("manual_file")
         app._last_preview = object()
         app._last_preview_key = object()
 
         KyoukaAssetExplorerApp._on_preset_selected(app)
 
-        self.assertEqual(app.manifest_filter_var.get(), "movie2manifest")
-        self.assertEqual(app.bundle_filter_var.get(), "")
-        self.assertEqual(app.file_filter_var.get(), "")
+        self.assertEqual(app.manifest_filter_var.get(), "manual_manifest")
+        self.assertEqual(app.bundle_filter_var.get(), "manual_bundle")
+        self.assertEqual(app.file_filter_var.get(), "manual_file")
+        self.assertIn("Verify & Apply", app.preset_desc_var.get())
         self.assertIn(".usm", app.preset_desc_var.get())
         self.assertIn("UsmToolkit", app.preset_desc_var.get())
         self.assertIn("movie2manifest", describe_filter_scope("movie2manifest"))
-        self.assertIsNone(app._last_preview)
-        self.assertIsNone(app._last_preview_key)
+        self.assertIsNotNone(app._last_preview)
+        self.assertIsNotNone(app._last_preview_key)
 
     def test_filter_fields_keep_explicit_scopes_without_hidden_extra_join(self) -> None:
         app = object.__new__(KyoukaAssetExplorerApp)
@@ -169,24 +170,31 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         self.assertIn("UsmToolkit", help_text)
         self.assertIn(".mp4", help_text)
 
-    def test_reselecting_a_preset_replaces_a_manual_manifest_filter(self) -> None:
+    def test_manual_filter_edit_clears_stale_preset_selection(self) -> None:
         app = object.__new__(KyoukaAssetExplorerApp)
         app.preset_tree = Mock()
         app.preset_tree.selection.return_value = ("0",)
         app.preset_desc_var = FakeValue("")
-        app.manifest_filter_var = FakeValue("^storymanifest$")
-        app.bundle_filter_var = FakeValue("")
-        app.file_filter_var = FakeValue("")
-        app._last_preview = object()
-        app._last_preview_key = object()
+        app._validate_filters_live = Mock()
 
-        KyoukaAssetExplorerApp._on_preset_selected(app)
+        KyoukaAssetExplorerApp._on_manual_filter_edit(app)
 
-        self.assertEqual(app.manifest_filter_var.get(), "story")
-        self.assertEqual(app.bundle_filter_var.get(), "storydata")
-        self.assertEqual(app.file_filter_var.get(), "")
-        self.assertIsNone(app._last_preview)
-        self.assertIsNone(app._last_preview_key)
+        app._validate_filters_live.assert_called_once()
+        app.preset_tree.selection_remove.assert_called_once_with("0")
+        self.assertIn("Manual filters are active", app.preset_desc_var.get())
+
+    def test_manual_edit_during_preset_application_keeps_verified_selection(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app.preset_tree = Mock()
+        app.preset_tree.selection.return_value = ("0",)
+        app.preset_desc_var = FakeValue("")
+        app._applying_preset = True
+        app._validate_filters_live = Mock()
+
+        KyoukaAssetExplorerApp._on_manual_filter_edit(app)
+
+        app._validate_filters_live.assert_called_once()
+        app.preset_tree.selection_remove.assert_not_called()
 
 
 if __name__ == "__main__":
