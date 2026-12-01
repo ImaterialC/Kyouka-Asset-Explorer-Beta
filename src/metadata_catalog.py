@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 import sqlite3
 from dataclasses import dataclass, field
-from typing import Any, Iterable, Sequence
+from typing import Any, Iterable, Mapping, Sequence
 
 from .mdb import MDB
 
@@ -1254,28 +1254,123 @@ class MetadataCatalog:
             for index, name in enumerate(selected)
         }
 
+    def _related_rows(
+        self,
+        table_name: str,
+        match_column: str,
+        match_values: Sequence[Any],
+        wanted_columns: Sequence[str],
+        *,
+        limit: int = 250,
+        equals: Mapping[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Read bounded related rows using an optional, schema-checked foreign key."""
+        tables = self._table_names()
+        values = tuple(dict.fromkeys(value for value in match_values if value is not None))
+        if table_name not in tables or not values:
+            return []
+        schema = self._columns(table_name, tables)
+        available = {item["name"] for item in schema}
+        if match_column not in available:
+            return []
+        selected = [name for name in wanted_columns if name in available]
+        if not selected:
+            return []
+        predicates = [
+            f"{_quote_identifier(match_column)} IN ({', '.join('?' for _ in values)})"
+        ]
+        parameters: list[Any] = list(values)
+        for column, expected in (equals or {}).items():
+            if column not in available:
+                return []
+            predicates.append(f"{_quote_identifier(column)} = ?")
+            parameters.append(expected)
+        rows = self.database.fetchall(
+            "SELECT "
+            + ", ".join(_quote_identifier(name) for name in selected)
+            + f" FROM {_quote_identifier(table_name)}"
+            + " WHERE " + " AND ".join(predicates)
+            + " LIMIT ?",
+            tuple(parameters) + (max(1, min(int(limit), 1000)),),
+        )
+        return [
+            {name: row[index] for index, name in enumerate(selected)}
+            for row in rows
+        ]
+
     def _unit_asset_annotations(
         self, table_name: str, values: dict[str, Any]
     ) -> dict[str, Any]:
-        """Resolve character IDs to prefab IDs used by CDN asset filenames."""
+        """Resolve character, homepage background, and My Page still IDs from the DB."""
         if table_name not in {
-            "unit_comments", "room_unit_comments", "room_unit_comment", "unit_profile"
+            "unit_comments", "room_unit_comments", "room_unit_comment",
+            "unit_profile", "unit_data", "story_detail",
         }:
             return {}
-        unit_id = values.get("unit_id")
+        if table_name == "story_detail":
+            story_id = _as_text(values.get("story_id")).strip()
+            # The requirement_id -> Unit ID relation is verified for character
+            # stories only; do not infer it for other story families.
+            if not (len(story_id) == 7 and story_id.startswith("1")):
+                return {}
+            unit_id = values.get("requirement_id")
+        else:
+            unit_id = values.get("unit_id")
         if unit_id in (None, 0, "0", ""):
             return {}
+
+        annotations: dict[str, Any] = {}
         unit_row = self._related_row(
             "unit_data",
             "unit_id",
             unit_id,
             ("unit_id", "unit_name", "unit_name_jp", "prefab_id", "prefab_id_battle"),
         )
-        if not unit_row:
-            return {}
-        # Keep only stable identifiers and display names; do not infer a mapping
-        # from unrelated character records.
-        return {"Related unit data for CDN search": unit_row}
+        if unit_row:
+            annotations["Related unit data for CDN search"] = unit_row
+
+        # unit_background directly links the character Unit ID to a CDN background ID.
+        background_row = self._related_row(
+            "unit_background",
+            "unit_id",
+            unit_id,
+            ("unit_id", "unit_name", "bg_name", "bg_id"),
+        )
+        if background_row:
+            annotations["Related homepage background for CDN search"] = background_row
+
+        # Character-story rows use requirement_id as the Unit ID. The still table
+        # then marks which story stills are allowed on My Page and exposes their
+        # own still_id and the internal unit ID used by those visual assets.
+        story_rows = self._related_rows(
+            "story_detail",
+            "requirement_id",
+            (unit_id,),
+            ("story_id",),
+            limit=250,
+        )
+        story_ids = tuple(
+            row["story_id"] for row in story_rows
+            if row.get("story_id") not in (None, 0, "0", "")
+        )
+        if story_ids:
+            still_rows = self._related_rows(
+                "still",
+                "story_id",
+                story_ids,
+                ("story_id", "still_id", "my_page_flag", "unit_id_1"),
+                limit=1000,
+                equals={"my_page_flag": 1},
+            )
+            my_page_stills = [
+                row for row in still_rows
+                if row.get("my_page_flag") in (1, True, "1")
+                and row.get("still_id") not in (None, 0, "0", "")
+            ]
+            if my_page_stills:
+                annotations["My Page still assets for CDN search"] = my_page_stills
+
+        return annotations
 
     def _story_annotations(
         self, table_name: str, values: dict[str, Any]

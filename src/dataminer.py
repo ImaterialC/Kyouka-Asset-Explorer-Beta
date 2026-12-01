@@ -13,7 +13,7 @@ from .asset_bundle import AssetBundle
 from .bundle_content_index import BundleContentIndex, BundleContentProfile
 from .config import Config, DownloadMode, HAS_UNITYPY, RuntimeSettings
 from .cysp2skel import Cysp2Skel
-from .db_updater import DatabaseUpdater, MASTER_DB_PATH
+from .db_updater import DatabaseUpdater, MASTER_DB_PATH, bundled_database_candidates
 from .downloader import DownloadCancelledError, RobustDownloader
 from .files import MovieFile, SoundFile
 from .files.file_container import (
@@ -148,6 +148,7 @@ class Dataminer:
         "_version",
         "_settings",
         "_on_log",
+        "_cancel_event",
         "_asset_manifest",
         "_sound_manifest",
         "_movie_manifest",
@@ -165,6 +166,7 @@ class Dataminer:
             settings if settings is not None else RuntimeSettings.for_legacy_api()
         )
         self._on_log = on_log
+        self._cancel_event = cancel_event
         resolved_version = version if version is not None else self._settings.version
         if resolved_version is None:
             resolved_version = version_finder.get_latest_version(
@@ -218,7 +220,10 @@ class Dataminer:
         updater = DatabaseUpdater(dest)
         installed = updater.ensure_latest(
             on_log=on_log,
-            legacy_candidates=(Path.cwd() / "master.db",),
+            legacy_candidates=(
+                Path.cwd() / "master.db",
+                *bundled_database_candidates(),
+            ),
             force=force,
         )
         return str(installed)
@@ -238,10 +243,12 @@ class Dataminer:
             legacy_candidates = (
                 output_legacy_db,
                 Path.cwd() / "master.db",
+                *bundled_database_candidates(),
             )
             db_path = DatabaseUpdater(MASTER_DB_PATH).ensure_latest(
                 on_log=self._on_log,
                 legacy_candidates=legacy_candidates,
+                cancel_event=self._cancel_event,
             )
             Dataminer._mdb = MDB(db_path)
         return Dataminer._mdb
@@ -276,6 +283,14 @@ class Dataminer:
                 downloader=dl,
                 mode=DownloadMode.SKIP,
                 base_dir=active.resolve_output_dir(),
+            )            # The sound manifest is checked first so a broad Unit ID search
+            # cannot consume the result cap before homescreen/Guildhouse audio appears.
+            manifests.sort(
+                key=lambda item: (
+                    0 if isinstance(item, SoundManifest)
+                    else 2 if isinstance(item, MovieManifest)
+                    else 1
+                )
             )
             results: list[MetadataAssetMatch] = []
             total = len(manifests)
@@ -310,52 +325,163 @@ class Dataminer:
         callbacks: DatamineCallbacks | None = None,
         cancel_event: threading.Event | None = None,
     ) -> DatamineSummary:
-        """Download only the exact CDN manifest entries selected in the metadata UI."""
+        """Download only the exact manifest entries selected in the metadata UI.
+
+        Resolve each item by manifest, exposed filename, relative CDN path, size,
+        and hash before starting any downloads. Filename-only filters can select
+        multiple AssetBundles when their displayed names collide across folders.
+        """
         if not matches:
             raise ValueError('Select at least one CDN asset match to download.')
+
         active = settings or self._settings
-        summary = DatamineSummary()
-        numeric_fields = (
-            'total_targets', 'downloaded', 'skipped', 'failed_downloads',
-            'converted', 'skipped_convert', 'failed_converts', 'excluded_targets',
-            'content_filtered_bundles', 'content_indexed_bundles',
-            'content_scan_failures', 'unknown_content_skipped',
+        manifest_filter = build_exact_regex(match.manifest_name for match in matches)
+        downloader = RobustDownloader(
+            active,
+            cancel_event=cancel_event,
+            on_log=callbacks.on_log if callbacks else None,
         )
-        for kind in ('asset_bundle', 'sound', 'movie'):
-            selected = [match for match in matches if match.kind == kind]
-            if not selected:
-                continue
+        try:
+            manifests = self.get_manifests(
+                manifest_filter,
+                downloader=downloader,
+                mode=DownloadMode.SKIP,
+                base_dir=active.resolve_output_dir(),
+            )
+            manifest_by_name = {str(item.name): item for item in manifests}
             if cancel_event is not None and cancel_event.is_set():
-                summary.cancelled = True
-                break
-            manifest_filter = build_exact_regex(match.manifest_name for match in selected)
-            if kind == 'asset_bundle':
-                bundle_filter = build_exact_regex(match.asset_name for match in selected)
-                file_filter = ''
-            else:
-                bundle_filter = ''
-                file_filter = build_exact_regex(match.asset_name for match in selected)
-            _emit_log(
-                callbacks, 'info',
-                f'[METADATA CDN] Downloading {len(selected)} selected {kind} target(s) from '
-                f'{len({match.manifest_name for match in selected})} manifest(s).',
-            )
-            partial = self.datamine(
-                manifest_filter=manifest_filter,
-                assetbundle_filter=bundle_filter,
-                file_filter=file_filter,
-                literal=False,
-                settings=active,
-                callbacks=callbacks,
-                cancel_event=cancel_event,
-            )
-            for field_name in numeric_fields:
-                setattr(summary, field_name, getattr(summary, field_name) + getattr(partial, field_name))
-            summary.errors.extend(partial.errors)
-            summary.cancelled = summary.cancelled or partial.cancelled
-            if summary.cancelled:
-                break
-        return summary
+                return DatamineSummary(cancelled=True)
+
+            bundles: list[AssetBundle] = []
+            sounds: list[SoundFile] = []
+            movies: list[MovieFile] = []
+            seen: set[tuple[str, str, str, str]] = set()
+
+            expected_classes = {
+                "asset_bundle": "AssetBundle",
+                "sound": "SoundFile",
+                "movie": "MovieFile",
+            }
+
+            for match in matches:
+                if cancel_event is not None and cancel_event.is_set():
+                    return DatamineSummary(cancelled=True)
+                manifest = manifest_by_name.get(match.manifest_name)
+                if manifest is None:
+                    raise ValueError(
+                        f"Manifest '{match.manifest_name}' is no longer available. "
+                        "Reload the metadata CDN search and try again."
+                    )
+                if type(manifest).__name__ != {
+                    "asset_bundle": "Manifest",
+                    "sound": "SoundManifest",
+                    "movie": "MovieManifest",
+                }.get(match.kind):
+                    raise ValueError(
+                        f"Manifest type changed for '{match.manifest_name}'. "
+                        "Reload the metadata CDN search and try again."
+                    )
+
+                candidates = []
+                for item in manifest.get_files(""):
+                    if str(getattr(item, "name", "")) != match.asset_name:
+                        continue
+                    item_size = max(0, int(getattr(item, "size", 0) or 0))
+                    if match.size and item_size != match.size:
+                        continue
+                    item_hash = str(getattr(item, "hash", "") or "")
+                    if match.hash and item_hash != match.hash:
+                        continue
+
+                    item_path_obj = Path(getattr(item, "path", ""))
+                    base_dir = getattr(manifest, "_base_dir", None)
+                    try:
+                        relative_path = (
+                            item_path_obj.relative_to(Path(base_dir)).as_posix()
+                            if base_dir is not None
+                            else item_path_obj.as_posix()
+                        )
+                    except ValueError:
+                        relative_path = item_path_obj.as_posix()
+                    expected_path = str(match.path or "").replace("\\", "/")
+                    actual_path = (
+                        item_path_obj.as_posix()
+                        if Path(match.path or "").is_absolute()
+                        else relative_path
+                    )
+                    if expected_path and expected_path != actual_path:
+                        continue
+                    candidates.append(item)
+
+                if len(candidates) != 1:
+                    reason = "not found" if not candidates else "ambiguous"
+                    raise ValueError(
+                        f"Selected CDN entry '{match.asset_name}' in "
+                        f"'{match.manifest_name}' is {reason} in the current manifest. "
+                        "No files were queued. Refresh the metadata CDN search and retry."
+                    )
+
+                item = candidates[0]
+                expected_class = expected_classes.get(match.kind)
+                if type(item).__name__ != expected_class:
+                    raise ValueError(
+                        f"Selected CDN entry '{match.asset_name}' has an unexpected "
+                        "manifest item type. No files were queued."
+                    )
+
+                identity = (
+                    match.kind,
+                    match.manifest_name,
+                    str(getattr(item, "path", "")),
+                    str(getattr(item, "hash", "")),
+                )
+                if identity in seen:
+                    continue
+                seen.add(identity)
+
+                if match.kind == "asset_bundle":
+                    bundles.append(item)
+                elif match.kind == "sound":
+                    sounds.append(item)
+                elif match.kind == "movie":
+                    movies.append(item)
+                else:
+                    raise ValueError(f"Unknown metadata CDN match kind: {match.kind}")
+
+        finally:
+            downloader.close()
+
+        if cancel_event is not None and cancel_event.is_set():
+            return DatamineSummary(cancelled=True)
+
+        run_settings = replace(active)
+        if bundles:
+            # A metadata CDN result is already an explicit file selection.
+            # Do not let the unrelated global content profile silently drop
+            # a chosen image/Spine/model bundle after it has been selected.
+            run_settings.asset_content_profile = BundleContentProfile.ALL.value
+            run_settings.skip_unindexed_content_bundles = False
+
+        _emit_log(
+            callbacks,
+            "info",
+            f"[METADATA CDN] Downloading {len(bundles)} selected AssetBundle(s), "
+            f"{len(sounds)} audio file(s), and {len(movies)} video file(s) "
+            f"from {len({match.manifest_name for match in matches})} manifest(s).",
+        )
+        workers = 1 if Config.disable_multiprocessing else max(1, run_settings.max_workers)
+        return self._run_pipeline(
+            bundles=bundles,
+            sounds=sounds,
+            movies=movies,
+            file_filter="",
+            literal=False,
+            settings=run_settings,
+            workers=workers,
+            content_profile=BundleContentProfile.ALL.value,
+            callbacks=callbacks,
+            cancel_event=cancel_event,
+        )
 
     @property
     def cysp2skel(self) -> Cysp2Skel:

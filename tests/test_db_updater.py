@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,8 +10,11 @@ from urllib.error import URLError
 from unittest.mock import patch
 
 from src.db_updater import (
+    DatabaseUpdateCancelledError,
     DatabaseUpdateError,
     DatabaseUpdater,
+    RemoteDatabaseInfo,
+    bundled_database_candidates,
     parse_remote_database_info,
 )
 
@@ -108,6 +112,18 @@ class FakeResponse:
         return chunk
 
 
+class CancelAfterFirstReadResponse(FakeResponse):
+    def __init__(self, headers: dict[str, str], body: bytes, event: threading.Event) -> None:
+        super().__init__(headers, body)
+        self.event = event
+
+    def read(self, size: int = -1) -> bytes:
+        chunk = super().read(size)
+        if chunk:
+            self.event.set()
+        return chunk
+
+
 class DatabaseUpdaterTests(unittest.TestCase):
     def test_parses_roboninon_versioned_filename_and_headers(self) -> None:
         info = parse_remote_database_info(
@@ -124,6 +140,47 @@ class DatabaseUpdaterTests(unittest.TestCase):
         self.assertEqual(info.version, "10071800")
         self.assertEqual(info.size_bytes, 52_428_800)
         self.assertEqual(info.etag, '"abc123"')
+
+    def test_bundled_database_candidates_are_version_sorted(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            older = root / "PriconneMasterDatabase_10071800.db"
+            newer = root / "PriconneMasterDatabase_10072000.db"
+            invalid = root / "PriconneMasterDatabase_backup.db"
+            older.touch()
+            newer.touch()
+            invalid.touch()
+
+            self.assertEqual(
+                bundled_database_candidates(root),
+                (newer, older),
+            )
+
+    def test_offline_adopts_bundled_versioned_snapshot_and_records_version(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            snapshot = root / "PriconneMasterDatabase_10071800.db"
+            create_full_master_db(snapshot)
+            updater = DatabaseUpdater(root / "app" / "master.db")
+
+            with patch(
+                "src.db_updater.urlopen",
+                side_effect=URLError("offline"),
+            ):
+                installed = updater.ensure_latest(
+                    legacy_candidates=(snapshot,),
+                )
+
+            self.assertTrue(DatabaseUpdater.validate_database_file(installed).valid)
+            self.assertEqual(installed.read_bytes(), snapshot.read_bytes())
+            metadata = updater.get_local_metadata()
+            self.assertEqual(metadata["version"], "10071800")
+            self.assertEqual(
+                metadata["source"],
+                "Repository database snapshot",
+            )
+            self.assertEqual(metadata["source_filename"], snapshot.name)
+            self.assertEqual(metadata["table_count"], 63)
 
     def test_accepts_rfc5987_filename(self) -> None:
         info = parse_remote_database_info(
@@ -238,6 +295,38 @@ class DatabaseUpdaterTests(unittest.TestCase):
             self.assertEqual(metadata["size_bytes"], len(database_bytes))
             self.assertTrue(metadata["sha256"])
 
+    def test_cancelled_master_database_download_removes_partial_file(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source_path = root / "source.db"
+            create_full_master_db(source_path)
+            database_bytes = source_path.read_bytes()
+            headers = {
+                "Content-Disposition": (
+                    'attachment; filename="PriconneMasterDatabase_10071800.db"'
+                ),
+                "Content-Length": str(len(database_bytes)),
+            }
+            destination = root / "app" / "master.db"
+            updater = DatabaseUpdater(destination)
+            cancel_event = threading.Event()
+            response = CancelAfterFirstReadResponse(headers, database_bytes, cancel_event)
+
+            with patch("src.db_updater.urlopen", return_value=response):
+                with self.assertRaises(DatabaseUpdateCancelledError):
+                    updater.download_and_install(
+                        remote=RemoteDatabaseInfo(
+                            url=updater.remote_url,
+                            filename="PriconneMasterDatabase_10071800.db",
+                            version="10071800",
+                            size_bytes=len(database_bytes),
+                        ),
+                        cancel_event=cancel_event,
+                    )
+
+            self.assertFalse(destination.exists())
+            self.assertFalse(destination.with_name("master.db.downloading").exists())
+
     def test_valid_local_database_is_used_when_remote_is_unreachable(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             db_path = Path(temp_dir) / "master.db"
@@ -252,6 +341,29 @@ class DatabaseUpdaterTests(unittest.TestCase):
 
             self.assertEqual(result, db_path.resolve())
             self.assertTrue(DatabaseUpdater.validate_database_file(result).valid)
+
+    def test_offline_replaces_corrupt_active_database_with_valid_snapshot(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            snapshot = root / "PriconneMasterDatabase_10071800.db"
+            create_full_master_db(snapshot)
+            active = root / "app" / "master.db"
+            active.parent.mkdir(parents=True)
+            active.write_bytes(b"corrupt local database")
+            updater = DatabaseUpdater(active)
+
+            with patch(
+                "src.db_updater.urlopen",
+                side_effect=URLError("offline"),
+            ):
+                installed = updater.ensure_latest(legacy_candidates=(snapshot,))
+
+            validation = DatabaseUpdater.validate_database_file(installed)
+            self.assertTrue(validation.valid, validation.message)
+            self.assertEqual(installed.read_bytes(), snapshot.read_bytes())
+            metadata = updater.get_local_metadata()
+            self.assertEqual(metadata["version"], "10071800")
+            self.assertEqual(metadata["source_filename"], snapshot.name)
 
     def test_missing_local_database_and_offline_source_raises_clear_error(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
