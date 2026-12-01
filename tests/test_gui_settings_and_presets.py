@@ -91,6 +91,38 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
             self.assertIsNone(app._dm)
             app._sync_settings_to_widgets.assert_called_once()
 
+    def test_exact_bundle_target_uses_all_content_without_mutating_saved_settings(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app.settings = RuntimeSettings(
+            asset_content_profile="story",
+            skip_unindexed_content_bundles=True,
+        )
+        app._exact_target_requires_all_content = True
+
+        run_settings = KyoukaAssetExplorerApp._settings_for_current_target(app)
+
+        self.assertIsNot(run_settings, app.settings)
+        self.assertEqual(run_settings.asset_content_profile, "all")
+        self.assertFalse(run_settings.skip_unindexed_content_bundles)
+        self.assertEqual(app.settings.asset_content_profile, "story")
+        self.assertTrue(app.settings.skip_unindexed_content_bundles)
+
+    def test_audio_and_video_exact_targets_keep_user_bundle_content_profile(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app.settings = RuntimeSettings(
+            asset_content_profile="text_story",
+            skip_unindexed_content_bundles=True,
+        )
+        app._exact_target_requires_all_content = False
+
+        run_settings = KyoukaAssetExplorerApp._settings_for_current_target(app)
+
+        self.assertIsNot(run_settings, app.settings)
+        self.assertEqual(run_settings.asset_content_profile, "text_story")
+        self.assertTrue(run_settings.skip_unindexed_content_bundles)
+        self.assertEqual(app.settings.asset_content_profile, "text_story")
+        self.assertTrue(app.settings.skip_unindexed_content_bundles)
+
     def test_sending_manifest_to_download_clears_old_preset_selection(self) -> None:
         app = object.__new__(KyoukaAssetExplorerApp)
         app._get_selected_manifests = Mock(
