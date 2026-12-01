@@ -920,7 +920,8 @@ class Dataminer:
                     content_ready.append((kind, item))
                     continue
                 content = content_index.lookup(item.hash, item.size, item.raw_path)
-                if content is None:
+                scanned_this_bundle = content is None
+                if scanned_this_bundle:
                     scan_done += 1
                     _emit_stage(
                         callbacks,
@@ -975,7 +976,7 @@ class Dataminer:
                         f"'{content_profile}'; "
                         f"{'new download removed' if was_downloaded_now else 'existing local file kept'}.",
                     )
-                if content is not None and scan_total and scan_done:
+                if scanned_this_bundle and scan_total:
                     _emit_progress(
                         callbacks,
                         "content_index",
