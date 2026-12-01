@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer
 
-**Version 1.0.9** · A Windows/Linux/macOS desktop and command-line toolkit for discovering, downloading, inspecting, extracting, and converting Princess Connect! Re:Dive assets.
+**Version 1.0.10** · A Windows/Linux/macOS desktop and command-line toolkit for discovering, downloading, inspecting, extracting, and converting Princess Connect! Re:Dive assets.
 
 Kyouka connects live CDN manifests, a deobfuscated Master DB, and local Unity AssetBundle inspection in one workflow. Its goal is to make game assets and their source metadata easier to find, understand, archive, translate, and reverse-engineer.
 
@@ -25,7 +25,7 @@ Raw downloads remain available when UnityPy is absent. Reading or extracting Uni
 ## What it does
 
 - **CDN discovery:** detects or pins a TruthVersion, loads asset/audio/video manifests, searches entries, and previews the exact files that match.
-- **Safe downloads:** supports skip, skip-any, and redownload modes; bounded retries, timeouts, expected-size checks, atomic file replacement, and cancellation.
+- **Safe downloads:** supports skip, skip-any, and redownload modes; cancellable retries, timeouts, expected-size checks, bounded parallel scheduling, atomic file replacement, and cancellation.
 - **Target presets:** verifies preset patterns against live manifests before applying exact manifest filters. A preset that finds no valid downloadable target does not overwrite the user's active filters.
 - **Content-aware Unity selection:** distinguishes bundle containers from the objects inside them. Profiles can select text/story, images, Spine, or other supported content; object filters do not reduce the number of .unity3d files downloaded.
 - **Local extraction/conversion:** inspects and extracts Unity TextAssets, readable TypeTrees, images, and Spine-related assets; audio/video conversion is optional.
@@ -33,7 +33,7 @@ Raw downloads remain available when UnityPy is absent. Reading or extracting Uni
 - **Unit browser:** loads Unit names and IDs from the active Master DB, then browses records linked to a selected Unit. Its choices are rebuilt after a Master DB update; IDs are not hard-coded.
 - **Unity inventory:** indexes local bundles, Unity object names, containers, Path IDs, script metadata, and Japanese text fields in a separate SQLite inventory.
 - **DB ↔ Unity evidence:** compares exact Japanese strings and typed IDs with indexed Unity objects, then relates those observations to CDN manifest candidates. The report preserves evidence levels and does not claim semantic ownership from matching numbers alone.
-- **Spine builder, glossary, and retry tools:** decodes asset/Unit/Story identifiers, explains common CDN paths, builds .skel files from dependencies, and retries failed downloads.
+- **Spine builder, glossary, and retry tools:** decodes asset/Unit/Story identifiers, explains common CDN paths, builds .skel files from dependencies, and retries failed downloads and conversions without losing unrelated pending failures.
 
 ## Download filters
 
@@ -73,7 +73,7 @@ The splash screen waits for TruthVersion readiness before showing the main windo
 
 **LEDGER.md** is the detailed engineering map. It records module responsibilities, important APIs, DB relationships, CDN/Unity provenance, evidence rules, known reverse-engineering findings, test coverage, limitations, and guidance for reusing or cloning individual components.
 
-AI agents should read LEDGER.md before proposing changes or extracting code. It distinguishes observed facts from hypotheses and explains which relationships are safe to reuse.
+AI agents must read `AGENTS.md` and the relevant parts of `LEDGER.md` before developing or extracting code. The agent instructions require a section-aware read: the ledger must be consulted, but the entire file and every closed PR must not be loaded unless the task needs them. Use the PR index in Section 16 to inspect only the relevant milestone record. If the AI client does not automatically load repository instructions, use `AI_BOOTSTRAP.md` as the session-start prompt.
 
 ## Development and versioning
 
