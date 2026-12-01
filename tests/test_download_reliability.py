@@ -493,6 +493,48 @@ class StageAwareRetryTests(unittest.TestCase):
             self.assertTrue(kwargs["literal"])
             conversion_workers.assert_not_called()
 
+    def test_size_mismatched_conversion_source_uses_size_verifying_download_mode(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            raw = root / "a" / "usm" / "intro.usm"
+            raw.parent.mkdir(parents=True)
+            raw.write_bytes(b"stale-short-file")
+            failed_path = root / "failed_tasks.json"
+            record = {
+                "source": "cdn",
+                "failure_stage": "conversion",
+                "kind": "movie",
+                "raw_path": "a/usm/intro.usm",
+                "hash": "movie-hash",
+                "size": 100,
+                "name": "intro.usm",
+                "error": "previous conversion failure",
+            }
+            self._write_failed_queue(failed_path, [record])
+            settings = RuntimeSettings(
+                output_dir=str(root),
+                enable_convert=False,
+                convert_video=True,
+                download_mode="skip_any",
+            )
+
+            with (
+                patch("src.dataminer.runtime_state_path", return_value=failed_path),
+                patch.object(
+                    Dataminer,
+                    "_run_pipeline",
+                    return_value=DatamineSummary(downloaded=1, converted=1),
+                ) as download_pipeline,
+                patch("src.dataminer._iter_worker_results") as conversion_workers,
+            ):
+                Dataminer(version=123456, settings=settings).retry_failed()
+
+            download_pipeline.assert_called_once()
+            retry_settings = download_pipeline.call_args.kwargs["settings"]
+            self.assertEqual(retry_settings.mode.value, "skip")
+            self.assertEqual(len(download_pipeline.call_args.kwargs["movies"]), 1)
+            conversion_workers.assert_not_called()
+
     def test_per_type_conversion_toggle_off_keeps_cdn_conversion_failure_pending(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
