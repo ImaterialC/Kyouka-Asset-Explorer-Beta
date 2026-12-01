@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — AI Engineering Ledger
 
-**Ledger revision:** 1.0.10  
+**Ledger revision:** 1.0.11  
 **Repository:** ImaterialC/Kyouka-Asset-Explorer-Beta  
 **Project type:** Python desktop + CLI application  
 **Primary data target:** Japanese Princess Connect! Re:Dive  
@@ -8,14 +8,15 @@
 
 This document is the technical reference for AI agents, maintainers, researchers, and developers who want to understand, reuse, extract, clone, or independently reimplement parts of Kyouka Asset Explorer. It records the current architecture, data relationships, evidence rules, reverse-engineering observations, and known limitations. It is intentionally more detailed than README.md.
 
-### Current engineering snapshot (1.0.10)
+### Current engineering snapshot (1.0.11)
 
-- Previous merged baseline: application **1.0.9**, merge commit `35fd0da`, PR [#23](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/23).
+- Previous merged baseline: application **1.0.10**, merge commit `5b2381f`, PR [#24](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/24).
 - Master DB category corpus export is implemented for Homescreen, Unit Skills, Guildhouse chirps, and Monster descriptions; see Section 10 and PR #23.
 - The network downloader uses per-thread HTTP sessions, explicit cancellable retries, temporary partial files, and expected-size verification.
 - Download and conversion are separate stages. Raw files remain on disk when conversion is unavailable or fails.
-- **Current reliability work:** bounded in-flight download futures; stage-aware persistent retry records; conversion failures visible in the Failed list; exact filter/profile retention for retries; per-item two-decimal GUI progress; bounded GUI update/log retention.
-- Application version 1.0.10 is the release candidate for PR [#24](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/24). Always verify that PR's merged state and the current `main` version before treating a branch build as a released version.
+- **Merged reliability baseline (PR #24):** bounded in-flight download futures; persistent download/conversion failure records; exact filter/profile retention; per-item two-decimal GUI progress; bounded GUI update/log retention.
+- **1.0.11 retry hardening:** `retry_failed()` routes download failures through the downloader, while conversion failures reuse an existing raw file and run conversion only. A missing or manifest-size-mismatched raw file falls back to CDN recovery. Manual conversion retry enables the master conversion switch but respects per-type toggles. Failed and unprocessed records remain queued.
+- Application version 1.0.11 is the current development candidate. Verify the associated PR is merged and `main` contains 1.0.11 before describing it as a released version.
 
 
 ---
@@ -57,6 +58,7 @@ For any engineering task, first read `AGENTS.md` and the quick orientation in th
 - Focused bug/feature work: read only the relevant ledger subsection(s), source files, and tests.
 - Milestone/history questions: use the PR map in Section 16, then inspect the one or few relevant PR(s). PRs are the authoritative detailed milestone records; this ledger is the compact map. **Never fetch/read all closed PRs as a routine preflight.**
 - Before editing: inspect the current branch and current source; do not assume the code matches an earlier chat or a stale summary.
+- **Cross-session continuity:** when starting a new chat or agent session, treat this ledger as the project's persistent engineering memory. Read the current-state/roadmap section below, confirm the live branch and PR state, and continue from the next incomplete item. Do not rely on chat history alone or assume a previous session's proposed work was merged.
 - After every accepted code change: update affected ledger facts/test coverage, version/README where required, and the PR map only when a new milestone is merged.
 
 ### Recommended reading order when starting from zero
@@ -129,7 +131,7 @@ Settings persist in kyouka_config.json. Legacy config names and older working-di
 
 Do not confuse these version values:
 
-- **Application version:** this development line uses 1.0.x. Every accepted merge increments x by exactly one. Current target revision is 1.0.8.
+- **Application version:** this development line uses 1.0.x. Every accepted merge increments x by exactly one. Current development target revision is 1.0.11.
 - **TruthVersion:** the game's CDN content version, a separate integer used to select the correct manifest set and bundle identity. It may be auto-detected or pinned in settings.
 
 The TruthVersion cache is stored per host in versions.json. The JP finder probes the CDN and has a fallback JSON endpoint. The GUI uses the latest result when no explicit version is pinned.
@@ -619,7 +621,7 @@ This makes a clone auditable and lets researchers re-evaluate claims when the DB
 
 ## 15. Versioning, contribution, and licensing
 
-- The application version follows 1.0.x for this development line. Every accepted merge increments the patch number by exactly one (1.0.8 → 1.0.9 → 1.0.10, and so on).
+- The application version follows 1.0.x for this development line. Every accepted merge increments the patch number by exactly one. The current development target is 1.0.11; verify the merged `main` version before treating a PR build as released.
 - Update src/__init__.py and README.md in the same PR.
 - TruthVersion is independent from application version.
 - Keep README short and human-readable; put detailed module maps, findings, and AI reuse notes here.
@@ -648,4 +650,89 @@ Use this index to find the relevant historical discussion. Open the smallest rel
 | [#22](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/22) | README/ledger baseline and Metadata Explorer/Unit browsing |
 | [#23](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/23) | Category-scoped Master DB corpus export; application 1.0.9 |
 | [#24](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/24) | Parallel download reliability, stage-aware failure recovery, AI onboarding and precise progress; application 1.0.10 |
+
+
+
+---
+
+## 17. Current development state and prioritized roadmap
+
+This section is the hand-off point for a fresh AI session. Update it whenever a milestone is completed, reprioritized, or invalidated by new evidence. The repository and merged PRs remain authoritative; this section is a compact continuity map, not a substitute for checking live source and CI.
+
+### Active milestone: stage-aware failed-task retry (application 1.0.11)
+
+**Problem confirmed in source before this change:** `retry_failed()` grouped CDN records by filter/profile but did not split them by `failure_stage`. Consequently, a CDN `conversion` failure was reconstructed as a normal CDN target and sent through `_run_pipeline()`, which always starts with the download stage. In `DownloadMode.REDOWNLOAD`, retrying a converter failure could download an already valid raw file again.
+
+**Required behavior:**
+
+- `source=cdn, failure_stage=download`: use the normal CDN download pipeline and respect the configured download mode.
+- `source=cdn, failure_stage=conversion`: if the local raw file exists, is non-empty, and matches the recorded manifest size when known, run conversion only. Do not redownload it, including when the user's download mode is `redownload`.
+- If a CDN conversion record's raw file is missing or its known size does not match, recover it through the CDN pipeline before conversion.
+- Manual conversion retry turns on the master `enable_convert` switch for that explicit retry only; the per-type toggles (`convert_text`, `convert_storydata`, `convert_images`, `convert_spine`, `convert_audio`, `convert_video`) remain authoritative. A disabled per-type conversion stays pending rather than being silently treated as success.
+- Preserve `file_filter`, `literal`, and `asset_content_profile` exactly.
+- If a target has both download and conversion failures, the download attempt owns it for that retry pass when automatic conversion is enabled, avoiding duplicate conversion or consuming unverified stale bytes.
+- A failed conversion remains in `failed_tasks.json`; successful conversion resolves only the exact matching source/stage/scope. Cancellation must leave unprocessed records intact.
+- Local conversion failures continue to use the offline local conversion path.
+
+**Validation status:** regression tests cover existing raw files under `redownload`, failed conversion retention, missing raw-file fallback, disabled per-type conversion retention, and paired download/conversion tasks. CI must pass on Windows and Ubuntu for the exact PR head before merge. No local execution result should be claimed when the environment cannot run the test suite.
+
+### Next milestones (recommended order)
+
+#### R1 — Target Discovery and truthful preset UX
+
+User feedback recorded in earlier project discussions: the Quick Preset experience was misleading and forced users back to manual filters or manifest browsing. Do not claim this was solved merely because preset patterns are checked against manifests.
+
+Recommended workflow:
+
+1. Discover candidate targets by content/category intent.
+2. Validate every candidate against the current live manifest and current TruthVersion.
+3. Preview exact matched manifest names and targets, file counts, extensions/types, estimated total bytes when available, and why each target matched.
+4. Let the user include/exclude individual manifest targets before download.
+5. Download only the explicitly reviewed target set; do not silently expand a broad preset.
+6. Allow saving a reviewed selection as a user-defined preset.
+
+Measure whether the existing manifest/preview model can support this cleanly before redesigning the GUI. Keep AssetBundle filters (before download) distinct from Unity object File Filters (after download).
+
+#### R2 — Parser Validation Lab
+
+A real sample's container format has been identified in prior research, but object-level parsing of that exact sample has not been proven. See the Unity sample limitation in Section 12. CI imports and synthetic tests are not real-file parser evidence.
+
+Build a diagnostic report that records, at minimum:
+
+- container signature, UnityFS/format version, compression and load result;
+- serialized object count and type distribution;
+- TextAsset names, payload sizes, decode result, encoding, and extracted fields;
+- MonoBehaviour/ScriptableObject script metadata and TypeTree availability;
+- texture/sprite dimensions and formats where readable;
+- Spine/CYSP metadata and dependency observations where available;
+- explicit per-object outcomes such as parsed, partially parsed, TypeTree unavailable, unsupported, corrupt, or unsupported encoding.
+
+Use user-supplied or otherwise legitimately available real samples. Do not commit proprietary game assets unless redistribution is authorized. Record sample hashes and exact parser/software versions so results can be reproduced. Never label a container as fully parsed just because UnityPy opened it.
+
+#### R3 — Version-aware Master DB and CDN intelligence
+
+Research independently versioned change reports:
+
+- Master DB: table/column/schema changes, inserted/removed/changed records, Japanese text changes, and relationship changes such as Unit/skill/action mappings.
+- CDN: TruthVersion manifest additions/removals/changes, paths, hashes, sizes, and category movement.
+- Evidence graph: connect DB records → CDN manifest candidates → local Unity objects only with explicit provenance and evidence levels.
+
+Numeric ID equality, filename similarity, or generic text coincidence is not sufficient semantic proof. Keep observed, schema-derived, text-derived, token-derived, and hypothetical relationships distinct.
+
+#### R4 — Performance, reliability, and code-health audit
+
+- Stress-test synthetic target sets at 10/50/100/1,000+ items, measuring memory, bounded pending futures, throughput, cancellation latency, partial-file cleanup, retries, and collisions.
+- Benchmark `AssetInventory` substring search with realistic data and `EXPLAIN QUERY PLAN` before introducing FTS5 or changing indexes. A conventional index does not normally accelerate a leading-wildcard `%term%` search.
+- Audit parser recursion, result sizes, inventory write batching, and repeated object loading.
+- Add a reproducible static-analysis/lint baseline (for example, Ruff) before enforcing it.
+- Inspect unused/dead scripts, unreachable branches, duplicated logic, stale presets, and impractical workflows. Confirm usage/references before deleting compatibility entry points.
+- Split `src/gui.py` only incrementally around demonstrated responsibilities; avoid a large speculative GUI rewrite.
+
+### Do not do
+
+- Do not add broad feature piles before the current workflow is reliable and understandable.
+- Do not make semantic DB/CDN/Unity claims from numeric-ID coincidence.
+- Do not claim real parser compatibility without successful real-file evidence.
+- Do not increase concurrency or replace SQLite search strategies without measurement.
+- Do not delete scripts solely because a quick text search shows no references; account for CLI entry points, compatibility use, user workflows, and external invocation.
 
