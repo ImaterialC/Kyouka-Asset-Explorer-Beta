@@ -2118,6 +2118,7 @@ class KyoukaAssetExplorerApp:
                 f"Master DB: Validated and ready · {version} · "
                 f"{validation.table_count:,} tables · {size_bytes / (1024 * 1024):.1f} MiB"
             )
+            Dataminer.reset_database_cache()
             with self._dm_lock:
                 self._dm = None
             self.stage_var.set(f"Master DB validated and ready (version {version}).")
