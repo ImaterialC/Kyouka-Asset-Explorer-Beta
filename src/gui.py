@@ -27,6 +27,7 @@ from . import __version__, version_finder
 from assets import KyoukaSplashScreen, SupportAuthorDialog, apply_window_icon
 from .cli import PRESETS, _format_bytes
 from .config import (
+    APP_ROOT,
     Config,
     DownloadMode,
     HAS_UNITYPY,
@@ -39,7 +40,7 @@ from .dataminer import (
     Dataminer,
     DatamineSummary,
 )
-from .files.file_container import compile_filter
+from .files.file_container import compile_filter, parse_exclude_terms
 from .glossary import (
     ASSET_GLOSSARY,
     decode_unit_id,
@@ -101,7 +102,7 @@ class KyoukaAssetExplorerApp:
         self._worker_thread: threading.Thread | None = None
         self._busy: bool = False
         self._last_preview: DataminePreview | None = None
-        self._last_preview_key: tuple[str, str, str, bool] | None = None
+        self._last_preview_key: tuple[str, str, str, bool, str] | None = None
         self._loaded_manifests: list[Any] = []
         self._local_paths: list[Path] = []
         self._support_dialog: SupportAuthorDialog | None = None
@@ -225,7 +226,7 @@ class KyoukaAssetExplorerApp:
                 "1. Download & Presets",
                 "Choose a ready-made asset category or enter custom manifest, bundle, and file filters. "
                 "Use Preview Targets first to estimate the number of matching files and total download size. "
-                "Review the preview before starting broad downloads.",
+                "Review the preview before starting broad downloads. Use the Except field for comma-separated keywords; any matching downloadable filename is skipped (case-insensitive).",
             ),
             (
                 "2. CDN Manifest Browser",
@@ -438,16 +439,18 @@ class KyoukaAssetExplorerApp:
         )
         style.configure(
             "TNotebook.Tab",
-            background=COLORS["surface"],
+            background=COLORS["surface_alt"],
             foreground=COLORS["muted"],
-            padding=(14, 7),
-            font=bold_font,
+            padding=(12, 6),
+            font=base_font,
             borderwidth=0,
         )
         style.map(
             "TNotebook.Tab",
-            background=[("selected", COLORS["accent"]), ("active", COLORS["surface_alt"])],
-            foreground=[("selected", "#ffffff"), ("active", COLORS["text"])],
+            background=[("selected", COLORS["surface"]), ("active", COLORS["surface_alt"])],
+            foreground=[("selected", COLORS["accent"]), ("active", COLORS["text"])],
+            padding=[("selected", (18, 10)), ("!selected", (12, 6))],
+            font=[("selected", bold_font), ("!selected", base_font)],
         )
 
         style.configure(
@@ -780,13 +783,15 @@ class KyoukaAssetExplorerApp:
         self.bundle_filter_var = tk.StringVar(value="storydata")
         self.file_filter_var = tk.StringVar(value="")
         self.extra_filter_var = tk.StringVar(value="")
+        self.except_filter_var = tk.StringVar(value="")
         self.literal_search_var = tk.BooleanVar(value=False)
 
         rows = [
             ("Manifest Filter:", self.manifest_filter_var, "Examples: story, bg, hatsune, sound, movie"),
             ("AssetBundle Filter:", self.bundle_filter_var, "Examples: storydata, still, 1001"),
             ("File Filter:", self.file_filter_var, "Examples: vo_, bgm_, cysp (optional)"),
-            ("ID / Kata Tambahan:", self.extra_filter_var, "Optional: character ID (1001) or story ID"),
+            ("ID / Extra:", self.extra_filter_var, "Optional: character ID (1001) or story ID"),
+            ("Except:", self.except_filter_var, "Comma-separated keywords; matching filenames are skipped"),
         ]
         for r_idx, (label, var, hint) in enumerate(rows):
             ttk.Label(filter_box, text=label, style="Card.TLabel").grid(
@@ -800,7 +805,7 @@ class KyoukaAssetExplorerApp:
             var.trace_add("write", lambda *_: self._validate_filters_live())
 
         opt_row = ttk.Frame(filter_box, style="Card.TFrame")
-        opt_row.grid(row=4, column=0, columnspan=3, sticky="ew", pady=(6, 0))
+        opt_row.grid(row=5, column=0, columnspan=3, sticky="ew", pady=(6, 0))
         ttk.Checkbutton(
             opt_row,
             text="Literal Search (no regex required)",
@@ -832,7 +837,7 @@ class KyoukaAssetExplorerApp:
             values=[
                 "skip — Skip when file size matches (recommended)",
                 "skip_any — Skip all files that already exist",
-                "redownload  — Paksa download ulang & timpa",
+                "redownload — Force download again and overwrite",
             ],
         )
         mode_combo.grid(row=0, column=1, sticky="ew")
@@ -1302,11 +1307,11 @@ class KyoukaAssetExplorerApp:
         ttk.Button(left, text="Browse...", command=lambda: self._browse_exe(self.set_usm_path, "UsmToolkit")).grid(row=2, column=2)
 
         spin_rows = [
-            ("Thread Download Paralel (1-12):", self.set_workers, 1, 12),
-            ("Connect Timeout (detik):", self.set_conn_timeout, 3, 120),
-            ("Read Timeout (detik):", self.set_read_timeout, 5, 300),
-            ("Maksimal Auto-Retry:", self.set_retries, 0, 10),
-            ("Timeout Converter (detik):", self.set_conv_timeout, 15, 900),
+            ("Parallel Download Threads (1-12):", self.set_workers, 1, 12),
+            ("Connect Timeout (seconds):", self.set_conn_timeout, 3, 120),
+            ("Read Timeout (seconds):", self.set_read_timeout, 5, 300),
+            ("Maximum Auto-Retries:", self.set_retries, 0, 10),
+            ("Converter Timeout (seconds):", self.set_conv_timeout, 15, 900),
         ]
         for idx, (label, var, lo, hi) in enumerate(spin_rows, start=3):
             ttk.Label(left, text=label, style="Card.TLabel").grid(row=idx, column=0, sticky="w", pady=4)
@@ -1356,8 +1361,8 @@ class KyoukaAssetExplorerApp:
             ("Convert Unity Images (.unity3d -> png/webp)", self.set_conv_img),
             ("Convert Storydata Dialog (.unity3d -> .json)", self.set_conv_story),
             ("Extract Text & Spine .cysp", self.set_conv_text),
-            ("Convert Audio (.awb -> .wav, butuh vgmstream)", self.set_conv_audio),
-            ("Convert Video (.usm -> .mp4, butuh UsmToolkit)", self.set_conv_video),
+            ("Convert Audio (.awb -> .wav, requires vgmstream)", self.set_conv_audio),
+            ("Convert Video (.usm -> .mp4, requires UsmToolkit)", self.set_conv_video),
         ]
         for idx, (label, var) in enumerate(toggles, start=2):
             ttk.Checkbutton(right, text=label, variable=var).grid(
@@ -1384,7 +1389,7 @@ class KyoukaAssetExplorerApp:
     def _sync_settings_to_widgets(self) -> None:
         s = self.settings
         # Settings tab
-        self.set_output_dir.set(s.output_dir)
+        self.set_output_dir.set(str(s.resolve_output_dir()))
         self.set_vgm_path.set(s.vgmstream_path)
         self.set_usm_path.set(s.usmtoolkit_path)
         self.set_workers.set(s.max_workers)
@@ -1448,51 +1453,93 @@ class KyoukaAssetExplorerApp:
         self.settings.save()
 
     def _save_settings_from_tab(self) -> None:
-        s = self.settings
-        s.output_dir = self.set_output_dir.get().strip() or "."
-        s.vgmstream_path = self.set_vgm_path.get().strip()
-        s.usmtoolkit_path = self.set_usm_path.get().strip()
-        s.max_workers = max(1, min(12, int(self.set_workers.get())))
-        s.connect_timeout = max(3, int(self.set_conn_timeout.get()))
-        s.read_timeout = max(5, int(self.set_read_timeout.get()))
-        s.max_retries = max(0, min(10, int(self.set_retries.get())))
-        s.converter_timeout = max(10, int(self.set_conv_timeout.get()))
-        ver_raw = self.set_version.get().strip()
-        if ver_raw.lower() in ("", "auto"):
-            s.version = None
-        elif ver_raw.isdigit():
-            s.version = int(ver_raw)
-            self.version_var.set(str(s.version))
-        else:
-            messagebox.showwarning("Invalid Version", "TruthVersion must be a number or 'auto'.")
-            return
-        s.download_mode = self.set_mode.get()
-        s.image_format = self.set_img_fmt.get() or ".png"
-        Config.image_format = s.image_format
-        s.enable_convert = self.set_enable_conv.get()
-        s.convert_images = self.set_conv_img.get()
-        s.convert_storydata = self.set_conv_story.get()
-        s.convert_text = self.set_conv_text.get()
-        s.convert_audio = self.set_conv_audio.get()
-        s.convert_video = self.set_conv_video.get()
-        s.save()
+        """Validate, persist, and apply every field from the Settings tab."""
+        try:
+            output_raw = self.set_output_dir.get().strip() or str(APP_ROOT)
+            output_path = Path(output_raw).expanduser()
+            if not output_path.is_absolute():
+                output_path = APP_ROOT / output_path
+            output_path = output_path.resolve()
+            output_path.mkdir(parents=True, exist_ok=True)
 
-        # Reset Dataminer instance if version or output dir changed
+            version_raw = self.set_version.get().strip()
+            if version_raw.lower() in ("", "auto"):
+                version = None
+            elif version_raw.isdigit():
+                version = int(version_raw)
+            else:
+                raise ValueError("TruthVersion must be a number or 'auto'.")
+
+            mode = DownloadMode(self.set_mode.get()).value
+            image_format = self.set_img_fmt.get().strip() or ".png"
+            if not image_format.startswith("."):
+                image_format = "." + image_format
+            if image_format not in {".png", ".webp", ".jpg"}:
+                raise ValueError("Image format must be .png, .webp, or .jpg.")
+
+            updated = replace(
+                self.settings,
+                output_dir=str(output_path),
+                vgmstream_path=self.set_vgm_path.get().strip(),
+                usmtoolkit_path=self.set_usm_path.get().strip(),
+                max_workers=max(1, min(12, int(self.set_workers.get()))),
+                connect_timeout=max(3, int(self.set_conn_timeout.get())),
+                read_timeout=max(5, int(self.set_read_timeout.get())),
+                max_retries=max(0, min(10, int(self.set_retries.get()))),
+                converter_timeout=max(10, int(self.set_conv_timeout.get())),
+                version=version,
+                download_mode=mode,
+                image_format=image_format,
+                enable_convert=bool(self.set_enable_conv.get()),
+                convert_images=bool(self.set_conv_img.get()),
+                convert_storydata=bool(self.set_conv_story.get()),
+                convert_text=bool(self.set_conv_text.get()),
+                convert_audio=bool(self.set_conv_audio.get()),
+                convert_video=bool(self.set_conv_video.get()),
+            )
+            updated.save()
+        except (OSError, TypeError, ValueError) as exc:
+            messagebox.showerror("Unable to Save Settings", str(exc))
+            self._append_log("error", f"Settings were not saved: {exc}")
+            return
+
+        self.settings = updated
+        Config.image_format = updated.image_format
+        self.version_var.set(str(updated.version) if updated.version is not None else "auto")
+
+        # Drop cached objects bound to the previous version/output directory.
         with self._dm_lock:
             self._dm = None
+        self._last_preview = None
+        self._last_preview_key = None
         self._sync_settings_to_widgets()
         self._refresh_tool_badges()
-        self._append_log("success", f"Settings saved to {SETTINGS_PATH.resolve()}")
-        messagebox.showinfo("Saved", "Settings were saved successfully.")
+        self._append_log(
+            "success",
+            f"Settings saved to {SETTINGS_PATH} | Output: {updated.resolve_output_dir()}",
+        )
+        messagebox.showinfo(
+            "Saved",
+            f"Settings were saved successfully.\n\nOutput folder:\n{updated.resolve_output_dir()}",
+        )
 
     def _reset_settings_to_default(self) -> None:
-        self.settings = RuntimeSettings()
-        self.settings.save()
+        defaults = RuntimeSettings()
+        try:
+            defaults.save()
+        except OSError as exc:
+            messagebox.showerror("Unable to Reset Settings", str(exc))
+            self._append_log("error", f"Settings reset failed: {exc}")
+            return
+        self.settings = defaults
+        Config.image_format = defaults.image_format
         with self._dm_lock:
             self._dm = None
+        self._last_preview = None
+        self._last_preview_key = None
         self._sync_settings_to_widgets()
         self._refresh_tool_badges()
-        self._append_log("info", "Settings were reset to defaults.")
+        self._append_log("info", f"Settings were reset to defaults and saved to {SETTINGS_PATH}.")
 
     def _refresh_tool_badges(self) -> None:
         vgm_ok = self.settings.resolve_vgmstream_path() is not None
@@ -1544,8 +1591,9 @@ class KyoukaAssetExplorerApp:
             compile_filter(bf, literal=literal)
             compile_filter(ff, literal=literal)
             mode_tag = "Literal" if literal else "Regex"
+            exclude_count = len(parse_exclude_terms(self.except_filter_var.get()))
             self.filter_status_label.configure(
-                text=f"Valid filter ({mode_tag})", fg=COLORS["success"]
+                text=f"Valid filter ({mode_tag}; {exclude_count} exclusions)", fg=COLORS["success"]
             )
             return True
         except ValueError as exc:
@@ -1712,6 +1760,7 @@ class KyoukaAssetExplorerApp:
             messagebox.showwarning("Invalid Filter", self.filter_status_label.cget("text"))
             return
         mf, bf, ff, literal = self._effective_filters()
+        except_filter = self.except_filter_var.get().strip()
 
         def _task(cb: DatamineCallbacks, cancel: threading.Event) -> DataminePreview:
             dm = self._get_dataminer(cb, cancel)
@@ -1719,6 +1768,7 @@ class KyoukaAssetExplorerApp:
                 manifest_filter=mf,
                 assetbundle_filter=bf,
                 file_filter=ff,
+                except_filter=except_filter,
                 literal=literal,
                 settings=self.settings,
                 callbacks=cb,
@@ -1727,7 +1777,7 @@ class KyoukaAssetExplorerApp:
 
         def _done(preview: DataminePreview) -> None:
             self._last_preview = preview
-            self._last_preview_key = (mf, bf, ff, literal)
+            self._last_preview_key = (mf, bf, ff, literal, except_filter)
             self.progress_bar.configure(maximum=100, value=100)
             self.progress_pct_var.set("Complete")
             self.stage_var.set(
@@ -1735,6 +1785,7 @@ class KyoukaAssetExplorerApp:
             )
             lines = [
                 f"Matching manifests: {len(preview.matched_manifests)}",
+                f"Excluded by Except: {preview.excluded_targets}",
                 f"Total files    : {preview.total_files} "
                 f"(Bundle: {len(preview.bundles)}, Audio: {len(preview.sounds)}, Video: {len(preview.movies)})",
                 f"Estimated size: {_format_bytes(preview.total_bytes)}",
@@ -1759,7 +1810,7 @@ class KyoukaAssetExplorerApp:
             self._set_preview_text("\n".join(lines))
             self._append_log(
                 "info",
-                f"Preview: {preview.total_files} matching files, estimated size {_format_bytes(preview.total_bytes)}.",
+                f"Preview: {preview.total_files} matching files, {preview.excluded_targets} excluded, estimated size {_format_bytes(preview.total_bytes)}.",
             )
 
         self._run_in_background(_task, on_done=_done)
@@ -1769,6 +1820,7 @@ class KyoukaAssetExplorerApp:
             messagebox.showwarning("Invalid Filter", self.filter_status_label.cget("text"))
             return
         mf, bf, ff, literal = self._effective_filters()
+        except_filter = self.except_filter_var.get().strip()
         if not mf and not bf and not ff:
             if not messagebox.askyesno(
                 "Confirm Download All",
@@ -1778,7 +1830,8 @@ class KyoukaAssetExplorerApp:
 
         cached_preview = (
             self._last_preview
-            if self._last_preview is not None and self._last_preview_key == (mf, bf, ff, literal)
+            if self._last_preview is not None
+            and self._last_preview_key == (mf, bf, ff, literal, except_filter)
             else None
         )
         run_settings = replace(self.settings)
@@ -1789,6 +1842,7 @@ class KyoukaAssetExplorerApp:
                 manifest_filter=mf,
                 assetbundle_filter=bf,
                 file_filter=ff,
+                except_filter=except_filter,
                 literal=literal,
                 settings=run_settings,
                 preview=cached_preview,
@@ -1802,12 +1856,12 @@ class KyoukaAssetExplorerApp:
         self._refresh_failed_table()
         self.stats_var.set(
             f"DL: {summary.downloaded}  |  SKIP: {summary.skipped}  |  "
-            f"FAIL: {summary.failed_downloads}  |  CONV: {summary.converted}"
+            f"FAIL: {summary.failed_downloads}  |  EXCLUDED: {summary.excluded_targets}  |  CONV: {summary.converted}"
         )
         status_txt = "Cancelled" if summary.cancelled else "Complete"
         self.stage_var.set(
             f"{status_txt} — DL: {summary.downloaded}, Skip: {summary.skipped}, "
-            f"Failed: {summary.failed_downloads}, Converted: {summary.converted}"
+            f"Failed: {summary.failed_downloads}, Excluded: {summary.excluded_targets}, Converted: {summary.converted}"
         )
         self._append_log(
             "warn" if (summary.failed_downloads or summary.cancelled) else "success",
@@ -1934,6 +1988,16 @@ class KyoukaAssetExplorerApp:
         self.file_filter_var.set("")
         self.extra_filter_var.set("")
         self._last_preview = None
+        self._last_preview_key = None
+
+        # Clear the old preset selection so clicking that same preset again
+        # emits <<TreeviewSelect>> and replaces this manual manifest filter.
+        selected_presets = self.preset_tree.selection()
+        if selected_presets:
+            self.preset_tree.selection_remove(*selected_presets)
+        self.preset_desc_var.set(
+            f"[Manual CDN manifest] {len(selected)} selected. Choose a preset to replace this filter."
+        )
         self.notebook.select(0)
         self._append_log("info", f"Manifest filter sent to Download tab: {pattern}")
 
