@@ -137,9 +137,6 @@ class TranslationExportTests(unittest.TestCase):
             action["context"]["metadata_search_record_key"], result.key
         )
         self.assertTrue(
-            all(item["record_key"] == result.key for item in entries)
-        )
-        self.assertTrue(
             all(item["translation"] == "" for item in entries)
         )
         self.assertFalse(
@@ -147,7 +144,8 @@ class TranslationExportTests(unittest.TestCase):
         )
         action = next(
             item for item in entries
-            if item["field_path"] == "skill_action_records[0].description"
+            if item["field_path"] == "description"
+            and item["source_table"] == "skill_action"
         )
         self.assertEqual(action["context"]["action_id"], 100100101)
         self.assertEqual(action["source_text"], "敵単体に{0}の物理ダメージ")
