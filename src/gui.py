@@ -790,7 +790,7 @@ class KyoukaAssetExplorerApp:
             ("AssetBundle Filter:", self.bundle_filter_var, "Examples: storydata, still, 1001"),
             ("File Filter:", self.file_filter_var, "Examples: vo_, bgm_, cysp (optional)"),
             ("ID / Extra:", self.extra_filter_var, "Optional: character ID (1001) or story ID"),
-            ("Except:", self.except_filter_var, "Comma-separated keywords; matching download names are skipped"),
+            ("Except:", self.except_filter_var, "Comma-separated keywords; matching filenames are skipped"),
         ]
         for r_idx, (label, var, hint) in enumerate(rows):
             ttk.Label(filter_box, text=label, style="Card.TLabel").grid(
@@ -836,7 +836,7 @@ class KyoukaAssetExplorerApp:
             values=[
                 "skip — Skip when file size matches (recommended)",
                 "skip_any — Skip all files that already exist",
-                "redownload  — Paksa download ulang & timpa",
+                "redownload — Force download again and overwrite",
             ],
         )
         mode_combo.grid(row=0, column=1, sticky="ew")
@@ -1360,8 +1360,8 @@ class KyoukaAssetExplorerApp:
             ("Convert Unity Images (.unity3d -> png/webp)", self.set_conv_img),
             ("Convert Storydata Dialog (.unity3d -> .json)", self.set_conv_story),
             ("Extract Text & Spine .cysp", self.set_conv_text),
-            ("Convert Audio (.awb -> .wav, butuh vgmstream)", self.set_conv_audio),
-            ("Convert Video (.usm -> .mp4, butuh UsmToolkit)", self.set_conv_video),
+            ("Convert Audio (.awb -> .wav, requires vgmstream)", self.set_conv_audio),
+            ("Convert Video (.usm -> .mp4, requires UsmToolkit)", self.set_conv_video),
         ]
         for idx, (label, var) in enumerate(toggles, start=2):
             ttk.Checkbutton(right, text=label, variable=var).grid(
