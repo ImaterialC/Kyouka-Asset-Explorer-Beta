@@ -4,6 +4,7 @@ import re
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from src.dataminer import DatamineSummary, Dataminer
 from src.metadata_asset_links import (
@@ -108,11 +109,10 @@ class MetadataAssetLinkTests(unittest.TestCase):
         miner = Dataminer.__new__(Dataminer)
         calls = []
 
-        def fake_datamine(**kwargs):
+        def fake_datamine(_self, **kwargs):
             calls.append(kwargs)
             return DatamineSummary(total_targets=1, downloaded=1)
 
-        miner.datamine = fake_datamine
         selected = [
             MetadataAssetMatch(
                 'unit2_assetmanifest', 'unit_chara_serif_100101.unity3d',
@@ -123,7 +123,8 @@ class MetadataAssetLinkTests(unittest.TestCase):
                 'sound', 4096, 'v/awb/vo_cmn_100101.awb'
             ),
         ]
-        summary = miner.download_cdn_assets(selected, settings=SimpleNamespace())
+        with patch.object(Dataminer, 'datamine', new=fake_datamine):
+            summary = miner.download_cdn_assets(selected, settings=SimpleNamespace())
 
         self.assertEqual(summary.downloaded, 2)
         self.assertEqual(len(calls), 2)
