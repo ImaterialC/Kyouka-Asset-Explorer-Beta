@@ -157,6 +157,42 @@ class BundleContentIndexTests(unittest.TestCase):
 
 
 class AssetBundleInspectionTests(unittest.TestCase):
+    def test_manifest_bundle_preserves_original_cdn_filename_in_storage_path(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            bundle = AssetBundle(
+                "a/storydata_0000011.unity3d",
+                "story-bundle-hash",
+                1234,
+                base_dir=root,
+            )
+
+            self.assertEqual(bundle.original_name, "storydata_0000011.unity3d")
+            self.assertEqual(bundle.name, "storydata_0000011.unity3d")
+            self.assertEqual(
+                bundle.path,
+                root / "a" / "storydata" / "assetbundle" / "storydata_0000011.unity3d",
+            )
+            self.assertEqual(bundle.raw_path, "a/storydata_0000011.unity3d")
+
+    def test_local_bundle_keeps_its_existing_filename_and_path(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            local_path = (
+                Path(temp_dir)
+                / "a"
+                / "storydata"
+                / "assetbundle"
+                / "storydata_0000011.unity3d"
+            )
+            local_path.parent.mkdir(parents=True)
+            local_path.write_bytes(b"local bundle")
+
+            bundle = AssetBundle.from_local(local_path)
+
+            self.assertEqual(bundle.original_name, "storydata_0000011.unity3d")
+            self.assertEqual(bundle.name, "storydata_0000011.unity3d")
+            self.assertEqual(bundle.path, local_path)
+
     def test_inspection_counts_images_text_story_and_spine_separately(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             bundle_path = Path(temp_dir) / "a" / "assetbundle" / "mixed.unity3d"
