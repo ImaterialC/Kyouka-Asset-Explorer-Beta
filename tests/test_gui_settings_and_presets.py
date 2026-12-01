@@ -422,6 +422,78 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         app.metadata_skill_level_bar.grid.assert_called_once()
 
 
+    def test_specific_unit_category_shows_dynamic_unit_picker(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app.metadata_category_var = FakeValue("Specific Unit (ID)")
+        app.metadata_skill_level_bar = Mock()
+        app.metadata_unit_combo = Mock()
+        app.metadata_unit_label = Mock()
+        app.metadata_query_label = Mock()
+        app._refresh_metadata_unit_choices = Mock()
+
+        KyoukaAssetExplorerApp._on_metadata_category_changed(app)
+
+        app.metadata_unit_label.grid.assert_called_once()
+        app.metadata_unit_combo.grid.assert_called_once()
+        app.metadata_skill_level_bar.grid_remove.assert_called_once()
+        app.metadata_query_label.configure.assert_called_once_with(
+            text="Optional Japanese / English filter:"
+        )
+        app._refresh_metadata_unit_choices.assert_called_once_with()
+
+    def test_empty_metadata_query_prompts_to_browse_selected_category(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app.metadata_query_var = FakeValue("")
+        app.metadata_category_var = FakeValue("Homescreen dialogue")
+        app._run_in_background = Mock()
+
+        with patch("src.gui.messagebox.askyesno", return_value=True) as ask:
+            KyoukaAssetExplorerApp._start_metadata_search(app)
+
+        ask.assert_called_once()
+        self.assertIn("first 250", ask.call_args.args[1])
+        app._run_in_background.assert_called_once()
+
+    def test_cancelled_empty_metadata_browse_does_not_start_search(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app.metadata_query_var = FakeValue("")
+        app.metadata_category_var = FakeValue("All metadata categories")
+        app._run_in_background = Mock()
+
+        with patch("src.gui.messagebox.askyesno", return_value=False) as ask:
+            KyoukaAssetExplorerApp._start_metadata_search(app)
+
+        ask.assert_called_once()
+        app._run_in_background.assert_not_called()
+
+    def test_specific_unit_search_passes_selected_database_unit_id(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app.metadata_query_var = FakeValue("")
+        app.metadata_category_var = FakeValue("Specific Unit (ID)")
+        app.metadata_unit_var = FakeValue("ヒヨリ / Hiyori  [100101]")
+        app._metadata_units_by_label = {"ヒヨリ / Hiyori  [100101]": 100101}
+        app._metadata_units_loading = False
+        app._run_in_background = Mock()
+        catalog = Mock()
+        dm = SimpleNamespace(get_metadata_catalog=lambda: catalog)
+        app._get_dataminer = Mock(return_value=dm)
+
+        with patch("src.gui.messagebox.askyesno") as ask:
+            KyoukaAssetExplorerApp._start_metadata_search(app)
+
+        ask.assert_not_called()
+        task = app._run_in_background.call_args.args[0]
+        callbacks = SimpleNamespace(on_stage=Mock())
+        task(callbacks, threading.Event())
+        catalog.search.assert_called_once_with(
+            "",
+            category="Specific Unit (ID)",
+            limit=250,
+            skill_level=1,
+            unit_id=100101,
+            browse=False,
+        )
+
     def test_metadata_queue_keeps_exact_path_and_hash_targets(self) -> None:
         from src.metadata_asset_links import MetadataAssetMatch
 
