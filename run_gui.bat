@@ -78,11 +78,15 @@ if not errorlevel 1 goto :launch_app
 
 echo [INFO] Installing UnityPy for .unity3d extraction...
 !PY_CMD! -m pip install "UnityPy>=1.10.18"
+if errorlevel 1 goto :unitypy_install_failed
+!PY_CMD! -c "import UnityPy" >nul 2>&1
 if not errorlevel 1 goto :launch_app
+
+:unitypy_install_failed
 
 echo.
 echo ====================================================================
-echo [WARNING] UnityPy could not be installed on Python !PY_VER!.
+echo [WARNING] UnityPy could not be installed/imported on Python !PY_VER!.
 echo.
 echo Reason: Python 3.15+ may not have prebuilt UnityPy and lz4 wheels yet
 echo on Windows, so pip may require Microsoft C++ Build Tools.
