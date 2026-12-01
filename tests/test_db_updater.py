@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,6 +10,7 @@ from urllib.error import URLError
 from unittest.mock import patch
 
 from src.db_updater import (
+    DatabaseUpdateCancelledError,
     DatabaseUpdateError,
     DatabaseUpdater,
     bundled_database_candidates,
@@ -106,6 +108,18 @@ class FakeResponse:
             return chunk
         chunk = self._body[self._offset : self._offset + size]
         self._offset += len(chunk)
+        return chunk
+
+
+class CancelAfterFirstReadResponse(FakeResponse):
+    def __init__(self, headers: dict[str, str], body: bytes, event: threading.Event) -> None:
+        super().__init__(headers, body)
+        self.event = event
+
+    def read(self, size: int = -1) -> bytes:
+        chunk = super().read(size)
+        if chunk:
+            self.event.set()
         return chunk
 
 
@@ -279,6 +293,40 @@ class DatabaseUpdaterTests(unittest.TestCase):
             self.assertEqual(metadata["table_count"], 63)
             self.assertEqual(metadata["size_bytes"], len(database_bytes))
             self.assertTrue(metadata["sha256"])
+
+    def test_cancelled_master_database_download_removes_partial_file(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source_path = root / "source.db"
+            create_full_master_db(source_path)
+            database_bytes = source_path.read_bytes()
+            headers = {
+                "Content-Disposition": (
+                    'attachment; filename="PriconneMasterDatabase_10071800.db"'
+                ),
+                "Content-Length": str(len(database_bytes)),
+            }
+            destination = root / "app" / "master.db"
+            updater = DatabaseUpdater(destination)
+            cancel_event = threading.Event()
+            response = CancelAfterFirstReadResponse(headers, database_bytes, cancel_event)
+
+            with patch("src.db_updater.urlopen", return_value=response):
+                with self.assertRaises(DatabaseUpdateCancelledError):
+                    updater.download_and_install(
+                        remote=updater.inspect_remote.__self__ and __import__(
+                            "src.db_updater", fromlist=["RemoteDatabaseInfo"]
+                        ).RemoteDatabaseInfo(
+                            url=updater.remote_url,
+                            filename="PriconneMasterDatabase_10071800.db",
+                            version="10071800",
+                            size_bytes=len(database_bytes),
+                        ),
+                        cancel_event=cancel_event,
+                    )
+
+            self.assertFalse(destination.exists())
+            self.assertFalse(destination.with_name("master.db.downloading").exists())
 
     def test_valid_local_database_is_used_when_remote_is_unreachable(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
