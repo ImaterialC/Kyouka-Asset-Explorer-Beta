@@ -170,13 +170,13 @@ class Dataminer:
         # Keep the historical no-argument API, but store the canonical DB beside
         # the application rather than inside the selected asset-download folder.
         dest = MASTER_DB_PATH if mdb_name == "master.db" else Path(mdb_name)
+        Dataminer.reset_database_cache()
         updater = DatabaseUpdater(dest)
         installed = updater.ensure_latest(
             on_log=on_log,
             legacy_candidates=(Path.cwd() / "master.db",),
             force=force,
         )
-        Dataminer.reset_database_cache()
         return str(installed)
 
     @staticmethod
