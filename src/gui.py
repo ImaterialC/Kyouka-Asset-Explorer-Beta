@@ -111,6 +111,103 @@ COLORS = {
 }
 
 
+class HoverTooltip:
+    """Small delayed tooltip helper used for dense tables and preset descriptions."""
+
+    def __init__(
+        self,
+        widget: tk.Widget,
+        text_provider: Callable[[Any], str],
+        *,
+        delay_ms: int = 110,
+    ) -> None:
+        self.widget = widget
+        self.text_provider = text_provider
+        self.delay_ms = max(50, int(delay_ms))
+        self._after_id: str | None = None
+        self._pending_text = ""
+        self._window: tk.Toplevel | None = None
+        self._visible_text = ""
+        widget.bind("<Motion>", self._on_motion, add="+")
+        widget.bind("<Leave>", self._hide, add="+")
+        widget.bind("<ButtonPress>", self._hide, add="+")
+
+    def _on_motion(self, event: Any) -> None:
+        try:
+            content = str(self.text_provider(event) or "").strip()
+        except Exception:
+            content = ""
+        if not content:
+            self._hide()
+            return
+        if content == self._visible_text and self._window is not None:
+            return
+        if content == self._pending_text and self._after_id is not None:
+            return
+        self._hide()
+        self._pending_text = content
+        try:
+            self._after_id = self.widget.after(
+                self.delay_ms, lambda value=content: self._show(value)
+            )
+        except tk.TclError:
+            self._after_id = None
+
+    def _show(self, content: str) -> None:
+        self._after_id = None
+        if not content or content != self._pending_text:
+            return
+        try:
+            if not self.widget.winfo_exists():
+                return
+            popup = tk.Toplevel(self.widget)
+            popup.wm_overrideredirect(True)
+            popup.attributes("-topmost", True)
+            popup.configure(bg=COLORS["border"])
+            label = tk.Label(
+                popup,
+                text=content,
+                justify="left",
+                anchor="w",
+                wraplength=440,
+                bg=COLORS["surface"],
+                fg=COLORS["text"],
+                padx=10,
+                pady=8,
+                relief="solid",
+                bd=1,
+                font=("Segoe UI", 9),
+            )
+            label.pack()
+            popup.update_idletasks()
+            x = self.widget.winfo_pointerx() + 14
+            y = self.widget.winfo_pointery() + 18
+            max_x = max(0, popup.winfo_screenwidth() - popup.winfo_width() - 8)
+            max_y = max(0, popup.winfo_screenheight() - popup.winfo_height() - 8)
+            popup.geometry(f"+{min(x, max_x)}+{min(y, max_y)}")
+            self._window = popup
+            self._visible_text = content
+        except tk.TclError:
+            self._window = None
+            self._visible_text = ""
+
+    def _hide(self, _event: Any = None) -> None:
+        if self._after_id is not None:
+            try:
+                self.widget.after_cancel(self._after_id)
+            except tk.TclError:
+                pass
+            self._after_id = None
+        self._pending_text = ""
+        self._visible_text = ""
+        if self._window is not None:
+            try:
+                self._window.destroy()
+            except tk.TclError:
+                pass
+            self._window = None
+
+
 def _open_folder_in_os(folder: Path) -> None:
     target = folder.resolve()
     target.mkdir(parents=True, exist_ok=True)
@@ -2341,7 +2438,7 @@ class KyoukaAssetExplorerApp:
 
         def _task(cb: DatamineCallbacks, cancel: threading.Event) -> list[MetadataAssetMatch]:
             dm = self._get_dataminer(cb, cancel)
-            combined: dict[tuple[str, str, str], MetadataAssetMatch] = {}
+            combined: dict[tuple[str, str, str, str, str], MetadataAssetMatch] = {}
             queries = plan.search_queries
             per_query_limit = max(25, 500 // max(1, len(queries)))
             for search_query in queries:
@@ -2356,7 +2453,14 @@ class KyoukaAssetExplorerApp:
                 )
                 for match in found:
                     combined.setdefault(
-                        (match.manifest_name, match.asset_name, match.kind), match
+                        (
+                            match.manifest_name,
+                            match.asset_name,
+                            match.kind,
+                            match.path,
+                            match.hash,
+                        ),
+                        match,
                     )
             return list(combined.values())
 
@@ -2428,8 +2532,8 @@ class KyoukaAssetExplorerApp:
         footer.grid(row=2, column=0, columnspan=2, sticky="ew", padx=12, pady=(0, 12))
         status_var = tk.StringVar(
             value=(
-                "Select files to download by exact manifest path/hash, or double-click a unique "
-                "filename to prepare a Download-tab filter."
+                "Double-click a match to queue that exact manifest path/hash for Download. "
+                "Use the separate filename handoff only when you need a regex filter."
             )
         )
         ttk.Label(footer, textvariable=status_var, style="Muted.TLabel").pack(side="left")
@@ -2474,10 +2578,27 @@ class KyoukaAssetExplorerApp:
             row = tree.identify_row(event.y)
             if not row:
                 return None
-            _use_target_index(int(row))
+            self._queue_metadata_targets([matches[int(row)]])
+            win.destroy()
             return "break"
 
         tree.bind("<Double-1>", _on_candidate_double_click)
+
+        def _queue_selected() -> None:
+            selected_ids = tree.selection()
+            if not selected_ids:
+                messagebox.showinfo(
+                    "Select CDN Files",
+                    "Select one or more related CDN files first.",
+                    parent=win,
+                )
+                return
+            chosen = [matches[int(item)] for item in selected_ids]
+            added = self._queue_metadata_targets(chosen)
+            status_var.set(
+                f"Queued {added} new exact target(s). The queue is available in the Download tab."
+            )
+            win.destroy()
 
         def _download_selected() -> None:
             selected_ids = tree.selection()
@@ -2517,9 +2638,130 @@ class KyoukaAssetExplorerApp:
         ).pack(side="right")
         ttk.Button(
             footer,
+            text="Add Selected to Download Queue",
+            style="Primary.TButton",
+            command=_queue_selected,
+        ).pack(side="right", padx=(0, 8))
+        ttk.Button(
+            footer,
             text="Use as Download Target",
             command=_use_selected_target,
         ).pack(side="right", padx=(0, 8))
+
+    @staticmethod
+    def _metadata_match_identity(match: MetadataAssetMatch) -> tuple[str, str, str, str, str]:
+        return (
+            match.manifest_name.casefold(),
+            match.path.replace("\\", "/").casefold(),
+            match.hash.casefold(),
+            match.asset_name.casefold(),
+            match.kind.casefold(),
+        )
+
+    def _refresh_metadata_queue_controls(self) -> None:
+        queue_items = getattr(self, "_metadata_download_queue", [])
+        count = len(queue_items)
+        if hasattr(self, "btn_metadata_queue"):
+            self.btn_metadata_queue.configure(
+                text=f"Metadata Queue ({count})",
+                state="normal" if count else "disabled",
+            )
+        if hasattr(self, "btn_clear_metadata_queue"):
+            self.btn_clear_metadata_queue.configure(
+                state="normal" if count else "disabled"
+            )
+
+    def _queue_metadata_targets(self, matches: list[MetadataAssetMatch]) -> int:
+        """Add exact manifest/path/hash identities to the Download workspace queue."""
+        queue_items = getattr(self, "_metadata_download_queue", None)
+        if queue_items is None:
+            queue_items = []
+            self._metadata_download_queue = queue_items
+        existing = {self._metadata_match_identity(item) for item in queue_items}
+        added = 0
+        for match in matches:
+            identity = self._metadata_match_identity(match)
+            if identity in existing:
+                continue
+            queue_items.append(match)
+            existing.add(identity)
+            added += 1
+        self._refresh_metadata_queue_controls()
+        if hasattr(self, "notebook"):
+            self.notebook.select(0)
+            sections = getattr(self, "download_sections", None)
+            if sections is not None:
+                sections.select(0)
+        if added:
+            total = len(queue_items)
+            self.stage_var.set(
+                f"Added {added} exact Metadata target(s) to Download Queue ({total} queued)."
+            )
+            self._append_log(
+                "info",
+                f"Added {added} exact Metadata CDN target(s) to the Download queue; "
+                "manifest path and hash are retained.",
+            )
+        else:
+            self.stage_var.set("The selected Metadata target(s) are already in the Download Queue.")
+        return added
+
+    def _clear_metadata_queue(self) -> None:
+        self._metadata_download_queue.clear()
+        self._refresh_metadata_queue_controls()
+        self.stage_var.set("Metadata Download Queue cleared.")
+        self._append_log("info", "Cleared the exact Metadata Download queue.")
+
+    def _download_metadata_queue(self) -> None:
+        if self._busy:
+            messagebox.showinfo(
+                "Task In Progress",
+                "Wait for the current task to finish before starting the Metadata queue.",
+            )
+            return
+        queued = list(getattr(self, "_metadata_download_queue", []))
+        if not queued:
+            return
+        estimate = sum(max(0, int(match.size)) for match in queued)
+        if not messagebox.askyesno(
+            "Download Exact Metadata Targets",
+            f"Download {len(queued):,} exact CDN target(s)?\n"
+            f"Estimated total: {_format_bytes(estimate)}\n\n"
+            "Each target will be revalidated against its manifest path and hash.",
+        ):
+            return
+        run_settings = replace(self.settings)
+
+        def _task(cb: DatamineCallbacks, cancel: threading.Event) -> DatamineSummary:
+            dm = self._get_dataminer(cb, cancel)
+            return dm.download_cdn_assets(
+                queued,
+                settings=run_settings,
+                callbacks=cb,
+                cancel_event=cancel,
+            )
+
+        def _done(summary: DatamineSummary) -> None:
+            if not summary.cancelled and summary.failed_downloads == 0:
+                completed_ids = {self._metadata_match_identity(item) for item in queued}
+                self._metadata_download_queue = [
+                    item for item in self._metadata_download_queue
+                    if self._metadata_match_identity(item) not in completed_ids
+                ]
+                self._append_log(
+                    "success",
+                    f"Completed the Metadata queue ({len(queued)} target(s)); "
+                    "downloaded/skipped files are no longer queued.",
+                )
+            else:
+                self._append_log(
+                    "warn",
+                    "Metadata queue retained because the run was cancelled or some downloads failed.",
+                )
+            self._refresh_metadata_queue_controls()
+            self._on_pipeline_finished(summary)
+
+        self._run_in_background(_task, on_done=_done)
 
     def _show_selected_metadata_record(self, _event: Any = None) -> None:
         selected = self.metadata_tree.selection()
@@ -2941,8 +3183,34 @@ class KyoukaAssetExplorerApp:
                 describe_filter_scope(self.manifest_filter_var.get())
             )
 
+    def _preset_tooltip_text(self, event: Any) -> str:
+        row = self.preset_tree.identify_row(event.y)
+        if not row:
+            return ""
+        try:
+            preset = PRESETS[int(row)]
+        except (IndexError, ValueError):
+            return ""
+        return (
+            f"{preset['label']}\n"
+            f"CDN path (reference only): {preset['cdn']}\n\n"
+            f"{preset['desc']}\n\n"
+            "Double-click or choose Verify & Apply to check the current TruthVersion. "
+            "Filters change only after live matching files are confirmed."
+        )
+
+    def _on_preset_double_click(self, event: Any) -> str | None:
+        """Double-click a preset to run the same live verification as the Apply button."""
+        row = self.preset_tree.identify_row(event.y)
+        if not row:
+            return None
+        self.preset_tree.selection_set(row)
+        self._on_preset_selected()
+        self._apply_selected_quick_preset()
+        return "break"
+
     def _on_preset_selected(self, _event: Any = None) -> None:
-        """Describe a selected shortcut without applying unverified filters."""
+        """Show a compact status line; the full explanation is available on hover."""
         selection = self.preset_tree.selection()
         if not selection:
             return
@@ -2954,9 +3222,8 @@ class KyoukaAssetExplorerApp:
             )
             return
         self.preset_desc_var.set(
-            f"[Needs live verification · {preset['cdn']} reference path] "
-            f"{preset['desc']} Click Verify & Apply to inspect the active manifests. "
-            "Current filter fields remain unchanged until matching files are confirmed."
+            f"Selected: {preset['label']} · Double-click or click Verify & Apply. "
+            "Hover for the full explanation."
         )
 
     def _on_manual_filter_edit(self) -> None:
@@ -3048,6 +3315,7 @@ class KyoukaAssetExplorerApp:
             )
             self._validate_filters_live()
             self._update_download_action_summary()
+            self._show_download_targets_tab()
             self.stage_var.set(
                 f"Preset verified: {targets:,} matching targets across "
                 f"{len(resolution.manifest_names)} manifest(s). Review with Preview Targets."
