@@ -3471,9 +3471,12 @@ class KyoukaAssetExplorerApp:
             literal,
             self.except_filter_var.get().strip(),
         )
+        preview_is_stale = (
+            self._last_preview is None or self._last_preview_key != current_key
+        )
         if self._last_preview is None:
             preview_text = "Preview: not generated for these filters"
-        elif self._last_preview_key != current_key:
+        elif preview_is_stale:
             preview_text = "Preview: outdated — run Preview Targets again for the current filters"
         else:
             preview = self._last_preview
@@ -3486,6 +3489,16 @@ class KyoukaAssetExplorerApp:
         self.action_preview_summary_var.set(
             f"{preview_text}  |  Content: {profile_label}"
         )
+        if preview_is_stale and hasattr(self, "preview_tree"):
+            existing_rows = self.preview_tree.get_children()
+            if existing_rows:
+                self.preview_tree.delete(*existing_rows)
+            if hasattr(self, "preview_summary_var"):
+                self.preview_summary_var.set(
+                    "Preview is outdated for the current filters. Run Preview Targets again."
+                    if self._last_preview is not None
+                    else "No preview generated for the current filters."
+                )
 
     def _validate_filters_live(self) -> bool:
         mf, bf, ff, literal = self._effective_filters()
@@ -3714,6 +3727,9 @@ class KyoukaAssetExplorerApp:
         preview_settings = self._settings_for_current_target()
 
         self.download_sections.select(3)
+        for item_id in self.preview_tree.get_children():
+            self.preview_tree.delete(item_id)
+        self.preview_summary_var.set("Resolving every matching target for the current filters...")
 
         def _task(cb: DatamineCallbacks, cancel: threading.Event) -> DataminePreview:
             dm = self._get_dataminer(cb, cancel)
@@ -3751,7 +3767,12 @@ class KyoukaAssetExplorerApp:
                 f"Preview: {preview.total_files} matching files, {preview.excluded_targets} excluded, estimated size {_format_bytes(preview.total_bytes)}.",
             )
 
-        self._run_in_background(_task, on_done=_done)
+        def _error(exc: Exception) -> None:
+            self.preview_summary_var.set(
+                "Preview failed. See the Activity Log for the error details."
+            )
+
+        self._run_in_background(_task, on_done=_done, on_error=_error)
 
     def _start_download(self) -> None:
         if not self._validate_filters_live():
