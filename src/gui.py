@@ -3384,9 +3384,11 @@ class KyoukaAssetExplorerApp:
                     preset_index = int(item)
                 except ValueError:
                     continue
-                self._preset_status_by_index[preset_index] = (
-                    "Manual filters modified after the last preset verification."
-                )
+                status_by_index = getattr(self, "_preset_status_by_index", None)
+                if status_by_index is not None:
+                    status_by_index[preset_index] = (
+                        "Manual filters modified after the last preset verification."
+                    )
             self.preset_tree.selection_remove(*selected)
             self.preset_desc_var.set(
                 "Manual filters are active. The preset selection was cleared because "
