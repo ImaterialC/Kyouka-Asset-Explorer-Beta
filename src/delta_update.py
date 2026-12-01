@@ -1,0 +1,608 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import sqlite3
+import threading
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Iterable, Mapping
+from urllib.parse import quote
+
+from .metadata_asset_links import MetadataAssetMatch
+
+
+STATE_FILENAME = ".kyouka_delta_state.json"
+MAX_MASTER_ROWS_PER_TABLE = 250_000
+_STATE_LOCK = threading.RLock()
+
+UNIT_RECORD_FIELDS: dict[str, tuple[str, ...]] = {
+    "unit_data": ("unit_id", "prefab_id", "prefab_id_battle"),
+    "unit_profile": ("unit_id", "prefab_id"),
+    "unit_comments": ("unit_id", "voice_id"),
+    "room_unit_comments": ("unit_id", "voice_id"),
+    "room_unit_comment": ("unit_id", "voice_id"),
+    "unit_skill_data": ("unit_id", "skill_id"),
+    "unit_skill_data_rf": ("unit_id", "skill_id", "rf_skill_id"),
+    "unit_background": ("unit_id", "bg_id"),
+    "still": ("still_id", "unit_id", "unit_id_1"),
+    "unit_enemy_data": ("unit_id", "prefab_id"),
+}
+EVENT_RECORD_FIELDS: dict[str, tuple[str, ...]] = {
+    "event_story_detail": ("story_id",),
+    "seven_story_data": ("story_id",),
+}
+
+
+@dataclass(frozen=True)
+class ManifestTarget:
+    """One exact, versioned CDN manifest target and its local storage path."""
+
+    manifest_name: str
+    kind: str
+    asset_name: str
+    cdn_path: str
+    local_path: str
+    content_hash: str
+    size: int
+    reason: str = ""
+    tags: tuple[str, ...] = ()
+    evidence: tuple[str, ...] = ()
+
+    @property
+    def identity(self) -> tuple[str, str, str]:
+        return (
+            self.kind.casefold(),
+            self.manifest_name.casefold(),
+            self.cdn_path.replace("\\", "/").casefold(),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "manifest_name": self.manifest_name,
+            "kind": self.kind,
+            "asset_name": self.asset_name,
+            "cdn_path": self.cdn_path,
+            "local_path": self.local_path,
+            "content_hash": self.content_hash,
+            "size": self.size,
+            "reason": self.reason,
+            "tags": list(self.tags),
+            "evidence": list(self.evidence),
+        }
+
+    @classmethod
+    def from_dict(cls, value: Mapping[str, Any]) -> "ManifestTarget":
+        return cls(
+            manifest_name=str(value.get("manifest_name", "") or ""),
+            kind=str(value.get("kind", "") or ""),
+            asset_name=str(value.get("asset_name", "") or ""),
+            cdn_path=str(value.get("cdn_path", "") or ""),
+            local_path=str(value.get("local_path", "") or ""),
+            content_hash=str(value.get("content_hash", "") or ""),
+            size=max(0, int(value.get("size", 0) or 0)),
+            reason=str(value.get("reason", "") or ""),
+            tags=tuple(str(item) for item in value.get("tags", ()) or ()),
+            evidence=tuple(str(item) for item in value.get("evidence", ()) or ()),
+        )
+
+    def to_metadata_match(self) -> MetadataAssetMatch:
+        return MetadataAssetMatch(
+            manifest_name=self.manifest_name,
+            asset_name=self.asset_name,
+            kind=self.kind,
+            size=self.size,
+            path=self.local_path,
+            hash=self.content_hash,
+            matched_queries=tuple(self.evidence),
+            match_roles=self.tags,
+            match_evidence=self.evidence,
+        )
+
+
+@dataclass(frozen=True)
+class ManifestDiff:
+    added: tuple[ManifestTarget, ...] = ()
+    changed: tuple[ManifestTarget, ...] = ()
+    removed: tuple[ManifestTarget, ...] = ()
+
+
+@dataclass(frozen=True)
+class ChangedMasterRecord:
+    table: str
+    row_key: str
+    identifiers: Mapping[str, str]
+
+
+@dataclass
+class DeltaPlan:
+    baseline_initialized: bool
+    baseline_truth_version: int | None
+    current_truth_version: int
+    added_count: int = 0
+    changed_count: int = 0
+    removed_count: int = 0
+    changed_master_records: int = 0
+    pending_targets: list[ManifestTarget] = field(default_factory=list)
+    unit_candidate_count: int = 0
+    event_candidate_count: int = 0
+    state_path: Path | None = None
+
+    def select(self, scope: str = "all", *, include_media: bool = False) -> list[ManifestTarget]:
+        active_scope = str(scope or "all").casefold()
+        if active_scope not in {"all", "event", "unit"}:
+            raise ValueError(f"Unknown delta scope: {scope}")
+        selected = [
+            target
+            for target in self.pending_targets
+            if (include_media or target.kind == "asset_bundle")
+            and (active_scope == "all" or active_scope in target.tags)
+        ]
+        return sorted(
+            selected,
+            key=lambda item: (
+                item.kind,
+                item.manifest_name.casefold(),
+                item.asset_name.casefold(),
+                item.cdn_path.casefold(),
+            ),
+        )
+
+
+def _relative_path(path_value: Any, base_dir: Any) -> str:
+    path = Path(path_value)
+    if base_dir is not None:
+        try:
+            return path.relative_to(Path(base_dir)).as_posix()
+        except (ValueError, TypeError):
+            pass
+    return path.as_posix()
+
+
+def build_manifest_targets(manifests: Iterable[Any]) -> list[ManifestTarget]:
+    """Materialize exact targets from asset, sound, and movie manifest objects."""
+    targets: list[ManifestTarget] = []
+    seen: set[tuple[str, str, str]] = set()
+    kind_by_manifest = {
+        "Manifest": "asset_bundle",
+        "SoundManifest": "sound",
+        "MovieManifest": "movie",
+    }
+    for manifest in manifests:
+        manifest_name = str(getattr(manifest, "name", "") or "")
+        kind = kind_by_manifest.get(type(manifest).__name__)
+        if not manifest_name or kind is None:
+            continue
+        base_dir = getattr(manifest, "_base_dir", None)
+        for item in manifest.files:
+            asset_name = str(getattr(item, "name", "") or "")
+            content_hash = str(getattr(item, "hash", "") or "")
+            size = max(0, int(getattr(item, "size", 0) or 0))
+            item_path = getattr(item, "path", "")
+            local_path = _relative_path(item_path, base_dir) if item_path else ""
+            if kind == "asset_bundle":
+                cdn_path = str(getattr(item, "raw_path", "") or getattr(item, "_path", ""))
+            else:
+                raw_path = getattr(item, "_path", "")
+                cdn_path = Path(raw_path).as_posix() if raw_path else local_path
+            if not asset_name or not cdn_path:
+                continue
+            target = ManifestTarget(
+                manifest_name=manifest_name,
+                kind=kind,
+                asset_name=asset_name,
+                cdn_path=cdn_path,
+                local_path=local_path,
+                content_hash=content_hash,
+                size=size,
+            )
+            if target.identity in seen:
+                continue
+            seen.add(target.identity)
+            targets.append(target)
+    return targets
+
+
+def _target_state_key(target: ManifestTarget) -> tuple[str, str, str]:
+    return target.identity
+
+
+def diff_manifest_targets(
+    previous: Iterable[ManifestTarget],
+    current: Iterable[ManifestTarget],
+) -> ManifestDiff:
+    """Compare targets by typed manifest/path identity, then hash and expected size."""
+    old_by_key = {_target_state_key(item): item for item in previous}
+    new_by_key = {_target_state_key(item): item for item in current}
+    added: list[ManifestTarget] = []
+    changed: list[ManifestTarget] = []
+    removed: list[ManifestTarget] = []
+    for key, target in new_by_key.items():
+        old = old_by_key.get(key)
+        if old is None:
+            added.append(ManifestTarget(**{**target.__dict__, "reason": "added"}))
+        elif (
+            old.content_hash.casefold() != target.content_hash.casefold()
+            or old.size != target.size
+        ):
+            changed.append(ManifestTarget(**{**target.__dict__, "reason": "changed"}))
+    for key, target in old_by_key.items():
+        if key not in new_by_key:
+            removed.append(target)
+    return ManifestDiff(tuple(added), tuple(changed), tuple(removed))
+
+
+def _readonly_connection(path: Path) -> sqlite3.Connection:
+    uri = f"file:{quote(path.resolve().as_posix(), safe='/:')}?mode=ro"
+    return sqlite3.connect(uri, uri=True)
+
+
+def build_master_record_snapshot(database_path: Path | str) -> dict[str, dict[str, dict[str, Any]]]:
+    """Hash selected Unit/Event metadata rows without copying translation text into state."""
+    path = Path(database_path)
+    if not path.is_file():
+        return {}
+    snapshot: dict[str, dict[str, dict[str, Any]]] = {}
+    try:
+        connection = _readonly_connection(path)
+    except sqlite3.Error:
+        return {}
+    try:
+        tables = {
+            str(row[0])
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+            )
+        }
+        selected_tables = {**UNIT_RECORD_FIELDS, **EVENT_RECORD_FIELDS}
+        for table, id_columns in selected_tables.items():
+            if table not in tables:
+                continue
+            quoted = table.replace('"', '""')
+            info = list(connection.execute(f'PRAGMA table_info("{quoted}")'))
+            columns = [str(row[1]) for row in info]
+            if not columns:
+                continue
+            primary_columns = [
+                str(row[1])
+                for row in sorted(info, key=lambda row: int(row[5] or 0))
+                if int(row[5] or 0) > 0
+            ]
+            rows: dict[str, dict[str, Any]] = {}
+            cursor = connection.execute(f'SELECT * FROM "{quoted}" LIMIT ?', (MAX_MASTER_ROWS_PER_TABLE,))
+            for index, raw_row in enumerate(cursor):
+                values = {name: raw_row[column_index] for column_index, name in enumerate(columns)}
+                serialized = json.dumps(values, ensure_ascii=False, sort_keys=True, default=str, separators=(",", ":"))
+                digest = hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+                if primary_columns:
+                    key_value = [values.get(name) for name in primary_columns]
+                    row_key = json.dumps(key_value, ensure_ascii=False, default=str, separators=(",", ":"))
+                else:
+                    row_key = f"row:{digest}:{index}"
+                identifiers: dict[str, str] = {}
+                for column in id_columns:
+                    value = values.get(column)
+                    text = str(value).strip() if value is not None else ""
+                    if text and text not in {"0", "-1"}:
+                        identifiers[column] = text
+                rows[row_key] = {"hash": digest, "identifiers": identifiers}
+            snapshot[table] = rows
+    except sqlite3.Error:
+        return {}
+    finally:
+        connection.close()
+    return snapshot
+
+
+def diff_master_record_snapshots(
+    previous: Mapping[str, Mapping[str, Mapping[str, Any]]],
+    current: Mapping[str, Mapping[str, Mapping[str, Any]]],
+) -> list[ChangedMasterRecord]:
+    """Return new/changed records from explicitly linked Unit and Event source tables."""
+    changed: list[ChangedMasterRecord] = []
+    for table, current_rows in current.items():
+        previous_rows = previous.get(table, {})
+        for row_key, item in current_rows.items():
+            old = previous_rows.get(row_key)
+            if old is not None and str(old.get("hash", "")) == str(item.get("hash", "")):
+                continue
+            identifiers = item.get("identifiers", {})
+            if isinstance(identifiers, Mapping) and identifiers:
+                changed.append(
+                    ChangedMasterRecord(
+                        table=table,
+                        row_key=row_key,
+                        identifiers={str(k): str(v) for k, v in identifiers.items()},
+                    )
+                )
+    return changed
+
+
+def _scope_ids(records: Iterable[ChangedMasterRecord]) -> dict[str, list[tuple[str, str]]]:
+    result: dict[str, list[tuple[str, str]]] = {"unit": [], "event": []}
+    for record in records:
+        if record.table in EVENT_RECORD_FIELDS:
+            fields = EVENT_RECORD_FIELDS[record.table]
+            scope = "event"
+        elif record.table in UNIT_RECORD_FIELDS:
+            fields = UNIT_RECORD_FIELDS[record.table]
+            scope = "unit"
+        else:
+            continue
+        for field_name in fields:
+            value = record.identifiers.get(field_name, "")
+            if value.isdigit() and value not in {"0", "-1"}:
+                pair = (value, f"master.db {record.table}.{field_name}={value}")
+                if pair not in result[scope]:
+                    result[scope].append(pair)
+    return result
+
+
+def classify_manifest_targets(
+    targets: Iterable[ManifestTarget],
+    changed_records: Iterable[ChangedMasterRecord],
+) -> list[ManifestTarget]:
+    """Attach Unit/Event candidate tags using changed, typed Master DB identifiers.
+
+    A numeric token in a CDN filename/path is candidate evidence only. It is not
+    proof that the target semantically belongs to that Unit or Event.
+    """
+    identifiers = _scope_ids(changed_records)
+    compiled: dict[str, list[tuple[re.Pattern[str], str, str]]] = {}
+    for scope, values in identifiers.items():
+        compiled[scope] = [
+            (re.compile(rf"(?<![0-9]){re.escape(value)}(?![0-9])"), value, evidence)
+            for value, evidence in values
+        ]
+    results: list[ManifestTarget] = []
+    for target in targets:
+        search_text = f"{target.asset_name} {target.cdn_path} {target.local_path}"
+        tags = set(target.tags)
+        evidence = list(target.evidence)
+        for scope, patterns in compiled.items():
+            for pattern, value, note in patterns:
+                if pattern.search(search_text):
+                    tags.add(scope)
+                    candidate_note = f"{note}; numeric-token filename/path match only (candidate)"
+                    if candidate_note not in evidence:
+                        evidence.append(candidate_note)
+        results.append(
+            ManifestTarget(
+                manifest_name=target.manifest_name,
+                kind=target.kind,
+                asset_name=target.asset_name,
+                cdn_path=target.cdn_path,
+                local_path=target.local_path,
+                content_hash=target.content_hash,
+                size=target.size,
+                reason=target.reason,
+                tags=tuple(sorted(tags)),
+                evidence=tuple(evidence),
+            )
+        )
+    return results
+
+
+def _state_path(output_dir: Path | str) -> Path:
+    return Path(output_dir).expanduser().resolve() / STATE_FILENAME
+
+
+def _load_state(path: Path) -> dict[str, Any]:
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) and int(raw.get("schema_version", 0)) == 1 else {}
+    except (OSError, json.JSONDecodeError, TypeError, ValueError):
+        return {}
+
+
+def _save_state(path: Path, state: Mapping[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{threading.get_ident()}.tmp")
+    try:
+        temporary.write_text(
+            json.dumps(dict(state), ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def prepare_delta_plan(
+    *,
+    output_dir: Path | str,
+    current_truth_version: int,
+    current_targets: Iterable[ManifestTarget],
+    master_db_path: Path | str | None = None,
+    previous_master_db_path: Path | str | None = None,
+    baseline_truth_version: int | None = None,
+    baseline_targets: Iterable[ManifestTarget] | None = None,
+) -> DeltaPlan:
+    """Update the pending Delta queue while retaining unselected Event/Unit changes."""
+    path = _state_path(output_dir)
+    current_list = list(current_targets)
+    current_by_key = {_target_state_key(item): item for item in current_list}
+    current_master = (
+        build_master_record_snapshot(master_db_path)
+        if master_db_path is not None
+        else {}
+    )
+
+    with _STATE_LOCK:
+        state = _load_state(path)
+        old_version = state.get("truth_version")
+        try:
+            old_version = int(old_version) if old_version is not None else None
+        except (TypeError, ValueError):
+            old_version = None
+
+        old_targets = [
+            ManifestTarget.from_dict(item)
+            for item in state.get("manifest_targets", [])
+            if isinstance(item, Mapping)
+        ]
+        old_master = state.get("master_records", {})
+        if not isinstance(old_master, dict):
+            old_master = {}
+
+        is_first_baseline = not bool(state)
+        if is_first_baseline and baseline_targets is not None:
+            old_targets = list(baseline_targets)
+            old_version = baseline_truth_version
+
+        master_baseline_available = bool(old_master)
+        if is_first_baseline and not master_baseline_available and previous_master_db_path:
+            old_master = build_master_record_snapshot(previous_master_db_path)
+            master_baseline_available = bool(old_master)
+
+        manifest_baseline_available = bool(old_targets)
+        manifest_diff = (
+            diff_manifest_targets(old_targets, current_list)
+            if manifest_baseline_available
+            else ManifestDiff()
+        )
+
+        changed_master = (
+            diff_master_record_snapshots(old_master, current_master)
+            if master_baseline_available
+            else []
+        )
+
+        raw_changes = [
+            *manifest_diff.added,
+            *manifest_diff.changed,
+        ]
+        tagged_changes = classify_manifest_targets(raw_changes, changed_master)
+
+        # Master DB additions may point to an unchanged CDN entry that the local
+        # user has not downloaded yet. Include those as explicit candidates too.
+        db_candidates = classify_manifest_targets(current_list, changed_master)
+        candidate_keys = {
+            target.identity
+            for target in db_candidates
+            if target.tags and target.kind == "asset_bundle"
+        }
+        current_tagged_by_key = {target.identity: target for target in db_candidates}
+
+        pending: dict[tuple[str, str, str], ManifestTarget] = {}
+        for item in state.get("pending_targets", []):
+            if not isinstance(item, Mapping):
+                continue
+            old_target = ManifestTarget.from_dict(item)
+            current = current_by_key.get(old_target.identity)
+            if current is not None:
+                pending[current.identity] = current
+
+        for target in tagged_changes:
+            pending[target.identity] = target
+
+        for key in candidate_keys:
+            target = current_tagged_by_key[key]
+            existing = pending.get(key)
+            if existing is None:
+                pending[key] = ManifestTarget(
+                    **{**target.__dict__, "reason": "master_db"}
+                )
+            else:
+                merged_evidence = tuple(dict.fromkeys((*existing.evidence, *target.evidence)))
+                merged_tags = tuple(sorted(set(existing.tags) | set(target.tags)))
+                pending[key] = ManifestTarget(
+                    **{
+                        **existing.__dict__,
+                        "tags": merged_tags,
+                        "evidence": merged_evidence,
+                    }
+                )
+
+        pending_targets = sorted(
+            pending.values(),
+            key=lambda item: (
+                item.kind,
+                item.manifest_name.casefold(),
+                item.asset_name.casefold(),
+            ),
+        )
+
+        state_out = {
+            "schema_version": 1,
+            "truth_version": int(current_truth_version),
+            "manifest_targets": [item.to_dict() for item in current_list],
+            "master_records": current_master,
+            "pending_targets": [item.to_dict() for item in pending_targets],
+        }
+        _save_state(path, state_out)
+
+    return DeltaPlan(
+        baseline_initialized=not manifest_baseline_available,
+        baseline_truth_version=old_version,
+        current_truth_version=int(current_truth_version),
+        added_count=len(manifest_diff.added),
+        changed_count=len(manifest_diff.changed),
+        removed_count=len(manifest_diff.removed),
+        changed_master_records=len(changed_master),
+        pending_targets=pending_targets,
+        unit_candidate_count=sum("unit" in item.tags for item in pending_targets),
+        event_candidate_count=sum("event" in item.tags for item in pending_targets),
+        state_path=path,
+    )
+
+
+def resolve_delta_targets(
+    plan: DeltaPlan,
+    selected_targets: Iterable[ManifestTarget],
+    *,
+    successful: bool,
+) -> int:
+    """Remove a completed selection from the pending queue; failures stay retryable."""
+    if not successful or plan.state_path is None:
+        return 0
+    selected_keys = {_target_state_key(item) for item in selected_targets}
+    with _STATE_LOCK:
+        state = _load_state(plan.state_path)
+        if not state:
+            return 0
+        old_pending = [
+            ManifestTarget.from_dict(item)
+            for item in state.get("pending_targets", [])
+            if isinstance(item, Mapping)
+        ]
+        remaining = [
+            item for item in old_pending
+            if _target_state_key(item) not in selected_keys
+        ]
+        removed_count = len(old_pending) - len(remaining)
+        state["pending_targets"] = [item.to_dict() for item in remaining]
+        _save_state(plan.state_path, state)
+    return removed_count
+
+
+def discover_cached_manifest_versions(output_dir: Path | str, current_version: int) -> list[int]:
+    """List locally cached older TruthVersions without assuming a fixed increment."""
+    root = Path(output_dir).expanduser().resolve() / "manifests"
+    if not root.is_dir():
+        return []
+    versions: list[int] = []
+    for child in root.iterdir():
+        if not child.is_dir() or not child.name.isdigit():
+            continue
+        version = int(child.name)
+        if version < int(current_version):
+            versions.append(version)
+    return sorted(set(versions), reverse=True)
+
+
+__all__ = [
+    "ChangedMasterRecord",
+    "DeltaPlan",
+    "ManifestDiff",
+    "ManifestTarget",
+    "build_manifest_targets",
+    "build_master_record_snapshot",
+    "classify_manifest_targets",
+    "diff_manifest_targets",
+    "diff_master_record_snapshots",
+    "discover_cached_manifest_versions",
+    "prepare_delta_plan",
+    "resolve_delta_targets",
+]
