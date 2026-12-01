@@ -487,6 +487,68 @@ class Dataminer:
         finally:
             dl.close()
 
+    def find_indexed_unity_objects(
+        self,
+        queries: list[str] | tuple[str, ...],
+        *,
+        limit: int = 250,
+        settings: RuntimeSettings | None = None,
+    ) -> list[dict[str, object]] | None:
+        """Search the local Unity object inventory for DB-derived identifier candidates.
+
+        Returns None when no inventory has been generated yet, and an empty list
+        when an existing inventory contains no matching names/paths. These are
+        literal substring hits, not proof of a semantic DB-to-object relationship.
+        """
+        active = settings or self._settings
+        inventory_path = active.resolve_output_dir() / INVENTORY_FILENAME
+        if not inventory_path.is_file():
+            return None
+
+        search_queries = tuple(dict.fromkeys(
+            str(value).strip() for value in queries if str(value).strip()
+        ))
+        if not search_queries:
+            return []
+
+        active_limit = max(1, min(1000, int(limit)))
+        per_query_limit = max(1, active_limit // len(search_queries))
+        inventory = AssetInventory(inventory_path)
+        found: dict[tuple[str, str, str, str, int, str], dict[str, object]] = {}
+
+        for query in search_queries:
+            for row in inventory.search_objects(query, limit=per_query_limit):
+                identity = (
+                    str(row.get("truth_version", "")),
+                    str(row.get("manifest_name", "")),
+                    str(row.get("raw_path", "")),
+                    str(row.get("content_hash", "")),
+                    int(row.get("path_id", 0) or 0),
+                    str(row.get("object_type", "")),
+                )
+                existing = found.get(identity)
+                if existing is None:
+                    candidate = dict(row)
+                    candidate["matched_queries"] = [query]
+                    found[identity] = candidate
+                else:
+                    matched = existing.get("matched_queries")
+                    if isinstance(matched, list) and query not in matched:
+                        matched.append(query)
+                if len(found) >= active_limit:
+                    break
+            if len(found) >= active_limit:
+                break
+
+        return sorted(
+            found.values(),
+            key=lambda row: (
+                str(row.get("original_name", "")).casefold(),
+                str(row.get("raw_path", "")).casefold(),
+                int(row.get("path_id", 0) or 0),
+            ),
+        )
+
     def download_cdn_assets(
         self,
         matches: list[MetadataAssetMatch],
