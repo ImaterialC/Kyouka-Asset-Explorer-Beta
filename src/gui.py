@@ -13,7 +13,6 @@ from __future__ import annotations
 import json
 import os
 import queue
-import re
 import subprocess
 import sys
 import threading
@@ -260,7 +259,10 @@ class KyoukaAssetExplorerApp:
                 "1. Download & Presets",
                 "The Download workspace is divided into Targets & Filters, Bundle Content, Download Options, and Preview. "
                 "Preview Targets and Start Download remain pinned at the bottom of the tab. "
-                "Choose a category, then use Manifest Filter to select a CDN index, AssetBundle Filter to select .unity3d downloads, and File Filter to select inner objects or media targets. "
+                "Choose a Quick Target Preset and click Verify & Apply. The app reads the active TruthVersion manifests and applies exact manifest names only when matching downloadable files are found. "
+                "If a preset has no matching targets, its filters are not applied; use the Manifest Browser or Custom Filters instead. "
+                "CDN Path in the preset list is reference information, not a download filter. "
+                "You can also edit Manifest Filter, AssetBundle Filter, and File Filter manually. "
                 "Use Preview Targets first to estimate the number of matching files and total download size. "
                 "Review the preview before starting broad downloads. Except is a separate pre-download exclusion for comma-separated filename keywords.",
             ),
