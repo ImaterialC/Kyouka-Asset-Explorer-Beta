@@ -32,6 +32,9 @@ def create_full_master_db(path: Path) -> None:
         )
         conn.execute("CREATE TABLE skill_data (skill_id INTEGER, skill_name TEXT)")
         conn.execute(
+            "CREATE TABLE skill_action (action_id INTEGER, description TEXT)"
+        )
+        conn.execute(
             "CREATE TABLE room_unit_comments "
             "(id INTEGER, unit_id INTEGER, description TEXT)"
         )
@@ -50,6 +53,9 @@ def create_full_master_db(path: Path) -> None:
         )
         conn.execute(
             "CREATE TABLE event_navi_comment (comment_id INTEGER, description TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE seven_navi_comment (comment_id INTEGER, description TEXT)"
         )
         for index in range(48):
             conn.execute(f"CREATE TABLE sample_table_{index:02d} (id INTEGER)")
@@ -127,6 +133,21 @@ class DatabaseUpdaterTests(unittest.TestCase):
             self.assertGreaterEqual(result.table_count, 60)
             self.assertIn("quick_check", result.message)
             self.assertIn("core metadata coverage verified", result.message)
+
+    def test_requires_skill_action_and_seven_year_navigation_tables(self) -> None:
+        for missing_table in ("skill_action", "seven_navi_comment"):
+            with self.subTest(missing_table=missing_table):
+                with tempfile.TemporaryDirectory() as temp_dir:
+                    db_path = Path(temp_dir) / "master.db"
+                    create_full_master_db(db_path)
+                    with sqlite3.connect(db_path) as conn:
+                        conn.execute(f'DROP TABLE "{missing_table}"')
+
+                    result = DatabaseUpdater.validate_database_file(db_path)
+
+                    self.assertFalse(result.valid)
+                    self.assertIn(missing_table, result.message)
+                    self.assertIn("Metadata coverage incomplete", result.message)
 
     def test_rejects_incomplete_schema(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
