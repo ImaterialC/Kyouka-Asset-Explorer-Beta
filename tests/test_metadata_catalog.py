@@ -268,6 +268,12 @@ class MetadataCatalogTests(unittest.TestCase):
                     "CREATE TABLE still "
                     "(my_page_flag INTEGER, story_id INTEGER, still_id INTEGER, unit_id_1 INTEGER)"
                 )
+                # More than the old 250-row pre-filter cap: the My Page still must
+                # still be found even though earlier rows are not My Page assets.
+                conn.executemany(
+                    "INSERT INTO still VALUES (0, 1001001, ?, 100111)",
+                    ((100200000 + index,) for index in range(260)),
+                )
                 conn.execute(
                     "INSERT INTO still VALUES (1, 1001001, 100100101, 100111)"
                 )
