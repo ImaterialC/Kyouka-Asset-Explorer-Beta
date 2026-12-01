@@ -7,7 +7,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from src.asset_bundle import AssetBundle as RealAssetBundle
 from src.asset_inventory import AssetInventory, INVENTORY_FILENAME, UnityObjectRecord
+from src.bundle_content_index import BundleContentSummary
 from src.config import RuntimeSettings
 from src.dataminer import DatamineSummary, Dataminer
 from src.metadata_asset_links import (
@@ -354,10 +356,95 @@ class MetadataAssetLinkTests(unittest.TestCase):
             self.assertEqual(calls[0]["sounds"], [chosen_sound])
             self.assertEqual(calls[0]["movies"], [])
             self.assertEqual(calls[0]["content_profile"], "all")
+            self.assertTrue(calls[0]["index_asset_inventory"])
             self.assertEqual(calls[0]["settings"].asset_content_profile, "all")
             self.assertFalse(calls[0]["settings"].skip_unindexed_content_bundles)
             self.assertEqual(settings.asset_content_profile, "text_story")
             self.assertTrue(settings.skip_unindexed_content_bundles)
+
+    def test_metadata_selected_bundle_is_indexed_even_when_content_profile_is_all(self) -> None:
+        class FakeDownloader:
+            is_cancelled = False
+
+            def __init__(self, *_args, **_kwargs) -> None:
+                self.closed = False
+
+            def close(self) -> None:
+                self.closed = True
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            bundle = RealAssetBundle(
+                "a/storydata_1001012.unity3d",
+                "story-hash",
+                4,
+                base_dir=root,
+                manifest_name="storydata2_assetmanifest",
+                truth_version=123456,
+            )
+            bundle.path.parent.mkdir(parents=True)
+            bundle.path.write_bytes(b"data")
+            miner = Dataminer.__new__(Dataminer)
+            miner._version = 123456
+            settings = RuntimeSettings(
+                enable_convert=False,
+                output_dir=str(root),
+                max_convert_workers=1,
+            )
+            object_records = [
+                {
+                    "path_id": 101,
+                    "object_type": "TextAsset",
+                    "object_name": "storydata_1001012",
+                    "container": "assets/resources/story/storydata_1001012",
+                    "name_error": "",
+                }
+            ]
+
+            def fake_worker_results(_worker, jobs, **_kwargs):
+                self.assertEqual(len(jobs), 1)
+                return iter(
+                    [
+                        (
+                            0,
+                            (BundleContentSummary(story_assets=1), object_records),
+                            None,
+                        )
+                    ]
+                )
+
+            with (
+                patch("src.dataminer.RobustDownloader", FakeDownloader),
+                patch.object(RealAssetBundle, "download", return_value="skipped"),
+                patch("src.dataminer._iter_worker_results", side_effect=fake_worker_results),
+                patch.object(Dataminer, "_save_failed_records"),
+            ):
+                summary = miner._run_pipeline(
+                    bundles=[bundle],
+                    sounds=[],
+                    movies=[],
+                    file_filter="",
+                    literal=False,
+                    settings=settings,
+                    workers=1,
+                    content_profile="all",
+                    index_asset_inventory=True,
+                )
+
+            self.assertEqual(summary.skipped, 1)
+            self.assertEqual(summary.asset_inventory_indexed_bundles, 1)
+            self.assertEqual(summary.asset_inventory_indexed_objects, 1)
+            self.assertEqual(summary.asset_inventory_failures, 0)
+
+            inventory = AssetInventory(root / INVENTORY_FILENAME)
+            indexed = inventory.list_bundle_objects(
+                raw_path="a/storydata_1001012.unity3d",
+                manifest_name="storydata2_assetmanifest",
+                truth_version=123456,
+            )
+            self.assertEqual(len(indexed), 1)
+            self.assertEqual(indexed[0]["path_id"], 101)
+            self.assertEqual(indexed[0]["object_name"], "storydata_1001012")
 
     def test_download_api_rejects_stale_or_ambiguous_manifest_candidates_before_queueing(self) -> None:
         miner = Dataminer.__new__(Dataminer)
