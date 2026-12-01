@@ -13,7 +13,14 @@ from . import version_finder
 from .asset_bundle import AssetBundle
 from .asset_inventory import AssetInventory, INVENTORY_FILENAME
 from .bundle_content_index import BundleContentIndex, BundleContentProfile, BundleContentSummary
-from .config import Config, DownloadMode, HAS_UNITYPY, RuntimeSettings
+from .config import (
+    APP_ROOT,
+    Config,
+    DownloadMode,
+    HAS_UNITYPY,
+    RuntimeSettings,
+    runtime_state_path,
+)
 from .cysp2skel import Cysp2Skel
 from .db_updater import DatabaseUpdater, MASTER_DB_PATH, bundled_database_candidates
 from .downloader import DownloadCancelledError, RobustDownloader
@@ -28,7 +35,7 @@ from .mdb import MDB
 from .metadata_catalog import MetadataCatalog
 from .metadata_asset_links import MetadataAssetMatch, build_exact_regex, iter_manifest_asset_matches
 
-FAILED_TASKS_PATH = Path("failed_tasks.json")
+FAILED_TASKS_PATH = APP_ROOT / "failed_tasks.json"
 
 
 @dataclass
@@ -1872,28 +1879,32 @@ class Dataminer:
 
     @staticmethod
     def _save_failed_records(records: list[dict[str, Any]]) -> None:
+        path = runtime_state_path("failed_tasks.json")
         if records:
-            FAILED_TASKS_PATH.write_text(
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(
                 json.dumps(records, indent=2, ensure_ascii=False),
                 encoding="utf-8",
             )
-        elif FAILED_TASKS_PATH.exists():
-            FAILED_TASKS_PATH.unlink()
+        elif path.exists():
+            path.unlink()
 
     @staticmethod
     def load_failed_records() -> list[dict[str, Any]]:
-        if not FAILED_TASKS_PATH.exists():
+        path = runtime_state_path("failed_tasks.json")
+        if not path.exists():
             return []
         try:
-            data = json.loads(FAILED_TASKS_PATH.read_text(encoding="utf-8"))
+            data = json.loads(path.read_text(encoding="utf-8"))
             return data if isinstance(data, list) else []
         except (OSError, json.JSONDecodeError):
             return []
 
     @staticmethod
     def clear_failed_records() -> None:
-        if FAILED_TASKS_PATH.exists():
-            FAILED_TASKS_PATH.unlink()
+        path = runtime_state_path("failed_tasks.json")
+        if path.exists():
+            path.unlink()
 
     def get_skel(
         self,
