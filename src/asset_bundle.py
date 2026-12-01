@@ -51,22 +51,30 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
         return self._path.as_posix()
 
     @property
-    def name(self) -> str:
+    def original_name(self) -> str:
+        """Return the exact basename exposed by the CDN manifest."""
         if self._local_override is not None:
             return self._local_override.name
-        parts = self._name.split("_", 1)
-        if len(parts) == 2 and parts[1]:
-            return parts[1]
         return self._name
+
+    @property
+    def name(self) -> str:
+        """Return the original CDN filename without stripping its folder prefix."""
+        return self.original_name
 
     @property
     def path(self) -> Path:
         if self._local_override is not None:
             return self._local_override
-        parts = self._name.split("_", 1)
-        if len(parts) == 2 and parts[1]:
-            sub_folder, name = parts
-            rel = self._path.parent / sub_folder / "assetbundle" / name
+
+        # The first filename component is also used as a local category folder,
+        # but it is part of the actual CDN filename and must remain in the
+        # basename. Example:
+        # a/storydata_0000011.unity3d ->
+        # <output>/a/storydata/assetbundle/storydata_0000011.unity3d
+        prefix, separator, suffix = self._name.partition("_")
+        if separator and suffix:
+            rel = self._path.parent / prefix / "assetbundle" / self._name
         else:
             rel = self._path
         return self._base_dir / rel
