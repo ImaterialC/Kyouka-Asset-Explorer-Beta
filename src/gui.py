@@ -2595,14 +2595,14 @@ class KyoukaAssetExplorerApp:
         except OSError as exc:
             messagebox.showerror(
                 "Translation Export Failed",
-                f"Could not write translation entries:\\n{exc}",
+                f"Could not write translation entries:\n{exc}",
             )
             return
         self._append_log(
             "success",
-            f"Exported {len(entries)} Japanese translation entr(y/ies) to {target}",
+            f"Exported {len(entries)} Japanese translation entries to {target}",
         )
-        self.stage_var.set(f"Exported {len(entries)} translation entr(y/ies).")
+        self.stage_var.set(f"Exported {len(entries)} translation entries.")
 
     def _export_all_japanese_text(self) -> None:
         """Export every Japanese-bearing text cell in the active master.db."""
@@ -2625,19 +2625,19 @@ class KyoukaAssetExplorerApp:
             cb.on_stage("Scanning master.db for Japanese-bearing text columns...")
             try:
                 with temporary_path.open("w", encoding="utf-8") as stream:
-                    stream.write("[\\n")
+                    stream.write("[\n")
                     for entry in catalog.iter_japanese_text_entries():
                         if cancel.is_set():
                             raise RuntimeError("Japanese text export cancelled.")
                         if count:
-                            stream.write(",\\n")
+                            stream.write(",\n")
                         json.dump(entry, stream, ensure_ascii=False, default=str)
                         count += 1
                         if count % 5000 == 0:
                             cb.on_stage(
                                 f"Writing Japanese translation entries: {count:,}..."
                             )
-                    stream.write("\\n]\\n")
+                    stream.write("\n]\n")
                 if cancel.is_set():
                     raise RuntimeError("Japanese text export cancelled.")
                 os.replace(temporary_path, output_path)
@@ -2656,12 +2656,12 @@ class KyoukaAssetExplorerApp:
                 return
             self._append_log(
                 "success",
-                f"Exported {count:,} Japanese translation entr(y/ies) to {output_path}",
+                f"Exported {count:,} Japanese translation entries to {output_path}",
             )
-            self.stage_var.set(f"Exported {count:,} Japanese translation entr(y/ies).")
+            self.stage_var.set(f"Exported {count:,} Japanese translation entries.")
             messagebox.showinfo(
                 "Japanese Text Export Complete",
-                f"Exported {count:,} Japanese text entr(y/ies) to:\\n{output_path}",
+                f"Exported {count:,} Japanese text entries to:\n{output_path}",
             )
 
         def _error(exc: Exception) -> None:
