@@ -243,6 +243,13 @@ class MetadataCatalogTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "master.db"
             create_metadata_db(path)
+            with sqlite3.connect(path) as conn:
+                conn.execute("ALTER TABLE unit_data ADD COLUMN prefab_id INTEGER")
+                conn.execute("ALTER TABLE unit_data ADD COLUMN prefab_id_battle INTEGER")
+                conn.execute(
+                    "INSERT INTO unit_data (unit_id, unit_name, prefab_id, prefab_id_battle) "
+                    "VALUES (100101, 'Hiyori', 101001, 0)"
+                )
             with _database_context(path) as db:
                 catalog = MetadataCatalog(db)
                 results = catalog.search("welcome back", category="Homescreen dialogue")
@@ -252,6 +259,10 @@ class MetadataCatalogTests(unittest.TestCase):
             self.assertEqual(results[0].values["unit_id"], 100101)
             self.assertIn("Homescreen greeting", results[0].values["description"])
             self.assertEqual(results[0].key, "id=1001001")
+            self.assertEqual(
+                results[0].derived["Related unit data for CDN search"]["prefab_id"],
+                101001,
+            )
 
     def test_searches_monster_description_from_comment_column(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
