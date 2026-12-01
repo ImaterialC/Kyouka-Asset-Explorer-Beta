@@ -8,14 +8,14 @@
 
 This document is the technical reference for AI agents, maintainers, researchers, and developers who want to understand, reuse, extract, clone, or independently reimplement parts of Kyouka Asset Explorer. It records the current architecture, data relationships, evidence rules, reverse-engineering observations, and known limitations. It is intentionally more detailed than README.md.
 
-### Current engineering snapshot (1.0.10 work in progress)
+### Current engineering snapshot (1.0.10)
 
-- Last merged baseline: application **1.0.9**, merge commit `35fd0da`, PR [#23](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/23).
+- Previous merged baseline: application **1.0.9**, merge commit `35fd0da`, PR [#23](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/23).
 - Master DB category corpus export is implemented for Homescreen, Unit Skills, Guildhouse chirps, and Monster descriptions; see Section 10 and PR #23.
 - The network downloader uses per-thread HTTP sessions, explicit cancellable retries, temporary partial files, and expected-size verification.
 - Download and conversion are separate stages. Raw files remain on disk when conversion is unavailable or fails.
 - **Current reliability work:** bounded in-flight download futures; stage-aware persistent retry records; conversion failures visible in the Failed list; exact filter/profile retention for retries; per-item two-decimal GUI progress; bounded GUI update/log retention.
-- This snapshot describes the proposed 1.0.10 work branch. Only the merged main branch and passing CI establish a released version; inspect the open PR and its exact CI head before calling this work complete.
+- Application version 1.0.10 is the release candidate for PR [#24](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/24). Always verify that PR's merged state and the current `main` version before treating a branch build as a released version.
 
 
 ---
@@ -647,4 +647,5 @@ Use this index to find the relevant historical discussion. Open the smallest rel
 | [#19–21](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/19) · [#20](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/20) · [#21](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/21) | DB/Unity evidence, selected CDN candidate inspection and typed identifiers |
 | [#22](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/22) | README/ledger baseline and Metadata Explorer/Unit browsing |
 | [#23](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/23) | Category-scoped Master DB corpus export; application 1.0.9 |
+| [#24](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/24) | Parallel download reliability, stage-aware failure recovery, AI onboarding and precise progress; application 1.0.10 |
 
