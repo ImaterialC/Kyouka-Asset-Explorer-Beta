@@ -62,17 +62,22 @@ python kyouka_asset_explorer.py --help
 | **Spine .skel Builder** | Downloads shared and unit-specific Spine dependencies, then assembles a .skel file from a Unit ID. |
 | **Settings** | Controls the output folder, existing-file policy, conversion options, image format, parallel workers, timeouts, retry count, TruthVersion, and external converter paths. |
 
-### Recommended download workflow
+### Download filter meanings
 
-1. Select a preset or enter custom manifest, bundle, and file filters.
-2. Select the existing-file policy and conversion options.
-3. Click **Preview Targets** and review the manifest count, matching file count, and estimated size.
-4. Start the download only after checking the preview.
-5. Review the activity log and retry any recorded failures when needed.
+The three positive filters are **not interchangeable**:
 
-The **Except** field accepts comma-separated plain-text keywords. A downloadable target is skipped when its filename contains any listed keyword; matching is case-insensitive, and keywords are not regular expressions. Preview reports how many targets were excluded.
+| Field | What it selects | When it applies |
+| :--- | :--- | :--- |
+| **Manifest Filter** | CDN index names, such as `movie2manifest`, `soundmanifest`, or `storydata2_assetmanifest`. | First: chooses which manifest list is read. |
+| **AssetBundle Filter** | `.unity3d` AssetBundle filenames from asset manifests. | Before download: narrows which bundles are downloaded. It is not used by the sound or movie manifests. |
+| **File Filter** | For asset manifests, Unity object names inside each bundle. For sound/movie manifests, downloadable `.awb`/`.usm` target filenames. | After bundle download for Unity objects; before download for audio/video files. |
+| **Except** | Comma-separated filename keywords to skip. | Before download: a target is skipped if its filename contains any keyword. |
 
-For AssetBundles, exclusion is checked against the bundle filename before download. Objects stored *inside* a Unity AssetBundle are not separate CDN downloads, so their internal names cannot prevent the containing bundle from being downloaded; use **File Filter** to limit which objects are extracted after download.
+For example, to download videos, choose **Video Cutscene / Union Burst**. It selects the exact `movie2manifest` index. Leave File Filter empty for all listed videos, or enter a filename pattern to narrow the `.usm` targets. The application always supports downloading raw `.usm` files; converting them to `.mp4` is optional and requires conversion to be enabled and UsmToolkit configured. A missing converter must not be confused with a failed raw download.
+
+For Unity AssetBundles, **File Filter does not reduce network downloads**. It limits which objects are extracted after a selected `.unity3d` bundle has been downloaded. Use **AssetBundle Filter** when you need fewer bundle downloads.
+
+The **Except** field accepts comma-separated plain-text keywords. Matching is case-insensitive; keywords are not regular expressions. Preview reports how many downloadable targets were excluded.
 
 An empty positive filter can match a very large portion of the game CDN. Always preview broad searches before downloading.
 
@@ -172,10 +177,20 @@ New settings are saved to `kyouka_config.json` beside the application source, in
 
 For compatibility, an existing `pae_config.json` is read when `kyouka_config.json` does not yet exist. Older configuration files found in the launcher's current working directory are also read as a migration fallback. Saving settings creates or updates the application-side `kyouka_config.json`; the legacy file is left untouched.
 
+### Game master database
+
+The Spine Builder uses the deobfuscated game database from [Robo Ninon](https://roboninon.win/db/download), rather than the older static database mirror. When the Spine Builder first needs the database, the application checks the endpoint's HTTP metadata, reads the database version from its filename (for example, `PriconneMasterDatabase_10071800.db`), and downloads a newer version when necessary.
+
+The database is stored as `master.db` beside the application source, not in the selected asset output directory. Downloads are staged and checked with SQLite `PRAGMA quick_check`, a minimum table-count check, and required `unit_data` / `unit_enemy_data` columns before activation. A previous database is preserved as `master.db.bak`; version, ETag, size, table count, and SHA-256 are recorded in `master.db.meta.json`. If the remote endpoint is unavailable, a valid local database can still be used. A valid legacy copy in the previous output folder or launch folder is adopted as an offline fallback and refreshed when the endpoint is reachable.
+
+**Current feature scope:** the existing .skel builder reads `unit_data` and `unit_enemy_data` to resolve unit prefab and motion data. The full deobfuscated SQLite database is retained locally, but the application does not yet provide a general browser/search interface for every database table.
+
 Other runtime files include:
 
 - failed_tasks.json — retry records for failed downloads.
-- master.db — data used by the Spine builder.
+- master.db — validated deobfuscated game database used by the Spine builder.
+- master.db.meta.json — source/version and integrity metadata for the local DB.
+- master.db.bak — previous DB preserved before a successful replacement.
 - kyouka_log.txt — an activity log when exported from the GUI.
 
 ---
