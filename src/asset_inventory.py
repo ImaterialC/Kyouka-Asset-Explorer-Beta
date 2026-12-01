@@ -658,6 +658,67 @@ class AssetInventory:
                 cursor.close()
             connection.close()
 
+    def find_exact_japanese_texts(
+        self,
+        source_texts: Iterable[str],
+        *,
+        truth_version: int | None = None,
+        limit: int = 5000,
+        batch_size: int = 200,
+    ) -> list[dict[str, object]]:
+        """Find exact serialized Unity strings for DB text cross-reference.
+
+        Unlike search_japanese_text(), this uses equality rather than LIKE, so
+        prefixes, substrings, and SQL wildcard characters can never be treated
+        as an exact text correlation. Results retain full bundle/object/field
+        provenance and may be restricted to one active TruthVersion.
+        """
+        unique_texts = tuple(dict.fromkeys(
+            str(value)
+            for value in source_texts
+            if isinstance(value, str) and value.strip()
+        ))
+        if not unique_texts:
+            return []
+
+        active_limit = max(1, min(10000, int(limit)))
+        active_batch_size = max(1, min(800, int(batch_size)))
+        results: list[dict[str, object]] = []
+        base_sql = """
+            SELECT
+                t.field_path, t.source_text,
+                o.path_id, o.object_type, o.object_name, o.container,
+                o.script_name, o.script_namespace, o.script_assembly,
+                b.truth_version, b.manifest_name, b.raw_path, b.original_name,
+                b.content_hash, b.expected_size, b.local_path, b.indexed_at
+            FROM unity_object_texts AS t
+            JOIN unity_objects AS o ON o.object_id = t.object_id
+            JOIN bundles AS b ON b.bundle_id = o.bundle_id
+            WHERE t.source_text IN ({placeholders})
+        """
+        with self._connection() as connection:
+            for offset in range(0, len(unique_texts), active_batch_size):
+                batch = unique_texts[offset:offset + active_batch_size]
+                placeholders = ", ".join("?" for _value in batch)
+                sql = base_sql.format(placeholders=placeholders)
+                parameters: list[object] = list(batch)
+                if truth_version is not None:
+                    sql += " AND b.truth_version = ?"
+                    parameters.append(max(0, int(truth_version)))
+                sql += (
+                    " ORDER BY b.truth_version DESC, b.raw_path, "
+                    "o.path_id, t.field_path LIMIT ?"
+                )
+                remaining = active_limit - len(results)
+                if remaining <= 0:
+                    break
+                parameters.append(remaining)
+                rows = connection.execute(sql, tuple(parameters)).fetchall()
+                results.extend(dict(row) for row in rows)
+                if len(results) >= active_limit:
+                    break
+        return results
+
     def stats(self) -> AssetInventoryStats:
         with self._connection() as connection:
             bundle_count = int(
