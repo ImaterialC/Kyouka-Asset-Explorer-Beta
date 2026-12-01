@@ -329,29 +329,60 @@ class DatabaseUpdater:
         """
         Ensure an up-to-date database is available.
 
-        Valid legacy copies are adopted only as an offline fallback; when the
-        endpoint is reachable, an untracked copy is refreshed and versioned.
+        Valid local candidates are adopted when the canonical file is missing
+        or invalid. When Robo Ninon is reachable, the adopted copy is compared
+        with the published version and refreshed when needed.
         """
         _raise_if_cancelled(cancel_event)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        local_validation = self.validate_database_file(self.db_path)
 
-        if not self.db_path.is_file():
+        if not local_validation.valid:
+            adopting_path = self.db_path.with_name(self.db_path.name + ".adopting")
             for candidate in legacy_candidates:
+                _raise_if_cancelled(cancel_event)
                 legacy_path = Path(candidate).expanduser()
                 if legacy_path.resolve() == self.db_path or not legacy_path.is_file():
                     continue
-                validation = self.validate_database_file(legacy_path)
-                if validation.valid:
-                    shutil.copy2(legacy_path, self.db_path)
-                    self._record_adopted_database(legacy_path, validation)
+                candidate_validation = self.validate_database_file(legacy_path)
+                if not candidate_validation.valid:
+                    continue
+
+                adopting_path.unlink(missing_ok=True)
+                try:
+                    # Stage and validate the copy before replacing a missing or
+                    # corrupt canonical DB. A failed copy never damages the active path.
+                    shutil.copy2(legacy_path, adopting_path)
+                    staged_validation = self.validate_database_file(adopting_path)
+                    if not staged_validation.valid:
+                        self._log(
+                            on_log,
+                            "warn",
+                            f"Could not adopt database snapshot from {legacy_path}: "
+                            f"{staged_validation.message}",
+                        )
+                        continue
+                    _raise_if_cancelled(cancel_event)
+                    os.replace(adopting_path, self.db_path)
+                    local_validation = staged_validation
+                    try:
+                        self._record_adopted_database(legacy_path, staged_validation)
+                    except OSError as exc:
+                        self._log(
+                            on_log,
+                            "warn",
+                            f"Database snapshot was adopted, but its sidecar metadata "
+                            f"could not be saved: {exc}",
+                        )
                     self._log(
                         on_log,
                         "info",
-                        f"Adopted existing valid database snapshot from {legacy_path}.",
+                        f"Adopted valid database snapshot from {legacy_path}.",
                     )
                     break
+                finally:
+                    adopting_path.unlink(missing_ok=True)
 
-        local_validation = self.validate_database_file(self.db_path)
         try:
             remote = self.inspect_remote()
             _raise_if_cancelled(cancel_event)
