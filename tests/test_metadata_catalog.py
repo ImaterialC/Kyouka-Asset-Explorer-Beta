@@ -192,8 +192,11 @@ class MetadataCatalogTests(unittest.TestCase):
                     category="Comments & dialogues",
                 )
 
-            self.assertEqual(len(results), 1)
-            self.assertEqual(results[0].table_name, "unit_comments")
+            self.assertEqual(len(results), 2)
+            self.assertEqual(
+                {result.table_name for result in results},
+                {"unit_comments", "caravan_navi_comment"},
+            )
 
     def test_rejects_empty_search_and_unknown_category(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
