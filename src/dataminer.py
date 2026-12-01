@@ -13,7 +13,7 @@ from .asset_bundle import AssetBundle
 from .bundle_content_index import BundleContentIndex, BundleContentProfile
 from .config import Config, DownloadMode, HAS_UNITYPY, RuntimeSettings
 from .cysp2skel import Cysp2Skel
-from .db_updater import DatabaseUpdater, MASTER_DB_PATH
+from .db_updater import DatabaseUpdater, MASTER_DB_PATH, bundled_database_candidates
 from .downloader import DownloadCancelledError, RobustDownloader
 from .files import MovieFile, SoundFile
 from .files.file_container import (
@@ -218,7 +218,10 @@ class Dataminer:
         updater = DatabaseUpdater(dest)
         installed = updater.ensure_latest(
             on_log=on_log,
-            legacy_candidates=(Path.cwd() / "master.db",),
+            legacy_candidates=(
+                Path.cwd() / "master.db",
+                *bundled_database_candidates(),
+            ),
             force=force,
         )
         return str(installed)
@@ -238,6 +241,7 @@ class Dataminer:
             legacy_candidates = (
                 output_legacy_db,
                 Path.cwd() / "master.db",
+                *bundled_database_candidates(),
             )
             db_path = DatabaseUpdater(MASTER_DB_PATH).ensure_latest(
                 on_log=self._on_log,
