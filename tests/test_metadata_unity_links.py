@@ -13,11 +13,48 @@ from src.metadata_asset_links import MetadataAssetMatch
 from src.metadata_unity_links import (
     MetadataJapaneseTextReference,
     build_metadata_unity_link_rows,
+    build_unity_inspection_target,
     collect_metadata_japanese_texts,
 )
 
 
 class MetadataUnityLinkTests(unittest.TestCase):
+    def test_builds_exact_inspection_target_and_rejects_non_candidates(self) -> None:
+        link = {
+            "evidence_level": "identifier_candidate",
+            "kind": "asset_bundle",
+            "manifest_name": "unit2_assetmanifest",
+            "asset_name": "unit_100101.unity3d",
+            "path": r"a\unit\assetbundle\unit_100101.unity3d",
+            "hash": "bundle-hash",
+            "cdn_size": 4096,
+            "matched_queries": ["100101", "500040"],
+            "match_roles": ["unit_id", "bg_id"],
+            "match_evidence": ["unit row", "linked background row"],
+        }
+
+        target = build_unity_inspection_target(link)
+
+        self.assertEqual(target.manifest_name, "unit2_assetmanifest")
+        self.assertEqual(target.asset_name, "unit_100101.unity3d")
+        self.assertEqual(target.kind, "asset_bundle")
+        self.assertEqual(target.path, "a/unit/assetbundle/unit_100101.unity3d")
+        self.assertEqual(target.hash, "bundle-hash")
+        self.assertEqual(target.size, 4096)
+        self.assertEqual(target.matched_queries, ("100101", "500040"))
+
+        audio_link = {**link, "kind": "sound"}
+        with self.assertRaisesRegex(ValueError, "Only Unity AssetBundle"):
+            build_unity_inspection_target(audio_link)
+
+        combined_link = {**link, "evidence_level": "combined"}
+        with self.assertRaisesRegex(ValueError, "Only an uninspected"):
+            build_unity_inspection_target(combined_link)
+
+        incomplete_link = {**link, "path": ""}
+        with self.assertRaisesRegex(ValueError, "missing its exact manifest"):
+            build_unity_inspection_target(incomplete_link)
+
     def test_collects_only_japanese_source_fields_with_record_provenance(self) -> None:
         result = SimpleNamespace(
             table_name="unit_comments",
