@@ -1,0 +1,588 @@
+# Kyouka Asset Explorer — AI Engineering Ledger
+
+**Ledger revision:** 1.0.8  
+**Repository:** ImaterialC/Kyouka-Asset-Explorer-Beta  
+**Project type:** Python desktop + CLI application  
+**Primary data target:** Japanese Princess Connect! Re:Dive  
+**Source license:** MIT (see LICENSE). Game assets and third-party tools have separate ownership and licensing terms.
+
+This document is the technical reference for AI agents, maintainers, researchers, and developers who want to understand, reuse, extract, clone, or independently reimplement parts of Kyouka Asset Explorer. It records the current architecture, data relationships, evidence rules, reverse-engineering observations, and known limitations. It is intentionally more detailed than README.md.
+
+---
+
+## 1. Project purpose and operating model
+
+Kyouka Asset Explorer joins three distinct data domains:
+
+1. **Game CDN:** versioned manifests describe downloadable Unity bundles, sound files, and movie files.
+2. **Deobfuscated Master DB:** a SQLite database stores game metadata, IDs, names, descriptions, dialogue, skill/action relationships, story information, and resource-reference columns.
+3. **Local Unity AssetBundles:** downloaded or supplied .unity3d files contain serialized Unity objects such as TextAssets, MonoBehaviours, ScriptableObjects, textures, sprites, story payloads, and other game resources.
+
+The application helps users discover/download selected resources, inspect local bundle contents, convert supported assets, search/export Japanese text, and investigate relationships between Master DB records and Unity objects.
+
+**Critical separation:** Master DB text and Unity serialized text are two independently sourced corpora. Their translation exports remain separate. A numeric ID or matching string is evidence to investigate, not an automatic declaration of ownership.
+
+### Design principles
+
+- Prefer live manifest evidence over guessed preset strings.
+- Preserve original CDN names and paths separately from local storage paths.
+- Keep network download, Unity parsing, and conversion as distinct stages.
+- Keep the GUI responsive with background workers and a Tkinter UI queue.
+- Access Master DB read-only.
+- Validate a new Master DB before replacing the active database.
+- Preserve provenance: source table/record/field, manifest/path/hash, Unity Path ID, object type/name/container, script metadata, and serialized field path.
+- Label weak evidence honestly. Do not infer semantic ownership from matching numbers, filenames, or common text.
+- Keep converter availability separate from raw-download success.
+- Bound broad searches and recursive parsing.
+
+---
+
+## 2. Quick orientation for AI agents
+
+### Recommended reading order
+
+1. README.md — short product overview and usage.
+2. This LEDGER.md — architecture, relationships, evidence model, and reuse guidance.
+3. src/config.py and src/dataminer.py — runtime settings and orchestration.
+4. src/metadata_catalog.py — Master DB schema discovery and search.
+5. src/metadata_asset_links.py and src/metadata_unity_links.py — DB/CDN/Unity correlation.
+6. src/asset_bundle.py, src/unity_text.py, and src/asset_inventory.py — Unity inspection and indexing.
+7. Relevant tests under tests/ before changing a behavior.
+
+### Rules for future AI changes
+
+- Inspect current source and tests before changing a function. This ledger is an index, not a substitute for source code.
+- Preserve existing behavior unless a change is explicitly intended.
+- Add or update tests for every parser, relationship, and state transition.
+- Never hard-code the current Unit ID roster. Query unit_data in the active Master DB.
+- Do not assume all IDs share one namespace. story_id, skill_id, unit_id, action_id, prefab_id, bg_id, still_id, and other identifiers may overlap numerically.
+- Do not identify a DB row as the source of a Unity object merely because IDs are equal.
+- Do not treat a filename match as proof that the file contains the requested content.
+- Do not use File Filter as a pre-download AssetBundle filter. AssetBundle Filter chooses .unity3d files before download; File Filter chooses Unity objects inside downloaded bundles. Sound/movie File Filter operates on .awb/.usm target filenames before download.
+- Do not make broad downloads implicit. Preview and explicit user selection should precede large or costly download operations.
+- Respect cancellation and cleanup paths. Preserve bounded result sizes and parser limits.
+- Never copy game artwork/assets into a clone unless redistribution is authorized.
+
+---
+
+## 3. Application entry points and runtime
+
+### Launchers
+
+- **priconne_asset_extractor.py** is the primary dispatcher. No arguments launches the GUI; --cli selects the interactive terminal; non-interactive arguments are passed to src.cli.
+- **kyouka_asset_explorer.py** is the branded launcher importing the primary main function.
+- **pae_gui.py** and **example.py** preserve older compatibility entry points/APIs.
+- **run_gui.bat**, **run_cli.bat**, and **run_gui.sh** provide convenience launchers.
+
+### Dependencies
+
+requirements.txt currently lists requests, UnityPy, and Pillow.
+
+- UnityPy is required to inspect/parse Unity AssetBundles. Raw CDN downloads remain available when UnityPy is unavailable.
+- Pillow supports splash artwork and image handling.
+- vgmstream is an optional external audio converter.
+- UsmToolkit is an optional external video converter.
+
+Raw .awb/.usm downloads do not require conversion tools. Converter errors must not be reported as if the original raw download failed.
+
+### Runtime settings
+
+**src/config.py** defines:
+- ManifestType for asset, movie, and sound manifest URL patterns.
+- AssetType for asset-bundle, movie, and sound download roots.
+- BundleType for supported Unity object categories.
+- PricoHost for the JP host and an EN host entry that is not implemented as a complete pipeline.
+- DownloadMode: skip, skip_any, redownload.
+- Config and RuntimeSettings.
+
+RuntimeSettings includes:
+- download behavior and output directory;
+- conversion enablement and per-type toggles;
+- asset_content_profile and strict cached-only content-index behavior;
+- separate download and conversion worker counts;
+- connect/read timeouts, retries, and converter timeout;
+- optional pinned TruthVersion;
+- optional vgmstream and UsmToolkit paths.
+
+Settings persist in kyouka_config.json. Legacy config names and older working-directory state files have migration handling. Relative output paths resolve against the application root rather than the launcher's current working directory.
+
+### Version concepts
+
+Do not confuse these version values:
+
+- **Application version:** this development line uses 1.0.x. Every accepted merge increments x by exactly one. Current target revision is 1.0.8.
+- **TruthVersion:** the game's CDN content version, a separate integer used to select the correct manifest set and bundle identity. It may be auto-detected or pinned in settings.
+
+The TruthVersion cache is stored per host in versions.json. The JP finder probes the CDN and has a fallback JSON endpoint. The GUI uses the latest result when no explicit version is pinned.
+
+### Splash lifecycle
+
+The GUI creates a hidden Tk root and a Kyouka splash Toplevel. It waits for startup TruthVersion readiness before showing the main window. The maximum wait is 12 seconds. If TruthVersion becomes ready first, the splash displays the ready version and closes. If startup reaches the timeout, the GUI opens and the version check continues in the background. A cached version may be used when the version service is unavailable.
+
+Files:
+- **assets/splash.py** — KyoukaSplashScreen and artwork discovery.
+- **src/gui.py** — startup readiness state, timeout, and launch_gui orchestration.
+
+Splash artwork convention: assets/Splash_1.jpg, Splash_2.jpg, and so on. assets/README.md documents image dimensions and support artwork.
+
+---
+
+## 4. High-level architecture and source map
+
+| Area | Main files | Responsibility |
+| :--- | :--- | :--- |
+| Launchers | priconne_asset_extractor.py, kyouka_asset_explorer.py, pae_gui.py | Dispatch GUI/CLI and preserve compatibility. |
+| GUI | src/gui.py | Tkinter tabs, controls, previews, result tables, queues, dialogs, background callbacks. |
+| CLI | src/cli.py | Interactive/non-interactive downloads, previews, presets, manifests, glossary, Spine builder, retries. |
+| Settings | src/config.py | Host/manifest enums, dependency detection, persistent settings, path migration. |
+| TruthVersion | src/version_finder.py | CDN version probing, fallback endpoint, per-host cache. |
+| Database update | src/db_updater.py | Fetch, validate, adopt, and atomically activate Master DB. |
+| SQLite access | src/mdb.py | Read-only SQLite wrapper, thread-safe query access, batched iteration. |
+| Metadata schema/search | src/metadata_catalog.py | Table groups, schema inspection, Japanese field discovery, audit, search, skill resolver, Unit browser. |
+| CDN metadata search | src/metadata_asset_links.py | Typed IDs, DB-derived search plans, manifest scoping, provenance-rich matches. |
+| DB/Unity correlation | src/metadata_unity_links.py | Source Japanese strings, exact text links, typed internal ID evidence, CDN cross-evidence, inspection target validation. |
+| Manifest abstraction | src/manifests/* | Parse/download asset, sound, and movie manifests. |
+| File abstractions | src/abc/*, src/files/*, src/protocols.py | Common path/download/extract interfaces and typed file containers. |
+| HTTP | src/downloader.py | Requests sessions, retry policy, streaming, atomic replacement, size checks, cancellation. |
+| Unity loading | src/asset_bundle.py | UnityPy loading, object classification, content inspection, metadata extraction. |
+| Unity text parsing | src/unity_text.py | Bounded TypeTree recursion, TextAsset decoding, JSON flattening, MonoScript metadata. |
+| Unity index | src/asset_inventory.py | Separate SQLite index for bundle/object/serialized-text provenance. |
+| Content profiles | src/bundle_content_index.py | Bundle content classification and JSON cache. |
+| Presets | src/preset_resolver.py | Resolve target presets against actual live manifest entries. |
+| Translation | src/translation_export.py | Japanese detection, stable entry IDs, provenance/context, flattening. |
+| Story payload | src/story_deserializer.py | Decode binary story command streams. |
+| Spine | src/cysp2skel.py | Build skeleton buffers/files from CYSP data and Master DB mappings. |
+| Glossary | src/glossary.py | Explain CDN prefixes/codenames and decode Unit/Story IDs. |
+| Branding | assets/* | Icon, splash, and creator-support artwork/dialog. |
+
+---
+
+## 5. Download and manifest pipeline
+
+### Manifest types
+
+The CDN has separate manifest roots for:
+- AssetBundles (.unity3d).
+- Sound assets (.awb).
+- Movie/cutscene assets (.usm).
+
+Manifest classes:
+- **src/manifests/abstract_manifest.py** — generic manifest lifecycle and downloader binding.
+- **src/manifests/asset_manifest.py** — asset manifest wrapper.
+- **src/manifests/manifest.py** — AssetBundle entry representation.
+- **src/manifests/sound_manifest.py** — audio targets.
+- **src/manifests/movie_manifest.py** — video targets.
+
+Each target should retain its original manifest-relative path, original filename, hash, expected size, kind, and active TruthVersion where available.
+
+### Filters: do not conflate their scope
+
+| Filter | Asset manifest | Sound/movie manifest |
+| :--- | :--- | :--- |
+| Manifest Filter | Selects manifest indexes. | Selects sound/movie manifest indexes. |
+| AssetBundle Filter | Chooses .unity3d files before download. | Not applicable. |
+| File Filter | Chooses Unity objects inside downloaded bundles; does not reduce bundle network downloads. | Chooses .awb/.usm filenames before download. |
+| Except | Excludes downloadable filenames containing listed terms. | Same exclusion concept. |
+
+**src/files/file_container.py** provides literal/regex filter compilation and filename exclusion parsing.
+
+### Preset resolution
+
+**src/cli.py** owns preset definitions. **src/preset_resolver.py** validates preset patterns against the active TruthVersion and actual target entries. It returns exact manifest-name filters only where at least one matching downloadable file exists. A missing match should leave current filters unchanged and explain whether the manifest pattern or target pattern failed.
+
+Presets are discovery shortcuts, not guaranteed CDN names.
+
+### Local naming convention
+
+The actual CDN filename prefix remains part of the basename. Example:
+
+- CDN raw path: a/storydata_0000011.unity3d
+- Local category path: a/storydata/assetbundle/storydata_0000011.unity3d
+
+Keep these concepts separate:
+- original CDN filename;
+- manifest-relative CDN path;
+- local path.
+
+Do not strip the prefix from the stored basename. Older files using historical naming may remain on disk; new logic should not silently rename or delete them.
+
+### Robust downloader guarantees
+
+**src/downloader.py** provides:
+- thread-local requests.Session instances rather than one mutable shared session;
+- bounded retries and exponential backoff for transient failures;
+- connect/read timeouts;
+- streaming to a per-thread .part file;
+- expected-size validation when manifest size is available;
+- atomic os.replace after successful transfer;
+- cancellation checks during retries and streamed chunks;
+- skip, skip-any, and redownload policies.
+
+A failed or interrupted download should not leave a partial destination file.
+
+---
+
+## 6. Content-aware Unity inspection and extraction
+
+### Unity object inspection
+
+**src/asset_bundle.py** uses UnityPy.load on a local bundle. inspect_bundle_details collects supported serialized object metadata and content summaries. Supported categories include TextAsset, Texture2D, Sprite, MonoBehaviour, and ScriptableObject. The inventory stores metadata and Japanese text fields, not raw object payloads.
+
+Bundle profiles are implemented in **src/bundle_content_index.py**. Current source defines selectable profiles for all supported content, text/story, storydata, text assets, image assets, and Spine-related content. Consult BundleContentProfile.choices() and label() for exact current labels. Unknown/unreadable bundles must be handled conservatively; do not classify an unreadable script as empty or as confirmed text-free.
+
+### Unity TypeTree and TextAsset parsing
+
+**src/unity_text.py** provides:
+- extract_japanese_text_fields — bounded recursive scan of readable mappings/sequences;
+- decode_text_asset_payload — strict UTF-8 / UTF-8 BOM decode; no speculative encoding guess;
+- extract_text_asset_fields — JSON payload flattening into individual field paths, including escaped Unicode;
+- has_game_specific_typetree — distinguishes custom game TypeTree nodes from a generic MonoBehaviour header;
+- read_monoscript_metadata — reads available script class, namespace, and assembly metadata.
+
+Default extraction limits:
+- maximum nesting depth: 12;
+- maximum visited nodes: 20,000;
+- maximum extracted fields: 200;
+- maximum text length: 20,000 characters.
+
+A JSON TextAsset is flattened into paths such as m_Data.labels[0].text. A non-JSON UTF-8 TextAsset remains one source field. A TypeTree may be missing or generic; the script object is explicitly kept unparsed instead of being marked as successfully parsed.
+
+### Spine
+
+Spine support is not equivalent to parsing all Unity scripts. CYSP assets and dependencies are handled by **src/cysp2skel.py** and the Spine workflow in src/dataminer.py/src/gui.py. A .skel builder depends on actual CYSP resources and Master DB Unit/prefab mappings. Do not infer skeleton membership from filename alone.
+
+---
+
+## 7. Master DB validation, schema, and source relationships
+
+### Database lifecycle
+
+**src/db_updater.py** downloads the deobfuscated Master DB from Robo Ninon's published endpoint. Before activation, it validates:
+- SQLite 3 file header and minimum plausible file size;
+- PRAGMA quick_check;
+- minimum expected full-database table count;
+- required columns for unit_data and unit_enemy_data;
+- core metadata table coverage through validate_metadata_connection.
+
+The updater keeps local metadata/backup information and installs a validated database atomically. It may adopt an existing or bundled versioned database candidate where appropriate. A failed validation must not replace the current working DB.
+
+**src/mdb.py** opens SQLite read-only, serializes connection access with a lock, supports bounded iter_batches(), and closes cursors/connections.
+
+### MetadataCatalog
+
+**src/metadata_catalog.py** is schema-aware. It:
+- lists table names and PRAGMA table_info columns;
+- audits expected tables/columns;
+- discovers likely comment fields by column names;
+- scans actual text values to discover Japanese-bearing columns, including uncurated fields;
+- caches Japanese field inventory by database object and clears it on DB replacement;
+- searches categories and returns MetadataSearchResult objects with source table, record key, title, preview, full values, and derived annotations;
+- exports Japanese-bearing text records in bounded batches;
+- resolves Unit → skill slot → skill_data → skill_action relations;
+- resolves active level-based replacement rows through unit_skill_data_rf;
+- calculates known action formula patterns while preserving raw values for unsupported action types;
+- builds a live Unit name/ID picker from the current unit_data table;
+- browses records for a selected Unit through known source relationships.
+
+### Important Master DB source tables
+
+| Data purpose | Main table(s) | Important columns/relationships |
+| :--- | :--- | :--- |
+| Homescreen dialogue | unit_comments | id, unit_id, description/comment |
+| Unit-to-skill slots | unit_skill_data | unit_id and slots such as union_burst, main_skill_1, ex_skill_1 |
+| Skill metadata | skill_data | skill_id, names/descriptions, action_N and depend_action_N references |
+| Skill actions | skill_action | action_id, action_type, descriptions, raw action values/target fields |
+| Level replacements | unit_skill_data_rf | skill_id, rf_skill_id, min_lv, max_lv |
+| Guildhouse chirps | room_unit_comments / room_unit_comment | voice_id, time, trigger, unit_id, description/comment |
+| Monster description | unit_enemy_data | unit_id, unit_name, prefab_id, comment/description |
+| Monster overrides | enemy_comment_override | enemy_id, comment |
+| Character/Main/Guild/Special/Anniversary stories | story_detail | story_id, title, requirement_id where present |
+| Legacy event story | event_story_detail | story_id, title |
+| Newer seven-year event story | seven_story_data | story_id, title |
+| Dear/intimacy story | dear_story_detail | story_id, title |
+| Luna Tower story | tower_story_detail | story_id, title |
+| My Page still links | still | story_id, still_id, my_page_flag, unit_id_1 |
+
+Table existence and columns vary by DB release. Introspect schema and only query a relation after checking table/column availability.
+
+### Story ID namespaces
+
+Current story prefix routing in src/metadata_catalog.py:
+- 0 — system/other;
+- 1 — character story;
+- 2 — main story;
+- 3 — guild story;
+- 4 — special story;
+- 5 — event story (checks both event_story_detail and seven_story_data);
+- 6 — Dear/intimacy story;
+- 7 — Luna Tower story;
+- 9 — anniversary/raid story.
+
+Prefix 5 intentionally checks both legacy and post-seven-year event tables. Do not generalize character-only relations to all story types.
+
+### Unit relationships
+
+The Unit picker is built dynamically from the active Master DB's unit_data table, using available names from unit_name, unit_name_jp, and kana. Each choice displays the name(s) and Unit ID. The uploaded sample DB contained 465 unit_data rows at the time inspected; this is a snapshot observation, not a permanent roster size.
+
+The Specific Unit (ID) category browses known related source rows:
+- unit_data and unit_profile;
+- unit_comments and Guildhouse comment tables;
+- Unit background rows;
+- selected progression/equipment/role tables when direct Unit ID columns exist;
+- voice_group_chara unit_id_01..unit_id_10 where available;
+- skills through unit_skill_data slot mappings and the existing skill resolver;
+- character story rows through story_detail.requirement_id only for story IDs in the character-story prefix (1);
+- My Page still records reached from those character stories through still.story_id and my_page_flag=1.
+
+No static Unit ID catalogue should be introduced. Master DB changes invalidate and rebuild the Unit choices. If an old selected Unit ID is absent in the new DB, do not silently select a different Unit.
+
+---
+
+## 8. Unity inventory: schema and provenance
+
+**src/asset_inventory.py** owns a separate SQLite database at .kyouka_asset_inventory.sqlite3 under the selected output directory. It is distinct from master.db and the small JSON content-profile cache.
+
+Current schema version: 3. Current Unity text scanner version: 1.
+
+Logical tables:
+- **bundles** — TruthVersion, manifest name, raw CDN path, original filename, content hash, expected size, local path, index timestamp, text-scan version.
+- **unity_objects** — bundle foreign key, Unity Path ID, object type/name, container path, name-read error, MonoScript class/namespace/assembly.
+- **unity_object_texts** — object foreign key, serialized field path, exact Japanese source string.
+
+Important operations:
+- index_bundle — transactional indexing/re-indexing of one bundle identity and its objects/text fields.
+- has_current_text_scan — tells whether a bundle has been scanned by the current text extractor; old entries can be rescanned.
+- search_objects — searches object name, container, script name, bundle name/path, and Japanese text.
+- list_bundle_objects — lists object rows for one exact manifest/path/version.
+- search_japanese_text / iter_japanese_text_entries — text search and translation-ready streaming export.
+- find_exact_japanese_texts — exact string equality, batched text parameters, optional active TruthVersion restriction.
+- find_object_identifier_matches — typed DB ID token searches in object_name/container only.
+- stats — bundle/object/Japanese-field counts.
+
+The inventory preserves original manifest-relative path and hash. Same basename at different paths is not one bundle. Legacy schema migration adds columns/tables without deleting historical bundle/object rows. Bundle entries without a current text scan remain eligible for local re-indexing when the local file matches the active manifest identity/size.
+
+Do not write raw Unity payloads into this inventory. It is a metadata/text index, not an asset archive.
+
+---
+
+## 9. DB ↔ CDN ↔ Unity evidence model
+
+Modules:
+- **src/metadata_asset_links.py** creates typed DB-derived CDN query plans.
+- **src/metadata_unity_links.py** collects DB source strings and combines observations from Master DB, CDN candidates, and local Unity inventory.
+- **src/dataminer.py** coordinates the operation.
+- **src/gui.py** exposes Cross-check DB ↔ Unity Text and selected-bundle inspection.
+
+### Typed CDN queries
+
+MetadataAssetQuery includes:
+- value;
+- role (for example unit_id, story_id, skill_id, action_id, prefab_id, homescreen_voice_filename, guildhouse_voice_filename);
+- allowed manifest kinds;
+- explanatory evidence string.
+
+A numeric collision is possible: 1209003 may exist in both story_id and skill_id namespaces. Preserve the originating role. Never reinterpret an ID's role from a matching bundle filename.
+
+### Japanese exact-string evidence
+
+The selected Master DB result is scanned for Japanese scalar text fields. Each reference preserves:
+- source table;
+- record key;
+- field path within values;
+- exact Japanese source string;
+- display title.
+
+For skill records, nested Unit/skill/action/override rows retain original source-table labels and their own keys. Derived annotations are excluded from source extraction.
+
+The local inventory is queried by exact string equality, not substring or LIKE. The search is scoped to active TruthVersion. Shared strings can match more than one bundle; that does not establish ownership.
+
+### Internal Unity identifier-token evidence
+
+find_object_identifier_matches scans object_name and container. It excludes bundle filenames and Japanese text because those are separate evidence channels.
+
+The search:
+- uses typed query roles whose manifest kinds include asset_bundle;
+- performs a bounded SQLite pass for the identifier batch;
+- checks complete token boundaries in Python;
+- allows underscore and punctuation as separators;
+- does not match a numeric suffix embedded in a longer alphanumeric token (1209003 must not match 12090030);
+- retains role, value, matched field/value, Path ID, type, object/container, script metadata, and bundle identity.
+
+A name such as storydata_1209003 can match DB query role skill_id=1209003. The report must preserve skill_id as the originating role, not relabel it as story_id. Numeric namespaces may collide.
+
+### Evidence levels
+
+| Evidence level | Meaning | What it does not prove |
+| :--- | :--- | :--- |
+| identifier_candidate | DB-derived typed ID/filename convention matched a CDN manifest target. | That the file contains requested content. |
+| exact_text_match | A full Japanese source string exists as an exact serialized Unity string. | That the object owns/implements the DB record; shared strings can exist. |
+| unity_object_identifier | A complete typed ID token exists in a Unity object name or container. | The semantic meaning of the object or correctness of the ID namespace. |
+| identifier_and_object_match | A CDN candidate and typed object-token hit share the same manifest/path and equal non-empty hash. | Semantic ownership; this remains token-level evidence. |
+| combined | A CDN candidate and exact Japanese text match share the same manifest/path and equal non-empty hash. | Semantic ownership or proof that a script implements the DB row. |
+
+combined and identifier_and_object_match require both sources to expose the same non-empty content hash and same manifest/path identity. Blank or mismatched hashes must remain separate observations.
+
+### Selected AssetBundle inspection
+
+The report enables Download & Inspect Selected Bundle only for an uninspected identifier_candidate whose kind is asset_bundle and when UnityPy is available. It:
+1. asks explicit confirmation with filename, manifest, path, TruthVersion, and expected size;
+2. converts the selected row into one exact target;
+3. passes that target to the existing downloader, which revalidates the current manifest entry/file metadata;
+4. inspects/indexes only the selected bundle;
+5. reruns cross-reference for the same Master DB record.
+
+Sound/movie candidates and rows already having exact text evidence are not eligible for this Unity object inspection action. It must not download the full candidate list.
+
+---
+
+## 10. Translation export
+
+**src/translation_export.py**:
+- detects Hiragana, Katakana, CJK ideographs, compatibility ideographs, supplementary ideographs, and half-width Katakana;
+- creates stable entry IDs based on source provenance/content;
+- creates translation context from related ID/name-like fields;
+- flattens nested metadata search results into source cells with field paths;
+- retains an empty translation field for translators.
+
+Master DB export and Unity export are independent:
+- Export All Japanese Text / Export Translation Entries operate on Master DB rows.
+- Export Indexed Unity Text operates on the local Unity inventory.
+- Cross-reference JSON records observations; it is not a translation merge.
+
+---
+
+## 11. Story, Spine, glossary, and conversion components
+
+- **src/story_deserializer.py** defines command IDs and decodes the binary story command stream into text-bearing command records. Unsupported/malformed payloads should be handled conservatively; preserve raw data where possible.
+- **src/cysp2skel.py** builds a Spine skeleton buffer/file using CYSP data and Master DB Unit mappings/dependencies.
+- **src/glossary.py** explains Cygames asset prefixes/codenames and decodes common Story ID / Unit ID conventions.
+- **src/files/bundle_file.py** represents supported objects inside a Unity bundle and handles story/TextAsset/image extraction.
+- **src/files/sound_file.py** and **src/files/movie_file.py** wrap raw audio/video targets and optional conversion.
+- Optional converter binaries are external dependencies and must be detected/configured, not assumed to exist.
+
+---
+
+## 12. Reverse-engineering findings and observations
+
+These are engineering observations from source inspection and supplied sample data. They are not claims that every CDN release has the same schema or that every relation is semantically proven.
+
+### Master DB sample observations
+
+The uploaded sample Master DB was inspected as a read-only SQLite database. Observed values included:
+- unit_data: 465 rows with English/Japanese names and Unit IDs;
+- unit_comments: approximately 4.7k dialogue rows;
+- room_unit_comments: approximately 9.4k Guildhouse rows;
+- unit_profile: approximately 360 rows;
+- unit_background: approximately 350 rows;
+- unit_skill_data: approximately 2.8k Unit-slot mappings;
+- story_detail: approximately 3.0k story records;
+- still: approximately 2.9k still records.
+
+Counts change with Master DB updates. Re-query the active database rather than relying on sample counts.
+
+### Important implemented relationships
+
+- Unit → skill slots in unit_skill_data → skill_data by skill_id → skill_action via action_N/depend_action_N values.
+- Level-dependent skill replacements in unit_skill_data_rf using min_lv/max_lv and rf_skill_id.
+- Character-story Unit relation via story_detail.requirement_id for the character-story ID family (prefix 1).
+- My Page still relation through related story_id and still.my_page_flag=1.
+- Unit ID to homepage background through unit_background.unit_id.
+- Typed CDN filename search uses role/provenance constructed from Master DB rows.
+
+### Unity sample limitation
+
+A supplied 1209003.unity3d sample was previously identified as a UnityFS archive with storydata_1209003 and lipsync_1209003 paths. Actual Unity object/text extraction of that specific file has not been completed in the development container because UnityPy was unavailable there and local installation was blocked by the environment's network/DNS. CI validates code with installed UnityPy and synthetic/mock objects; it does not prove that this exact sample's contents have been parsed. Do not claim otherwise without a fresh real-file parse.
+
+### Unresolved research areas
+
+- A fully verified semantic map from every Master DB row to every CDN file/Unity object is not complete.
+- Numeric IDs can collide across namespaces. Filename/token matches remain evidence, not canonical links, until stronger schema or content proof exists.
+- MonoBehaviour/ScriptableObject custom TypeTrees can be stripped from bundles. Script metadata may be available while custom fields remain unavailable.
+- TextAsset payloads with encodings other than UTF-8/UTF-8 BOM are not guessed by the parser.
+- Some game data may live in encrypted, compressed, external, or generated forms not covered by current extraction.
+- The EN host is present as an enum entry but is not a complete supported pipeline.
+- Do not assume every Unity bundle object is readable with the same TypeTree availability.
+
+---
+
+## 13. Tests and quality gates
+
+Tests live in tests/. GitHub Actions workflow: .github/workflows/quality.yml. It runs on Ubuntu and Windows with Python 3.12.
+
+The job:
+1. installs requirements.txt;
+2. verifies UnityPy imports and HAS_UNITYPY is true;
+3. compiles src/, assets/, and entry points;
+4. imports GUI and visual assets;
+5. runs unittest discovery across tests/.
+
+Test areas include:
+- AssetBundle text extraction, TypeTree and MonoScript handling;
+- Unity inventory schema migration, indexing, exact text search and identifier token boundaries;
+- DB metadata search, table audit, skill/action resolution and level overrides;
+- DB ↔ Unity evidence levels, hash matching, and selected inspection target validation;
+- downloader retries, size checks, cancellation and file handling;
+- presets/content filtering and manifest selection;
+- settings migration, GUI behavior and localization;
+- translation export, story extraction, and support artwork.
+
+Before merge, CI must pass on both Windows and Ubuntu for the exact current PR head. Post-merge main CI must also be checked. A historical pass on an older SHA does not validate a newer commit.
+
+---
+
+## 14. Reusing or cloning components
+
+### Good boundaries for independent reuse
+
+| Goal | Start with | Minimum dependencies |
+| :--- | :--- | :--- |
+| Read-only Master DB browser | src/mdb.py + src/metadata_catalog.py + src/translation_export.py | Python/SQLite |
+| Dynamic Unit browser | MetadataCatalog.list_units + _search_unit_records | Active Master DB schema |
+| CDN manifest search | src/version_finder.py + src/manifests/* + src/metadata_asset_links.py | requests |
+| Safe download engine | src/downloader.py | requests / urllib3 |
+| Unity object/text index | src/asset_bundle.py + src/unity_text.py + src/asset_inventory.py | UnityPy |
+| Translation corpus export | src/translation_export.py + MetadataCatalog/AssetInventory iterators | Python / SQLite |
+| DB/CDN/Unity evidence report | src/metadata_asset_links.py + src/metadata_unity_links.py + AssetInventory | Master DB + manifest data + local Unity index |
+| Story payload reader | src/story_deserializer.py | Python stdlib |
+| Spine skeleton builder | src/cysp2skel.py + Master DB/CYSP resources | Python stdlib / data files |
+| GUI shell | src/gui.py + assets/* | Tkinter; optional Pillow/UnityPy |
+
+### Suggested clone/reimplementation sequence
+
+1. Define target data-source boundaries: Master DB, remote manifest, local serialized bundle.
+2. Build a read-only SQLite schema inspector before writing table-specific queries.
+3. Record verified relationships and source columns. Do not use numeric coincidence.
+4. Implement typed manifest queries with role, resource kind, and evidence explanation.
+5. Implement downloader retries, size checks, temporary files, atomic replacement.
+6. Parse a small real bundle and record object/field provenance before bulk indexing.
+7. Use a separate local inventory for bundle/object/text information; do not mutate the original game DB.
+8. Compare exact source strings and typed ID tokens in separate channels.
+9. Expose candidate inspection as an explicit one-bundle action.
+10. Add synthetic fixtures plus a real-file validation corpus. Keep observed facts separate from hypotheses.
+11. Test ambiguous numeric IDs, path collisions, empty hashes, schema changes, cancellation, and missing parsers before expanding the feature set.
+
+### Evidence record format recommendation
+
+For each discovered relationship, store:
+- source DB version/snapshot identity;
+- source table, record key, and column/field path;
+- source identifier value and type/role;
+- target manifest name, TruthVersion, raw path, content hash, expected size;
+- local bundle path;
+- Unity Path ID, object type, object name, container, MonoScript class/namespace/assembly;
+- serialized field path and exact source text, if available;
+- evidence class and human-readable explanation;
+- whether the relationship was directly observed, schema-derived, text-derived, token-derived, or hypothetical.
+
+This makes a clone auditable and lets researchers re-evaluate claims when the DB or game version changes.
+
+---
+
+## 15. Versioning, contribution, and licensing
+
+- The application version follows 1.0.x for this development line. Every accepted merge increments the patch number by exactly one (1.0.8 → 1.0.9 → 1.0.10, and so on).
+- Update src/__init__.py and README.md in the same PR.
+- TruthVersion is independent from application version.
+- Keep README short and human-readable; put detailed module maps, findings, and AI reuse notes here.
+- Add tests and update the ledger when capabilities or meaningful reverse-engineering facts change.
+- The source is MIT licensed. Preserve the MIT notice when reusing substantial portions of code. Game assets, third-party artwork, and external utilities are not automatically relicensed by the repository's MIT license.
