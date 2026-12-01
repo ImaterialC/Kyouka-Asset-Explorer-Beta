@@ -193,18 +193,17 @@ class AssetInventoryTests(unittest.TestCase):
                 inventory.search_objects("old_label")[0]["object_name"],
                 "old_label",
             )
-            with sqlite3.connect(path) as upgraded:
+            with _sqlite_connection(path) as upgraded:
                 self.assertEqual(upgraded.execute("PRAGMA user_version").fetchone()[0], 3)
                 columns = {
                     row[1] for row in upgraded.execute("PRAGMA table_info(unity_objects)")
                 }
-            self.assertIn("script_name", columns)
-            self.assertIn("script_namespace", columns)
-            self.assertIn("script_assembly", columns)
-            with sqlite3.connect(path) as upgraded:
                 bundle_columns = {
                     row[1] for row in upgraded.execute("PRAGMA table_info(bundles)")
                 }
+            self.assertIn("script_name", columns)
+            self.assertIn("script_namespace", columns)
+            self.assertIn("script_assembly", columns)
             self.assertIn("text_scan_version", bundle_columns)
 
             # Legacy v1 data is preserved, but it is explicitly marked for a
