@@ -2861,6 +2861,7 @@ class KyoukaAssetExplorerApp:
 
         reference_count = int(report.get("metadata_text_reference_count", 0) or 0)
         exact_count = int(report.get("exact_text_match_count", 0) or 0)
+        object_identifier_count = int(report.get("object_identifier_match_count", 0) or 0)
         candidate_count = int(report.get("cdn_candidate_count", 0) or 0)
         link_count = int(report.get("link_count", 0) or 0)
         version = report.get("truth_version", "")
@@ -2869,6 +2870,7 @@ class KyoukaAssetExplorerApp:
             f"TruthVersion {version}",
             f"{reference_count} DB Japanese field(s)",
             f"{exact_count} exact Unity field match(es)",
+            f"{object_identifier_count} Unity object ID token hit(s)",
             f"{candidate_count} CDN candidate(s)",
             f"{link_count} evidence row(s)",
         ]
@@ -2901,17 +2903,18 @@ class KyoukaAssetExplorerApp:
         links = list(report.get("links", []) or [])
         tree = ttk.Treeview(
             win,
-            columns=("evidence", "asset", "manifest", "text_count", "matched_by", "path"),
+            columns=("evidence", "asset", "manifest", "text_count", "object_ids", "matched_by", "path"),
             show="headings",
             selectmode="browse",
         )
         for key, label, width in (
-            ("evidence", "Evidence", 230),
-            ("asset", "CDN / Unity Bundle", 230),
-            ("manifest", "Manifest", 190),
-            ("text_count", "Exact Text Fields", 105),
-            ("matched_by", "DB Identifier", 180),
-            ("path", "Manifest-relative Path", 330),
+            ("evidence", "Evidence", 200),
+            ("asset", "CDN / Unity Bundle", 200),
+            ("manifest", "Manifest", 160),
+            ("text_count", "Exact Text Fields", 85),
+            ("object_ids", "Object ID Hits", 85),
+            ("matched_by", "CDN Matched By", 150),
+            ("path", "Manifest-relative Path", 280),
         ):
             tree.heading(key, text=label)
             tree.column(key, width=width, minwidth=75, anchor="w")
@@ -2937,6 +2940,7 @@ class KyoukaAssetExplorerApp:
                     link.get("asset_name", ""),
                     link.get("manifest_name", ""),
                     link.get("matched_text_count", 0),
+                    link.get("matched_identifier_count", 0),
                     ", ".join(queries),
                     link.get("path", ""),
                 ),
@@ -2999,6 +3003,25 @@ class KyoukaAssetExplorerApp:
                     lines.append(
                         f"  … {len(link['metadata_fields']) - 20} more source field(s) omitted from this view"
                     )
+            if link.get("unity_identifier_matches"):
+                lines.extend(["", "Typed Unity identifier token matches:"])
+                for item in link["unity_identifier_matches"][:30]:
+                    lines.extend([
+                        (
+                            f"  {item.get('match_role')}={item.get('matched_query')} · "
+                            f"{item.get('object_type')} · path_id={item.get('path_id')}"
+                        ),
+                        f"  Matched field: {item.get('matched_field')}",
+                        f"  Matched value: {item.get('matched_value')}",
+                        f"  Object name: {item.get('object_name')}",
+                        f"  Container: {item.get('container')}",
+                        f"  Script: {item.get('script_namespace') or ''}.{item.get('script_name') or '(not available)'}",
+                        f"  DB link note: {item.get('match_evidence')}",
+                    ])
+                if len(link["unity_identifier_matches"]) > 30:
+                    lines.append(
+                        f"  … {len(link['unity_identifier_matches']) - 30} more object identifier match(es) omitted from this view"
+                    )
             if link.get("unity_text_matches"):
                 lines.extend(["", "Serialized Unity text matches:"])
                 for item in link["unity_text_matches"][:20]:
@@ -3025,7 +3048,7 @@ class KyoukaAssetExplorerApp:
         footer.columnconfigure(0, weight=1)
         status_messages = [
             str(report.get("evidence_policy", "")),
-            "Text matches are exact string equality; identifier-only rows remain candidates.",
+            "Japanese text matches use exact equality. Object IDs are complete tokens in object_name/container only; their typed DB role is not semantic proof.",
         ]
         if report.get("cdn_error"):
             status_messages.append("CDN manifest lookup error: " + str(report["cdn_error"]))

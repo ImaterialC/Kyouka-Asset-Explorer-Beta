@@ -172,6 +172,114 @@ class MetadataUnityLinkTests(unittest.TestCase):
             self.assertEqual(report["links"][0]["evidence_level"], "exact_text_match")
             self.assertEqual(report["links"][0]["unity_text_matches"][0]["path_id"], 41)
 
+    def test_unity_object_identifier_tokens_are_reported_without_semantic_claims(self) -> None:
+        object_hits = [
+            {
+                "manifest_name": "storydata2_assetmanifest",
+                "original_name": "storydata_1209003.unity3d",
+                "raw_path": "a/storydata/assetbundle/storydata_1209003.unity3d",
+                "content_hash": "bundle-hash",
+                "truth_version": 777,
+                "local_path": "C:/assets/storydata_1209003.unity3d",
+                "matched_query": "1209003",
+                "match_role": "story_id",
+                "match_evidence": "story_detail.story_id",
+                "matched_field": "object_name",
+                "matched_value": "storydata_1209003",
+                "path_id": 1001,
+                "object_type": "TextAsset",
+                "object_name": "storydata_1209003",
+                "container": "assets/story/storydata_1209003",
+            },
+            {
+                "manifest_name": "storydata2_assetmanifest",
+                "original_name": "storydata_1209003.unity3d",
+                "raw_path": "a/storydata/assetbundle/storydata_1209003.unity3d",
+                "content_hash": "bundle-hash",
+                "truth_version": 777,
+                "local_path": "C:/assets/storydata_1209003.unity3d",
+                "matched_query": "1209003",
+                "match_role": "skill_id",
+                "match_evidence": "skill_data.skill_id",
+                "matched_field": "container",
+                "matched_value": "assets/story/storydata_1209003",
+                "path_id": 1001,
+                "object_type": "TextAsset",
+                "object_name": "storydata_1209003",
+                "container": "assets/story/storydata_1209003",
+            },
+        ]
+
+        links = build_metadata_unity_link_rows((), (), (), object_hits)
+
+        self.assertEqual(len(links), 1)
+        self.assertEqual(links[0]["evidence_level"], "unity_object_identifier")
+        self.assertEqual(links[0]["matched_identifier_count"], 2)
+        self.assertEqual(
+            {item["match_role"] for item in links[0]["unity_identifier_matches"]},
+            {"story_id", "skill_id"},
+        )
+        self.assertIn("not proof", links[0]["evidence_note"].casefold())
+        self.assertIn("namespaces may overlap", links[0]["evidence_note"].casefold())
+
+    def test_cdn_candidate_and_object_token_combine_only_with_matching_nonempty_hash(self) -> None:
+        hit = {
+            "manifest_name": "storydata2_assetmanifest",
+            "original_name": "storydata_1209003.unity3d",
+            "raw_path": "a/storydata/assetbundle/storydata_1209003.unity3d",
+            "content_hash": "bundle-hash",
+            "truth_version": 777,
+            "local_path": "C:/assets/storydata_1209003.unity3d",
+            "matched_query": "1209003",
+            "match_role": "skill_id",
+            "match_evidence": "skill_data.skill_id",
+            "matched_field": "object_name",
+            "matched_value": "storydata_1209003",
+            "path_id": 1001,
+            "object_type": "TextAsset",
+            "object_name": "storydata_1209003",
+            "container": "assets/story/storydata_1209003",
+        }
+        candidate = MetadataAssetMatch(
+            "storydata2_assetmanifest",
+            "storydata_1209003.unity3d",
+            "asset_bundle",
+            100,
+            "a/storydata/assetbundle/storydata_1209003.unity3d",
+            "bundle-hash",
+            ("1209003",),
+            ("story_id",),
+            ("DB story_id",),
+        )
+
+        matched = build_metadata_unity_link_rows((), (), [candidate], [hit])
+        self.assertEqual(len(matched), 1)
+        self.assertEqual(matched[0]["evidence_level"], "identifier_and_object_match")
+        self.assertEqual(
+            matched[0]["evidence_label"],
+            "CDN identifier + Unity object ID token",
+        )
+
+        mismatch_candidate = MetadataAssetMatch(
+            "storydata2_assetmanifest",
+            "storydata_1209003.unity3d",
+            "asset_bundle",
+            100,
+            "a/storydata/assetbundle/storydata_1209003.unity3d",
+            "different-hash",
+            ("1209003",),
+            ("story_id",),
+            ("DB story_id",),
+        )
+        separated = build_metadata_unity_link_rows(
+            (), (), [mismatch_candidate], [hit]
+        )
+        self.assertEqual(len(separated), 2)
+        self.assertEqual(
+            {item["evidence_level"] for item in separated},
+            {"unity_object_identifier", "identifier_candidate"},
+        )
+
     def test_builds_combined_exact_text_and_identifier_evidence_without_overclaiming(self) -> None:
         references = (
             MetadataJapaneseTextReference(
@@ -297,7 +405,7 @@ class MetadataUnityLinkTests(unittest.TestCase):
                     UnityObjectRecord(
                         1001,
                         "TextAsset",
-                        "unit_label",
+                        "unit_100101_unit_label",
                         japanese_texts=(UnityTextField("m_Text", "こんにちは。"),),
                     )
                 ],
@@ -340,7 +448,66 @@ class MetadataUnityLinkTests(unittest.TestCase):
             self.assertEqual(report["link_count"], 1)
             self.assertEqual(report["links"][0]["evidence_level"], "combined")
             self.assertEqual(report["links"][0]["unity_text_matches"][0]["path_id"], 1001)
+            self.assertEqual(report["object_identifier_match_count"], 1)
+            self.assertEqual(report["links"][0]["matched_identifier_count"], 1)
+            self.assertEqual(
+                report["links"][0]["unity_identifier_matches"][0]["match_role"],
+                "unit_id",
+            )
 
+
+    def test_db_record_without_japanese_text_can_match_typed_unity_object_id(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            inventory = AssetInventory(root / INVENTORY_FILENAME)
+            inventory.index_bundle(
+                truth_version=780,
+                manifest_name="storydata2_assetmanifest",
+                raw_path="a/storydata/assetbundle/storydata_1209003.unity3d",
+                original_name="storydata_1209003.unity3d",
+                content_hash="story-hash",
+                expected_size=100,
+                local_path=root / "storydata_1209003.unity3d",
+                objects=[
+                    UnityObjectRecord(
+                        1209,
+                        "TextAsset",
+                        "storydata_1209003",
+                        "assets/story/storydata_1209003",
+                    )
+                ],
+            )
+            miner = Dataminer.__new__(Dataminer)
+            miner._settings = RuntimeSettings(output_dir=str(root), version=780)
+            miner._version = 780
+            result = SimpleNamespace(
+                table_name="story_detail",
+                key="story_id=1209003",
+                title="Story 1209003",
+                values={"story_id": 1209003},
+                derived={},
+            )
+
+            with patch.object(
+                Dataminer,
+                "find_cdn_asset_queries",
+                return_value=[],
+            ) as find_cdn:
+                report = miner.cross_reference_metadata_with_indexed_unity_text(result)
+
+            find_cdn.assert_called_once()
+            self.assertEqual(report["metadata_text_reference_count"], 0)
+            self.assertEqual(report["exact_text_match_count"], 0)
+            self.assertEqual(report["object_identifier_match_count"], 2)
+            self.assertEqual(report["link_count"], 1)
+            self.assertEqual(
+                report["links"][0]["evidence_level"],
+                "unity_object_identifier",
+            )
+            self.assertEqual(
+                report["links"][0]["unity_identifier_matches"][0]["match_role"],
+                "story_id",
+            )
 
     def test_keeps_exact_text_evidence_when_cdn_lookup_fails(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
