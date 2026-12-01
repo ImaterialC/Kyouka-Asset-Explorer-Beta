@@ -2146,9 +2146,10 @@ class KyoukaAssetExplorerApp:
         ttk.Entry(left, textvariable=self.set_usm_path).grid(row=2, column=1, sticky="ew", padx=6)
         ttk.Button(left, text="Browse...", command=lambda: self._browse_exe(self.set_usm_path, "UsmToolkit")).grid(row=2, column=2)
 
+        effective_process_limit = min(MAX_CONVERSION_WORKERS, available_cpu_count())
         spin_rows = [
             ("Parallel Download Threads (1-12):", self.set_workers, 1, MAX_DOWNLOAD_WORKERS),
-            (f"Parallel Conversion / Parse Processes (1-{MAX_CONVERSION_WORKERS}):", self.set_convert_workers, 1, MAX_CONVERSION_WORKERS),
+            (f"Parallel Conversion / Parse Processes (1-{effective_process_limit}; hard cap 8):", self.set_convert_workers, 1, effective_process_limit),
             ("Connect Timeout (seconds):", self.set_conn_timeout, 3, 120),
             ("Read Timeout (seconds):", self.set_read_timeout, 5, 300),
             ("Maximum Auto-Retries:", self.set_retries, 0, 10),
@@ -4871,8 +4872,11 @@ class KyoukaAssetExplorerApp:
                 output_dir=str(output_path),
                 vgmstream_path=self.set_vgm_path.get().strip(),
                 usmtoolkit_path=self.set_usm_path.get().strip(),
-                max_workers=max(1, min(12, int(self.set_workers.get()))),
-                max_convert_workers=max(1, min(8, int(self.set_convert_workers.get()))),
+                max_workers=max(1, min(MAX_DOWNLOAD_WORKERS, int(self.set_workers.get()))),
+                max_convert_workers=max(
+                    1,
+                    min(MAX_CONVERSION_WORKERS, available_cpu_count(), int(self.set_convert_workers.get())),
+                ),
                 connect_timeout=max(3, int(self.set_conn_timeout.get())),
                 read_timeout=max(5, int(self.set_read_timeout.get())),
                 max_retries=max(0, min(10, int(self.set_retries.get()))),
@@ -5961,7 +5965,7 @@ class KyoukaAssetExplorerApp:
 
         _insert_batch()
 
-    def _start_preview(self) -> None:
+    def _start_preview(self, *, confirm_download: bool = False) -> None:
         if not self._validate_filters_live():
             messagebox.showwarning("Invalid Filter", self.filter_status_label.cget("text"))
             return
@@ -6015,6 +6019,27 @@ class KyoukaAssetExplorerApp:
                 "info",
                 f"Preview: {preview.total_files} matching files, {preview.excluded_targets} excluded, estimated size {_format_bytes(preview.total_bytes)}.",
             )
+            if confirm_download:
+                if preview.total_files <= 0:
+                    messagebox.showinfo(
+                        "No Download Targets",
+                        "The selected preset matched no downloadable files for the current TruthVersion. Nothing was downloaded.",
+                        parent=self.root,
+                    )
+                elif messagebox.askyesno(
+                    "Confirm Quick Download",
+                    f"Verified targets: {preview.total_files:,}\\n"
+                    f"AssetBundles: {len(preview.bundles):,}\\n"
+                    f"Audio: {len(preview.sounds):,}\\n"
+                    f"Video: {len(preview.movies):,}\\n"
+                    f"Excluded: {preview.excluded_targets:,}\\n"
+                    f"Estimated download: {_format_bytes(preview.total_bytes)}\\n\\n"
+                    "Start downloading these verified targets now?",
+                    parent=self.root,
+                ):
+                    self._start_download()
+                else:
+                    self.stage_var.set("Quick download cancelled. Preview remains available.")
 
         def _error(exc: Exception) -> None:
             self.preview_summary_var.set(
