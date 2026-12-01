@@ -7,7 +7,7 @@ import re
 import shutil
 import sqlite3
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Mapping
 from urllib.parse import quote, unquote
@@ -179,7 +179,7 @@ class DatabaseUpdater:
                         )
                 return DatabaseValidation(
                     True,
-                    f"SQLite integrity passed; {table_count} tables and required Spine columns verified.",
+                    f"SQLite quick_check passed; {table_count} tables and required Spine columns verified.",
                     table_count,
                 )
             finally:
