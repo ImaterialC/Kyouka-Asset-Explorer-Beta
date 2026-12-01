@@ -833,6 +833,7 @@ class Dataminer:
                                             manifest_name=bundle.manifest_name,
                                             raw_path=bundle.raw_path,
                                             content_hash=bundle.hash,
+                                            expected_size=bundle.size,
                                         )
                                     except Exception as inventory_exc:
                                         inventory_contains = False
@@ -1431,6 +1432,7 @@ class Dataminer:
                     manifest_name=item.manifest_name,
                     raw_path=item.raw_path,
                     content_hash=item.hash,
+                    expected_size=item.size,
                 )
                 if content_missing or inventory_missing:
                     scan_targets.append(item)
