@@ -84,7 +84,8 @@ METADATA_GROUPS: tuple[MetadataGroup, ...] = (
         "skill_actions",
         "Skill action details",
         ("skill_action",),
-        required=False,
+        required_columns=("action_id",),
+        required_any_columns=("description",),
     ),
     MetadataGroup(
         "guildhouse",
@@ -146,7 +147,7 @@ METADATA_GROUPS: tuple[MetadataGroup, ...] = (
         "seven_event_comments",
         "Seven-year event navigation comments",
         ("seven_navi_comment",),
-        required=False,
+        required_columns=("comment_id",),
         required_any_columns=("description", "comment"),
     ),
 )
@@ -162,15 +163,31 @@ CATEGORY_TABLES: dict[str, tuple[str, ...]] = {
         "unit_comments",
         "room_unit_comments",
         "room_unit_comment",
+        "unit_data",
         "unit_enemy_data",
+        "enemy_comment_override",
         "caravan_navi_comment",
         "event_navi_comment",
         "seven_navi_comment",
+        "navi_comment",
+        "bsm_navi_comment",
+        "empress_sfc_navi_comment",
+        "kmk_navi_comment",
+        "mre_navi_comment",
+        "nbb_navi_comment",
+        "obtent_navi_comment",
+        "pkb_navi_comment",
+        "sd_navi_comment",
+        "sfc_navi_comment",
+        "ttk_navi_comment",
+        "login_bonus_message_data",
+        "hatsune_diary_script",
     ),
     "Homescreen dialogue": ("unit_comments",),
     "Unit skills": ("skill_data", "skill_action"),
     "Guildhouse chibi chirps": ("room_unit_comments", "room_unit_comment"),
-    "Monster descriptions": ("unit_enemy_data",),
+    "Unit descriptions": ("unit_data",),
+    "Monster descriptions": ("unit_enemy_data", "enemy_comment_override"),
     "Story metadata": (
         "story_detail",
         "event_story_detail",
@@ -182,6 +199,17 @@ CATEGORY_TABLES: dict[str, tuple[str, ...]] = {
         "caravan_navi_comment",
         "event_navi_comment",
         "seven_navi_comment",
+        "navi_comment",
+        "bsm_navi_comment",
+        "empress_sfc_navi_comment",
+        "kmk_navi_comment",
+        "mre_navi_comment",
+        "nbb_navi_comment",
+        "obtent_navi_comment",
+        "pkb_navi_comment",
+        "sd_navi_comment",
+        "sfc_navi_comment",
+        "ttk_navi_comment",
     ),
 }
 
@@ -219,11 +247,15 @@ _ID_COLUMNS = (
     "story_id",
     "unit_id",
     "skill_id",
+    "action_id",
     "enemy_id",
     "comment_id",
+    "voice_id",
+    "target_unit_id",
     "id",
     "character_id",
     "event_id",
+    "story_group_id",
 )
 _TITLE_COLUMNS = (
     "title",
@@ -237,8 +269,25 @@ _TEXT_COLUMNS = (
     "description",
     "comment",
     "skill_description",
+    "description_jp",
     "skill_name",
     "name",
+    "name_jp",
+    "unit_name_jp",
+    "message",
+    "notice_text",
+    "dialogue",
+    "dialog",
+    "diary_text",
+    "self_text",
+    "unit_comment",
+    "comment_text",
+    "level_up_disp",
+    "effect_text",
+    "material_text",
+    "article_text",
+    "choice_text",
+    "detail_description",
     "title",
     "sub_title",
     "detail",
@@ -358,7 +407,18 @@ class MetadataCatalog:
         for table_name in sorted(tables):
             fields: list[dict[str, Any]] = []
             for item in self._columns(table_name, tables):
-                if "BLOB" in item["type"].upper():
+                declared_type = item["type"].upper()
+                if not any(
+                    affinity in declared_type
+                    for affinity in (
+                        "CHAR",
+                        "CLOB",
+                        "TEXT",
+                        "VARCHAR",
+                        "NCHAR",
+                        "NVARCHAR",
+                    )
+                ):
                     continue
                 name_parts = set(
                     part
