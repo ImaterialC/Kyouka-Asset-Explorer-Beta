@@ -3,12 +3,11 @@ from __future__ import annotations
 import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 from typing import Callable
 
 import requests
 
-from .config import ManifestType, PricoHost
+from .config import ManifestType, PricoHost, runtime_state_path
 
 
 def _probe_url(session: requests.Session, url: str, timeout: float = 8.0) -> bool:
@@ -71,7 +70,7 @@ def find_version_fallback(host: PricoHost, *, timeout: float = 12.0) -> int:
 
 
 def get_cached_version(host: PricoHost) -> int | None:
-    path = Path("versions.json")
+    path = runtime_state_path("versions.json")
     if not path.exists():
         return None
     try:
@@ -97,7 +96,7 @@ def get_latest_version(
     _log("info", "Detecting the latest TruthVersion from the CDN...")
     default_version = 10068510
     versions: dict[str, int] = {}
-    path = Path("versions.json")
+    path = runtime_state_path("versions.json")
     cached_version: int | None = None
     if path.exists():
         try:

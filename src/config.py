@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import uuid
 import warnings
 from dataclasses import asdict, dataclass
 from enum import Enum
@@ -22,6 +23,46 @@ except ImportError:
 APP_ROOT = Path(__file__).resolve().parents[1]
 SETTINGS_PATH = APP_ROOT / "kyouka_config.json"
 LEGACY_SETTINGS_PATH = APP_ROOT / "pae_config.json"
+
+
+def runtime_state_path(filename: str) -> Path:
+    """Return an application-root path, adopting a legacy CWD file when present.
+
+    Older versions wrote small runtime state files into the launcher's current
+    working directory. The first access copies such a file beside the application
+    and leaves the original intact as a recovery copy. If the application folder
+    cannot be written, the legacy path is returned so existing workflows remain
+    usable rather than failing solely because of the migration.
+    """
+    requested = Path(filename)
+    if requested.is_absolute() or len(requested.parts) != 1 or requested.name in {"", ".", ".."}:
+        raise ValueError("Runtime state filenames must be simple file names.")
+
+    canonical = APP_ROOT / requested.name
+    legacy = Path.cwd() / requested.name
+    if canonical.exists() or legacy.resolve() == canonical.resolve():
+        return canonical
+
+    try:
+        canonical.parent.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return legacy
+
+    if not legacy.is_file():
+        return canonical
+
+    temporary: Path | None = None
+    try:
+        temporary = canonical.with_name(
+            f".{canonical.name}.{uuid.uuid4().hex}.migrating"
+        )
+        temporary.write_bytes(legacy.read_bytes())
+        temporary.replace(canonical)
+        return canonical
+    except OSError:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+        return legacy
 
 
 class ManifestType(Enum):
