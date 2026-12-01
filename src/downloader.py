@@ -43,7 +43,29 @@ class RobustDownloader:
         self.settings = settings or RuntimeSettings()
         self._cancel_event = cancel_event or threading.Event()
         self._on_log = on_log
+        # requests.Session contains mutable state (for example cookies). Keep
+        # sessions isolated per worker instead of sharing one across downloads.
+        self._session_local = threading.local()
+        self._sessions_lock = threading.Lock()
+        self._sessions: list[requests.Session] = []
+        self._closed = False
         self._session = self._build_session()
+        self._sessions.append(self._session)
+        self._session_local.session = self._session
+
+    def _get_session(self) -> requests.Session:
+        """Return an HTTP session dedicated to the current thread."""
+        with self._sessions_lock:
+            if self._closed:
+                raise RuntimeError(
+                    "Downloader is closed; create a new RobustDownloader."
+                )
+            session = getattr(self._session_local, "session", None)
+            if session is None:
+                session = self._build_session()
+                self._sessions.append(session)
+                self._session_local.session = session
+            return session
 
     def _build_session(self) -> requests.Session:
         session = requests.Session()
@@ -76,7 +98,15 @@ class RobustDownloader:
         return self._cancel_event.is_set()
 
     def close(self) -> None:
-        self._session.close()
+        """Close all per-thread sessions. Safe to call more than once."""
+        with self._sessions_lock:
+            if self._closed:
+                return
+            self._closed = True
+            sessions = tuple(self._sessions)
+            self._sessions.clear()
+        for session in sessions:
+            session.close()
 
     def should_skip(
         self,
@@ -130,7 +160,7 @@ class RobustDownloader:
                 raise DownloadCancelledError("Download cancelled by user.")
 
             try:
-                with self._session.get(url, stream=True, timeout=timeout) as resp:
+                with self._get_session().get(url, stream=True, timeout=timeout) as resp:
                     resp.raise_for_status()
                     bytes_written = 0
                     with part_path.open("wb") as f:
