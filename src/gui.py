@@ -56,8 +56,8 @@ def describe_filter_scope(manifest_filter: str) -> str:
     if "movie" in selected:
         return (
             "VIDEO MODE — File Filter matches .usm target filenames BEFORE download. "
-            "Leave it empty to download every video in movie2manifest. Raw .usm downloads "
-            "do not need UsmToolkit; converting to .mp4 requires conversion to be enabled "
+            "Leave it empty to download every video in movie2manifest. AssetBundle Filter is not used here. "
+            "Raw .usm downloads do not need UsmToolkit; converting to .mp4 requires conversion to be enabled "
             "and UsmToolkit to be configured."
         )
     if "sound" in selected:
