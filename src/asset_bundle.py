@@ -19,6 +19,7 @@ from .asset_inventory import UnityObjectRecord
 from .unity_text import (
     extract_japanese_text_fields,
     extract_text_asset_fields,
+    has_game_specific_typetree,
     read_monoscript_metadata,
 )
 from .files import BundleFile, FileContainer
@@ -226,6 +227,16 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
                             script_assembly,
                         ) = read_monoscript_metadata(data)
                     try:
+                        if not has_game_specific_typetree(
+                            obj,
+                            env,
+                            script_name=script_name,
+                            script_namespace=script_namespace,
+                            script_assembly=script_assembly,
+                        ):
+                            raise RuntimeError(
+                                "No game-specific serialized TypeTree or generated class nodes are available."
+                            )
                         read_tree = getattr(obj, "read_typetree", None)
                         if callable(read_tree):
                             serialized_tree = read_tree()
