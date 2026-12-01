@@ -1,0 +1,147 @@
+from __future__ import annotations
+
+import hashlib
+import re
+from collections.abc import Iterable, Mapping
+from typing import Any
+
+
+# Covers Hiragana, Katakana, common CJK ideographs, compatibility ideographs,
+# supplementary CJK ideographs, and half-width Katakana.
+_JAPANESE_TEXT_RE = re.compile(
+    r"[\\u3040-\\u30ff\\u3400-\\u4dbf\\u4e00-\\u9fff"
+    r"\\uf900-\\ufaff\\U00020000-\\U0002fa1f\\uff66-\\uff9d]"
+)
+JAPANESE_TEXT_GLOB = "*[ぁ-ヿ㐀-鿿豈-﫿𠀀-𯿿ｦ-ﾟ]*"
+
+_CONTEXT_KEYS = frozenset(
+    {
+        "id",
+        "unit_id",
+        "target_unit_id",
+        "skill_id",
+        "action_id",
+        "enemy_id",
+        "comment_id",
+        "voice_id",
+        "story_id",
+        "still_id",
+        "bg_id",
+        "prefab_id",
+        "prefab_id_battle",
+        "group_id",
+        "group_unit_id",
+        "event_id",
+        "time",
+        "trigger",
+        "slot",
+        "action_type",
+        "name",
+        "unit_name",
+        "skill_name",
+        "title",
+    }
+)
+
+
+def contains_japanese_text(value: Any) -> bool:
+    """Return whether a value contains at least one Japanese/CJK character."""
+    return isinstance(value, str) and bool(_JAPANESE_TEXT_RE.search(value))
+
+
+def build_translation_entry(
+    *,
+    source_table: str,
+    record_key: str,
+    field_path: str,
+    source_text: str,
+    title: str = "",
+    context: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Create a stable, translation-ready entry with source provenance."""
+    identity = "\\x1f".join(
+        (source_table, record_key, field_path, source_text)
+    )
+    entry_id = hashlib.sha256(identity.encode("utf-8")).hexdigest()
+    return {
+        "entry_id": entry_id,
+        "source_language": "ja",
+        "target_language": "",
+        "source_table": source_table,
+        "record_key": record_key,
+        "record_title": title,
+        "field_path": field_path,
+        "source_text": source_text,
+        "translation": "",
+        "context": dict(context or {}),
+    }
+
+
+def extract_translation_entries(
+    results: Iterable[Any],
+) -> list[dict[str, Any]]:
+    """Flatten Japanese strings from the original DB values in metadata results.
+
+    Derived display annotations are intentionally excluded because they often
+    repeat fields already present in the underlying database records.
+    """
+    entries: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    for result in results:
+        source_table = str(getattr(result, "table_name", "") or "")
+        record_key = str(getattr(result, "key", "") or "")
+        title = str(getattr(result, "title", "") or "")
+        values = getattr(result, "values", {}) or {}
+
+        def walk(
+            value: Any,
+            path: str,
+            context: dict[str, Any],
+        ) -> None:
+            if isinstance(value, Mapping):
+                local_context = dict(context)
+                for key, item in value.items():
+                    key_text = str(key)
+                    if key_text.casefold() in _CONTEXT_KEYS and not isinstance(
+                        item, (Mapping, list, tuple)
+                    ):
+                        if item is not None and not contains_japanese_text(item):
+                            local_context[key_text] = item
+                for key, item in value.items():
+                    child_path = f"{path}.{key}" if path else str(key)
+                    walk(item, child_path, local_context)
+                return
+
+            if isinstance(value, (list, tuple)):
+                for index, item in enumerate(value):
+                    walk(item, f"{path}[{index}]", context)
+                return
+
+            if not contains_japanese_text(value):
+                return
+
+            entry = build_translation_entry(
+                source_table=source_table,
+                record_key=record_key,
+                field_path=path,
+                source_text=value,
+                title=title,
+                context=context,
+            )
+            if entry["entry_id"] not in seen:
+                seen.add(entry["entry_id"])
+                entries.append(entry)
+
+        if isinstance(values, Mapping):
+            walk(values, "", {})
+
+    return entries
+
+
+__all__ = [
+    "JAPANESE_TEXT_GLOB",
+    "build_translation_entry",
+    "contains_japanese_text",
+    "extract_translation_entries",
+]
