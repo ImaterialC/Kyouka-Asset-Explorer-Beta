@@ -1828,7 +1828,13 @@ class Dataminer:
                         movies=movies,
                         file_filter=file_filter,
                         literal=literal,
-                        settings=conversion_settings,
+                        # This fallback exists because the raw file is missing or
+                        # fails the manifest-size check. SKIP revalidates expected size;
+                        # SKIP_ANY would incorrectly accept a non-empty stale file.
+                        settings=replace(
+                            conversion_settings,
+                            download_mode=DownloadMode.SKIP.value,
+                        ),
                         workers=workers,
                         content_profile=content_profile,
                         callbacks=callbacks,
