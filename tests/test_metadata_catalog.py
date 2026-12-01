@@ -70,9 +70,13 @@ def create_metadata_db(path: Path, *, singular_room_table: bool = False) -> None
             "dear_story_detail",
             "tower_story_detail",
         ):
+            requirement_column = ", requirement_id INTEGER" if table_name == "story_detail" else ""
             conn.execute(
                 f'CREATE TABLE "{table_name}" '
-                "(story_id INTEGER PRIMARY KEY, title TEXT, sub_title TEXT, start_time TEXT, end_time TEXT)"
+                "(story_id INTEGER PRIMARY KEY, title TEXT, sub_title TEXT, "
+                "start_time TEXT, end_time TEXT"
+                + requirement_column
+                + ")"
             )
         conn.execute(
             "CREATE TABLE caravan_navi_comment "
@@ -90,7 +94,20 @@ def create_metadata_db(path: Path, *, singular_room_table: bool = False) -> None
             "CREATE TABLE enemy_comment_override (enemy_id INTEGER PRIMARY KEY, comment TEXT)"
         )
         conn.execute(
-            "CREATE TABLE unit_data (unit_id INTEGER PRIMARY KEY, unit_name TEXT, comment TEXT)"
+            "CREATE TABLE unit_data "
+            "(unit_id INTEGER PRIMARY KEY, unit_name TEXT, unit_name_jp TEXT, comment TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE unit_profile "
+            "(unit_id INTEGER PRIMARY KEY, unit_name TEXT, unit_name_jp TEXT, self_text TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE unit_background "
+            "(unit_id INTEGER PRIMARY KEY, unit_name TEXT, bg_name TEXT, bg_id INTEGER)"
+        )
+        conn.execute(
+            "CREATE TABLE still "
+            "(story_id INTEGER, still_id INTEGER, my_page_flag INTEGER, unit_id_1 INTEGER)"
         )
         conn.execute(
             "CREATE TABLE login_bonus_message_data (id INTEGER PRIMARY KEY, message TEXT)"
@@ -174,7 +191,10 @@ def create_metadata_db(path: Path, *, singular_room_table: bool = False) -> None
         )
         conn.execute(
             "INSERT INTO story_detail VALUES "
-            "(1058001, 'Pecorine Episode 1', 'A character story', '', '')"
+            "(1058001, 'Pecorine Episode 1', 'A character story', '', '', 100101)"
+        )
+        conn.execute(
+            "INSERT INTO still VALUES (1058001, 110001, 1, 100101)"
         )
         conn.execute(
             "INSERT INTO event_story_detail VALUES "
@@ -210,7 +230,15 @@ def create_metadata_db(path: Path, *, singular_room_table: bool = False) -> None
         )
         conn.execute(
             "INSERT INTO unit_data VALUES "
-            "(100101, 'Hiyori', 'Unit flavor comment')"
+            "(100101, 'Hiyori', 'ヒヨリ', 'Unit flavor comment')"
+        )
+        conn.execute(
+            "INSERT INTO unit_profile VALUES "
+            "(100101, 'Hiyori', 'ヒヨリ', '元気いっぱいの剣士')"
+        )
+        conn.execute(
+            "INSERT INTO unit_background VALUES "
+            "(100101, 'Hiyori', 'home_hiyori', 500040)"
         )
         conn.execute(
             "INSERT INTO unit_skill_data VALUES (100101, 1001001, 1001003, 1001501)"
@@ -252,6 +280,82 @@ def create_metadata_db(path: Path, *, singular_room_table: bool = False) -> None
 
 
 class MetadataCatalogTests(unittest.TestCase):
+    def test_unit_list_is_built_from_current_unit_data_names_and_ids(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            database_path = Path(temp_dir) / "master.db"
+            create_metadata_db(database_path)
+            catalog = MetadataCatalog(MDB(database_path))
+
+            units = catalog.list_units()
+
+            self.assertEqual(len(units), 1)
+            self.assertEqual(units[0]["unit_id"], 100101)
+            self.assertEqual(units[0]["unit_name"], "Hiyori")
+            self.assertEqual(units[0]["unit_name_jp"], "ヒヨリ")
+            self.assertEqual(units[0]["label"], "ヒヨリ / Hiyori  [100101]")
+
+    def test_specific_unit_category_browses_records_from_verified_unit_links(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            database_path = Path(temp_dir) / "master.db"
+            create_metadata_db(database_path)
+            catalog = MetadataCatalog(MDB(database_path))
+
+            results = catalog.search(
+                "",
+                category="Specific Unit (ID)",
+                unit_id=100101,
+                limit=100,
+            )
+
+            tables = {item.table_name for item in results}
+            self.assertIn("unit_data", tables)
+            self.assertIn("unit_comments", tables)
+            self.assertIn("room_unit_comments", tables)
+            self.assertIn("unit_profile", tables)
+            self.assertIn("unit_background", tables)
+            self.assertIn("story_detail", tables)
+            self.assertIn("still", tables)
+            self.assertIn("unit_skill_data → skill_data → skill_action", tables)
+            self.assertTrue(
+                all(
+                    item.derived.get("Selected Unit ID") == 100101
+                    for item in results
+                    if item.table_name not in {"still"}
+                )
+            )
+
+    def test_specific_unit_text_filter_narrows_only_that_units_linked_records(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            database_path = Path(temp_dir) / "master.db"
+            create_metadata_db(database_path)
+            catalog = MetadataCatalog(MDB(database_path))
+
+            results = catalog.search(
+                "Homescreen greeting",
+                category="Specific Unit (ID)",
+                unit_id=100101,
+                limit=100,
+            )
+
+            self.assertTrue(results)
+            self.assertTrue(all(item.table_name == "unit_comments" for item in results))
+            self.assertIn("Homescreen greeting", results[0].preview)
+
+    def test_empty_query_browses_selected_category_with_limit(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            database_path = Path(temp_dir) / "master.db"
+            create_metadata_db(database_path)
+            catalog = MetadataCatalog(MDB(database_path))
+
+            results = catalog.search(
+                "",
+                category="Homescreen dialogue",
+                limit=50,
+            )
+
+            self.assertEqual(len(results), 1)
+            self.assertEqual(results[0].table_name, "unit_comments")
+
     def test_searches_homescreen_dialogue_by_text_and_returns_full_row(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "master.db"
