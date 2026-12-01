@@ -386,6 +386,27 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         app.download_sections.select.assert_called_once_with(3)
         app._run_in_background.assert_called_once()
 
+    def test_master_db_status_has_compact_visible_state_and_tooltip_details(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app.master_db_status_var = FakeValue("")
+        app.master_db_info_label = Mock()
+
+        KyoukaAssetExplorerApp._set_master_db_status(
+            app,
+            "Ready · 10071800",
+            "Validated database version 10071800 with 1,000 tables.",
+        )
+
+        self.assertEqual(
+            app.master_db_info_label.configure.call_args.kwargs["text"],
+            "Master DB: Ready · 10071800 ⓘ",
+        )
+        self.assertEqual(
+            app.master_db_status_var.get(),
+            "Validated database version 10071800 with 1,000 tables.",
+        )
+
+
     def test_metadata_category_only_shows_skill_level_for_unit_skills(self) -> None:
         app = object.__new__(KyoukaAssetExplorerApp)
         app.metadata_category_var = FakeValue("All metadata categories")
