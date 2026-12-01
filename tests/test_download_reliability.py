@@ -236,6 +236,54 @@ class ConverterFallbackTests(unittest.TestCase):
                     sound.convert(settings=settings)
             self.assertTrue(raw.is_file())
 
+    def test_success_exit_without_refreshing_existing_movie_output_is_a_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            raw = root / "intro.usm"
+            raw.write_bytes(b"raw-usm")
+            stale_output = root / "intro.mp4"
+            stale_output.write_bytes(b"old-mp4")
+            tool = root / "UsmToolkit.exe"
+            tool.write_bytes(b"tool")
+            movie = MovieFile.from_local(raw)
+            settings = RuntimeSettings(
+                enable_convert=True,
+                convert_video=True,
+                download_mode="redownload",
+            )
+            completed = SimpleNamespace(returncode=0, stdout="", stderr="")
+            with (
+                patch.object(settings, "resolve_usmtoolkit_path", return_value=tool),
+                patch("src.files.movie_file.subprocess.run", return_value=completed),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "did not refresh the existing MP4"):
+                    movie.convert(settings=settings)
+            self.assertEqual(stale_output.read_bytes(), b"old-mp4")
+
+    def test_success_exit_without_refreshing_existing_audio_output_is_a_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            raw = root / "voice.awb"
+            raw.write_bytes(b"raw-awb")
+            stale_output = root / "voice.wav"
+            stale_output.write_bytes(b"old-wav")
+            tool = root / "vgmstream-cli.exe"
+            tool.write_bytes(b"tool")
+            sound = SoundFile.from_local(raw)
+            settings = RuntimeSettings(
+                enable_convert=True,
+                convert_audio=True,
+                download_mode="redownload",
+            )
+            completed = SimpleNamespace(returncode=0, stdout="", stderr="")
+            with (
+                patch.object(settings, "resolve_vgmstream_path", return_value=tool),
+                patch("src.files.sound_file.subprocess.run", return_value=completed),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "did not refresh any existing WAV"):
+                    sound.convert(settings=settings)
+            self.assertEqual(stale_output.read_bytes(), b"old-wav")
+
     def test_asset_bundle_is_released_when_extraction_raises(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "broken.unity3d"

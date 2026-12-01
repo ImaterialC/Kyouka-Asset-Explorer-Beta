@@ -73,6 +73,14 @@ class MovieFile(AbstractManifestFile, Extractable):
         if not should_overwrite and extract_path.exists():
             return "skipped"
 
+        previous_output_signature = None
+        if extract_path.is_file():
+            previous_stat = extract_path.stat()
+            previous_output_signature = (
+                previous_stat.st_size,
+                previous_stat.st_mtime_ns,
+            )
+
         usmtoolkit = (
             settings.resolve_usmtoolkit_path()
             if settings is not None
@@ -113,6 +121,15 @@ class MovieFile(AbstractManifestFile, Extractable):
         if not extract_path.is_file() or extract_path.stat().st_size <= 0:
             raise RuntimeError(
                 f"UsmToolkit returned success but did not produce a non-empty MP4 for {self.name}."
+            )
+        output_stat = extract_path.stat()
+        current_output_signature = (
+            output_stat.st_size,
+            output_stat.st_mtime_ns,
+        )
+        if should_overwrite and previous_output_signature == current_output_signature:
+            raise RuntimeError(
+                f"UsmToolkit returned success but did not refresh the existing MP4 for {self.name}."
             )
 
         msg = f"EX {self.name} -> {extract_path.absolute()}"
