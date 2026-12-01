@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,35 +18,81 @@ from src.metadata_asset_links import (
 
 
 class _File:
-    def __init__(self, name: str, size: int = 128) -> None:
+    def __init__(
+        self,
+        name: str,
+        size: int = 128,
+        path: Path | str | None = None,
+        hash_: str = "",
+    ) -> None:
         self.name = name
         self.size = size
-        self.path = Path(name)
+        self.path = Path(path if path is not None else name)
+        self.hash = hash_
+
+
+class AssetBundle(_File):
+    pass
+
+
+class SoundFile(_File):
+    pass
+
+
+class MovieFile(_File):
+    pass
 
 
 class Manifest:
     name = 'unit2_assetmanifest'
 
-    def get_files(self, query: str, *, literal: bool = False):
+    def __init__(self, files=None, base_dir: Path | None = None) -> None:
+        self._files = list(files or [AssetBundle('unit_chara_serif_100101.unity3d', 2048)])
+        self._base_dir = base_dir or Path(".")
+
+    def get_files(self, query: str = "", *, literal: bool = False):
         self.last_query = query
         self.last_literal = literal
-        return [_File('unit_chara_serif_100101.unity3d', 2048)]
+        if not query:
+            return list(self._files)
+        if literal:
+            return [item for item in self._files if query in item.name]
+        pattern = re.compile(query)
+        return [item for item in self._files if pattern.search(item.name)]
 
 
 class SoundManifest:
     name = 'soundmanifest'
 
-    def get_files(self, query: str, *, literal: bool = False):
+    def __init__(self, files=None, base_dir: Path | None = None) -> None:
+        self._files = list(files or [SoundFile('vo_cmn_100101.awb', 4096)])
+        self._base_dir = base_dir or Path(".")
+
+    def get_files(self, query: str = "", *, literal: bool = False):
         self.last_query = query
         self.last_literal = literal
-        return [_File('vo_cmn_100101.awb', 4096)]
+        if not query:
+            return list(self._files)
+        if literal:
+            return [item for item in self._files if query in item.name]
+        pattern = re.compile(query)
+        return [item for item in self._files if pattern.search(item.name)]
 
 
 class MovieManifest:
     name = 'movie2manifest'
 
-    def get_files(self, query: str, *, literal: bool = False):
-        return [_File('movie_100101.usm', 8192)]
+    def __init__(self, files=None, base_dir: Path | None = None) -> None:
+        self._files = list(files or [MovieFile('movie_100101.usm', 8192)])
+        self._base_dir = base_dir or Path(".")
+
+    def get_files(self, query: str = "", *, literal: bool = False):
+        if not query:
+            return list(self._files)
+        if literal:
+            return [item for item in self._files if query in item.name]
+        pattern = re.compile(query)
+        return [item for item in self._files if pattern.search(item.name)]
 
 
 class MetadataAssetLinkTests(unittest.TestCase):
@@ -127,46 +174,116 @@ class MetadataAssetLinkTests(unittest.TestCase):
                 ('movie2manifest', 'movie_100101.usm', 'movie', 8192),
             ],
         )
+        self.assertTrue(all(match.path for match in matches))
 
-    def test_download_api_routes_exact_targets_and_bypasses_unrelated_profile(self) -> None:
+    def test_download_api_routes_exact_objects_and_bypasses_unrelated_profile(self) -> None:
         miner = Dataminer.__new__(Dataminer)
         calls = []
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            chosen_bundle = AssetBundle(
+                'unit_chara_serif_100101.unity3d',
+                2048,
+                root / 'a/unit/assetbundle/unit_chara_serif_100101.unity3d',
+                'bundle-hash-chosen',
+            )
+            # Same exposed filename, different CDN path/hash: only the chosen one
+            # may enter the download pipeline.
+            duplicate_bundle = AssetBundle(
+                'unit_chara_serif_100101.unity3d',
+                2048,
+                root / 'a/legacy/assetbundle/unit_chara_serif_100101.unity3d',
+                'bundle-hash-duplicate',
+            )
+            chosen_sound = SoundFile(
+                'vo_cmn_100101.awb',
+                4096,
+                root / 'v/sound/awb/vo_cmn_100101.awb',
+                'sound-hash',
+            )
+            manifests = [
+                Manifest([chosen_bundle, duplicate_bundle], root),
+                SoundManifest([chosen_sound], root),
+            ]
+            selected = [
+                MetadataAssetMatch(
+                    'unit2_assetmanifest',
+                    'unit_chara_serif_100101.unity3d',
+                    'asset_bundle',
+                    2048,
+                    'a/unit/assetbundle/unit_chara_serif_100101.unity3d',
+                    'bundle-hash-chosen',
+                ),
+                MetadataAssetMatch(
+                    'soundmanifest',
+                    'vo_cmn_100101.awb',
+                    'sound',
+                    4096,
+                    'v/sound/awb/vo_cmn_100101.awb',
+                    'sound-hash',
+                ),
+            ]
+            settings = RuntimeSettings(
+                asset_content_profile='text_story',
+                skip_unindexed_content_bundles=True,
+                output_dir=str(root),
+            )
 
-        def fake_datamine(_self, **kwargs):
-            calls.append(kwargs)
-            return DatamineSummary(total_targets=1, downloaded=1)
+            def fake_pipeline(_self, **kwargs):
+                calls.append(kwargs)
+                return DatamineSummary(
+                    total_targets=len(kwargs["bundles"]) + len(kwargs["sounds"]) + len(kwargs["movies"]),
+                    downloaded=len(kwargs["bundles"]) + len(kwargs["sounds"]) + len(kwargs["movies"]),
+                )
 
-        selected = [
-            MetadataAssetMatch(
-                'unit2_assetmanifest', 'unit_chara_serif_100101.unity3d',
-                'asset_bundle', 2048, 'a/unit_chara_serif_100101.unity3d'
-            ),
-            MetadataAssetMatch(
-                'soundmanifest', 'vo_cmn_100101.awb',
-                'sound', 4096, 'v/awb/vo_cmn_100101.awb'
-            ),
-        ]
-        settings = RuntimeSettings(
-            asset_content_profile='text_story',
-            skip_unindexed_content_bundles=True,
-        )
-        with patch.object(Dataminer, 'datamine', new=fake_datamine):
-            summary = miner.download_cdn_assets(selected, settings=settings)
+            with (
+                patch.object(Dataminer, "get_manifests", return_value=manifests),
+                patch.object(Dataminer, "_run_pipeline", new=fake_pipeline),
+                patch("src.dataminer.RobustDownloader") as downloader_cls,
+            ):
+                summary = miner.download_cdn_assets(selected, settings=settings)
 
-        self.assertEqual(summary.downloaded, 2)
-        self.assertEqual(len(calls), 2)
-        self.assertEqual(calls[0]['manifest_filter'], '^(?:unit2_assetmanifest)$')
-        self.assertEqual(calls[0]['assetbundle_filter'], r'^(?:unit_chara_serif_100101\.unity3d)$')
-        self.assertEqual(calls[0]['file_filter'], '')
-        self.assertEqual(calls[0]['settings'].asset_content_profile, 'all')
-        self.assertFalse(calls[0]['settings'].skip_unindexed_content_bundles)
-        self.assertEqual(settings.asset_content_profile, 'text_story')
-        self.assertTrue(settings.skip_unindexed_content_bundles)
-        self.assertEqual(calls[1]['manifest_filter'], '^(?:soundmanifest)$')
-        self.assertEqual(calls[1]['assetbundle_filter'], '')
-        self.assertEqual(calls[1]['file_filter'], r'^(?:vo_cmn_100101\.awb)$')
-        self.assertFalse(calls[0]['literal'])
-        self.assertFalse(calls[1]['literal'])
+            downloader_cls.return_value.close.assert_called_once()
+            self.assertEqual(summary.downloaded, 2)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0]["bundles"], [chosen_bundle])
+            self.assertEqual(calls[0]["sounds"], [chosen_sound])
+            self.assertEqual(calls[0]["movies"], [])
+            self.assertEqual(calls[0]["content_profile"], "all")
+            self.assertEqual(calls[0]["settings"].asset_content_profile, "all")
+            self.assertFalse(calls[0]["settings"].skip_unindexed_content_bundles)
+            self.assertEqual(settings.asset_content_profile, "text_story")
+            self.assertTrue(settings.skip_unindexed_content_bundles)
+
+    def test_download_api_rejects_stale_or_ambiguous_manifest_candidates_before_queueing(self) -> None:
+        miner = Dataminer.__new__(Dataminer)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            item_a = AssetBundle(
+                "same.unity3d", 100, root / "a/one/assetbundle/same.unity3d", "hash-a"
+            )
+            item_b = AssetBundle(
+                "same.unity3d", 100, root / "a/two/assetbundle/same.unity3d", "hash-b"
+            )
+            manifest = Manifest([item_a, item_b], root)
+            settings = RuntimeSettings(output_dir=str(root))
+            match = MetadataAssetMatch(
+                "unit2_assetmanifest",
+                "same.unity3d",
+                "asset_bundle",
+                100,
+                "a/missing/assetbundle/same.unity3d",
+                "missing-hash",
+            )
+            pipeline = patch.object(Dataminer, "_run_pipeline")
+            with (
+                patch.object(Dataminer, "get_manifests", return_value=[manifest]),
+                pipeline as pipeline_mock,
+                patch("src.dataminer.RobustDownloader"),
+            ):
+                with self.assertRaisesRegex(ValueError, "not found"):
+                    miner.download_cdn_assets([match], settings=settings)
+            pipeline_mock.assert_not_called()
 
     def test_download_api_rejects_empty_selection(self) -> None:
         miner = Dataminer.__new__(Dataminer)
