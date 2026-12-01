@@ -178,6 +178,16 @@ def _inspect_bundle_content_worker(
                 "object_name": record.object_name,
                 "container": record.container,
                 "name_error": record.name_error,
+                "script_name": record.script_name,
+                "script_namespace": record.script_namespace,
+                "script_assembly": record.script_assembly,
+                "japanese_texts": [
+                    {
+                        "field_path": item.field_path,
+                        "source_text": item.source_text,
+                    }
+                    for item in record.japanese_texts
+                ],
             }
             for record in records
         ]
@@ -452,6 +462,14 @@ class Dataminer:
     def get_metadata_catalog(self) -> MetadataCatalog:
         """Return a schema-aware reader for the locally validated master database."""
         return MetadataCatalog(self.mdb)
+
+    def get_asset_inventory(
+        self,
+        settings: RuntimeSettings | None = None,
+    ) -> AssetInventory:
+        """Return the local Unity object/text inventory for the active output folder."""
+        active = settings or self._settings
+        return AssetInventory(active.resolve_output_dir() / INVENTORY_FILENAME)
     def find_cdn_assets(
         self,
         query: str,
@@ -1052,9 +1070,28 @@ class Dataminer:
                                             f"{type(inventory_exc).__name__}: {inventory_exc}",
                                         )
 
+                                text_scan_current = False
+                                if asset_inventory is not None and inventory_contains:
+                                    try:
+                                        text_scan_current = asset_inventory.has_current_text_scan(
+                                            truth_version=bundle.truth_version or self.version,
+                                            manifest_name=bundle.manifest_name,
+                                            raw_path=bundle.raw_path,
+                                            content_hash=bundle.hash,
+                                            expected_size=bundle.size,
+                                        )
+                                    except Exception as inventory_exc:
+                                        preview.asset_inventory_failures += 1
+                                        _emit_log(
+                                            callbacks,
+                                            "warn",
+                                            f"[ASSET INVENTORY] Could not check text scan version for "
+                                            f"{bundle.name}: {type(inventory_exc).__name__}: {inventory_exc}",
+                                        )
+
                                 local_is_current = False
                                 if (
-                                    (content is None or not inventory_contains)
+                                    (content is None or not inventory_contains or not text_scan_current)
                                     and bundle.size > 0
                                     and bundle.path.is_file()
                                 ):
@@ -1065,7 +1102,8 @@ class Dataminer:
                                     except OSError:
                                         local_is_current = False
                                 needs_inspection = content is None or (
-                                    asset_inventory is not None and not inventory_contains
+                                    asset_inventory is not None
+                                    and (not inventory_contains or not text_scan_current)
                                 )
                                 if needs_inspection and local_is_current:
                                     try:
@@ -1128,8 +1166,9 @@ class Dataminer:
                                             "warn",
                                             f"[CONTENT INDEX] {bundle.name} contains "
                                             f"{content.unparsed_script_objects} MonoBehaviour/"
-                                            "ScriptableObject object(s). The bundle is kept "
-                                            "conservatively, but those objects are not parsed yet.",
+                                            "ScriptableObject object(s) with unavailable TypeTrees. "
+                                            "The bundle is kept conservatively because their serialized "
+                                            "fields could not be searched for Japanese text.",
                                         )
                                     preview.bundles.append(bundle)
                                 else:
@@ -1512,7 +1551,26 @@ class Dataminer:
                     f"[ASSET INVENTORY] Could not check {bundle.name}: {type(exc).__name__}: {exc}",
                 )
                 continue
+            text_scan_current = False
             if already_indexed:
+                try:
+                    text_scan_current = inventory.has_current_text_scan(
+                        truth_version=bundle.truth_version or getattr(self, "_version", 0),
+                        manifest_name=bundle.manifest_name,
+                        raw_path=bundle.raw_path,
+                        content_hash=bundle.hash,
+                        expected_size=bundle.size,
+                    )
+                except Exception as exc:
+                    summary.asset_inventory_failures += 1
+                    _emit_log(
+                        callbacks,
+                        "warn",
+                        f"[ASSET INVENTORY] Could not check text scan version for "
+                        f"{bundle.name}: {type(exc).__name__}: {exc}",
+                    )
+                    continue
+            if already_indexed and text_scan_current:
                 continue
 
             local_is_current = _bundle_identity(bundle) in newly_downloaded_bundles
@@ -1793,12 +1851,21 @@ class Dataminer:
                 content_missing = (
                     content_index.lookup(item.hash, item.size, item.raw_path) is None
                 )
-                inventory_missing = inventory is not None and not inventory.contains_bundle(
-                    truth_version=item.truth_version or self.version,
-                    manifest_name=item.manifest_name,
-                    raw_path=item.raw_path,
-                    content_hash=item.hash,
-                    expected_size=item.size,
+                inventory_missing = inventory is not None and (
+                    not inventory.contains_bundle(
+                        truth_version=item.truth_version or self.version,
+                        manifest_name=item.manifest_name,
+                        raw_path=item.raw_path,
+                        content_hash=item.hash,
+                        expected_size=item.size,
+                    )
+                    or not inventory.has_current_text_scan(
+                        truth_version=item.truth_version or self.version,
+                        manifest_name=item.manifest_name,
+                        raw_path=item.raw_path,
+                        content_hash=item.hash,
+                        expected_size=item.size,
+                    )
                 )
                 if content_missing or inventory_missing:
                     scan_targets.append(item)
