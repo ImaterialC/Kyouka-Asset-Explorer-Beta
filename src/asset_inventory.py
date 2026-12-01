@@ -228,8 +228,9 @@ class AssetInventory:
         manifest_name: str,
         raw_path: str,
         content_hash: str,
+        expected_size: int,
     ) -> bool:
-        """Check whether this exact CDN bundle identity has an inventory row."""
+        """Check whether this exact CDN bundle identity and size are indexed."""
         with self._connection() as connection:
             row = connection.execute(
                 """
@@ -238,6 +239,7 @@ class AssetInventory:
                   AND manifest_name = ?
                   AND raw_path = ?
                   AND content_hash = ?
+                  AND expected_size = ?
                 LIMIT 1
                 """,
                 (
@@ -245,6 +247,7 @@ class AssetInventory:
                     str(manifest_name or "").strip(),
                     str(raw_path or "").replace("\\", "/").strip(),
                     str(content_hash or "").strip().casefold(),
+                    max(0, int(expected_size or 0)),
                 ),
             ).fetchone()
         return row is not None
