@@ -1582,6 +1582,7 @@ class Dataminer:
                             manifest_name=item.manifest_name,
                             raw_path=item.raw_path,
                             content_hash=item.hash,
+                            expected_size=item.size,
                         )
                         if not already_indexed:
                             object_count = inventory.index_bundle(
