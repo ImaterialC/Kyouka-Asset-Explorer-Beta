@@ -36,6 +36,18 @@ def _nonempty_identifier(values: dict[str, Any], names: Iterable[str]) -> str:
     return ''
 
 
+def _identifier_from_record_key(result: Any) -> tuple[str, str]:
+    """Use a row's actual SQLite primary-key label when its column is not curated."""
+    record_key = str(getattr(result, "key", "") or "")
+    for part in re.split(r"[;,]", record_key):
+        if "=" not in part:
+            continue
+        name, value = (piece.strip() for piece in part.split("=", 1))
+        if name.casefold().endswith("_id") and value not in ("", "0"):
+            return value, name
+    return "", ""
+
+
 def _related_unit_search_ids(result: Any, unit_id: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """Collect DB-backed prefab, homepage background, and My Page still identifiers."""
     derived = dict(getattr(result, 'derived', {}) or {})
@@ -164,6 +176,9 @@ def build_metadata_search_plan(result: Any) -> MetadataAssetSearchPlan:
 
     if "story" in table:
         identifier = _nonempty_identifier(values, ("story_id",))
+        key_label = "story_id"
+        if not identifier:
+            identifier, key_label = _identifier_from_record_key(result)
         label = f"Story ID {identifier}" if identifier else "Story metadata"
         requirement_id = _nonempty_identifier(values, ("requirement_id",))
         if (
@@ -189,6 +204,8 @@ def build_metadata_search_plan(result: Any) -> MetadataAssetSearchPlan:
             )
     elif "skill" in table:
         identifier = _nonempty_identifier(values, ("skill_id", "action_id"))
+        if not identifier:
+            identifier, _key_label = _identifier_from_record_key(result)
         label = f"Skill/action ID {identifier}" if identifier else "Skill metadata"
     else:
         identifier = _nonempty_identifier(
@@ -206,7 +223,21 @@ def build_metadata_search_plan(result: Any) -> MetadataAssetSearchPlan:
                 "id",
             ),
         )
-        label = f"{table or 'Metadata'} · {identifier}" if identifier else "Metadata row"
+        key_label = ""
+        if not identifier:
+            identifier, key_label = _identifier_from_record_key(result)
+        if not identifier:
+            for column, value in values.items():
+                if str(column).casefold().endswith("_id") and value not in (None, "", 0, "0"):
+                    identifier = str(value).strip()
+                    key_label = str(column)
+                    break
+        label = (
+            f"{table or 'Metadata'} · {key_label}={identifier}"
+            if identifier and key_label
+            else f"{table or 'Metadata'} · {identifier}" if identifier
+            else "Metadata row"
+        )
     if not identifier:
         raise ValueError(
             "The selected row has no supported Unit, Story, Skill, Action, Comment, "
