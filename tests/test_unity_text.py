@@ -7,6 +7,7 @@ from src.unity_text import (
     decode_text_asset_payload,
     extract_japanese_text_fields,
     extract_text_asset_fields,
+    has_game_specific_typetree,
     read_monoscript_metadata,
 )
 
@@ -103,6 +104,44 @@ class UnityTextExtractionTests(unittest.TestCase):
         self.assertEqual(
             read_monoscript_metadata(data),
             ("UnitSkillLabel", "Game.Localization", "Assembly-CSharp"),
+        )
+
+    def test_game_specific_typetree_detection_rejects_generic_headers(self) -> None:
+        generic = SimpleNamespace(serialized_type=SimpleNamespace(node=None))
+        self.assertFalse(
+            has_game_specific_typetree(
+                generic,
+                SimpleNamespace(typetree_generator=None),
+                script_name="UnitSkillLabel",
+                script_assembly="Assembly-CSharp",
+            )
+        )
+
+        serialized = SimpleNamespace(
+            serialized_type=SimpleNamespace(node=[{"type": "UnitSkillLabel"}])
+        )
+        self.assertTrue(
+            has_game_specific_typetree(
+                serialized,
+                SimpleNamespace(),
+                script_name="UnitSkillLabel",
+                script_assembly="Assembly-CSharp",
+            )
+        )
+
+        class Generator:
+            def get_nodes_up(self, assembly: str, full_name: str):
+                return [{"type": full_name}] if assembly == "Assembly-CSharp" else None
+
+        generated = SimpleNamespace(serialized_type=SimpleNamespace(node=None))
+        self.assertTrue(
+            has_game_specific_typetree(
+                generated,
+                SimpleNamespace(typetree_generator=Generator()),
+                script_name="UnitSkillLabel",
+                script_namespace="Game.Localization",
+                script_assembly="Assembly-CSharp",
+            )
         )
 
     def test_missing_or_unresolvable_script_reference_is_non_fatal(self) -> None:
