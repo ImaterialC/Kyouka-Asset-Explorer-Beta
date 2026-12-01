@@ -1,0 +1,143 @@
+"""Headless regression tests for Settings persistence and preset hand-off."""
+from __future__ import annotations
+
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+import src.config as config_module
+from src.config import RuntimeSettings
+from src.gui import KyoukaAssetExplorerApp
+
+
+class FakeValue:
+    def __init__(self, value=None) -> None:
+        self.value = value
+
+    def get(self):
+        return self.value
+
+    def set(self, value) -> None:
+        self.value = value
+
+
+class GuiSettingsAndPresetTests(unittest.TestCase):
+    def test_save_settings_persists_and_applies_selected_output_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            output_dir = root / "custom output"
+            config_path = root / "config" / "kyouka_config.json"
+
+            app = object.__new__(KyoukaAssetExplorerApp)
+            app.settings = RuntimeSettings()
+            app.set_output_dir = FakeValue(str(output_dir))
+            app.set_vgm_path = FakeValue("C:/tools/vgmstream.exe")
+            app.set_usm_path = FakeValue("C:/tools/UsmToolkit.exe")
+            app.set_workers = FakeValue(8)
+            app.set_conn_timeout = FakeValue(31)
+            app.set_read_timeout = FakeValue(92)
+            app.set_retries = FakeValue(5)
+            app.set_conv_timeout = FakeValue(240)
+            app.set_version = FakeValue("123456")
+            app.version_var = FakeValue("auto")
+            app.set_mode = FakeValue("redownload")
+            app.set_img_fmt = FakeValue(".webp")
+            app.set_enable_conv = FakeValue(True)
+            app.set_conv_img = FakeValue(False)
+            app.set_conv_story = FakeValue(True)
+            app.set_conv_text = FakeValue(False)
+            app.set_conv_audio = FakeValue(True)
+            app.set_conv_video = FakeValue(True)
+            app._dm_lock = threading.Lock()
+            app._dm = object()
+            app._sync_settings_to_widgets = Mock()
+            app._refresh_tool_badges = Mock()
+            app._append_log = Mock()
+
+            with (
+                patch.object(config_module, "SETTINGS_PATH", config_path),
+                patch("src.gui.SETTINGS_PATH", config_path),
+                patch("src.gui.messagebox.showinfo"),
+                patch("src.gui.messagebox.showerror") as showerror,
+                patch.object(config_module.Config, "image_format", ".png"),
+            ):
+                app._save_settings_from_tab()
+                showerror.assert_not_called()
+                loaded = RuntimeSettings.load(path=config_path)
+
+            self.assertTrue(output_dir.is_dir())
+            self.assertEqual(app.settings.resolve_output_dir(), output_dir.resolve())
+            self.assertEqual(loaded.resolve_output_dir(), output_dir.resolve())
+            self.assertEqual(loaded.max_workers, 8)
+            self.assertEqual(loaded.connect_timeout, 31)
+            self.assertEqual(loaded.read_timeout, 92)
+            self.assertEqual(loaded.max_retries, 5)
+            self.assertEqual(loaded.converter_timeout, 240)
+            self.assertEqual(loaded.version, 123456)
+            self.assertEqual(loaded.download_mode, "redownload")
+            self.assertEqual(loaded.image_format, ".webp")
+            self.assertTrue(loaded.enable_convert)
+            self.assertFalse(loaded.convert_images)
+            self.assertTrue(loaded.convert_storydata)
+            self.assertFalse(loaded.convert_text)
+            self.assertTrue(loaded.convert_audio)
+            self.assertTrue(loaded.convert_video)
+            self.assertIsNone(app._dm)
+            app._sync_settings_to_widgets.assert_called_once()
+
+    def test_sending_manifest_to_download_clears_old_preset_selection(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app._get_selected_manifests = Mock(
+            return_value=[SimpleNamespace(name="storymanifest")]
+        )
+        app.preset_tree = Mock()
+        app.preset_tree.selection.return_value = ("0",)
+        app.literal_search_var = FakeValue(True)
+        app.manifest_filter_var = FakeValue("story")
+        app.bundle_filter_var = FakeValue("storydata")
+        app.file_filter_var = FakeValue("vo_")
+        app.extra_filter_var = FakeValue("1001")
+        app.preset_desc_var = FakeValue("")
+        app.notebook = Mock()
+        app._last_preview = object()
+        app._last_preview_key = object()
+        app._append_log = Mock()
+
+        KyoukaAssetExplorerApp._send_manifest_to_download_tab(app)
+
+        app.preset_tree.selection_remove.assert_called_once_with("0")
+        self.assertFalse(app.literal_search_var.get())
+        self.assertEqual(app.manifest_filter_var.get(), "^storymanifest$")
+        self.assertEqual(app.bundle_filter_var.get(), "")
+        self.assertEqual(app.file_filter_var.get(), "")
+        self.assertEqual(app.extra_filter_var.get(), "")
+        self.assertIsNone(app._last_preview)
+        self.assertIsNone(app._last_preview_key)
+        self.assertIn("Manual CDN manifest", app.preset_desc_var.get())
+        app.notebook.select.assert_called_once_with(0)
+
+    def test_reselecting_a_preset_replaces_a_manual_manifest_filter(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app.preset_tree = Mock()
+        app.preset_tree.selection.return_value = ("0",)
+        app.preset_desc_var = FakeValue("")
+        app.manifest_filter_var = FakeValue("^storymanifest$")
+        app.bundle_filter_var = FakeValue("")
+        app.file_filter_var = FakeValue("")
+        app._last_preview = object()
+        app._last_preview_key = object()
+
+        KyoukaAssetExplorerApp._on_preset_selected(app)
+
+        self.assertEqual(app.manifest_filter_var.get(), "story")
+        self.assertEqual(app.bundle_filter_var.get(), "storydata")
+        self.assertEqual(app.file_filter_var.get(), "")
+        self.assertIsNone(app._last_preview)
+        self.assertIsNone(app._last_preview_key)
+
+
+if __name__ == "__main__":
+    unittest.main()
