@@ -2351,8 +2351,8 @@ class KyoukaAssetExplorerApp:
 
         win = tk.Toplevel(self.root)
         win.title(f"CDN Matches — {plan.entity_label}")
-        win.geometry("900x560")
-        win.minsize(700, 420)
+        win.geometry("1080x600")
+        win.minsize(820, 460)
         win.configure(bg=COLORS["bg"])
         win.columnconfigure(0, weight=1)
         win.rowconfigure(1, weight=1)
@@ -2363,14 +2363,15 @@ class KyoukaAssetExplorerApp:
         ).grid(row=0, column=0, sticky="ew", padx=12, pady=12)
 
         tree = ttk.Treeview(
-            win, columns=("manifest", "asset", "kind", "size"),
+            win, columns=("manifest", "asset", "path", "kind", "size"),
             show="headings", selectmode="extended",
         )
         for key, label, width in (
-            ("manifest", "CDN Manifest", 205),
-            ("asset", "Target File", 390),
-            ("kind", "Type", 105),
-            ("size", "Size", 105),
+            ("manifest", "CDN Manifest", 180),
+            ("asset", "Target File", 290),
+            ("path", "Manifest-relative Path", 330),
+            ("kind", "Type", 90),
+            ("size", "Size", 95),
         ):
             tree.heading(key, text=label)
             tree.column(key, width=width, minwidth=70, anchor="w")
@@ -2381,13 +2382,22 @@ class KyoukaAssetExplorerApp:
         for index, match in enumerate(matches):
             tree.insert(
                 "", "end", iid=str(index),
-                values=(match.manifest_name, match.asset_name, match.kind, _format_bytes(match.size)),
+                values=(
+                    match.manifest_name,
+                    match.asset_name,
+                    match.path,
+                    match.kind,
+                    _format_bytes(match.size),
+                ),
             )
 
         footer = ttk.Frame(win, style="Card.TFrame", padding=8)
         footer.grid(row=2, column=0, columnspan=2, sticky="ew", padx=12, pady=(0, 12))
         status_var = tk.StringVar(
-            value="Select files to download, or double-click one to prepare an exact Download target."
+            value=(
+                "Select files to download by exact manifest path/hash, or double-click a unique "
+                "filename to prepare a Download-tab filter."
+            )
         )
         ttk.Label(footer, textvariable=status_var, style="Muted.TLabel").pack(side="left")
 
@@ -2395,6 +2405,22 @@ class KyoukaAssetExplorerApp:
             if not 0 <= index < len(matches):
                 return
             match = matches[index]
+            same_name_matches = [
+                item for item in matches
+                if item.kind == match.kind
+                and item.manifest_name == match.manifest_name
+                and item.asset_name == match.asset_name
+            ]
+            if len(same_name_matches) > 1:
+                messagebox.showwarning(
+                    "Filename Is Not Unique",
+                    "This manifest contains multiple entries with the same displayed filename "
+                    "but different paths or hashes. A filename-only Download filter would "
+                    "select more than one item. Use Download Selected CDN Files instead; "
+                    "that action verifies the selected manifest path and hash.",
+                    parent=win,
+                )
+                return
             if self._apply_exact_download_target(
                 match.manifest_name, match.asset_name, source="Master DB Metadata"
             ):
