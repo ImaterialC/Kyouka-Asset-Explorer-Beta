@@ -2028,7 +2028,7 @@ class KyoukaAssetExplorerApp:
         )
         self.master_db_info_label = ttk.Label(
             db_source_bar,
-            text="Master DB ⓘ",
+            text="Master DB: Checking… ⓘ",
             style="Muted.TLabel",
         )
         self.master_db_info_label.grid(row=0, column=0, sticky="w", padx=(0, 8))
@@ -2043,6 +2043,15 @@ class KyoukaAssetExplorerApp:
             command=self._start_master_db_update,
         )
         self.btn_master_db_update.grid(row=0, column=1, padx=(0, 6))
+        self._master_db_update_tooltip = HoverTooltip(
+            self.btn_master_db_update,
+            lambda _event: (
+                "Validate the local master.db, adopt a valid bundled versioned snapshot "
+                "if needed, compare it with Robo Ninon's published version, and download "
+                "only when the local database is missing or outdated."
+            ),
+            delay_ms=110,
+        )
         self.btn_roboninon_site = ttk.Button(
             db_source_bar,
             text="Robo Ninon Site ↗",
@@ -2054,6 +2063,14 @@ class KyoukaAssetExplorerApp:
             lambda _event: (
                 "Open Robo Ninon's website for its other tools and resources. "
                 "The app uses its Master DB download endpoint."
+            ),
+            delay_ms=110,
+        )
+        self._metadata_search_tooltip = HoverTooltip(
+            self.btn_metadata_search,
+            lambda _event: (
+                "Search the validated local master.db by ID, Japanese/English name, "
+                "or text keyword. This does not download game assets."
             ),
             delay_ms=110,
         )
@@ -2144,6 +2161,14 @@ class KyoukaAssetExplorerApp:
             HoverTooltip(
                 self.btn_metadata_comment_fields,
                 lambda _event: "Discover candidate comment/text fields across all database tables.",
+                delay_ms=110,
+            ),
+            HoverTooltip(
+                self.btn_master_db_update,
+                lambda _event: (
+                    "Validate the local DB and compare the remote Robo Ninon version; "
+                    "install only if missing or outdated."
+                ),
                 delay_ms=110,
             ),
         )
@@ -2275,6 +2300,14 @@ class KyoukaAssetExplorerApp:
             "Select a matching database record to inspect its complete fields."
         )
 
+    def _set_master_db_status(self, short_status: str, details: str) -> None:
+        """Keep a compact visible state and the complete explanation in its tooltip."""
+        self.master_db_status_var.set(details)
+        if hasattr(self, "master_db_info_label"):
+            self.master_db_info_label.configure(
+                text=f"Master DB: {short_status} ⓘ"
+            )
+
     def _refresh_master_db_status(self) -> None:
         """Report local Master DB presence separately from its remote version status."""
         if not hasattr(self, "master_db_status_var"):
@@ -2283,25 +2316,32 @@ class KyoukaAssetExplorerApp:
             if not MASTER_DB_PATH.is_file():
                 snapshots = bundled_database_candidates()
                 if snapshots:
-                    self.master_db_status_var.set(
-                        "Master DB: Active master.db is missing; repository snapshot "
-                        f"{snapshots[0].name} is available but not yet validated. "
-                        "Use Check / Download Latest to validate/adopt it and compare with Robo Ninon."
+                    self._set_master_db_status(
+                        "Snapshot available",
+                        "Active master.db is missing. Repository snapshot "
+                        f"{snapshots[0].name} is available but has not yet been validated. "
+                        "Use Check / Download Latest to validate/adopt it and compare with Robo Ninon.",
                     )
                 else:
-                    self.master_db_status_var.set(
-                        "Master DB: No active master.db or bundled versioned snapshot was found."
+                    self._set_master_db_status(
+                        "Missing",
+                        "No active master.db or bundled versioned snapshot was found. "
+                        "Use Check / Download Latest to retrieve a validated copy.",
                     )
                 return
             metadata = DatabaseUpdater().get_local_metadata()
             version = str(metadata.get("version") or "version not recorded")
             size_mb = MASTER_DB_PATH.stat().st_size / (1024 * 1024)
-            self.master_db_status_var.set(
-                f"Master DB: File present · recorded {version} · {size_mb:.1f} MiB "
-                "(use Check / Download Latest to validate and compare)"
+            self._set_master_db_status(
+                f"Present · {version}",
+                f"Local master.db is present · recorded version {version} · "
+                f"{size_mb:.1f} MiB. Use Check / Download Latest to validate and compare it.",
             )
         except OSError as exc:
-            self.master_db_status_var.set(f"Master DB: Unable to inspect local file ({exc})")
+            self._set_master_db_status(
+                "Check failed",
+                f"Unable to inspect local master.db: {exc}",
+            )
 
     def _start_master_db_update(self) -> None:
         """Validate local Master DB and install a newer Robo Ninon version when needed."""
@@ -2311,8 +2351,9 @@ class KyoukaAssetExplorerApp:
                 "Wait for the current task to finish before checking the Master DB.",
             )
             return
-        self.master_db_status_var.set(
-            "Master DB: Checking Robo Ninon version and validating local database..."
+        self._set_master_db_status(
+            "Checking…",
+            "Checking Robo Ninon version and validating the local master.db...",
         )
 
         def _task(
@@ -2339,9 +2380,10 @@ class KyoukaAssetExplorerApp:
         def _done(result: tuple[dict[str, Any], Any, int]) -> None:
             metadata, validation, size_bytes = result
             version = str(metadata.get("version") or "unknown")
-            self.master_db_status_var.set(
-                f"Master DB: Validated and ready · {version} · "
-                f"{validation.table_count:,} tables · {size_bytes / (1024 * 1024):.1f} MiB"
+            self._set_master_db_status(
+                f"Ready · {version}",
+                f"Validated and ready · version {version} · "
+                f"{validation.table_count:,} tables · {size_bytes / (1024 * 1024):.1f} MiB",
             )
             Dataminer.reset_database_cache()
             with self._dm_lock:
