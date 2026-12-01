@@ -535,6 +535,10 @@ class Dataminer:
             results: dict[
                 tuple[str, str, str, str, str], MetadataAssetMatch
             ] = {}
+            # Preserve a fair share for each DB-linked identifier. A broad Unit ID
+            # must not consume the whole display limit before prefab/bg/still IDs
+            # have had a chance to contribute their more specific candidates.
+            per_query_limit = max(25, active_limit // len(active_queries))
             for query_index, query in enumerate(active_queries, start=1):
                 if cancel_event is not None and cancel_event.is_set():
                     break
@@ -542,9 +546,13 @@ class Dataminer:
                 allowed = set(query.manifest_kinds)
                 if not allowed:
                     continue
+                query_match_count = 0
 
                 for manifest_index, manifest in enumerate(manifests, start=1):
                     if cancel_event is not None and cancel_event.is_set():
+                        break
+                    remaining_query_matches = per_query_limit - query_match_count
+                    if remaining_query_matches <= 0 or len(results) >= active_limit:
                         break
                     kind = _metadata_manifest_kind(manifest)
                     if kind not in allowed:
@@ -560,7 +568,7 @@ class Dataminer:
                         found = iter_manifest_asset_matches(
                             (manifest,),
                             needle,
-                            limit=active_limit,
+                            limit=remaining_query_matches,
                             query_role=query.role,
                             query_evidence=query.evidence,
                             allowed_kinds=query.manifest_kinds,
@@ -576,6 +584,7 @@ class Dataminer:
                         )
                         continue
 
+                    query_match_count += len(found)
                     for match in found:
                         key = (
                             match.manifest_name,
@@ -617,8 +626,6 @@ class Dataminer:
                             "narrow the metadata search.",
                         )
                         break
-                if len(results) >= active_limit:
-                    break
 
             return list(results.values())
         finally:
