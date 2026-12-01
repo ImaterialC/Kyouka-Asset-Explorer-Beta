@@ -110,10 +110,15 @@ def collect_metadata_japanese_texts(
             return
         if isinstance(value, (list, tuple)):
             for index, child in enumerate(value):
+                child_record_key = (
+                    _related_record_key(source_table, child, record_key)
+                    if isinstance(child, Mapping)
+                    else record_key
+                )
                 visit(
                     child,
                     source_table=source_table,
-                    record_key=record_key,
+                    record_key=child_record_key,
                     field_path=f"{field_path}[{index}]",
                 )
                 if len(references) >= active_limit:
