@@ -40,12 +40,19 @@ def runtime_state_path(filename: str) -> Path:
 
     canonical = APP_ROOT / requested.name
     legacy = Path.cwd() / requested.name
-    if canonical.exists() or legacy.resolve() == canonical.resolve() or not legacy.is_file():
+    if canonical.exists() or legacy.resolve() == canonical.resolve():
+        return canonical
+
+    try:
+        canonical.parent.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return legacy
+
+    if not legacy.is_file():
         return canonical
 
     temporary: Path | None = None
     try:
-        canonical.parent.mkdir(parents=True, exist_ok=True)
         temporary = canonical.with_name(
             f".{canonical.name}.{uuid.uuid4().hex}.migrating"
         )
