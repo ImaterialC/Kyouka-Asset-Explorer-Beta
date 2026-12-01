@@ -823,7 +823,7 @@ class Dataminer:
                                             callbacks,
                                             f"Inspecting cached bundle content: {bundle.name}",
                                         )
-                                        content = bundle.inspect_content()
+                                        content, object_records = bundle.inspect_bundle_details()
                                         content_index.store(
                                             bundle.hash,
                                             bundle.size,
@@ -833,6 +833,30 @@ class Dataminer:
                                             persist=False,
                                         )
                                         preview.indexed_local_bundles += 1
+                                        try:
+                                            inventory = AssetInventory(
+                                                active.resolve_output_dir() / INVENTORY_FILENAME
+                                            )
+                                            object_count = inventory.index_bundle(
+                                                truth_version=bundle.truth_version or self.version,
+                                                manifest_name=bundle.manifest_name,
+                                                raw_path=bundle.raw_path,
+                                                original_name=bundle.original_name,
+                                                content_hash=bundle.hash,
+                                                expected_size=bundle.size,
+                                                local_path=bundle.path,
+                                                objects=object_records,
+                                            )
+                                            preview.asset_inventory_indexed_bundles += 1
+                                            preview.asset_inventory_indexed_objects += object_count
+                                        except Exception as inventory_exc:
+                                            preview.asset_inventory_failures += 1
+                                            _emit_log(
+                                                callbacks,
+                                                "warn",
+                                                f"[ASSET INVENTORY] Could not index {bundle.name}: "
+                                                f"{type(inventory_exc).__name__}: {inventory_exc}",
+                                            )
                                     except Exception as exc:
                                         preview.content_scan_failures += 1
                                         _emit_log(
