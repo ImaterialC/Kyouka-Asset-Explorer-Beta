@@ -179,7 +179,7 @@ class MetadataAssetLinkTests(unittest.TestCase):
 
         self.assertEqual(
             plan.search_queries,
-            ("1001012", "100101", "500040", "100101201", "100111"),
+            ("1001012", "100101", "100111", "500040", "100101201"),
         )
         self.assertIn("character-story requirement Unit ID", plan.explanation)
 
