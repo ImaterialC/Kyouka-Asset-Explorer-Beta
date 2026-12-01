@@ -9,6 +9,36 @@ from ..protocols import File
 T = TypeVar("T", bound=File)
 
 
+def parse_exclude_terms(except_filter: str) -> tuple[str, ...]:
+    """Parse comma-separated exclusion keywords as case-insensitive plain text."""
+    terms: list[str] = []
+    seen: set[str] = set()
+    for raw_term in (except_filter or "").split(","):
+        term = raw_term.strip().casefold()
+        if term and term not in seen:
+            terms.append(term)
+            seen.add(term)
+    return tuple(terms)
+
+
+def exclude_files_by_terms(
+    files: list[T], terms: tuple[str, ...]
+) -> tuple[list[T], int]:
+    """Return downloadable files whose names contain none of the exclusion terms."""
+    if not terms:
+        return list(files), 0
+
+    included: list[T] = []
+    excluded_count = 0
+    for file in files:
+        name = str(getattr(file, "name", "")).casefold()
+        if any(term in name for term in terms):
+            excluded_count += 1
+        else:
+            included.append(file)
+    return included, excluded_count
+
+
 def compile_filter(pattern: str, *, literal: bool = False) -> re.Pattern[str] | None:
     """Compile a user filter pattern safely, supporting literal or regex mode."""
     if not pattern:
