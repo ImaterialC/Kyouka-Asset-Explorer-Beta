@@ -3727,6 +3727,9 @@ class KyoukaAssetExplorerApp:
         preview_settings = self._settings_for_current_target()
 
         self.download_sections.select(3)
+        self._last_preview = None
+        self._last_preview_key = None
+        self._update_download_action_summary()
         for item_id in self.preview_tree.get_children():
             self.preview_tree.delete(item_id)
         self.preview_summary_var.set("Resolving every matching target for the current filters...")
