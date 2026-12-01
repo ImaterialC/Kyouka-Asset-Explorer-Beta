@@ -409,6 +409,10 @@ class Dataminer:
                                         local_is_current = False
                                 if content is None and local_is_current:
                                     try:
+                                        _emit_stage(
+                                            callbacks,
+                                            f"Inspecting cached bundle content: {bundle.name}",
+                                        )
                                         content = bundle.inspect_content()
                                         content_index.store(
                                             bundle.hash,
@@ -416,6 +420,7 @@ class Dataminer:
                                             bundle.raw_path,
                                             bundle.name,
                                             content,
+                                            persist=False,
                                         )
                                         preview.indexed_local_bundles += 1
                                     except Exception as exc:
@@ -453,6 +458,16 @@ class Dataminer:
                         callbacks,
                         "warn",
                         f"[WARN] Failed to read manifest {manifest.name}: {exc}",
+                    )
+            if content_index is not None and content_index.dirty:
+                try:
+                    content_index.save()
+                except OSError as exc:
+                    preview.content_scan_failures += 1
+                    _emit_log(
+                        callbacks,
+                        "warn",
+                        f"[CONTENT INDEX] Could not save the local bundle index: {exc}",
                     )
         finally:
             dl.close()
@@ -891,16 +906,28 @@ class Dataminer:
                 settings.resolve_output_dir() / ".kyouka_bundle_index.json"
             )
             content_ready: list[tuple[str, AssetBundle | SoundFile | MovieFile]] = []
+            scan_targets = [
+                item for kind, item in ready_targets
+                if kind == "asset_bundle" and isinstance(item, AssetBundle)
+            ]
+            scan_total = len(scan_targets)
+            scan_done = 0
             for kind, item in ready_targets:
                 if kind != "asset_bundle" or not isinstance(item, AssetBundle):
                     content_ready.append((kind, item))
                     continue
                 content = content_index.lookup(item.hash, item.size, item.raw_path)
                 if content is None:
+                    scan_done += 1
+                    _emit_stage(
+                        callbacks,
+                        f"Inspecting downloaded bundle contents ({scan_done}/{scan_total}): {item.name}",
+                    )
                     try:
                         content = item.inspect_content()
                         content_index.store(
-                            item.hash, item.size, item.raw_path, item.name, content
+                            item.hash, item.size, item.raw_path, item.name, content,
+                            persist=False,
                         )
                         summary.content_indexed_bundles += 1
                     except Exception as exc:
@@ -936,6 +963,25 @@ class Dataminer:
                         f"[CONTENT INDEX] {item.name}: no objects for profile "
                         f"'{content_profile}'; "
                         f"{'new download removed' if was_downloaded_now else 'existing local file kept'}.",
+                    )
+                if scan_total:
+                    _emit_progress(
+                        callbacks,
+                        "content_index",
+                        scan_done,
+                        scan_total,
+                        item.name,
+                        summary,
+                    )
+            if content_index.dirty:
+                try:
+                    content_index.save()
+                except OSError as exc:
+                    summary.content_scan_failures += 1
+                    _emit_log(
+                        callbacks,
+                        "warn",
+                        f"[CONTENT INDEX] Could not save the local bundle index: {exc}",
                     )
             ready_targets = content_ready
 
