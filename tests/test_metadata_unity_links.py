@@ -70,6 +70,71 @@ class MetadataUnityLinkTests(unittest.TestCase):
         )
         self.assertIn("skill_action_records[0].description", references[2].field_path)
 
+    def test_skill_override_list_keeps_each_override_record_key(self) -> None:
+        result = SimpleNamespace(
+            table_name="unit_skill_data → skill_data → skill_action",
+            key="unit_id=100101; slot=1; skill_id=123456",
+            title="Skill",
+            values={
+                "unit_skill_data_rf": [
+                    {"skill_id": 123456, "min_lv": 2, "max_lv": 10, "description": "強化スキル"},
+                    {"skill_id": 123457, "min_lv": 11, "max_lv": 99, "description": "上位スキル"},
+                ],
+            },
+        )
+
+        references = collect_metadata_japanese_texts(result)
+
+        self.assertEqual(
+            [(item.source_table, item.record_key, item.source_text) for item in references],
+            [
+                ("unit_skill_data_rf", "skill_id=123456; min_lv=2; max_lv=10", "強化スキル"),
+                ("unit_skill_data_rf", "skill_id=123457; min_lv=11; max_lv=99", "上位スキル"),
+            ],
+        )
+
+    def test_text_only_db_record_can_match_local_unity_without_an_identifier(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            inventory = AssetInventory(root / INVENTORY_FILENAME)
+            inventory.index_bundle(
+                truth_version=779,
+                manifest_name="storydata2_assetmanifest",
+                raw_path="a/storydata/assetbundle/storydata_text_only.unity3d",
+                original_name="storydata_text_only.unity3d",
+                content_hash="story-hash",
+                expected_size=100,
+                local_path=root / "storydata_text_only.unity3d",
+                objects=[
+                    UnityObjectRecord(
+                        41,
+                        "TextAsset",
+                        "dialogue_label",
+                        japanese_texts=(UnityTextField("m_Script", "識別子のない台詞"),),
+                    )
+                ],
+            )
+            miner = Dataminer.__new__(Dataminer)
+            miner._settings = RuntimeSettings(output_dir=str(root), version=779)
+            miner._version = 779
+            result = SimpleNamespace(
+                table_name="future_dialogue_table",
+                key="",
+                title="Text-only dialogue row",
+                values={"description": "識別子のない台詞"},
+                derived={},
+            )
+
+            with patch.object(Dataminer, "find_cdn_asset_queries") as find_cdn:
+                report = miner.cross_reference_metadata_with_indexed_unity_text(result)
+
+            find_cdn.assert_not_called()
+            self.assertTrue(report["cdn_lookup_skipped"])
+            self.assertEqual(report["cdn_candidate_count"], 0)
+            self.assertEqual(report["exact_text_match_count"], 1)
+            self.assertEqual(report["links"][0]["evidence_level"], "exact_text_match")
+            self.assertEqual(report["links"][0]["unity_text_matches"][0]["path_id"], 41)
+
     def test_builds_combined_exact_text_and_identifier_evidence_without_overclaiming(self) -> None:
         references = (
             MetadataJapaneseTextReference(
