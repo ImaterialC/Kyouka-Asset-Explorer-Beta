@@ -3225,26 +3225,46 @@ class KyoukaAssetExplorerApp:
                 }
                 return summary, refreshed
 
+            def _report_window_open() -> bool:
+                try:
+                    return bool(win.winfo_exists())
+                except tk.TclError:
+                    return False
+
             def _done(
                 outcome: tuple[DatamineSummary, dict[str, Any] | None]
             ) -> None:
                 summary, refreshed = outcome
                 self._on_pipeline_finished(summary)
                 if refreshed is None:
-                    status_var.set("Bundle inspection cancelled; the current evidence report is unchanged.")
-                    _update_inspect_button()
+                    if _report_window_open():
+                        status_var.set(
+                            "Bundle inspection cancelled; the current evidence report is unchanged."
+                        )
+                        _update_inspect_button()
+                    else:
+                        self.stage_var.set("Selected bundle inspection was cancelled.")
                     return
-                win.destroy()
-                self._show_metadata_unity_cross_reference(refreshed, metadata_result)
+                if _report_window_open():
+                    win.destroy()
+                    self._show_metadata_unity_cross_reference(refreshed, metadata_result)
+                else:
+                    self.stage_var.set(
+                        "Selected AssetBundle inspection completed. Select the same Master DB record "
+                        "and rerun Cross-check DB ↔ Unity Text to view the refreshed evidence."
+                    )
 
             def _error(exc: Exception) -> None:
-                status_var.set(f"Bundle inspection failed: {type(exc).__name__}: {exc}")
-                _update_inspect_button()
-                messagebox.showerror(
-                    "Selected Bundle Inspection Failed",
-                    str(exc),
-                    parent=win,
-                )
+                if _report_window_open():
+                    status_var.set(f"Bundle inspection failed: {type(exc).__name__}: {exc}")
+                    _update_inspect_button()
+                    messagebox.showerror(
+                        "Selected Bundle Inspection Failed",
+                        str(exc),
+                        parent=win,
+                    )
+                else:
+                    self.stage_var.set(f"Selected bundle inspection failed: {type(exc).__name__}: {exc}")
 
             self._run_in_background(
                 _task,
