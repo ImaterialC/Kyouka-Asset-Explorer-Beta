@@ -2738,7 +2738,7 @@ class KyoukaAssetExplorerApp:
                         "[ASSET INVENTORY] Local object search failed: "
                         f"{type(exc).__name__}: {exc}",
                     )
-            return list(combined.values()), indexed_objects
+            return matches, indexed_objects
 
         def _done(
             result_pair: tuple[
