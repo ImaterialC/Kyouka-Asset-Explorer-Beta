@@ -12,6 +12,7 @@ from . import version_finder
 from .asset_bundle import AssetBundle
 from .config import Config, DownloadMode, RuntimeSettings
 from .cysp2skel import Cysp2Skel
+from .db_updater import DatabaseUpdater, MASTER_DB_PATH
 from .downloader import DownloadCancelledError, RobustDownloader
 from .files import MovieFile, SoundFile
 from .files.file_container import (
@@ -23,7 +24,6 @@ from .manifests import AssetManifest, Manifest, MovieManifest, SoundManifest
 from .mdb import MDB
 
 FAILED_TASKS_PATH = Path("failed_tasks.json")
-MDB_URL = "https://github.com/lskyset/nozomi-cb-data/raw/main/master.db"
 
 
 @dataclass
@@ -151,18 +151,33 @@ class Dataminer:
         self._settings = value
 
     @staticmethod
+    def reset_database_cache() -> None:
+        """Close cached SQLite state so an activated database can be reopened safely."""
+        if Dataminer._mdb is not None:
+            Dataminer._mdb.close()
+        Dataminer._mdb = None
+        Dataminer._cysp2skel = None
+        Dataminer._cysp_base_dir = None
+        Cysp2Skel._unit_class_data = None
+
+    @staticmethod
     def download_mdb(
         mdb_name: str = "master.db",
         *,
         on_log: Callable[[str, str], None] | None = None,
+        force: bool = False,
     ) -> str:
-        dest = Path(mdb_name)
-        dl = RobustDownloader(on_log=on_log)
-        try:
-            dl.download(MDB_URL, dest, mode=DownloadMode.SKIP_ANY)
-        finally:
-            dl.close()
-        return str(dest)
+        # Keep the historical no-argument API, but store the canonical DB beside
+        # the application rather than inside the selected asset-download folder.
+        dest = MASTER_DB_PATH if mdb_name == "master.db" else Path(mdb_name)
+        updater = DatabaseUpdater(dest)
+        installed = updater.ensure_latest(
+            on_log=on_log,
+            legacy_candidates=(Path.cwd() / "master.db",),
+            force=force,
+        )
+        Dataminer.reset_database_cache()
+        return str(installed)
 
     @staticmethod
     def disable_multiprocessing() -> None:
@@ -175,10 +190,15 @@ class Dataminer:
     @property
     def mdb(self) -> MDB:
         if Dataminer._mdb is None:
-            mdb_path = self._settings.resolve_output_dir() / "master.db"
-            if not mdb_path.exists() and Path("master.db").exists():
-                mdb_path = Path("master.db")
-            Dataminer._mdb = MDB(Dataminer.download_mdb(str(mdb_path)))
+            output_legacy_db = self._settings.resolve_output_dir() / "master.db"
+            legacy_candidates = (
+                output_legacy_db,
+                Path.cwd() / "master.db",
+            )
+            db_path = DatabaseUpdater(MASTER_DB_PATH).ensure_latest(
+                legacy_candidates=legacy_candidates,
+            )
+            Dataminer._mdb = MDB(db_path)
         return Dataminer._mdb
 
     @property
