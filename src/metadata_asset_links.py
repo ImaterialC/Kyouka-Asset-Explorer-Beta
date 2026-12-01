@@ -85,53 +85,116 @@ def _related_unit_search_ids(result: Any, unit_id: str) -> tuple[tuple[str, ...]
     return tuple(candidates), tuple(notes)
 
 def build_metadata_search_plan(result: Any) -> MetadataAssetSearchPlan:
-    """Create an identifier-only CDN search plan from a selected master.db row."""
-    table = str(getattr(result, 'table_name', '')).casefold()
-    values = dict(getattr(result, 'values', {}) or {})
+    """Create a DB-backed, identifier-only CDN search plan from a selected row."""
+    table = str(getattr(result, "table_name", "")).casefold()
+    values = dict(getattr(result, "values", {}) or {})
 
-    if table in {'unit_comments', 'room_unit_comments', 'room_unit_comment', 'unit_profile', 'unit_data'}:
-        unit_id = _nonempty_identifier(values, ('unit_id',))
+    if table in {
+        "unit_comments",
+        "room_unit_comments",
+        "room_unit_comment",
+        "unit_profile",
+        "unit_data",
+    }:
+        unit_id = _nonempty_identifier(values, ("unit_id",))
         if unit_id:
             aliases, alias_notes = _related_unit_search_ids(result, unit_id)
-            if table == 'unit_comments':
-                entity_label = f'Homescreen dialogue · Unit {unit_id}'
+            if table == "unit_comments":
+                entity_label = f"Homescreen dialogue · Unit {unit_id}"
                 intro = (
-                    f'The known homescreen voice filename convention is vo_cmn_{unit_id}; '
-                    'the dialogue text itself is already stored in master.db.'
+                    f"The known homescreen voice filename convention is vo_cmn_{unit_id}; "
+                    "the dialogue text itself is already stored in master.db."
                 )
-            elif table in {'room_unit_comments', 'room_unit_comment'}:
-                entity_label = f'Guildhouse dialogue · Unit {unit_id}'
-                intro = f'The known Guildhouse voice filename convention is vo_room_{unit_id}.'
-            elif table == 'unit_profile':
-                entity_label = f'Character profile · Unit {unit_id}'
-                intro = 'Search the character, background, and My Page still references linked by master.db.'
+            elif table in {"room_unit_comments", "room_unit_comment"}:
+                entity_label = f"Guildhouse dialogue · Unit {unit_id}"
+                intro = f"The known Guildhouse voice filename convention is vo_room_{unit_id}."
+            elif table == "unit_profile":
+                entity_label = f"Character profile · Unit {unit_id}"
+                intro = "Search the character, background, and My Page still references linked by master.db."
             else:
-                entity_label = f'Character assets · Unit {unit_id}'
-                intro = 'Search the character, background, and My Page still references linked by master.db.'
-            detail = (' Related DB-backed IDs also searched: ' + '; '.join(alias_notes) + '.') if alias_notes else ''
+                entity_label = f"Character assets · Unit {unit_id}"
+                intro = "Search the character, background, and My Page references linked by master.db."
+            detail = (
+                " Related DB-backed IDs also searched: " + "; ".join(alias_notes) + "."
+                if alias_notes
+                else ""
+            )
             return MetadataAssetSearchPlan(
                 unit_id, entity_label, intro + detail, aliases
             )
 
-    if 'story' in table:
-        identifier = _nonempty_identifier(values, ('story_id',))
-        label = f'Story ID {identifier}' if identifier else 'Story metadata'
-    elif 'skill' in table:
-        identifier = _nonempty_identifier(values, ('skill_id', 'action_id'))
-        label = f'Skill/action ID {identifier}' if identifier else 'Skill metadata'
+    if table == "unit_skill_data → skill_data → skill_action":
+        unit_data = dict(values.get("unit_data") or {})
+        active_skill = dict(values.get("active_skill_data") or {})
+        base_skill = dict(values.get("base_skill_data") or {})
+        action_records = values.get("skill_action_records") or ()
+
+        unit_id = _nonempty_identifier(unit_data, ("unit_id",))
+        prefab_ids = [
+            _nonempty_identifier(unit_data, (column,))
+            for column in ("prefab_id", "prefab_id_battle")
+        ]
+        skill_ids = [
+            _nonempty_identifier(active_skill, ("skill_id",)),
+            _nonempty_identifier(base_skill, ("skill_id",)),
+        ]
+        action_ids = [
+            _nonempty_identifier(dict(action or {}), ("action_id",))
+            for action in action_records
+        ]
+        ordered_ids = tuple(
+            dict.fromkeys(
+                value for value in (*prefab_ids, *skill_ids, *action_ids)
+                if value and value != unit_id
+            )
+        )
+        primary = unit_id or next(iter(ordered_ids), "")
+        alternates = tuple(value for value in ordered_ids if value != primary)
+        if primary:
+            title = str(getattr(result, "title", "") or "Unit skill").strip()
+            label = f"{title} · Unit {unit_id}" if unit_id else f"{title} · Skill {primary}"
+            explanation = (
+                "Search CDN manifests for this skill's owning Unit ID and database-linked "
+                "prefab, skill, and action IDs. These are filename candidates, not proof "
+                "that a bundle contains the skill definition."
+            )
+            return MetadataAssetSearchPlan(
+                primary, label, explanation, alternates
+            )
+
+    if "story" in table:
+        identifier = _nonempty_identifier(values, ("story_id",))
+        label = f"Story ID {identifier}" if identifier else "Story metadata"
+    elif "skill" in table:
+        identifier = _nonempty_identifier(values, ("skill_id", "action_id"))
+        label = f"Skill/action ID {identifier}" if identifier else "Skill metadata"
     else:
         identifier = _nonempty_identifier(
-            values, ('unit_id', 'story_id', 'skill_id', 'action_id', 'comment_id', 'enemy_id', 'id')
+            values,
+            (
+                "unit_id",
+                "story_id",
+                "skill_id",
+                "action_id",
+                "comment_id",
+                "enemy_id",
+                "group_unit_id",
+                "group_id",
+                "voice_id",
+                "id",
+            ),
         )
-        label = f'{table or "Metadata"} · {identifier}' if identifier else 'Metadata row'
+        label = f"{table or 'Metadata'} · {identifier}" if identifier else "Metadata row"
     if not identifier:
         raise ValueError(
-            'The selected row has no supported Unit, Story, Skill, Action, Comment, or Enemy ID.'
+            "The selected row has no supported Unit, Story, Skill, Action, Comment, "
+            "Enemy, or Voice Group ID."
         )
     return MetadataAssetSearchPlan(
-        identifier, label,
-        f'Search actual CDN manifest filenames for identifier {identifier}. '
-        'Matches are candidates; review names and sizes before downloading.'
+        identifier,
+        label,
+        f"Search actual CDN manifest filenames for identifier {identifier}. "
+        "Matches are candidates; review names and sizes before downloading.",
     )
 
 def iter_manifest_asset_matches(manifests: Iterable[Any], query: str, *, limit: int = 500) -> list[MetadataAssetMatch]:
