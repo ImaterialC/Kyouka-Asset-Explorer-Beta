@@ -73,6 +73,28 @@ class MetadataAssetLinkTests(unittest.TestCase):
         self.assertEqual(plan.search_queries, ('905801', '105801'))
         self.assertIn('105801', plan.explanation)
 
+    def test_homescreen_plan_includes_database_linked_background_and_my_page_stills(self) -> None:
+        result = SimpleNamespace(
+            table_name='unit_comments',
+            values={'unit_id': 100101},
+            derived={
+                'Related unit data for CDN search': {
+                    'unit_id': 100101, 'prefab_id': 100101, 'prefab_id_battle': 0
+                },
+                'Related homepage background for CDN search': {
+                    'unit_id': 100101, 'bg_name': 'Guildhouse', 'bg_id': 500040
+                },
+                'My Page still assets for CDN search': [
+                    {'story_id': 1001001, 'still_id': 100100101, 'my_page_flag': 1, 'unit_id_1': 100111}
+                ],
+            },
+        )
+        plan = build_metadata_search_plan(result)
+        self.assertEqual(plan.search_queries, ('100101', '500040', '100100101', '100111'))
+        self.assertIn('homepage background bg_id=500040', plan.explanation)
+        self.assertIn('My Page still ID(s): 100100101', plan.explanation)
+        self.assertIn('My Page still character ID(s): 100111', plan.explanation)
+
     def test_unit_data_search_uses_prefab_aliases(self) -> None:
         result = SimpleNamespace(
             table_name='unit_data',
