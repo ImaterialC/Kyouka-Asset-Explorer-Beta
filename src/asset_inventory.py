@@ -5,11 +5,21 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterable
+from typing import Iterable, Iterator
+
+from .translation_export import build_translation_entry, contains_japanese_text
 
 
 INVENTORY_FILENAME = ".kyouka_asset_inventory.sqlite3"
-INVENTORY_SCHEMA_VERSION = 1
+INVENTORY_SCHEMA_VERSION = 2
+
+
+@dataclass(frozen=True)
+class UnityTextField:
+    """One Japanese-bearing scalar string and its serialized field location."""
+
+    field_path: str
+    source_text: str
 
 
 @dataclass(frozen=True)
@@ -21,12 +31,17 @@ class UnityObjectRecord:
     object_name: str = ""
     container: str = ""
     name_error: str = ""
+    script_name: str = ""
+    script_namespace: str = ""
+    script_assembly: str = ""
+    japanese_texts: tuple[UnityTextField | dict[str, object], ...] = ()
 
 
 @dataclass(frozen=True)
 class AssetInventoryStats:
     bundle_count: int
     object_count: int
+    japanese_text_count: int = 0
 
 
 class AssetInventory:
@@ -91,21 +106,81 @@ class AssetInventory:
                     object_name TEXT NOT NULL DEFAULT '',
                     container TEXT NOT NULL DEFAULT '',
                     name_error TEXT NOT NULL DEFAULT '',
+                    script_name TEXT NOT NULL DEFAULT '',
+                    script_namespace TEXT NOT NULL DEFAULT '',
+                    script_assembly TEXT NOT NULL DEFAULT '',
                     UNIQUE (bundle_id, path_id, object_type)
+                );
+
+                CREATE TABLE IF NOT EXISTS unity_object_texts (
+                    text_id INTEGER PRIMARY KEY,
+                    object_id INTEGER NOT NULL
+                        REFERENCES unity_objects(object_id) ON DELETE CASCADE,
+                    field_path TEXT NOT NULL,
+                    source_text TEXT NOT NULL,
+                    UNIQUE (object_id, field_path, source_text)
                 );
 
                 CREATE INDEX IF NOT EXISTS idx_unity_objects_name
                     ON unity_objects(object_name COLLATE NOCASE);
                 CREATE INDEX IF NOT EXISTS idx_unity_objects_type
                     ON unity_objects(object_type);
+                CREATE INDEX IF NOT EXISTS idx_unity_objects_script
+                    ON unity_objects(script_name COLLATE NOCASE);
+                CREATE INDEX IF NOT EXISTS idx_unity_object_texts_object
+                    ON unity_object_texts(object_id);
+                CREATE INDEX IF NOT EXISTS idx_unity_object_texts_source
+                    ON unity_object_texts(source_text);
                 CREATE INDEX IF NOT EXISTS idx_bundles_raw_path
                     ON bundles(raw_path);
                 """
             )
+            # Upgrade pre-existing local inventories without discarding object rows.
+            object_columns = {
+                str(row[1])
+                for row in connection.execute("PRAGMA table_info(unity_objects)")
+            }
+            for column_name, declaration in (
+                ("script_name", "TEXT NOT NULL DEFAULT ''"),
+                ("script_namespace", "TEXT NOT NULL DEFAULT ''"),
+                ("script_assembly", "TEXT NOT NULL DEFAULT ''"),
+            ):
+                if column_name not in object_columns:
+                    connection.execute(
+                        f"ALTER TABLE unity_objects ADD COLUMN {column_name} {declaration}"
+                    )
+
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS unity_object_texts (
+                    text_id INTEGER PRIMARY KEY,
+                    object_id INTEGER NOT NULL
+                        REFERENCES unity_objects(object_id) ON DELETE CASCADE,
+                    field_path TEXT NOT NULL,
+                    source_text TEXT NOT NULL,
+                    UNIQUE (object_id, field_path, source_text)
+                )
+                """
+            )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_unity_objects_script "
+                "ON unity_objects(script_name COLLATE NOCASE)"
+            )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_unity_object_texts_object "
+                "ON unity_object_texts(object_id)"
+            )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_unity_object_texts_source "
+                "ON unity_object_texts(source_text)"
+            )
+
             connection.execute(f"PRAGMA user_version = {INVENTORY_SCHEMA_VERSION}")
 
     @staticmethod
-    def _record_values(record: UnityObjectRecord | dict[str, object]) -> tuple:
+    def _record_values(
+        record: UnityObjectRecord | dict[str, object]
+    ) -> tuple:
         if isinstance(record, UnityObjectRecord):
             values = (
                 record.path_id,
@@ -113,6 +188,9 @@ class AssetInventory:
                 record.object_name,
                 record.container,
                 record.name_error,
+                record.script_name,
+                record.script_namespace,
+                record.script_assembly,
             )
         else:
             values = (
@@ -121,6 +199,9 @@ class AssetInventory:
                 record.get("object_name", ""),
                 record.get("container", ""),
                 record.get("name_error", ""),
+                record.get("script_name", ""),
+                record.get("script_namespace", ""),
+                record.get("script_assembly", ""),
             )
 
         try:
@@ -136,7 +217,46 @@ class AssetInventory:
             str(values[2] or ""),
             str(values[3] or ""),
             str(values[4] or ""),
+            str(values[5] or ""),
+            str(values[6] or ""),
+            str(values[7] or ""),
         )
+
+    @staticmethod
+    def _record_texts(
+        record: UnityObjectRecord | dict[str, object],
+    ) -> tuple[tuple[str, str], ...]:
+        raw_texts = (
+            record.japanese_texts
+            if isinstance(record, UnityObjectRecord)
+            else record.get("japanese_texts", ())
+        )
+        if not isinstance(raw_texts, (list, tuple)):
+            return ()
+        output: list[tuple[str, str]] = []
+        seen: set[tuple[str, str]] = set()
+        for item in raw_texts[:500]:
+            if isinstance(item, UnityTextField):
+                field_path, source_text = item.field_path, item.source_text
+            elif isinstance(item, dict):
+                field_path = item.get("field_path", "")
+                source_text = item.get("source_text", "")
+            else:
+                continue
+            normalized_path = str(field_path or "").strip()[:600]
+            text = str(source_text or "")
+            if (
+                not normalized_path
+                or not text
+                or len(text) > 20000
+                or not contains_japanese_text(text)
+            ):
+                continue
+            key = (normalized_path, text)
+            if key not in seen:
+                seen.add(key)
+                output.append(key)
+        return tuple(output)
 
     def index_bundle(
         self,
