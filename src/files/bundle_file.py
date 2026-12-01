@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, Callable
 from src.story_deserializer import deserialize_story
 
 from ..config import BundleType, Config, RuntimeSettings
+from ..bundle_content_index import BundleContentProfile, classify_text_asset_name
 from ..protocols import Extractable
 
 if TYPE_CHECKING:
@@ -77,9 +78,48 @@ class BundleFile(Extractable):
             self._object = None
         return self._data
 
+    def _resolved_asset_name(self) -> str:
+        """Read the Unity object's internal name once, even before output naming."""
+        if self._asset_name is None and self.data is not None:
+            raw_name = getattr(self.data, "m_Name", None)
+            self._asset_name = (
+                _sanitize_filename(str(raw_name))
+                if raw_name
+                else f"unnamed_{self._path_id}"
+            )
+        return self._asset_name or f"unnamed_{self._path_id}"
+
     @property
     def is_storydata(self) -> bool:
-        return self.is_text and "storydata" in (self._asset_name or "").lower()
+        return (
+            self.is_text
+            and classify_text_asset_name(self._resolved_asset_name())
+            == BundleContentProfile.STORY_ONLY.value
+        )
+
+    @property
+    def is_spine(self) -> bool:
+        return (
+            self.is_text
+            and classify_text_asset_name(self._resolved_asset_name())
+            == BundleContentProfile.SPINE_ONLY.value
+        )
+
+    def matches_content_profile(self, profile: str = BundleContentProfile.ALL.value) -> bool:
+        value = profile.value if isinstance(profile, BundleContentProfile) else str(profile)
+        if value == BundleContentProfile.ALL.value:
+            return True
+        if value == BundleContentProfile.TEXT_AND_STORY.value:
+            return self.is_text and not self.is_spine
+        if value == BundleContentProfile.STORY_ONLY.value:
+            return self.is_storydata
+        if value == BundleContentProfile.TEXT_ONLY.value:
+            return self.is_text and not self.is_storydata and not self.is_spine
+        if value == BundleContentProfile.IMAGES_ONLY.value:
+            return self.is_image
+        if value == BundleContentProfile.SPINE_ONLY.value:
+            return self.is_spine
+        raise ValueError(f"Unknown AssetBundle content profile: {profile}")
 
     @property
     def extention(self) -> str:
@@ -96,15 +136,7 @@ class BundleFile(Extractable):
 
     @property
     def name(self) -> str:
-        if self._asset_name is None and self.data is not None:
-            raw_name = getattr(self.data, "m_Name", None)
-            self._asset_name = (
-                _sanitize_filename(str(raw_name))
-                if raw_name
-                else f"unnamed_{self._path_id}"
-            )
-        base = self._asset_name or f"unnamed_{self._path_id}"
-        return base + self.extention
+        return self._resolved_asset_name() + self.extention
 
     @property
     def size(self) -> int:
@@ -136,6 +168,8 @@ class BundleFile(Extractable):
             return settings.convert_images
         if self.is_storydata:
             return settings.convert_storydata
+        if self.is_spine:
+            return settings.convert_spine
         if self.is_text:
             return settings.convert_text
         return False
@@ -206,7 +240,7 @@ class BundleFile(Extractable):
         assert self.script is not None
         tmp_path = target_path.with_name(f".{target_path.name}.tmp")
         try:
-            if "storydata" in self.name.lower():
+            if self.is_storydata:
                 parsed = deserialize_story(self.script)
                 with tmp_path.open("w", encoding="utf-8") as f:
                     json.dump(parsed, f, indent=4, ensure_ascii=False)
