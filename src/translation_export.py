@@ -9,8 +9,8 @@ from typing import Any
 # Covers Hiragana, Katakana, common CJK ideographs, compatibility ideographs,
 # supplementary CJK ideographs, and half-width Katakana.
 _JAPANESE_TEXT_RE = re.compile(
-    r"[\\u3040-\\u30ff\\u3400-\\u4dbf\\u4e00-\\u9fff"
-    r"\\uf900-\\ufaff\\U00020000-\\U0002fa1f\\uff66-\\uff9d]"
+    r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff"
+    r"\uf900-\ufaff\U00020000-\U0002fa1f\uff66-\uff9d]"
 )
 JAPANESE_TEXT_GLOB = "*[ぁ-ヿ㐀-鿿豈-﫿𠀀-𯿿ｦ-ﾟ]*"
 
@@ -59,7 +59,7 @@ def build_translation_entry(
     context: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Create a stable, translation-ready entry with source provenance."""
-    identity = "\\x1f".join(
+    identity = "|".join(
         (source_table, record_key, field_path, source_text)
     )
     entry_id = hashlib.sha256(identity.encode("utf-8")).hexdigest()
