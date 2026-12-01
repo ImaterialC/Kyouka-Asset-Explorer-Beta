@@ -42,8 +42,9 @@ from .dataminer import (
     Dataminer,
     DatamineSummary,
 )
+from .db_updater import DatabaseUpdater, MASTER_DB_PATH
 from .metadata_asset_links import MetadataAssetMatch, build_metadata_search_plan
-from .preset_resolver import resolve_preset_targets
+from .preset_resolver import build_exact_target_filters, resolve_preset_targets
 from .metadata_catalog import (
     CATEGORY_TABLES,
     MetadataAudit,
@@ -136,6 +137,7 @@ class KyoukaAssetExplorerApp:
         self._busy: bool = False
         self._last_preview: DataminePreview | None = None
         self._last_preview_key: tuple[Any, ...] | None = None
+        self._exact_target_requires_all_content = False
         self._loaded_manifests: list[Any] = []
         self._local_paths: list[Path] = []
         self._support_dialog: SupportAuthorDialog | None = None
@@ -145,6 +147,7 @@ class KyoukaAssetExplorerApp:
         self._build_layout()
         self._sync_settings_to_widgets()
         self._refresh_tool_badges()
+        self._refresh_master_db_status()
         self._refresh_failed_table()
         self._populate_glossary_table("")
 
@@ -655,6 +658,10 @@ class KyoukaAssetExplorerApp:
             badge_row, text="UsmToolkit", padx=8, pady=2, font=("Segoe UI", 8, "bold")
         )
         self.badge_usm.pack(side="left", padx=3)
+        self.badge_usm.configure(cursor="hand2")
+        self.badge_usm.bind(
+            "<Button-1>", lambda _event: self._open_usmtoolkit_repository()
+        )
 
         ver_row = ttk.Frame(right_box, style="Card.TFrame")
         ver_row.pack(anchor="e", pady=(6, 0))
@@ -1751,6 +1758,7 @@ class KyoukaAssetExplorerApp:
             except_filter,
             self.settings.asset_content_profile,
             self.settings.skip_unindexed_content_bundles,
+            self._exact_target_requires_all_content,
             str(self.settings.resolve_output_dir()),
             self.settings.version,
         )
@@ -1834,8 +1842,37 @@ class KyoukaAssetExplorerApp:
             justify="left",
         ).grid(row=0, column=0, columnspan=5, sticky="w", pady=(0, 8))
 
+        db_source_bar = ttk.Frame(intro, style="Card.TFrame")
+        db_source_bar.grid(row=1, column=0, columnspan=5, sticky="ew", pady=(0, 8))
+        db_source_bar.columnconfigure(0, weight=1)
+        self.master_db_status_var = tk.StringVar(
+            value="Master DB: Not bundled — checking local availability..."
+        )
+        ttk.Label(
+            db_source_bar,
+            textvariable=self.master_db_status_var,
+            style="Card.TLabel",
+        ).grid(row=0, column=0, sticky="w", padx=(0, 8))
+        self.btn_master_db_update = ttk.Button(
+            db_source_bar,
+            text="Check / Download Latest",
+            command=self._start_master_db_update,
+        )
+        self.btn_master_db_update.grid(row=0, column=1, padx=(0, 6))
+        ttk.Button(
+            db_source_bar,
+            text="Robo Ninon Site ↗",
+            command=self._open_roboninon_site,
+        ).grid(row=0, column=2)
+        ttk.Label(
+            db_source_bar,
+            text="This app uses Robo Ninon's database endpoint; visit the site for its other tools and resources.",
+            style="Muted.TLabel",
+            wraplength=900,
+        ).grid(row=1, column=0, columnspan=3, sticky="w", pady=(4, 0))
+
         ttk.Label(intro, text="Category:", style="Card.TLabel").grid(
-            row=1, column=0, sticky="w", padx=(0, 6)
+            row=2, column=0, sticky="w", padx=(0, 6)
         )
         self.metadata_category_var = tk.StringVar(value="All metadata categories")
         self.metadata_category_combo = ttk.Combobox(
@@ -1845,24 +1882,24 @@ class KyoukaAssetExplorerApp:
             values=list(CATEGORY_TABLES),
             width=38,
         )
-        self.metadata_category_combo.grid(row=1, column=1, sticky="ew", padx=(0, 8))
+        self.metadata_category_combo.grid(row=2, column=1, sticky="ew", padx=(0, 8))
 
         ttk.Label(intro, text="ID / Japanese / English text:", style="Card.TLabel").grid(
-            row=2, column=0, sticky="w", padx=(0, 6), pady=(8, 0)
+            row=3, column=0, sticky="w", padx=(0, 6), pady=(8, 0)
         )
         self.metadata_query_var = tk.StringVar()
         self.metadata_query_entry = ttk.Entry(
             intro, textvariable=self.metadata_query_var
         )
         self.metadata_query_entry.grid(
-            row=2, column=1, sticky="ew", padx=(0, 8), pady=(8, 0)
+            row=3, column=1, sticky="ew", padx=(0, 8), pady=(8, 0)
         )
         self.metadata_query_entry.bind(
             "<Return>", lambda _event: self._start_metadata_search()
         )
 
         actions = ttk.Frame(intro, style="Card.TFrame")
-        actions.grid(row=1, column=2, rowspan=2, sticky="e")
+        actions.grid(row=2, column=2, rowspan=2, sticky="e")
         self.btn_metadata_search = ttk.Button(
             actions,
             text="Search Metadata",
@@ -1901,10 +1938,10 @@ class KyoukaAssetExplorerApp:
             style="Muted.TLabel",
             wraplength=1050,
             justify="left",
-        ).grid(row=3, column=0, columnspan=5, sticky="w", pady=(8, 0))
+        ).grid(row=4, column=0, columnspan=5, sticky="w", pady=(8, 0))
 
         skill_level_bar = ttk.Frame(intro, style="Card.TFrame")
-        skill_level_bar.grid(row=4, column=0, columnspan=5, sticky="w", pady=(8, 0))
+        skill_level_bar.grid(row=5, column=0, columnspan=5, sticky="w", pady=(8, 0))
         ttk.Label(skill_level_bar, text="Skill Level:", style="Card.TLabel").pack(side="left")
         self.metadata_skill_level_var = tk.StringVar(value="1")
         self.metadata_skill_level_spinbox = ttk.Spinbox(
@@ -1986,6 +2023,9 @@ class KyoukaAssetExplorerApp:
         self.metadata_tree.bind(
             "<<TreeviewSelect>>", self._show_selected_metadata_record
         )
+        self.metadata_tree.bind(
+            "<Double-1>", self._on_metadata_record_double_click
+        )
         self._metadata_results: list[MetadataSearchResult] = []
 
         detail_box = ttk.LabelFrame(body, text="Complete Record", padding=8)
@@ -2016,6 +2056,74 @@ class KyoukaAssetExplorerApp:
             "whose names suggest comments or dialogue text; choose Detected comment/text fields "
             "as the search category to search those tables. All DB Tables lists the full schema."
         )
+
+    def _refresh_master_db_status(self) -> None:
+        """Report local Master DB presence separately from its remote version status."""
+        if not hasattr(self, "master_db_status_var"):
+            return
+        try:
+            if not MASTER_DB_PATH.is_file():
+                self.master_db_status_var.set(
+                    "Master DB: Missing locally — it is not bundled in this repository."
+                )
+                return
+            metadata = DatabaseUpdater().get_local_metadata()
+            version = str(metadata.get("version") or "version not recorded")
+            size_mb = MASTER_DB_PATH.stat().st_size / (1024 * 1024)
+            self.master_db_status_var.set(
+                f"Master DB: File present · recorded {version} · {size_mb:.1f} MiB "
+                "(use Check / Download Latest to validate and compare)"
+            )
+        except OSError as exc:
+            self.master_db_status_var.set(f"Master DB: Unable to inspect local file ({exc})")
+
+    def _start_master_db_update(self) -> None:
+        """Validate local Master DB and install a newer Robo Ninon version when needed."""
+        if self._busy:
+            messagebox.showinfo(
+                "Task In Progress",
+                "Wait for the current task to finish before checking the Master DB.",
+            )
+            return
+        self.master_db_status_var.set(
+            "Master DB: Checking Robo Ninon version and validating local database..."
+        )
+
+        def _task(
+            cb: DatamineCallbacks, cancel: threading.Event
+        ) -> tuple[dict[str, Any], Any, int]:
+            if cancel.is_set():
+                raise RuntimeError("Master DB check cancelled.")
+            cb.on_stage("Checking Robo Ninon's Master DB endpoint and current version...")
+            updater = DatabaseUpdater()
+            path = updater.ensure_latest(on_log=cb.on_log)
+            if cancel.is_set():
+                raise RuntimeError("Master DB check cancelled.")
+            validation = updater.validate_database_file(path)
+            if not validation.valid:
+                raise RuntimeError(f"Master DB validation failed: {validation.message}")
+            return updater.get_local_metadata(), validation, path.stat().st_size
+
+        def _done(result: tuple[dict[str, Any], Any, int]) -> None:
+            metadata, validation, size_bytes = result
+            version = str(metadata.get("version") or "unknown")
+            self.master_db_status_var.set(
+                f"Master DB: Validated and ready · {version} · "
+                f"{validation.table_count:,} tables · {size_bytes / (1024 * 1024):.1f} MiB"
+            )
+            with self._dm_lock:
+                self._dm = None
+            self.stage_var.set(f"Master DB validated and ready (version {version}).")
+            self._append_log(
+                "success",
+                f"Master DB validated: version {version}, {validation.table_count:,} tables.",
+            )
+
+        def _error(exc: Exception) -> None:
+            self._refresh_master_db_status()
+            messagebox.showerror("Master DB Check / Download Failed", str(exc))
+
+        self._run_in_background(_task, on_done=_done, on_error=_error)
 
     def _start_metadata_search(self) -> None:
         query = self.metadata_query_var.get().strip()
@@ -2132,6 +2240,17 @@ class KyoukaAssetExplorerApp:
         self._append_log("success", f"Exported {len(payload)} metadata record(s) to {target}")
         self.stage_var.set(f"Exported {len(payload)} metadata record(s).")
 
+    def _on_metadata_record_double_click(self, event: Any = None) -> str | None:
+        """Double-click a metadata row to inspect its DB-backed CDN relationships."""
+        if event is not None:
+            row = self.metadata_tree.identify_row(event.y)
+            if not row:
+                return None
+            self.metadata_tree.selection_set(row)
+            self._show_selected_metadata_record()
+        self._start_metadata_asset_search()
+        return "break"
+
     def _start_metadata_asset_search(self) -> None:
         selected = self.metadata_tree.selection()
         if not selected:
@@ -2233,8 +2352,39 @@ class KyoukaAssetExplorerApp:
 
         footer = ttk.Frame(win, style="Card.TFrame", padding=8)
         footer.grid(row=2, column=0, columnspan=2, sticky="ew", padx=12, pady=(0, 12))
-        status_var = tk.StringVar(value="Select one or more manifest entries.")
+        status_var = tk.StringVar(
+            value="Select files to download, or double-click one to prepare an exact Download target."
+        )
         ttk.Label(footer, textvariable=status_var, style="Muted.TLabel").pack(side="left")
+
+        def _use_target_index(index: int) -> None:
+            if not 0 <= index < len(matches):
+                return
+            match = matches[index]
+            if self._apply_exact_download_target(
+                match.manifest_name, match.asset_name, source="Master DB Metadata"
+            ):
+                win.destroy()
+
+        def _use_selected_target() -> None:
+            selected_ids = tree.selection()
+            if not selected_ids:
+                messagebox.showinfo(
+                    "Select a CDN Match",
+                    "Select one metadata-related CDN match first.",
+                    parent=win,
+                )
+                return
+            _use_target_index(int(selected_ids[0]))
+
+        def _on_candidate_double_click(event: Any) -> str | None:
+            row = tree.identify_row(event.y)
+            if not row:
+                return None
+            _use_target_index(int(row))
+            return "break"
+
+        tree.bind("<Double-1>", _on_candidate_double_click)
 
         def _download_selected() -> None:
             selected_ids = tree.selection()
@@ -2267,9 +2417,16 @@ class KyoukaAssetExplorerApp:
             self._run_in_background(_task, on_done=_done)
 
         ttk.Button(
-            footer, text="Download Selected CDN Files",
-            style="Primary.TButton", command=_download_selected,
+            footer,
+            text="Download Selected CDN Files",
+            style="Primary.TButton",
+            command=_download_selected,
         ).pack(side="right")
+        ttk.Button(
+            footer,
+            text="Use as Download Target",
+            command=_use_selected_target,
+        ).pack(side="right", padx=(0, 8))
 
     def _show_selected_metadata_record(self, _event: Any = None) -> None:
         selected = self.metadata_tree.selection()
@@ -2671,6 +2828,14 @@ class KyoukaAssetExplorerApp:
         _style_badge(self.badge_vgm, "Audio(vgmstream)", vgm_ok)
         _style_badge(self.badge_usm, "Video(UsmToolkit)", usm_ok)
 
+    def _open_usmtoolkit_repository(self) -> None:
+        """Open the upstream UsmToolkit source repository."""
+        webbrowser.open_new_tab("https://github.com/Rikux3/UsmToolkit")
+
+    def _open_roboninon_site(self) -> None:
+        """Open Robo Ninon's main site, beyond the database endpoint integrated here."""
+        webbrowser.open_new_tab("https://roboninon.win/")
+
     def _update_filter_scope_hint(self) -> None:
         """Refresh the File Filter explanation when the manifest scope changes."""
         if hasattr(self, "filter_scope_var"):
@@ -2701,6 +2866,11 @@ class KyoukaAssetExplorerApp:
         self._validate_filters_live()
         if getattr(self, "_applying_preset", False):
             return
+        if self._exact_target_requires_all_content:
+            self._exact_target_requires_all_content = False
+            self._last_preview = None
+            self._last_preview_key = None
+            self._update_download_action_summary()
         if not hasattr(self, "preset_tree"):
             return
         selected = self.preset_tree.selection()
@@ -2757,6 +2927,7 @@ class KyoukaAssetExplorerApp:
                 self.bundle_filter_var.set(preset["assetbundle_filter"])
                 self.file_filter_var.set(preset["file_filter"])
                 self.literal_search_var.set(False)
+                self._exact_target_requires_all_content = False
             finally:
                 self._applying_preset = False
             self._last_preview = None
@@ -2803,6 +2974,15 @@ class KyoukaAssetExplorerApp:
             self.literal_search_var.get(),
         )
 
+
+    def _settings_for_current_target(self) -> RuntimeSettings:
+        """Clone settings; exact Unity selections bypass only the saved content profile."""
+        run_settings = replace(self.settings)
+        if self._exact_target_requires_all_content:
+            run_settings.asset_content_profile = BundleContentProfile.ALL.value
+            run_settings.skip_unindexed_content_bundles = False
+        return run_settings
+
     def _update_download_action_summary(self) -> None:
         """Use the persistent action footer to summarize active filters and preview state."""
         if not hasattr(self, "action_target_summary_var"):
@@ -2829,7 +3009,11 @@ class KyoukaAssetExplorerApp:
             f"Exclude: {exclusions}  |  {mode}"
         )
 
-        profile_label = self.asset_content_profile_var.get().strip() or "all bundle content"
+        profile_label = (
+            "All supported content (one-shot exact bundle)"
+            if self._exact_target_requires_all_content
+            else (self.asset_content_profile_var.get().strip() or "all bundle content")
+        )
         current_key = self._current_preview_key(
             manifest,
             bundle,
@@ -2894,6 +3078,7 @@ class KyoukaAssetExplorerApp:
             self.btn_metadata_audit,
             self.btn_metadata_inventory,
             self.btn_metadata_comment_fields,
+            self.btn_master_db_update,
         ):
             btn.configure(state=state)
         self.asset_content_profile_combo.configure(
@@ -3044,6 +3229,7 @@ class KyoukaAssetExplorerApp:
         mf, bf, ff, literal = self._effective_filters()
         except_filter = self.except_filter_var.get().strip()
         preview_ui_key = self._current_preview_key(mf, bf, ff, literal, except_filter)
+        preview_settings = self._settings_for_current_target()
 
         def _task(cb: DatamineCallbacks, cancel: threading.Event) -> DataminePreview:
             dm = self._get_dataminer(cb, cancel)
@@ -3053,7 +3239,7 @@ class KyoukaAssetExplorerApp:
                 file_filter=ff,
                 except_filter=except_filter,
                 literal=literal,
-                settings=self.settings,
+                settings=preview_settings,
                 callbacks=cb,
                 cancel_event=cancel,
             )
@@ -3125,7 +3311,7 @@ class KyoukaAssetExplorerApp:
             and self._last_preview_key == preview_ui_key
             else None
         )
-        run_settings = replace(self.settings)
+        run_settings = self._settings_for_current_target()
 
         def _task(cb: DatamineCallbacks, cancel: threading.Event) -> DatamineSummary:
             dm = self._get_dataminer(cb, cancel)
@@ -3262,18 +3448,98 @@ class KyoukaAssetExplorerApp:
                 for child in tree.get_children():
                     tree.delete(child)
                 count = 0
-                for f in files:
+                for index, f in enumerate(files):
                     if q and q not in f.name.lower():
                         continue
-                    tree.insert("", "end", values=(f.name, _format_bytes(getattr(f, "size", 0))))
+                    tree.insert(
+                        "", "end", iid=str(index),
+                        values=(f.name, _format_bytes(getattr(f, "size", 0))),
+                    )
                     count += 1
                     if count >= 2000:
                         break
+
+            def _use_as_target(event: Any) -> str | None:
+                row = tree.identify_row(event.y)
+                if not row:
+                    return None
+                file_entry = files[int(row)]
+                if self._apply_exact_download_target(
+                    manifest.name, file_entry.name, source="Inspect Manifest"
+                ):
+                    win.destroy()
+                return "break"
+
+            tree.bind("<Double-1>", _use_as_target)
+            footer = ttk.Frame(win, style="Card.TFrame", padding=8)
+            footer.grid(row=2, column=0, columnspan=2, sticky="ew", padx=8, pady=(0, 8))
+            ttk.Label(
+                footer,
+                text="Double-click a file to prepare an exact Download target. This does not start the download.",
+                style="Muted.TLabel",
+            ).pack(side="left")
 
             q_var.trace_add("write", _refill)
             _refill()
 
         self._run_in_background(_task, on_done=_done)
+
+    def _apply_exact_download_target(
+        self,
+        manifest_name: str,
+        target_name: str,
+        *,
+        source: str = "manifest inspection",
+    ) -> bool:
+        """Prepare one concrete CDN entry as exact filters without starting a download."""
+        try:
+            filters = build_exact_target_filters(manifest_name, target_name)
+        except ValueError as exc:
+            messagebox.showwarning("Unsupported Download Target", str(exc))
+            return False
+
+        self._applying_preset = True
+        try:
+            self.manifest_filter_var.set(filters.manifest_filter)
+            self.bundle_filter_var.set(filters.assetbundle_filter)
+            self.file_filter_var.set(filters.file_filter)
+            self.literal_search_var.set(False)
+            self._exact_target_requires_all_content = filters.requires_all_bundle_content
+        finally:
+            self._applying_preset = False
+
+        self._last_preview = None
+        self._last_preview_key = None
+        selected_presets = self.preset_tree.selection()
+        if selected_presets:
+            self.preset_tree.selection_remove(*selected_presets)
+
+        if filters.requires_all_bundle_content:
+            detail = (
+                "All supported bundle content is enabled for this run only; "
+                "the saved content profile is unchanged."
+            )
+        elif target_name.casefold().endswith(".awb"):
+            detail = "Exact audio target; the filename is filtered before download."
+        elif target_name.casefold().endswith(".acb"):
+            detail = "Exact audio container target; the filename is filtered before download."
+        else:
+            detail = "Exact video target; the filename is filtered before download."
+        self.preset_desc_var.set(
+            f"[Exact target · {source}] {manifest_name} → {target_name}. {detail}"
+        )
+        self.notebook.select(0)
+        self._validate_filters_live()
+        self._update_download_action_summary()
+        self.stage_var.set(
+            f"Exact target prepared: {target_name}. Run Preview Targets before downloading."
+        )
+        self._append_log(
+            "info",
+            f"Prepared exact target from {source}: {manifest_name} → {target_name}. "
+            "No download was started.",
+        )
+        return True
 
     def _send_manifest_to_download_tab(self) -> None:
         selected = self._get_selected_manifests()
@@ -3281,6 +3547,7 @@ class KyoukaAssetExplorerApp:
             messagebox.showinfo("Select a Manifest", "Select at least one manifest first.")
             return
         pattern = "|".join(f"^{m.name}$" for m in selected)
+        self._exact_target_requires_all_content = False
         self.literal_search_var.set(False)
         self.manifest_filter_var.set(pattern)
         self.bundle_filter_var.set("")
