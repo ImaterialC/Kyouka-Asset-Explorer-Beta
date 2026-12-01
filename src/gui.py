@@ -2535,13 +2535,33 @@ class KyoukaAssetExplorerApp:
 
     def _start_metadata_search(self) -> None:
         query = self.metadata_query_var.get().strip()
-        if not query:
-            messagebox.showinfo(
-                "Enter a Search Term",
-                "Enter an ID, Japanese/English name, or text keyword first.",
-            )
-            return
         category = self.metadata_category_var.get()
+        selected_unit_id: int | None = None
+        selected_unit_label = ""
+        if category == "Specific Unit (ID)":
+            selected_unit_label = self.metadata_unit_var.get().strip()
+            selected_unit_id = self._metadata_units_by_label.get(selected_unit_label)
+            if selected_unit_id is None:
+                messagebox.showinfo(
+                    "Choose a Unit",
+                    "Choose a Unit name / ID from the list loaded from the active Master DB.",
+                )
+                if not self._metadata_units_loading:
+                    self._refresh_metadata_unit_choices()
+                return
+        elif not query:
+            confirmed = messagebox.askyesno(
+                "Browse Metadata Category",
+                (
+                    f"No ID or text filter was entered.\n\n"
+                    f"Show the first 250 record(s) in '{category}'?\n\n"
+                    "Large categories are intentionally capped. Enter an ID or text "
+                    "keyword to narrow the results."
+                ),
+            )
+            if not confirmed:
+                return
+
         skill_level = 1
         if category == "Unit skills":
             try:
@@ -2569,6 +2589,7 @@ class KyoukaAssetExplorerApp:
                 category=category,
                 limit=250,
                 skill_level=skill_level,
+                unit_id=selected_unit_id,
             )
 
         def _done(results: list[MetadataSearchResult]) -> None:
@@ -2588,6 +2609,10 @@ class KyoukaAssetExplorerApp:
                     ),
                 )
             note = f"{len(results)} result(s) · category: {category}"
+            if not query:
+                note += " · browse mode (first 250 results)"
+            if selected_unit_id is not None:
+                note += f" · Unit ID {selected_unit_id}"
             if query.isdigit() and len(query) == 7:
                 note += f" · {MetadataCatalog.story_id_type(query)}"
             if len(results) >= 250:
@@ -2608,13 +2633,123 @@ class KyoukaAssetExplorerApp:
         self._run_in_background(_task, on_done=_done)
 
     def _on_metadata_category_changed(self) -> None:
-        """Show the skill-level control only when the selected category uses it."""
-        if not hasattr(self, "metadata_skill_level_bar"):
+        """Keep category-specific controls compact and load Unit IDs from the active DB."""
+        category = self.metadata_category_var.get()
+        if hasattr(self, "metadata_skill_level_bar"):
+            if category == "Unit skills":
+                self.metadata_skill_level_bar.grid()
+            else:
+                self.metadata_skill_level_bar.grid_remove()
+
+        if not hasattr(self, "metadata_unit_combo"):
             return
-        if self.metadata_category_var.get() == "Unit skills":
-            self.metadata_skill_level_bar.grid()
+        if category == "Specific Unit (ID)":
+            self.metadata_unit_label.grid()
+            self.metadata_unit_combo.grid()
+            self.metadata_query_label.configure(
+                text="Optional Japanese / English filter:"
+            )
+            self._refresh_metadata_unit_choices()
         else:
-            self.metadata_skill_level_bar.grid_remove()
+            self.metadata_unit_label.grid_remove()
+            self.metadata_unit_combo.grid_remove()
+            self.metadata_query_label.configure(
+                text="ID / Japanese / English text:"
+            )
+
+    @staticmethod
+    def _metadata_db_signature() -> tuple[Any, ...]:
+        """Identify the active Master DB snapshot so Unit choices can be refreshed."""
+        try:
+            stat = MASTER_DB_PATH.stat()
+            return (
+                str(MASTER_DB_PATH.resolve()),
+                int(stat.st_size),
+                int(stat.st_mtime_ns),
+            )
+        except OSError:
+            return (str(MASTER_DB_PATH), 0, 0)
+
+    def _refresh_metadata_unit_choices(self, *, force: bool = False) -> None:
+        """Reload the Unit selector from unit_data when the active DB snapshot changes."""
+        if not hasattr(self, "metadata_unit_combo"):
+            return
+        signature = self._metadata_db_signature()
+        if (
+            not force
+            and self._metadata_units_cache_signature == signature
+            and self._metadata_units
+        ):
+            return
+        if self._metadata_units_loading:
+            return
+        if self._busy:
+            self.metadata_unit_combo.configure(state="disabled")
+            self.metadata_unit_var.set("Unit list will refresh after the current task")
+            return
+
+        self._metadata_units_loading = True
+        self._metadata_units_request_generation += 1
+        generation = self._metadata_units_request_generation
+        previous_unit_id = self._metadata_units_by_label.get(
+            self.metadata_unit_var.get().strip()
+        )
+        self.metadata_unit_combo.configure(state="disabled", values=("Loading Units...",))
+        self.metadata_unit_var.set("Loading Units...")
+
+        def _task(cb: DatamineCallbacks, cancel: threading.Event) -> list[dict[str, Any]]:
+            if cancel.is_set():
+                raise RuntimeError("Unit list refresh cancelled.")
+            cb.on_stage("Loading Unit names and IDs from the active Master DB...")
+            dm = self._get_dataminer(cb, cancel)
+            return dm.get_metadata_catalog().list_units()
+
+        def _done(units: list[dict[str, Any]]) -> None:
+            if generation != self._metadata_units_request_generation:
+                return
+            self._metadata_units_loading = False
+            self._metadata_units = list(units)
+            self._metadata_units_cache_signature = signature
+            labels = ["Select a Unit..."]
+            self._metadata_units_by_label = {}
+            for item in self._metadata_units:
+                label = str(item.get("label", "") or "")
+                unit_id = item.get("unit_id")
+                if not label or unit_id is None or label in self._metadata_units_by_label:
+                    continue
+                labels.append(label)
+                self._metadata_units_by_label[label] = int(unit_id)
+            self.metadata_unit_combo.configure(values=labels)
+            self.metadata_unit_combo.configure(
+                state="readonly" if self._metadata_units_by_label else "disabled"
+            )
+            selected_label = next(
+                (
+                    label for label, unit_id in self._metadata_units_by_label.items()
+                    if unit_id == previous_unit_id
+                ),
+                labels[0],
+            )
+            self.metadata_unit_var.set(selected_label)
+            self._append_log(
+                "info",
+                f"Loaded {len(self._metadata_units_by_label)} Unit ID(s) from the active Master DB.",
+            )
+
+        def _error(exc: Exception) -> None:
+            if generation != self._metadata_units_request_generation:
+                return
+            self._metadata_units_loading = False
+            self._metadata_units = []
+            self._metadata_units_by_label = {}
+            self.metadata_unit_combo.configure(
+                values=("Unit list unavailable — check Master DB",),
+                state="disabled",
+            )
+            self.metadata_unit_var.set("Unit list unavailable — check Master DB")
+            self._append_log("warn", f"Unable to load Unit choices from master.db: {exc}")
+
+        self._run_in_background(_task, on_done=_done, on_error=_error)
 
     def _export_metadata_results(self) -> None:
         """Export the currently displayed master.db search results without CDN access."""
