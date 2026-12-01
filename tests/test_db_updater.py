@@ -65,7 +65,7 @@ def create_full_master_db(path: Path) -> None:
         )
         conn.execute(
             "INSERT INTO unit_enemy_data VALUES "
-            "(200100, '200100', '0', '[Physical] A sample monster description')"
+            "(200100, 'Sample monster', '200100', '0', '[Physical] A sample monster description')"
         )
         conn.execute(
             "INSERT INTO story_detail VALUES "
