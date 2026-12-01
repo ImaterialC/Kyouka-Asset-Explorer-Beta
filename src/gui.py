@@ -3535,6 +3535,19 @@ class KyoukaAssetExplorerApp:
                 if not row:
                     return None
                 file_entry = files[int(row)]
+                same_name_entries = [
+                    entry for entry in files
+                    if str(getattr(entry, "name", "")) == str(file_entry.name)
+                ]
+                if len(same_name_entries) > 1:
+                    messagebox.showwarning(
+                        "Filename Is Not Unique",
+                        "This manifest contains multiple entries with the same displayed filename. "
+                        "A filename-only Download filter would select more than one item, so the "
+                        "handoff was cancelled to avoid an unintended download.",
+                        parent=win,
+                    )
+                    return "break"
                 if self._apply_exact_download_target(
                     manifest.name, file_entry.name, source="Inspect Manifest"
                 ):
