@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict, dataclass
+from enum import Enum
 from pathlib import Path
 from typing import Any
 
@@ -29,7 +30,7 @@ class BundleContentSummary:
 
     def matches(self, profile: str) -> bool:
         """Return whether this bundle contains at least one object for a profile."""
-        value = str(profile or BundleContentProfile.ALL.value)
+        value = profile.value if isinstance(profile, BundleContentProfile) else str(profile or BundleContentProfile.ALL.value)
         if value == BundleContentProfile.ALL.value:
             return self.supported_assets > 0
         if value == BundleContentProfile.TEXT_AND_STORY.value:
@@ -45,33 +46,30 @@ class BundleContentSummary:
         raise ValueError(f"Unknown AssetBundle content profile: {profile}")
 
 
-class BundleContentProfile:
-    """String constants shared by GUI, CLI, bundle parser, and the content index."""
+class BundleContentProfile(str, Enum):
+    """String profile IDs shared by GUI, CLI, bundle parser, and content index."""
 
-    ALL = type("Profile", (), {"value": "all"})()
-    TEXT_AND_STORY = type("Profile", (), {"value": "text_story"})()
-    STORY_ONLY = type("Profile", (), {"value": "story"})()
-    TEXT_ONLY = type("Profile", (), {"value": "text"})()
-    IMAGES_ONLY = type("Profile", (), {"value": "images"})()
-    SPINE_ONLY = type("Profile", (), {"value": "spine"})()
+    ALL = "all"
+    TEXT_AND_STORY = "text_story"
+    STORY_ONLY = "story"
+    TEXT_ONLY = "text"
+    IMAGES_ONLY = "images"
+    SPINE_ONLY = "spine"
 
-    CHOICES = (
-        ALL.value,
-        TEXT_AND_STORY.value,
-        STORY_ONLY.value,
-        TEXT_ONLY.value,
-        IMAGES_ONLY.value,
-        SPINE_ONLY.value,
-    )
+    @classmethod
+    def choices(cls) -> tuple[str, ...]:
+        return tuple(item.value for item in cls)
 
-    LABELS = {
-        ALL.value: "All supported content",
-        TEXT_AND_STORY.value: "Text + Story (no images / Spine)",
-        STORY_ONLY.value: "Storydata only",
-        TEXT_ONLY.value: "TextAssets only (no Story / Spine)",
-        IMAGES_ONLY.value: "Images only",
-        SPINE_ONLY.value: "Spine .cysp only",
-    }
+    @classmethod
+    def label(cls, value: str) -> str:
+        return {
+            cls.ALL.value: "All supported content",
+            cls.TEXT_AND_STORY.value: "Text + Story (no images / Spine)",
+            cls.STORY_ONLY.value: "Storydata only",
+            cls.TEXT_ONLY.value: "TextAssets only (no Story / Spine)",
+            cls.IMAGES_ONLY.value: "Images only",
+            cls.SPINE_ONLY.value: "Spine .cysp only",
+        }.get(value, value)
 
 
 def classify_text_asset_name(name: str | None) -> str:
