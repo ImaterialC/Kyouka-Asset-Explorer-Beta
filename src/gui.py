@@ -42,6 +42,7 @@ from .dataminer import (
     Dataminer,
     DatamineSummary,
 )
+from .metadata_asset_links import MetadataAssetMatch, build_metadata_search_plan
 from .metadata_catalog import (
     CATEGORY_TABLES,
     MetadataAudit,
@@ -1821,6 +1822,21 @@ class KyoukaAssetExplorerApp:
         self.metadata_tree.configure(yscrollcommand=meta_scroll.set)
         self.metadata_tree.grid(row=1, column=0, sticky="nsew")
         meta_scroll.grid(row=1, column=1, sticky="ns")
+
+        metadata_actions = ttk.Frame(results_box, style="Card.TFrame")
+        metadata_actions.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+        ttk.Button(
+            metadata_actions,
+            text="Export Search Results (JSON)",
+            command=self._export_metadata_results,
+        ).pack(side="left", padx=(0, 8))
+        ttk.Button(
+            metadata_actions,
+            text="Find Related CDN Files...",
+            style="Primary.TButton",
+            command=self._start_metadata_asset_search,
+        ).pack(side="left")
+
         self.metadata_tree.bind(
             "<<TreeviewSelect>>", self._show_selected_metadata_record
         )
@@ -1928,6 +1944,172 @@ class KyoukaAssetExplorerApp:
                 )
 
         self._run_in_background(_task, on_done=_done)
+
+    def _export_metadata_results(self) -> None:
+        """Export the currently displayed master.db search results without CDN access."""
+        if not self._metadata_results:
+            messagebox.showinfo("No Metadata Results", "Run a metadata search first.")
+            return
+        target = filedialog.asksaveasfilename(
+            title="Export Master DB Search Results",
+            defaultextension=".json",
+            filetypes=[("JSON files", "*.json"), ("All files", "*.*")],
+            initialfile="metadata_search_results.json",
+        )
+        if not target:
+            return
+        payload = [
+            {
+                "source_table": result.table_name,
+                "record_key": result.key,
+                "title": result.title,
+                "preview": result.preview,
+                "values": result.values,
+                "derived": result.derived,
+            }
+            for result in self._metadata_results
+        ]
+
+        def _json_default(value: Any) -> Any:
+            if isinstance(value, bytes):
+                return {"__bytes_hex__": value.hex()}
+            return str(value)
+
+        try:
+            Path(target).write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2, default=_json_default),
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            messagebox.showerror("Export Failed", f"Could not write metadata JSON:\\n{exc}")
+            return
+        self._append_log("success", f"Exported {len(payload)} metadata record(s) to {target}")
+        self.stage_var.set(f"Exported {len(payload)} metadata record(s).")
+
+    def _start_metadata_asset_search(self) -> None:
+        selected = self.metadata_tree.selection()
+        if not selected:
+            messagebox.showinfo(
+                "Select a Metadata Record",
+                "Select one Master DB result first, then search for related CDN files.",
+            )
+            return
+        try:
+            result = self._metadata_results[int(selected[0])]
+            plan = build_metadata_search_plan(result)
+        except (IndexError, ValueError) as exc:
+            messagebox.showwarning("Cannot Resolve CDN Search", str(exc))
+            return
+
+        self._set_metadata_detail(
+            f"{plan.entity_label}\\n\\n{plan.explanation}\\n\\n"
+            "Searching manifest filenames does not download the selected game files. "
+            "You will review concrete CDN matches and choose which ones to download."
+        )
+
+        def _task(cb: DatamineCallbacks, cancel: threading.Event) -> list[MetadataAssetMatch]:
+            dm = self._get_dataminer(cb, cancel)
+            return dm.find_cdn_assets(
+                plan.query, limit=500, settings=self.settings,
+                callbacks=cb, cancel_event=cancel,
+            )
+
+        def _done(matches: list[MetadataAssetMatch]) -> None:
+            self._show_metadata_asset_matches(matches, plan)
+
+        self._run_in_background(_task, on_done=_done)
+
+    def _show_metadata_asset_matches(self, matches: list[MetadataAssetMatch], plan: Any) -> None:
+        if not matches:
+            self._set_metadata_detail(
+                f"{plan.entity_label}\\n\\n{plan.explanation}\\n\\n"
+                "No CDN filename containing this identifier was found in the manifests "
+                "that could be read for the current TruthVersion. The database text is "
+                "still available for JSON export. A missing exact filename match does not "
+                "prove that the game has no related visual asset; some assets use prefab, "
+                "base-character, or shared resource IDs instead."
+            )
+            messagebox.showinfo(
+                "No CDN Matches",
+                "No exact filename matches were found for this metadata ID. "
+                "The metadata search results can still be exported as JSON.",
+            )
+            return
+
+        win = tk.Toplevel(self.root)
+        win.title(f"CDN Matches — {plan.entity_label}")
+        win.geometry("900x560")
+        win.minsize(700, 420)
+        win.configure(bg=COLORS["bg"])
+        win.columnconfigure(0, weight=1)
+        win.rowconfigure(1, weight=1)
+        ttk.Label(
+            win,
+            text=f"{len(matches)} filename match(es) for {plan.query}. Select exact files to download.",
+            style="Section.TLabel", wraplength=860,
+        ).grid(row=0, column=0, sticky="ew", padx=12, pady=12)
+
+        tree = ttk.Treeview(
+            win, columns=("manifest", "asset", "kind", "size"),
+            show="headings", selectmode="extended",
+        )
+        for key, label, width in (
+            ("manifest", "CDN Manifest", 205),
+            ("asset", "Target File", 390),
+            ("kind", "Type", 105),
+            ("size", "Size", 105),
+        ):
+            tree.heading(key, text=label)
+            tree.column(key, width=width, minwidth=70, anchor="w")
+        scroll = ttk.Scrollbar(win, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=scroll.set)
+        tree.grid(row=1, column=0, sticky="nsew", padx=(12, 0), pady=(0, 8))
+        scroll.grid(row=1, column=1, sticky="ns", padx=(0, 12), pady=(0, 8))
+        for index, match in enumerate(matches):
+            tree.insert(
+                "", "end", iid=str(index),
+                values=(match.manifest_name, match.asset_name, match.kind, _format_bytes(match.size)),
+            )
+
+        footer = ttk.Frame(win, style="Card.TFrame", padding=8)
+        footer.grid(row=2, column=0, columnspan=2, sticky="ew", padx=12, pady=(0, 12))
+        status_var = tk.StringVar(value="Select one or more manifest entries.")
+        ttk.Label(footer, textvariable=status_var, style="Muted.TLabel").pack(side="left")
+
+        def _download_selected() -> None:
+            selected_ids = tree.selection()
+            if not selected_ids:
+                messagebox.showinfo("Select CDN Files", "Select at least one CDN file from the list.", parent=win)
+                return
+            chosen = [matches[int(item)] for item in selected_ids]
+            estimate = sum(match.size for match in chosen)
+            if not messagebox.askyesno(
+                "Confirm Targeted CDN Download",
+                f"Download {len(chosen)} selected file(s)?\\nEstimated total: {_format_bytes(estimate)}",
+                parent=win,
+            ):
+                return
+            run_settings = replace(self.settings)
+
+            def _task(cb: DatamineCallbacks, cancel: threading.Event) -> DatamineSummary:
+                dm = self._get_dataminer(cb, cancel)
+                return dm.download_cdn_assets(
+                    chosen, settings=run_settings, callbacks=cb, cancel_event=cancel,
+                )
+
+            def _done(summary: DatamineSummary) -> None:
+                status_var.set(
+                    f"Finished · downloaded {summary.downloaded}, skipped {summary.skipped}, "
+                    f"failed {summary.failed_downloads}, converted {summary.converted}"
+                )
+                self._on_pipeline_finished(summary)
+
+            self._run_in_background(_task, on_done=_done)
+
+        ttk.Button(
+            footer, text="Download Selected CDN Files",
+            style="Primary.TButton", command=_download_selected,
+        ).pack(side="right")
 
     def _show_selected_metadata_record(self, _event: Any = None) -> None:
         selected = self.metadata_tree.selection()
