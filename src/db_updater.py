@@ -299,7 +299,7 @@ class DatabaseUpdater:
             return True
         if remote.version and local_version and remote.version != local_version:
             return True
-        if remote.etag and local_etag and remote.etag != local_etag:
+        if remote.etag and (not local_etag or remote.etag != local_etag):
             return True
         if remote.size_bytes and remote.size_bytes != local_size:
             return True
