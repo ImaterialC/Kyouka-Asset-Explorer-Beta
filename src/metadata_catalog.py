@@ -157,6 +157,7 @@ CATEGORY_TABLES: dict[str, tuple[str, ...]] = {
         for group in METADATA_GROUPS
         for table in group.tables
     ),
+    "Detected comment/text fields": (),
     "Comments & dialogues": (
         "unit_comments",
         "room_unit_comments",
@@ -245,6 +246,26 @@ _TEXT_COLUMNS = (
     "text",
 )
 
+_COMMENT_FIELD_TOKENS = frozenset(
+    {
+        "comment",
+        "comments",
+        "description",
+        "dialog",
+        "dialogue",
+        "message",
+        "notice",
+        "caption",
+        "memo",
+        "narrative",
+        "sentence",
+        "line",
+        "script",
+        "detail",
+        "text",
+    }
+)
+
 
 def _quote_identifier(value: str) -> str:
     """Quote an SQLite identifier. Callers still validate it against sqlite_master."""
@@ -329,6 +350,26 @@ class MetadataCatalog:
             "WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
         )
         return {str(row[0]) for row in rows}
+
+    def _comment_field_candidates(self) -> list[tuple[str, list[dict[str, Any]]]]:
+        """Find likely comment/text columns by schema name, including uncurated tables."""
+        tables = self._table_names()
+        candidates: list[tuple[str, list[dict[str, Any]]]] = []
+        for table_name in sorted(tables):
+            fields: list[dict[str, Any]] = []
+            for item in self._columns(table_name, tables):
+                if "BLOB" in item["type"].upper():
+                    continue
+                name_parts = set(
+                    part
+                    for part in item["name"].casefold().replace("-", "_").split("_")
+                    if part
+                )
+                if name_parts & _COMMENT_FIELD_TOKENS:
+                    fields.append(item)
+            if fields:
+                candidates.append((table_name, fields))
+        return candidates
 
     def _columns(self, table_name: str, known_tables: set[str] | None = None) -> list[dict[str, Any]]:
         tables = known_tables if known_tables is not None else self._table_names()
@@ -421,13 +462,53 @@ class MetadataCatalog:
                 break
         return output
 
+    def comment_field_inventory(self, *, limit: int = 5000) -> list[dict[str, Any]]:
+        """List comment/text-like schema fields and count their non-empty records."""
+        active_limit = max(1, min(int(limit), 10000))
+        inventory: list[dict[str, Any]] = []
+
+        for table_name, fields in self._comment_field_candidates():
+            count_expressions = []
+            for item in fields:
+                column = _quote_identifier(item["name"])
+                count_expressions.append(
+                    "COALESCE(SUM(CASE WHEN "
+                    f"{column} IS NOT NULL AND CAST({column} AS TEXT) <> '' "
+                    "THEN 1 ELSE 0 END), 0)"
+                )
+            rows = self.database.fetchall(
+                f"SELECT {', '.join(count_expressions)} "
+                f"FROM {_quote_identifier(table_name)}"
+            )
+            counts = rows[0] if rows else ()
+
+            for index, item in enumerate(fields):
+                inventory.append(
+                    {
+                        "table_name": table_name,
+                        "column_name": item["name"],
+                        "declared_type": item["type"],
+                        "non_empty_rows": int(counts[index] or 0)
+                        if index < len(counts)
+                        else 0,
+                    }
+                )
+                if len(inventory) >= active_limit:
+                    return inventory
+
+        return inventory
+
     def _resolve_tables(self, category: str, query: str) -> list[str]:
         tables = self._table_names()
-        candidates = CATEGORY_TABLES.get(category)
-        if candidates is None:
-            raise ValueError(f"Unknown metadata category: {category}")
-
-        ordered = list(candidates)
+        if category == "Detected comment/text fields":
+            ordered = [
+                name for name, _fields in self._comment_field_candidates()
+            ]
+        else:
+            candidates = CATEGORY_TABLES.get(category)
+            if candidates is None:
+                raise ValueError(f"Unknown metadata category: {category}")
+            ordered = list(candidates)
         # For seven-digit story IDs, search only the documented source table(s)
         # first. Prefix 5 intentionally checks both legacy and seven-year tables.
         if category == "Story metadata" and query.isdigit() and len(query) == 7:
