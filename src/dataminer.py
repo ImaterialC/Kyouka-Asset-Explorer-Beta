@@ -11,6 +11,7 @@ from typing import Any, Callable
 
 from . import version_finder
 from .asset_bundle import AssetBundle
+from .asset_inventory import AssetInventory, INVENTORY_FILENAME
 from .bundle_content_index import BundleContentIndex, BundleContentProfile, BundleContentSummary
 from .config import Config, DownloadMode, HAS_UNITYPY, RuntimeSettings
 from .cysp2skel import Cysp2Skel
@@ -45,6 +46,9 @@ class DataminePreview:
     unknown_content_skipped: int = 0
     indexed_local_bundles: int = 0
     content_scan_failures: int = 0
+    asset_inventory_indexed_bundles: int = 0
+    asset_inventory_indexed_objects: int = 0
+    asset_inventory_failures: int = 0
 
     @property
     def total_files(self) -> int:
@@ -75,6 +79,9 @@ class DatamineSummary:
     content_indexed_bundles: int = 0
     content_scan_failures: int = 0
     unknown_content_skipped: int = 0
+    asset_inventory_indexed_bundles: int = 0
+    asset_inventory_indexed_objects: int = 0
+    asset_inventory_failures: int = 0
 
 
 @dataclass
@@ -115,12 +122,40 @@ def _bundle_identity(bundle: AssetBundle) -> str:
 
 
 
-def _inspect_bundle_content_worker(payload: tuple[str, str]) -> BundleContentSummary:
-    """Load and inspect one Unity bundle in an isolated worker process."""
-    raw_path, base_dir = payload
-    bundle = AssetBundle.from_local(Path(raw_path), base_dir=Path(base_dir))
+def _inspect_bundle_content_worker(
+    payload: tuple[str, str, str, str, int, str, int | None]
+) -> tuple[BundleContentSummary, list[dict[str, object]]]:
+    """Inspect one bundle and return plain metadata safe for the parent process."""
+    (
+        local_path,
+        base_dir,
+        raw_path,
+        content_hash,
+        expected_size,
+        manifest_name,
+        truth_version,
+    ) = payload
+    bundle = AssetBundle(
+        raw_path,
+        content_hash,
+        expected_size,
+        base_dir=Path(base_dir),
+        local_path=Path(local_path),
+        manifest_name=manifest_name,
+        truth_version=truth_version,
+    )
     try:
-        return bundle.inspect_content()
+        summary, records = bundle.inspect_bundle_details()
+        return summary, [
+            {
+                "path_id": record.path_id,
+                "object_type": record.object_type,
+                "object_name": record.object_name,
+                "container": record.container,
+                "name_error": record.name_error,
+            }
+            for record in records
+        ]
     finally:
         bundle.release()
         gc.collect()
