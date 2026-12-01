@@ -555,9 +555,7 @@ class MetadataCatalog:
         """Return every discovered Japanese-bearing text column and its row count."""
         active_limit = max(1, min(int(limit), 50000))
         inventory: list[dict[str, Any]] = []
-        for table_name, fields in sorted(
-            self._japanese_text_fields_by_table(table_names).items()
-        ):
+        for table_name, fields in sorted(self._japanese_text_fields_by_table().items()):
             for item in fields:
                 inventory.append(
                     {
@@ -591,7 +589,9 @@ class MetadataCatalog:
         active_batch_size = max(1, int(batch_size))
         emitted = 0
 
-        for table_name, fields in sorted(self._japanese_text_fields_by_table().items()):
+        for table_name, fields in sorted(
+            self._japanese_text_fields_by_table(table_names).items()
+        ):
             schema = self._columns(table_name)
             # Translation provenance/context never uses binary payload columns.
             # Excluding declared BLOBs avoids reading large opaque values for every row.
