@@ -72,13 +72,17 @@ class BundleContentProfile(str, Enum):
         }.get(value, value)
 
 
-def classify_text_asset_name(name: str | None) -> str:
-    """Classify a TextAsset by its internal Unity object name."""
+def classify_text_asset_name(
+    name: str | None,
+    bundle_name: str | None = None,
+) -> str:
+    """Classify a TextAsset from its internal name, with a story-bundle fallback."""
     value = str(name or "").casefold()
-    if "storydata" in value:
-        return BundleContentProfile.STORY_ONLY.value
+    bundle = str(bundle_name or "").casefold()
     if ".cysp" in value:
         return BundleContentProfile.SPINE_ONLY.value
+    if "storydata" in value or "storydata" in bundle:
+        return BundleContentProfile.STORY_ONLY.value
     return BundleContentProfile.TEXT_ONLY.value
 
 
