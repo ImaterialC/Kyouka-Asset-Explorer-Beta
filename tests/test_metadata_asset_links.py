@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from src.asset_inventory import AssetInventory, INVENTORY_FILENAME, UnityObjectRecord
 from src.config import RuntimeSettings
 from src.dataminer import DatamineSummary, Dataminer
 from src.metadata_asset_links import (
@@ -409,6 +410,67 @@ class MetadataAssetLinkTests(unittest.TestCase):
 
         self.assertEqual(plan.query, "7001001")
         self.assertIn("line_id=7001001", plan.entity_label)
+
+    def test_indexed_unity_object_search_returns_none_before_inventory_exists(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            miner = Dataminer.__new__(Dataminer)
+            miner._settings = RuntimeSettings(output_dir=temp_dir)
+
+            self.assertIsNone(
+                miner.find_indexed_unity_objects(("100101",), settings=miner.settings)
+            )
+
+    def test_indexed_unity_object_search_deduplicates_ids_and_preserves_bundle_identity(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            miner = Dataminer.__new__(Dataminer)
+            miner._settings = RuntimeSettings(output_dir=str(root))
+            inventory = AssetInventory(root / INVENTORY_FILENAME)
+
+            inventory.index_bundle(
+                truth_version=123456,
+                manifest_name="storydata2_assetmanifest",
+                raw_path="a/storydata_1001012.unity3d",
+                original_name="storydata_1001012.unity3d",
+                content_hash="story-hash",
+                expected_size=2048,
+                local_path=root / "a/storydata/assetbundle/storydata_1001012.unity3d",
+                objects=[
+                    UnityObjectRecord(101, "TextAsset", "storydata_1001012"),
+                    UnityObjectRecord(102, "MonoBehaviour", "story_reference_100101"),
+                ],
+            )
+            inventory.index_bundle(
+                truth_version=123456,
+                manifest_name="unit2_assetmanifest",
+                raw_path="a/unit_chara_100101.unity3d",
+                original_name="unit_chara_100101.unity3d",
+                content_hash="unit-hash",
+                expected_size=4096,
+                local_path=root / "a/unit/assetbundle/unit_chara_100101.unity3d",
+                objects=[
+                    UnityObjectRecord(201, "TextAsset", "unit_chara_100101"),
+                ],
+            )
+
+            results = miner.find_indexed_unity_objects(
+                ("1001012", "100101", "1001012"),
+                settings=miner.settings,
+            )
+
+            self.assertIsNotNone(results)
+            assert results is not None
+            story_record = next(
+                row for row in results if row["path_id"] == 101
+            )
+            self.assertEqual(
+                story_record["matched_queries"], ["1001012", "100101"]
+            )
+            self.assertEqual(story_record["original_name"], "storydata_1001012.unity3d")
+            self.assertEqual(story_record["manifest_name"], "storydata2_assetmanifest")
+            self.assertEqual(story_record["raw_path"], "a/storydata_1001012.unity3d")
+            self.assertEqual(story_record["object_type"], "TextAsset")
+            self.assertEqual(len(results), 3)
 
     def test_missing_identifier_is_rejected(self) -> None:
         with self.assertRaises(ValueError):
