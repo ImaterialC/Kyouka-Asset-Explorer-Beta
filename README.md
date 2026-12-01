@@ -208,7 +208,7 @@ The complete search and audit run in a background worker to keep the GUI respons
 | Audio archives (.awb) | [vgmstream](https://github.com/vgmstream/vgmstream) | .wav |
 | Criware video (.usm) | [UsmToolkit](https://github.com/Rikux3/UsmToolkit) | .mp4 |
 
-Install optional converters separately and select their executable paths in **Settings**. Raw downloads remain available when a converter is missing or conversion is disabled.
+Install optional converters separately and select their executable paths in **Settings**. The GUI's Audio (vgmstream) and Video (UsmToolkit) status badges are clickable shortcuts to their respective upstream repositories. Raw downloads remain available when a converter is missing or conversion is disabled.
 
 ---
 
