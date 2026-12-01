@@ -134,7 +134,7 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
 
         KyoukaAssetExplorerApp._on_preset_selected(app)
 
-        self.assertEqual(app.manifest_filter_var.get(), "^movie2manifest$")
+        self.assertEqual(app.manifest_filter_var.get(), "movie2manifest")
         self.assertEqual(app.bundle_filter_var.get(), "")
         self.assertEqual(app.file_filter_var.get(), "")
         self.assertIn(".usm", app.preset_desc_var.get())
@@ -145,14 +145,14 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
 
     def test_filter_fields_keep_explicit_scopes_without_hidden_extra_join(self) -> None:
         app = object.__new__(KyoukaAssetExplorerApp)
-        app.manifest_filter_var = FakeValue("^movie2manifest$")
+        app.manifest_filter_var = FakeValue("movie2manifest")
         app.bundle_filter_var = FakeValue("should-not-be-joined")
         app.file_filter_var = FakeValue("cutscene_1001")
         app.literal_search_var = FakeValue(False)
 
         self.assertEqual(
             KyoukaAssetExplorerApp._effective_filters(app),
-            ("^movie2manifest$", "should-not-be-joined", "cutscene_1001", False),
+            ("movie2manifest", "should-not-be-joined", "cutscene_1001", False),
         )
 
     def test_video_scope_explains_raw_download_vs_mp4_conversion(self) -> None:
