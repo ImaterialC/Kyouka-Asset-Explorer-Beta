@@ -718,6 +718,7 @@ class Dataminer:
             settings=run_settings,
             workers=workers,
             content_profile=BundleContentProfile.ALL.value,
+            index_asset_inventory=bool(bundles),
             callbacks=callbacks,
             cancel_event=cancel_event,
         )
@@ -1323,6 +1324,164 @@ class Dataminer:
             cancel_event=cancel_event,
         )
 
+    def _index_asset_inventory_only(
+        self,
+        ready_targets: list[tuple[str, AssetBundle | SoundFile | MovieFile]],
+        newly_downloaded_bundles: set[str],
+        *,
+        settings: RuntimeSettings,
+        callbacks: DatamineCallbacks | None,
+        cancel_event: threading.Event | None,
+        summary: DatamineSummary,
+    ) -> None:
+        """Index explicitly selected metadata bundles without applying content filters."""
+        bundles = [
+            item
+            for kind, item in ready_targets
+            if kind == "asset_bundle" and isinstance(item, AssetBundle)
+        ]
+        if not bundles:
+            return
+
+        try:
+            inventory = AssetInventory(
+                settings.resolve_output_dir() / INVENTORY_FILENAME
+            )
+        except Exception as exc:
+            summary.asset_inventory_failures += len(bundles)
+            _emit_log(
+                callbacks,
+                "warn",
+                "[ASSET INVENTORY] Could not open the local object inventory; "
+                f"selected metadata bundles remain downloaded but unindexed: {type(exc).__name__}: {exc}",
+            )
+            return
+
+        scan_targets: list[AssetBundle] = []
+        for bundle in bundles:
+            try:
+                already_indexed = inventory.contains_bundle(
+                    truth_version=bundle.truth_version or getattr(self, "_version", 0),
+                    manifest_name=bundle.manifest_name,
+                    raw_path=bundle.raw_path,
+                    content_hash=bundle.hash,
+                    expected_size=bundle.size,
+                )
+            except Exception as exc:
+                summary.asset_inventory_failures += 1
+                _emit_log(
+                    callbacks,
+                    "warn",
+                    f"[ASSET INVENTORY] Could not check {bundle.name}: {type(exc).__name__}: {exc}",
+                )
+                continue
+            if already_indexed:
+                continue
+
+            local_is_current = _bundle_identity(bundle) in newly_downloaded_bundles
+            if not local_is_current and bundle.path.is_file():
+                try:
+                    local_size = bundle.path.stat().st_size
+                    local_is_current = (
+                        local_size > 0
+                        and (bundle.size <= 0 or local_size == bundle.size)
+                    )
+                except OSError:
+                    local_is_current = False
+
+            if local_is_current:
+                scan_targets.append(bundle)
+            else:
+                summary.asset_inventory_failures += 1
+                _emit_log(
+                    callbacks,
+                    "warn",
+                    f"[ASSET INVENTORY] Cannot safely inspect {bundle.name}: the local file is "
+                    "missing or its size differs from the selected manifest entry. "
+                    "The download result is retained; use Redownload to refresh it.",
+                )
+
+        if not scan_targets:
+            return
+
+        scan_workers = _conversion_worker_count(settings, len(scan_targets))
+        _emit_stage(
+            callbacks,
+            f"Indexing {len(scan_targets)} selected metadata bundle(s) "
+            f"({scan_workers} process worker(s))...",
+        )
+        scan_jobs = [
+            (
+                str(bundle.path),
+                str(bundle.base_dir),
+                bundle.raw_path,
+                bundle.hash,
+                bundle.size,
+                bundle.manifest_name,
+                bundle.truth_version or getattr(self, "_version", 0),
+            )
+            for bundle in scan_targets
+        ]
+
+        completed = 0
+        for index, result, error in _iter_worker_results(
+            _inspect_bundle_content_worker,
+            scan_jobs,
+            max_workers=scan_workers,
+            cancel_event=cancel_event,
+        ):
+            completed += 1
+            bundle = scan_targets[index]
+            if cancel_event is not None and cancel_event.is_set():
+                summary.cancelled = True
+                _emit_stage(callbacks, "Metadata bundle indexing cancelled by user.")
+                return
+            if error is not None:
+                summary.asset_inventory_failures += 1
+                _emit_log(
+                    callbacks,
+                    "warn",
+                    f"[ASSET INVENTORY] Could not inspect {bundle.name}: "
+                    f"{type(error).__name__}: {error}",
+                )
+            else:
+                _content_summary, object_records = result
+                try:
+                    object_count = inventory.index_bundle(
+                        truth_version=bundle.truth_version or getattr(self, "_version", 0),
+                        manifest_name=bundle.manifest_name,
+                        raw_path=bundle.raw_path,
+                        original_name=bundle.original_name,
+                        content_hash=bundle.hash,
+                        expected_size=bundle.size,
+                        local_path=bundle.path,
+                        objects=object_records,
+                    )
+                    summary.asset_inventory_indexed_bundles += 1
+                    summary.asset_inventory_indexed_objects += object_count
+                    _emit_log(
+                        callbacks,
+                        "info",
+                        f"[ASSET INVENTORY] Indexed {object_count} Unity object(s) "
+                        f"from metadata-selected bundle {bundle.name}.",
+                    )
+                except Exception as exc:
+                    summary.asset_inventory_failures += 1
+                    _emit_log(
+                        callbacks,
+                        "warn",
+                        f"[ASSET INVENTORY] Could not save {bundle.name}: "
+                        f"{type(exc).__name__}: {exc}",
+                    )
+            _emit_progress(
+                callbacks,
+                "asset_inventory",
+                completed,
+                len(scan_targets),
+                bundle.name,
+                summary,
+            )
+
     def _run_pipeline(
         self,
         *,
@@ -1339,6 +1498,7 @@ class Dataminer:
         unknown_content_skipped: int = 0,
         content_scan_failures: int = 0,
         indexed_local_bundles: int = 0,
+        index_asset_inventory: bool = False,
         callbacks: DatamineCallbacks | None = None,
         cancel_event: threading.Event | None = None,
     ) -> DatamineSummary:
@@ -1732,6 +1892,15 @@ class Dataminer:
                         f"[CONTENT INDEX] Could not save the local bundle index: {exc}",
                     )
             ready_targets = content_ready
+        elif index_asset_inventory and ready_targets:
+            self._index_asset_inventory_only(
+                ready_targets,
+                newly_downloaded_bundles,
+                settings=settings,
+                callbacks=callbacks,
+                cancel_event=cancel_event,
+                summary=summary,
+            )
 
         if summary.cancelled or (cancel_event is not None and cancel_event.is_set()):
             summary.cancelled = True
