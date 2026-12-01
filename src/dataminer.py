@@ -926,6 +926,11 @@ class Dataminer:
                 content = content_index.lookup(item.hash, item.size, item.raw_path)
                 scanned_this_bundle = content is None
                 if scanned_this_bundle:
+                    scan_done += 1
+                    _emit_stage(
+                        callbacks,
+                        f"Checking unindexed bundle ({scan_done}/{scan_total}): {item.name}",
+                    )
                     was_downloaded_now = _bundle_identity(item) in newly_downloaded_bundles
                     local_is_current = was_downloaded_now
                     if not local_is_current and item.size > 0 and item.path.is_file():
@@ -945,13 +950,16 @@ class Dataminer:
                             "without indexing; use Skip or Redownload to refresh it.",
                         )
                         content_ready.append((kind, item))
+                        _emit_progress(
+                            callbacks,
+                            "content_index",
+                            scan_done,
+                            scan_total,
+                            item.name,
+                            summary,
+                        )
                         continue
 
-                    scan_done += 1
-                    _emit_stage(
-                        callbacks,
-                        f"Inspecting downloaded bundle contents ({scan_done}/{scan_total}): {item.name}",
-                    )
                     try:
                         content = item.inspect_content()
                         content_index.store(
