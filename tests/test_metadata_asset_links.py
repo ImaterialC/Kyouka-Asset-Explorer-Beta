@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
+from src.dataminer import DatamineSummary, Dataminer
 from src.metadata_asset_links import (
     build_exact_regex,
     build_metadata_search_plan,
@@ -101,6 +102,107 @@ class MetadataAssetLinkTests(unittest.TestCase):
                 ('movie2manifest', 'movie_100101.usm', 'movie', 8192),
             ],
         )
+
+    def test_download_api_routes_only_exact_selected_asset_and_sound_targets(self) -> None:
+        miner = Dataminer.__new__(Dataminer)
+        calls = []
+
+        def fake_datamine(**kwargs):
+            calls.append(kwargs)
+            return DatamineSummary(total_targets=1, downloaded=1)
+
+        miner.datamine = fake_datamine
+        selected = [
+            MetadataAssetMatch(
+                'unit2_assetmanifest', 'unit_chara_serif_100101.unity3d',
+                'asset_bundle', 2048, 'a/unit_chara_serif_100101.unity3d'
+            ),
+            MetadataAssetMatch(
+                'soundmanifest', 'vo_cmn_100101.awb',
+                'sound', 4096, 'v/awb/vo_cmn_100101.awb'
+            ),
+        ]
+        summary = miner.download_cdn_assets(selected, settings=SimpleNamespace())
+
+        self.assertEqual(summary.downloaded, 2)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0]['manifest_filter'], '^unit2_assetmanifest
+        pattern = re.compile(build_exact_regex(['unit_a.unity3d', 'unit_b.unity3d']))
+        self.assertIsNotNone(pattern.fullmatch('unit_a.unity3d'))
+        self.assertIsNone(pattern.fullmatch('prefix_unit_a.unity3d'))
+
+    def test_missing_identifier_is_rejected(self) -> None:
+        with self.assertRaises(ValueError):
+            build_metadata_search_plan(
+                SimpleNamespace(table_name='unknown_table', values={'name': 'No ID'})
+            )
+        with self.assertRaises(ValueError):
+            iter_manifest_asset_matches([Manifest()], '')
+
+
+if __name__ == '__main__':
+    unittest.main()
+)
+        self.assertEqual(calls[0]['assetbundle_filter'], '^unit_chara_serif_100101\\.unity3d
+        pattern = re.compile(build_exact_regex(['unit_a.unity3d', 'unit_b.unity3d']))
+        self.assertIsNotNone(pattern.fullmatch('unit_a.unity3d'))
+        self.assertIsNone(pattern.fullmatch('prefix_unit_a.unity3d'))
+
+    def test_missing_identifier_is_rejected(self) -> None:
+        with self.assertRaises(ValueError):
+            build_metadata_search_plan(
+                SimpleNamespace(table_name='unknown_table', values={'name': 'No ID'})
+            )
+        with self.assertRaises(ValueError):
+            iter_manifest_asset_matches([Manifest()], '')
+
+
+if __name__ == '__main__':
+    unittest.main()
+)
+        self.assertEqual(calls[0]['file_filter'], '')
+        self.assertEqual(calls[1]['manifest_filter'], '^soundmanifest
+        pattern = re.compile(build_exact_regex(['unit_a.unity3d', 'unit_b.unity3d']))
+        self.assertIsNotNone(pattern.fullmatch('unit_a.unity3d'))
+        self.assertIsNone(pattern.fullmatch('prefix_unit_a.unity3d'))
+
+    def test_missing_identifier_is_rejected(self) -> None:
+        with self.assertRaises(ValueError):
+            build_metadata_search_plan(
+                SimpleNamespace(table_name='unknown_table', values={'name': 'No ID'})
+            )
+        with self.assertRaises(ValueError):
+            iter_manifest_asset_matches([Manifest()], '')
+
+
+if __name__ == '__main__':
+    unittest.main()
+)
+        self.assertEqual(calls[1]['assetbundle_filter'], '')
+        self.assertEqual(calls[1]['file_filter'], '^vo_cmn_100101\\.awb
+        pattern = re.compile(build_exact_regex(['unit_a.unity3d', 'unit_b.unity3d']))
+        self.assertIsNotNone(pattern.fullmatch('unit_a.unity3d'))
+        self.assertIsNone(pattern.fullmatch('prefix_unit_a.unity3d'))
+
+    def test_missing_identifier_is_rejected(self) -> None:
+        with self.assertRaises(ValueError):
+            build_metadata_search_plan(
+                SimpleNamespace(table_name='unknown_table', values={'name': 'No ID'})
+            )
+        with self.assertRaises(ValueError):
+            iter_manifest_asset_matches([Manifest()], '')
+
+
+if __name__ == '__main__':
+    unittest.main()
+)
+        self.assertFalse(calls[0]['literal'])
+        self.assertFalse(calls[1]['literal'])
+
+    def test_download_api_rejects_empty_selection(self) -> None:
+        miner = Dataminer.__new__(Dataminer)
+        with self.assertRaises(ValueError):
+            miner.download_cdn_assets([], settings=SimpleNamespace())
 
     def test_exact_regex_rejects_partial_filename(self) -> None:
         pattern = re.compile(build_exact_regex(['unit_a.unity3d', 'unit_b.unity3d']))
