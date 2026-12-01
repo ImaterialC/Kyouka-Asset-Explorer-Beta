@@ -156,6 +156,7 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
             "spine_assets": 0,
             "image_assets": 0,
             "unparsed_script_objects": 0,
+            "parsed_script_objects": 0,
         }
         records: list[UnityObjectRecord] = []
         env = UnityPy.load(str(self.path))
@@ -183,6 +184,7 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
                 script_namespace = ""
                 script_assembly = ""
                 japanese_texts = ()
+                script_tree_parsed = False
                 data = None
                 if object_type in {
                     "TextAsset", "Texture2D", "Sprite", "MonoBehaviour", "ScriptableObject"
@@ -236,6 +238,7 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
                             if not callable(parse_tree):
                                 raise RuntimeError("UnityPy object exposes no TypeTree reader.")
                             serialized_tree = parse_tree()
+                        script_tree_parsed = True
                         japanese_texts = extract_japanese_text_fields(serialized_tree)
                         if not object_name and isinstance(serialized_tree, dict):
                             object_name = str(serialized_tree.get("m_Name", "") or "")
@@ -258,10 +261,12 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
                     else:
                         counts["text_assets"] += 1
                 elif object_type in ("MonoBehaviour", "ScriptableObject"):
-                    # Keep script objects in conservative content profiles. When
-                    # a TypeTree is available, count any Japanese-bearing fields
-                    # as text while retaining the unparsed-object safety count.
-                    counts["unparsed_script_objects"] += 1
+                    if script_tree_parsed:
+                        counts["parsed_script_objects"] += 1
+                    else:
+                        # Unknown custom TypeTrees stay in text/story profiles so
+                        # the content filter cannot discard a possible label bundle.
+                        counts["unparsed_script_objects"] += 1
                     if japanese_texts:
                         counts["text_assets"] += 1
 
