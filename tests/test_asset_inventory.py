@@ -168,8 +168,12 @@ class AssetInventoryTests(unittest.TestCase):
     def test_rejects_a_database_created_with_a_newer_schema(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "future.sqlite3"
-            with sqlite3.connect(path) as connection:
+            connection = sqlite3.connect(path)
+            try:
                 connection.execute("PRAGMA user_version = 99")
+                connection.commit()
+            finally:
+                connection.close()
 
             with self.assertRaisesRegex(RuntimeError, "newer application version"):
                 AssetInventory(path)
