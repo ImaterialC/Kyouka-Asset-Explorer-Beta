@@ -83,6 +83,54 @@ An empty positive filter can match a very large portion of the game CDN. Always 
 
 ---
 
+## Master DB Metadata Explorer
+
+The **Master DB Metadata** tab reads metadata from the validated Robo Ninon `master.db`. It is separate from CDN manifest parsing: a DB row may describe a character, story, skill, or dialogue, while its related downloadable content may still live in a Unity AssetBundle or sound manifest.
+
+### Metadata categories
+
+| Category | Database tables |
+| :--- | :--- |
+| Homescreen dialogue | `unit_comments` |
+| Unit skills | `skill_data`, `skill_action` |
+| Guildhouse chibi chirps | `room_unit_comments` (singular `room_unit_comment` alias also checked) |
+| Monster descriptions | `unit_enemy_data` |
+| Character / main / guild / special / anniversary stories | `story_detail` |
+| Legacy event stories | `event_story_detail` |
+| Event stories from the newer 7th-anniversary data model | `seven_story_data` |
+| Dear / intimacy stories | `dear_story_detail` |
+| Luna Tower stories | `tower_story_detail` |
+| Caravan navigation comments | `caravan_navi_comment` |
+| Event navigation comments | `event_navi_comment`, `seven_navi_comment` |
+
+**Comments & dialogues** searches the comment-bearing families together. Text search inspects every non-BLOB column in each selected table, rather than assuming all text is stored in a column named `description`. For example, monster text is stored in `unit_enemy_data.comment`, while homescreen text is in `unit_comments.description`.
+
+### Story ID routing
+
+The first digit is a discovery hint, not proof that a CDN file exists:
+
+| Prefix | Meaning | Metadata source |
+| :---: | :--- | :--- |
+| 0 | System / other | Check all story metadata tables |
+| 1 | Character story | `story_detail` |
+| 2 | Main story | `story_detail` |
+| 3 | Guild story | `story_detail` |
+| 4 | Special (Guild / Arena / Dungeon / April Fool) | `story_detail` |
+| 5 | Event story | `event_story_detail` and `seven_story_data` |
+| 6 | Dear / intimacy story | `dear_story_detail` |
+| 7 | Luna Tower | `tower_story_detail` |
+| 9 | Anniversary / raid | `story_detail` |
+
+Each story table is searched by its actual `story_id` column. The explorer returns the database row; it does not assume an asset filename or queue a CDN download unless a separate, verified manifest mapping is available.
+
+### Integrity and coverage audit
+
+The database updater checks SQLite `quick_check`, table count, Spine-required columns, and the required metadata families above before replacing the active database. In the GUI, **Audit Expected Tables** reports the actual table name, row count, columns, and missing fields for each category. **All DB Tables** lists the database's complete actual table inventory, including tables outside the curated search categories.
+
+Release-specific tables such as `skill_action` and `seven_navi_comment` are reported as optional warnings when absent; they do not silently become fabricated data or invalidate otherwise usable core metadata. A green core audit means the listed required categories are present and structurally usable. It does **not** mean every one of the database's hundreds of tables has a dedicated search view.
+
+The complete search and audit run in a background worker to keep the GUI responsive. Results show their source table and complete row values, so column provenance remains visible.
+
 ## Conversion Tools
 
 | Asset type | Required tool | Output |
