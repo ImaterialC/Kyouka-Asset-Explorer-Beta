@@ -4,6 +4,7 @@ import sqlite3
 import threading
 from pathlib import Path
 from urllib.parse import quote
+from collections.abc import Sequence
 
 
 class MDB:
@@ -27,9 +28,14 @@ class MDB:
     def c(self) -> sqlite3.Cursor:
         return self._c
 
-    def fetchall(self, query: str) -> list[tuple]:
+    def fetchall(
+        self, query: str, parameters: Sequence[object] = ()
+    ) -> list[tuple]:
+        """Execute a read-only query with bound parameters under the connection lock."""
         with self._lock:
-            return self._mdb.execute(query).fetchall()
+            if self._closed:
+                raise RuntimeError("The master database connection is closed.")
+            return self._mdb.execute(query, tuple(parameters)).fetchall()
 
     def close(self) -> None:
         if not self._closed:
