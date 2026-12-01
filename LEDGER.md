@@ -251,6 +251,7 @@ A failed or interrupted download should not leave a partial destination file.
 - Enabled audio/video conversion with a missing converter, a failing process, or a successful exit that produced no non-empty output is a conversion failure. The raw source remains available.
 - Conversion disabled by the user, existing output selected by skip policy, and deliberately unsupported types are not download failures.
 - The GUI Failed tab displays source and failed stage separately. Retry Failed covers both CDN and local conversion sources.
+- Live and final GUI activity counters report failed downloads and failed conversions separately; the final warning status considers both.
 - Queue updates should be atomic and must preserve unprocessed entries when a run is cancelled.
 
 ---
