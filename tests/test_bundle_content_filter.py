@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from src.asset_bundle import AssetBundle
+from src.asset_inventory import UnityTextField
 from src.bundle_content_index import (
     BundleContentIndex,
     BundleContentProfile,
@@ -43,7 +44,7 @@ class FakeUnityObject:
             image=SimpleNamespace(save=lambda *_args, **_kwargs: None),
         )
 
-    def read(self):
+    def read(self, check_read=True):
         return self._data
 
 
@@ -226,6 +227,60 @@ class AssetBundleInspectionTests(unittest.TestCase):
             self.assertEqual(
                 records[0].container,
                 "assets/_elementsresources/resources/a/story/storydata_1001001",
+            )
+
+    def test_inspection_extracts_japanese_textasset_and_monobehaviour_typetree(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            bundle_path = Path(temp_dir) / "a" / "assetbundle" / "localized.unity3d"
+            bundle_path.parent.mkdir(parents=True)
+            bundle_path.write_bytes(b"fake Unity bundle")
+
+            text_asset = FakeUnityObject(
+                "TextAsset",
+                "labels_ui",
+                script="ボタンを押してください",
+                path_id=100,
+            )
+
+            class FakeMonoScript:
+                m_ClassName = "UnitSkillLabel"
+                m_Namespace = "Game.Localization"
+                m_AssemblyName = "Assembly-CSharp"
+
+            class FakeScriptPointer:
+                def read(self):
+                    return FakeMonoScript()
+
+            mono = FakeUnityObject("MonoBehaviour", "skill_label", path_id=200)
+            mono._data.m_Script = FakeScriptPointer()
+            mono.container = "assets/resources/skill/skill_label"
+            mono.read_typetree = lambda: {
+                "m_Name": "skill_label",
+                "m_Data": {
+                    "labels": [
+                        {"text": "ヒヨリのスキル", "english": "Hiyori Skill"},
+                        {"text": "物理ダメージ"},
+                    ]
+                },
+            }
+
+            env = FakeUnityEnvironment([text_asset, mono])
+            bundle = AssetBundle.from_local(bundle_path)
+            with patch("src.asset_bundle.UnityPy", SimpleNamespace(load=lambda _path: env)):
+                summary, records = bundle.inspect_bundle_details()
+
+            self.assertEqual(summary.unparsed_script_objects, 1)
+            self.assertEqual(summary.text_assets, 2)
+            self.assertEqual(
+                [(item.field_path, item.source_text) for item in records[0].japanese_texts],
+                [("m_Script", "ボタンを押してください")],
+            )
+            self.assertEqual(records[1].script_name, "UnitSkillLabel")
+            self.assertEqual(records[1].script_namespace, "Game.Localization")
+            self.assertEqual(records[1].script_assembly, "Assembly-CSharp")
+            self.assertEqual(
+                {item.source_text for item in records[1].japanese_texts},
+                {"ヒヨリのスキル", "物理ダメージ"},
             )
 
     def test_inspection_counts_images_text_story_and_spine_separately(self) -> None:
