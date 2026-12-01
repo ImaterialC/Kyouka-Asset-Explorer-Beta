@@ -21,8 +21,10 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install test dependencies
-        run: python -m pip install requests Pillow
+      - name: Install application dependencies (including UnityPy)
+        run: python -m pip install -r requirements.txt
+      - name: Verify UnityPy installation
+        run: python -c "import UnityPy; from src.config import HAS_UNITYPY; assert HAS_UNITYPY; print('UnityPy import OK')"
       - name: Compile Python sources
         run: python -m compileall -q src assets pae_gui.py priconne_asset_extractor.py kyouka_asset_explorer.py
       - name: Import GUI and visual assets
