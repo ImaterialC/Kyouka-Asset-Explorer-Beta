@@ -123,6 +123,16 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         self.assertEqual(app.settings.asset_content_profile, "text_story")
         self.assertTrue(app.settings.skip_unindexed_content_bundles)
 
+    def test_exact_target_handoff_returns_to_download_targets_subtab(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app.notebook = Mock()
+        app.download_sections = Mock()
+
+        KyoukaAssetExplorerApp._show_download_targets_tab(app)
+
+        app.notebook.select.assert_called_once_with(0)
+        app.download_sections.select.assert_called_once_with(0)
+
     def test_sending_manifest_to_download_clears_old_preset_selection(self) -> None:
         app = object.__new__(KyoukaAssetExplorerApp)
         app._get_selected_manifests = Mock(
