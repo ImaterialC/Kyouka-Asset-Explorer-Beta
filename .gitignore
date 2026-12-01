@@ -1,5 +1,3 @@
-*
-*/**
 
 !.gitignore
 !src
@@ -22,3 +20,7 @@
 
 __pycache__
 /src/usmtoolkit
+/manifests
+/usmtoolkit
+versions.json
+kyouka_config.json
