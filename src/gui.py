@@ -2009,10 +2009,19 @@ class KyoukaAssetExplorerApp:
 
         def _task(cb: DatamineCallbacks, cancel: threading.Event) -> list[MetadataAssetMatch]:
             dm = self._get_dataminer(cb, cancel)
-            return dm.find_cdn_assets(
-                plan.query, limit=500, settings=self.settings,
-                callbacks=cb, cancel_event=cancel,
-            )
+            combined: dict[tuple[str, str, str], MetadataAssetMatch] = {}
+            for search_query in plan.search_queries:
+                if cancel.is_set() or len(combined) >= 500:
+                    break
+                found = dm.find_cdn_assets(
+                    search_query, limit=500 - len(combined), settings=self.settings,
+                    callbacks=cb, cancel_event=cancel,
+                )
+                for match in found:
+                    combined.setdefault(
+                        (match.manifest_name, match.asset_name, match.kind), match
+                    )
+            return list(combined.values())
 
         def _done(matches: list[MetadataAssetMatch]) -> None:
             self._show_metadata_asset_matches(matches, plan)
@@ -2126,11 +2135,14 @@ class KyoukaAssetExplorerApp:
             "",
         ]
         if result.derived:
-            heading = (
-                "Skill interpretation and level calculations"
-                if "Resolved skill actions" in result.derived
-                else "Story ID interpretation (derived from DB relationships)"
-            )
+            if "Resolved skill actions" in result.derived:
+                heading = "Skill interpretation and level calculations"
+            elif "Story category" in result.derived:
+                heading = "Story ID interpretation (derived from DB relationships)"
+            elif "Related unit data for CDN search" in result.derived:
+                heading = "Related character asset identifiers"
+            else:
+                heading = "Related database annotations"
             lines.extend([heading, ""])
             for name, value in result.derived.items():
                 if isinstance(value, (dict, list, tuple)):
