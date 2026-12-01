@@ -11,7 +11,8 @@ from .translation_export import build_translation_entry, contains_japanese_text
 
 
 INVENTORY_FILENAME = ".kyouka_asset_inventory.sqlite3"
-INVENTORY_SCHEMA_VERSION = 2
+INVENTORY_SCHEMA_VERSION = 3
+UNITY_TEXT_SCAN_VERSION = 1
 
 
 @dataclass(frozen=True)
@@ -94,6 +95,7 @@ class AssetInventory:
                     expected_size INTEGER NOT NULL DEFAULT 0,
                     local_path TEXT NOT NULL,
                     indexed_at TEXT NOT NULL,
+                    text_scan_version INTEGER NOT NULL DEFAULT 0,
                     UNIQUE (truth_version, manifest_name, raw_path, content_hash)
                 );
 
@@ -134,6 +136,16 @@ class AssetInventory:
                 """
             )
             # Upgrade pre-existing local inventories without discarding object rows.
+            bundle_columns = {
+                str(row[1])
+                for row in connection.execute("PRAGMA table_info(bundles)")
+            }
+            if "text_scan_version" not in bundle_columns:
+                connection.execute(
+                    "ALTER TABLE bundles ADD COLUMN text_scan_version "
+                    "INTEGER NOT NULL DEFAULT 0"
+                )
+
             object_columns = {
                 str(row[1])
                 for row in connection.execute("PRAGMA table_info(unity_objects)")
@@ -289,15 +301,17 @@ class AssetInventory:
                 """
                 INSERT INTO bundles (
                     truth_version, manifest_name, raw_path, original_name,
-                    content_hash, expected_size, local_path, indexed_at
+                    content_hash, expected_size, local_path, indexed_at,
+                    text_scan_version
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (truth_version, manifest_name, raw_path, content_hash)
                 DO UPDATE SET
                     original_name = excluded.original_name,
                     expected_size = excluded.expected_size,
                     local_path = excluded.local_path,
-                    indexed_at = excluded.indexed_at
+                    indexed_at = excluded.indexed_at,
+                    text_scan_version = excluded.text_scan_version
                 """,
                 (
                     version,
@@ -308,6 +322,7 @@ class AssetInventory:
                     size,
                     normalized_local,
                     timestamp,
+                    UNITY_TEXT_SCAN_VERSION,
                 ),
             )
             bundle_row = connection.execute(
@@ -398,6 +413,40 @@ class AssetInventory:
                 ),
             ).fetchone()
         return row is not None
+
+    def has_current_text_scan(
+        self,
+        *,
+        truth_version: int | None,
+        manifest_name: str,
+        raw_path: str,
+        content_hash: str,
+        expected_size: int,
+    ) -> bool:
+        """Return whether this exact bundle has been inspected by the current text scanner."""
+        with self._connection() as connection:
+            row = connection.execute(
+                """
+                SELECT text_scan_version FROM bundles
+                WHERE truth_version = ?
+                  AND manifest_name = ?
+                  AND raw_path = ?
+                  AND content_hash = ?
+                  AND expected_size = ?
+                LIMIT 1
+                """,
+                (
+                    max(0, int(truth_version or 0)),
+                    str(manifest_name or "").strip(),
+                    str(raw_path or "").replace("\\", "/").strip(),
+                    str(content_hash or "").strip().casefold(),
+                    max(0, int(expected_size or 0)),
+                ),
+            ).fetchone()
+        return (
+            row is not None
+            and int(row["text_scan_version"] or 0) >= UNITY_TEXT_SCAN_VERSION
+        )
 
     def search_objects(
         self,
@@ -628,6 +677,7 @@ __all__ = [
     "AssetInventoryStats",
     "INVENTORY_FILENAME",
     "INVENTORY_SCHEMA_VERSION",
+    "UNITY_TEXT_SCAN_VERSION",
     "UnityObjectRecord",
     "UnityTextField",
 ]
