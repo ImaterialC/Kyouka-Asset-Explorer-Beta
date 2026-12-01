@@ -766,6 +766,22 @@ class Dataminer:
             if content_profile != BundleContentProfile.ALL.value
             else None
         )
+        asset_inventory: AssetInventory | None = None
+        if content_index is not None:
+            try:
+                asset_inventory = AssetInventory(
+                    active.resolve_output_dir() / INVENTORY_FILENAME
+                )
+            except Exception as inventory_exc:
+                preview_inventory_error = (
+                    f"{type(inventory_exc).__name__}: {inventory_exc}"
+                )
+                _emit_log(
+                    callbacks,
+                    "warn",
+                    "[ASSET INVENTORY] Could not open the local object inventory; "
+                    f"content preview will continue without it: {preview_inventory_error}",
+                )
         dl = RobustDownloader(
             active,
             cancel_event=cancel_event,
@@ -809,35 +825,60 @@ class Dataminer:
                                 content = content_index.lookup(
                                     bundle.hash, bundle.size, bundle.raw_path
                                 )
+                                inventory_contains = True
+                                if asset_inventory is not None:
+                                    try:
+                                        inventory_contains = asset_inventory.contains_bundle(
+                                            truth_version=bundle.truth_version or self.version,
+                                            manifest_name=bundle.manifest_name,
+                                            raw_path=bundle.raw_path,
+                                            content_hash=bundle.hash,
+                                        )
+                                    except Exception as inventory_exc:
+                                        inventory_contains = False
+                                        preview.asset_inventory_failures += 1
+                                        _emit_log(
+                                            callbacks,
+                                            "warn",
+                                            f"[ASSET INVENTORY] Could not check {bundle.name}: "
+                                            f"{type(inventory_exc).__name__}: {inventory_exc}",
+                                        )
+
                                 local_is_current = False
-                                if content is None and bundle.size > 0 and bundle.path.is_file():
+                                if (
+                                    (content is None or not inventory_contains)
+                                    and bundle.size > 0
+                                    and bundle.path.is_file()
+                                ):
                                     try:
                                         local_is_current = (
                                             bundle.path.stat().st_size == bundle.size
                                         )
                                     except OSError:
                                         local_is_current = False
-                                if content is None and local_is_current:
+                                needs_inspection = content is None or (
+                                    asset_inventory is not None and not inventory_contains
+                                )
+                                if needs_inspection and local_is_current:
                                     try:
                                         _emit_stage(
                                             callbacks,
                                             f"Inspecting cached bundle content: {bundle.name}",
                                         )
-                                        content, object_records = bundle.inspect_bundle_details()
-                                        content_index.store(
-                                            bundle.hash,
-                                            bundle.size,
-                                            bundle.raw_path,
-                                            bundle.name,
-                                            content,
-                                            persist=False,
-                                        )
-                                        preview.indexed_local_bundles += 1
-                                        try:
-                                            inventory = AssetInventory(
-                                                active.resolve_output_dir() / INVENTORY_FILENAME
+                                        inspected_content, object_records = bundle.inspect_bundle_details()
+                                        if content is None:
+                                            content = inspected_content
+                                            content_index.store(
+                                                bundle.hash,
+                                                bundle.size,
+                                                bundle.raw_path,
+                                                bundle.name,
+                                                content,
+                                                persist=False,
                                             )
-                                            object_count = inventory.index_bundle(
+                                            preview.indexed_local_bundles += 1
+                                        if asset_inventory is not None and not inventory_contains:
+                                            object_count = asset_inventory.index_bundle(
                                                 truth_version=bundle.truth_version or self.version,
                                                 manifest_name=bundle.manifest_name,
                                                 raw_path=bundle.raw_path,
@@ -849,16 +890,17 @@ class Dataminer:
                                             )
                                             preview.asset_inventory_indexed_bundles += 1
                                             preview.asset_inventory_indexed_objects += object_count
-                                        except Exception as inventory_exc:
-                                            preview.asset_inventory_failures += 1
                                             _emit_log(
                                                 callbacks,
-                                                "warn",
-                                                f"[ASSET INVENTORY] Could not index {bundle.name}: "
-                                                f"{type(inventory_exc).__name__}: {inventory_exc}",
+                                                "info",
+                                                f"[ASSET INVENTORY] Indexed {object_count} Unity "
+                                                f"object(s) from {bundle.name}.",
                                             )
                                     except Exception as exc:
-                                        preview.content_scan_failures += 1
+                                        if content is None:
+                                            preview.content_scan_failures += 1
+                                        if asset_inventory is not None and not inventory_contains:
+                                            preview.asset_inventory_failures += 1
                                         _emit_log(
                                             callbacks,
                                             "warn",
