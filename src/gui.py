@@ -3493,6 +3493,7 @@ class KyoukaAssetExplorerApp:
             f"{preview_text}  |  Content: {profile_label}"
         )
         if preview_is_stale and hasattr(self, "preview_tree"):
+            self._preview_render_generation = getattr(self, "_preview_render_generation", 0) + 1
             existing_rows = self.preview_tree.get_children()
             if existing_rows:
                 self.preview_tree.delete(*existing_rows)
