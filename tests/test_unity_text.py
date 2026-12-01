@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from src.unity_text import (
     decode_text_asset_payload,
     extract_japanese_text_fields,
+    extract_text_asset_fields,
     read_monoscript_metadata,
 )
 
@@ -47,6 +48,30 @@ class UnityTextExtractionTests(unittest.TestCase):
         )
         self.assertEqual(decode_text_asset_payload(b"\xff\xfe\x00"), None)
         self.assertIsNone(decode_text_asset_payload({"script": "こんにちは"}))
+
+    def test_json_textasset_payload_is_flattened_to_individual_field_paths(self) -> None:
+        payload = (
+            '{"labels":[{"text":"\\u30d2\\u30e8\\u30ea"},{"text":"物理ダメージ"}],'
+            '"description":"こんにちは"}'
+        ).encode("utf-8")
+
+        fields = extract_text_asset_fields(payload)
+
+        self.assertEqual(
+            [(item.field_path, item.source_text) for item in fields],
+            [
+                ("m_Script.labels[0].text", "ヒヨリ"),
+                ("m_Script.labels[1].text", "物理ダメージ"),
+                ("m_Script.description", "こんにちは"),
+            ],
+        )
+
+    def test_non_json_textasset_payload_remains_a_single_source_field(self) -> None:
+        fields = extract_text_asset_fields("ボタンを押してください".encode("utf-8"))
+        self.assertEqual(
+            [(item.field_path, item.source_text) for item in fields],
+            [("m_Script", "ボタンを押してください")],
+        )
 
     def test_extraction_limits_depth_nodes_fields_and_text_length(self) -> None:
         tree = {
