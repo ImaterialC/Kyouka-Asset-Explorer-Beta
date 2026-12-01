@@ -5,11 +5,22 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterable
+from typing import Iterable, Iterator
+
+from .translation_export import build_translation_entry, contains_japanese_text
 
 
 INVENTORY_FILENAME = ".kyouka_asset_inventory.sqlite3"
-INVENTORY_SCHEMA_VERSION = 1
+INVENTORY_SCHEMA_VERSION = 3
+UNITY_TEXT_SCAN_VERSION = 1
+
+
+@dataclass(frozen=True)
+class UnityTextField:
+    """One Japanese-bearing scalar string and its serialized field location."""
+
+    field_path: str
+    source_text: str
 
 
 @dataclass(frozen=True)
@@ -21,12 +32,17 @@ class UnityObjectRecord:
     object_name: str = ""
     container: str = ""
     name_error: str = ""
+    script_name: str = ""
+    script_namespace: str = ""
+    script_assembly: str = ""
+    japanese_texts: tuple[UnityTextField | dict[str, object], ...] = ()
 
 
 @dataclass(frozen=True)
 class AssetInventoryStats:
     bundle_count: int
     object_count: int
+    japanese_text_count: int = 0
 
 
 class AssetInventory:
@@ -79,6 +95,7 @@ class AssetInventory:
                     expected_size INTEGER NOT NULL DEFAULT 0,
                     local_path TEXT NOT NULL,
                     indexed_at TEXT NOT NULL,
+                    text_scan_version INTEGER NOT NULL DEFAULT 0,
                     UNIQUE (truth_version, manifest_name, raw_path, content_hash)
                 );
 
@@ -91,21 +108,89 @@ class AssetInventory:
                     object_name TEXT NOT NULL DEFAULT '',
                     container TEXT NOT NULL DEFAULT '',
                     name_error TEXT NOT NULL DEFAULT '',
+                    script_name TEXT NOT NULL DEFAULT '',
+                    script_namespace TEXT NOT NULL DEFAULT '',
+                    script_assembly TEXT NOT NULL DEFAULT '',
                     UNIQUE (bundle_id, path_id, object_type)
+                );
+
+                CREATE TABLE IF NOT EXISTS unity_object_texts (
+                    text_id INTEGER PRIMARY KEY,
+                    object_id INTEGER NOT NULL
+                        REFERENCES unity_objects(object_id) ON DELETE CASCADE,
+                    field_path TEXT NOT NULL,
+                    source_text TEXT NOT NULL,
+                    UNIQUE (object_id, field_path, source_text)
                 );
 
                 CREATE INDEX IF NOT EXISTS idx_unity_objects_name
                     ON unity_objects(object_name COLLATE NOCASE);
                 CREATE INDEX IF NOT EXISTS idx_unity_objects_type
                     ON unity_objects(object_type);
+                CREATE INDEX IF NOT EXISTS idx_unity_object_texts_object
+                    ON unity_object_texts(object_id);
+                CREATE INDEX IF NOT EXISTS idx_unity_object_texts_source
+                    ON unity_object_texts(source_text);
                 CREATE INDEX IF NOT EXISTS idx_bundles_raw_path
                     ON bundles(raw_path);
                 """
             )
+            # Upgrade pre-existing local inventories without discarding object rows.
+            bundle_columns = {
+                str(row[1])
+                for row in connection.execute("PRAGMA table_info(bundles)")
+            }
+            if "text_scan_version" not in bundle_columns:
+                connection.execute(
+                    "ALTER TABLE bundles ADD COLUMN text_scan_version "
+                    "INTEGER NOT NULL DEFAULT 0"
+                )
+
+            object_columns = {
+                str(row[1])
+                for row in connection.execute("PRAGMA table_info(unity_objects)")
+            }
+            for column_name, declaration in (
+                ("script_name", "TEXT NOT NULL DEFAULT ''"),
+                ("script_namespace", "TEXT NOT NULL DEFAULT ''"),
+                ("script_assembly", "TEXT NOT NULL DEFAULT ''"),
+            ):
+                if column_name not in object_columns:
+                    connection.execute(
+                        f"ALTER TABLE unity_objects ADD COLUMN {column_name} {declaration}"
+                    )
+
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS unity_object_texts (
+                    text_id INTEGER PRIMARY KEY,
+                    object_id INTEGER NOT NULL
+                        REFERENCES unity_objects(object_id) ON DELETE CASCADE,
+                    field_path TEXT NOT NULL,
+                    source_text TEXT NOT NULL,
+                    UNIQUE (object_id, field_path, source_text)
+                )
+                """
+            )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_unity_objects_script "
+                "ON unity_objects(script_name COLLATE NOCASE)"
+            )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_unity_object_texts_object "
+                "ON unity_object_texts(object_id)"
+            )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_unity_object_texts_source "
+                "ON unity_object_texts(source_text)"
+            )
+
             connection.execute(f"PRAGMA user_version = {INVENTORY_SCHEMA_VERSION}")
 
     @staticmethod
-    def _record_values(record: UnityObjectRecord | dict[str, object]) -> tuple:
+    def _record_values(
+        record: UnityObjectRecord | dict[str, object]
+    ) -> tuple:
         if isinstance(record, UnityObjectRecord):
             values = (
                 record.path_id,
@@ -113,6 +198,9 @@ class AssetInventory:
                 record.object_name,
                 record.container,
                 record.name_error,
+                record.script_name,
+                record.script_namespace,
+                record.script_assembly,
             )
         else:
             values = (
@@ -121,6 +209,9 @@ class AssetInventory:
                 record.get("object_name", ""),
                 record.get("container", ""),
                 record.get("name_error", ""),
+                record.get("script_name", ""),
+                record.get("script_namespace", ""),
+                record.get("script_assembly", ""),
             )
 
         try:
@@ -136,7 +227,46 @@ class AssetInventory:
             str(values[2] or ""),
             str(values[3] or ""),
             str(values[4] or ""),
+            str(values[5] or ""),
+            str(values[6] or ""),
+            str(values[7] or ""),
         )
+
+    @staticmethod
+    def _record_texts(
+        record: UnityObjectRecord | dict[str, object],
+    ) -> tuple[tuple[str, str], ...]:
+        raw_texts = (
+            record.japanese_texts
+            if isinstance(record, UnityObjectRecord)
+            else record.get("japanese_texts", ())
+        )
+        if not isinstance(raw_texts, (list, tuple)):
+            return ()
+        output: list[tuple[str, str]] = []
+        seen: set[tuple[str, str]] = set()
+        for item in raw_texts[:500]:
+            if isinstance(item, UnityTextField):
+                field_path, source_text = item.field_path, item.source_text
+            elif isinstance(item, dict):
+                field_path = item.get("field_path", "")
+                source_text = item.get("source_text", "")
+            else:
+                continue
+            normalized_path = str(field_path or "").strip()[:600]
+            text = str(source_text or "")
+            if (
+                not normalized_path
+                or not text
+                or len(text) > 20000
+                or not contains_japanese_text(text)
+            ):
+                continue
+            key = (normalized_path, text)
+            if key not in seen:
+                seen.add(key)
+                output.append(key)
+        return tuple(output)
 
     def index_bundle(
         self,
@@ -162,7 +292,8 @@ class AssetInventory:
         version = max(0, int(truth_version or 0))
         size = max(0, int(expected_size or 0))
         timestamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        rows = [self._record_values(record) for record in objects]
+        records = list(objects)
+        rows = [self._record_values(record) for record in records]
 
         with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -170,15 +301,17 @@ class AssetInventory:
                 """
                 INSERT INTO bundles (
                     truth_version, manifest_name, raw_path, original_name,
-                    content_hash, expected_size, local_path, indexed_at
+                    content_hash, expected_size, local_path, indexed_at,
+                    text_scan_version
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (truth_version, manifest_name, raw_path, content_hash)
                 DO UPDATE SET
                     original_name = excluded.original_name,
                     expected_size = excluded.expected_size,
                     local_path = excluded.local_path,
-                    indexed_at = excluded.indexed_at
+                    indexed_at = excluded.indexed_at,
+                    text_scan_version = excluded.text_scan_version
                 """,
                 (
                     version,
@@ -189,6 +322,7 @@ class AssetInventory:
                     size,
                     normalized_local,
                     timestamp,
+                    UNITY_TEXT_SCAN_VERSION,
                 ),
             )
             bundle_row = connection.execute(
@@ -213,11 +347,39 @@ class AssetInventory:
                 connection.executemany(
                     """
                     INSERT INTO unity_objects (
-                        bundle_id, path_id, object_type, object_name, container, name_error
+                        bundle_id, path_id, object_type, object_name, container, name_error,
+                        script_name, script_namespace, script_assembly
                     )
-                    VALUES (?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     [(bundle_id, *row) for row in rows],
+                )
+
+            for record, row in zip(records, rows):
+                text_fields = self._record_texts(record)
+                if not text_fields:
+                    continue
+                object_row = connection.execute(
+                    """
+                    SELECT object_id FROM unity_objects
+                    WHERE bundle_id = ? AND path_id = ? AND object_type = ?
+                    """,
+                    (bundle_id, row[0], row[1]),
+                ).fetchone()
+                if object_row is None:
+                    continue
+                object_id = int(object_row["object_id"])
+                connection.executemany(
+                    """
+                    INSERT OR IGNORE INTO unity_object_texts (
+                        object_id, field_path, source_text
+                    )
+                    VALUES (?, ?, ?)
+                    """,
+                    [
+                        (object_id, field_path, source_text)
+                        for field_path, source_text in text_fields
+                    ],
                 )
         return len(rows)
 
@@ -252,6 +414,40 @@ class AssetInventory:
             ).fetchone()
         return row is not None
 
+    def has_current_text_scan(
+        self,
+        *,
+        truth_version: int | None,
+        manifest_name: str,
+        raw_path: str,
+        content_hash: str,
+        expected_size: int,
+    ) -> bool:
+        """Return whether this exact bundle has been inspected by the current text scanner."""
+        with self._connection() as connection:
+            row = connection.execute(
+                """
+                SELECT text_scan_version FROM bundles
+                WHERE truth_version = ?
+                  AND manifest_name = ?
+                  AND raw_path = ?
+                  AND content_hash = ?
+                  AND expected_size = ?
+                LIMIT 1
+                """,
+                (
+                    max(0, int(truth_version or 0)),
+                    str(manifest_name or "").strip(),
+                    str(raw_path or "").replace("\\", "/").strip(),
+                    str(content_hash or "").strip().casefold(),
+                    max(0, int(expected_size or 0)),
+                ),
+            ).fetchone()
+        return (
+            row is not None
+            and int(row["text_scan_version"] or 0) >= UNITY_TEXT_SCAN_VERSION
+        )
+
     def search_objects(
         self,
         query: str,
@@ -281,17 +477,33 @@ class AssetInventory:
                 o.object_type,
                 o.object_name,
                 o.container,
-                o.name_error
+                o.name_error,
+                o.script_name,
+                o.script_namespace,
+                o.script_assembly,
+                (
+                    SELECT COUNT(*)
+                    FROM unity_object_texts AS t
+                    WHERE t.object_id = o.object_id
+                ) AS japanese_text_count
             FROM unity_objects AS o
             JOIN bundles AS b ON b.bundle_id = o.bundle_id
             WHERE (
                 o.object_name LIKE ? ESCAPE '\\'
                 OR o.container LIKE ? ESCAPE '\\'
+                OR o.script_name LIKE ? ESCAPE '\\'
                 OR b.original_name LIKE ? ESCAPE '\\'
                 OR b.raw_path LIKE ? ESCAPE '\\'
+                OR EXISTS (
+                    SELECT 1 FROM unity_object_texts AS t
+                    WHERE t.object_id = o.object_id
+                      AND t.source_text LIKE ? ESCAPE '\\'
+                )
             )
         """
-        parameters: list[object] = [pattern, pattern, pattern, pattern]
+        parameters: list[object] = [
+            pattern, pattern, pattern, pattern, pattern, pattern
+        ]
         if object_type:
             sql += " AND o.object_type = ?"
             parameters.append(str(object_type))
@@ -313,7 +525,13 @@ class AssetInventory:
             SELECT
                 b.truth_version, b.manifest_name, b.raw_path, b.original_name,
                 b.content_hash, b.expected_size, b.local_path, b.indexed_at,
-                o.path_id, o.object_type, o.object_name, o.container, o.name_error
+                o.path_id, o.object_type, o.object_name, o.container, o.name_error,
+                o.script_name, o.script_namespace, o.script_assembly,
+                (
+                    SELECT COUNT(*)
+                    FROM unity_object_texts AS t
+                    WHERE t.object_id = o.object_id
+                ) AS japanese_text_count
             FROM bundles AS b
             JOIN unity_objects AS o ON o.bundle_id = b.bundle_id
             WHERE b.raw_path = ?
@@ -330,6 +548,116 @@ class AssetInventory:
         with self._connection() as connection:
             return [dict(row) for row in connection.execute(sql, parameters).fetchall()]
 
+    def search_japanese_text(
+        self,
+        query: str,
+        *,
+        limit: int = 250,
+    ) -> list[dict[str, object]]:
+        """Search extracted Japanese strings with their exact Unity/CDN provenance."""
+        needle = str(query or "").strip()
+        if not needle:
+            raise ValueError("Enter Japanese text or an identifier to search the Unity text index.")
+        escaped = needle.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        pattern = f"%{escaped}%"
+        active_limit = max(1, min(5000, int(limit)))
+        sql = """
+            SELECT
+                t.field_path, t.source_text,
+                o.path_id, o.object_type, o.object_name, o.container,
+                o.script_name, o.script_namespace, o.script_assembly,
+                b.truth_version, b.manifest_name, b.raw_path, b.original_name,
+                b.content_hash, b.expected_size, b.local_path, b.indexed_at
+            FROM unity_object_texts AS t
+            JOIN unity_objects AS o ON o.object_id = t.object_id
+            JOIN bundles AS b ON b.bundle_id = o.bundle_id
+            WHERE t.source_text LIKE ? ESCAPE '\\'
+            ORDER BY b.truth_version DESC, b.raw_path, o.path_id, t.field_path
+            LIMIT ?
+        """
+        with self._connection() as connection:
+            return [
+                dict(row)
+                for row in connection.execute(sql, (pattern, active_limit)).fetchall()
+            ]
+
+    def iter_japanese_text_entries(
+        self,
+        *,
+        batch_size: int = 500,
+        limit: int | None = None,
+    ) -> Iterator[dict[str, object]]:
+        """Stream Unity text entries with bundle, object, and serialized field provenance."""
+        active_batch_size = max(1, int(batch_size))
+        active_limit = None if limit is None else max(1, int(limit))
+        connection = self._connect()
+        cursor = None
+        emitted = 0
+        try:
+            cursor = connection.execute(
+                """
+                SELECT
+                    t.field_path, t.source_text,
+                    o.path_id, o.object_type, o.object_name, o.container,
+                    o.script_name, o.script_namespace, o.script_assembly,
+                    b.truth_version, b.manifest_name, b.raw_path, b.original_name,
+                    b.content_hash, b.expected_size, b.local_path, b.indexed_at
+                FROM unity_object_texts AS t
+                JOIN unity_objects AS o ON o.object_id = t.object_id
+                JOIN bundles AS b ON b.bundle_id = o.bundle_id
+                ORDER BY b.truth_version DESC, b.raw_path, o.path_id, t.field_path
+                """
+            )
+            while True:
+                rows = cursor.fetchmany(active_batch_size)
+                if not rows:
+                    break
+                for row in rows:
+                    values = dict(row)
+                    record_key = (
+                        f"truth_version={values['truth_version']}; "
+                        f"manifest={values['manifest_name']}; "
+                        f"path={values['raw_path']}; "
+                        f"hash={values['content_hash']}; "
+                        f"path_id={values['path_id']}; "
+                        f"object_type={values['object_type']}"
+                    )
+                    context = {
+                        "truth_version": values["truth_version"],
+                        "manifest_name": values["manifest_name"],
+                        "cdn_path": values["raw_path"],
+                        "bundle_name": values["original_name"],
+                        "bundle_hash": values["content_hash"],
+                        "bundle_size": values["expected_size"],
+                        "local_path": values["local_path"],
+                        "path_id": values["path_id"],
+                        "object_type": values["object_type"],
+                        "object_name": values["object_name"],
+                        "container": values["container"],
+                        "script_name": values["script_name"],
+                        "script_namespace": values["script_namespace"],
+                        "script_assembly": values["script_assembly"],
+                    }
+                    title = (
+                        str(values["object_name"] or "").strip()
+                        or str(values["original_name"] or "").strip()
+                    )
+                    yield build_translation_entry(
+                        source_table="unity_assetbundle",
+                        record_key=record_key,
+                        field_path=str(values["field_path"]),
+                        source_text=str(values["source_text"]),
+                        title=title,
+                        context=context,
+                    )
+                    emitted += 1
+                    if active_limit is not None and emitted >= active_limit:
+                        return
+        finally:
+            if cursor is not None:
+                cursor.close()
+            connection.close()
+
     def stats(self) -> AssetInventoryStats:
         with self._connection() as connection:
             bundle_count = int(
@@ -338,7 +666,10 @@ class AssetInventory:
             object_count = int(
                 connection.execute("SELECT COUNT(*) FROM unity_objects").fetchone()[0]
             )
-        return AssetInventoryStats(bundle_count, object_count)
+            japanese_text_count = int(
+                connection.execute("SELECT COUNT(*) FROM unity_object_texts").fetchone()[0]
+            )
+        return AssetInventoryStats(bundle_count, object_count, japanese_text_count)
 
 
 __all__ = [
@@ -346,5 +677,7 @@ __all__ = [
     "AssetInventoryStats",
     "INVENTORY_FILENAME",
     "INVENTORY_SCHEMA_VERSION",
+    "UNITY_TEXT_SCAN_VERSION",
     "UnityObjectRecord",
+    "UnityTextField",
 ]

@@ -2290,6 +2290,20 @@ class KyoukaAssetExplorerApp:
             ),
             delay_ms=110,
         )
+        self.btn_export_unity_text = ttk.Button(
+            metadata_actions,
+            text="Export Indexed Unity Text",
+            command=self._export_indexed_unity_text,
+        )
+        self.btn_export_unity_text.pack(side="left", padx=(0, 8))
+        self._export_unity_text_tooltip = HoverTooltip(
+            self.btn_export_unity_text,
+            lambda _event: (
+                "Export Japanese strings extracted from indexed Unity TextAssets and available "
+                "MonoBehaviour/ScriptableObject TypeTrees. Each entry keeps its exact bundle, Path ID, and field path."
+            ),
+            delay_ms=110,
+        )
         self.btn_find_related_cdn = ttk.Button(
             metadata_actions,
             text="Find Supporting CDN Assets...",
@@ -2676,6 +2690,87 @@ class KyoukaAssetExplorerApp:
 
         self._run_in_background(_task, on_done=_done, on_error=_error)
 
+    def _export_indexed_unity_text(self) -> None:
+        """Export Japanese strings extracted from locally indexed Unity objects."""
+        inventory_path = (
+            self.settings.resolve_output_dir() / ".kyouka_asset_inventory.sqlite3"
+        )
+        if not inventory_path.is_file():
+            messagebox.showinfo(
+                "Unity Text Inventory Not Found",
+                "No local Unity object inventory exists yet. Download or inspect a Unity AssetBundle "
+                "through the content-aware workflow or Master DB CDN search first.",
+            )
+            return
+
+        target = filedialog.asksaveasfilename(
+            title="Export Japanese Text from Indexed Unity Objects",
+            defaultextension=".json",
+            filetypes=[("JSON files", "*.json"), ("All files", "*.*")],
+            initialfile="indexed_unity_japanese_text.json",
+        )
+        if not target:
+            return
+
+        output_path = Path(target)
+        temporary_path = output_path.with_name(output_path.name + ".tmp")
+
+        def _task(cb: DatamineCallbacks, cancel: threading.Event) -> int:
+            dm = self._get_dataminer(cb, cancel)
+            inventory = dm.get_asset_inventory(self.settings)
+            count = 0
+            cb.on_stage("Exporting Japanese text from the local Unity object inventory...")
+            try:
+                with temporary_path.open("w", encoding="utf-8") as stream:
+                    stream.write("[\n")
+                    for entry in inventory.iter_japanese_text_entries(batch_size=500):
+                        if cancel.is_set():
+                            raise RuntimeError("Unity text export cancelled.")
+                        if count:
+                            stream.write(",\n")
+                        json.dump(entry, stream, ensure_ascii=False, default=str)
+                        count += 1
+                        if count % 1000 == 0:
+                            cb.on_stage(
+                                f"Writing indexed Unity translation entries: {count:,}..."
+                            )
+                    stream.write("\n]\n")
+                if cancel.is_set():
+                    raise RuntimeError("Unity text export cancelled.")
+                os.replace(temporary_path, output_path)
+                return count
+            except Exception:
+                temporary_path.unlink(missing_ok=True)
+                raise
+
+        def _done(count: int) -> None:
+            if count == 0:
+                self.stage_var.set("No Japanese text was found in the indexed Unity objects.")
+                messagebox.showinfo(
+                    "No Unity Japanese Text Found",
+                    "The local inventory has no extracted Japanese strings. Some custom "
+                    "MonoBehaviour TypeTrees may be unavailable without an external type-tree source.",
+                )
+                return
+            self._append_log(
+                "success",
+                f"Exported {count:,} indexed Unity Japanese text entries to {output_path}",
+            )
+            self.stage_var.set(f"Exported {count:,} indexed Unity text entries.")
+            messagebox.showinfo(
+                "Unity Japanese Text Export Complete",
+                f"Exported {count:,} Unity text entries to:\n{output_path}",
+            )
+
+        def _error(exc: Exception) -> None:
+            temporary_path.unlink(missing_ok=True)
+            if self._cancel_event.is_set():
+                self.stage_var.set("Unity text export cancelled.")
+                return
+            messagebox.showerror("Unity Text Export Failed", str(exc))
+
+        self._run_in_background(_task, on_done=_done, on_error=_error)
+
     def _on_metadata_record_double_click(self, event: Any = None) -> str | None:
         """Double-click a metadata row to inspect its DB-backed CDN relationships."""
         if event is not None:
@@ -3050,8 +3145,9 @@ class KyoukaAssetExplorerApp:
             object_tree = ttk.Treeview(
                 object_tab,
                 columns=(
-                    "matched", "object", "type", "path_id", "truth_version", "bundle",
-                    "manifest", "cdn_path", "container", "local_path",
+                    "matched", "object", "type", "script", "japanese_fields",
+                    "path_id", "truth_version", "bundle", "manifest", "cdn_path",
+                    "container", "local_path",
                 ),
                 show="headings",
                 selectmode="browse",
@@ -3060,6 +3156,8 @@ class KyoukaAssetExplorerApp:
                 ("matched", "Matched IDs", 125),
                 ("object", "Unity Object Name", 190),
                 ("type", "Unity Type", 115),
+                ("script", "Script Class", 180),
+                ("japanese_fields", "Japanese Fields", 95),
                 ("path_id", "Path ID", 85),
                 ("truth_version", "TruthVersion", 100),
                 ("bundle", "Original Bundle Filename", 230),
@@ -3124,6 +3222,13 @@ class KyoukaAssetExplorerApp:
                         else str(matched_queries),
                         row.get("object_name") or "(name unavailable)",
                         row.get("object_type", ""),
+                        ".".join(
+                            item for item in (
+                                str(row.get("script_namespace", "") or ""),
+                                str(row.get("script_name", "") or ""),
+                            ) if item
+                        ),
+                        row.get("japanese_text_count", 0),
                         row.get("path_id", ""),
                         row.get("truth_version", ""),
                         row.get("original_name", ""),
