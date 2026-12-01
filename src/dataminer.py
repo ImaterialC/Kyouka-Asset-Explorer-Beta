@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import gc
 import json
+import multiprocessing
 import threading
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, ThreadPoolExecutor, as_completed, wait
 from dataclasses import dataclass, field, replace
@@ -205,7 +206,10 @@ def _iter_worker_results(
     pending: dict[Any, int] = {}
     next_index = 0
     stopped = False
-    with ProcessPoolExecutor(max_workers=worker_count) as pool:
+    with ProcessPoolExecutor(
+        max_workers=worker_count,
+        mp_context=multiprocessing.get_context("spawn"),
+    ) as pool:
         while pending or not stopped:
             if cancel_event is not None and cancel_event.is_set():
                 stopped = True
