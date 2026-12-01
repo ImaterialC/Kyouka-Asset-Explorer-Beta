@@ -24,6 +24,7 @@ from .glossary import (
     explain_manifest_name,
     search_glossary,
 )
+from .preset_resolver import resolve_preset_targets
 
 PRESETS: list[dict[str, str]] = [
     {
@@ -52,7 +53,7 @@ PRESETS: list[dict[str, str]] = [
     },
     {
         "label": "Story & Bond CG Illustrations (still)",
-        "manifest_filter": "bg",
+        "manifest_filter": "story|bg",
         "assetbundle_filter": "still",
         "file_filter": "",
         "cdn": "a/",
@@ -68,7 +69,7 @@ PRESETS: list[dict[str, str]] = [
     },
     {
         "label": "Character Voice Audio (v/ - vo_*)",
-        "manifest_filter": "sound",
+        "manifest_filter": "^soundmanifest$",
         "assetbundle_filter": "",
         "file_filter": r"vo_",
         "cdn": "v/",
@@ -76,7 +77,7 @@ PRESETS: list[dict[str, str]] = [
     },
     {
         "label": "Background Music / BGM (b/ - bgm_*)",
-        "manifest_filter": "sound",
+        "manifest_filter": "^soundmanifest$",
         "assetbundle_filter": "",
         "file_filter": r"bgm_",
         "cdn": "b/",
@@ -84,7 +85,7 @@ PRESETS: list[dict[str, str]] = [
     },
     {
         "label": "Sound Effects / SE (s/ - se_*)",
-        "manifest_filter": "sound",
+        "manifest_filter": "^soundmanifest$",
         "assetbundle_filter": "",
         "file_filter": r"se_",
         "cdn": "s/",
@@ -432,9 +433,25 @@ def _preset_download_menu(dm: Dataminer, settings: RuntimeSettings) -> None:
         assetbundle_filter = input("  assetbundle_filter : ").strip()
         file_filter = input("  file_filter        : ").strip()
     else:
-        manifest_filter = selected["manifest_filter"]
+        try:
+            candidates = dm.get_manifests(
+                selected["manifest_filter"],
+                base_dir=settings.resolve_output_dir(),
+            )
+            resolution = resolve_preset_targets(selected, candidates)
+        except Exception as exc:
+            print(f"Preset could not be verified against the active CDN: {exc}")
+            print("No download was started. Use the Manifest Browser or Custom Filters.")
+            return
+
+        manifest_filter = resolution.manifest_filter
         assetbundle_filter = selected["assetbundle_filter"]
         file_filter = selected["file_filter"]
+        print(
+            f"Verified {resolution.total_targets:,} target(s) across "
+            f"{len(resolution.manifest_names)} exact manifest(s): "
+            f"{', '.join(resolution.manifest_names[:5])}"
+        )
         extra = input(
             "Optional additional name pattern (bundle filename for a/ assets; target filename for audio/video; leave blank for all): "
         ).strip()
