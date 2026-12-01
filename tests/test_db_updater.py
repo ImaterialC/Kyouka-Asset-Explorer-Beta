@@ -204,7 +204,7 @@ class DatabaseUpdaterTests(unittest.TestCase):
             metadata = json.loads(updater.meta_path.read_text(encoding="utf-8"))
             self.assertEqual(metadata["source"], "Robo Ninon")
             self.assertEqual(metadata["version"], "10071800")
-            self.assertEqual(metadata["table_count"], 50)
+            self.assertEqual(metadata["table_count"], 60)
             self.assertEqual(metadata["size_bytes"], len(database_bytes))
             self.assertTrue(metadata["sha256"])
 
