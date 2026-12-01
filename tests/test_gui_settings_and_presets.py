@@ -123,6 +123,23 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         self.assertEqual(app.settings.asset_content_profile, "text_story")
         self.assertTrue(app.settings.skip_unindexed_content_bundles)
 
+    def test_master_db_status_reports_bundled_snapshot_when_active_file_is_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            snapshot = root / "PriconneMasterDatabase_10071800.db"
+            snapshot.touch()
+            app = object.__new__(KyoukaAssetExplorerApp)
+            app.master_db_status_var = FakeValue("")
+
+            with (
+                patch("src.gui.MASTER_DB_PATH", root / "master.db"),
+                patch("src.gui.bundled_database_candidates", return_value=(snapshot,)),
+            ):
+                KyoukaAssetExplorerApp._refresh_master_db_status(app)
+
+            self.assertIn(snapshot.name, app.master_db_status_var.get())
+            self.assertIn("not yet validated", app.master_db_status_var.get())
+
     def test_exact_target_handoff_returns_to_download_targets_subtab(self) -> None:
         app = object.__new__(KyoukaAssetExplorerApp)
         app.notebook = Mock()
