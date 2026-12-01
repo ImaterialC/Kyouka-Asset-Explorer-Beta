@@ -476,6 +476,7 @@ class DatabaseUpdater:
             # Keep the old, known-good database before atomic activation.
             if self.db_path.is_file():
                 shutil.copy2(self.db_path, self.backup_path)
+            _raise_if_cancelled(cancel_event)
             os.replace(temporary, self.db_path)
 
             effective_info = response_info
