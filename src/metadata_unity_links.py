@@ -420,7 +420,7 @@ def build_metadata_unity_link_rows(
                     "these are supporting observations, not proof of semantic ownership. "
                     if link["unity_identifier_matches"] else ""
                 )
-                + "This strong cross-evidence still does not prove that a Unity object implements or owns the DB record."
+                + "This is strong cross-evidence, not proof that a Unity object implements or owns the DB record."
             ),
             "identifier_and_object_match": (
                 "A DB-derived CDN filename candidate and one or more typed DB identifier tokens were observed in "
