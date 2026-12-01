@@ -401,7 +401,11 @@ class MetadataCatalogTests(unittest.TestCase):
                 results[0].derived["Related homepage background for CDN search"]["bg_id"],
                 500040,
             )
-            still = results[0].derived["My Page still assets for CDN search"][0]
+            still = next(
+                item
+                for item in results[0].derived["My Page still assets for CDN search"]
+                if item.get("story_id") == 1001001
+            )
             self.assertEqual(still["still_id"], 100100101)
             self.assertEqual(still["unit_id_1"], 100111)
 
