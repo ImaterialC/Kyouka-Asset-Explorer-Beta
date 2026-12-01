@@ -1107,6 +1107,7 @@ class MetadataCatalog:
         limit: int | None = None,
         skill_level: int = 1,
         unit_id: int | str | None = None,
+        browse: bool = False,
     ) -> list[MetadataSearchResult]:
         """
         Search curated metadata tables by ID or text.
@@ -1116,6 +1117,12 @@ class MetadataCatalog:
         identifier columns. The GUI calls this API from a worker thread.
         """
         needle = str(query or "").strip()
+        if not needle and category != "Specific Unit (ID)" and not browse:
+            raise ValueError(
+                "Enter an ID/name/text query or explicitly enable category browse mode."
+            )
+        if browse and needle:
+            raise ValueError("Category browse mode requires an empty search query.")
 
         active_limit = self.max_results if limit is None else max(
             1, min(int(limit), self.max_results)
