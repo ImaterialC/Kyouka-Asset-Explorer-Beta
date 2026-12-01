@@ -290,7 +290,8 @@ def validate_metadata_connection(
         actual = next((name for name in group.tables if name in table_names), None)
         if actual is None:
             if group.required or include_optional:
-                missing.append(group.label)
+                expected_names = " or ".join(group.tables)
+                missing.append(f"{group.label} ({expected_names})")
             continue
         columns = {
             str(row[1])
