@@ -753,7 +753,12 @@ class Dataminer:
             0,
             int(getattr(self, "_version", active.version or 0) or 0),
         )
-        if inventory_available and references:
+        object_queries = tuple(
+            query
+            for query in typed_queries
+            if "asset_bundle" in tuple(query.manifest_kinds)
+        )
+        if inventory_available and (references or object_queries):
             try:
                 if callbacks is not None:
                     _emit_stage(
@@ -767,11 +772,6 @@ class Dataminer:
                         truth_version=active_version,
                         limit=max_exact_text_matches,
                     )
-                object_queries = tuple(
-                    query
-                    for query in typed_queries
-                    if "asset_bundle" in tuple(query.manifest_kinds)
-                )
                 if object_queries:
                     if callbacks is not None:
                         _emit_stage(
