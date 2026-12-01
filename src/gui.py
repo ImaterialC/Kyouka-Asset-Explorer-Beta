@@ -2993,7 +2993,7 @@ class KyoukaAssetExplorerApp:
                     lines.append(
                         f"  … {len(link['unity_text_matches']) - 20} more Unity field match(es) omitted from this view"
                     )
-            _set_detail("\\n".join(lines))
+            _set_detail("\n".join(lines))
 
         tree.bind("<<TreeviewSelect>>", _show_link_detail)
 
@@ -3027,7 +3027,7 @@ class KyoukaAssetExplorerApp:
             try:
                 with temporary.open("w", encoding="utf-8") as stream:
                     json.dump(report, stream, ensure_ascii=False, indent=2, default=str)
-                    stream.write("\\n")
+                    stream.write("\n")
                 os.replace(temporary, output)
             except Exception as exc:
                 temporary.unlink(missing_ok=True)
@@ -3039,7 +3039,7 @@ class KyoukaAssetExplorerApp:
                 return
             messagebox.showinfo(
                 "Cross-reference Exported",
-                f"Saved {link_count} evidence row(s) to:\\n{output}",
+                f"Saved {link_count} evidence row(s) to:\n{output}",
                 parent=win,
             )
 
@@ -3072,7 +3072,7 @@ class KyoukaAssetExplorerApp:
                 note_parts.append(
                     "No exact source-text string was found in the active TruthVersion inventory."
                 )
-            _set_detail("\\n".join(note_parts))
+            _set_detail("\n".join(note_parts))
 
     def _start_metadata_asset_search(self) -> None:
         selected = self.metadata_tree.selection()
