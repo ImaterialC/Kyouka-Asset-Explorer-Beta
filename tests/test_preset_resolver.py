@@ -130,23 +130,24 @@ class PresetResolverTests(unittest.TestCase):
         self.assertIsNone(re.search(result.manifest_filter, "prefix_unit+2_assetmanifest"))
 
     def test_exact_unity_bundle_uses_bundle_filter_and_all_content_override(self) -> None:
+        # AssetBundle.name is the manifest-exposed filename after its directory prefix.
         filters = build_exact_target_filters(
-            "unit2_assetmanifest", "a/unit_chara_serif_100101.unity3d"
+            "unit2_assetmanifest", "chara_serif_100101.unity3d"
         )
 
         self.assertEqual(filters.manifest_filter, "^(?:unit2_assetmanifest)$")
         self.assertEqual(
             filters.assetbundle_filter,
-            "^(?:a/unit_chara_serif_100101\\.unity3d)$",
+            "^(?:chara_serif_100101\\.unity3d)$",
         )
         self.assertEqual(filters.file_filter, "")
         self.assertTrue(filters.requires_all_bundle_content)
 
     def test_exact_audio_and_video_targets_use_file_filter(self) -> None:
         for manifest, filename in (
-            ("soundmanifest", "v/vo_cmn_100101.awb"),
-            ("soundmanifest", "v/vo_cmn_100101.acb"),
-            ("movie2manifest", "v/ub_1001001.usm"),
+            ("soundmanifest", "vo_cmn_100101.awb"),
+            ("soundmanifest", "vo_cmn_100101.acb"),
+            ("movie2manifest", "ub_1001001.usm"),
         ):
             with self.subTest(filename=filename):
                 filters = build_exact_target_filters(manifest, filename)
@@ -156,7 +157,7 @@ class PresetResolverTests(unittest.TestCase):
 
     def test_exact_filters_escape_regex_metacharacters(self) -> None:
         filters = build_exact_target_filters(
-            "custom+manifest", "folder/item (special)+.unity3d"
+            "custom+manifest", "item (special)+.unity3d"
         )
         self.assertEqual(
             filters.manifest_filter,
@@ -165,7 +166,7 @@ class PresetResolverTests(unittest.TestCase):
         self.assertIsNotNone(re.fullmatch(filters.manifest_filter, "custom+manifest"))
         self.assertIsNone(re.fullmatch(filters.manifest_filter, "customxmanifest"))
         self.assertIsNotNone(
-            re.fullmatch(filters.assetbundle_filter, "folder/item (special)+.unity3d")
+            re.fullmatch(filters.assetbundle_filter, "item (special)+.unity3d")
         )
 
     def test_exact_filters_reject_unknown_or_missing_target_types(self) -> None:
