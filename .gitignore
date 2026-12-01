@@ -24,3 +24,12 @@ __pycache__
 /usmtoolkit
 versions.json
 kyouka_config.json
+
+# Downloaded game master database and update artifacts
+/master.db
+/master.db.meta.json
+/master.db.bak
+/master.db.downloading
+
+# Local Unity AssetBundle content classification cache
+.kyouka_bundle_index.json

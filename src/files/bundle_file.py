@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -9,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Callable
 from src.story_deserializer import deserialize_story
 
 from ..config import BundleType, Config, RuntimeSettings
+from ..bundle_content_index import BundleContentProfile, classify_text_asset_name
 from ..protocols import Extractable
 
 if TYPE_CHECKING:
@@ -28,6 +30,7 @@ def _sanitize_filename(name: str) -> str:
 class BundleFile(Extractable):
     __slots__ = (
         "_parent_path",
+        "_parent_bundle_name",
         "_base_dir",
         "_object",
         "_type",
@@ -46,6 +49,7 @@ class BundleFile(Extractable):
     def __init__(self, pcr_file: AssetBundle, obj: Any) -> None:
         self._base_dir: Path = getattr(pcr_file, "base_dir", Path("."))
         self._parent_path: Path = pcr_file.path.parent.parent
+        self._parent_bundle_name = str(getattr(pcr_file, "name", "") or "")
         self._object: Any = obj
         self._type: BundleType = BundleType(obj.type.name)
         self._data: Any = None
@@ -77,25 +81,8 @@ class BundleFile(Extractable):
             self._object = None
         return self._data
 
-    @property
-    def is_storydata(self) -> bool:
-        return self.is_text and "storydata" in (self._asset_name or "").lower()
-
-    @property
-    def extention(self) -> str:
-        if self.is_image:
-            return self._image_format or Config.image_format
-        if self.is_text:
-            asset_name = self._asset_name or ""
-            if "storydata" in asset_name.lower():
-                return ".json"
-            if ".cysp" in asset_name.lower():
-                return ""
-            return ".txt"
-        return ""
-
-    @property
-    def name(self) -> str:
+    def _resolved_asset_name(self) -> str:
+        """Read the Unity object's internal name once, even before output naming."""
         if self._asset_name is None and self.data is not None:
             raw_name = getattr(self.data, "m_Name", None)
             self._asset_name = (
@@ -103,8 +90,57 @@ class BundleFile(Extractable):
                 if raw_name
                 else f"unnamed_{self._path_id}"
             )
-        base = self._asset_name or f"unnamed_{self._path_id}"
-        return base + self.extention
+        return self._asset_name or f"unnamed_{self._path_id}"
+
+    @property
+    def is_storydata(self) -> bool:
+        return (
+            self.is_text
+            and classify_text_asset_name(
+                self._resolved_asset_name(), self._parent_bundle_name
+            )
+            == BundleContentProfile.STORY_ONLY.value
+        )
+
+    @property
+    def is_spine(self) -> bool:
+        return (
+            self.is_text
+            and classify_text_asset_name(self._resolved_asset_name())
+            == BundleContentProfile.SPINE_ONLY.value
+        )
+
+    def matches_content_profile(self, profile: str = BundleContentProfile.ALL.value) -> bool:
+        value = profile.value if isinstance(profile, BundleContentProfile) else str(profile)
+        if value == BundleContentProfile.ALL.value:
+            return True
+        if value == BundleContentProfile.TEXT_AND_STORY.value:
+            return self.is_text and not self.is_spine
+        if value == BundleContentProfile.STORY_ONLY.value:
+            return self.is_storydata
+        if value == BundleContentProfile.TEXT_ONLY.value:
+            return self.is_text and not self.is_storydata and not self.is_spine
+        if value == BundleContentProfile.IMAGES_ONLY.value:
+            return self.is_image
+        if value == BundleContentProfile.SPINE_ONLY.value:
+            return self.is_spine
+        raise ValueError(f"Unknown AssetBundle content profile: {profile}")
+
+    @property
+    def extention(self) -> str:
+        if self.is_image:
+            return self._image_format or Config.image_format
+        if self.is_text:
+            if self.is_storydata:
+                return ".json"
+            if self.is_spine:
+                return ""
+            return ".txt"
+        return ""
+
+    @property
+    def name(self) -> str:
+        return self._resolved_asset_name() + self.extention
 
     @property
     def size(self) -> int:
@@ -136,6 +172,8 @@ class BundleFile(Extractable):
             return settings.convert_images
         if self.is_storydata:
             return settings.convert_storydata
+        if self.is_spine:
+            return settings.convert_spine
         if self.is_text:
             return settings.convert_text
         return False
@@ -175,7 +213,7 @@ class BundleFile(Extractable):
                 print(msg)
             return "extracted"
         if self.script is not None:
-            self._extract_text(target_path)
+            self._extract_text(target_path, overwrite=should_overwrite)
             msg = f"EX {self.name} -> {target_path.absolute()}"
             if on_log:
                 on_log("success", msg)
@@ -202,14 +240,43 @@ class BundleFile(Extractable):
             tmp_path.unlink(missing_ok=True)
             self.image = None
 
-    def _extract_text(self, target_path: Path) -> None:
+    def _extract_text(
+        self, target_path: Path, *, overwrite: bool = False
+    ) -> None:
         assert self.script is not None
         tmp_path = target_path.with_name(f".{target_path.name}.tmp")
         try:
-            if "storydata" in self.name.lower():
-                parsed = deserialize_story(self.script)
-                with tmp_path.open("w", encoding="utf-8") as f:
-                    json.dump(parsed, f, indent=4, ensure_ascii=False)
+            if self.is_storydata:
+                try:
+                    parsed = deserialize_story(self.script)
+                    with tmp_path.open("w", encoding="utf-8") as f:
+                        json.dump(parsed, f, indent=4, ensure_ascii=False)
+                except Exception as exc:
+                    fallback_path = target_path.with_suffix(".raw")
+                    if fallback_path.exists() and not overwrite:
+                        try:
+                            existing_bytes = fallback_path.read_bytes()
+                        except OSError:
+                            existing_bytes = None
+                        if existing_bytes != self.script:
+                            digest = hashlib.sha256(self.script).hexdigest()[:10]
+                            fallback_path = target_path.with_name(
+                                f"{target_path.stem}_{self._path_id}_{digest}.raw"
+                            )
+
+                    if not fallback_path.exists() or overwrite:
+                        fallback_tmp = fallback_path.with_name(
+                            f".{fallback_path.name}.tmp"
+                        )
+                        try:
+                            fallback_tmp.write_bytes(self.script)
+                            os.replace(fallback_tmp, fallback_path)
+                        finally:
+                            fallback_tmp.unlink(missing_ok=True)
+                    raise RuntimeError(
+                        "Storydata deserialization failed; original bytes were "
+                        f"preserved at {fallback_path.name}: {exc}"
+                    ) from exc
             else:
                 tmp_path.write_bytes(self.script)
             os.replace(tmp_path, target_path)

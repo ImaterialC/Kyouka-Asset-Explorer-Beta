@@ -1,0 +1,1402 @@
+from __future__ import annotations
+
+import re
+import sqlite3
+from dataclasses import dataclass, field
+from typing import Any, Iterable, Sequence
+
+from .mdb import MDB
+
+
+@dataclass(frozen=True)
+class MetadataGroup:
+    key: str
+    label: str
+    tables: tuple[str, ...]
+    required: bool = True
+    required_columns: tuple[str, ...] = ()
+    required_any_columns: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class MetadataAuditEntry:
+    group: str
+    label: str
+    table_name: str | None
+    required: bool
+    row_count: int | None
+    columns: tuple[str, ...]
+    missing_columns: tuple[str, ...]
+    status: str
+
+
+@dataclass(frozen=True)
+class MetadataAudit:
+    total_tables: int
+    entries: tuple[MetadataAuditEntry, ...]
+
+    @property
+    def missing_required(self) -> tuple[MetadataAuditEntry, ...]:
+        return tuple(
+            entry
+            for entry in self.entries
+            if entry.required and entry.status != "OK"
+        )
+
+    @property
+    def warnings(self) -> tuple[MetadataAuditEntry, ...]:
+        return tuple(
+            entry
+            for entry in self.entries
+            if not entry.required and entry.status != "OK"
+        )
+
+    @property
+    def is_complete(self) -> bool:
+        return not self.missing_required
+
+
+@dataclass(frozen=True)
+class MetadataSearchResult:
+    table_name: str
+    key: str
+    title: str
+    preview: str
+    values: dict[str, Any]
+    derived: dict[str, Any] = field(default_factory=dict)
+
+
+# Core, human-readable metadata tables expected from the deobfuscated JP DB.
+# Aliases are listed together where different releases/tools use a singular name.
+METADATA_GROUPS: tuple[MetadataGroup, ...] = (
+    MetadataGroup(
+        "homescreen",
+        "Homescreen dialogue",
+        ("unit_comments",),
+        required_columns=("id", "unit_id"),
+        required_any_columns=("description", "comment"),
+    ),
+    MetadataGroup(
+        "unit_skill_links",
+        "Character-to-skill slot mappings",
+        ("unit_skill_data",),
+        required_columns=("unit_id",),
+        required_any_columns=("union_burst", "main_skill_1", "ex_skill_1"),
+    ),
+    MetadataGroup(
+        "skills",
+        "Skill names and descriptions",
+        ("skill_data",),
+        required_columns=("skill_id", "name", "description", "action_1"),
+    ),
+    MetadataGroup(
+        "skill_actions",
+        "Skill action details",
+        ("skill_action",),
+        required_columns=("action_id", "action_type"),
+        required_any_columns=("description", "level_up_disp"),
+    ),
+    MetadataGroup(
+        "skill_level_overrides",
+        "Level-based skill replacement mappings",
+        ("unit_skill_data_rf",),
+        required=False,
+        required_columns=("skill_id", "rf_skill_id", "min_lv", "max_lv"),
+    ),
+    MetadataGroup(
+        "guildhouse",
+        "Guildhouse chibi chirps",
+        ("room_unit_comments", "room_unit_comment"),
+        required_columns=("voice_id", "time", "trigger", "unit_id"),
+        required_any_columns=("description", "comment"),
+    ),
+    MetadataGroup(
+        "monsters",
+        "Monster descriptions",
+        ("unit_enemy_data",),
+        required_columns=("unit_id", "unit_name"),
+        required_any_columns=("comment", "description"),
+    ),
+    MetadataGroup(
+        "main_story",
+        "Character / Main / Guild / Special / Anniversary stories (1, 2, 3, 4, 9)",
+        ("story_detail",),
+        required_columns=("story_id", "title"),
+    ),
+    MetadataGroup(
+        "event_story_legacy",
+        "Older event stories (before 7th anniversary rollout)",
+        ("event_story_detail",),
+        required_columns=("story_id", "title"),
+    ),
+    MetadataGroup(
+        "event_story_seven",
+        "Newer event stories (7th anniversary rollout onward)",
+        ("seven_story_data",),
+        required_columns=("story_id", "title"),
+    ),
+    MetadataGroup(
+        "dear_stories",
+        "Dear / intimacy stories",
+        ("dear_story_detail",),
+        required_columns=("story_id", "title"),
+    ),
+    MetadataGroup(
+        "tower_stories",
+        "Luna Tower stories",
+        ("tower_story_detail",),
+        required_columns=("story_id", "title"),
+    ),
+    MetadataGroup(
+        "caravan_comments",
+        "Caravan navigation comments",
+        ("caravan_navi_comment",),
+        required_columns=("comment_id",),
+        required_any_columns=("description", "comment"),
+    ),
+    MetadataGroup(
+        "event_comments",
+        "Event navigation comments",
+        ("event_navi_comment",),
+        required_columns=("comment_id",),
+        required_any_columns=("description", "comment"),
+    ),
+    MetadataGroup(
+        "seven_event_comments",
+        "Seven-year event navigation comments",
+        ("seven_navi_comment",),
+        required_columns=("comment_id",),
+        required_any_columns=("description", "comment"),
+    ),
+)
+
+CATEGORY_TABLES: dict[str, tuple[str, ...]] = {
+    "All metadata categories": tuple(
+        table
+        for group in METADATA_GROUPS
+        for table in group.tables
+    ),
+    "Detected comment/text fields": (),
+    "Comments & dialogues": (
+        "unit_comments",
+        "room_unit_comments",
+        "room_unit_comment",
+        "unit_data",
+        "unit_enemy_data",
+        "enemy_comment_override",
+        "caravan_navi_comment",
+        "event_navi_comment",
+        "seven_navi_comment",
+        "navi_comment",
+        "bsm_navi_comment",
+        "empress_sfc_navi_comment",
+        "kmk_navi_comment",
+        "mre_navi_comment",
+        "nbb_navi_comment",
+        "obtent_navi_comment",
+        "pkb_navi_comment",
+        "sd_navi_comment",
+        "sfc_navi_comment",
+        "ttk_navi_comment",
+        "login_bonus_message_data",
+        "hatsune_diary_script",
+        "voice_group",
+        "voice_group_chara",
+    ),
+    "Homescreen dialogue": ("unit_comments",),
+    "Unit skills": (
+        "unit_skill_data",
+        "skill_data",
+        "skill_action",
+        "unit_skill_data_rf",
+    ),
+    "Guildhouse chibi chirps": ("room_unit_comments", "room_unit_comment"),
+    "Unit descriptions": ("unit_data",),
+    "Voice group labels": ("voice_group", "voice_group_chara"),
+    "Monster descriptions": ("unit_enemy_data", "enemy_comment_override"),
+    "Story metadata": (
+        "story_detail",
+        "event_story_detail",
+        "seven_story_data",
+        "dear_story_detail",
+        "tower_story_detail",
+    ),
+    "Caravan / event navigation comments": (
+        "caravan_navi_comment",
+        "event_navi_comment",
+        "seven_navi_comment",
+        "navi_comment",
+        "bsm_navi_comment",
+        "empress_sfc_navi_comment",
+        "kmk_navi_comment",
+        "mre_navi_comment",
+        "nbb_navi_comment",
+        "obtent_navi_comment",
+        "pkb_navi_comment",
+        "sd_navi_comment",
+        "sfc_navi_comment",
+        "ttk_navi_comment",
+    ),
+}
+
+STORY_TABLES_BY_PREFIX: dict[str, tuple[str, ...]] = {
+    "0": (
+        "story_detail",
+        "event_story_detail",
+        "seven_story_data",
+        "dear_story_detail",
+        "tower_story_detail",
+    ),
+    "1": ("story_detail",),
+    "2": ("story_detail",),
+    "3": ("story_detail",),
+    "4": ("story_detail",),
+    "5": ("event_story_detail", "seven_story_data"),
+    "6": ("dear_story_detail",),
+    "7": ("tower_story_detail",),
+    "9": ("story_detail",),
+}
+
+STORY_ID_TYPES: dict[str, str] = {
+    "0": "System / other",
+    "1": "Character story",
+    "2": "Main story",
+    "3": "Guild story",
+    "4": "Special story (Guild / Arena / Dungeon / April Fool)",
+    "5": "Event story",
+    "6": "Dear / intimacy story",
+    "7": "Luna Tower story",
+    "9": "Anniversary / raid story",
+}
+
+_ID_COLUMNS = (
+    "story_id",
+    "unit_id",
+    "skill_id",
+    "action_id",
+    "enemy_id",
+    "comment_id",
+    "voice_id",
+    "target_unit_id",
+    "id",
+    "character_id",
+    "event_id",
+    "story_group_id",
+    "group_id",
+    "group_unit_id",
+)
+_TITLE_COLUMNS = (
+    "title",
+    "unit_name",
+    "character_name",
+    "group_id_comment",
+    "group_unit_id_comment",
+    "skill_name",
+    "name",
+    "sub_title",
+)
+_TEXT_COLUMNS = (
+    "description",
+    "comment",
+    "skill_description",
+    "description_jp",
+    "skill_name",
+    "name",
+    "name_jp",
+    "unit_name_jp",
+    "message",
+    "notice_text",
+    "dialogue",
+    "dialog",
+    "diary_text",
+    "self_text",
+    "unit_comment",
+    "comment_text",
+    "group_id_comment",
+    "group_unit_id_comment",
+    "level_up_disp",
+    "effect_text",
+    "material_text",
+    "article_text",
+    "choice_text",
+    "detail_description",
+    "title",
+    "sub_title",
+    "detail",
+    "memo",
+    "text",
+)
+
+_COMMENT_FIELD_TOKENS = frozenset(
+    {
+        "comment",
+        "comments",
+        "description",
+        "dialog",
+        "dialogue",
+        "message",
+        "notice",
+        "caption",
+        "memo",
+        "narrative",
+        "sentence",
+        "line",
+        "script",
+        "detail",
+        "text",
+    }
+)
+
+
+def _quote_identifier(value: str) -> str:
+    """Quote an SQLite identifier. Callers still validate it against sqlite_master."""
+    return '"' + value.replace('"', '""') + '"'
+
+
+def _as_text(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return str(value)
+
+
+def _present_any(columns: set[str], choices: Iterable[str]) -> bool:
+    return any(choice in columns for choice in choices)
+
+
+def validate_metadata_connection(
+    connection: sqlite3.Connection,
+    *,
+    include_optional: bool = False,
+) -> tuple[bool, str]:
+    """
+    Validate the metadata tables that make this a useful deobfuscated master DB.
+
+    This deliberately checks the user's documented metadata families rather than
+    trusting a table-count threshold alone. Optional release-specific tables are
+    reported by the browser but do not prevent a valid core database from opening.
+    """
+    table_names = {
+        str(row[0])
+        for row in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+        )
+    }
+    missing: list[str] = []
+    invalid: list[str] = []
+
+    for group in METADATA_GROUPS:
+        if not group.required and not include_optional:
+            continue
+        actual = next((name for name in group.tables if name in table_names), None)
+        if actual is None:
+            if group.required or include_optional:
+                expected_names = " or ".join(group.tables)
+                missing.append(f"{group.label} ({expected_names})")
+            continue
+        columns = {
+            str(row[1])
+            for row in connection.execute(
+                f"PRAGMA table_info({_quote_identifier(actual)})"
+            )
+        }
+        absent = [name for name in group.required_columns if name not in columns]
+        if group.required_any_columns and not _present_any(columns, group.required_any_columns):
+            absent.append("one of: " + ", ".join(group.required_any_columns))
+        if absent:
+            invalid.append(f"{actual} missing {', '.join(absent)}")
+
+    if missing or invalid:
+        details: list[str] = []
+        if missing:
+            details.append("missing tables: " + "; ".join(missing))
+        if invalid:
+            details.append("invalid schema: " + "; ".join(invalid))
+        return False, "Metadata coverage incomplete (" + " | ".join(details) + ")."
+
+    return True, "Core metadata tables and required lookup columns are present."
+
+
+class MetadataCatalog:
+    """Read-only, schema-aware search and audit API for Priconne master.db."""
+
+    def __init__(self, database: MDB, *, max_results: int = 250) -> None:
+        self.database = database
+        self.max_results = max(1, min(int(max_results), 1000))
+
+    def _table_names(self) -> set[str]:
+        rows = self.database.fetchall(
+            "SELECT name FROM sqlite_master "
+            "WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+        )
+        return {str(row[0]) for row in rows}
+
+    def _comment_field_candidates(self) -> list[tuple[str, list[dict[str, Any]]]]:
+        """Find likely comment/text columns by schema name, including uncurated tables."""
+        tables = self._table_names()
+        candidates: list[tuple[str, list[dict[str, Any]]]] = []
+        for table_name in sorted(tables):
+            fields: list[dict[str, Any]] = []
+            for item in self._columns(table_name, tables):
+                declared_type = item["type"].upper()
+                if not any(
+                    affinity in declared_type
+                    for affinity in (
+                        "CHAR",
+                        "CLOB",
+                        "TEXT",
+                        "VARCHAR",
+                        "NCHAR",
+                        "NVARCHAR",
+                    )
+                ):
+                    continue
+                name_parts = set(
+                    part
+                    for part in item["name"].casefold().replace("-", "_").split("_")
+                    if part
+                )
+                if name_parts & _COMMENT_FIELD_TOKENS:
+                    fields.append(item)
+            if fields:
+                candidates.append((table_name, fields))
+        return candidates
+
+    def _columns(self, table_name: str, known_tables: set[str] | None = None) -> list[dict[str, Any]]:
+        tables = known_tables if known_tables is not None else self._table_names()
+        if table_name not in tables:
+            raise ValueError(f"Unknown database table: {table_name}")
+        rows = self.database.fetchall(
+            f"PRAGMA table_info({_quote_identifier(table_name)})"
+        )
+        return [
+            {
+                "cid": int(row[0]),
+                "name": str(row[1]),
+                "type": str(row[2] or ""),
+                "not_null": bool(row[3]),
+                "default": row[4],
+                "primary_key_order": int(row[5]),
+            }
+            for row in rows
+        ]
+
+    def audit(self) -> MetadataAudit:
+        """Return a verified presence/column/row-count report for every documented table."""
+        tables = self._table_names()
+        entries: list[MetadataAuditEntry] = []
+
+        for group in METADATA_GROUPS:
+            actual = next((name for name in group.tables if name in tables), None)
+            if actual is None:
+                entries.append(
+                    MetadataAuditEntry(
+                        group=group.key,
+                        label=group.label,
+                        table_name=None,
+                        required=group.required,
+                        row_count=None,
+                        columns=(),
+                        missing_columns=(),
+                        status="MISSING",
+                    )
+                )
+                continue
+
+            columns = self._columns(actual, tables)
+            column_names = {item["name"] for item in columns}
+            missing = [name for name in group.required_columns if name not in column_names]
+            if (
+                group.required_any_columns
+                and not _present_any(column_names, group.required_any_columns)
+            ):
+                missing.append(
+                    "one of: " + ", ".join(group.required_any_columns)
+                )
+            count_row = self.database.fetchall(
+                f"SELECT COUNT(*) FROM {_quote_identifier(actual)}"
+            )
+            count = int(count_row[0][0]) if count_row else 0
+            status = "INCOMPLETE" if missing else "OK"
+            entries.append(
+                MetadataAuditEntry(
+                    group=group.key,
+                    label=group.label,
+                    table_name=actual,
+                    required=group.required,
+                    row_count=count,
+                    columns=tuple(item["name"] for item in columns),
+                    missing_columns=tuple(missing),
+                    status=status,
+                )
+            )
+
+        return MetadataAudit(total_tables=len(tables), entries=tuple(entries))
+
+    def table_inventory(self, query: str = "", *, limit: int = 1000) -> list[dict[str, Any]]:
+        """List actual tables without assuming that the curated list is exhaustive."""
+        needle = query.casefold().strip()
+        tables = sorted(self._table_names())
+        output: list[dict[str, Any]] = []
+        for table_name in tables:
+            if needle and needle not in table_name.casefold():
+                continue
+            columns = self._columns(table_name, set(tables))
+            output.append(
+                {
+                    "table_name": table_name,
+                    "column_count": len(columns),
+                    "columns": tuple(item["name"] for item in columns),
+                }
+            )
+            if len(output) >= max(1, limit):
+                break
+        return output
+
+    def comment_field_inventory(self, *, limit: int = 5000) -> list[dict[str, Any]]:
+        """List comment/text-like schema fields and count their non-empty records."""
+        active_limit = max(1, min(int(limit), 10000))
+        inventory: list[dict[str, Any]] = []
+
+        for table_name, fields in self._comment_field_candidates():
+            count_expressions = []
+            for item in fields:
+                column = _quote_identifier(item["name"])
+                count_expressions.append(
+                    "COALESCE(SUM(CASE WHEN "
+                    f"{column} IS NOT NULL AND TRIM(CAST({column} AS TEXT)) <> '' "
+                    "THEN 1 ELSE 0 END), 0)"
+                )
+            rows = self.database.fetchall(
+                f"SELECT {', '.join(count_expressions)} "
+                f"FROM {_quote_identifier(table_name)}"
+            )
+            counts = rows[0] if rows else ()
+
+            for index, item in enumerate(fields):
+                inventory.append(
+                    {
+                        "table_name": table_name,
+                        "column_name": item["name"],
+                        "declared_type": item["type"],
+                        "non_empty_rows": int(counts[index] or 0)
+                        if index < len(counts)
+                        else 0,
+                    }
+                )
+                if len(inventory) >= active_limit:
+                    return inventory
+
+        return inventory
+
+    def _resolve_tables(self, category: str, query: str) -> list[str]:
+        tables = self._table_names()
+        if category == "Detected comment/text fields":
+            ordered = [
+                name for name, _fields in self._comment_field_candidates()
+            ]
+        else:
+            candidates = CATEGORY_TABLES.get(category)
+            if candidates is None:
+                raise ValueError(f"Unknown metadata category: {category}")
+            ordered = list(candidates)
+        # For seven-digit story IDs, search only the documented source table(s)
+        # first. Prefix 5 intentionally checks both legacy and seven-year tables.
+        if category == "Story metadata" and query.isdigit() and len(query) == 7:
+            preferred = STORY_TABLES_BY_PREFIX.get(query[0], ())
+            ordered = list(preferred) + [
+                name for name in ordered if name not in preferred
+            ]
+        return [name for name in ordered if name in tables]
+
+    def search(
+        self,
+        query: str,
+        *,
+        category: str = "All metadata categories",
+        limit: int | None = None,
+        skill_level: int = 1,
+    ) -> list[MetadataSearchResult]:
+        """
+        Search curated metadata tables by ID or text.
+
+        Text search includes every non-BLOB column, not only columns named
+        'description'. Numeric searches also perform exact matches against common
+        identifier columns. The GUI calls this API from a worker thread.
+        """
+        needle = query.strip()
+        if not needle:
+            raise ValueError("Enter an ID, character name, or Japanese/English keyword.")
+
+        active_limit = self.max_results if limit is None else max(
+            1, min(int(limit), self.max_results)
+        )
+        if category == "Unit skills":
+            return self._search_unit_skills(
+                needle,
+                skill_level=skill_level,
+                limit=active_limit,
+            )
+        tables = self._resolve_tables(category, needle)
+        if not tables:
+            return []
+
+        escaped = needle.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+        pattern = f"%{escaped}%"
+        results: list[MetadataSearchResult] = []
+
+        for table_name in tables:
+            schema = self._columns(table_name)
+            searchable = [
+                item["name"]
+                for item in schema
+                if "BLOB" not in item["type"].upper()
+            ]
+            if not searchable:
+                continue
+
+            clauses: list[str] = []
+            parameters: list[Any] = []
+
+            if needle.isdigit():
+                for column in _ID_COLUMNS:
+                    if column in searchable:
+                        clauses.append(f"{_quote_identifier(column)} = ?")
+                        parameters.append(int(needle))
+
+            like_parts = [
+                f"CAST({_quote_identifier(column)} AS TEXT) LIKE ? ESCAPE '!'"
+                for column in searchable
+            ]
+            clauses.append("(" + " OR ".join(like_parts) + ")")
+            parameters.extend([pattern] * len(searchable))
+
+            query_sql = (
+                f"SELECT * FROM {_quote_identifier(table_name)} "
+                f"WHERE {' OR '.join(clauses)} LIMIT ?"
+            )
+            remaining = active_limit - len(results)
+            if remaining <= 0:
+                break
+            table_limit = min(remaining, 40)
+            parameters.append(table_limit)
+            rows = self.database.fetchall(query_sql, tuple(parameters))
+            names = [item["name"] for item in schema]
+
+            for row in rows:
+                values = {
+                    names[index]: row[index]
+                    for index in range(min(len(names), len(row)))
+                }
+                results.append(
+                    MetadataSearchResult(
+                        table_name=table_name,
+                        key=self._record_key(values, schema),
+                        title=self._record_title(values),
+                        preview=self._record_preview(values),
+                        values=values,
+                        derived=self._story_annotations(table_name, values),
+                    )
+                )
+                if len(results) >= active_limit:
+                    break
+
+            if len(results) >= active_limit:
+                break
+
+        return results
+
+    @staticmethod
+    def _display_number(value: float | int) -> str:
+        number = float(value)
+        if number.is_integer():
+            return str(int(number))
+        return f"{number:g}"
+
+    def _skill_action_level_analysis(
+        self, action: dict[str, Any], skill_level: int
+    ) -> dict[str, Any]:
+        """
+        Calculate only the skill-action patterns supported by the supplied DB.
+
+        action_type 1: a1 + a2 * skill level + a3 * relevant attack stat.
+        action_type 10 and 90: a2 + a3 * skill level for the observed stat
+        effect rows. Other action types remain raw to avoid inventing formulas.
+        """
+        action_type = int(action.get("action_type") or 0)
+        value_1 = float(action.get("action_value_1") or 0)
+        value_2 = float(action.get("action_value_2") or 0)
+        value_3 = float(action.get("action_value_3") or 0)
+        description = _as_text(action.get("description"))
+        display = _as_text(action.get("level_up_disp"))
+
+        if (
+            action_type == 1
+            and int(action.get("class_id") or 0) in (1, 2)
+            and "{0}" in description
+        ):
+            attack_stat = (
+                "Physical ATK" if int(action.get("class_id") or 0) == 1
+                else "Magic ATK"
+            )
+            level_component = value_1 + value_2 * skill_level
+            formula = (
+                f"{self._display_number(value_1)} + "
+                f"{self._display_number(value_2)} × Skill Lv + "
+                f"{self._display_number(value_3)} × {attack_stat}"
+            )
+            selected_formula = (
+                f"{self._display_number(level_component)} + "
+                f"{self._display_number(value_3)} × {attack_stat}"
+            )
+            return {
+                "formula_status": "verified_pattern",
+                "formula": formula,
+                "selected_level": skill_level,
+                "level_component": level_component,
+                "resolved_description": description.replace(
+                    "{0}", f"({selected_formula})"
+                ),
+                "resolved_level_up_display": display.replace(
+                    "{0}", f"({selected_formula})"
+                ) if display else "",
+                "note": (
+                    "This is a damage formula preview. Final damage still depends "
+                    "on the character's attack stat and battle modifiers."
+                ),
+            }
+
+        if (
+            action_type in (10, 90)
+            and value_1 == 1.0
+            and "{0}" in description
+        ):
+            amount = value_2 + value_3 * skill_level
+            formula = (
+                f"{self._display_number(value_2)} + "
+                f"{self._display_number(value_3)} × Skill Lv"
+            )
+            effect_family = (
+                "regular stat effect" if action_type == 10
+                else "start-of-battle stat effect"
+            )
+            return {
+                "formula_status": "verified_pattern",
+                "formula": formula,
+                "selected_level": skill_level,
+                "calculated_amount": amount,
+                "resolved_description": description.replace(
+                    "{0}", self._display_number(amount)
+                ),
+                "resolved_level_up_display": display.replace(
+                    "{0}", self._display_number(amount)
+                ) if display else "",
+                "note": (
+                    f"Calculated from the observed action_type {action_type} "
+                    f"{effect_family} fields. Other action parameters remain "
+                    "available in the raw record."
+                ),
+            }
+
+        return {
+            "formula_status": "raw_only",
+            "selected_level": skill_level,
+            "note": (
+                f"No verified level formula is implemented for action_type "
+                f"{action_type}. All original action values are preserved below."
+            ),
+        }
+
+    def _search_unit_skills(
+        self, query: str, *, skill_level: int, limit: int
+    ) -> list[MetadataSearchResult]:
+        """Resolve Unit -> skill slot -> skill_data -> skill_action relationships."""
+        try:
+            requested_level = int(skill_level)
+        except (TypeError, ValueError):
+            raise ValueError("Skill Level must be a whole number from 1 to 999.")
+        if not 1 <= requested_level <= 999:
+            raise ValueError("Skill Level must be a whole number from 1 to 999.")
+
+        tables = self._table_names()
+        needed = {"unit_data", "unit_skill_data", "skill_data", "skill_action"}
+        if not needed.issubset(tables):
+            missing = ", ".join(sorted(needed - tables))
+            raise ValueError(f"Skill parser tables are missing: {missing}")
+
+        def fetch_rows(
+            table_name: str,
+            where: str,
+            parameters: Sequence[Any] = (),
+            *,
+            row_limit: int = 500,
+        ) -> list[dict[str, Any]]:
+            if table_name not in tables:
+                return []
+            schema = self._columns(table_name, tables)
+            names = [item["name"] for item in schema]
+            sql = f"SELECT * FROM {_quote_identifier(table_name)}"
+            if where:
+                sql += " WHERE " + where
+            sql += " LIMIT ?"
+            rows = self.database.fetchall(sql, tuple(parameters) + (row_limit,))
+            return [
+                {
+                    names[index]: row[index]
+                    for index in range(min(len(names), len(row)))
+                }
+                for row in rows
+            ]
+
+        escaped = query.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+        pattern = f"%{escaped}%"
+
+        unit_id_clause = "unit_id = ?" if query.isdigit() else ""
+        unit_parameters: tuple[Any, ...] = (int(query),) if query.isdigit() else ()
+        unit_text_columns = [
+            name for name in ("unit_name", "unit_name_jp", "kana", "comment")
+            if name in {item["name"] for item in self._columns("unit_data", tables)}
+        ]
+        unit_text_clause = " OR ".join(
+            f"CAST({_quote_identifier(name)} AS TEXT) LIKE ? ESCAPE '!'"
+            for name in unit_text_columns
+        )
+        unit_parts = [part for part in (unit_id_clause, f"({unit_text_clause})" if unit_text_clause else "") if part]
+        unit_rows = fetch_rows(
+            "unit_data",
+            " OR ".join(unit_parts),
+            unit_parameters + tuple(pattern for _ in unit_text_columns),
+            row_limit=100,
+        )
+        direct_unit_ids = {
+            int(row["unit_id"]) for row in unit_rows if row.get("unit_id") is not None
+        }
+
+        skill_schema = self._columns("skill_data", tables)
+        skill_columns = {item["name"] for item in skill_schema}
+        skill_parts: list[str] = []
+        skill_parameters: list[Any] = []
+        if query.isdigit() and "skill_id" in skill_columns:
+            skill_parts.append('"skill_id" = ?')
+            skill_parameters.append(int(query))
+        for name in ("name", "name_jp", "description", "description_jp"):
+            if name in skill_columns:
+                skill_parts.append(
+                    f"CAST({_quote_identifier(name)} AS TEXT) LIKE ? ESCAPE '!'"
+                )
+                skill_parameters.append(pattern)
+        matching_skill_rows = fetch_rows(
+            "skill_data",
+            " OR ".join(skill_parts),
+            tuple(skill_parameters),
+            row_limit=200,
+        )
+        matched_skill_ids = {
+            int(row["skill_id"])
+            for row in matching_skill_rows
+            if row.get("skill_id") is not None
+        }
+
+        action_rows: list[dict[str, Any]] = []
+        action_schema = self._columns("skill_action", tables)
+        action_columns = {item["name"] for item in action_schema}
+        action_parts: list[str] = []
+        action_parameters: list[Any] = []
+        if query.isdigit() and "action_id" in action_columns:
+            action_parts.append('"action_id" = ?')
+            action_parameters.append(int(query))
+        for name in ("description", "level_up_disp"):
+            if name in action_columns:
+                action_parts.append(
+                    f"CAST({_quote_identifier(name)} AS TEXT) LIKE ? ESCAPE '!'"
+                )
+                action_parameters.append(pattern)
+        if action_parts:
+            action_rows = fetch_rows(
+                "skill_action",
+                " OR ".join(action_parts),
+                tuple(action_parameters),
+                row_limit=200,
+            )
+        matched_action_ids = {
+            int(row["action_id"])
+            for row in action_rows
+            if row.get("action_id") is not None
+        }
+
+        # Reverse-resolve action_id references to their owning skill_data rows.
+        if matched_action_ids:
+            action_reference_columns = [
+                item["name"]
+                for item in skill_schema
+                if re.fullmatch(r"(?:depend_)?action_\d+", item["name"])
+            ]
+            placeholders = ", ".join("?" for _ in matched_action_ids)
+            ref_parts = [
+                f"{_quote_identifier(name)} IN ({placeholders})"
+                for name in action_reference_columns
+            ]
+            if ref_parts:
+                reference_rows = fetch_rows(
+                    "skill_data",
+                    " OR ".join(ref_parts),
+                    tuple(sorted(matched_action_ids)) * len(action_reference_columns),
+                    row_limit=500,
+                )
+                matching_skill_rows.extend(reference_rows)
+                matched_skill_ids.update(
+                    int(row["skill_id"])
+                    for row in reference_rows
+                    if row.get("skill_id") is not None
+                )
+
+        unit_skill_rows = fetch_rows("unit_skill_data", "", row_limit=10000)
+        matched_slots: list[tuple[dict[str, Any], str, int]] = []
+        for mapping in unit_skill_rows:
+            unit_id = mapping.get("unit_id")
+            if unit_id is None:
+                continue
+            for slot, value in mapping.items():
+                if slot == "unit_id" or not re.fullmatch(
+                    r"(?:union_burst|sp_union_burst|main_skill_\d+|ex_skill_\d+|"
+                    r"sp_skill_\d+|main_skill_evolution_\d+|ex_skill_evolution_\d+|"
+                    r"union_burst_evolution|main_skill_revolution_\d+|"
+                    r"sp_skill_evolution_\d+|sp_skill_revolution_\d+)",
+                    slot,
+                ):
+                    continue
+                try:
+                    skill_id = int(value or 0)
+                except (TypeError, ValueError):
+                    continue
+                if skill_id <= 0:
+                    continue
+                if int(unit_id) in direct_unit_ids or skill_id in matched_skill_ids:
+                    matched_slots.append((mapping, slot, skill_id))
+
+        # Keep matching direct skill rows even if this release does not expose
+        # unit_skill_data mappings for a particular skill.
+        known_slot_ids = {skill_id for _mapping, _slot, skill_id in matched_slots}
+        for skill_row in matching_skill_rows:
+            skill_id_value = skill_row.get("skill_id")
+            if skill_id_value is None:
+                continue
+            skill_id = int(skill_id_value)
+            if skill_id not in known_slot_ids and not direct_unit_ids:
+                matched_slots.append(({"unit_id": None}, "(unassigned slot)", skill_id))
+                known_slot_ids.add(skill_id)
+
+        if not matched_slots:
+            return []
+
+        def slot_sort_key(item: tuple[dict[str, Any], str, int]) -> tuple[int, int, int]:
+            unit_mapping, slot_name, _skill_id = item
+            unit_key = int(unit_mapping.get("unit_id") or 0)
+            if slot_name == "union_burst":
+                return (unit_key, 0, 0)
+            if slot_name == "union_burst_evolution":
+                return (unit_key, 1, 0)
+            if slot_name == "sp_union_burst":
+                return (unit_key, 2, 0)
+            patterns = (
+                (r"main_skill_(\d+)$", 10),
+                (r"main_skill_evolution_(\d+)$", 30),
+                (r"main_skill_revolution_(\d+)$", 40),
+                (r"ex_skill_(\d+)$", 50),
+                (r"ex_skill_evolution_(\d+)$", 60),
+                (r"sp_skill_(\d+)$", 70),
+                (r"sp_skill_evolution_(\d+)$", 80),
+                (r"sp_skill_revolution_(\d+)$", 90),
+            )
+            for pattern, priority in patterns:
+                match = re.fullmatch(pattern, slot_name)
+                if match:
+                    return (unit_key, priority, int(match.group(1)))
+            return (unit_key, 999, 999)
+
+        matched_slots.sort(key=slot_sort_key)
+        unit_rows_by_id: dict[int, dict[str, Any]] = {
+            int(row["unit_id"]): row
+            for row in unit_rows
+            if row.get("unit_id") is not None
+        }
+        results: list[MetadataSearchResult] = []
+
+        slot_labels = {
+            "union_burst": "Union Burst",
+            "union_burst_evolution": "Union Burst Evolution",
+            "sp_union_burst": "Special Union Burst",
+        }
+
+        for mapping, slot, base_skill_id in matched_slots:
+            unit_id = mapping.get("unit_id")
+            unit = unit_rows_by_id.get(int(unit_id)) if unit_id is not None else None
+            if unit is None and unit_id is not None:
+                related_unit = fetch_rows(
+                    "unit_data", '"unit_id" = ?', (int(unit_id),), row_limit=1
+                )
+                unit = related_unit[0] if related_unit else None
+
+            base_rows = fetch_rows(
+                "skill_data", '"skill_id" = ?', (base_skill_id,), row_limit=1
+            )
+            if not base_rows:
+                continue
+            base_skill = base_rows[0]
+            override_rows = fetch_rows(
+                "unit_skill_data_rf",
+                '"skill_id" = ?',
+                (base_skill_id,),
+                row_limit=100,
+            )
+            applicable_overrides = []
+            for override in override_rows:
+                try:
+                    minimum = int(override.get("min_lv") or 0)
+                    maximum = int(override.get("max_lv") or -1)
+                except (TypeError, ValueError):
+                    continue
+                if minimum <= requested_level and (maximum < 0 or requested_level <= maximum):
+                    applicable_overrides.append(override)
+
+            active_skill_id = base_skill_id
+            if applicable_overrides:
+                applicable_overrides.sort(key=lambda item: int(item.get("min_lv") or 0))
+                active_skill_id = int(
+                    applicable_overrides[-1].get("rf_skill_id") or base_skill_id
+                )
+            active_rows = (
+                fetch_rows("skill_data", '"skill_id" = ?', (active_skill_id,), row_limit=1)
+                if active_skill_id != base_skill_id
+                else base_rows
+            )
+            active_skill = active_rows[0] if active_rows else base_skill
+
+            reference_rows: list[dict[str, Any]] = []
+            seen_actions: dict[int, dict[str, Any]] = {}
+            ref_columns = [
+                item["name"]
+                for item in self._columns("skill_data", tables)
+                if re.fullmatch(r"(?:depend_)?action_\d+", item["name"])
+            ]
+            def reference_order(name: str) -> tuple[int, int]:
+                match = re.search(r"(\d+)$", name)
+                return (int(match.group(1)) if match else 999, 1 if name.startswith("depend_") else 0)
+
+            for column in sorted(ref_columns, key=reference_order):
+                value = active_skill.get(column)
+                try:
+                    action_id = int(value or 0)
+                except (TypeError, ValueError):
+                    continue
+                if action_id <= 0:
+                    continue
+                if action_id not in seen_actions:
+                    found = fetch_rows(
+                        "skill_action", '"action_id" = ?', (action_id,), row_limit=1
+                    )
+                    if found:
+                        action = found[0]
+                        action["references"] = [column]
+                        seen_actions[action_id] = action
+                        reference_rows.append(action)
+                else:
+                    seen_actions[action_id]["references"].append(column)
+
+            analyzed_actions: list[dict[str, Any]] = []
+            for action in reference_rows:
+                value_keys = [
+                    f"action_value_{index}" for index in range(1, 8)
+                ]
+                raw_values = {
+                    key: action.get(key) for key in value_keys if key in action
+                }
+                analysis = self._skill_action_level_analysis(
+                    action, requested_level
+                )
+                analyzed_actions.append(
+                    {
+                        "action_id": action.get("action_id"),
+                        "references": action.get("references", []),
+                        "action_type": action.get("action_type"),
+                        "action_detail_1": action.get("action_detail_1"),
+                        "action_detail_2": action.get("action_detail_2"),
+                        "action_detail_3": action.get("action_detail_3"),
+                        "class_id": action.get("class_id"),
+                        "description": action.get("description"),
+                        "level_up_disp": action.get("level_up_disp"),
+                        "target_assignment": action.get("target_assignment"),
+                        "target_area": action.get("target_area"),
+                        "target_type": action.get("target_type"),
+                        "target_number": action.get("target_number"),
+                        "target_range": action.get("target_range"),
+                        "target_count": action.get("target_count"),
+                        "raw_action_values": raw_values,
+                        "level_analysis": analysis,
+                    }
+                )
+
+            unit_name = _as_text((unit or {}).get("unit_name")).strip()
+            unit_name_jp = _as_text((unit or {}).get("unit_name_jp")).strip()
+            display_unit = " / ".join(
+                item for item in (unit_name, unit_name_jp) if item
+            ) or (f"Unit {unit_id}" if unit_id is not None else "Unassigned skill")
+            base_name = _as_text(base_skill.get("name")).strip()
+            active_name = _as_text(active_skill.get("name")).strip()
+            friendly_slot = slot_labels.get(
+                slot,
+                slot.replace("_", " ").title(),
+            )
+            title = f"{display_unit} · {friendly_slot}: {active_name or base_name}"
+            summary = (
+                _as_text(active_skill.get("description"))
+                or _as_text(active_skill.get("description_jp"))
+                or "No skill description stored."
+            )
+
+            derived: dict[str, Any] = {
+                "Unit": display_unit,
+                "Unit ID": unit_id,
+                "Skill slot": f"{friendly_slot} ({slot})",
+                "Base skill ID": base_skill_id,
+                "Active skill ID at selected level": active_skill_id,
+                "Skill level selected": requested_level,
+                "Skill name": active_name or base_name,
+                "Skill description": active_skill.get("description") or "",
+                "Skill description (JP)": active_skill.get("description_jp") or "",
+                "Skill cast time (seconds)": active_skill.get("skill_cast_time"),
+                "Skill type": active_skill.get("skill_type"),
+                "Icon type": active_skill.get("icon_type"),
+                "Skill area width": active_skill.get("skill_area_width"),
+                "Boss UB cooldown (seconds)": active_skill.get("boss_ub_cool_time"),
+            }
+            if override_rows:
+                derived["Level-based replacement rules"] = [
+                    {
+                        "skill_id": item.get("skill_id"),
+                        "rf_skill_id": item.get("rf_skill_id"),
+                        "min_lv": item.get("min_lv"),
+                        "max_lv": item.get("max_lv"),
+                        "active_at_selected_level": item in applicable_overrides,
+                    }
+                    for item in override_rows
+                ]
+            if analyzed_actions:
+                derived["Resolved skill actions"] = analyzed_actions
+            else:
+                derived["Resolved skill actions"] = (
+                    "No skill_action rows were found for this skill's action references."
+                )
+
+            values: dict[str, Any] = {
+                "unit_data": unit or {},
+                "unit_skill_data_slot": slot,
+                "base_skill_data": base_skill,
+                "active_skill_data": active_skill,
+                "unit_skill_data_rf": override_rows,
+                "skill_action_records": reference_rows,
+            }
+            results.append(
+                MetadataSearchResult(
+                    table_name="unit_skill_data → skill_data → skill_action",
+                    key=f"unit_id={unit_id}; slot={slot}; skill_id={base_skill_id}",
+                    title=title,
+                    preview=summary.replace("\r", " ").replace("\n", " ")[:220],
+                    values=values,
+                    derived=derived,
+                )
+            )
+            if len(results) >= limit:
+                break
+
+        return results
+
+    @staticmethod
+    def story_id_type(story_id: str | int) -> str:
+        value = str(story_id).strip()
+        if not value or not value.isdigit():
+            return "Unknown / not a numeric Story ID"
+        return STORY_ID_TYPES.get(value[0], "Unknown Story ID prefix")
+
+    def _related_row(
+        self,
+        table_name: str,
+        match_column: str,
+        match_value: Any,
+        wanted_columns: Sequence[str],
+    ) -> dict[str, Any]:
+        """Read a small, optional related row without assuming every DB release has it."""
+        tables = self._table_names()
+        if table_name not in tables or match_value is None:
+            return {}
+        schema = self._columns(table_name, tables)
+        available = {item["name"] for item in schema}
+        if match_column not in available:
+            return {}
+        selected = [name for name in wanted_columns if name in available]
+        if not selected:
+            return {}
+        rows = self.database.fetchall(
+            "SELECT "
+            + ", ".join(_quote_identifier(name) for name in selected)
+            + f" FROM {_quote_identifier(table_name)}"
+            + f" WHERE {_quote_identifier(match_column)} = ? LIMIT 1",
+            (match_value,),
+        )
+        if not rows:
+            return {}
+        return {
+            name: rows[0][index]
+            for index, name in enumerate(selected)
+        }
+
+    def _story_annotations(
+        self, table_name: str, values: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Add DB-backed Story ID interpretation without modifying the source row."""
+        story_tables = {
+            name
+            for names in STORY_TABLES_BY_PREFIX.values()
+            for name in names
+        }
+        if table_name not in story_tables:
+            return {}
+
+        story_id = _as_text(values.get("story_id")).strip()
+        if not story_id.isdigit():
+            return {}
+
+        annotations: dict[str, Any] = {
+            "Story category": self.story_id_type(story_id),
+        }
+        if story_id[0] != "1":
+            return annotations
+
+        story_group_id = values.get("story_group_id")
+        love_level = values.get("love_level")
+        requirement_id = values.get("requirement_id")
+        previous_story_id = values.get("pre_story_id")
+
+        if story_group_id is not None:
+            annotations["Story group ID"] = story_group_id
+        if love_level is not None:
+            annotations["Episode / love level"] = love_level
+        if requirement_id not in (None, 0):
+            annotations["Requirement / character Unit ID"] = requirement_id
+        if previous_story_id not in (None, 0):
+            annotations["Previous Story ID"] = previous_story_id
+
+        # For the 7-digit character-story IDs in the supplied sample, the first
+        # digit plus the next three digits equals story_group_id, while the last
+        # three digits equal love_level. Only call the layout verified when both
+        # independent DB fields agree; never infer this layout for other prefixes.
+        if len(story_id) == 7 and story_group_id is not None and love_level is not None:
+            candidate_group = int(story_id[:4])
+            candidate_episode = int(story_id[4:])
+            if (
+                candidate_group == int(story_group_id)
+                and candidate_episode == int(love_level)
+            ):
+                annotations["Verified ID layout"] = (
+                    f"{story_id[0]} | {story_id[1:4]} | {story_id[4:]}"
+                )
+            else:
+                annotations["ID layout candidate (unverified)"] = (
+                    f"{story_id[0]} | {story_id[1:4]} | {story_id[4:]}"
+                )
+
+        # The supplied master DB resolves requirement_id to unit_data.unit_id.
+        unit_row = self._related_row(
+            "unit_data",
+            "unit_id",
+            requirement_id,
+            ("unit_name", "unit_name_jp"),
+        )
+        if unit_row:
+            english_name = _as_text(unit_row.get("unit_name")).strip()
+            japanese_name = _as_text(unit_row.get("unit_name_jp")).strip()
+            character_name = " / ".join(
+                name for name in (english_name, japanese_name) if name
+            )
+            if character_name:
+                annotations["Character resolved from unit_data"] = character_name
+
+        # chara_story_status supplies an independent character-group reference
+        # and the localized unlock label for a character-story row.
+        status_row = self._related_row(
+            "chara_story_status",
+            "story_id",
+            int(story_id),
+            ("chara_id_1", "unlock_story_name"),
+        )
+        if status_row:
+            if status_row.get("chara_id_1") not in (None, 0):
+                annotations["Character group ID (chara_id_1)"] = status_row[
+                    "chara_id_1"
+                ]
+            unlock_name = _as_text(status_row.get("unlock_story_name")).strip()
+            if unlock_name:
+                annotations["Unlock story name"] = unlock_name
+
+        return annotations
+
+    @staticmethod
+    def _record_key(
+        values: dict[str, Any],
+        schema: Sequence[dict[str, Any]] | None = None,
+    ) -> str:
+        # Prefer the real SQLite primary key. This matters for dialogue tables:
+        # multiple unit_comments rows share unit_id but have distinct id values,
+        # and room_unit_comments uses a composite primary key.
+        if schema is not None:
+            primary_key = sorted(
+                (
+                    item
+                    for item in schema
+                    if int(item.get("primary_key_order", 0)) > 0
+                ),
+                key=lambda item: int(item["primary_key_order"]),
+            )
+            primary_values = [
+                f"{item['name']}={_as_text(values[item['name']])}"
+                for item in primary_key
+                if item["name"] in values and values[item["name"]] is not None
+            ]
+            if primary_values:
+                return ", ".join(primary_values)
+
+        for name in _ID_COLUMNS:
+            if name in values and values[name] is not None:
+                return f"{name}={_as_text(values[name])}"
+        return ""
+
+    @staticmethod
+    def _record_title(values: dict[str, Any]) -> str:
+        for name in _TITLE_COLUMNS:
+            value = _as_text(values.get(name)).strip()
+            if value:
+                return value.replace("\r", " ").replace("\n", " ")[:180]
+        return ""
+
+    @staticmethod
+    def _record_preview(values: dict[str, Any]) -> str:
+        for name in _TEXT_COLUMNS:
+            value = _as_text(values.get(name)).strip()
+            if value:
+                return value.replace("\r", " ").replace("\n", " ")[:220]
+        return ""
+
+
+__all__ = [
+    "CATEGORY_TABLES",
+    "METADATA_GROUPS",
+    "STORY_ID_TYPES",
+    "STORY_TABLES_BY_PREFIX",
+    "MetadataAudit",
+    "MetadataAuditEntry",
+    "MetadataCatalog",
+    "MetadataGroup",
+    "MetadataSearchResult",
+    "validate_metadata_connection",
+]

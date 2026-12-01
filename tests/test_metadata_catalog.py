@@ -1,0 +1,672 @@
+from __future__ import annotations
+
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+
+from src.mdb import MDB
+from src.metadata_catalog import MetadataCatalog
+
+
+def create_metadata_db(path: Path, *, singular_room_table: bool = False) -> None:
+    with sqlite3.connect(path) as conn:
+        conn.execute(
+            "CREATE TABLE unit_comments "
+            "(id INTEGER PRIMARY KEY, unit_id INTEGER, description TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE unit_skill_data "
+            "(unit_id INTEGER PRIMARY KEY, union_burst INTEGER, main_skill_1 INTEGER, ex_skill_1 INTEGER)"
+        )
+        conn.execute(
+            "CREATE TABLE skill_data "
+            "(skill_id INTEGER PRIMARY KEY, name TEXT, description TEXT, name_jp TEXT, "
+            "description_jp TEXT, action_1 INTEGER, action_2 INTEGER, "
+            "depend_action_2 INTEGER, skill_cast_time REAL)"
+        )
+        conn.execute(
+            "CREATE TABLE skill_action "
+            "(action_id INTEGER PRIMARY KEY, action_type INTEGER, class_id INTEGER, "
+            "action_detail_1 INTEGER, action_detail_2 INTEGER, action_detail_3 INTEGER, "
+            "action_value_1 REAL, action_value_2 REAL, action_value_3 REAL, "
+            "action_value_4 REAL, action_value_5 REAL, action_value_6 REAL, "
+            "action_value_7 REAL, description TEXT, level_up_disp TEXT, "
+            "target_assignment INTEGER, target_area INTEGER, target_type INTEGER, "
+            "target_number INTEGER, target_range INTEGER, target_count INTEGER)"
+        )
+        conn.execute(
+            "CREATE TABLE unit_skill_data_rf "
+            "(id INTEGER PRIMARY KEY, skill_id INTEGER, rf_skill_id INTEGER, "
+            "min_lv INTEGER, max_lv INTEGER)"
+        )
+        room_table = "room_unit_comment" if singular_room_table else "room_unit_comments"
+        conn.execute(
+            f'CREATE TABLE "{room_table}" '
+            "(voice_id INTEGER, time INTEGER, trigger INTEGER, unit_id INTEGER, "
+            "description TEXT, PRIMARY KEY (voice_id, time, trigger, unit_id))"
+        )
+        conn.execute(
+            "CREATE TABLE unit_enemy_data "
+            "(unit_id INTEGER PRIMARY KEY, unit_name TEXT, prefab_id INTEGER, motion_type INTEGER, comment TEXT)"
+        )
+        for table_name in (
+            "story_detail",
+            "event_story_detail",
+            "seven_story_data",
+            "dear_story_detail",
+            "tower_story_detail",
+        ):
+            conn.execute(
+                f'CREATE TABLE "{table_name}" '
+                "(story_id INTEGER PRIMARY KEY, title TEXT, sub_title TEXT, start_time TEXT, end_time TEXT)"
+            )
+        conn.execute(
+            "CREATE TABLE caravan_navi_comment "
+            "(comment_id INTEGER PRIMARY KEY, character_name TEXT, description TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE event_navi_comment "
+            "(comment_id INTEGER PRIMARY KEY, event_id INTEGER, character_name TEXT, description TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE seven_navi_comment "
+            "(comment_id INTEGER PRIMARY KEY, event_id INTEGER, character_name TEXT, description TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE enemy_comment_override (enemy_id INTEGER PRIMARY KEY, comment TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE unit_data (unit_id INTEGER PRIMARY KEY, unit_name TEXT, comment TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE login_bonus_message_data (id INTEGER PRIMARY KEY, message TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE hatsune_diary_script (id INTEGER PRIMARY KEY, diary_text TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE navi_comment (comment_id INTEGER PRIMARY KEY, description TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE voice_group "
+            "(group_id INTEGER PRIMARY KEY, group_id_comment TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE voice_group_chara "
+            "(group_unit_id INTEGER PRIMARY KEY, group_unit_id_comment TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE future_numeric_line_table (line_id INTEGER, comment_id INTEGER)"
+        )
+        conn.execute(
+            "INSERT INTO unit_comments VALUES "
+            "(1001001, 100101, 'Homescreen greeting: welcome back')"
+        )
+        conn.execute(
+            "INSERT INTO skill_data "
+            "(skill_id, name, description, name_jp, description_jp, action_1, action_2, depend_action_2, skill_cast_time) "
+            "VALUES (1001001, 'Hiyori Rush', 'Deals large P.DMG to an enemy directly in front.', "
+            "'ヒヨリラッシュ', '目の前の敵１キャラに物理大ダメージを与える。', "
+            "100100101, 0, 0, 0.0)"
+        )
+        conn.execute(
+            "INSERT INTO skill_action "
+            "(action_id, action_type, class_id, action_detail_1, action_value_1, "
+            "action_value_2, action_value_3, action_value_4, description, level_up_disp) "
+            "VALUES (100100101, 1, 1, 1, 30, 30, 2.4, 0, "
+            "'敵単体に{0}の物理ダメージ', '物理ダメージ+{0}')"
+        )
+        conn.execute(
+            "INSERT INTO skill_action "
+            "(action_id, action_type, class_id, action_detail_1, action_value_1, "
+            "action_value_2, action_value_3, action_value_4, description, level_up_disp, "
+            "target_assignment, target_area, target_type, target_number, target_range, target_count) "
+            "VALUES (100100302, 1, 1, 1, 22.5, 22.5, 1.8, 0, "
+            "'敵単体に{0}の物理ダメージ', '物理ダメージ+{0}', 1, 1, 3, 0, -1, 1)"
+        )
+        conn.execute(
+            "INSERT INTO skill_action "
+            "(action_id, action_type, class_id, action_detail_1, action_value_1, "
+            "action_value_2, action_value_3, action_value_4, description, level_up_disp, "
+            "target_assignment, target_area, target_type, target_number, target_range, target_count) "
+            "VALUES (100100301, 10, 1, 10, 1, 30, 30, 180, "
+            "'自分の物理攻撃力を{0}アップ', '物理攻撃力アップ+{0}', 2, 1, 7, 0, 0, 1)"
+        )
+        conn.execute(
+            "INSERT INTO skill_action "
+            "(action_id, action_type, class_id, action_detail_1, action_value_1, "
+            "action_value_2, action_value_3, action_value_4, description, level_up_disp, "
+            "target_assignment, target_area, target_type, target_number, target_range, target_count) "
+            "VALUES (100150101, 90, 1, 2, 1, 15, 15, 1, "
+            "'自分の物理攻撃力を{0}アップ', '物理攻撃力アップ+{0}', 0, 0, 0, 0, 0, 0)"
+        )
+        conn.execute(
+            "INSERT INTO skill_data "
+            "(skill_id, name, description, action_1) VALUES "
+            "(1001003, 'Kitty Combo', 'Deals small P.DMG to an enemy directly in front. Boosts own P.ATK.', 100100301)"
+        )
+        conn.execute(
+            "INSERT INTO skill_data "
+            "(skill_id, name, description, action_1) VALUES "
+            "(1001501, 'Paw Power', 'Moderate boost to own physical attack.', 100150101)"
+        )
+        conn.execute(
+            f'INSERT INTO "{room_table}" VALUES '
+            "(1, 1, 1, 100101, 'Guildhouse chibi chirp sample')"
+        )
+        conn.execute(
+            "INSERT INTO unit_enemy_data VALUES "
+            "(200100, 'Monkey King', 200100, 0, '[Physical] A fiendish monkey attacks from afar')"
+        )
+        conn.execute(
+            "INSERT INTO story_detail VALUES "
+            "(1058001, 'Pecorine Episode 1', 'A character story', '', '')"
+        )
+        conn.execute(
+            "INSERT INTO event_story_detail VALUES "
+            "(5001001, 'Old event episode', 'Before seven-alpha', '', '')"
+        )
+        conn.execute(
+            "INSERT INTO seven_story_data VALUES "
+            "(5203052, 'Seven-year event episode', 'After seven-alpha', '', '')"
+        )
+        conn.execute(
+            "INSERT INTO dear_story_detail VALUES "
+            "(6001001, 'Dear story episode', 'Intimacy', '', '')"
+        )
+        conn.execute(
+            "INSERT INTO tower_story_detail VALUES "
+            "(7001001, 'Luna Tower episode', 'Chapter one', '', '')"
+        )
+        conn.execute(
+            "INSERT INTO caravan_navi_comment VALUES "
+            "(10001, 'Croce', 'Caravan shop greeting')"
+        )
+        conn.execute(
+            "INSERT INTO event_navi_comment VALUES "
+            "(10002, 10038, 'Karin', 'Event mission comment')"
+        )
+        conn.execute(
+            "INSERT INTO seven_navi_comment VALUES "
+            "(10003, 10039, 'Karin', 'Seven-year event mission comment')"
+        )
+        conn.execute(
+            "INSERT INTO enemy_comment_override VALUES "
+            "(200101, 'Override monster comment')"
+        )
+        conn.execute(
+            "INSERT INTO unit_data VALUES "
+            "(100101, 'Hiyori', 'Unit flavor comment')"
+        )
+        conn.execute(
+            "INSERT INTO unit_skill_data VALUES (100101, 1001001, 1001003, 1001501)"
+        )
+        conn.execute(
+            "INSERT INTO unit_skill_data_rf VALUES "
+            "(1001001, 1001001, 1001002, 261, -1)"
+        )
+        conn.execute(
+            "INSERT INTO login_bonus_message_data VALUES "
+            "(1, 'Daily login message sample')"
+        )
+        conn.execute(
+            "INSERT INTO hatsune_diary_script VALUES "
+            "(1, 'Diary script sample')"
+        )
+        conn.execute(
+            "INSERT INTO navi_comment VALUES "
+            "(10004, 'Generic navigation comment')"
+        )
+        conn.execute("INSERT INTO voice_group VALUES (20001, 'Twinkle Wish')")
+        conn.execute(
+            "INSERT INTO voice_group_chara VALUES "
+            "(100101001, 'Twinkle Wish (Hiyori)')"
+        )
+        conn.execute("CREATE TABLE arbitrary_extra_table (id INTEGER, payload TEXT)")
+        conn.execute(
+            "CREATE TABLE future_dialogue_source "
+            "(id INTEGER PRIMARY KEY, comment_text TEXT, locale TEXT)"
+        )
+        conn.execute(
+            "INSERT INTO future_dialogue_source VALUES "
+            "(1, 'Unlisted narrative phrase', 'ja-JP')"
+        )
+        conn.execute(
+            "INSERT INTO future_dialogue_source VALUES (2, '   ', 'en-US')"
+        )
+        conn.commit()
+
+
+class MetadataCatalogTests(unittest.TestCase):
+    def test_searches_homescreen_dialogue_by_text_and_returns_full_row(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "master.db"
+            create_metadata_db(path)
+            with _database_context(path) as db:
+                catalog = MetadataCatalog(db)
+                results = catalog.search("welcome back", category="Homescreen dialogue")
+
+            self.assertEqual(len(results), 1)
+            self.assertEqual(results[0].table_name, "unit_comments")
+            self.assertEqual(results[0].values["unit_id"], 100101)
+            self.assertIn("Homescreen greeting", results[0].values["description"])
+            self.assertEqual(results[0].key, "id=1001001")
+
+    def test_searches_monster_description_from_comment_column(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "master.db"
+            create_metadata_db(path)
+            with _database_context(path) as db:
+                results = MetadataCatalog(db).search(
+                    "fiendish monkey", category="Monster descriptions"
+                )
+
+            self.assertEqual(len(results), 1)
+            self.assertEqual(results[0].table_name, "unit_enemy_data")
+            self.assertIn("[Physical]", results[0].preview)
+
+    def test_monster_description_search_includes_enemy_comment_overrides(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "master.db"
+            create_metadata_db(path)
+            with _database_context(path) as db:
+                results = MetadataCatalog(db).search(
+                    "Override monster comment", category="Monster descriptions"
+                )
+
+            self.assertEqual(len(results), 1)
+            self.assertEqual(results[0].table_name, "enemy_comment_override")
+            self.assertEqual(results[0].values["enemy_id"], 200101)
+
+    def test_searches_skill_action_by_its_action_id(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "master.db"
+            create_metadata_db(path)
+            with _database_context(path) as db:
+                results = MetadataCatalog(db).search(
+                    "100100101", category="Unit skills"
+                )
+
+            self.assertEqual(len(results), 1)
+            self.assertEqual(
+                results[0].table_name,
+                "unit_skill_data → skill_data → skill_action",
+            )
+            action = results[0].derived["Resolved skill actions"][0]
+            self.assertEqual(action["action_id"], 100100101)
+            self.assertEqual(results[0].key, "unit_id=100101; slot=union_burst; skill_id=1001001")
+
+    def test_searches_voice_group_labels_by_name_and_primary_key(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "master.db"
+            create_metadata_db(path)
+            with _database_context(path) as db:
+                results = MetadataCatalog(db).search(
+                    "Twinkle Wish", category="Voice group labels"
+                )
+
+            self.assertEqual(len(results), 2)
+            self.assertEqual(
+                {result.table_name for result in results},
+                {"voice_group", "voice_group_chara"},
+            )
+            character = next(
+                result for result in results
+                if result.table_name == "voice_group_chara"
+            )
+            self.assertEqual(character.key, "group_unit_id=100101001")
+            self.assertEqual(character.title, "Twinkle Wish (Hiyori)")
+
+    def test_character_story_id_layout_is_verified_and_resolves_hiyori(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "master.db"
+            create_metadata_db(path)
+            with sqlite3.connect(path) as conn:
+                conn.execute(
+                    "ALTER TABLE story_detail ADD COLUMN story_group_id INTEGER DEFAULT 0"
+                )
+                conn.execute(
+                    "ALTER TABLE story_detail ADD COLUMN love_level INTEGER DEFAULT 0"
+                )
+                conn.execute(
+                    "ALTER TABLE story_detail ADD COLUMN requirement_id INTEGER DEFAULT 0"
+                )
+                conn.execute(
+                    "ALTER TABLE story_detail ADD COLUMN pre_story_id INTEGER DEFAULT 0"
+                )
+                conn.execute(
+                    "UPDATE story_detail SET story_id=1001012, title='ヒヨリ 第12話', "
+                    "sub_title='ドキドキがくれるパワー', story_group_id=1001, "
+                    "love_level=12, requirement_id=100101, pre_story_id=1001011"
+                )
+                conn.execute(
+                    "ALTER TABLE unit_data ADD COLUMN unit_name_jp TEXT"
+                )
+                conn.execute(
+                    "UPDATE unit_data SET unit_name_jp='ヒヨリ' WHERE unit_id=100101"
+                )
+                conn.execute(
+                    "CREATE TABLE chara_story_status "
+                    "(story_id INTEGER PRIMARY KEY, chara_id_1 INTEGER, unlock_story_name TEXT)"
+                )
+                conn.execute(
+                    "INSERT INTO chara_story_status VALUES "
+                    "(1001012, 1001, 'ヒヨリのエピソード第12話')"
+                )
+                conn.commit()
+
+            with _database_context(path) as db:
+                results = MetadataCatalog(db).search(
+                    "1001012", category="Story metadata"
+                )
+
+            self.assertEqual(len(results), 1)
+            result = results[0]
+            self.assertEqual(result.values["story_group_id"], 1001)
+            self.assertEqual(result.values["love_level"], 12)
+            self.assertEqual(
+                result.derived["Story category"], "Character story"
+            )
+            self.assertEqual(
+                result.derived["Verified ID layout"], "1 | 001 | 012"
+            )
+            self.assertEqual(
+                result.derived["Requirement / character Unit ID"], 100101
+            )
+            self.assertEqual(
+                result.derived["Character resolved from unit_data"],
+                "Hiyori / ヒヨリ",
+            )
+            self.assertEqual(
+                result.derived["Character group ID (chara_id_1)"], 1001
+            )
+            self.assertEqual(
+                result.derived["Unlock story name"], "ヒヨリのエピソード第12話"
+            )
+            self.assertEqual(result.derived["Previous Story ID"], 1001011)
+
+    def test_unit_skill_search_resolves_character_slots_and_damage_formula(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "master.db"
+            create_metadata_db(path)
+            with _database_context(path) as db:
+                results = MetadataCatalog(db).search(
+                    "1001001", category="Unit skills", skill_level=10
+                )
+
+            self.assertEqual(len(results), 1)
+            union_burst = next(
+                result for result in results if "Union Burst" in result.title
+            )
+            action = union_burst.derived["Resolved skill actions"][0]
+            analysis = action["level_analysis"]
+            self.assertEqual(action["action_id"], 100100101)
+            self.assertEqual(analysis["formula_status"], "verified_pattern")
+            self.assertEqual(
+                analysis["formula"],
+                "30 + 30 × Skill Lv + 2.4 × Physical ATK",
+            )
+            self.assertEqual(analysis["level_component"], 330)
+            self.assertIn("330 + 2.4 × Physical ATK", analysis["resolved_description"])
+            self.assertEqual(
+                union_burst.values["active_skill_data"]["description_jp"],
+                "目の前の敵１キャラに物理大ダメージを与える。",
+            )
+
+    def test_unit_skill_search_calculates_regular_level_scaled_buff(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "master.db"
+            create_metadata_db(path)
+            with _database_context(path) as db:
+                results = MetadataCatalog(db).search(
+                    "1001003", category="Unit skills", skill_level=10
+                )
+
+            self.assertEqual(len(results), 1)
+            action = results[0].derived["Resolved skill actions"][0]
+            analysis = action["level_analysis"]
+            self.assertEqual(action["action_id"], 100100301)
+            self.assertEqual(action["action_type"], 10)
+            self.assertEqual(analysis["formula_status"], "verified_pattern")
+            self.assertEqual(analysis["formula"], "30 + 30 × Skill Lv")
+            self.assertEqual(analysis["calculated_amount"], 330)
+            self.assertEqual(
+                analysis["resolved_description"],
+                "自分の物理攻撃力を330アップ",
+            )
+            self.assertEqual(action["target_assignment"], 2)
+            self.assertEqual(action["target_area"], 1)
+            self.assertEqual(action["target_number"], 0)
+
+    def test_unit_skill_search_calculates_start_battle_ex_skill_at_selected_level(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "master.db"
+            create_metadata_db(path)
+            with _database_context(path) as db:
+                results = MetadataCatalog(db).search(
+                    "1001501", category="Unit skills", skill_level=10
+                )
+
+            self.assertEqual(len(results), 1)
+            action = results[0].derived["Resolved skill actions"][0]
+            analysis = action["level_analysis"]
+            self.assertEqual(analysis["formula_status"], "verified_pattern")
+            self.assertEqual(analysis["formula"], "15 + 15 × Skill Lv")
+            self.assertEqual(analysis["calculated_amount"], 165)
+            self.assertEqual(
+                analysis["resolved_description"], "自分の物理攻撃力を165アップ"
+            )
+
+    def test_unit_skill_search_applies_rf_skill_override_at_minimum_level(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "master.db"
+            create_metadata_db(path)
+            with sqlite3.connect(path) as conn:
+                conn.execute(
+                    "UPDATE unit_skill_data SET union_burst=1001001 WHERE unit_id=100101"
+                )
+                conn.execute(
+                    "INSERT INTO skill_data (skill_id, name, description, action_1) "
+                    "VALUES (1001002, 'Hiyori Rush RF', 'RF replacement skill', 100100101)"
+                )
+                conn.execute(
+                    "UPDATE unit_skill_data_rf SET skill_id=1001001, rf_skill_id=1001002 "
+                    "WHERE id=1001001"
+                )
+                conn.commit()
+            with _database_context(path) as db:
+                before = MetadataCatalog(db).search(
+                    "Hiyori", category="Unit skills", skill_level=260
+                )
+                after = MetadataCatalog(db).search(
+                    "Hiyori", category="Unit skills", skill_level=261
+                )
+
+            before_ub = next(item for item in before if "Union Burst" in item.title)
+            after_ub = next(item for item in after if "Union Burst" in item.title)
+            self.assertEqual(
+                before_ub.derived["Active skill ID at selected level"], 1001001
+            )
+            self.assertEqual(
+                after_ub.derived["Active skill ID at selected level"], 1001002
+            )
+            rules = after_ub.derived["Level-based replacement rules"]
+            self.assertTrue(rules[0]["active_at_selected_level"])
+
+    def test_unsupported_skill_action_types_preserve_raw_values_without_formula_claim(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "master.db"
+            create_metadata_db(path)
+            with sqlite3.connect(path) as conn:
+                conn.execute(
+                    "UPDATE skill_action SET action_type=42, action_value_1=1, "
+                    "action_value_2=30, action_value_3=30 WHERE action_id=100100101"
+                )
+                conn.commit()
+            with _database_context(path) as db:
+                results = MetadataCatalog(db).search(
+                    "Hiyori", category="Unit skills", skill_level=99
+                )
+
+            action = results[0].derived["Resolved skill actions"][0]
+            self.assertEqual(action["level_analysis"]["formula_status"], "raw_only")
+            self.assertEqual(action["raw_action_values"]["action_value_2"], 30)
+            self.assertIn("No verified level formula", action["level_analysis"]["note"])
+
+    def test_story_id_prefix_selects_expected_story_source_tables(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "master.db"
+            create_metadata_db(path)
+            with _database_context(path) as db:
+                catalog = MetadataCatalog(db)
+                character = catalog.search("1058001", category="Story metadata")
+                event = catalog.search("5203052", category="Story metadata")
+
+            self.assertEqual(character[0].table_name, "story_detail")
+            self.assertEqual(event[0].table_name, "seven_story_data")
+            self.assertEqual(
+                MetadataCatalog.story_id_type("1058001"), "Character story"
+            )
+            self.assertEqual(
+                MetadataCatalog.story_id_type("5203052"), "Event story"
+            )
+            self.assertEqual(
+                MetadataCatalog.story_id_type("6001001"), "Dear / intimacy story"
+            )
+            self.assertEqual(
+                MetadataCatalog.story_id_type("7001001"), "Luna Tower story"
+            )
+
+    def test_searches_guildhouse_caravan_and_event_navigation_comments(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "master.db"
+            create_metadata_db(path)
+            with _database_context(path) as db:
+                catalog = MetadataCatalog(db)
+                guildhouse = catalog.search(
+                    "chibi chirp", category="Guildhouse chibi chirps"
+                )
+                caravan = catalog.search(
+                    "Caravan shop", category="Caravan / event navigation comments"
+                )
+                event = catalog.search(
+                    "Event mission", category="Caravan / event navigation comments"
+                )
+
+            self.assertEqual(guildhouse[0].table_name, "room_unit_comments")
+            self.assertEqual(
+                guildhouse[0].key,
+                "voice_id=1, time=1, trigger=1, unit_id=100101",
+            )
+            self.assertEqual(caravan[0].table_name, "caravan_navi_comment")
+            self.assertEqual(event[0].table_name, "event_navi_comment")
+
+    def test_room_unit_comment_singular_alias_is_supported(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "master.db"
+            create_metadata_db(path, singular_room_table=True)
+            with _database_context(path) as db:
+                audit = MetadataCatalog(db).audit()
+
+            room_entry = next(entry for entry in audit.entries if entry.group == "guildhouse")
+            self.assertEqual(room_entry.table_name, "room_unit_comment")
+            self.assertEqual(room_entry.status, "OK")
+
+    def test_audit_reports_complete_required_table_groups_and_inventory(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "master.db"
+            create_metadata_db(path)
+            with _database_context(path) as db:
+                catalog = MetadataCatalog(db)
+                audit = catalog.audit()
+                inventory = catalog.table_inventory("arbitrary_extra")
+
+            self.assertTrue(audit.is_complete)
+            self.assertFalse(audit.warnings)
+            self.assertEqual(
+                next(e for e in audit.entries if e.group == "skill_actions").row_count,
+                4,
+            )
+            self.assertEqual(
+                next(e for e in audit.entries if e.group == "seven_event_comments").row_count,
+                1,
+            )
+            self.assertEqual(inventory[0]["table_name"], "arbitrary_extra_table")
+
+    def test_unified_comments_category_searches_all_comment_families(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "master.db"
+            create_metadata_db(path)
+            with _database_context(path) as db:
+                catalog = MetadataCatalog(db)
+                results = catalog.search(
+                    "greeting",
+                    category="Comments & dialogues",
+                )
+
+            self.assertEqual(len(results), 2)
+            self.assertEqual(
+                {result.table_name for result in results},
+                {"unit_comments", "caravan_navi_comment"},
+            )
+
+    def test_discovers_and_searches_comment_fields_outside_curated_groups(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "master.db"
+            create_metadata_db(path)
+            with _database_context(path) as db:
+                catalog = MetadataCatalog(db)
+                inventory = catalog.comment_field_inventory()
+                results = catalog.search(
+                    "Unlisted narrative phrase",
+                    category="Detected comment/text fields",
+                )
+
+            candidate = next(
+                field
+                for field in inventory
+                if field["table_name"] == "future_dialogue_source"
+                and field["column_name"] == "comment_text"
+            )
+            self.assertEqual(candidate["non_empty_rows"], 1)
+            self.assertTrue(
+                all("TEXT" in field["declared_type"].upper() for field in inventory)
+            )
+            self.assertFalse(
+                any(field["column_name"] == "comment_id" for field in inventory)
+            )
+            self.assertEqual(len(results), 1)
+            self.assertEqual(results[0].table_name, "future_dialogue_source")
+            self.assertEqual(
+                results[0].values["comment_text"], "Unlisted narrative phrase"
+            )
+
+    def test_rejects_empty_search_and_unknown_category(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "master.db"
+            create_metadata_db(path)
+            with _database_context(path) as db:
+                catalog = MetadataCatalog(db)
+                with self.assertRaises(ValueError):
+                    catalog.search("")
+                with self.assertRaises(ValueError):
+                    catalog.search("test", category="not a real category")
+
+
+class _database_context:
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.database: MDB | None = None
+
+    def __enter__(self) -> MDB:
+        self.database = MDB(self.path)
+        return self.database
+
+    def __exit__(self, *_args) -> None:
+        if self.database is not None:
+            self.database.close()
+
+
+if __name__ == "__main__":
+    unittest.main()
