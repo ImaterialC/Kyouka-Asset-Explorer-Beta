@@ -558,7 +558,7 @@ class KyoukaAssetExplorerApp:
             return f"{section}\n{action}"
         return action
 
-    def _install_control_tooltips(self) -> None:
+    def _install_control_tooltips(self, container: tk.Misc | None = None) -> None:
         """Attach a tooltip to every interactive control unless a precise one exists."""
         widget_types = (
             ttk.Button,
@@ -576,7 +576,11 @@ class KyoukaAssetExplorerApp:
             tk.Spinbox,
             tk.Scale,
         )
-        stack = list(self.root.winfo_children())
+        root_widget = container or self.root
+        try:
+            stack = list(root_widget.winfo_children())
+        except tk.TclError:
+            return
         while stack:
             widget = stack.pop()
             try:
@@ -635,6 +639,7 @@ class KyoukaAssetExplorerApp:
     def _show_help(self) -> None:
         """Show a clean, scrollable guide without a selectable text overlay."""
         win = tk.Toplevel(self.root)
+        win.after_idle(lambda window=win: self._install_control_tooltips(window))
         win.title("Kyouka Asset Explorer Beta — Quick Guide")
         win.geometry("740x620")
         win.minsize(560, 440)
