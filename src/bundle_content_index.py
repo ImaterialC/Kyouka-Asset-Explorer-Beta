@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 
-INDEX_FORMAT_VERSION = 1
+INDEX_FORMAT_VERSION = 2
 
 
 @dataclass(frozen=True)
@@ -18,6 +18,7 @@ class BundleContentSummary:
     text_assets: int = 0
     spine_assets: int = 0
     image_assets: int = 0
+    unparsed_script_objects: int = 0
 
     @property
     def supported_assets(self) -> int:
@@ -33,12 +34,20 @@ class BundleContentSummary:
         value = profile.value if isinstance(profile, BundleContentProfile) else str(profile or BundleContentProfile.ALL.value)
         if value == BundleContentProfile.ALL.value:
             return self.supported_assets > 0
+        # Keep bundles containing serialized script objects in text/story
+        # profiles until a parser for those object types is implemented. They
+        # may contain label or story data, but are not extracted yet.
         if value == BundleContentProfile.TEXT_AND_STORY.value:
-            return self.text_assets + self.story_assets > 0
+            return (
+                self.text_assets
+                + self.story_assets
+                + self.unparsed_script_objects
+                > 0
+            )
         if value == BundleContentProfile.STORY_ONLY.value:
-            return self.story_assets > 0
+            return self.story_assets + self.unparsed_script_objects > 0
         if value == BundleContentProfile.TEXT_ONLY.value:
-            return self.text_assets > 0
+            return self.text_assets + self.unparsed_script_objects > 0
         if value == BundleContentProfile.IMAGES_ONLY.value:
             return self.image_assets > 0
         if value == BundleContentProfile.SPINE_ONLY.value:
@@ -142,6 +151,9 @@ class BundleContentIndex:
                 text_assets=max(0, int(counts.get("text_assets", 0))),
                 spine_assets=max(0, int(counts.get("spine_assets", 0))),
                 image_assets=max(0, int(counts.get("image_assets", 0))),
+                unparsed_script_objects=max(
+                    0, int(counts.get("unparsed_script_objects", 0))
+                ),
             )
         except (KeyError, TypeError, ValueError):
             return None
