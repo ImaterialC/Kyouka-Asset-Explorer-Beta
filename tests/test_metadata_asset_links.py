@@ -316,6 +316,33 @@ class MetadataAssetLinkTests(unittest.TestCase):
         result = SimpleNamespace(table_name='story_detail', values={'story_id': 9080155})
         self.assertEqual(build_metadata_search_plan(result).query, '9080155')
 
+    def test_dataminer_cdn_lookup_honors_manifest_scope_and_keeps_query_evidence(self) -> None:
+        miner = Dataminer.__new__(Dataminer)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            settings = RuntimeSettings(output_dir=temp_dir)
+            manifests = [Manifest(), SoundManifest(), MovieManifest()]
+            with (
+                patch.object(Dataminer, "get_manifests", return_value=manifests),
+                patch("src.dataminer.RobustDownloader") as downloader_cls,
+            ):
+                matches = miner.find_cdn_assets(
+                    "vo_cmn_100101",
+                    settings=settings,
+                    query_role="homescreen_voice_filename",
+                    query_evidence="Homescreen voice filename convention.",
+                    allowed_kinds=("sound",),
+                )
+
+            downloader_cls.return_value.close.assert_called_once()
+            self.assertEqual(len(matches), 1)
+            self.assertEqual(matches[0].kind, "sound")
+            self.assertEqual(matches[0].matched_queries, ("vo_cmn_100101",))
+            self.assertEqual(matches[0].match_roles, ("homescreen_voice_filename",))
+            self.assertEqual(
+                matches[0].match_evidence,
+                ("Homescreen voice filename convention.",),
+            )
+
     def test_manifest_search_returns_candidate_types_and_sizes(self) -> None:
         matches = iter_manifest_asset_matches(
             [Manifest(), SoundManifest(), MovieManifest()], '100101', limit=10
