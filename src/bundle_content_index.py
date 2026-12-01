@@ -97,9 +97,13 @@ class BundleContentIndex:
 
     @staticmethod
     def _key(bundle_hash: str, raw_path: str) -> str:
+        normalized_path = str(raw_path).replace("\\", "/").casefold()
         if bundle_hash:
-            return "sha:" + bundle_hash.casefold()
-        return "path:" + str(raw_path).casefold()
+            # Include the manifest path as well as the content hash. Identical
+            # bytes can be referenced with different names, and the bundle name
+            # is a fallback signal when classifying Storydata TextAssets.
+            return "sha:" + bundle_hash.casefold() + "|path:" + normalized_path
+        return "path:" + normalized_path
 
     def _load(self) -> None:
         if not self.path.is_file():
