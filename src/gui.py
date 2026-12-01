@@ -224,6 +224,7 @@ class HoverTooltip:
     ) -> None:
         self.widget = widget
         self.text_provider = text_provider
+        setattr(widget, "_kyouka_tooltip_attached", True)
         self.delay_ms = max(50, int(delay_ms))
         self._after_id: str | None = None
         self._pending_text = ""
@@ -429,6 +430,168 @@ class KyoukaAssetExplorerApp:
                 "info",
                 "Kyouka Asset Explorer is ready. Choose a download preset or browse CDN manifests.",
             )
+
+
+    def _refresh_preset_entries(self) -> None:
+        """Build one ordered list: Delta first, built-ins next, saved recipes last."""
+        self._user_presets = load_user_presets()
+        builtins = [
+            {**preset, "preset_type": "builtin"}
+            for preset in PRESETS
+        ]
+        saved = [
+            {
+                **preset,
+                "cdn": "SAVED",
+                "preset_type": "custom",
+                "desc": (
+                    f"{preset.get('desc', '')}\n"
+                    "This is a saved user recipe. It restores filters, download mode, "
+                    "content profile, and conversion choices."
+                ),
+            }
+            for preset in self._user_presets
+        ]
+        self._preset_entries = [dict(DELTA_PRESET), *builtins, *saved]
+        if not hasattr(self, "preset_tree"):
+            return
+        selected_id = self.preset_tree.selection()
+        selected_entry = None
+        if selected_id:
+            try:
+                selected_entry = self._preset_entries[int(selected_id[0])].get("id")
+            except (IndexError, ValueError):
+                selected_entry = None
+        children = self.preset_tree.get_children()
+        if children:
+            self.preset_tree.delete(*children)
+        for index, preset in enumerate(self._preset_entries):
+            self.preset_tree.insert(
+                "",
+                "end",
+                iid=str(index),
+                values=(preset.get("cdn", "custom"), preset.get("label", preset.get("name", "Preset"))),
+            )
+        self._preset_status_by_index = {}
+        if selected_entry:
+            for index, preset in enumerate(self._preset_entries):
+                if preset.get("id") == selected_entry:
+                    self.preset_tree.selection_set(str(index))
+                    break
+
+    @staticmethod
+    def _tooltip_widget_text(widget: tk.Widget) -> str:
+        """Build a beginner-friendly fallback explanation for any interactive widget."""
+        context: list[str] = []
+        parent = widget.master
+        while parent is not None:
+            try:
+                if isinstance(parent, (ttk.LabelFrame, tk.LabelFrame)):
+                    label = str(parent.cget("text") or "").strip()
+                    if label:
+                        context.append(label)
+                parent = parent.master
+            except (tk.TclError, AttributeError):
+                break
+        section = " → ".join(reversed(context[-2:]))
+        try:
+            label = str(widget.cget("text") or "").strip()
+        except (tk.TclError, AttributeError):
+            label = ""
+        try:
+            kind = str(widget.winfo_class() or "Control")
+        except tk.TclError:
+            kind = "Control"
+
+        common = {
+            "Detect Version": "Check the CDN for the latest game TruthVersion. This is separate from the Kyouka application version.",
+            "Open Output Folder": "Open the folder where downloaded raw assets and converted output are stored.",
+            "Preview Targets": "Check the exact files and estimated download size before starting. The preview does not download game assets.",
+            "Start Download": "Download the targets selected by the current filters. Preview first when you are unsure what the filters match.",
+            "Load Manifests": "Load the CDN manifest index for the active TruthVersion so you can browse available asset categories.",
+            "Force Refresh": "Discard the in-memory manifest list and fetch the current manifest index again.",
+            "Inspect Manifest": "Open the selected CDN manifest and inspect its individual downloadable entries.",
+            "Download Selected Manifests": "Download the selected manifest targets. Review the selection first because a manifest can contain many files.",
+            "Add Files...": "Add one or more existing .unity3d, .awb, or .usm files for offline conversion.",
+            "Add Folder...": "Add a folder of supported raw assets for offline conversion. The files are not downloaded from the CDN.",
+            "Clear List": "Remove the selected local conversion queue. This does not delete source files.",
+            "Run Local Conversion": "Convert the supported raw files already on disk using the enabled conversion options.",
+            "Decode": "Explain a Unit ID, Story ID, or asset filename using the project's known identifier conventions.",
+            "Reload List": "Reload the persisted failed download/conversion tasks from the application state file.",
+            "Retry All Failed": "Retry queued failures through their recorded stage. Existing validated raw files are reused for conversion retries.",
+            "Clear Failed List": "Remove all saved failure records. This does not delete raw downloads or converted files.",
+            "Build .skel": "Build a Spine skeleton file from the selected Unit's available CYSP dependencies.",
+            "Download Dependencies": "Download the required Spine CYSP resources for the selected Unit before building its skeleton.",
+            "Check / Download Latest": "Validate the local Master DB, compare its published version, and download only when it is missing or outdated.",
+            "Save Settings to kyouka_config.json": "Validate and save the current output folder, worker limits, converter paths, and conversion choices.",
+            "Reset to Defaults": "Restore the default application settings and save them. This does not delete downloaded assets.",
+            "Search Metadata": "Search the validated local Master DB by ID or text. Leave the query blank to browse the first records in the selected category.",
+            "Audit Tables": "Check required Master DB tables and lookup columns.",
+            "All DB Tables": "Browse the tables and columns discovered in the local Master DB.",
+            "Find Comment Fields": "Discover candidate comment/text columns, including fields outside the curated categories.",
+            "Export Search Results (JSON)": "Save the currently displayed Master DB records and full source fields to JSON.",
+            "Export Translation Entries": "Create translation-ready entries from the currently displayed database results, retaining source table, record key, field path, and context.",
+            "Export All Japanese Text": "Export Japanese-bearing source cells discovered across the Master DB. This may be a large file.",
+            "Export Category Corpus": "Stream all Japanese-bearing cells from the chosen metadata category, without limiting the export to the visible search results.",
+            "Export Unity Text": "Export Japanese text fields indexed from local Unity bundles. This is separate from the Master DB translation corpus.",
+            "Find Related CDN Assets": "Search current CDN manifests for candidates linked to the selected Master DB record. Matches are evidence to inspect, not guaranteed semantic ownership.",
+            "Cross-reference Unity": "Compare the selected database record with the local Unity object inventory while preserving evidence strength and source provenance.",
+            "Clear Log": "Clear the visible Activity Log. This does not change downloads or failure records.",
+            "Save Log...": "Save the visible Activity Log to a text file for troubleshooting or sharing.",
+            "Cancel": "Request safe cancellation. Active downloads/processes finish or stop at their next safe boundary and temporary partial files are cleaned up.",
+        }
+        if label in common:
+            return common[label]
+        if isinstance(widget, (ttk.Checkbutton, ttk.Radiobutton, tk.Checkbutton, tk.Radiobutton)):
+            action = f"Turn on or off: {label or 'this option'}."
+        elif isinstance(widget, (ttk.Entry, tk.Entry, ttk.Spinbox, tk.Spinbox, ttk.Combobox)):
+            action = f"Enter or choose {label or 'a value'}."
+        elif isinstance(widget, (ttk.Button, tk.Button)):
+            action = f"Run the '{label or 'selected'}' action."
+        elif isinstance(widget, (ttk.Treeview,)):
+            action = "Select one or more rows to inspect, prepare, or act on them using the buttons below."
+        elif isinstance(widget, (ttk.Scale, tk.Scale)):
+            action = f"Adjust {label or 'this setting'}."
+        else:
+            action = f"Use this {kind.lower()} control."
+        if section:
+            return f"{section}\n{action}"
+        return action
+
+    def _install_control_tooltips(self) -> None:
+        """Attach a tooltip to every interactive control unless a precise one exists."""
+        widget_types = (
+            ttk.Button,
+            ttk.Checkbutton,
+            ttk.Radiobutton,
+            ttk.Entry,
+            ttk.Spinbox,
+            ttk.Combobox,
+            ttk.Treeview,
+            ttk.Scale,
+            tk.Button,
+            tk.Checkbutton,
+            tk.Radiobutton,
+            tk.Entry,
+            tk.Spinbox,
+            tk.Scale,
+        )
+        stack = list(self.root.winfo_children())
+        while stack:
+            widget = stack.pop()
+            try:
+                stack.extend(widget.winfo_children())
+            except tk.TclError:
+                pass
+            if not isinstance(widget, widget_types):
+                continue
+            if getattr(widget, "_kyouka_tooltip_attached", False):
+                continue
+            try:
+                description = self._tooltip_widget_text(widget)
+                HoverTooltip(widget, lambda _event, value=description: value, delay_ms=180)
+            except (tk.TclError, AttributeError):
+                continue
 
     def _build_menubar(self) -> None:
         menubar = tk.Menu(self.root)
