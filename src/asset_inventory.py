@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import re
 import sqlite3
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterable, Iterator
+from typing import Iterable, Iterator, Mapping
 
 from .translation_export import build_translation_entry, contains_japanese_text
 
@@ -657,6 +658,133 @@ class AssetInventory:
             if cursor is not None:
                 cursor.close()
             connection.close()
+
+    def find_object_identifier_matches(
+        self,
+        identifier_queries: Iterable[object],
+        *,
+        truth_version: int | None = None,
+        limit: int = 2500,
+        max_queries: int = 100,
+    ) -> list[dict[str, object]]:
+        """Find typed DB identifiers as complete tokens in Unity object names/containers.
+
+        One bounded SQL pass selects possible substring hits for all supplied
+        identifiers. A Python boundary check then requires non-alphanumeric
+        separators around the identifier, so 1209003 matches 'storydata_1209003'
+        but not 'storydata_12090030'. Underscores and punctuation are separators.
+        Bundle filenames and Japanese text are intentionally excluded: this is
+        internal object/container evidence, distinct from CDN filename and
+        exact-text evidence.
+        """
+        queries: list[tuple[str, str, str]] = []
+        seen_queries: set[tuple[str, str]] = set()
+        active_query_limit = max(1, min(100, int(max_queries)))
+        for query in identifier_queries:
+            if isinstance(query, Mapping):
+                value = str(query.get("value", "") or "").strip()
+                role = str(query.get("role", "") or "unclassified_identifier").strip()
+                evidence = str(query.get("evidence", "") or "")
+                kinds = query.get("manifest_kinds")
+            else:
+                value = str(getattr(query, "value", "") or "").strip()
+                role = str(getattr(query, "role", "") or "unclassified_identifier").strip()
+                evidence = str(getattr(query, "evidence", "") or "")
+                kinds = getattr(query, "manifest_kinds", None)
+            if not value or len(value) < 3:
+                continue
+            if isinstance(kinds, str):
+                kinds = (kinds,)
+            if kinds is not None and "asset_bundle" not in tuple(kinds):
+                continue
+            identity = (value.casefold(), role.casefold())
+            if identity in seen_queries:
+                continue
+            seen_queries.add(identity)
+            queries.append((value, role, evidence))
+            if len(queries) >= active_query_limit:
+                break
+
+        if not queries:
+            return []
+
+        active_limit = max(1, min(10000, int(limit)))
+        token_patterns = {
+            value: re.compile(
+                rf"(?<![A-Za-z0-9]){re.escape(value)}(?![A-Za-z0-9])",
+                re.IGNORECASE,
+            )
+            for value, _role, _evidence in queries
+        }
+        select_sql = """
+            SELECT
+                b.truth_version, b.manifest_name, b.raw_path, b.original_name,
+                b.content_hash, b.expected_size, b.local_path, b.indexed_at,
+                o.path_id, o.object_type, o.object_name, o.container,
+                o.name_error, o.script_name, o.script_namespace, o.script_assembly
+            FROM unity_objects AS o
+            JOIN bundles AS b ON b.bundle_id = o.bundle_id
+        """
+        where_parts: list[str] = []
+        parameters: list[object] = []
+        if truth_version is not None:
+            where_parts.append("b.truth_version = ?")
+            parameters.append(max(0, int(truth_version)))
+        candidate_terms: list[str] = []
+        for value, _role, _evidence in queries:
+            candidate_terms.append(
+                "(instr(lower(o.object_name), lower(?)) > 0 "
+                "OR instr(lower(o.container), lower(?)) > 0)"
+            )
+            parameters.extend((value, value))
+        where_parts.append("(" + " OR ".join(candidate_terms) + ")")
+        sql = (
+            select_sql
+            + " WHERE "
+            + " AND ".join(where_parts)
+            + " ORDER BY b.truth_version DESC, b.raw_path, o.object_type, o.path_id"
+        )
+
+        results: list[dict[str, object]] = []
+        seen_matches: set[tuple[object, ...]] = set()
+        with self._connection() as connection:
+            rows = connection.execute(sql, tuple(parameters))
+            for row in rows:
+                record = dict(row)
+                fields = (
+                    ("object_name", str(record.get("object_name", "") or "")),
+                    ("container", str(record.get("container", "") or "")),
+                )
+                for value, role, evidence in queries:
+                    pattern = token_patterns[value]
+                    for field_name, field_value in fields:
+                        if not field_value or not pattern.search(field_value):
+                            continue
+                        identity = (
+                            record.get("truth_version"),
+                            record.get("manifest_name"),
+                            record.get("raw_path"),
+                            record.get("content_hash"),
+                            record.get("path_id"),
+                            record.get("object_type"),
+                            field_name,
+                            value.casefold(),
+                            role.casefold(),
+                        )
+                        if identity in seen_matches:
+                            continue
+                        seen_matches.add(identity)
+                        results.append({
+                            **record,
+                            "matched_query": value,
+                            "match_role": role,
+                            "match_evidence": evidence,
+                            "matched_field": field_name,
+                            "matched_value": field_value,
+                        })
+                        if len(results) >= active_limit:
+                            return results
+        return results
 
     def find_exact_japanese_texts(
         self,

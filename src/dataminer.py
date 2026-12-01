@@ -663,14 +663,15 @@ class Dataminer:
         cancel_event: threading.Event | None = None,
         max_metadata_texts: int = 150,
         max_exact_text_matches: int = 5000,
+        max_object_identifier_matches: int = 2500,
         max_cdn_candidates: int = 500,
     ) -> dict[str, Any]:
-        """Cross-reference one master.db result with CDN candidates and indexed Unity text.
+        """Cross-reference one master.db result with CDN candidates and indexed Unity evidence.
 
-        CDN matches remain identifier/name candidates. An exact Japanese string
-        match is separately required before the report marks a Unity bundle as
-        having both kinds of evidence. Even combined evidence is not presented
-        as proof of semantic ownership.
+        Japanese text is matched by exact equality. Typed DB identifiers are
+        separately searched as complete tokens in Unity object names/containers.
+        CDN manifest matches remain filename candidates. None of these signals,
+        alone or combined, proves semantic ownership.
         """
         active = settings or self._settings
         try:
@@ -732,7 +733,7 @@ class Dataminer:
             _emit_log(
                 callbacks,
                 "warn",
-                "[DB-UNITY] CDN manifest lookup failed; continuing with local exact-text evidence: "
+                "[DB-UNITY] CDN manifest lookup failed; continuing with local Unity evidence: "
                 + cdn_error,
             )
         if cancel_event is not None and cancel_event.is_set():
@@ -746,12 +747,18 @@ class Dataminer:
         inventory_path = active.resolve_output_dir() / INVENTORY_FILENAME
         inventory_available = inventory_path.is_file()
         indexed_text_matches: list[dict[str, object]] = []
+        indexed_object_identifier_matches: list[dict[str, object]] = []
         inventory_error = ""
         active_version = max(
             0,
             int(getattr(self, "_version", active.version or 0) or 0),
         )
-        if inventory_available and references:
+        object_queries = tuple(
+            query
+            for query in typed_queries
+            if "asset_bundle" in tuple(query.manifest_kinds)
+        )
+        if inventory_available and (references or object_queries):
             try:
                 if callbacks is not None:
                     _emit_stage(
@@ -759,11 +766,23 @@ class Dataminer:
                         "Comparing exact Japanese strings against the local Unity text inventory...",
                     )
                 inventory = AssetInventory(inventory_path)
-                indexed_text_matches = inventory.find_exact_japanese_texts(
-                    (item.source_text for item in references),
-                    truth_version=active_version,
-                    limit=max_exact_text_matches,
-                )
+                if references:
+                    indexed_text_matches = inventory.find_exact_japanese_texts(
+                        (item.source_text for item in references),
+                        truth_version=active_version,
+                        limit=max_exact_text_matches,
+                    )
+                if object_queries:
+                    if callbacks is not None:
+                        _emit_stage(
+                            callbacks,
+                            "Searching typed DB identifiers in indexed Unity object names and containers...",
+                        )
+                    indexed_object_identifier_matches = inventory.find_object_identifier_matches(
+                        object_queries,
+                        truth_version=active_version,
+                        limit=max_object_identifier_matches,
+                    )
             except Exception as exc:
                 inventory_error = f"{type(exc).__name__}: {exc}"
                 _emit_log(
@@ -776,6 +795,7 @@ class Dataminer:
             references,
             indexed_text_matches,
             cdn_matches,
+            indexed_object_identifier_matches,
         )
         return {
             "entity_label": entity_label,
@@ -788,6 +808,7 @@ class Dataminer:
             "metadata_text_reference_limit": reference_limit,
             "metadata_text_references_truncated": references_truncated,
             "exact_text_match_count": len(indexed_text_matches),
+            "object_identifier_match_count": len(indexed_object_identifier_matches),
             "cdn_candidate_count": len(cdn_matches),
             "cdn_lookup_skipped": not bool(typed_queries),
             "link_count": len(links),
@@ -804,9 +825,11 @@ class Dataminer:
             "links": links,
             "evidence_policy": (
                 "Identifier-only filename matches are candidates. Exact Japanese text matches "
-                "mean the same string exists in a serialized Unity field. A combined link means "
-                "both were observed for the same TruthVersion, manifest, CDN-relative path, and "
-                "compatible content hash. Combined evidence is not proof of semantic ownership."
+                "mean the same string exists in a serialized Unity field. A combined link specifically means "
+                "the CDN candidate and exact Japanese text match the same TruthVersion, manifest, CDN-relative path, "
+                "and equal non-empty content hash. Typed object identifiers are separately reported as complete-token "
+                "evidence from object_name/container fields only. Numeric namespaces can collide, so an identifier "
+                "token does not establish semantic ownership."
             ),
         }
 
