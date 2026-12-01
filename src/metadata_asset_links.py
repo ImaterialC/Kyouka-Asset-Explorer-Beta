@@ -25,6 +25,7 @@ class MetadataAssetMatch:
     kind: str
     size: int
     path: str
+    hash: str = ""
 
 
 def _nonempty_identifier(values: dict[str, Any], names: Iterable[str]) -> str:
@@ -140,7 +141,7 @@ def iter_manifest_asset_matches(manifests: Iterable[Any], query: str, *, limit: 
         raise ValueError('A metadata identifier is required for CDN asset search.')
     active_limit = max(1, int(limit))
     results: list[MetadataAssetMatch] = []
-    seen: set[tuple[str, str, str]] = set()
+    seen: set[tuple[str, str, str, str, str]] = set()
     for manifest in manifests:
         manifest_name = str(getattr(manifest, 'name', ''))
         class_name = type(manifest).__name__
@@ -154,14 +155,31 @@ def iter_manifest_asset_matches(manifests: Iterable[Any], query: str, *, limit: 
             continue
         for item in manifest.get_files(needle, literal=True):
             asset_name = str(getattr(item, 'name', ''))
-            key = (manifest_name, asset_name, kind)
+            raw_item_path = getattr(item, 'path', '')
+            item_path = ""
+            if raw_item_path:
+                item_path_obj = Path(raw_item_path)
+                base_dir = getattr(manifest, "_base_dir", None)
+                try:
+                    item_path = (
+                        item_path_obj.relative_to(Path(base_dir)).as_posix()
+                        if base_dir is not None
+                        else item_path_obj.as_posix()
+                    )
+                except ValueError:
+                    item_path = item_path_obj.as_posix()
+            item_hash = str(getattr(item, "hash", "") or "")
+            key = (manifest_name, asset_name, kind, item_path, item_hash)
             if key in seen:
                 continue
             seen.add(key)
-            item_path = getattr(item, 'path', '')
             results.append(MetadataAssetMatch(
-                manifest_name, asset_name, kind,
-                max(0, int(getattr(item, 'size', 0) or 0)), str(item_path)
+                manifest_name,
+                asset_name,
+                kind,
+                max(0, int(getattr(item, 'size', 0) or 0)),
+                item_path,
+                item_hash,
             ))
             if len(results) >= active_limit:
                 return results
