@@ -7,6 +7,7 @@ import re
 import shutil
 import sqlite3
 import time
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Mapping
@@ -47,6 +48,15 @@ REQUIRED_TABLE_COLUMNS: dict[str, set[str]] = {
 
 class DatabaseUpdateError(RuntimeError):
     """Raised when the remote master database cannot be safely installed."""
+
+
+class DatabaseUpdateCancelledError(DatabaseUpdateError):
+    """Raised when a user cancels a Master DB check or download."""
+
+
+def _raise_if_cancelled(cancel_event: threading.Event | None) -> None:
+    if cancel_event is not None and cancel_event.is_set():
+        raise DatabaseUpdateCancelledError("Master DB update cancelled.")
 
 
 @dataclass(frozen=True)
@@ -314,6 +324,7 @@ class DatabaseUpdater:
         on_log: Callable[[str, str], None] | None = None,
         legacy_candidates: tuple[Path | str, ...] = (),
         force: bool = False,
+        cancel_event: threading.Event | None = None,
     ) -> Path:
         """
         Ensure an up-to-date database is available.
@@ -321,6 +332,7 @@ class DatabaseUpdater:
         Valid legacy copies are adopted only as an offline fallback; when the
         endpoint is reachable, an untracked copy is refreshed and versioned.
         """
+        _raise_if_cancelled(cancel_event)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
 
         if not self.db_path.is_file():
@@ -342,7 +354,10 @@ class DatabaseUpdater:
         local_validation = self.validate_database_file(self.db_path)
         try:
             remote = self.inspect_remote()
+            _raise_if_cancelled(cancel_event)
         except DatabaseUpdateError as exc:
+            if cancel_event is not None and cancel_event.is_set():
+                raise DatabaseUpdateCancelledError("Master DB update cancelled.") from exc
             if local_validation.valid:
                 self._log(
                     on_log,
@@ -373,7 +388,7 @@ class DatabaseUpdater:
             "info",
             f"Downloading Robo Ninon master.db ({reason})...",
         )
-        self.download_and_install(remote, on_log=on_log)
+        self.download_and_install(remote, on_log=on_log, cancel_event=cancel_event)
         return self.db_path
 
     def download_and_install(
@@ -381,8 +396,11 @@ class DatabaseUpdater:
         remote: RemoteDatabaseInfo | None = None,
         *,
         on_log: Callable[[str, str], None] | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> Path:
+        _raise_if_cancelled(cancel_event)
         remote = remote or self.inspect_remote()
+        _raise_if_cancelled(cancel_event)
         temporary = self.db_path.with_name(self.db_path.name + ".downloading")
         temporary.unlink(missing_ok=True)
         digest = hashlib.sha256()
@@ -400,6 +418,7 @@ class DatabaseUpdater:
                 response_info = parse_remote_database_info(headers, remote.url)
                 with temporary.open("wb") as output:
                     while True:
+                        _raise_if_cancelled(cancel_event)
                         chunk = response.read(256 * 1024)
                         if not chunk:
                             break
@@ -414,12 +433,14 @@ class DatabaseUpdater:
                     f"received {downloaded:,} bytes."
                 )
 
+            _raise_if_cancelled(cancel_event)
             validation = self.validate_database_file(temporary)
             if not validation.valid:
                 raise DatabaseUpdateError(
                     f"Downloaded master.db failed validation: {validation.message}"
                 )
 
+            _raise_if_cancelled(cancel_event)
             # Keep the old, known-good database before atomic activation.
             if self.db_path.is_file():
                 shutil.copy2(self.db_path, self.backup_path)
