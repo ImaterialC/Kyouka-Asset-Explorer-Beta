@@ -32,4 +32,4 @@ kyouka_config.json
 /master.db.downloading
 
 # Local Unity AssetBundle content classification cache
-/.kyouka_bundle_index.json
+.kyouka_bundle_index.json
