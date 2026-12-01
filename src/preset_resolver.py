@@ -89,4 +89,63 @@ def resolve_preset_targets(
     )
 
 
-__all__ = ["PresetResolution", "resolve_preset_targets"]
+@dataclass(frozen=True)
+class ExactTargetFilters:
+    """Exact Download-tab filters for one concrete manifest entry."""
+
+    manifest_filter: str
+    assetbundle_filter: str
+    file_filter: str
+    requires_all_bundle_content: bool = False
+
+
+def build_exact_target_filters(
+    manifest_name: str,
+    target_name: str,
+) -> ExactTargetFilters:
+    """Build a safe, exact target filter for one inspected manifest entry.
+
+    Unity AssetBundles are selected with AssetBundle Filter. Audio/video targets
+    are selected with File Filter. For a specifically chosen Unity bundle, the
+    caller must use the one-shot all-content profile so a global content profile
+    cannot silently suppress the requested bundle.
+    """
+    manifest = str(manifest_name or "").strip()
+    target = str(target_name or "").strip()
+    if not manifest:
+        raise ValueError("The selected CDN manifest has no name.")
+    if not target:
+        raise ValueError("The selected manifest entry has no filename.")
+
+    escaped_manifest = re.escape(manifest)
+    escaped_target = re.escape(target)
+    manifest_filter = f"^(?:{escaped_manifest})$"
+    suffix = target.replace("\\", "/").rsplit("/", 1)[-1].rsplit(".", 1)
+    extension = f".{suffix[-1].casefold()}" if len(suffix) == 2 else ""
+
+    if extension == ".unity3d":
+        return ExactTargetFilters(
+            manifest_filter=manifest_filter,
+            assetbundle_filter=f"^(?:{escaped_target})$",
+            file_filter="",
+            requires_all_bundle_content=True,
+        )
+    if extension in {".awb", ".acb", ".usm"}:
+        return ExactTargetFilters(
+            manifest_filter=manifest_filter,
+            assetbundle_filter="",
+            file_filter=f"^(?:{escaped_target})$",
+            requires_all_bundle_content=False,
+        )
+    raise ValueError(
+        f"Unsupported manifest target type for '{target}'. "
+        "Expected .unity3d, .awb, .acb, or .usm."
+    )
+
+
+__all__ = [
+    "ExactTargetFilters",
+    "PresetResolution",
+    "build_exact_target_filters",
+    "resolve_preset_targets",
+]
