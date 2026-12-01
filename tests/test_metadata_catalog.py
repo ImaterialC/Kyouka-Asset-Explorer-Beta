@@ -247,6 +247,74 @@ class MetadataCatalogTests(unittest.TestCase):
             self.assertEqual(character.key, "group_unit_id=100101001")
             self.assertEqual(character.title, "Twinkle Wish (Hiyori)")
 
+    def test_character_story_id_layout_is_verified_and_resolves_hiyori(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "master.db"
+            create_metadata_db(path)
+            with sqlite3.connect(path) as conn:
+                conn.execute(
+                    "ALTER TABLE story_detail ADD COLUMN story_group_id INTEGER DEFAULT 0"
+                )
+                conn.execute(
+                    "ALTER TABLE story_detail ADD COLUMN love_level INTEGER DEFAULT 0"
+                )
+                conn.execute(
+                    "ALTER TABLE story_detail ADD COLUMN requirement_id INTEGER DEFAULT 0"
+                )
+                conn.execute(
+                    "ALTER TABLE story_detail ADD COLUMN pre_story_id INTEGER DEFAULT 0"
+                )
+                conn.execute(
+                    "UPDATE story_detail SET story_id=1001012, title='ヒヨリ 第12話', "
+                    "sub_title='ドキドキがくれるパワー', story_group_id=1001, "
+                    "love_level=12, requirement_id=100101, pre_story_id=1001011"
+                )
+                conn.execute(
+                    "ALTER TABLE unit_data ADD COLUMN unit_name_jp TEXT"
+                )
+                conn.execute(
+                    "UPDATE unit_data SET unit_name_jp='ヒヨリ' WHERE unit_id=100101"
+                )
+                conn.execute(
+                    "CREATE TABLE chara_story_status "
+                    "(story_id INTEGER PRIMARY KEY, chara_id_1 INTEGER, unlock_story_name TEXT)"
+                )
+                conn.execute(
+                    "INSERT INTO chara_story_status VALUES "
+                    "(1001012, 1001, 'ヒヨリのエピソード第12話')"
+                )
+                conn.commit()
+
+            with _database_context(path) as db:
+                results = MetadataCatalog(db).search(
+                    "1001012", category="Story metadata"
+                )
+
+            self.assertEqual(len(results), 1)
+            result = results[0]
+            self.assertEqual(result.values["story_group_id"], 1001)
+            self.assertEqual(result.values["love_level"], 12)
+            self.assertEqual(
+                result.derived["Story category"], "Character story"
+            )
+            self.assertEqual(
+                result.derived["Verified ID layout"], "1 | 001 | 012"
+            )
+            self.assertEqual(
+                result.derived["Requirement / character Unit ID"], 100101
+            )
+            self.assertEqual(
+                result.derived["Character resolved from unit_data"],
+                "Hiyori / ヒヨリ",
+            )
+            self.assertEqual(
+                result.derived["Character group ID (chara_id_1)"], 1001
+            )
+            self.assertEqual(
+                result.derived["Unlock story name"], "ヒヨリのエピソード第12話"
+            )
+            self.assertEqual(result.derived["Previous Story ID"], 1001011)
+
     def test_story_id_prefix_selects_expected_story_source_tables(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "master.db"

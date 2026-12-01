@@ -1901,6 +1901,11 @@ class KyoukaAssetExplorerApp:
             f"Record key: {result.key or '(no common ID column detected)'}",
             "",
         ]
+        if result.derived:
+            lines.extend(["Story ID interpretation (derived from DB relationships)", ""])
+            for name, value in result.derived.items():
+                lines.append(f"{name}\n{value}\n")
+            lines.append("Original database row\n")
         for name, value in result.values.items():
             if isinstance(value, bytes):
                 display = f"<binary value: {len(value)} bytes>"

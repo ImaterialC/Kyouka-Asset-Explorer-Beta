@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Iterable, Sequence
 
 from .mdb import MDB
@@ -62,6 +62,7 @@ class MetadataSearchResult:
     title: str
     preview: str
     values: dict[str, Any]
+    derived: dict[str, Any] = field(default_factory=dict)
 
 
 # Core, human-readable metadata tables expected from the deobfuscated JP DB.
@@ -668,6 +669,7 @@ class MetadataCatalog:
                         title=self._record_title(values),
                         preview=self._record_preview(values),
                         values=values,
+                        derived=self._story_annotations(table_name, values),
                     )
                 )
                 if len(results) >= active_limit:
@@ -684,6 +686,128 @@ class MetadataCatalog:
         if not value or not value.isdigit():
             return "Unknown / not a numeric Story ID"
         return STORY_ID_TYPES.get(value[0], "Unknown Story ID prefix")
+
+    def _related_row(
+        self,
+        table_name: str,
+        match_column: str,
+        match_value: Any,
+        wanted_columns: Sequence[str],
+    ) -> dict[str, Any]:
+        """Read a small, optional related row without assuming every DB release has it."""
+        tables = self._table_names()
+        if table_name not in tables or match_value is None:
+            return {}
+        schema = self._columns(table_name, tables)
+        available = {item["name"] for item in schema}
+        if match_column not in available:
+            return {}
+        selected = [name for name in wanted_columns if name in available]
+        if not selected:
+            return {}
+        rows = self.database.fetchall(
+            "SELECT "
+            + ", ".join(_quote_identifier(name) for name in selected)
+            + f" FROM {_quote_identifier(table_name)}"
+            + f" WHERE {_quote_identifier(match_column)} = ? LIMIT 1",
+            (match_value,),
+        )
+        if not rows:
+            return {}
+        return {
+            name: rows[0][index]
+            for index, name in enumerate(selected)
+        }
+
+    def _story_annotations(
+        self, table_name: str, values: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Add DB-backed Story ID interpretation without modifying the source row."""
+        story_tables = {
+            name
+            for names in STORY_TABLES_BY_PREFIX.values()
+            for name in names
+        }
+        if table_name not in story_tables:
+            return {}
+
+        story_id = _as_text(values.get("story_id")).strip()
+        if not story_id.isdigit():
+            return {}
+
+        annotations: dict[str, Any] = {
+            "Story category": self.story_id_type(story_id),
+        }
+        if story_id[0] != "1":
+            return annotations
+
+        story_group_id = values.get("story_group_id")
+        love_level = values.get("love_level")
+        requirement_id = values.get("requirement_id")
+        previous_story_id = values.get("pre_story_id")
+
+        if story_group_id is not None:
+            annotations["Story group ID"] = story_group_id
+        if love_level is not None:
+            annotations["Episode / love level"] = love_level
+        if requirement_id not in (None, 0):
+            annotations["Requirement / character Unit ID"] = requirement_id
+        if previous_story_id not in (None, 0):
+            annotations["Previous Story ID"] = previous_story_id
+
+        # For the 7-digit character-story IDs in the supplied sample, the first
+        # digit plus the next three digits equals story_group_id, while the last
+        # three digits equal love_level. Only call the layout verified when both
+        # independent DB fields agree; never infer this layout for other prefixes.
+        if len(story_id) == 7 and story_group_id is not None and love_level is not None:
+            candidate_group = int(story_id[:4])
+            candidate_episode = int(story_id[4:])
+            if (
+                candidate_group == int(story_group_id)
+                and candidate_episode == int(love_level)
+            ):
+                annotations["Verified ID layout"] = (
+                    f"{story_id[0]} | {story_id[1:4]} | {story_id[4:]}"
+                )
+            else:
+                annotations["ID layout candidate (unverified)"] = (
+                    f"{story_id[0]} | {story_id[1:4]} | {story_id[4:]}"
+                )
+
+        # The supplied master DB resolves requirement_id to unit_data.unit_id.
+        unit_row = self._related_row(
+            "unit_data",
+            "unit_id",
+            requirement_id,
+            ("unit_name", "unit_name_jp"),
+        )
+        if unit_row:
+            english_name = _as_text(unit_row.get("unit_name")).strip()
+            japanese_name = _as_text(unit_row.get("unit_name_jp")).strip()
+            character_name = " / ".join(
+                name for name in (english_name, japanese_name) if name
+            )
+            if character_name:
+                annotations["Character resolved from unit_data"] = character_name
+
+        # chara_story_status supplies an independent character-group reference
+        # and the localized unlock label for a character-story row.
+        status_row = self._related_row(
+            "chara_story_status",
+            "story_id",
+            int(story_id),
+            ("chara_id_1", "unlock_story_name"),
+        )
+        if status_row:
+            if status_row.get("chara_id_1") not in (None, 0):
+                annotations["Character group ID (chara_id_1)"] = status_row[
+                    "chara_id_1"
+                ]
+            unlock_name = _as_text(status_row.get("unlock_story_name")).strip()
+            if unlock_name:
+                annotations["Unlock story name"] = unlock_name
+
+        return annotations
 
     @staticmethod
     def _record_key(
