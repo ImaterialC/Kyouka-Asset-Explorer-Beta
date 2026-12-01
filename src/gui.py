@@ -2904,7 +2904,7 @@ class KyoukaAssetExplorerApp:
             object_tree = ttk.Treeview(
                 object_tab,
                 columns=(
-                    "matched", "object", "type", "path_id", "bundle",
+                    "matched", "object", "type", "path_id", "truth_version", "bundle",
                     "manifest", "cdn_path", "container", "local_path",
                 ),
                 show="headings",
@@ -2915,6 +2915,7 @@ class KyoukaAssetExplorerApp:
                 ("object", "Unity Object Name", 190),
                 ("type", "Unity Type", 115),
                 ("path_id", "Path ID", 85),
+                ("truth_version", "TruthVersion", 100),
                 ("bundle", "Original Bundle Filename", 230),
                 ("manifest", "Manifest", 190),
                 ("cdn_path", "CDN-relative Path", 270),
@@ -2978,6 +2979,7 @@ class KyoukaAssetExplorerApp:
                         row.get("object_name") or "(name unavailable)",
                         row.get("object_type", ""),
                         row.get("path_id", ""),
+                        row.get("truth_version", ""),
                         row.get("original_name", ""),
                         row.get("manifest_name", ""),
                         row.get("raw_path", ""),
