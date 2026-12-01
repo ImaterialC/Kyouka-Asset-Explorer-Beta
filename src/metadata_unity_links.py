@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 from typing import Any, Iterable, Mapping
 
+from .metadata_asset_links import MetadataAssetMatch
 from .translation_export import contains_japanese_text
 
 
@@ -371,8 +372,57 @@ def build_metadata_unity_link_rows(
     return links
 
 
+def build_unity_inspection_target(link: Mapping[str, Any]) -> MetadataAssetMatch:
+    """Build an exact download target from an identifier-only AssetBundle candidate.
+
+    A report row is eligible only before an exact local text match exists. Audio,
+    video, exact-text rows, and combined-evidence rows are intentionally rejected.
+    The existing downloader revalidates manifest, filename, path, size, and hash
+    against the current manifest before it queues any bytes.
+    """
+    if str(link.get("evidence_level", "")) != "identifier_candidate":
+        raise ValueError(
+            "Only an uninspected identifier/filename candidate can be sent for Unity inspection."
+        )
+    if str(link.get("kind", "")) != "asset_bundle":
+        raise ValueError(
+            "Only Unity AssetBundle candidates can be inspected for serialized text; audio/video are not bundles."
+        )
+
+    manifest_name = str(link.get("manifest_name", "") or "").strip()
+    asset_name = str(link.get("asset_name", "") or "").strip()
+    path = str(link.get("path", "") or "").replace("\\", "/").strip()
+    if not manifest_name or not asset_name or not path:
+        raise ValueError(
+            "The selected CDN candidate is missing its exact manifest, filename, or relative path."
+        )
+    try:
+        size = max(0, int(link.get("cdn_size", link.get("size", 0)) or 0))
+    except (TypeError, ValueError):
+        size = 0
+
+    def _string_tuple(name: str) -> tuple[str, ...]:
+        values = link.get(name, ()) or ()
+        if isinstance(values, str):
+            values = (values,)
+        return tuple(str(value) for value in values if str(value))
+
+    return MetadataAssetMatch(
+        manifest_name=manifest_name,
+        asset_name=asset_name,
+        kind="asset_bundle",
+        size=size,
+        path=path,
+        hash=str(link.get("hash", "") or "").strip(),
+        matched_queries=_string_tuple("matched_queries"),
+        match_roles=_string_tuple("match_roles"),
+        match_evidence=_string_tuple("match_evidence"),
+    )
+
+
 __all__ = [
     "MetadataJapaneseTextReference",
     "build_metadata_unity_link_rows",
+    "build_unity_inspection_target",
     "collect_metadata_japanese_texts",
 ]
