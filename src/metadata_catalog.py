@@ -1028,6 +1028,18 @@ class MetadataCatalog:
                         names[index]: row[index]
                         for index in range(min(len(names), len(row)))
                     }
+                    if query:
+                        still_text = " ".join(
+                            _as_text(values.get(name))
+                            for name in names
+                            if "BLOB" not in next(
+                                item["type"].upper()
+                                for item in still_schema
+                                if item["name"] == name
+                            )
+                        )
+                        if query.casefold() not in still_text.casefold():
+                            continue
                     results.append(
                         MetadataSearchResult(
                             table_name="still",
