@@ -115,7 +115,7 @@ class DataminerContentPreviewTests(unittest.TestCase):
 
             with (
                 patch("src.dataminer.RobustDownloader", FakeDownloader),
-                patch("src.dataminer.HAS_UNITYPY", True),
+                patch("src.dataminer.HAS_UNITYPY", False),
                 patch.object(Dataminer, "get_manifests", return_value=[manifest]),
                 patch.object(
                     Manifest,
