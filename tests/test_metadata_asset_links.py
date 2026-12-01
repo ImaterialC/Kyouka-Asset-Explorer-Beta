@@ -398,6 +398,18 @@ class MetadataAssetLinkTests(unittest.TestCase):
         self.assertIsNotNone(pattern.fullmatch('unit_a.unity3d'))
         self.assertIsNone(pattern.fullmatch('prefix_unit_a.unity3d'))
 
+    def test_uncurated_text_rows_use_their_real_sqlite_primary_key(self) -> None:
+        result = SimpleNamespace(
+            table_name="future_numeric_line_table",
+            key="line_id=7001001",
+            values={"comment_text": "A newly discovered dialogue line"},
+        )
+
+        plan = build_metadata_search_plan(result)
+
+        self.assertEqual(plan.query, "7001001")
+        self.assertIn("line_id=7001001", plan.entity_label)
+
     def test_missing_identifier_is_rejected(self) -> None:
         with self.assertRaises(ValueError):
             build_metadata_search_plan(
