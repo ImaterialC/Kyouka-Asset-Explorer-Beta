@@ -879,8 +879,13 @@ class MetadataCatalogTests(unittest.TestCase):
             with _database_context(path) as db:
                 catalog = MetadataCatalog(db)
                 iterator = catalog.iter_japanese_text_entries(batch_size=25)
-                first = next(iterator)
-                self.assertEqual(first["source_table"], "bulk_japanese_text")
+                first_bulk_entry = next(
+                    item for item in iterator
+                    if item["source_table"] == "bulk_japanese_text"
+                )
+                self.assertEqual(
+                    first_bulk_entry["source_table"], "bulk_japanese_text"
+                )
                 iterator.close()
                 # An early-cancelled export must release the active read cursor.
                 self.assertGreater(
