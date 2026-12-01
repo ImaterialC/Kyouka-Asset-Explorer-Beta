@@ -158,6 +158,31 @@ class MetadataAssetLinkTests(unittest.TestCase):
         self.assertEqual(plan.query, '100101')
         self.assertIn('vo_room_100101', plan.explanation)
 
+    def test_character_story_search_includes_requirement_and_linked_character_assets(self) -> None:
+        result = SimpleNamespace(
+            table_name="story_detail",
+            values={"story_id": 1001012, "requirement_id": 100101},
+            derived={
+                "Related unit data for CDN search": {
+                    "unit_id": 100101,
+                    "prefab_id": 100101,
+                    "prefab_id_battle": 100111,
+                },
+                "Related homepage background for CDN search": {"bg_id": 500040},
+                "My Page still assets for CDN search": [
+                    {"still_id": 100101201, "unit_id_1": 100111}
+                ],
+            },
+        )
+
+        plan = build_metadata_search_plan(result)
+
+        self.assertEqual(
+            plan.search_queries,
+            ("1001012", "100101", "500040", "100101201", "100111"),
+        )
+        self.assertIn("character-story requirement Unit ID", plan.explanation)
+
     def test_unit_skill_results_use_nested_unit_skill_and_action_ids(self) -> None:
         result = SimpleNamespace(
             table_name="unit_skill_data → skill_data → skill_action",
