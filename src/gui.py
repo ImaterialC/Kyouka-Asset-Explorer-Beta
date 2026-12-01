@@ -2959,21 +2959,21 @@ class KyoukaAssetExplorerApp:
             cb.on_stage(f"Discovering Japanese text in Master DB category: {category}...")
             try:
                 with temporary_path.open("w", encoding="utf-8") as stream:
-                    stream.write("[\\n")
+                    stream.write("[\n")
                     for entry in iter_category_translation_entries(
                         catalog, category, batch_size=500
                     ):
                         if cancel.is_set():
                             raise RuntimeError("Category translation export cancelled.")
                         if count:
-                            stream.write(",\\n")
+                            stream.write(",\n")
                         json.dump(entry, stream, ensure_ascii=False, default=str)
                         count += 1
                         if count % 1000 == 0:
                             cb.on_stage(
                                 f"Writing {category} translation entries: {count:,}..."
                             )
-                    stream.write("\\n]\\n")
+                    stream.write("\n]\n")
                 if cancel.is_set():
                     raise RuntimeError("Category translation export cancelled.")
                 os.replace(temporary_path, output_path)
@@ -2999,7 +2999,7 @@ class KyoukaAssetExplorerApp:
             )
             messagebox.showinfo(
                 "Category Translation Export Complete",
-                f"Exported {count:,} Japanese text entries to:\\n{output_path}",
+                f"Exported {count:,} Japanese text entries to:\n{output_path}",
             )
 
         def _error(exc: Exception) -> None:

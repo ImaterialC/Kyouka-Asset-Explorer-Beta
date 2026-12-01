@@ -40,7 +40,7 @@ def _skill_links(catalog: MetadataCatalog):
     tables = catalog._table_names()
     required = {"unit_data", "unit_skill_data", "skill_data"}
     if not required.issubset(tables):
-        return {}, {}, {}, {}
+        return {}, {}, {}, {}, {}
 
     db = catalog.database
     units: dict[int, dict[str, Any]] = {}
@@ -137,6 +137,7 @@ def _skill_links(catalog: MetadataCatalog):
         if name in skill_cols
     ] + [name for name in action_columns if name not in {"skill_id", "name", "name_jp"}]
     action_to_skills: dict[int, list[int]] = {}
+    skill_to_actions: dict[int, list[int]] = {}
     skill_info: dict[int, dict[str, Any]] = {}
     if "skill_id" in info_columns:
         for row in db.fetchall(
@@ -158,8 +159,11 @@ def _skill_links(catalog: MetadataCatalog):
                     skill_ids = action_to_skills.setdefault(action_id, [])
                     if skill_id not in skill_ids:
                         skill_ids.append(skill_id)
+                    referenced = skill_to_actions.setdefault(skill_id, [])
+                    if action_id not in referenced:
+                        referenced.append(action_id)
 
-    return skill_to_units, action_to_skills, skill_info, replacements
+    return skill_to_units, action_to_skills, skill_info, replacements, skill_to_actions
 
 
 def _enemy_parameter_matches(catalog: MetadataCatalog) -> dict[int, list[dict[str, Any]]]:
@@ -244,7 +248,7 @@ def iter_category_translation_entries(
     corpus from Japanese strings extracted from local Unity AssetBundles.
     """
     table_names = _category_tables(catalog, category)
-    skill_data = _skill_links(catalog) if category == "Unit skills" else ({}, {}, {}, {})
+    skill_data = _skill_links(catalog) if category == "Unit skills" else ({}, {}, {}, {}, {})
     enemy_matches = (
         _enemy_parameter_matches(catalog)
         if category == "Monster descriptions"
@@ -260,14 +264,13 @@ def iter_category_translation_entries(
             source_table = entry.get("source_table")
 
             if category == "Unit skills":
-                skill_to_units, action_to_skills, skill_info, replacements = skill_data
+                skill_to_units, action_to_skills, skill_info, replacements, skill_to_actions = skill_data
                 if source_table == "skill_data":
                     skill_id = _id_from_key(entry.get("record_key", ""), "skill_id")
                     if skill_id is not None:
                         context["linked_unit_slots"] = skill_to_units.get(skill_id, [])
-                        context["referenced_action_ids"] = sorted(
-                            action_id for action_id, owners in action_to_skills.items()
-                            if skill_id in owners
+                        context["referenced_action_ids"] = skill_to_actions.get(
+                            skill_id, []
                         )
                         context["level_replacement_rules"] = replacements.get(
                             skill_id, []
