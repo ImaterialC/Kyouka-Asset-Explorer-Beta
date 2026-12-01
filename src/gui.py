@@ -918,8 +918,9 @@ class KyoukaAssetExplorerApp:
             text=(
                 "First use downloads unknown bundles once to inspect them. Later runs can skip "
                 "known non-matching bundles. A mixed bundle is still downloaded as one file; "
-                "when conversion is enabled, only matching internal objects are extracted. "
-                "This profile does not split a mixed bundle into separate network downloads."
+                "when conversion is enabled, only supported matching objects are extracted. "
+                "Bundles with unparsed MonoBehaviour/ScriptableObject candidates are kept safely, "
+                "but those objects are not extracted yet. A mixed bundle is never split into separate downloads."
             ),
             style="Muted.TLabel",
             wraplength=620,
