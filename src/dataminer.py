@@ -11,6 +11,7 @@ from typing import Any, Callable
 
 from . import version_finder
 from .asset_bundle import AssetBundle
+from .asset_inventory import AssetInventory, INVENTORY_FILENAME
 from .bundle_content_index import BundleContentIndex, BundleContentProfile, BundleContentSummary
 from .config import Config, DownloadMode, HAS_UNITYPY, RuntimeSettings
 from .cysp2skel import Cysp2Skel
@@ -45,6 +46,9 @@ class DataminePreview:
     unknown_content_skipped: int = 0
     indexed_local_bundles: int = 0
     content_scan_failures: int = 0
+    asset_inventory_indexed_bundles: int = 0
+    asset_inventory_indexed_objects: int = 0
+    asset_inventory_failures: int = 0
 
     @property
     def total_files(self) -> int:
@@ -75,6 +79,9 @@ class DatamineSummary:
     content_indexed_bundles: int = 0
     content_scan_failures: int = 0
     unknown_content_skipped: int = 0
+    asset_inventory_indexed_bundles: int = 0
+    asset_inventory_indexed_objects: int = 0
+    asset_inventory_failures: int = 0
 
 
 @dataclass
@@ -115,12 +122,40 @@ def _bundle_identity(bundle: AssetBundle) -> str:
 
 
 
-def _inspect_bundle_content_worker(payload: tuple[str, str]) -> BundleContentSummary:
-    """Load and inspect one Unity bundle in an isolated worker process."""
-    raw_path, base_dir = payload
-    bundle = AssetBundle.from_local(Path(raw_path), base_dir=Path(base_dir))
+def _inspect_bundle_content_worker(
+    payload: tuple[str, str, str, str, int, str, int | None]
+) -> tuple[BundleContentSummary, list[dict[str, object]]]:
+    """Inspect one bundle and return plain metadata safe for the parent process."""
+    (
+        local_path,
+        base_dir,
+        raw_path,
+        content_hash,
+        expected_size,
+        manifest_name,
+        truth_version,
+    ) = payload
+    bundle = AssetBundle(
+        raw_path,
+        content_hash,
+        expected_size,
+        base_dir=Path(base_dir),
+        local_path=Path(local_path),
+        manifest_name=manifest_name,
+        truth_version=truth_version,
+    )
     try:
-        return bundle.inspect_content()
+        summary, records = bundle.inspect_bundle_details()
+        return summary, [
+            {
+                "path_id": record.path_id,
+                "object_type": record.object_type,
+                "object_name": record.object_name,
+                "container": record.container,
+                "name_error": record.name_error,
+            }
+            for record in records
+        ]
     finally:
         bundle.release()
         gc.collect()
@@ -731,6 +766,22 @@ class Dataminer:
             if content_profile != BundleContentProfile.ALL.value
             else None
         )
+        asset_inventory: AssetInventory | None = None
+        if content_index is not None:
+            try:
+                asset_inventory = AssetInventory(
+                    active.resolve_output_dir() / INVENTORY_FILENAME
+                )
+            except Exception as inventory_exc:
+                preview_inventory_error = (
+                    f"{type(inventory_exc).__name__}: {inventory_exc}"
+                )
+                _emit_log(
+                    callbacks,
+                    "warn",
+                    "[ASSET INVENTORY] Could not open the local object inventory; "
+                    f"content preview will continue without it: {preview_inventory_error}",
+                )
         dl = RobustDownloader(
             active,
             cancel_event=cancel_event,
@@ -774,32 +825,83 @@ class Dataminer:
                                 content = content_index.lookup(
                                     bundle.hash, bundle.size, bundle.raw_path
                                 )
+                                inventory_contains = True
+                                if asset_inventory is not None:
+                                    try:
+                                        inventory_contains = asset_inventory.contains_bundle(
+                                            truth_version=bundle.truth_version or self.version,
+                                            manifest_name=bundle.manifest_name,
+                                            raw_path=bundle.raw_path,
+                                            content_hash=bundle.hash,
+                                            expected_size=bundle.size,
+                                        )
+                                    except Exception as inventory_exc:
+                                        inventory_contains = False
+                                        preview.asset_inventory_failures += 1
+                                        _emit_log(
+                                            callbacks,
+                                            "warn",
+                                            f"[ASSET INVENTORY] Could not check {bundle.name}: "
+                                            f"{type(inventory_exc).__name__}: {inventory_exc}",
+                                        )
+
                                 local_is_current = False
-                                if content is None and bundle.size > 0 and bundle.path.is_file():
+                                if (
+                                    (content is None or not inventory_contains)
+                                    and bundle.size > 0
+                                    and bundle.path.is_file()
+                                ):
                                     try:
                                         local_is_current = (
                                             bundle.path.stat().st_size == bundle.size
                                         )
                                     except OSError:
                                         local_is_current = False
-                                if content is None and local_is_current:
+                                needs_inspection = content is None or (
+                                    asset_inventory is not None and not inventory_contains
+                                )
+                                if needs_inspection and local_is_current:
                                     try:
                                         _emit_stage(
                                             callbacks,
                                             f"Inspecting cached bundle content: {bundle.name}",
                                         )
-                                        content = bundle.inspect_content()
-                                        content_index.store(
-                                            bundle.hash,
-                                            bundle.size,
-                                            bundle.raw_path,
-                                            bundle.name,
-                                            content,
-                                            persist=False,
-                                        )
-                                        preview.indexed_local_bundles += 1
+                                        inspected_content, object_records = bundle.inspect_bundle_details()
+                                        if content is None:
+                                            content = inspected_content
+                                            content_index.store(
+                                                bundle.hash,
+                                                bundle.size,
+                                                bundle.raw_path,
+                                                bundle.name,
+                                                content,
+                                                persist=False,
+                                            )
+                                            preview.indexed_local_bundles += 1
+                                        if asset_inventory is not None and not inventory_contains:
+                                            object_count = asset_inventory.index_bundle(
+                                                truth_version=bundle.truth_version or self.version,
+                                                manifest_name=bundle.manifest_name,
+                                                raw_path=bundle.raw_path,
+                                                original_name=bundle.original_name,
+                                                content_hash=bundle.hash,
+                                                expected_size=bundle.size,
+                                                local_path=bundle.path,
+                                                objects=object_records,
+                                            )
+                                            preview.asset_inventory_indexed_bundles += 1
+                                            preview.asset_inventory_indexed_objects += object_count
+                                            _emit_log(
+                                                callbacks,
+                                                "info",
+                                                f"[ASSET INVENTORY] Indexed {object_count} Unity "
+                                                f"object(s) from {bundle.name}.",
+                                            )
                                     except Exception as exc:
-                                        preview.content_scan_failures += 1
+                                        if content is None:
+                                            preview.content_scan_failures += 1
+                                        if asset_inventory is not None and not inventory_contains:
+                                            preview.asset_inventory_failures += 1
                                         _emit_log(
                                             callbacks,
                                             "warn",
@@ -1297,13 +1399,44 @@ class Dataminer:
                 settings.resolve_output_dir() / ".kyouka_bundle_index.json"
             )
             content_ready: list[tuple[str, AssetBundle | SoundFile | MovieFile]] = []
-            scan_targets = [
+
+            inventory: AssetInventory | None = None
+            inventory_open_error = ""
+            try:
+                inventory = AssetInventory(
+                    settings.resolve_output_dir() / INVENTORY_FILENAME
+                )
+            except Exception as inventory_exc:
+                inventory_open_error = (
+                    f"{type(inventory_exc).__name__}: {inventory_exc}"
+                )
+                _emit_log(
+                    callbacks,
+                    "warn",
+                    "[ASSET INVENTORY] Could not open the local object inventory; "
+                    f"content filtering will continue without it: {inventory_open_error}",
+                )
+
+            asset_bundles = [
                 item
                 for kind, item in ready_targets
-                if kind == "asset_bundle"
-                and isinstance(item, AssetBundle)
-                and content_index.lookup(item.hash, item.size, item.raw_path) is None
+                if kind == "asset_bundle" and isinstance(item, AssetBundle)
             ]
+            scan_targets: list[AssetBundle] = []
+            for item in asset_bundles:
+                content_missing = (
+                    content_index.lookup(item.hash, item.size, item.raw_path) is None
+                )
+                inventory_missing = inventory is not None and not inventory.contains_bundle(
+                    truth_version=item.truth_version or self.version,
+                    manifest_name=item.manifest_name,
+                    raw_path=item.raw_path,
+                    content_hash=item.hash,
+                    expected_size=item.size,
+                )
+                if content_missing or inventory_missing:
+                    scan_targets.append(item)
+
             safe_scan_targets: list[AssetBundle] = []
             unsafe_scan_ids: set[str] = set()
             for item in scan_targets:
@@ -1320,17 +1453,28 @@ class Dataminer:
                 else:
                     unsafe_scan_ids.add(identity)
 
-            scan_results: dict[str, BundleContentSummary] = {}
+            scan_results: dict[
+                str, tuple[BundleContentSummary, list[dict[str, object]]]
+            ] = {}
             scan_errors: dict[str, str] = {}
             scan_workers = _conversion_worker_count(settings, len(safe_scan_targets))
             if safe_scan_targets:
                 _emit_stage(
                     callbacks,
-                    f"Inspecting {len(safe_scan_targets)} unindexed bundle(s) "
+                    f"Inspecting {len(safe_scan_targets)} bundle(s) for content and object metadata "
                     f"({scan_workers} process worker(s))...",
                 )
                 scan_jobs = [
-                    (str(item.path), str(item.base_dir)) for item in safe_scan_targets
+                    (
+                        str(item.path),
+                        str(item.base_dir),
+                        item.raw_path,
+                        item.hash,
+                        item.size,
+                        item.manifest_name,
+                        item.truth_version or self.version,
+                    )
+                    for item in safe_scan_targets
                 ]
                 for index, result, error in _iter_worker_results(
                     _inspect_bundle_content_worker,
@@ -1341,9 +1485,7 @@ class Dataminer:
                     item = safe_scan_targets[index]
                     identity = _bundle_identity(item)
                     if error is not None:
-                        scan_errors[identity] = (
-                            f"{type(error).__name__}: {error}"
-                        )
+                        scan_errors[identity] = f"{type(error).__name__}: {error}"
                     else:
                         scan_results[identity] = result
 
@@ -1363,15 +1505,22 @@ class Dataminer:
                     content_ready.append((kind, item))
                     continue
 
+                identity = _bundle_identity(item)
                 content = content_index.lookup(item.hash, item.size, item.raw_path)
-                scanned_this_bundle = content is None
-                if scanned_this_bundle:
+                scan_result = scan_results.get(identity)
+                scan_was_scheduled = (
+                    identity in scan_results
+                    or identity in scan_errors
+                    or identity in unsafe_scan_ids
+                )
+                if scan_was_scheduled:
                     scan_done += 1
-                    identity = _bundle_identity(item)
                     _emit_stage(
                         callbacks,
-                        f"Checking unindexed bundle ({scan_done}/{scan_total}): {item.name}",
+                        f"Checking bundle index ({scan_done}/{scan_total}): {item.name}",
                     )
+
+                if content is None:
                     if identity in unsafe_scan_ids:
                         summary.content_scan_failures += 1
                         _emit_log(
@@ -1382,9 +1531,10 @@ class Dataminer:
                             "without indexing; use Skip or Redownload to refresh it.",
                         )
                         content_ready.append((kind, item))
-                        _emit_progress(
-                            callbacks, "content_index", scan_done, scan_total, item.name, summary
-                        )
+                        if scan_was_scheduled and scan_total:
+                            _emit_progress(
+                                callbacks, "content_index", scan_done, scan_total, item.name, summary
+                            )
                         continue
                     if identity in scan_errors:
                         summary.content_scan_failures += 1
@@ -1395,13 +1545,12 @@ class Dataminer:
                             f"keeping the raw bundle rather than excluding it: {scan_errors[identity]}",
                         )
                         content_ready.append((kind, item))
-                        _emit_progress(
-                            callbacks, "content_index", scan_done, scan_total, item.name, summary
-                        )
+                        if scan_was_scheduled and scan_total:
+                            _emit_progress(
+                                callbacks, "content_index", scan_done, scan_total, item.name, summary
+                            )
                         continue
-
-                    content = scan_results.get(identity)
-                    if content is None:
+                    if scan_result is None:
                         summary.content_scan_failures += 1
                         _emit_log(
                             callbacks,
@@ -1409,15 +1558,63 @@ class Dataminer:
                             f"[CONTENT INDEX] No inspection result was returned for {item.name}; keeping it.",
                         )
                         content_ready.append((kind, item))
-                        _emit_progress(
-                            callbacks, "content_index", scan_done, scan_total, item.name, summary
-                        )
+                        if scan_was_scheduled and scan_total:
+                            _emit_progress(
+                                callbacks, "content_index", scan_done, scan_total, item.name, summary
+                            )
                         continue
+
+                    content = scan_result[0]
                     content_index.store(
                         item.hash, item.size, item.raw_path, item.name, content,
                         persist=False,
                     )
                     summary.content_indexed_bundles += 1
+
+                # A pre-existing content-profile cache can outlive the object
+                # inventory. In that case the scan above is deliberately repeated
+                # once to populate the richer index without changing the cached
+                # classification result.
+                if scan_result is not None and inventory is not None:
+                    try:
+                        already_indexed = inventory.contains_bundle(
+                            truth_version=item.truth_version or self.version,
+                            manifest_name=item.manifest_name,
+                            raw_path=item.raw_path,
+                            content_hash=item.hash,
+                            expected_size=item.size,
+                        )
+                        if not already_indexed:
+                            object_count = inventory.index_bundle(
+                                truth_version=item.truth_version or self.version,
+                                manifest_name=item.manifest_name,
+                                raw_path=item.raw_path,
+                                original_name=item.original_name,
+                                content_hash=item.hash,
+                                expected_size=item.size,
+                                local_path=item.path,
+                                objects=scan_result[1],
+                            )
+                            summary.asset_inventory_indexed_bundles += 1
+                            summary.asset_inventory_indexed_objects += object_count
+                            _emit_log(
+                                callbacks,
+                                "info",
+                                f"[ASSET INVENTORY] Indexed {object_count} Unity object(s) "
+                                f"from {item.name}.",
+                            )
+                    except Exception as inventory_exc:
+                        summary.asset_inventory_failures += 1
+                        _emit_log(
+                            callbacks,
+                            "warn",
+                            f"[ASSET INVENTORY] Could not index {item.name}: "
+                            f"{type(inventory_exc).__name__}: {inventory_exc}",
+                        )
+                elif scan_was_scheduled and (
+                    inventory is None or identity in scan_errors or identity in unsafe_scan_ids
+                ):
+                    summary.asset_inventory_failures += 1
 
                 if content.matches(content_profile):
                     if content.unparsed_script_objects:
@@ -1450,7 +1647,7 @@ class Dataminer:
                         f"'{content_profile}'; "
                         f"{'new download removed' if was_downloaded_now else 'existing local file kept'}.",
                     )
-                if scanned_this_bundle and scan_total:
+                if scan_was_scheduled and scan_total:
                     _emit_progress(
                         callbacks, "content_index", scan_done, scan_total, item.name, summary
                     )
