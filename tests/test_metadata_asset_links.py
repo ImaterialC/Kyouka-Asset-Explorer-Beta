@@ -14,6 +14,7 @@ from src.config import RuntimeSettings
 from src.dataminer import DatamineSummary, Dataminer
 from src.metadata_asset_links import (
     MetadataAssetMatch,
+    MetadataAssetQuery,
     build_exact_regex,
     build_metadata_search_plan,
     iter_manifest_asset_matches,
@@ -109,6 +110,32 @@ class MetadataAssetLinkTests(unittest.TestCase):
         self.assertIn('vo_cmn_100101', plan.explanation)
         self.assertIn('already stored in master.db', plan.explanation)
 
+    def test_homescreen_voice_lookup_is_scoped_to_sound_manifest(self) -> None:
+        plan = build_metadata_search_plan(
+            SimpleNamespace(
+                table_name="unit_comments",
+                values={"unit_id": 100101},
+            )
+        )
+        voice = next(
+            item for item in plan.typed_queries
+            if item.role == "homescreen_voice_filename"
+        )
+        self.assertEqual(voice.value, "vo_cmn_100101")
+        self.assertEqual(voice.manifest_kinds, ("sound",))
+        matches = iter_manifest_asset_matches(
+            [Manifest(), SoundManifest(), MovieManifest()],
+            voice.value,
+            query_role=voice.role,
+            query_evidence=voice.evidence,
+            allowed_kinds=voice.manifest_kinds,
+        )
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(matches[0].kind, "sound")
+        self.assertEqual(matches[0].matched_queries, ("vo_cmn_100101",))
+        self.assertEqual(matches[0].match_roles, ("homescreen_voice_filename",))
+        self.assertIn("Known homescreen voice filename convention", matches[0].match_evidence[0])
+
     def test_homescreen_dialogue_also_searches_related_prefab_id(self) -> None:
         result = SimpleNamespace(
             table_name='unit_comments',
@@ -198,6 +225,50 @@ class MetadataAssetLinkTests(unittest.TestCase):
         self.assertEqual(plan.query, "2001001")
         self.assertEqual(plan.alternate_queries, ())
 
+    def test_skill_id_collision_is_explicitly_unverified_not_a_story_link(self) -> None:
+        plan = build_metadata_search_plan(
+            SimpleNamespace(
+                table_name="unit_skill_data → skill_data → skill_action",
+                title="New Year Illya skill",
+                values={
+                    "unit_data": {"unit_id": 120901, "prefab_id": 120901},
+                    "active_skill_data": {"skill_id": 1209003},
+                    "base_skill_data": {"skill_id": 1209003},
+                    "skill_action_records": [{"action_id": 120900301}],
+                },
+            )
+        )
+        skill_query = next(
+            item for item in plan.typed_queries if item.role == "skill_id"
+        )
+        self.assertEqual(skill_query.value, "1209003")
+        self.assertEqual(skill_query.manifest_kinds, ("asset_bundle",))
+        self.assertIn("also a story_id", skill_query.evidence)
+        story_plan = build_metadata_search_plan(
+            SimpleNamespace(
+                table_name="story_detail",
+                values={"story_id": 1209003},
+            )
+        )
+        self.assertEqual(story_plan.typed_queries[0].role, "story_id")
+        self.assertEqual(story_plan.typed_queries[0].manifest_kinds, ("asset_bundle",))
+        self.assertIn("story_id", story_plan.typed_queries[0].evidence)
+
+    def test_monster_description_search_includes_db_linked_prefab_id(self) -> None:
+        plan = build_metadata_search_plan(
+            SimpleNamespace(
+                table_name="unit_enemy_data",
+                values={"unit_id": 200100, "prefab_id": 200500, "comment": "怪物の説明"},
+            )
+        )
+        self.assertEqual(plan.query, "200100")
+        self.assertEqual(plan.search_queries, ("200100", "200500"))
+        self.assertEqual(
+            [(item.value, item.role) for item in plan.typed_queries],
+            [("200100", "enemy_unit_id"), ("200500", "enemy_prefab_id")],
+        )
+        self.assertIn("already in master.db", plan.typed_queries[0].evidence)
+
     def test_unit_skill_results_use_nested_unit_skill_and_action_ids(self) -> None:
         result = SimpleNamespace(
             table_name="unit_skill_data → skill_data → skill_action",
@@ -246,6 +317,133 @@ class MetadataAssetLinkTests(unittest.TestCase):
     def test_story_metadata_uses_story_id(self) -> None:
         result = SimpleNamespace(table_name='story_detail', values={'story_id': 9080155})
         self.assertEqual(build_metadata_search_plan(result).query, '9080155')
+
+    def test_batched_cdn_queries_load_manifests_once_and_merge_match_provenance(self) -> None:
+        miner = Dataminer.__new__(Dataminer)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            settings = RuntimeSettings(output_dir=temp_dir)
+            shared = AssetBundle(
+                "unit_asset_100101_100111.unity3d",
+                2048,
+                Path(temp_dir) / "a/unit/assetbundle/unit_asset_100101_100111.unity3d",
+                "shared-hash",
+            )
+            manifest = Manifest([shared], Path(temp_dir))
+            queries = (
+                MetadataAssetQuery(
+                    "100101",
+                    "unit_id",
+                    ("asset_bundle",),
+                    "unit_data relation",
+                ),
+                MetadataAssetQuery(
+                    "100111",
+                    "prefab_id_battle",
+                    ("asset_bundle",),
+                    "prefab relation",
+                ),
+            )
+            with (
+                patch.object(Dataminer, "get_manifests", return_value=[manifest]) as get_manifests,
+                patch("src.dataminer.RobustDownloader") as downloader_cls,
+            ):
+                matches = miner.find_cdn_asset_queries(
+                    queries,
+                    settings=settings,
+                )
+
+            get_manifests.assert_called_once()
+            downloader_cls.return_value.close.assert_called_once()
+            self.assertEqual(len(matches), 1)
+            self.assertEqual(matches[0].matched_queries, ("100101", "100111"))
+            self.assertEqual(matches[0].match_roles, ("unit_id", "prefab_id_battle"))
+            self.assertEqual(
+                matches[0].match_evidence,
+                ("unit_data relation", "prefab relation"),
+            )
+
+    def test_batched_cdn_lookup_reserves_results_for_specific_related_ids(self) -> None:
+        miner = Dataminer.__new__(Dataminer)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            assets = [
+                AssetBundle(
+                    f"unit_asset_100101_{index}.unity3d",
+                    2048,
+                    root / f"a/unit/assetbundle/unit_asset_100101_{index}.unity3d",
+                    f"unit-hash-{index}",
+                )
+                for index in range(55)
+            ]
+            assets.append(
+                AssetBundle(
+                    "unit_prefab_100111.unity3d",
+                    2048,
+                    root / "a/unit/assetbundle/unit_prefab_100111.unity3d",
+                    "prefab-hash",
+                )
+            )
+            manifest = Manifest(assets, root)
+            queries = (
+                MetadataAssetQuery(
+                    "100101",
+                    "unit_id",
+                    ("asset_bundle",),
+                    "Owning unit ID",
+                ),
+                MetadataAssetQuery(
+                    "100111",
+                    "prefab_id_battle",
+                    ("asset_bundle",),
+                    "Related battle prefab ID",
+                ),
+            )
+            with (
+                patch.object(Dataminer, "get_manifests", return_value=[manifest]),
+                patch("src.dataminer.RobustDownloader") as downloader_cls,
+            ):
+                matches = miner.find_cdn_asset_queries(
+                    queries,
+                    limit=50,
+                    settings=RuntimeSettings(output_dir=str(root)),
+                )
+
+            downloader_cls.return_value.close.assert_called_once()
+            self.assertEqual(len(matches), 26)
+            prefab_matches = [
+                item for item in matches
+                if item.asset_name == "unit_prefab_100111.unity3d"
+            ]
+            self.assertEqual(len(prefab_matches), 1)
+            self.assertEqual(prefab_matches[0].matched_queries, ("100111",))
+            self.assertEqual(prefab_matches[0].match_roles, ("prefab_id_battle",))
+
+    def test_dataminer_cdn_lookup_honors_manifest_scope_and_keeps_query_evidence(self) -> None:
+        miner = Dataminer.__new__(Dataminer)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            settings = RuntimeSettings(output_dir=temp_dir)
+            manifests = [Manifest(), SoundManifest(), MovieManifest()]
+            with (
+                patch.object(Dataminer, "get_manifests", return_value=manifests),
+                patch("src.dataminer.RobustDownloader") as downloader_cls,
+            ):
+                matches = miner.find_cdn_assets(
+                    "vo_cmn_100101",
+                    settings=settings,
+                    query_role="homescreen_voice_filename",
+                    query_evidence="Homescreen voice filename convention.",
+                    allowed_kinds=("sound",),
+                )
+
+            downloader_cls.return_value.close.assert_called_once()
+            self.assertEqual(len(matches), 1)
+            self.assertEqual(matches[0].kind, "sound")
+            self.assertEqual(matches[0].matched_queries, ("vo_cmn_100101",))
+            self.assertEqual(matches[0].match_roles, ("homescreen_voice_filename",))
+            self.assertEqual(
+                matches[0].match_evidence,
+                ("Homescreen voice filename convention.",),
+            )
 
     def test_manifest_search_returns_candidate_types_and_sizes(self) -> None:
         matches = iter_manifest_asset_matches(

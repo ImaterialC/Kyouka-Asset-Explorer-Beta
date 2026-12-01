@@ -1,11 +1,19 @@
 from __future__ import annotations
 
+import hashlib
 import re
 import sqlite3
+from collections.abc import Iterator
 from dataclasses import dataclass, field
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, ClassVar, Iterable, Mapping, Sequence
 
 from .mdb import MDB
+from .translation_export import (
+    JAPANESE_TEXT_GLOB,
+    build_translation_context,
+    build_translation_entry,
+    contains_japanese_text,
+)
 
 
 @dataclass(frozen=True)
@@ -176,6 +184,7 @@ CATEGORY_TABLES: dict[str, tuple[str, ...]] = {
         for group in METADATA_GROUPS
         for table in group.tables
     ),
+    "All Japanese text": (),
     "Detected comment/text fields": (),
     "Comments & dialogues": (
         "unit_comments",
@@ -291,6 +300,9 @@ _TITLE_COLUMNS = (
     "character_name",
     "group_id_comment",
     "group_unit_id_comment",
+    "skill_name",
+    "name_jp",
+    "unit_name_jp",
     "skill_name",
     "name",
     "sub_title",
@@ -421,9 +433,19 @@ def validate_metadata_connection(
 class MetadataCatalog:
     """Read-only, schema-aware search and audit API for Priconne master.db."""
 
+    _japanese_fields_cache_by_database: ClassVar[
+        dict[MDB, dict[str, list[dict[str, Any]]]]
+    ] = {}
+
+    @classmethod
+    def clear_japanese_text_cache(cls) -> None:
+        """Forget DB-specific Japanese field indexes when the active DB is replaced."""
+        cls._japanese_fields_cache_by_database.clear()
+
     def __init__(self, database: MDB, *, max_results: int = 250) -> None:
         self.database = database
         self.max_results = max(1, min(int(max_results), 1000))
+        self._japanese_text_fields_cache: dict[str, list[dict[str, Any]]] | None = None
 
     def _table_names(self) -> set[str]:
         rows = self.database.fetchall(
@@ -462,6 +484,148 @@ class MetadataCatalog:
             if fields:
                 candidates.append((table_name, fields))
         return candidates
+
+    def _japanese_text_fields_by_table(self) -> dict[str, list[dict[str, Any]]]:
+        """Discover actual Japanese-bearing text columns across the whole database.
+
+        Unlike the name-based comment-field heuristic, this inspects stored values.
+        The result is cached for this MetadataCatalog instance so search and export
+        can reuse the schema scan.
+        """
+        if self._japanese_text_fields_cache is not None:
+            return self._japanese_text_fields_cache
+        shared = self._japanese_fields_cache_by_database.get(self.database)
+        if shared is not None:
+            self._japanese_text_fields_cache = shared
+            return shared
+
+        tables = self._table_names()
+        discovered: dict[str, list[dict[str, Any]]] = {}
+        text_affinities = ("CHAR", "CLOB", "TEXT", "VARCHAR", "NCHAR", "NVARCHAR", "STRING")
+
+        for table_name in sorted(tables):
+            fields: list[dict[str, Any]] = []
+            for item in self._columns(table_name, tables):
+                declared_type = item["type"].upper()
+                if "BLOB" in declared_type or not any(
+                    affinity in declared_type for affinity in text_affinities
+                ):
+                    continue
+
+                column = _quote_identifier(item["name"])
+                count_rows = self.database.fetchall(
+                    f"SELECT COUNT(*) FROM {_quote_identifier(table_name)} "
+                    f"WHERE CAST({column} AS TEXT) GLOB ?",
+                    (JAPANESE_TEXT_GLOB,),
+                )
+                japanese_rows = int(count_rows[0][0] or 0) if count_rows else 0
+                if japanese_rows:
+                    fields.append(
+                        {
+                            **item,
+                            "declared_type": item["type"],
+                            "japanese_rows": japanese_rows,
+                        }
+                    )
+            if fields:
+                discovered[table_name] = fields
+
+        self._japanese_text_fields_cache = discovered
+        self._japanese_fields_cache_by_database[self.database] = discovered
+        return discovered
+
+    def japanese_text_field_inventory(
+        self, *, limit: int = 10000
+    ) -> list[dict[str, Any]]:
+        """Return every discovered Japanese-bearing text column and its row count."""
+        active_limit = max(1, min(int(limit), 50000))
+        inventory: list[dict[str, Any]] = []
+        for table_name, fields in sorted(self._japanese_text_fields_by_table().items()):
+            for item in fields:
+                inventory.append(
+                    {
+                        "table_name": table_name,
+                        "column_name": item["name"],
+                        "declared_type": item["declared_type"],
+                        "japanese_rows": item["japanese_rows"],
+                    }
+                )
+                if len(inventory) >= active_limit:
+                    return inventory
+        return inventory
+
+    def iter_japanese_text_entries(
+        self, *, limit: int | None = None, batch_size: int = 500
+    ) -> Iterator[dict[str, Any]]:
+        """Yield Japanese text cells with stable provenance using bounded DB batches.
+
+        Each entry represents one Japanese-bearing table cell. The iterator never
+        fetches every matching row from a large table into memory at once.
+        """
+        active_limit = None if limit is None else max(1, int(limit))
+        active_batch_size = max(1, int(batch_size))
+        emitted = 0
+
+        for table_name, fields in sorted(self._japanese_text_fields_by_table().items()):
+            schema = self._columns(table_name)
+            # Translation provenance/context never uses binary payload columns.
+            # Excluding declared BLOBs avoids reading large opaque values for every row.
+            selected_columns = [
+                item["name"] for item in schema
+                if "BLOB" not in item["type"].upper()
+            ]
+            column_names = selected_columns
+            japanese_columns = {item["name"] for item in fields}
+            where = " OR ".join(
+                f"CAST({_quote_identifier(item['name'])} AS TEXT) GLOB ?"
+                for item in fields
+            )
+            parameters = tuple(JAPANESE_TEXT_GLOB for _item in fields)
+            selected_sql = ", ".join(
+                _quote_identifier(name) for name in selected_columns
+            )
+            batches = self.database.iter_batches(
+                f"SELECT {selected_sql} FROM {_quote_identifier(table_name)} WHERE ({where})",
+                parameters,
+                batch_size=active_batch_size,
+            )
+            try:
+                for batch in batches:
+                    for row in batch:
+                        values = {
+                            column_names[index]: row[index]
+                            for index in range(min(len(column_names), len(row)))
+                        }
+                        record_key = self._record_key(values, schema)
+                        if not record_key:
+                            digest = hashlib.sha256(
+                                repr(tuple(row)).encode("utf-8")
+                            ).hexdigest()[:16]
+                            record_key = f"row_sha256={digest}"
+                        title = self._record_title(values)
+                        context = build_translation_context(
+                            values,
+                            excluded_fields=japanese_columns,
+                        )
+
+                        for item in fields:
+                            field_name = item["name"]
+                            source_text = _as_text(values.get(field_name))
+                            if not contains_japanese_text(source_text):
+                                continue
+                            yield build_translation_entry(
+                                source_table=table_name,
+                                record_key=record_key,
+                                field_path=field_name,
+                                source_text=source_text,
+                                title=title,
+                                context=context,
+                            )
+                            emitted += 1
+                            if active_limit is not None and emitted >= active_limit:
+                                return
+            finally:
+                batches.close()
 
     def _columns(self, table_name: str, known_tables: set[str] | None = None) -> list[dict[str, Any]]:
         tables = known_tables if known_tables is not None else self._table_names()
@@ -596,6 +760,8 @@ class MetadataCatalog:
             ordered = [
                 name for name, _fields in self._comment_field_candidates()
             ]
+        elif category == "All Japanese text":
+            ordered = list(self._japanese_text_fields_by_table())
         else:
             candidates = CATEGORY_TABLES.get(category)
             if candidates is None:
@@ -642,17 +808,26 @@ class MetadataCatalog:
         if not tables:
             return []
 
+        japanese_fields = (
+            self._japanese_text_fields_by_table()
+            if category == "All Japanese text"
+            else {}
+        )
         escaped = needle.replace("!", "!!").replace("%", "!%").replace("_", "!_")
         pattern = f"%{escaped}%"
         results: list[MetadataSearchResult] = []
 
         for table_name in tables:
             schema = self._columns(table_name)
-            searchable = [
-                item["name"]
-                for item in schema
-                if "BLOB" not in item["type"].upper()
-            ]
+            searchable = (
+                [item["name"] for item in japanese_fields.get(table_name, ())]
+                if category == "All Japanese text"
+                else [
+                    item["name"]
+                    for item in schema
+                    if "BLOB" not in item["type"].upper()
+                ]
+            )
             if not searchable:
                 continue
 
@@ -660,8 +835,13 @@ class MetadataCatalog:
             parameters: list[Any] = []
 
             if needle.isdigit():
+                available_columns = (
+                    {item["name"] for item in schema}
+                    if category == "All Japanese text"
+                    else set(searchable)
+                )
                 for column in _ID_COLUMNS:
-                    if column in searchable:
+                    if column in available_columns:
                         clauses.append(f"{_quote_identifier(column)} = ?")
                         parameters.append(int(needle))
 
@@ -679,7 +859,10 @@ class MetadataCatalog:
             remaining = active_limit - len(results)
             if remaining <= 0:
                 break
-            table_limit = min(remaining, 40)
+            # Broad Japanese-text searches span hundreds of tables. A smaller
+            # per-table cap prevents the first alphabetic tables from consuming
+            # the entire result window before later tables can contribute.
+            table_limit = min(remaining, 20 if category == "All Japanese text" else 40)
             parameters.append(table_limit)
             rows = self.database.fetchall(query_sql, tuple(parameters))
             names = [item["name"] for item in schema]
@@ -1506,6 +1689,13 @@ class MetadataCatalog:
             value = _as_text(values.get(name)).strip()
             if value:
                 return value.replace("\r", " ").replace("\n", " ")[:220]
+        # Also expose Japanese values in fields such as quest_name,
+        # equipment_name, and enemy name_jp that are not named "comment" or
+        # "description".
+        for value in values.values():
+            text_value = _as_text(value).strip()
+            if contains_japanese_text(text_value):
+                return text_value.replace("\r", " ").replace("\n", " ")[:220]
         return ""
 
 

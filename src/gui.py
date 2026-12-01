@@ -61,6 +61,7 @@ from .metadata_catalog import (
     MetadataCatalog,
 )
 from .files.file_container import compile_filter, parse_exclude_terms
+from .translation_export import extract_translation_entries
 from .glossary import (
     ASSET_GLOSSARY,
     decode_unit_id,
@@ -2082,10 +2083,12 @@ class KyoukaAssetExplorerApp:
         self._metadata_category_tooltip = HoverTooltip(
             self.metadata_category_combo,
             lambda _event: (
-                "Story ID prefixes: 0 system/other, 1 character, 2 main, 3 guild, "
-                "4 special, 5 event, 6 dear/intimacy, 7 Luna Tower, 9 anniversary/raid. "
-                "Prefix 5 searches both event_story_detail and seven_story_data. "
-                "Unit Skills follows unit_skill_data → skill_data → skill_action."
+                "All Japanese text scans the actual text values in every database table, "
+                "including fields not named comment or description. Story ID prefixes: "
+                "0 system/other, 1 character, 2 main, 3 guild, 4 special, 5 event, "
+                "6 dear/intimacy, 7 Luna Tower, 9 anniversary/raid. Prefix 5 searches "
+                "both event_story_detail and seven_story_data. Unit Skills follows "
+                "unit_skill_data → skill_data → skill_action."
             ),
             delay_ms=110,
         )
@@ -2122,7 +2125,8 @@ class KyoukaAssetExplorerApp:
             self.btn_metadata_search,
             lambda _event: (
                 "Search the validated local master.db by ID, Japanese/English name, "
-                "or text keyword. This does not download game assets."
+                "or text keyword. Choose All Japanese text to search every Japanese-bearing "
+                "text column, then export translation entries directly from the database."
             ),
             delay_ms=110,
         )
@@ -2258,9 +2262,37 @@ class KyoukaAssetExplorerApp:
             lambda _event: "Save the currently displayed database search records and their complete fields to JSON.",
             delay_ms=110,
         )
+        self.btn_export_translation = ttk.Button(
+            metadata_actions,
+            text="Export Translation Entries",
+            command=self._export_translation_entries,
+        )
+        self.btn_export_translation.pack(side="left", padx=(0, 8))
+        self._export_translation_tooltip = HoverTooltip(
+            self.btn_export_translation,
+            lambda _event: (
+                "Flatten Japanese text from the current search results into translation entries. "
+                "Each entry keeps its source table, record key, field path, context, and an empty translation field."
+            ),
+            delay_ms=110,
+        )
+        self.btn_export_all_japanese = ttk.Button(
+            metadata_actions,
+            text="Export All Japanese Text",
+            command=self._export_all_japanese_text,
+        )
+        self.btn_export_all_japanese.pack(side="left", padx=(0, 8))
+        self._export_all_japanese_tooltip = HoverTooltip(
+            self.btn_export_all_japanese,
+            lambda _event: (
+                "Scan every textual column in master.db for Japanese content and export each value "
+                "with its table, record key, field, context, and empty translation field. This does not use the CDN."
+            ),
+            delay_ms=110,
+        )
         self.btn_find_related_cdn = ttk.Button(
             metadata_actions,
-            text="Find Related CDN Files...",
+            text="Find Supporting CDN Assets...",
             style="Primary.TButton",
             command=self._start_metadata_asset_search,
         )
@@ -2268,9 +2300,8 @@ class KyoukaAssetExplorerApp:
         self._find_related_cdn_tooltip = HoverTooltip(
             self.btn_find_related_cdn,
             lambda _event: (
-                "Search the current TruthVersion CDN manifests for filename candidates "
-                "related to the selected database record. This reads manifest indexes; "
-                "it does not download the selected game assets."
+                "Search the current TruthVersion CDN manifests for supporting files such as voices, "
+                "images, or bundles. Japanese database text is exported separately from master.db."
             ),
             delay_ms=110,
         )
@@ -2539,6 +2570,112 @@ class KyoukaAssetExplorerApp:
         self._append_log("success", f"Exported {len(payload)} metadata record(s) to {target}")
         self.stage_var.set(f"Exported {len(payload)} metadata record(s).")
 
+    def _export_translation_entries(self) -> None:
+        """Export Japanese strings from the currently displayed metadata results."""
+        if not self._metadata_results:
+            messagebox.showinfo("No Metadata Results", "Run a metadata search first.")
+            return
+        entries = extract_translation_entries(self._metadata_results)
+        if not entries:
+            messagebox.showinfo(
+                "No Japanese Text Found",
+                "The current search results do not contain Japanese text fields to export.",
+            )
+            return
+        target = filedialog.asksaveasfilename(
+            title="Export Translation Entries",
+            defaultextension=".json",
+            filetypes=[("JSON files", "*.json"), ("All files", "*.*")],
+            initialfile="translation_entries.json",
+        )
+        if not target:
+            return
+        try:
+            Path(target).write_text(
+                json.dumps(entries, ensure_ascii=False, indent=2, default=str),
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            messagebox.showerror(
+                "Translation Export Failed",
+                f"Could not write translation entries:\n{exc}",
+            )
+            return
+        self._append_log(
+            "success",
+            f"Exported {len(entries)} Japanese translation entries to {target}",
+        )
+        self.stage_var.set(f"Exported {len(entries)} translation entries.")
+
+    def _export_all_japanese_text(self) -> None:
+        """Export every Japanese-bearing text cell in the active master.db."""
+        target = filedialog.asksaveasfilename(
+            title="Export All Japanese Text from Master DB",
+            defaultextension=".json",
+            filetypes=[("JSON files", "*.json"), ("All files", "*.*")],
+            initialfile="all_japanese_text.json",
+        )
+        if not target:
+            return
+
+        output_path = Path(target)
+        temporary_path = output_path.with_name(output_path.name + ".tmp")
+
+        def _task(cb: DatamineCallbacks, cancel: threading.Event) -> int:
+            dm = self._get_dataminer(cb, cancel)
+            catalog = dm.get_metadata_catalog()
+            count = 0
+            cb.on_stage("Scanning master.db for Japanese-bearing text columns...")
+            try:
+                with temporary_path.open("w", encoding="utf-8") as stream:
+                    stream.write("[\n")
+                    for entry in catalog.iter_japanese_text_entries():
+                        if cancel.is_set():
+                            raise RuntimeError("Japanese text export cancelled.")
+                        if count:
+                            stream.write(",\n")
+                        json.dump(entry, stream, ensure_ascii=False, default=str)
+                        count += 1
+                        if count % 5000 == 0:
+                            cb.on_stage(
+                                f"Writing Japanese translation entries: {count:,}..."
+                            )
+                    stream.write("\n]\n")
+                if cancel.is_set():
+                    raise RuntimeError("Japanese text export cancelled.")
+                os.replace(temporary_path, output_path)
+                return count
+            except Exception:
+                temporary_path.unlink(missing_ok=True)
+                raise
+
+        def _done(count: int) -> None:
+            if count == 0:
+                self.stage_var.set("No Japanese text values were found in master.db.")
+                messagebox.showinfo(
+                    "No Japanese Text Found",
+                    "No Japanese-bearing text cells were found in the active master.db.",
+                )
+                return
+            self._append_log(
+                "success",
+                f"Exported {count:,} Japanese translation entries to {output_path}",
+            )
+            self.stage_var.set(f"Exported {count:,} Japanese translation entries.")
+            messagebox.showinfo(
+                "Japanese Text Export Complete",
+                f"Exported {count:,} Japanese text entries to:\n{output_path}",
+            )
+
+        def _error(exc: Exception) -> None:
+            temporary_path.unlink(missing_ok=True)
+            if self._cancel_event.is_set():
+                self.stage_var.set("Japanese text export cancelled.")
+                return
+            messagebox.showerror("Japanese Text Export Failed", str(exc))
+
+        self._run_in_background(_task, on_done=_done, on_error=_error)
+
     def _on_metadata_record_double_click(self, event: Any = None) -> str | None:
         """Double-click a metadata row to inspect its DB-backed CDN relationships."""
         if event is not None:
@@ -2576,30 +2713,15 @@ class KyoukaAssetExplorerApp:
             cb: DatamineCallbacks, cancel: threading.Event
         ) -> tuple[list[MetadataAssetMatch], list[dict[str, object]] | None]:
             dm = self._get_dataminer(cb, cancel)
-            combined: dict[tuple[str, str, str, str, str], MetadataAssetMatch] = {}
             queries = plan.search_queries
-            per_query_limit = max(25, 500 // max(1, len(queries)))
-            for search_query in queries:
-                if cancel.is_set() or len(combined) >= 500:
-                    break
-                found = dm.find_cdn_assets(
-                    search_query,
-                    limit=min(per_query_limit, 500 - len(combined)),
-                    settings=self.settings,
-                    callbacks=cb,
-                    cancel_event=cancel,
-                )
-                for match in found:
-                    combined.setdefault(
-                        (
-                            match.manifest_name,
-                            match.asset_name,
-                            match.kind,
-                            match.path,
-                            match.hash,
-                        ),
-                        match,
-                    )
+            typed_queries = plan.typed_queries
+            matches = dm.find_cdn_asset_queries(
+                typed_queries,
+                limit=500,
+                settings=self.settings,
+                callbacks=cb,
+                cancel_event=cancel,
+            )
 
             indexed_objects: list[dict[str, object]] | None
             try:
@@ -2616,7 +2738,7 @@ class KyoukaAssetExplorerApp:
                         "[ASSET INVENTORY] Local object search failed: "
                         f"{type(exc).__name__}: {exc}",
                     )
-            return list(combined.values()), indexed_objects
+            return matches, indexed_objects
 
         def _done(
             result_pair: tuple[
@@ -2655,14 +2777,16 @@ class KyoukaAssetExplorerApp:
             self._set_metadata_detail(
                 f"{plan.entity_label}\n\n{plan.explanation}\n\n"
                 "No CDN filename match was found in the readable manifests for the current "
-                "TruthVersion. The Master DB text remains available for JSON export. "
-                "A missing filename match does not prove that the game has no related asset.\n\n"
+                "TruthVersion. The Japanese text is already in master.db and can be exported "
+                "with Export Translation Entries or Export All Japanese Text. CDN lookup is "
+                "only for supporting voices, images, and bundles; a missing filename match "
+                "does not make the database text unavailable.\n\n"
                 f"{inventory_note}"
             )
             messagebox.showinfo(
                 "No Related Resource Matches",
                 "No CDN filename matches or indexed Unity object candidates were found. "
-                "The metadata results can still be exported as JSON.",
+                "The database text can still be exported as translation entries.",
             )
             return
 
@@ -2704,16 +2828,17 @@ class KyoukaAssetExplorerApp:
 
         tree = ttk.Treeview(
             cdn_tab,
-            columns=("manifest", "asset", "path", "kind", "size"),
+            columns=("manifest", "asset", "matched_by", "path", "kind", "size"),
             show="headings",
             selectmode="extended",
         )
         for key, label, width in (
-            ("manifest", "CDN Manifest", 180),
-            ("asset", "Target File", 290),
-            ("path", "Manifest-relative Path", 390),
-            ("kind", "Type", 95),
-            ("size", "Size", 100),
+            ("manifest", "CDN Manifest", 160),
+            ("asset", "Target File", 260),
+            ("matched_by", "Matched By", 190),
+            ("path", "Manifest-relative Path", 330),
+            ("kind", "Type", 85),
+            ("size", "Size", 90),
         ):
             tree.heading(key, text=label)
             tree.column(key, width=width, minwidth=70, anchor="w")
@@ -2729,6 +2854,10 @@ class KyoukaAssetExplorerApp:
                 values=(
                     match.manifest_name,
                     match.asset_name,
+                    ", ".join(
+                        f"{role}={query}"
+                        for query, role in zip(match.matched_queries, match.match_roles)
+                    ),
                     match.path,
                     match.kind,
                     _format_bytes(match.size),
@@ -2745,7 +2874,24 @@ class KyoukaAssetExplorerApp:
                 else "There are no CDN targets to queue or download."
             )
         )
-        ttk.Label(footer, textvariable=status_var, style="Muted.TLabel").pack(side="left")
+        ttk.Label(footer, textvariable=status_var, style="Muted.TLabel", wraplength=1120).pack(side="left")
+
+        def _on_candidate_select(_event: Any = None) -> None:
+            selected_ids = tree.selection()
+            if not selected_ids:
+                return
+            match = matches[int(selected_ids[0])]
+            matched_by = ", ".join(
+                f"{role}={query}"
+                for query, role in zip(match.matched_queries, match.match_roles)
+            ) or "unclassified identifier"
+            evidence = " ".join(dict.fromkeys(match.match_evidence))
+            status_var.set(
+                f"Matched by {matched_by}. {evidence} "
+                "A filename match is a candidate, not proof of semantic ownership."
+            )
+
+        tree.bind("<<TreeviewSelect>>", _on_candidate_select)
 
         def _use_target_index(index: int) -> None:
             if not 0 <= index < len(matches):

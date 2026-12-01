@@ -4,6 +4,7 @@ import sqlite3
 import tempfile
 import unittest
 from contextlib import contextmanager
+from unittest.mock import patch
 from pathlib import Path
 
 @contextmanager
@@ -730,6 +731,179 @@ class MetadataCatalogTests(unittest.TestCase):
             self.assertEqual(
                 results[0].values["comment_text"], "Unlisted narrative phrase"
             )
+
+    def test_all_japanese_text_search_finds_uncurated_columns_by_content(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "master.db"
+            create_metadata_db(path)
+            with _sqlite_connection(path) as conn:
+                conn.execute(
+                    "CREATE TABLE uncurated_locale_data "
+                    "(id INTEGER PRIMARY KEY, quest_name TEXT, english_label TEXT)"
+                )
+                conn.execute(
+                    "INSERT INTO uncurated_locale_data VALUES "
+                    "(1, 'クエスト開始', 'Start Quest'), "
+                    "(2, 'Quest complete', 'Quest complete')"
+                )
+
+            with _database_context(path) as db:
+                catalog = MetadataCatalog(db)
+                results = catalog.search(
+                    "クエスト", category="All Japanese text"
+                )
+                inventory = catalog.japanese_text_field_inventory()
+
+            self.assertEqual(len(results), 1)
+            self.assertEqual(results[0].table_name, "uncurated_locale_data")
+            self.assertEqual(results[0].key, "id=1")
+            self.assertIn("クエスト開始", results[0].preview)
+            self.assertIn(
+                {
+                    "table_name": "uncurated_locale_data",
+                    "column_name": "quest_name",
+                    "declared_type": "TEXT",
+                    "japanese_rows": 1,
+                },
+                inventory,
+            )
+            self.assertFalse(
+                any(
+                    item["table_name"] == "uncurated_locale_data"
+                    and item["column_name"] == "english_label"
+                    for item in inventory
+                )
+            )
+
+    def test_database_wide_translation_export_preserves_source_provenance(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "master.db"
+            create_metadata_db(path)
+            with _sqlite_connection(path) as conn:
+                conn.execute(
+                    "CREATE TABLE uncurated_locale_data "
+                    "(id INTEGER PRIMARY KEY, quest_name TEXT, quest_name_en TEXT)"
+                )
+                conn.execute(
+                    "INSERT INTO uncurated_locale_data VALUES "
+                    "(42, 'クエスト開始', 'Start Quest')"
+                )
+
+            with _database_context(path) as db:
+                catalog = MetadataCatalog(db)
+                entries = list(catalog.iter_japanese_text_entries())
+                matching = [
+                    item for item in entries
+                    if item["source_table"] == "uncurated_locale_data"
+                ]
+
+            self.assertEqual(len(matching), 1)
+            entry = matching[0]
+            self.assertEqual(entry["source_language"], "ja")
+            self.assertEqual(entry["target_language"], "")
+            self.assertEqual(entry["record_key"], "id=42")
+            self.assertEqual(entry["field_path"], "quest_name")
+            self.assertEqual(entry["source_text"], "クエスト開始")
+            self.assertEqual(entry["translation"], "")
+            self.assertEqual(entry["context"]["quest_name_en"], "Start Quest")
+            self.assertTrue(entry["entry_id"])
+
+    def test_database_wide_export_reads_large_tables_in_bounded_batches(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "master.db"
+            create_metadata_db(path)
+            with _sqlite_connection(path) as conn:
+                conn.execute(
+                    "CREATE TABLE bulk_japanese_text "
+                    "(id INTEGER PRIMARY KEY, message TEXT, message_en TEXT, raw_payload BLOB)"
+                )
+                conn.executemany(
+                    "INSERT INTO bulk_japanese_text VALUES (?, ?, ?, ?)",
+                    (
+                        (
+                            index,
+                            f"テスト文章 {index}",
+                            f"Test entry {index}",
+                            b"x" * 1000000 if index == 1 else None,
+                        )
+                        for index in range(1, 1104)
+                    ),
+                )
+
+            batch_sizes: list[int] = []
+            executed_queries: list[str] = []
+            original_iter_batches = MDB.iter_batches
+
+            def _record_batches(
+                database: MDB,
+                query: str,
+                parameters=(),
+                *,
+                batch_size: int = 500,
+            ):
+                executed_queries.append(query)
+                for batch in original_iter_batches(
+                    database,
+                    query,
+                    parameters,
+                    batch_size=batch_size,
+                ):
+                    batch_sizes.append(len(batch))
+                    yield batch
+
+            with _database_context(path) as db:
+                catalog = MetadataCatalog(db)
+                with patch.object(MDB, "iter_batches", new=_record_batches):
+                    entries = [
+                        item for item in catalog.iter_japanese_text_entries(batch_size=100)
+                        if item["source_table"] == "bulk_japanese_text"
+                    ]
+
+                self.assertEqual(
+                    db.fetchall("SELECT COUNT(*) FROM bulk_japanese_text")[0][0],
+                    1103,
+                )
+
+            self.assertEqual(len(entries), 1103)
+            self.assertTrue(batch_sizes)
+            self.assertLessEqual(max(batch_sizes), 100)
+            self.assertGreaterEqual(sum(batch_sizes), 1103)
+            bulk_query = next(
+                query for query in executed_queries
+                if "bulk_japanese_text" in query
+            )
+            self.assertNotIn("raw_payload", bulk_query)
+
+    def test_closing_translation_iterator_releases_database_cursor(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "master.db"
+            create_metadata_db(path)
+            with _sqlite_connection(path) as conn:
+                conn.execute(
+                    "CREATE TABLE bulk_japanese_text "
+                    "(id INTEGER PRIMARY KEY, message TEXT)"
+                )
+                conn.executemany(
+                    "INSERT INTO bulk_japanese_text VALUES (?, ?)",
+                    ((index, "テスト文章") for index in range(1, 1001)),
+                )
+
+            with _database_context(path) as db:
+                catalog = MetadataCatalog(db)
+                iterator = catalog.iter_japanese_text_entries(batch_size=25)
+                first_bulk_entry = next(
+                    item for item in iterator
+                    if item["source_table"] == "bulk_japanese_text"
+                )
+                self.assertEqual(
+                    first_bulk_entry["source_table"], "bulk_japanese_text"
+                )
+                iterator.close()
+                # An early-cancelled export must release the active read cursor.
+                self.assertGreater(
+                    db.fetchall("SELECT COUNT(*) FROM bulk_japanese_text")[0][0],
+                    0,
+                )
 
     def test_rejects_empty_search_and_unknown_category(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

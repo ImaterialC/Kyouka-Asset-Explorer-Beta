@@ -7,15 +7,41 @@ from typing import Any, Iterable
 
 
 @dataclass(frozen=True)
+class MetadataAssetQuery:
+    """One typed identifier lookup with an explicit provenance and manifest scope."""
+
+    value: str
+    role: str
+    manifest_kinds: tuple[str, ...] = ("asset_bundle",)
+    evidence: str = ""
+
+
+@dataclass(frozen=True)
 class MetadataAssetSearchPlan:
     query: str
     entity_label: str
     explanation: str
     alternate_queries: tuple[str, ...] = ()
+    asset_queries: tuple[MetadataAssetQuery, ...] = ()
 
     @property
     def search_queries(self) -> tuple[str, ...]:
         return tuple(dict.fromkeys((self.query, *self.alternate_queries)))
+
+    @property
+    def typed_queries(self) -> tuple[MetadataAssetQuery, ...]:
+        if self.asset_queries:
+            return self.asset_queries
+        # Backward-compatible fallback for plans created by older callers.
+        return tuple(
+            MetadataAssetQuery(
+                value=value,
+                role="unclassified_identifier",
+                manifest_kinds=("asset_bundle", "sound", "movie"),
+                evidence="Unclassified numeric/text identifier; filename matches are candidates only.",
+            )
+            for value in self.search_queries
+        )
 
 
 @dataclass(frozen=True)
@@ -26,6 +52,9 @@ class MetadataAssetMatch:
     size: int
     path: str
     hash: str = ""
+    matched_queries: tuple[str, ...] = ()
+    match_roles: tuple[str, ...] = ()
+    match_evidence: tuple[str, ...] = ()
 
 
 def _nonempty_identifier(values: dict[str, Any], names: Iterable[str]) -> str:
@@ -96,6 +125,74 @@ def _related_unit_search_ids(result: Any, unit_id: str) -> tuple[tuple[str, ...]
         notes.append('My Page still character ID(s): ' + ', '.join(dict.fromkeys(still_character_ids)))
     return tuple(candidates), tuple(notes)
 
+def _related_unit_asset_queries(
+    result: Any,
+    unit_id: str,
+) -> tuple[MetadataAssetQuery, ...]:
+    """Build typed CDN candidates from optional, schema-checked DB relationships."""
+    derived = dict(getattr(result, "derived", {}) or {})
+    candidates: list[MetadataAssetQuery] = []
+
+    unit_data = dict(derived.get("Related unit data for CDN search", {}) or {})
+    if not unit_data and str(getattr(result, "table_name", "")).casefold() == "unit_data":
+        unit_data = dict(getattr(result, "values", {}) or {})
+    for column in ("prefab_id", "prefab_id_battle"):
+        value = _nonempty_identifier(unit_data, (column,))
+        if value and value != unit_id:
+            candidates.append(
+                MetadataAssetQuery(
+                    value,
+                    column,
+                    ("asset_bundle",),
+                    f"master.db unit_data.{column} is linked to unit_id={unit_id}; bundle filename hit is still a candidate.",
+                )
+            )
+
+    background = dict(derived.get("Related homepage background for CDN search", {}) or {})
+    bg_id = _nonempty_identifier(background, ("bg_id",))
+    if bg_id and bg_id != unit_id:
+        candidates.append(
+            MetadataAssetQuery(
+                bg_id,
+                "bg_id",
+                ("asset_bundle",),
+                f"master.db unit_background links bg_id={bg_id} to unit_id={unit_id}.",
+            )
+        )
+
+    for item in derived.get("My Page still assets for CDN search", ()) or ():
+        row = dict(item or {})
+        still_id = _nonempty_identifier(row, ("still_id",))
+        if still_id and still_id != unit_id:
+            candidates.append(
+                MetadataAssetQuery(
+                    still_id,
+                    "still_id",
+                    ("asset_bundle",),
+                    f"master.db still row links still_id={still_id} to character unit_id={unit_id}.",
+                )
+            )
+        related_unit = _nonempty_identifier(row, ("unit_id_1",))
+        if related_unit and related_unit != unit_id:
+            candidates.append(
+                MetadataAssetQuery(
+                    related_unit,
+                    "still_unit_id",
+                    ("asset_bundle",),
+                    f"master.db still row for unit_id={unit_id} references unit_id_1={related_unit}.",
+                )
+            )
+
+    seen: set[tuple[str, str]] = set()
+    unique: list[MetadataAssetQuery] = []
+    for candidate in candidates:
+        key = (candidate.value, candidate.role)
+        if key not in seen:
+            seen.add(key)
+            unique.append(candidate)
+    return tuple(unique)
+
+
 def build_metadata_search_plan(result: Any) -> MetadataAssetSearchPlan:
     """Create a DB-backed, identifier-only CDN search plan from a selected row."""
     table = str(getattr(result, "table_name", "")).casefold()
@@ -131,8 +228,34 @@ def build_metadata_search_plan(result: Any) -> MetadataAssetSearchPlan:
                 if alias_notes
                 else ""
             )
+            voice_query = (
+                MetadataAssetQuery(
+                    f"vo_cmn_{unit_id}",
+                    "homescreen_voice_filename",
+                    ("sound",),
+                    "Known homescreen voice filename convention vo_cmn_<unit_id>; this finds supporting audio, not the DB dialogue text.",
+                ),
+            ) if table == "unit_comments" else (
+                MetadataAssetQuery(
+                    f"vo_room_{unit_id}",
+                    "guildhouse_voice_filename",
+                    ("sound",),
+                    "Known Guildhouse voice filename convention vo_room_<unit_id>; this finds supporting audio, not the DB chirp text.",
+                ),
+            ) if table in {"room_unit_comments", "room_unit_comment"} else ()
+            unit_query = MetadataAssetQuery(
+                unit_id,
+                "unit_id",
+                ("asset_bundle",),
+                f"master.db {table}.unit_id identifies the character; a filename hit is only a supporting-resource candidate.",
+            )
+            related_queries = _related_unit_asset_queries(result, unit_id)
             return MetadataAssetSearchPlan(
-                unit_id, entity_label, intro + detail, aliases
+                unit_id,
+                entity_label,
+                intro + detail,
+                aliases,
+                (*voice_query, unit_query, *related_queries),
             )
 
     if table == "unit_skill_data → skill_data → skill_action":
@@ -170,8 +293,48 @@ def build_metadata_search_plan(result: Any) -> MetadataAssetSearchPlan:
                 "prefab, skill, and action IDs. These are filename candidates, not proof "
                 "that a bundle contains the skill definition."
             )
+            query_specs: list[MetadataAssetQuery] = []
+            if unit_id:
+                query_specs.append(
+                    MetadataAssetQuery(
+                        unit_id,
+                        "unit_id",
+                        ("asset_bundle",),
+                        "The owning unit is linked through unit_skill_data; a filename hit does not prove the bundle contains skill text.",
+                    )
+                )
+            for column, value in zip(("prefab_id", "prefab_id_battle"), prefab_ids):
+                if value and value != unit_id:
+                    query_specs.append(
+                        MetadataAssetQuery(
+                            value,
+                            column,
+                            ("asset_bundle",),
+                            "The prefab ID is linked from unit_data; inspect indexed Unity objects before treating the bundle as a skill resource.",
+                        )
+                    )
+            for value in dict.fromkeys(skill_ids):
+                if value:
+                    query_specs.append(
+                        MetadataAssetQuery(
+                            value,
+                            "skill_id",
+                            ("asset_bundle",),
+                            "Numeric skill ID from skill_data; ID namespaces can collide (for example, 1209003 is also a story_id), so this is an unverified filename candidate.",
+                        )
+                    )
+            for value in dict.fromkeys(action_ids):
+                if value:
+                    query_specs.append(
+                        MetadataAssetQuery(
+                            value,
+                            "action_id",
+                            ("asset_bundle",),
+                            "Numeric action_id referenced by skill_data; no direct CDN path is established by this reference alone.",
+                        )
+                    )
             return MetadataAssetSearchPlan(
-                primary, label, explanation, alternates
+                primary, label, explanation, alternates, tuple(query_specs)
             )
 
     if "story" in table:
@@ -196,11 +359,44 @@ def build_metadata_search_plan(result: Any) -> MetadataAssetSearchPlan:
             )
             if related_notes:
                 detail += " Related DB-backed IDs: " + "; ".join(related_notes) + "."
+            story_queries = [
+                MetadataAssetQuery(
+                    identifier,
+                    "story_id",
+                    ("asset_bundle",),
+                    "Story ID from story_detail; verify the bundle's internal TextAsset/container name before classifying it.",
+                )
+            ]
+            story_queries.append(
+                MetadataAssetQuery(
+                    requirement_id,
+                    "requirement_unit_id",
+                    ("asset_bundle",),
+                    "story_detail.requirement_id identifies the character requirement for this character-story row.",
+                )
+            )
+            story_queries.extend(_related_unit_asset_queries(result, requirement_id))
             return MetadataAssetSearchPlan(
                 identifier,
                 label,
                 "Search the Story ID and its related character assets in the active CDN manifests." + detail,
                 alternates,
+                tuple(story_queries),
+            )
+        if identifier:
+            return MetadataAssetSearchPlan(
+                identifier,
+                label,
+                "Search the story ID only in Unity AssetBundle manifests. Inspect the bundle's internal TextAsset/container names before classifying its contents.",
+                (),
+                (
+                    MetadataAssetQuery(
+                        identifier,
+                        "story_id",
+                        ("asset_bundle",),
+                        "Story ID from the story_id column of a story metadata table; the filename match must still be checked against the bundle's internal content.",
+                    ),
+                ),
             )
     elif "skill" in table:
         identifier = _nonempty_identifier(values, ("skill_id", "action_id"))
@@ -243,21 +439,99 @@ def build_metadata_search_plan(result: Any) -> MetadataAssetSearchPlan:
             "The selected row has no supported Unit, Story, Skill, Action, Comment, "
             "Enemy, or Voice Group ID."
         )
+    if table == "unit_enemy_data":
+        enemy_queries = [
+            MetadataAssetQuery(
+                identifier,
+                "enemy_unit_id",
+                ("asset_bundle",),
+                "unit_enemy_data.unit_id identifies the master enemy row; the description itself is already in master.db.",
+            )
+        ]
+        prefab_id = _nonempty_identifier(values, ("prefab_id",))
+        if prefab_id and prefab_id != identifier:
+            enemy_queries.append(
+                MetadataAssetQuery(
+                    prefab_id,
+                    "enemy_prefab_id",
+                    ("asset_bundle",),
+                    "unit_enemy_data.prefab_id is a DB-backed visual-resource candidate; verify the Unity object before treating it as the matching monster.",
+                )
+            )
+        return MetadataAssetSearchPlan(
+            identifier,
+            label,
+            "The monster description is stored in master.db. Search CDN only for possible supporting visual bundles; unit_id/prefab_id filename hits are not semantic proof.",
+            tuple(item.value for item in enemy_queries[1:]),
+            tuple(enemy_queries),
+        )
+
+    if table == "enemy_comment_override":
+        return MetadataAssetSearchPlan(
+            identifier,
+            label,
+            "This override description is already stored in master.db. Search Unity AssetBundle filenames only for possible supporting monster resources.",
+            (),
+            (
+                MetadataAssetQuery(
+                    identifier,
+                    "enemy_id",
+                    ("asset_bundle",),
+                    "enemy_comment_override.enemy_id is an override-record identifier; no direct CDN mapping is established by that row.",
+                ),
+            ),
+        )
+
+    if "skill" in table:
+        return MetadataAssetSearchPlan(
+            identifier,
+            label,
+            f"Search actual CDN manifest filenames for identifier {identifier}. "
+            "This numeric skill/action ID is only a candidate; the Master DB remains the source of the skill description.",
+            (),
+            (
+                MetadataAssetQuery(
+                    identifier,
+                    "skill_or_action_id",
+                    ("asset_bundle",),
+                    "Numeric skill/action ID; no direct CDN path is proven by the DB row and IDs may overlap other namespaces.",
+                ),
+            ),
+        )
+
     return MetadataAssetSearchPlan(
         identifier,
         label,
         f"Search actual CDN manifest filenames for identifier {identifier}. "
         "Matches are candidates; review names and sizes before downloading.",
+        (),
+        (
+            MetadataAssetQuery(
+                identifier,
+                key_label or "metadata_identifier",
+                ("asset_bundle", "sound", "movie"),
+                "Generic ID/primary-key filename candidate; inspect its source and container before assigning a semantic category.",
+            ),
+        ),
     )
 
-def iter_manifest_asset_matches(manifests: Iterable[Any], query: str, *, limit: int = 500) -> list[MetadataAssetMatch]:
-    """Search parsed asset/sound/movie manifests by literal filename text."""
+def iter_manifest_asset_matches(
+    manifests: Iterable[Any],
+    query: str,
+    *,
+    limit: int = 500,
+    query_role: str = "unclassified_identifier",
+    query_evidence: str = "",
+    allowed_kinds: Iterable[str] | None = None,
+) -> list[MetadataAssetMatch]:
+    """Search manifest filenames and retain the exact DB query that found a match."""
     needle = (query or '').strip()
     if not needle:
         raise ValueError('A metadata identifier is required for CDN asset search.')
     active_limit = max(1, int(limit))
     results: list[MetadataAssetMatch] = []
     seen: set[tuple[str, str, str, str, str]] = set()
+    allowed = None if allowed_kinds is None else {str(value) for value in allowed_kinds}
     for manifest in manifests:
         manifest_name = str(getattr(manifest, 'name', ''))
         class_name = type(manifest).__name__
@@ -268,6 +542,8 @@ def iter_manifest_asset_matches(manifests: Iterable[Any], query: str, *, limit: 
         elif class_name == 'MovieManifest':
             kind = 'movie'
         else:
+            continue
+        if allowed is not None and kind not in allowed:
             continue
         for item in manifest.get_files(needle, literal=True):
             asset_name = str(getattr(item, 'name', ''))
@@ -296,6 +572,9 @@ def iter_manifest_asset_matches(manifests: Iterable[Any], query: str, *, limit: 
                 max(0, int(getattr(item, 'size', 0) or 0)),
                 item_path,
                 item_hash,
+                (needle,),
+                (query_role,),
+                (query_evidence,),
             ))
             if len(results) >= active_limit:
                 return results
@@ -311,6 +590,6 @@ def build_exact_regex(values: Iterable[str]) -> str:
 
 
 __all__ = [
-    'MetadataAssetMatch', 'MetadataAssetSearchPlan', 'build_exact_regex',
-    'build_metadata_search_plan', 'iter_manifest_asset_matches',
+    'MetadataAssetMatch', 'MetadataAssetQuery', 'MetadataAssetSearchPlan',
+    'build_exact_regex', 'build_metadata_search_plan', 'iter_manifest_asset_matches',
 ]
