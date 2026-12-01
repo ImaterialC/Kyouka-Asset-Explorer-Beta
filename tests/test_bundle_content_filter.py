@@ -184,7 +184,7 @@ class AssetBundleInspectionTests(unittest.TestCase):
             ):
                 status = item.extract(settings=settings, overwrite=True)
 
-            output = Path(temp_dir) / "script_5001001.json"
+            output = Path(temp_dir) / "a" / "script_5001001.json"
             self.assertEqual(status, "extracted")
             self.assertTrue(output.is_file())
             self.assertEqual(
@@ -228,7 +228,10 @@ class AssetBundleInspectionTests(unittest.TestCase):
                 enabled.extract(settings=spine_settings, overwrite=True),
                 "extracted",
             )
-            self.assertEqual((Path(temp_dir) / "sdnormal_100101.cysp").read_bytes(), b"cysp")
+            self.assertEqual(
+                (Path(temp_dir) / "a" / "sdnormal_100101.cysp").read_bytes(),
+                b"cysp",
+            )
 
     def test_extract_matching_profile_ignores_images_and_spine(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
