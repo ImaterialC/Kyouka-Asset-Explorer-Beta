@@ -165,6 +165,7 @@ The Metadata tab also provides **Cross-check DB ↔ Unity Text** for a selected 
 - **CDN identifier + exact Japanese text** — both observations apply to the same TruthVersion, manifest, CDN-relative path, and compatible content hash.
 
 The combined label is deliberately not called verified: identical text and a DB-linked filename are strong cross-evidence, but do not by themselves prove that a Unity object semantically owns or implements the selected DB record. The report exposes the master.db table/record/field, Unity field/object/Path ID, script metadata, CDN path/hash, and can be exported as JSON. The scan collects at most 150 Japanese fields from the selected DB search result to keep the comparison bounded. A text-bearing DB row without a supported identifier still receives the exact local Unity text comparison; only the CDN filename-candidate part is skipped. It does not merge either source into the other translation export.
+For an **identifier / filename candidate only** row whose CDN kind is a Unity AssetBundle, select that row and use **Download & Inspect Selected Bundle**. After a size/path confirmation, the application downloads only that exact manifest entry, revalidates its manifest-relative path, size, and available hash, indexes its Unity objects with UnityPy, and refreshes the cross-reference report. Audio and video candidates are not eligible for serialized Unity text inspection. This action never downloads the entire candidate list; other candidates remain untouched.
 
 ### Homepage and My Page asset relationships
 
