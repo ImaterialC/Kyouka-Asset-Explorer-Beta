@@ -10,6 +10,11 @@ except ImportError:
 
 from .abc.abstract_manifest_file import AbstractManifestFile
 from .config import AssetType, BundleType, Config, RuntimeSettings
+from .bundle_content_index import (
+    BundleContentProfile,
+    BundleContentSummary,
+    classify_text_asset_name,
+)
 from .files import BundleFile, FileContainer
 from .files.file_container import compile_filter
 
@@ -109,12 +114,55 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
         del env
         return files
 
+    def inspect_content(self) -> BundleContentSummary:
+        """Inspect internal Unity object types without extracting output files."""
+        if UnityPy is None:
+            raise RuntimeError(
+                "UnityPy is not installed. Install it with: "
+                "python -m pip install -r requirements.txt"
+            )
+        if not self.path.is_file():
+            raise FileNotFoundError(f"Bundle was not found on disk: {self.path}")
+
+        counts = {
+            "story_assets": 0,
+            "text_assets": 0,
+            "spine_assets": 0,
+            "image_assets": 0,
+        }
+        env = UnityPy.load(str(self.path))
+        try:
+            for obj in env.objects:
+                object_type = getattr(getattr(obj, "type", None), "name", "")
+                if object_type in ("Texture2D", "Sprite"):
+                    counts["image_assets"] += 1
+                elif object_type == "TextAsset":
+                    try:
+                        data = obj.read()
+                        internal_name = getattr(data, "m_Name", None)
+                    except Exception as exc:
+                        raise RuntimeError(
+                            f"Unable to inspect TextAsset in {self.name}: {exc}"
+                        ) from exc
+                    category = classify_text_asset_name(internal_name)
+                    if category == BundleContentProfile.STORY_ONLY.value:
+                        counts["story_assets"] += 1
+                    elif category == BundleContentProfile.SPINE_ONLY.value:
+                        counts["spine_assets"] += 1
+                    else:
+                        counts["text_assets"] += 1
+        finally:
+            del env
+
+        return BundleContentSummary(**counts)
+
     def extract_matching(
         self,
         file_filter: str = "",
         *,
         literal: bool = False,
         settings: RuntimeSettings | None = None,
+        content_profile: str = BundleContentProfile.ALL.value,
         on_log: Callable[[str, str], None] | None = None,
     ) -> tuple[int, int, list[str]]:
         """
@@ -133,6 +181,10 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
 
         try:
             regex = compile_filter(file_filter, literal=literal)
+            if content_profile not in BundleContentProfile.choices():
+                raise ValueError(
+                    f"Unknown AssetBundle content profile: {content_profile}"
+                )
         except ValueError as exc:
             return 0, 0, [str(exc)]
 
@@ -143,6 +195,9 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
 
         try:
             for bfile in bundle_files:
+                if not bfile.matches_content_profile(content_profile):
+                    skipped += 1
+                    continue
                 if regex is not None and not regex.search(bfile.name):
                     continue
                 try:
