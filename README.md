@@ -54,7 +54,7 @@ python kyouka_asset_explorer.py --help
 
 | Tool | What it does |
 | :--- | :--- |
-| **Download & Presets** | Offers ready-made filters for storydata, events, CG artwork, backgrounds, voices, BGM, sound effects, cutscenes, Spine assets, Guildhouse/MyPage, custom searches, and comma-separated filename exclusions. |
+| **Download & Presets** | Offers target shortcuts for storydata, events, CG artwork, backgrounds, voices, BGM, sound effects, cutscenes, Spine assets, and Guildhouse/MyPage. Each shortcut is checked against the active TruthVersion manifests and exact matching manifest names are applied only when downloadable targets are found. Custom filters and filename exclusions remain available. |
 | **CDN Manifest Browser** | Loads and searches available manifests, previews their entries, and forwards selected manifest filters to the download workflow. |
 | **Local Converter** | Converts existing .unity3d, .awb, and .usm files without downloading them again. |
 | **Glossary & ID Decoder** | Explains CDN prefixes, asset paths, developer codenames, 7-digit Story IDs, and 6-digit Unit IDs. |
@@ -73,7 +73,9 @@ The three positive filters are **not interchangeable**:
 | **File Filter** | For asset manifests, Unity object names inside each bundle. For sound/movie manifests, downloadable `.awb`/`.usm` target filenames. | After bundle download for Unity objects; before download for audio/video files. |
 | **Except** | Comma-separated filename keywords to skip. | Before download: a target is skipped if its filename contains any keyword. |
 
-For example, to download videos, choose **Video Cutscene / Union Burst**. It selects the exact `movie2manifest` index. Leave File Filter empty for all listed videos, or enter a filename pattern to narrow the `.usm` targets. The application always supports downloading raw `.usm` files; converting them to `.mp4` is optional and requires conversion to be enabled and UsmToolkit configured. A missing converter must not be confused with a failed raw download.
+To use a Quick Target Preset, select it and click **Verify & Apply Preset**. The application reads the active TruthVersion manifest index, checks the relevant manifest entries with the correct target filter, and applies an anchored exact-name filter only for manifests that contain at least one matching downloadable file. If there are no matching targets, the current filters are left unchanged. The displayed CDN path is reference information; it is not itself a filter.
+
+For example, to download videos, choose **Video Cutscene / Union Burst** and click **Verify & Apply Preset**. The application checks the actual `movie2manifest` entries and applies the exact manifest name only if it contains downloadable videos. Leave File Filter empty for all listed videos, or enter a filename pattern to narrow the `.usm` targets. The application always supports downloading raw `.usm` files; converting them to `.mp4` is optional and requires conversion to be enabled and UsmToolkit configured. A missing converter must not be confused with a failed raw download.
 
 For Unity AssetBundles, **File Filter does not reduce network downloads**. It limits which objects are extracted after a selected `.unity3d` bundle has been downloaded. Use **AssetBundle Filter** when you need fewer bundle downloads.
 ### Content-aware `.unity3d` filtering
