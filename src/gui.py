@@ -40,6 +40,12 @@ from .dataminer import (
     Dataminer,
     DatamineSummary,
 )
+from .metadata_catalog import (
+    CATEGORY_TABLES,
+    MetadataAudit,
+    MetadataSearchResult,
+    MetadataCatalog,
+)
 from .files.file_container import compile_filter, parse_exclude_terms
 from .glossary import (
     ASSET_GLOSSARY,
@@ -668,6 +674,7 @@ class KyoukaAssetExplorerApp:
         self._build_tab_retry()
         self._build_tab_spine()
         self._build_tab_settings()
+        self._build_tab_metadata()
 
         # Bottom Activity & Log Dock
         dock = ttk.Frame(paned, style="Card.TFrame", padding=10)
@@ -1528,6 +1535,395 @@ class KyoukaAssetExplorerApp:
         self.set_conv_video.set(self.settings.convert_video)
         self.settings.save()
 
+    def _build_tab_metadata(self) -> None:
+        """Build a focused, schema-aware browser for metadata stored in master.db."""
+        tab = ttk.Frame(self.notebook, padding=10)
+        self.notebook.add(tab, text="  Master DB Metadata  ")
+        tab.columnconfigure(0, weight=1)
+        tab.rowconfigure(2, weight=1)
+
+        intro = ttk.LabelFrame(tab, text="Master Database — Metadata Explorer", padding=10)
+        intro.grid(row=0, column=0, sticky="ew")
+        intro.columnconfigure(1, weight=1)
+        ttk.Label(
+            intro,
+            text=(
+                "Search game text and metadata stored in master.db. Results show the source table "
+                "and every field from the matching row."
+            ),
+            style="Card.TLabel",
+            wraplength=900,
+            justify="left",
+        ).grid(row=0, column=0, columnspan=5, sticky="w", pady=(0, 8))
+
+        ttk.Label(intro, text="Category:", style="Card.TLabel").grid(
+            row=1, column=0, sticky="w", padx=(0, 6)
+        )
+        self.metadata_category_var = tk.StringVar(value="All metadata categories")
+        self.metadata_category_combo = ttk.Combobox(
+            intro,
+            textvariable=self.metadata_category_var,
+            state="readonly",
+            values=list(CATEGORY_TABLES),
+            width=38,
+        )
+        self.metadata_category_combo.grid(row=1, column=1, sticky="ew", padx=(0, 8))
+
+        ttk.Label(intro, text="ID / Japanese / English text:", style="Card.TLabel").grid(
+            row=2, column=0, sticky="w", padx=(0, 6), pady=(8, 0)
+        )
+        self.metadata_query_var = tk.StringVar()
+        self.metadata_query_entry = ttk.Entry(
+            intro, textvariable=self.metadata_query_var
+        )
+        self.metadata_query_entry.grid(
+            row=2, column=1, sticky="ew", padx=(0, 8), pady=(8, 0)
+        )
+        self.metadata_query_entry.bind(
+            "<Return>", lambda _event: self._start_metadata_search()
+        )
+
+        actions = ttk.Frame(intro, style="Card.TFrame")
+        actions.grid(row=1, column=2, rowspan=2, sticky="e")
+        self.btn_metadata_search = ttk.Button(
+            actions,
+            text="Search Metadata",
+            style="Primary.TButton",
+            command=self._start_metadata_search,
+        )
+        self.btn_metadata_search.pack(side="left", padx=(0, 6))
+        self.btn_metadata_audit = ttk.Button(
+            actions,
+            text="Audit Expected Tables",
+            command=self._start_metadata_audit,
+        )
+        self.btn_metadata_audit.pack(side="left", padx=(0, 6))
+        self.btn_metadata_inventory = ttk.Button(
+            actions,
+            text="All DB Tables",
+            command=self._start_metadata_inventory,
+        )
+        self.btn_metadata_inventory.pack(side="left")
+
+        ttk.Label(
+            intro,
+            text=(
+                "Story ID prefixes: 0 System/other · 1 Character · 2 Main · 3 Guild · "
+                "4 Special · 5 Event · 6 Dear/intimacy · 7 Luna Tower · 9 Anniversary/raid. "
+                "Prefix 5 searches both event_story_detail and seven_story_data."
+            ),
+            style="Muted.TLabel",
+            wraplength=1050,
+            justify="left",
+        ).grid(row=3, column=0, columnspan=5, sticky="w", pady=(8, 0))
+
+        body = ttk.Frame(tab)
+        body.grid(row=2, column=0, sticky="nsew", pady=(10, 0))
+        body.columnconfigure(0, weight=3)
+        body.columnconfigure(1, weight=2)
+        body.rowconfigure(0, weight=1)
+
+        results_box = ttk.LabelFrame(body, text="Matching Database Records", padding=8)
+        results_box.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
+        results_box.columnconfigure(0, weight=1)
+        results_box.rowconfigure(1, weight=1)
+
+        self.metadata_count_var = tk.StringVar(
+            value="No metadata search has been run yet."
+        )
+        ttk.Label(
+            results_box,
+            textvariable=self.metadata_count_var,
+            style="Muted.TLabel",
+        ).grid(row=0, column=0, sticky="w", pady=(0, 6))
+
+        self.metadata_tree = ttk.Treeview(
+            results_box,
+            columns=("table", "key", "title", "preview"),
+            show="headings",
+            selectmode="browse",
+        )
+        for name, label, width in (
+            ("table", "Source Table", 150),
+            ("key", "Record ID", 105),
+            ("title", "Title / Name", 190),
+            ("preview", "Text Preview", 310),
+        ):
+            self.metadata_tree.heading(name, text=label)
+            self.metadata_tree.column(
+                name, width=width, minwidth=70, anchor="w",
+                stretch=(name in ("title", "preview")),
+            )
+        meta_scroll = ttk.Scrollbar(
+            results_box, orient="vertical", command=self.metadata_tree.yview
+        )
+        self.metadata_tree.configure(yscrollcommand=meta_scroll.set)
+        self.metadata_tree.grid(row=1, column=0, sticky="nsew")
+        meta_scroll.grid(row=1, column=1, sticky="ns")
+        self.metadata_tree.bind(
+            "<<TreeviewSelect>>", self._show_selected_metadata_record
+        )
+        self._metadata_results: list[MetadataSearchResult] = []
+
+        detail_box = ttk.LabelFrame(body, text="Complete Record", padding=8)
+        detail_box.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
+        detail_box.columnconfigure(0, weight=1)
+        detail_box.rowconfigure(0, weight=1)
+        self.metadata_detail_text = tk.Text(
+            detail_box,
+            wrap="word",
+            bg=COLORS["input_bg"],
+            fg=COLORS["text"],
+            insertbackground=COLORS["text"],
+            relief="flat",
+            font=("Consolas", 9) if sys.platform == "win32" else ("Monospace", 9),
+            state="disabled",
+        )
+        detail_scroll = ttk.Scrollbar(
+            detail_box, orient="vertical", command=self.metadata_detail_text.yview
+        )
+        self.metadata_detail_text.configure(yscrollcommand=detail_scroll.set)
+        self.metadata_detail_text.grid(row=0, column=0, sticky="nsew")
+        detail_scroll.grid(row=0, column=1, sticky="ns")
+
+        self._set_metadata_detail(
+            "Search a character ID/name, Story ID, skill, monster, or dialogue keyword.\n\n"
+            "The audit reports whether each expected metadata table exists and whether its "
+            "key text/ID columns are present. All DB Tables lists the actual SQLite schema, "
+            "including tables outside this curated metadata set."
+        )
+
+    def _start_metadata_search(self) -> None:
+        query = self.metadata_query_var.get().strip()
+        if not query:
+            messagebox.showinfo(
+                "Enter a Search Term",
+                "Enter an ID, Japanese/English name, or text keyword first.",
+            )
+            return
+        category = self.metadata_category_var.get()
+
+        def _task(cb: DatamineCallbacks, cancel: threading.Event) -> list[MetadataSearchResult]:
+            if cancel.is_set():
+                raise RuntimeError("Metadata search cancelled.")
+            cb.on_stage("Opening the validated master.db and searching metadata...")
+            dm = self._get_dataminer(cb, cancel)
+            return dm.get_metadata_catalog().search(
+                query, category=category, limit=250
+            )
+
+        def _done(results: list[MetadataSearchResult]) -> None:
+            self._metadata_results = results
+            for item in self.metadata_tree.get_children():
+                self.metadata_tree.delete(item)
+            for idx, result in enumerate(results):
+                self.metadata_tree.insert(
+                    "",
+                    "end",
+                    iid=str(idx),
+                    values=(
+                        result.table_name,
+                        result.key,
+                        result.title,
+                        result.preview,
+                    ),
+                )
+            note = f"{len(results)} result(s) · category: {category}"
+            if query.isdigit() and len(query) == 7:
+                note += f" · {MetadataCatalog.story_id_type(query)}"
+            if len(results) >= 250:
+                note += " · result limit reached; narrow your search"
+            self.metadata_count_var.set(note)
+            if results:
+                first = self.metadata_tree.get_children()[0]
+                self.metadata_tree.selection_set(first)
+                self.metadata_tree.focus(first)
+                self._show_selected_metadata_record()
+            else:
+                self._set_metadata_detail(
+                    "No matching row was found in the selected metadata category.\n\n"
+                    "Use Audit Expected Tables to check table availability, or All DB Tables "
+                    "to inspect the complete SQLite schema."
+                )
+
+        self._run_in_background(_task, on_done=_done)
+
+    def _show_selected_metadata_record(self, _event: Any = None) -> None:
+        selected = self.metadata_tree.selection()
+        if not selected:
+            return
+        try:
+            result = self._metadata_results[int(selected[0])]
+        except (IndexError, ValueError):
+            return
+
+        lines = [
+            f"Source table: {result.table_name}",
+            f"Record key: {result.key or '(no common ID column detected)'}",
+            "",
+        ]
+        for name, value in result.values.items():
+            if isinstance(value, bytes):
+                display = f"<binary value: {len(value)} bytes>"
+            elif value is None:
+                display = "NULL"
+            else:
+                display = str(value)
+            lines.append(f"{name}\n{display}\n")
+        self._set_metadata_detail("\n".join(lines))
+
+    def _set_metadata_detail(self, content: str) -> None:
+        self.metadata_detail_text.configure(state="normal")
+        self.metadata_detail_text.delete("1.0", "end")
+        self.metadata_detail_text.insert("1.0", content)
+        self.metadata_detail_text.configure(state="disabled")
+
+    def _start_metadata_audit(self) -> None:
+        def _task(cb: DatamineCallbacks, cancel: threading.Event) -> MetadataAudit:
+            if cancel.is_set():
+                raise RuntimeError("Metadata audit cancelled.")
+            cb.on_stage("Auditing expected master.db metadata tables and columns...")
+            dm = self._get_dataminer(cb, cancel)
+            return dm.get_metadata_catalog().audit()
+
+        self._run_in_background(_task, on_done=self._show_metadata_audit)
+
+    def _show_metadata_audit(self, audit: MetadataAudit) -> None:
+        win = tk.Toplevel(self.root)
+        win.title("Master DB — Expected Metadata Coverage")
+        win.geometry("940x560")
+        win.minsize(760, 420)
+        win.configure(bg=COLORS["bg"])
+        win.columnconfigure(0, weight=1)
+        win.rowconfigure(1, weight=1)
+
+        missing = len(audit.missing_required)
+        warnings = len(audit.warnings)
+        status = (
+            f"{'CORE METADATA COMPLETE' if audit.is_complete else 'CORE METADATA INCOMPLETE'}"
+            f" · {audit.total_tables:,} total database tables"
+            f" · {missing} required issue(s)"
+            f" · {warnings} optional/release-specific warning(s)"
+        )
+        ttk.Label(
+            win,
+            text=status,
+            style="Section.TLabel" if audit.is_complete else "MutedBg.TLabel",
+            wraplength=900,
+        ).grid(row=0, column=0, sticky="ew", padx=12, pady=12)
+
+        tree = ttk.Treeview(
+            win,
+            columns=("group", "table", "required", "rows", "status", "missing"),
+            show="headings",
+        )
+        columns = (
+            ("group", "Metadata Category", 250),
+            ("table", "Actual Table", 160),
+            ("required", "Required", 75),
+            ("rows", "Rows", 90),
+            ("status", "Status", 100),
+            ("missing", "Missing Columns", 220),
+        )
+        for key, label, width in columns:
+            tree.heading(key, text=label)
+            tree.column(key, width=width, minwidth=70, anchor="w")
+        scroll = ttk.Scrollbar(win, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=scroll.set)
+        tree.grid(row=1, column=0, sticky="nsew", padx=(12, 0), pady=(0, 12))
+        scroll.grid(row=1, column=1, sticky="ns", padx=(0, 12), pady=(0, 12))
+
+        for entry in audit.entries:
+            tree.insert(
+                "",
+                "end",
+                values=(
+                    entry.label,
+                    entry.table_name or "—",
+                    "Yes" if entry.required else "Optional",
+                    f"{entry.row_count:,}" if entry.row_count is not None else "—",
+                    entry.status,
+                    ", ".join(entry.missing_columns),
+                ),
+                tags=(entry.status.lower(),),
+            )
+        tree.tag_configure("ok", foreground=COLORS["success"])
+        tree.tag_configure("missing", foreground=COLORS["danger"])
+        tree.tag_configure("incomplete", foreground=COLORS["danger"])
+
+        ttk.Button(win, text="Close", command=win.destroy).grid(
+            row=2, column=0, sticky="e", padx=12, pady=(0, 12)
+        )
+
+    def _start_metadata_inventory(self) -> None:
+        def _task(cb: DatamineCallbacks, cancel: threading.Event) -> list[dict[str, Any]]:
+            if cancel.is_set():
+                raise RuntimeError("Database inventory cancelled.")
+            cb.on_stage("Reading the complete SQLite table inventory...")
+            dm = self._get_dataminer(cb, cancel)
+            return dm.get_metadata_catalog().table_inventory(limit=2000)
+
+        self._run_in_background(_task, on_done=self._show_metadata_inventory)
+
+    def _show_metadata_inventory(self, tables: list[dict[str, Any]]) -> None:
+        win = tk.Toplevel(self.root)
+        win.title(f"Master DB — All Tables ({len(tables):,})")
+        win.geometry("820x580")
+        win.minsize(680, 440)
+        win.configure(bg=COLORS["bg"])
+        win.columnconfigure(0, weight=1)
+        win.rowconfigure(1, weight=1)
+
+        filter_var = tk.StringVar()
+        top = ttk.Frame(win, style="Card.TFrame", padding=8)
+        top.grid(row=0, column=0, sticky="ew", padx=12, pady=12)
+        top.columnconfigure(1, weight=1)
+        ttk.Label(top, text="Filter table name:", style="Card.TLabel").grid(
+            row=0, column=0, sticky="w", padx=(0, 8)
+        )
+        ttk.Entry(top, textvariable=filter_var).grid(
+            row=0, column=1, sticky="ew"
+        )
+
+        tree = ttk.Treeview(
+            win,
+            columns=("table", "count", "columns"),
+            show="headings",
+        )
+        tree.heading("table", text="Table Name")
+        tree.heading("count", text="Columns")
+        tree.heading("columns", text="Column Names")
+        tree.column("table", width=230, anchor="w")
+        tree.column("count", width=80, anchor="center", stretch=False)
+        tree.column("columns", width=460, anchor="w")
+        scroll = ttk.Scrollbar(win, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=scroll.set)
+        tree.grid(row=1, column=0, sticky="nsew", padx=(12, 0), pady=(0, 12))
+        scroll.grid(row=1, column=1, sticky="ns", padx=(0, 12), pady=(0, 12))
+
+        def _refill(*_args: Any) -> None:
+            needle = filter_var.get().casefold().strip()
+            for item in tree.get_children():
+                tree.delete(item)
+            for info in tables:
+                if needle and needle not in info["table_name"].casefold():
+                    continue
+                tree.insert(
+                    "",
+                    "end",
+                    values=(
+                        info["table_name"],
+                        info["column_count"],
+                        ", ".join(info["columns"]),
+                    ),
+                )
+
+        filter_var.trace_add("write", _refill)
+        _refill()
+        ttk.Button(win, text="Close", command=win.destroy).grid(
+            row=2, column=0, sticky="e", padx=12, pady=(0, 12)
+        )
+
     def _save_settings_from_tab(self) -> None:
         """Validate, persist, and apply every field from the Settings tab."""
         try:
@@ -1695,6 +2091,9 @@ class KyoukaAssetExplorerApp:
             self.btn_retry_all,
             self.btn_spine_deps,
             self.btn_spine_build,
+            self.btn_metadata_search,
+            self.btn_metadata_audit,
+            self.btn_metadata_inventory,
         ):
             btn.configure(state=state)
         self.btn_cancel.configure(state="normal" if busy else "disabled")
