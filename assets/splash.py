@@ -56,7 +56,7 @@ def _fallback_artwork():
 class KyoukaSplashScreen:
     """A single-root-friendly splash window implemented as a Toplevel."""
 
-    def __init__(self, parent: tk.Misc, version: str = "1.0.6") -> None:
+    def __init__(self, parent: tk.Misc, version: str = "unknown") -> None:
         self._closed = False
         self._window = tk.Toplevel(parent)
         self._window.overrideredirect(True)

@@ -186,6 +186,7 @@ CATEGORY_TABLES: dict[str, tuple[str, ...]] = {
     ),
     "All Japanese text": (),
     "Detected comment/text fields": (),
+    "Specific Unit (ID)": (),
     "Comments & dialogues": (
         "unit_comments",
         "room_unit_comments",
@@ -776,6 +777,328 @@ class MetadataCatalog:
             ]
         return [name for name in ordered if name in tables]
 
+    def list_units(self, *, limit: int = 5000) -> list[dict[str, Any]]:
+        """Return playable-unit choices directly from the currently opened Master DB.
+
+        No Unit IDs or names are hard-coded. Every call reads the active
+        unit_data table and tolerates releases that omit one of the display-name
+        columns. The UI cache is invalidated whenever the active DB is replaced.
+        """
+        tables = self._table_names()
+        if "unit_data" not in tables:
+            return []
+        schema = self._columns("unit_data", tables)
+        available = {item["name"] for item in schema}
+        if "unit_id" not in available:
+            return []
+
+        name_columns = [
+            column for column in ("unit_name", "unit_name_jp", "kana")
+            if column in available
+        ]
+        selected = ["unit_id", *name_columns]
+        rows = self.database.fetchall(
+            "SELECT "
+            + ", ".join(_quote_identifier(name) for name in selected)
+            + ' FROM "unit_data" WHERE "unit_id" IS NOT NULL AND "unit_id" > 0'
+            + ' ORDER BY "unit_id" DESC LIMIT ?',
+            (max(1, min(int(limit), 20000)),),
+        )
+        result: list[dict[str, Any]] = []
+        seen: set[int] = set()
+        for row in rows:
+            item = {name: row[index] for index, name in enumerate(selected)}
+            try:
+                unit_id = int(item.get("unit_id") or 0)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if unit_id <= 0 or unit_id in seen:
+                continue
+            seen.add(unit_id)
+            latin_name = _as_text(item.get("unit_name")).strip()
+            japanese_name = _as_text(item.get("unit_name_jp")).strip()
+            kana = _as_text(item.get("kana")).strip()
+            parts = list(dict.fromkeys(
+                value for value in (japanese_name, latin_name, kana) if value
+            ))
+            item["unit_id"] = unit_id
+            item["display_name"] = " / ".join(parts) or f"Unit {unit_id}"
+            item["label"] = f"{item['display_name']}  [{unit_id}]"
+            result.append(item)
+        return result
+
+    def _search_unit_records(
+        self,
+        unit_id: int,
+        query: str,
+        *,
+        skill_level: int,
+        limit: int,
+    ) -> list[MetadataSearchResult]:
+        """Browse high-value Master DB records linked to one playable Unit ID.
+
+        Direct unit_id foreign keys are used for unit/profile/dialogue/background
+        and progression tables. Character stories are included only through the
+        documented story_detail.requirement_id relation for seven-digit story IDs
+        in the character-story namespace. My Page stills are then resolved through
+        those story IDs with my_page_flag=1. Skills use the dedicated Unit -> slot
+        -> skill -> action resolver.
+        """
+        active_limit = max(1, min(int(limit), self.max_results))
+        try:
+            selected_unit_id = int(unit_id)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("Select a valid Unit ID from the active Master DB.") from exc
+        if selected_unit_id <= 0:
+            raise ValueError("Select a valid Unit ID from the active Master DB.")
+
+        tables = self._table_names()
+        results: list[MetadataSearchResult] = []
+        escaped = query.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+        pattern = f"%{escaped}%"
+        direct_tables: tuple[tuple[str, tuple[str, ...]], ...] = (
+            ("unit_data", ("unit_id",)),
+            ("unit_profile", ("unit_id",)),
+            ("unit_profile_display_override", ("unit_id",)),
+            ("unit_comments", ("unit_id", "target_unit_id")),
+            ("room_unit_comments", ("unit_id",)),
+            ("room_unit_comment", ("unit_id",)),
+            ("unit_background", ("unit_id",)),
+            ("actual_unit_background", ("unit_id",)),
+            ("unit_material", ("unit_id",)),
+            ("unit_promotion", ("unit_id",)),
+            ("unit_promotion_status", ("unit_id",)),
+            ("unit_rarity", ("unit_id",)),
+            ("unit_attack_pattern", ("unit_id",)),
+            ("unit_motion_list", ("unit_id",)),
+            ("unit_role_data", ("unit_id",)),
+            ("unit_talent", ("unit_id",)),
+            ("unit_unique_equipment", ("unit_id",)),
+            ("unit_ex_equipment_slot", ("unit_id",)),
+            ("unlock_unit_condition", ("unit_id",)),
+            ("voice_group_chara", tuple(f"unit_id_{index:02d}" for index in range(1, 11))),
+        )
+
+        def _append_table_rows(
+            table_name: str,
+            match_columns: Sequence[str],
+            *,
+            extra_where: Sequence[str] = (),
+            extra_parameters: Sequence[Any] = (),
+            table_cap: int = 20,
+        ) -> list[dict[str, Any]]:
+            if table_name not in tables or len(results) >= active_limit:
+                return []
+            schema = self._columns(table_name, tables)
+            names = [item["name"] for item in schema]
+            available = set(names)
+            matches = [column for column in match_columns if column in available]
+            if not matches:
+                return []
+
+            relation_clause = " OR ".join(
+                f"CAST({_quote_identifier(column)} AS TEXT) = ?"
+                for column in matches
+            )
+            predicates = [f"({relation_clause})", *extra_where]
+            parameters: list[Any] = [str(selected_unit_id)] * len(matches)
+            parameters.extend(extra_parameters)
+
+            if query:
+                searchable = [
+                    item["name"]
+                    for item in schema
+                    if "BLOB" not in item["type"].upper()
+                    and any(
+                        affinity in item["type"].upper()
+                        for affinity in (
+                            "CHAR", "CLOB", "TEXT", "VARCHAR", "NCHAR",
+                            "NVARCHAR", "STRING",
+                        )
+                    )
+                ]
+                if not searchable:
+                    return []
+                predicates.append(
+                    "(" + " OR ".join(
+                        f"CAST({_quote_identifier(column)} AS TEXT) LIKE ? ESCAPE '!'"
+                        for column in searchable
+                    ) + ")"
+                )
+                parameters.extend([pattern] * len(searchable))
+
+            remaining = active_limit - len(results)
+            row_limit = max(1, min(int(table_cap), remaining))
+            sql = (
+                f"SELECT * FROM {_quote_identifier(table_name)} WHERE "
+                + " AND ".join(predicates)
+                + " LIMIT ?"
+            )
+            rows = self.database.fetchall(sql, tuple(parameters) + (row_limit,))
+            table_results: list[dict[str, Any]] = []
+            for row in rows:
+                values = {
+                    names[index]: row[index]
+                    for index in range(min(len(names), len(row)))
+                }
+                matched_columns = [
+                    column for column in matches
+                    if _as_text(values.get(column)).strip() == str(selected_unit_id)
+                ]
+                if query:
+                    searchable_values = (
+                        _as_text(values.get(column))
+                        for column in names
+                        if column in searchable
+                    )
+                    if not any(query.casefold() in value.casefold() for value in searchable_values):
+                        continue
+                result = MetadataSearchResult(
+                    table_name=table_name,
+                    key=self._record_key(values, schema),
+                    title=self._record_title(values) or f"Unit {selected_unit_id}",
+                    preview=self._record_preview(values),
+                    values=values,
+                    derived={
+                        **self._story_annotations(table_name, values),
+                        **self._unit_asset_annotations(table_name, values),
+                        "Selected Unit ID": selected_unit_id,
+                        "Matched Unit ID column(s)": matched_columns,
+                    },
+                )
+                table_results.append({
+                    "result": result,
+                    "values": values,
+                })
+            return table_results
+
+        for table_name, match_columns in direct_tables:
+            for item in _append_table_rows(table_name, match_columns):
+                results.append(item["result"])
+                if len(results) >= active_limit:
+                    break
+            if len(results) >= active_limit:
+                return results
+
+        # Character-story requirement IDs are a verified Unit ID relation only
+        # for story IDs beginning with 1. Do not infer this mapping for other
+        # story families or use numeric coincidence as a fallback.
+        character_story_ids: list[Any] = []
+        if "story_detail" in tables:
+            story_schema = self._columns("story_detail", tables)
+            story_columns = {item["name"] for item in story_schema}
+            if {"story_id", "requirement_id"}.issubset(story_columns):
+                for item in _append_table_rows(
+                    "story_detail",
+                    ("requirement_id",),
+                    extra_where=(
+                        "length(CAST(\"story_id\" AS TEXT)) = 7 "
+                        "AND CAST(\"story_id\" AS TEXT) LIKE '1%'",
+                    ),
+                    table_cap=100,
+                ):
+                    result = item["result"]
+                    results.append(result)
+                    story_id = result.values.get("story_id")
+                    if story_id not in (None, "", 0, "0"):
+                        character_story_ids.append(story_id)
+                    if len(results) >= active_limit:
+                        return results
+
+        # My Page still assets belong to character stories through story_id;
+        # only rows explicitly flagged for My Page are surfaced here.
+        if character_story_ids and "still" in tables and len(results) < active_limit:
+            story_values = tuple(dict.fromkeys(character_story_ids))
+            still_schema = self._columns("still", tables)
+            still_columns = {item["name"] for item in still_schema}
+            if {"story_id", "still_id", "my_page_flag"}.issubset(still_columns):
+                page_clause = (
+                    '"story_id" IN ('
+                    + ", ".join("?" for _ in story_values)
+                    + ') AND "my_page_flag" = 1'
+                )
+                names = [item["name"] for item in still_schema]
+                remaining = min(100, active_limit - len(results))
+                rows = self.database.fetchall(
+                    'SELECT * FROM "still" WHERE ' + page_clause + " LIMIT ?",
+                    (*story_values, remaining),
+                )
+                for row in rows:
+                    values = {
+                        names[index]: row[index]
+                        for index in range(min(len(names), len(row)))
+                    }
+                    if query:
+                        still_text = " ".join(
+                            _as_text(values.get(name))
+                            for name in names
+                            if "BLOB" not in next(
+                                item["type"].upper()
+                                for item in still_schema
+                                if item["name"] == name
+                            )
+                        )
+                        if query.casefold() not in still_text.casefold():
+                            continue
+                    results.append(
+                        MetadataSearchResult(
+                            table_name="still",
+                            key=self._record_key(values, still_schema),
+                            title=(
+                                f"My Page still {values.get('still_id')} · "
+                                f"Story {values.get('story_id')}"
+                            ),
+                            preview=self._record_preview(values),
+                            values=values,
+                            derived={
+                                "Selected Unit ID": selected_unit_id,
+                                "Verified relation": (
+                                    "unit_id → story_detail.requirement_id → story_id "
+                                    "→ still.story_id (my_page_flag=1)"
+                                ),
+                            },
+                        )
+                    )
+                    if len(results) >= active_limit:
+                        return results
+
+        # Skills are resolved through the actual slot mapping instead of assuming
+        # the Unit ID and Skill ID share a numeric value.
+        skill_results = self._search_unit_skills(
+            str(selected_unit_id),
+            skill_level=skill_level,
+            limit=max(1, active_limit - len(results)),
+        )
+        for result in skill_results:
+            if query:
+                searchable_values = [
+                    _as_text(value)
+                    for value in result.values.values()
+                ] + [_as_text(value) for value in result.derived.values()]
+                if not any(query.casefold() in value.casefold() for value in searchable_values):
+                    continue
+            results.append(
+                MetadataSearchResult(
+                    table_name=result.table_name,
+                    key=result.key,
+                    title=result.title,
+                    preview=result.preview,
+                    values=result.values,
+                    derived={
+                        **result.derived,
+                        "Selected Unit ID": selected_unit_id,
+                        "Verified relation": (
+                            "unit_data.unit_id → unit_skill_data.unit_id → skill slot "
+                            "→ skill_data.skill_id → skill_action.action_id"
+                        ),
+                    },
+                )
+            )
+            if len(results) >= active_limit:
+                break
+
+        return results
+
     def search(
         self,
         query: str,
@@ -783,6 +1106,8 @@ class MetadataCatalog:
         category: str = "All metadata categories",
         limit: int | None = None,
         skill_level: int = 1,
+        unit_id: int | str | None = None,
+        browse: bool = False,
     ) -> list[MetadataSearchResult]:
         """
         Search curated metadata tables by ID or text.
@@ -791,13 +1116,26 @@ class MetadataCatalog:
         'description'. Numeric searches also perform exact matches against common
         identifier columns. The GUI calls this API from a worker thread.
         """
-        needle = query.strip()
-        if not needle:
-            raise ValueError("Enter an ID, character name, or Japanese/English keyword.")
+        needle = str(query or "").strip()
+        if not needle and category != "Specific Unit (ID)" and not browse:
+            raise ValueError(
+                "Enter an ID/name/text query or explicitly enable category browse mode."
+            )
+        if browse and needle:
+            raise ValueError("Category browse mode requires an empty search query.")
 
         active_limit = self.max_results if limit is None else max(
             1, min(int(limit), self.max_results)
         )
+        if category == "Specific Unit (ID)":
+            if unit_id is None:
+                raise ValueError("Choose a Unit from the active Master DB first.")
+            return self._search_unit_records(
+                int(unit_id),
+                needle,
+                skill_level=skill_level,
+                limit=active_limit,
+            )
         if category == "Unit skills":
             return self._search_unit_skills(
                 needle,
