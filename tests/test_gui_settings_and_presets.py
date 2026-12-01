@@ -313,7 +313,7 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         app.notebook.select.assert_called_once_with(0)
         app.download_sections.select.assert_called_once_with(0)
         app.btn_metadata_queue.configure.assert_called_with(
-            text="Metadata Queue (2)", state="normal"
+            text="Download Metadata (2)", state="normal"
         )
 
     def test_metadata_queue_identity_includes_hash(self) -> None:
