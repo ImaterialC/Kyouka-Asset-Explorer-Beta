@@ -5723,6 +5723,16 @@ class KyoukaAssetExplorerApp:
 SPLASH_STARTUP_TIMEOUT_SECONDS = 12.0
 
 
+def _should_dismiss_startup_splash(
+    startup_ready: bool,
+    elapsed_seconds: float,
+    *,
+    timeout_seconds: float = SPLASH_STARTUP_TIMEOUT_SECONDS,
+) -> bool:
+    """Dismiss only when TruthVersion is ready or the bounded wait has expired."""
+    return bool(startup_ready) or float(elapsed_seconds) >= max(0.0, float(timeout_seconds))
+
+
 def launch_gui() -> None:
     """Keep the splash visible until TruthVersion is ready or its timeout expires."""
     root = tk.Tk()
@@ -5766,7 +5776,12 @@ def launch_gui() -> None:
                 return
 
             now = time.monotonic()
-            if now >= deadline:
+            elapsed = max(0.0, now - started_at)
+            if _should_dismiss_startup_splash(
+                False,
+                elapsed,
+                timeout_seconds=SPLASH_STARTUP_TIMEOUT_SECONDS,
+            ):
                 splash.set_status(
                     "Startup timeout · TruthVersion check continues in background",
                     0.96,
@@ -5774,7 +5789,6 @@ def launch_gui() -> None:
                 root.after(220, _show_main_window)
                 return
 
-            elapsed = max(0.0, now - started_at)
             progress = min(0.9, 0.12 + elapsed / SPLASH_STARTUP_TIMEOUT_SECONDS * 0.72)
             splash.set_status(app._startup_status, progress)
             root.after(75, _poll_startup)
