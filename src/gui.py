@@ -64,6 +64,7 @@ from .metadata_catalog import (
 )
 from .files.file_container import compile_filter, parse_exclude_terms
 from .translation_export import extract_translation_entries
+from .master_db_translation import iter_category_translation_entries
 from .glossary import (
     ASSET_GLOSSARY,
     decode_unit_id,
@@ -2339,6 +2340,21 @@ class KyoukaAssetExplorerApp:
             command=self._export_all_japanese_text,
         )
         self.btn_export_all_japanese.pack(side="left", padx=(0, 8))
+        self.btn_export_category_corpus = ttk.Button(
+            metadata_actions,
+            text="Export Category Corpus",
+            command=self._export_metadata_category_corpus,
+        )
+        self.btn_export_category_corpus.pack(side="left", padx=(0, 8))
+        self._export_category_corpus_tooltip = HoverTooltip(
+            self.btn_export_category_corpus,
+            lambda _event: (
+                "Stream every Japanese-bearing cell from the selected Master DB category, "
+                "not just the first 250 search results. Skill and monster override records "
+                "include verified relationship context. Unity text remains a separate corpus."
+            ),
+            delay_ms=110,
+        )
         self._export_all_japanese_tooltip = HoverTooltip(
             self.btn_export_all_japanese,
             lambda _event: (
@@ -2906,6 +2922,92 @@ class KyoukaAssetExplorerApp:
                 self.stage_var.set("Japanese text export cancelled.")
                 return
             messagebox.showerror("Japanese Text Export Failed", str(exc))
+
+        self._run_in_background(_task, on_done=_done, on_error=_error)
+
+    def _export_metadata_category_corpus(self) -> None:
+        """Stream a complete category-specific Japanese corpus from the active master.db."""
+        category = self.metadata_category_var.get().strip()
+        if category == "Specific Unit (ID)":
+            messagebox.showinfo(
+                "Unit Selection Required",
+                "Specific Unit (ID) is a relationship-based view. Select a Unit, run the search, "
+                "then use Export Translation Entries for the displayed Unit records.",
+            )
+            return
+
+        slug = "".join(
+            character.casefold() if character.isalnum() else "_"
+            for character in category
+        ).strip("_")
+        target = filedialog.asksaveasfilename(
+            title=f"Export {category} Translation Corpus",
+            defaultextension=".json",
+            filetypes=[("JSON files", "*.json"), ("All files", "*.*")],
+            initialfile=f"{slug or 'master_db'}_translation_entries.json",
+        )
+        if not target:
+            return
+
+        output_path = Path(target)
+        temporary_path = output_path.with_name(output_path.name + ".tmp")
+
+        def _task(cb: DatamineCallbacks, cancel: threading.Event) -> int:
+            dm = self._get_dataminer(cb, cancel)
+            catalog = dm.get_metadata_catalog()
+            count = 0
+            cb.on_stage(f"Discovering Japanese text in Master DB category: {category}...")
+            try:
+                with temporary_path.open("w", encoding="utf-8") as stream:
+                    stream.write("[\\n")
+                    for entry in iter_category_translation_entries(
+                        catalog, category, batch_size=500
+                    ):
+                        if cancel.is_set():
+                            raise RuntimeError("Category translation export cancelled.")
+                        if count:
+                            stream.write(",\\n")
+                        json.dump(entry, stream, ensure_ascii=False, default=str)
+                        count += 1
+                        if count % 1000 == 0:
+                            cb.on_stage(
+                                f"Writing {category} translation entries: {count:,}..."
+                            )
+                    stream.write("\\n]\\n")
+                if cancel.is_set():
+                    raise RuntimeError("Category translation export cancelled.")
+                os.replace(temporary_path, output_path)
+                return count
+            except Exception:
+                temporary_path.unlink(missing_ok=True)
+                raise
+
+        def _done(count: int) -> None:
+            if count == 0:
+                self.stage_var.set(f"No Japanese text was found in '{category}'.")
+                messagebox.showinfo(
+                    "No Japanese Text Found",
+                    f"No Japanese-bearing cells were found in the '{category}' category.",
+                )
+                return
+            self._append_log(
+                "success",
+                f"Exported {count:,} '{category}' translation entries to {output_path}",
+            )
+            self.stage_var.set(
+                f"Exported {count:,} Japanese entries from '{category}'."
+            )
+            messagebox.showinfo(
+                "Category Translation Export Complete",
+                f"Exported {count:,} Japanese text entries to:\\n{output_path}",
+            )
+
+        def _error(exc: Exception) -> None:
+            temporary_path.unlink(missing_ok=True)
+            if self._cancel_event.is_set():
+                self.stage_var.set("Category translation export cancelled.")
+                return
+            messagebox.showerror("Category Translation Export Failed", str(exc))
 
         self._run_in_background(_task, on_done=_done, on_error=_error)
 
