@@ -350,6 +350,71 @@ class AssetInventoryTests(unittest.TestCase):
                 ["label_100%"],
             )
 
+    def test_exact_japanese_text_lookup_uses_equality_and_truth_version(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            inventory = AssetInventory(root / "inventory.sqlite3")
+            inventory.index_bundle(
+                truth_version=100,
+                manifest_name="unit2_assetmanifest",
+                raw_path="a/unit/assetbundle/unit_100101.unity3d",
+                original_name="unit_100101.unity3d",
+                content_hash="hash-v100",
+                expected_size=100,
+                local_path=root / "unit_100101.unity3d",
+                objects=[
+                    UnityObjectRecord(
+                        1,
+                        "TextAsset",
+                        "exact",
+                        japanese_texts=(UnityTextField("m_Text", "日本語の文字列"),),
+                    ),
+                    UnityObjectRecord(
+                        2,
+                        "TextAsset",
+                        "prefix",
+                        japanese_texts=(UnityTextField("m_Text", "日本語の文字列の続き"),),
+                    ),
+                ],
+            )
+            inventory.index_bundle(
+                truth_version=200,
+                manifest_name="unit2_assetmanifest",
+                raw_path="a/unit/assetbundle/unit_100101_v2.unity3d",
+                original_name="unit_100101_v2.unity3d",
+                content_hash="hash-v200",
+                expected_size=200,
+                local_path=root / "unit_100101_v2.unity3d",
+                objects=[
+                    UnityObjectRecord(
+                        3,
+                        "TextAsset",
+                        "new_version",
+                        japanese_texts=(UnityTextField("m_Text", "日本語の文字列"),),
+                    ),
+                ],
+            )
+
+            active = inventory.find_exact_japanese_texts(
+                ("日本語の文字列", "日本語の文字列", ""),
+                truth_version=100,
+                batch_size=1,
+            )
+            self.assertEqual(len(active), 1)
+            self.assertEqual(active[0]["source_text"], "日本語の文字列")
+            self.assertEqual(active[0]["truth_version"], 100)
+            self.assertEqual(active[0]["raw_path"], "a/unit/assetbundle/unit_100101.unity3d")
+
+            all_versions = inventory.find_exact_japanese_texts(
+                ("日本語の文字列", "日本語の文字列の続き"),
+                batch_size=1,
+            )
+            self.assertEqual(len(all_versions), 3)
+            self.assertEqual(
+                {row["source_text"] for row in all_versions},
+                {"日本語の文字列", "日本語の文字列の続き"},
+            )
+
     def test_rejects_a_database_created_with_a_newer_schema(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "future.sqlite3"
