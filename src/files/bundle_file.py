@@ -213,7 +213,7 @@ class BundleFile(Extractable):
                 print(msg)
             return "extracted"
         if self.script is not None:
-            self._extract_text(target_path)
+            self._extract_text(target_path, overwrite=should_overwrite)
             msg = f"EX {self.name} -> {target_path.absolute()}"
             if on_log:
                 on_log("success", msg)
@@ -240,7 +240,9 @@ class BundleFile(Extractable):
             tmp_path.unlink(missing_ok=True)
             self.image = None
 
-    def _extract_text(self, target_path: Path) -> None:
+    def _extract_text(
+        self, target_path: Path, *, overwrite: bool = False
+    ) -> None:
         assert self.script is not None
         tmp_path = target_path.with_name(f".{target_path.name}.tmp")
         try:
@@ -251,7 +253,7 @@ class BundleFile(Extractable):
                         json.dump(parsed, f, indent=4, ensure_ascii=False)
                 except Exception as exc:
                     fallback_path = target_path.with_suffix(".raw")
-                    if fallback_path.exists() and not should_overwrite:
+                    if fallback_path.exists() and not overwrite:
                         try:
                             existing_bytes = fallback_path.read_bytes()
                         except OSError:
@@ -262,7 +264,7 @@ class BundleFile(Extractable):
                                 f"{target_path.stem}_{self._path_id}_{digest}.raw"
                             )
 
-                    if not fallback_path.exists() or should_overwrite:
+                    if not fallback_path.exists() or overwrite:
                         fallback_tmp = fallback_path.with_name(
                             f".{fallback_path.name}.tmp"
                         )
