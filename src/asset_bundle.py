@@ -15,6 +15,7 @@ from .bundle_content_index import (
     BundleContentSummary,
     classify_text_asset_name,
 )
+from .asset_inventory import UnityObjectRecord
 from .files import BundleFile, FileContainer
 from .files.file_container import compile_filter
 
@@ -28,10 +29,14 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
         *,
         base_dir: Path | None = None,
         local_path: Path | None = None,
+        manifest_name: str = "",
+        truth_version: int | None = None,
     ) -> None:
         super().__init__(path, hash_, AssetType.ASSET, size)
         self._base_dir: Path = base_dir if base_dir is not None else Path(".")
         self._local_override: Path | None = local_path
+        self.manifest_name = str(manifest_name or "")
+        self.truth_version = truth_version
 
     @classmethod
     def from_local(
@@ -122,8 +127,16 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
         del env
         return files
 
-    def inspect_content(self) -> BundleContentSummary:
-        """Inspect internal Unity object types without extracting output files."""
+    def inspect_bundle_details(
+        self,
+    ) -> tuple[BundleContentSummary, list[UnityObjectRecord]]:
+        """Inspect object categories and capture searchable Unity object metadata.
+
+        The inventory contains metadata only. Asset payloads are not copied into
+        SQLite, and failures to read non-TextAsset objects do not abort the scan.
+        TextAsset read failures remain fatal because content-profile classification
+        depends on their internal names.
+        """
         if UnityPy is None:
             raise RuntimeError(
                 "UnityPy is not installed. Install it with: "
@@ -139,21 +152,48 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
             "image_assets": 0,
             "unparsed_script_objects": 0,
         }
+        records: list[UnityObjectRecord] = []
         env = UnityPy.load(str(self.path))
         try:
             for obj in env.objects:
-                object_type = getattr(getattr(obj, "type", None), "name", "")
+                object_type = str(
+                    getattr(getattr(obj, "type", None), "name", "") or ""
+                )
+                try:
+                    path_id = int(getattr(obj, "path_id", 0) or 0)
+                except (TypeError, ValueError, OverflowError):
+                    path_id = 0
+
+                container_value = ""
+                try:
+                    raw_container = getattr(obj, "container", None)
+                    container_value = str(raw_container) if raw_container is not None else ""
+                except Exception:
+                    # A broken container pointer should not prevent object indexing.
+                    container_value = ""
+
+                object_name = ""
+                name_error = ""
+                data = None
+                if object_type in {
+                    "TextAsset", "Texture2D", "Sprite", "MonoBehaviour", "ScriptableObject"
+                }:
+                    try:
+                        data = obj.read()
+                        raw_name = getattr(data, "m_Name", None)
+                        if raw_name is not None:
+                            object_name = str(raw_name)
+                    except Exception as exc:
+                        name_error = f"{type(exc).__name__}: {exc}"
+                        if object_type == "TextAsset":
+                            raise RuntimeError(
+                                f"Unable to inspect TextAsset in {self.name}: {exc}"
+                            ) from exc
+
                 if object_type in ("Texture2D", "Sprite"):
                     counts["image_assets"] += 1
                 elif object_type == "TextAsset":
-                    try:
-                        data = obj.read()
-                        internal_name = getattr(data, "m_Name", None)
-                    except Exception as exc:
-                        raise RuntimeError(
-                            f"Unable to inspect TextAsset in {self.name}: {exc}"
-                        ) from exc
-                    category = classify_text_asset_name(internal_name, self.name)
+                    category = classify_text_asset_name(object_name, self.name)
                     if category == BundleContentProfile.STORY_ONLY.value:
                         counts["story_assets"] += 1
                     elif category == BundleContentProfile.SPINE_ONLY.value:
@@ -161,13 +201,28 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
                     else:
                         counts["text_assets"] += 1
                 elif object_type in ("MonoBehaviour", "ScriptableObject"):
-                    # These serialized types can carry player-facing labels/story
-                    # data, but this extractor does not yet deserialize them.
+                    # These serialized types may contain text-bearing data, but
+                    # this application does not yet interpret their type trees.
                     counts["unparsed_script_objects"] += 1
+
+                records.append(
+                    UnityObjectRecord(
+                        path_id=path_id,
+                        object_type=object_type or "Unknown",
+                        object_name=object_name,
+                        container=container_value,
+                        name_error=name_error,
+                    )
+                )
         finally:
             del env
 
-        return BundleContentSummary(**counts)
+        return BundleContentSummary(**counts), records
+
+    def inspect_content(self) -> BundleContentSummary:
+        """Backward-compatible category-only view of the bundle inspection."""
+        summary, _records = self.inspect_bundle_details()
+        return summary
 
     def extract_matching(
         self,

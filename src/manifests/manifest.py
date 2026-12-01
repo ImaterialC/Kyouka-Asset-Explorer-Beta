@@ -61,6 +61,13 @@ class Manifest(
                 continue
             path, _old_hash, new_hash, _, size, *_ = parts
             files.append(
-                AssetBundle(path, new_hash, int(size), base_dir=self._base_dir)
+                AssetBundle(
+                    path,
+                    new_hash,
+                    int(size),
+                    base_dir=self._base_dir,
+                    manifest_name=self.name,
+                    truth_version=self.version,
+                )
             )
         return files
