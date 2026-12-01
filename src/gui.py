@@ -42,7 +42,12 @@ from .dataminer import (
     Dataminer,
     DatamineSummary,
 )
-from .db_updater import DatabaseUpdater, MASTER_DB_PATH, bundled_database_candidates
+from .db_updater import (
+    DatabaseUpdateCancelledError,
+    DatabaseUpdater,
+    MASTER_DB_PATH,
+    bundled_database_candidates,
+)
 from .metadata_asset_links import MetadataAssetMatch, build_metadata_search_plan
 from .preset_resolver import build_exact_target_filters, resolve_preset_targets
 from .metadata_catalog import (
@@ -2118,6 +2123,7 @@ class KyoukaAssetExplorerApp:
                     Path.cwd() / "master.db",
                     *bundled_database_candidates(),
                 ),
+                cancel_event=cancel,
             )
             if cancel.is_set():
                 raise RuntimeError("Master DB check cancelled.")
@@ -2144,6 +2150,10 @@ class KyoukaAssetExplorerApp:
 
         def _error(exc: Exception) -> None:
             self._refresh_master_db_status()
+            if isinstance(exc, DatabaseUpdateCancelledError) or self._cancel_event.is_set():
+                self.stage_var.set("Master DB check/download cancelled.")
+                self._append_log("warn", "Master DB check/download cancelled by user.")
+                return
             messagebox.showerror("Master DB Check / Download Failed", str(exc))
 
         self._run_in_background(_task, on_done=_done, on_error=_error)
