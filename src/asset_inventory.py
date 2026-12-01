@@ -211,6 +211,34 @@ class AssetInventory:
                 )
         return len(rows)
 
+    def contains_bundle(
+        self,
+        *,
+        truth_version: int | None,
+        manifest_name: str,
+        raw_path: str,
+        content_hash: str,
+    ) -> bool:
+        """Check whether this exact CDN bundle identity has an inventory row."""
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT 1 FROM bundles
+                WHERE truth_version = ?
+                  AND manifest_name = ?
+                  AND raw_path = ?
+                  AND content_hash = ?
+                LIMIT 1
+                """,
+                (
+                    max(0, int(truth_version or 0)),
+                    str(manifest_name or "").strip(),
+                    str(raw_path or "").replace("\\", "/").strip(),
+                    str(content_hash or "").strip().casefold(),
+                ),
+            ).fetchone()
+        return row is not None
+
     def search_objects(
         self,
         query: str,
