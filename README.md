@@ -73,7 +73,7 @@ The three positive filters are **not interchangeable**:
 | **File Filter** | For asset manifests, Unity object names inside each bundle. For sound/movie manifests, downloadable `.awb`/`.usm` target filenames. | After bundle download for Unity objects; before download for audio/video files. |
 | **Except** | Comma-separated filename keywords to skip. | Before download: a target is skipped if its filename contains any keyword. |
 
-To use a Quick Target Preset, select it and click **Verify & Apply Preset**. The application reads the active TruthVersion manifest index, checks the relevant manifest entries with the correct target filter, and applies an anchored exact-name filter only for manifests that contain at least one matching downloadable file. If there are no matching targets, the current filters are left unchanged. The displayed CDN path is reference information; it is not itself a filter.
+To use a Quick Target Preset, select it and click **Verify & Apply Preset**. The application reads the active TruthVersion manifest index, checks the relevant manifest entries with the correct target filter, and applies an anchored exact-name filter only for manifests that contain at least one matching downloadable file. If there are no matching targets, the current filters are left unchanged. The displayed CDN path is reference information; it is not itself a filter. In **CDN Manifest Browser → Inspect Manifest**, double-click a listed `.unity3d`, `.awb`, or `.usm` entry to prepare that exact item in the Download tab. Unity bundles are placed in AssetBundle Filter; audio/video targets are placed in File Filter. This action only prepares filters and does not start a download. Run Preview Targets before downloading.
 
 For example, to download videos, choose **Video Cutscene / Union Burst** and click **Verify & Apply Preset**. The application checks the actual `movie2manifest` entries and applies the exact manifest name only if it contains downloadable videos. Leave File Filter empty for all listed videos, or enter a filename pattern to narrow the `.usm` targets. The application always supports downloading raw `.usm` files; converting them to `.mp4` is optional and requires conversion to be enabled and UsmToolkit configured. A missing converter must not be confused with a failed raw download.
 
@@ -111,17 +111,18 @@ An empty positive filter can match a very large portion of the game CDN. Always 
 
 ## Master DB Metadata Explorer
 
-The **Master DB Metadata** tab reads metadata from the validated Robo Ninon `master.db`. It is separate from CDN manifest parsing: a DB row may describe a character, story, skill, or dialogue, while its related downloadable content may still live in a Unity AssetBundle or sound manifest.
+The **Master DB Metadata** tab reads metadata from a validated local `master.db`. The database is not committed or bundled in this repository. The tab reports whether the local file exists and provides **Check / Download Latest**, which compares it with the version published through Robo Ninon's database endpoint and downloads it when missing or outdated. The SQLite file and required schema are validated before activation. The adjacent Robo Ninon site link opens its main site; Robo Ninon is not presented as only a database host. This database version is separate from the game's CDN TruthVersion.
 
 ### Search, export, and download from a metadata row
 
 The metadata result is now the starting point for a CDN cross-reference workflow:
 
-1. Search a character, dialogue, story, skill, or other record in **Master DB Metadata**.
-2. Select one matching row and choose **Find Related CDN Files...**.
+1. Confirm that **Master DB Metadata** reports a validated database; use **Check / Download Latest** when needed.
+2. Search a character, dialogue, story, skill, or other record. Double-click a result row to inspect related CDN files, or select it and choose **Find Related CDN Files...**.
 3. The application reads the CDN manifests for the active TruthVersion and searches actual manifest filenames for the selected row's identifier. This step downloads/reads manifest indexes only, not the matching game assets.
-4. Review the returned manifest, filename, type, and size. Select only the files you want and choose **Download Selected CDN Files**.
-5. Use **Export Search Results (JSON)** to save the text/metadata currently shown in the search result list. This is important for homescreen and Guildhouse comments: the dialogue strings are already in master.db, so they should be exported directly rather than re-downloaded from a .unity3d bundle.
+4. Review the returned manifest, filename, type, and size. Select several entries and choose **Download Selected CDN Files**, or double-click one entry / choose **Use as Download Target** to prepare a single exact file in the Download tab.
+5. For a selected Unity bundle, the exact-target action uses all supported content for that run only; your saved content profile is unchanged. Run **Preview Targets** before **Start Download**.
+6. Use **Export Search Results (JSON)** to save the text/metadata currently shown in the search result list. This is important for homescreen and Guildhouse comments: the dialogue strings are already in master.db, so they should be exported directly rather than re-downloaded from a .unity3d bundle.
 
 For unit_comments, the cross-reference starts with unit_id; the known homescreen voice filename convention is vo_cmn_<unit_id>. For room_unit_comments, it starts with unit_id and the known Guildhouse voice convention is vo_room_<unit_id>. The cross-reference verifies matches against the actual current manifests and does not invent a CDN target when none is found.
 
@@ -205,7 +206,7 @@ The complete search and audit run in a background worker to keep the GUI respons
 | :--- | :--- | :--- |
 | Unity AssetBundles (.unity3d) | [UnityPy](https://github.com/K0lb3/UnityPy) | Images, TextAssets, storydata, and supported Unity objects |
 | Audio archives (.awb) | [vgmstream](https://github.com/vgmstream/vgmstream) | .wav |
-| Criware video (.usm) | [UsmToolkit](https://github.com/Rikux3/UsmToolkit/releases) | .mp4 |
+| Criware video (.usm) | [UsmToolkit](https://github.com/Rikux3/UsmToolkit) | .mp4 |
 
 Install optional converters separately and select their executable paths in **Settings**. Raw downloads remain available when a converter is missing or conversion is disabled.
 
@@ -295,11 +296,11 @@ For compatibility, an existing `pae_config.json` is read when `kyouka_config.jso
 
 ### Game master database
 
-The Spine Builder uses the deobfuscated game database from [Robo Ninon](https://roboninon.win/db/download), rather than the older static database mirror. When the Spine Builder first needs the database, the application checks the endpoint's HTTP metadata, reads the database version from its filename (for example, `PriconneMasterDatabase_10071800.db`), and downloads a newer version when necessary.
+The game database is obtained from [Robo Ninon's database endpoint](https://roboninon.win/db/download). The endpoint returns a versioned deobfuscated database filename (for example, `PriconneMasterDatabase_10071800.db`); this database version is independent of the game's CDN TruthVersion. The site's main page is [roboninon.win](https://roboninon.win/), which is the broader Robo Ninon service rather than merely a database download link.
 
-The database is stored as `master.db` beside the application source, not in the selected asset output directory. Downloads are staged and checked with SQLite `PRAGMA quick_check`, a minimum table-count check, and required `unit_data` / `unit_enemy_data` columns before activation. A previous database is preserved as `master.db.bak`; version, ETag, size, table count, and SHA-256 are recorded in `master.db.meta.json`. If the remote endpoint is unavailable, a valid local database can still be used. A valid legacy copy in the previous output folder or launch folder is adopted as an offline fallback and refreshed when the endpoint is reachable.
+`master.db` is intentionally **not stored in this Git repository** and is not bundled with the source checkout. It is stored beside the application source, not in the selected asset output directory. The Metadata tab shows whether the local file exists and includes **Check / Download Latest**. That action checks the endpoint's HTTP metadata, validates any local copy, and downloads a new database only when it is missing or outdated. Downloads are staged and checked with SQLite `PRAGMA quick_check`, a minimum table-count check, and required metadata/Spine columns before activation. A previous database is preserved as `master.db.bak`; version, ETag, size, table count, and SHA-256 are recorded in `master.db.meta.json`. A valid local database remains usable when the remote endpoint is unavailable.
 
-**Current feature scope:** the existing .skel builder reads `unit_data` and `unit_enemy_data` to resolve unit prefab and motion data. The full deobfuscated SQLite database is retained locally, but the application does not yet provide a general browser/search interface for every database table.
+The Metadata Explorer searches the validated database and resolves selected records to candidate files in the current CDN manifests. The Spine Builder also reads `unit_data` and `unit_enemy_data` to resolve unit prefab and motion data. The browser exposes curated metadata families, an expected-table audit, a complete table inventory, and dynamically discovered comment/text-like fields; it does not claim that every SQLite table has a dedicated curated category.
 
 Other runtime files include:
 
