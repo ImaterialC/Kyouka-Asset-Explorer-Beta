@@ -96,7 +96,7 @@ def get_latest_version(
     _log("info", "Detecting the latest TruthVersion from the CDN...")
     default_version = 10068510
     versions: dict[str, int] = {}
-    path = Path("versions.json")
+    path = runtime_state_path("versions.json")
     cached_version: int | None = None
     if path.exists():
         try:
