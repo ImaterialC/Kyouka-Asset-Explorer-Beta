@@ -674,7 +674,7 @@ This section is the hand-off point for a fresh AI session. Update it whenever a 
 - A failed conversion remains in `failed_tasks.json`; successful conversion resolves only the exact matching source/stage/scope. Cancellation must leave unprocessed records intact.
 - Local conversion failures continue to use the offline local conversion path.
 
-**Validation status:** regression tests cover existing raw files under `redownload`, failed conversion retention, missing raw-file fallback, mismatched-size recovery even under `skip_any`, disabled per-type conversion retention, and paired download/conversion tasks. An initial CI run exposed two incorrect test assertions (queue file deletion after full resolution and the MovieFile internal path attribute); both were corrected. CI must pass on Windows and Ubuntu for the exact latest PR head before merge. No local execution result should be claimed when the environment cannot run the test suite.
+**Validation status:** regression tests cover existing raw files under `redownload`, failed conversion retention, missing raw-file fallback, mismatched-size recovery even under `skip_any`, disabled per-type conversion retention, and paired download/conversion tasks. CI exposed test-fixture assumptions that were corrected: successful queue resolution deletes the queue file; `MovieFile` exposes its manifest path internally rather than through a `raw_path` property; and Windows may resolve the same temporary file through long and 8.3 paths, so the test now uses `Path.samefile()`. CI must pass on Windows and Ubuntu for the exact latest PR head before merge. No local execution result should be claimed when the environment cannot run the test suite.
 
 ### Next milestones (recommended order)
 
