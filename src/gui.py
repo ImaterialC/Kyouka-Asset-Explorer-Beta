@@ -5713,19 +5713,66 @@ class KyoukaAssetExplorerApp:
         self.root.destroy()
 
 
+SPLASH_STARTUP_TIMEOUT_SECONDS = 12.0
+
+
 def launch_gui() -> None:
-    """Launch Kyouka Asset Explorer with its startup splash screen."""
+    """Keep the splash visible until TruthVersion is ready or its timeout expires."""
     root = tk.Tk()
     root.withdraw()
     apply_window_icon(root)
-    splash = KyoukaSplashScreen(root)
-    splash.set_status("Preparing the asset workspace...")
+    splash = KyoukaSplashScreen(root, version=__version__)
+    splash.set_status("Preparing the asset workspace...", 0.08)
     splash.process_events()
     try:
-        KyoukaAssetExplorerApp(root)
+        app = KyoukaAssetExplorerApp(root)
         root.update_idletasks()
-        splash.close()
-        root.deiconify()
+        started_at = time.monotonic()
+        deadline = started_at + SPLASH_STARTUP_TIMEOUT_SECONDS
+
+        def _show_main_window() -> None:
+            splash.close()
+            try:
+                root.deiconify()
+                root.lift()
+            except tk.TclError:
+                pass
+
+        def _poll_startup() -> None:
+            try:
+                if not root.winfo_exists():
+                    splash.close()
+                    return
+            except tk.TclError:
+                splash.close()
+                return
+
+            if app._startup_ready:
+                version = app._startup_truth_version
+                status = (
+                    f"Ready · TruthVersion {version}"
+                    if version is not None
+                    else "Ready · using configured version"
+                )
+                splash.set_status(status, 1.0)
+                root.after(220, _show_main_window)
+                return
+
+            now = time.monotonic()
+            if now >= deadline:
+                splash.set_status(
+                    "Startup timeout · TruthVersion check continues in background",
+                    0.96,
+                )
+                root.after(220, _show_main_window)
+                return
+
+            elapsed = max(0.0, now - started_at)
+            progress = min(0.9, 0.12 + elapsed / SPLASH_STARTUP_TIMEOUT_SECONDS * 0.72)
+            splash.set_status(app._startup_status, progress)
+            root.after(75, _poll_startup)
+
+        root.after(0, _poll_startup)
         root.mainloop()
     except Exception:
         splash.close()
