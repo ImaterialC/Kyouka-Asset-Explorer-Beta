@@ -262,6 +262,41 @@ class AssetBundleInspectionTests(unittest.TestCase):
             )
             self.assertFalse((output_dir / "script_5001001.json").exists())
 
+    def test_storydata_parse_failure_obeys_explicit_overwrite_for_raw_backup(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            parent = FakeParentBundle(
+                Path(temp_dir) / "a" / "assetbundle" / "storydata_5001001.unity3d",
+                "storydata_5001001.unity3d",
+            )
+            item = BundleFile(
+                parent,
+                FakeUnityObject(
+                    "TextAsset", "script_5001001", script=b"replacement raw bytes"
+                ),
+            )
+            settings = RuntimeSettings(
+                enable_convert=True,
+                convert_images=False,
+                convert_storydata=True,
+                convert_text=False,
+                convert_spine=False,
+            )
+            output_dir = Path(temp_dir) / "a"
+            output_dir.mkdir(parents=True, exist_ok=True)
+            existing_raw = output_dir / "script_5001001.raw"
+            existing_raw.write_bytes(b"older recovery copy")
+
+            with (
+                patch(
+                    "src.files.bundle_file.deserialize_story",
+                    side_effect=ValueError("synthetic malformed story"),
+                ),
+                self.assertRaisesRegex(RuntimeError, "original bytes were preserved"),
+            ):
+                item.extract(settings=settings, overwrite=True)
+
+            self.assertEqual(existing_raw.read_bytes(), b"replacement raw bytes")
+
     def test_spine_cysp_requires_its_own_setting(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "a" / "assetbundle" / "spine_bundle.unity3d"
