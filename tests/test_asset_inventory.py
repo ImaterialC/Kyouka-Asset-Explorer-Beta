@@ -45,7 +45,13 @@ class AssetInventoryTests(unittest.TestCase):
             self.assertEqual(inventory.stats().bundle_count, 1)
             self.assertEqual(inventory.stats().object_count, 2)
 
-            results = inventory.search_objects("storydata_1001001")
+            # A bundle-name match intentionally returns every object in that bundle.
+            bundle_results = inventory.search_objects("storydata_1001001")
+            self.assertEqual(len(bundle_results), 2)
+
+            results = inventory.search_objects(
+                "storydata_1001001", object_type="TextAsset"
+            )
             self.assertEqual(len(results), 1)
             self.assertEqual(results[0]["truth_version"], 123456)
             self.assertEqual(results[0]["manifest_name"], "storydata2_assetmanifest")
