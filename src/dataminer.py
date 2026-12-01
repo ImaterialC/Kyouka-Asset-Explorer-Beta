@@ -400,6 +400,8 @@ class Dataminer:
                         else:
                             assert content_index is not None
                             for bundle in included:
+                                if cancel_event is not None and cancel_event.is_set():
+                                    break
                                 content = content_index.lookup(
                                     bundle.hash, bundle.size, bundle.raw_path
                                 )
@@ -929,6 +931,10 @@ class Dataminer:
             scan_total = len(scan_targets)
             scan_done = 0
             for kind, item in ready_targets:
+                if cancel_event is not None and cancel_event.is_set():
+                    summary.cancelled = True
+                    _emit_stage(callbacks, "Content inspection cancelled by user.")
+                    break
                 if kind != "asset_bundle" or not isinstance(item, AssetBundle):
                     content_ready.append((kind, item))
                     continue
@@ -1047,6 +1053,11 @@ class Dataminer:
                         f"[CONTENT INDEX] Could not save the local bundle index: {exc}",
                     )
             ready_targets = content_ready
+
+        if summary.cancelled or (cancel_event is not None and cancel_event.is_set()):
+            summary.cancelled = True
+            _emit_stage(callbacks, "Cancelled during bundle content inspection.")
+            return summary
 
         if not settings.enable_convert or not ready_targets:
             if not settings.enable_convert:
