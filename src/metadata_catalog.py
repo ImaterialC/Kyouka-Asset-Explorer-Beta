@@ -1062,7 +1062,23 @@ class MetadataCatalog:
                 ] + [_as_text(value) for value in result.derived.values()]
                 if not any(query.casefold() in value.casefold() for value in searchable_values):
                     continue
-            results.append(result)
+            results.append(
+                MetadataSearchResult(
+                    table_name=result.table_name,
+                    key=result.key,
+                    title=result.title,
+                    preview=result.preview,
+                    values=result.values,
+                    derived={
+                        **result.derived,
+                        "Selected Unit ID": selected_unit_id,
+                        "Verified relation": (
+                            "unit_data.unit_id → unit_skill_data.unit_id → skill slot "
+                            "→ skill_data.skill_id → skill_action.action_id"
+                        ),
+                    },
+                )
+            )
             if len(results) >= active_limit:
                 break
 
