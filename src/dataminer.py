@@ -178,6 +178,16 @@ def _inspect_bundle_content_worker(
                 "object_name": record.object_name,
                 "container": record.container,
                 "name_error": record.name_error,
+                "script_name": record.script_name,
+                "script_namespace": record.script_namespace,
+                "script_assembly": record.script_assembly,
+                "japanese_texts": [
+                    {
+                        "field_path": item.field_path,
+                        "source_text": item.source_text,
+                    }
+                    for item in record.japanese_texts
+                ],
             }
             for record in records
         ]
@@ -452,6 +462,14 @@ class Dataminer:
     def get_metadata_catalog(self) -> MetadataCatalog:
         """Return a schema-aware reader for the locally validated master database."""
         return MetadataCatalog(self.mdb)
+
+    def get_asset_inventory(
+        self,
+        settings: RuntimeSettings | None = None,
+    ) -> AssetInventory:
+        """Return the local Unity object/text inventory for the active output folder."""
+        active = settings or self._settings
+        return AssetInventory(active.resolve_output_dir() / INVENTORY_FILENAME)
     def find_cdn_assets(
         self,
         query: str,
