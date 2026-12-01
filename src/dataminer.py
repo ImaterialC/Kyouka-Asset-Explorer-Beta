@@ -1771,7 +1771,7 @@ class Dataminer:
             summary.cancelled = True
             _emit_log(callbacks, "warn", "Conversion cancelled; active files were allowed to finish safely.")
 
-        self._save_failed_records(
+        Dataminer._save_failed_records(
             local_failed_records,
             resolved_records=resolved_local_records,
         )
