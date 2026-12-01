@@ -10,7 +10,8 @@ from unittest.mock import Mock, patch
 
 import src.config as config_module
 from src.config import RuntimeSettings
-from src.gui import KyoukaAssetExplorerApp
+from src.cli import PRESETS
+from src.gui import KyoukaAssetExplorerApp, describe_filter_scope
 
 
 class FakeValue:
@@ -49,6 +50,7 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
             app.set_conv_img = FakeValue(False)
             app.set_conv_story = FakeValue(True)
             app.set_conv_text = FakeValue(False)
+            app.set_conv_spine = FakeValue(False)
             app.set_conv_audio = FakeValue(True)
             app.set_conv_video = FakeValue(True)
             app._dm_lock = threading.Lock()
@@ -83,6 +85,7 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
             self.assertFalse(loaded.convert_images)
             self.assertTrue(loaded.convert_storydata)
             self.assertFalse(loaded.convert_text)
+            self.assertFalse(loaded.convert_spine)
             self.assertTrue(loaded.convert_audio)
             self.assertTrue(loaded.convert_video)
             self.assertIsNone(app._dm)
@@ -99,7 +102,6 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         app.manifest_filter_var = FakeValue("story")
         app.bundle_filter_var = FakeValue("storydata")
         app.file_filter_var = FakeValue("vo_")
-        app.extra_filter_var = FakeValue("1001")
         app.preset_desc_var = FakeValue("")
         app.notebook = Mock()
         app._last_preview = object()
@@ -113,11 +115,59 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         self.assertEqual(app.manifest_filter_var.get(), "^storymanifest$")
         self.assertEqual(app.bundle_filter_var.get(), "")
         self.assertEqual(app.file_filter_var.get(), "")
-        self.assertEqual(app.extra_filter_var.get(), "")
         self.assertIsNone(app._last_preview)
         self.assertIsNone(app._last_preview_key)
         self.assertIn("Manual CDN manifest", app.preset_desc_var.get())
         app.notebook.select.assert_called_once_with(0)
+
+    def test_video_preset_selects_the_exact_movie_manifest(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app.preset_tree = Mock()
+        app.preset_tree.selection.return_value = (str(
+            next(i for i, preset in enumerate(PRESETS)
+                 if preset["label"].startswith("Video Cutscene"))
+        ),)
+        app.preset_desc_var = FakeValue("")
+        app.manifest_filter_var = FakeValue("story")
+        app.bundle_filter_var = FakeValue("storydata")
+        app.file_filter_var = FakeValue("bundle_inner_object")
+        app._last_preview = object()
+        app._last_preview_key = object()
+
+        KyoukaAssetExplorerApp._on_preset_selected(app)
+
+        self.assertEqual(app.manifest_filter_var.get(), "movie2manifest")
+        self.assertEqual(app.bundle_filter_var.get(), "")
+        self.assertEqual(app.file_filter_var.get(), "")
+        self.assertIn(".usm", app.preset_desc_var.get())
+        self.assertIn("UsmToolkit", app.preset_desc_var.get())
+        self.assertIn("movie2manifest", describe_filter_scope("movie2manifest"))
+        self.assertIsNone(app._last_preview)
+        self.assertIsNone(app._last_preview_key)
+
+    def test_filter_fields_keep_explicit_scopes_without_hidden_extra_join(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app.manifest_filter_var = FakeValue("movie2manifest")
+        app.bundle_filter_var = FakeValue("should-not-be-joined")
+        app.file_filter_var = FakeValue("cutscene_1001")
+        app.literal_search_var = FakeValue(False)
+
+        self.assertEqual(
+            KyoukaAssetExplorerApp._effective_filters(app),
+            ("movie2manifest", "should-not-be-joined", "cutscene_1001", False),
+        )
+        app.literal_search_var.set(True)
+        self.assertEqual(
+            KyoukaAssetExplorerApp._effective_filters(app),
+            ("movie2manifest", "should-not-be-joined", "cutscene_1001", True),
+        )
+
+    def test_video_scope_explains_raw_download_vs_mp4_conversion(self) -> None:
+        help_text = describe_filter_scope("movie2manifest")
+        self.assertIn(".usm", help_text)
+        self.assertIn("BEFORE download", help_text)
+        self.assertIn("UsmToolkit", help_text)
+        self.assertIn(".mp4", help_text)
 
     def test_reselecting_a_preset_replaces_a_manual_manifest_filter(self) -> None:
         app = object.__new__(KyoukaAssetExplorerApp)

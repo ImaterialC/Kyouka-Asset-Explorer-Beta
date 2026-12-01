@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import sys
 
+from .bundle_content_index import BundleContentProfile
 from .config import Config, DownloadMode, RuntimeSettings, SETTINGS_PATH, LEGACY_SETTINGS_PATH
 from .dataminer import DataminePreview, Dataminer, DatamineSummary
 from .glossary import (
@@ -90,12 +91,12 @@ PRESETS: list[dict[str, str]] = [
         "desc": "UI, battle, and ambient sound effects (.acb/.awb).",
     },
     {
-        "label": "Video Cutscene / Union Burst (m/ - .usm)",
-        "manifest_filter": "movie",
+        "label": "Video Cutscene / Union Burst (.usm)",
+        "manifest_filter": "movie2manifest",
         "assetbundle_filter": "",
         "file_filter": "",
         "cdn": "m/",
-        "desc": "Criware anime and cutscene videos (.usm). Subtitles are stored in a/ bundles.",
+        "desc": "Downloads raw Criware .usm video targets from movie2manifest. MP4 conversion is optional and requires UsmToolkit; subtitles are separate a/ AssetBundles.",
     },
     {
         "label": "Spine2D Chibi Animation Rig (spine)",
@@ -169,7 +170,9 @@ def _print_settings_banner(settings: RuntimeSettings) -> None:
         if settings.convert_storydata:
             enabled.append("Storydata(.json)")
         if settings.convert_text:
-            enabled.append("Text(.txt/.cysp)")
+            enabled.append("TextAssets(.txt)")
+        if settings.convert_spine:
+            enabled.append("Spine(.cysp)")
         if settings.convert_audio:
             enabled.append("Audio(.wav)")
         if settings.convert_video:
@@ -183,6 +186,10 @@ def _print_settings_banner(settings: RuntimeSettings) -> None:
     print(f"  Output Folder  : {settings.resolve_output_dir().resolve()}")
     print(f"  Existing File Mode : {mode_desc}")
     print(f"  Converter      : {conv_desc}")
+    print(
+        f"  Asset Content  : {BundleContentProfile.label(settings.asset_content_profile)} "
+        f"(strict cache-only={settings.skip_unindexed_content_bundles})"
+    )
     print(
         f"  Stability       : workers={settings.max_workers}, "
         f"timeout={settings.connect_timeout}s/{settings.read_timeout}s, "
@@ -239,8 +246,12 @@ def configure_settings_wizard(settings: RuntimeSettings) -> RuntimeSettings:
             settings.convert_storydata,
         )
         settings.convert_text = _ask_yes_no(
-            "      - Extract Text / Spine .cysp (.unity3d -> .txt/.cysp)?",
+            "      - Extract ordinary Unity TextAssets (.unity3d -> .txt)?",
             settings.convert_text,
+        )
+        settings.convert_spine = _ask_yes_no(
+            "      - Extract Spine .cysp objects separately?",
+            settings.convert_spine,
         )
         settings.convert_audio = _ask_yes_no(
             f"      - Convert Audio (.awb -> .wav) [vgmstream: {_tool_status(vgm_ok)}]?",
@@ -251,7 +262,31 @@ def configure_settings_wizard(settings: RuntimeSettings) -> RuntimeSettings:
             settings.convert_video,
         )
 
-    print("\n[3] Stability Settings (reduce freezes and crashes):")
+    print("\n[3] AssetBundle Content Filter:")
+    profile_values = BundleContentProfile.choices()
+    for idx, profile in enumerate(profile_values, start=1):
+        print(f"    ({idx}) {BundleContentProfile.label(profile)}")
+    current_profile = (
+        profile_values.index(settings.asset_content_profile) + 1
+        if settings.asset_content_profile in profile_values
+        else 1
+    )
+    profile_choice = input(
+        f"    Choose [1-{len(profile_values)}; default {current_profile}]: "
+    ).strip()
+    if profile_choice.isdigit() and 1 <= int(profile_choice) <= len(profile_values):
+        settings.asset_content_profile = profile_values[int(profile_choice) - 1]
+    settings.skip_unindexed_content_bundles = _ask_yes_no(
+        "    Strict cache-only mode? Skip unknown bundles instead of one-time download/inspection",
+        settings.skip_unindexed_content_bundles,
+    )
+    print(
+        "    Note: the first scan must download unknown .unity3d containers once. "
+        "A mixed bundle can still contain textures even when only text/story objects are extracted. "
+        "Bundles with unparsed MonoBehaviour/ScriptableObject candidates are retained safely but not parsed."
+    )
+
+    print("\n[4] Stability Settings (reduce freezes and crashes):")
     w_in = input(
         f"    Number of parallel download workers (1 = safest; 2-4 recommended) [{settings.max_workers}]: "
     ).strip()
@@ -287,6 +322,10 @@ def _print_summary(summary: DatamineSummary) -> None:
     print(f"  Skipped : {summary.skipped}")
     print(f"  Download Failures    : {summary.failed_downloads}")
     print(f"  Excluded by Except   : {summary.excluded_targets}")
+    print(f"  Content-filtered bundles: {summary.content_filtered_bundles}")
+    print(f"  New content indexes   : {summary.content_indexed_bundles}")
+    print(f"  Content scan warnings : {summary.content_scan_failures}")
+    print(f"  Unknown skipped (cache-only): {summary.unknown_content_skipped}")
     if summary.converted or summary.skipped_convert or summary.failed_converts:
         print(f"  Converted : {summary.converted}")
         print(f"  Conversion Skips : {summary.skipped_convert}")
@@ -329,7 +368,18 @@ def _confirm_and_run(
         f"(Bundle: {len(preview.bundles)}, Audio: {len(preview.sounds)}, Video: {len(preview.movies)})"
     )
     print(f"Excluded by Except: {preview.excluded_targets}")
+    print(f"Content profile  : {BundleContentProfile.label(preview.content_profile)}")
+    print(f"Cached non-match : {preview.content_filtered_bundles} bundle(s) skipped before download")
+    print(f"Unknown bundles  : {preview.unknown_content_bundles} queued for one-time scan")
+    print(f"Strict skipped   : {preview.unknown_content_skipped} unindexed bundle(s)")
+    if preview.content_scan_failures:
+        print(f"Scan warnings    : {preview.content_scan_failures}")
     print(f"Estimated size  : {_format_bytes(preview.total_bytes)}")
+    if preview.unknown_content_bundles:
+        print(
+            "Note: first-use candidates must be downloaded once to inspect their internal Unity objects. "
+            "After indexing, known image-only/Spine-only bundles can be skipped before download."
+        )
 
     if preview.total_files == 0:
         print("No files matched the selected filters.")
@@ -386,7 +436,7 @@ def _preset_download_menu(dm: Dataminer, settings: RuntimeSettings) -> None:
         assetbundle_filter = selected["assetbundle_filter"]
         file_filter = selected["file_filter"]
         extra = input(
-            "Optional extra filter (for example, character ID 1001 or a story ID; leave blank to skip): "
+            "Optional additional name pattern (bundle filename for a/ assets; target filename for audio/video; leave blank for all): "
         ).strip()
         if extra:
             if selected["cdn"] in ("v/", "b/", "s/", "m/"):
@@ -525,6 +575,19 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--bundle", default="", help="Filter asset bundles")
     parser.add_argument("--file", default="", help="Filter files inside bundles, audio, or video")
     parser.add_argument(
+        "--content-profile",
+        choices=BundleContentProfile.choices(),
+        help=(
+            "Select AssetBundle contents: all, text_story, story, text, images, or spine. "
+            "Unknown bundles are downloaded once and indexed unless strict cache-only mode is enabled."
+        ),
+    )
+    parser.add_argument(
+        "--skip-unindexed-content-bundles",
+        action="store_true",
+        help="Strict cache-only mode: skip AssetBundles with no cached content index (may miss new text).",
+    )
+    parser.add_argument(
         "--except",
         dest="except_filter",
         default="",
@@ -583,6 +646,10 @@ def _run_noninteractive(args: argparse.Namespace, settings: RuntimeSettings) -> 
         settings.version = args.version
     if args.output:
         settings.output_dir = args.output
+    if args.content_profile is not None:
+        settings.asset_content_profile = args.content_profile
+    if args.skip_unindexed_content_bundles:
+        settings.skip_unindexed_content_bundles = True
 
     dm = Dataminer(version=settings.version, settings=settings)
 
@@ -615,8 +682,10 @@ def _print_cli_help() -> None:
     print("  1. Choose a preset or browse CDN manifests.")
     print("  2. Preview matching files and estimated download size.")
     print("  3. Review file handling and conversion settings.")
-    print("  4. Optionally exclude comma-separated keywords with the --except argument.")
-    print("  5. Start the download, then inspect the activity summary.")
+    print("  4. Choose an AssetBundle content profile (--content-profile text_story/text/story/images/spine).")
+    print("  5. Unknown bundles are downloaded once for indexing; later runs can skip non-matching bundles.")
+    print("  6. Optionally exclude comma-separated keywords with the --except argument.")
+    print("  7. Start the download, then inspect the activity summary.")
     print()
     print("Optional converters:")
     print("  UnityPy       - Unity AssetBundle extraction (.unity3d)")
@@ -712,7 +781,13 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     settings = RuntimeSettings.load()
 
-    if args.explain or args.retry_failed or args.manifest is not None:
+    if (
+        args.explain
+        or args.retry_failed
+        or args.manifest is not None
+        or args.content_profile is not None
+        or args.skip_unindexed_content_bundles
+    ):
         code = _run_noninteractive(args, settings)
         sys.exit(code)
 

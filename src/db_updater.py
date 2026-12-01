@@ -1,0 +1,414 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import sqlite3
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable, Mapping
+from urllib.parse import quote, unquote
+from urllib.request import Request, urlopen
+
+from .metadata_catalog import validate_metadata_connection
+
+
+ROBONINON_DATABASE_URL = "https://roboninon.win/db/download"
+APP_ROOT = Path(__file__).resolve().parents[1]
+MASTER_DB_PATH = APP_ROOT / "master.db"
+USER_AGENT = "KyoukaAssetExplorer/1.1 (+https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta)"
+MIN_EXPECTED_TABLES = 50
+
+REQUIRED_TABLE_COLUMNS: dict[str, set[str]] = {
+    "unit_data": {"unit_id", "prefab_id", "prefab_id_battle", "motion_type"},
+    "unit_enemy_data": {"unit_id", "prefab_id", "motion_type"},
+}
+
+
+class DatabaseUpdateError(RuntimeError):
+    """Raised when the remote master database cannot be safely installed."""
+
+
+@dataclass(frozen=True)
+class RemoteDatabaseInfo:
+    url: str
+    filename: str = ""
+    version: str = ""
+    size_bytes: int = 0
+    etag: str = ""
+    last_modified: str = ""
+
+
+@dataclass(frozen=True)
+class DatabaseValidation:
+    valid: bool
+    message: str
+    table_count: int = 0
+
+
+def _header(headers: Mapping[str, str], name: str) -> str:
+    wanted = name.casefold()
+    for key, value in headers.items():
+        if str(key).casefold() == wanted:
+            return str(value)
+    return ""
+
+
+def parse_remote_database_info(
+    headers: Mapping[str, str],
+    url: str = ROBONINON_DATABASE_URL,
+) -> RemoteDatabaseInfo:
+    """Parse the versioned filename and transfer metadata from HTTP headers."""
+    disposition = _header(headers, "Content-Disposition")
+    filename = ""
+
+    # Support both ordinary filename= and RFC 5987 filename*= forms.
+    match = re.search(
+        r"""filename\*\s*=\s*(?:UTF-8''|utf-8'')?([^;]+)""",
+        disposition,
+        flags=re.IGNORECASE,
+    )
+    if match:
+        filename = unquote(match.group(1).strip().strip('"'))
+    else:
+        match = re.search(
+            r"""filename\s*=\s*("[^"]+"|[^;]+)""",
+            disposition,
+            flags=re.IGNORECASE,
+        )
+        if match:
+            filename = match.group(1).strip().strip('"')
+
+    version_match = re.search(r"(?<!\d)(\d{8})(?!\d)", filename)
+    length = _header(headers, "Content-Length")
+    try:
+        size_bytes = max(0, int(length)) if length else 0
+    except ValueError:
+        size_bytes = 0
+
+    return RemoteDatabaseInfo(
+        url=url,
+        filename=filename,
+        version=version_match.group(1) if version_match else "",
+        size_bytes=size_bytes,
+        etag=_header(headers, "ETag"),
+        last_modified=_header(headers, "Last-Modified"),
+    )
+
+
+class DatabaseUpdater:
+    """Fetch, validate, and atomically activate Robo Ninon's deobfuscated master.db."""
+
+    def __init__(
+        self,
+        db_path: Path | str = MASTER_DB_PATH,
+        *,
+        remote_url: str = ROBONINON_DATABASE_URL,
+        timeout: int = 30,
+    ) -> None:
+        self.db_path = Path(db_path).expanduser().resolve()
+        self.remote_url = remote_url
+        self.timeout = max(5, int(timeout))
+        self.meta_path = self.db_path.with_name(self.db_path.name + ".meta.json")
+        self.backup_path = self.db_path.with_name(self.db_path.name + ".bak")
+
+    def _log(
+        self,
+        callback: Callable[[str, str], None] | None,
+        level: str,
+        message: str,
+    ) -> None:
+        if callback:
+            callback(level, message)
+        else:
+            print(f"[{level.upper()}] {message}")
+
+    @staticmethod
+    def validate_database_file(path: Path | str) -> DatabaseValidation:
+        """Check SQLite integrity, expected table coverage, and Spine-required columns."""
+        db_path = Path(path)
+        if not db_path.is_file():
+            return DatabaseValidation(False, "Database file does not exist.")
+        try:
+            if db_path.stat().st_size < 100:
+                return DatabaseValidation(False, "Database file is unexpectedly small.")
+            with db_path.open("rb") as stream:
+                if stream.read(16) != b"SQLite format 3\x00":
+                    return DatabaseValidation(False, "File is not a SQLite 3 database.")
+
+            # URI mode prevents this validation pass from modifying the database.
+            uri_path = quote(db_path.resolve().as_posix(), safe="/:")
+            conn = sqlite3.connect(f"file:{uri_path}?mode=ro", uri=True)
+            try:
+                result = conn.execute("PRAGMA quick_check").fetchone()
+                if not result or str(result[0]).casefold() != "ok":
+                    return DatabaseValidation(
+                        False, f"SQLite quick_check failed: {result!r}"
+                    )
+
+                table_rows = conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                ).fetchall()
+                table_names = {str(row[0]) for row in table_rows}
+                table_count = len(table_names)
+                if table_count < MIN_EXPECTED_TABLES:
+                    return DatabaseValidation(
+                        False,
+                        f"Only {table_count} tables found; expected at least "
+                        f"{MIN_EXPECTED_TABLES} for a full deobfuscated database.",
+                        table_count,
+                    )
+
+                for table_name, required_columns in REQUIRED_TABLE_COLUMNS.items():
+                    if table_name not in table_names:
+                        return DatabaseValidation(
+                            False, f"Required table '{table_name}' is missing.", table_count
+                        )
+                    actual_columns = {
+                        str(row[1])
+                        for row in conn.execute(f'PRAGMA table_info("{table_name}")')
+                    }
+                    missing = sorted(required_columns - actual_columns)
+                    if missing:
+                        return DatabaseValidation(
+                            False,
+                            f"Table '{table_name}' is missing required columns: "
+                            + ", ".join(missing),
+                            table_count,
+                        )
+
+                metadata_ok, metadata_message = validate_metadata_connection(conn)
+                if not metadata_ok:
+                    return DatabaseValidation(
+                        False, metadata_message, table_count
+                    )
+                return DatabaseValidation(
+                    True,
+                    f"SQLite quick_check passed; {table_count} tables, Spine dependencies, "
+                    f"and core metadata coverage verified. {metadata_message}",
+                    table_count,
+                )
+            finally:
+                conn.close()
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            return DatabaseValidation(False, f"SQLite validation failed: {exc}")
+
+    def get_local_metadata(self) -> dict[str, object]:
+        if not self.db_path.is_file():
+            return {}
+        try:
+            raw = json.loads(self.meta_path.read_text(encoding="utf-8"))
+            return raw if isinstance(raw, dict) else {}
+        except (OSError, json.JSONDecodeError):
+            return {}
+
+    def inspect_remote(self) -> RemoteDatabaseInfo:
+        request = Request(
+            self.remote_url,
+            headers={"User-Agent": USER_AGENT},
+            method="HEAD",
+        )
+        try:
+            with urlopen(request, timeout=self.timeout) as response:
+                info = parse_remote_database_info(response.headers, self.remote_url)
+        except Exception as exc:
+            raise DatabaseUpdateError(
+                f"Unable to check the Robo Ninon database endpoint: {exc}"
+            ) from exc
+        if not info.filename and not info.version and not info.etag and not info.size_bytes:
+            raise DatabaseUpdateError(
+                "The database server returned no usable version or file metadata."
+            )
+        return info
+
+    def _needs_update(
+        self,
+        remote: RemoteDatabaseInfo,
+        local_validation: DatabaseValidation,
+    ) -> bool:
+        if not local_validation.valid:
+            return True
+        metadata = self.get_local_metadata()
+        local_version = str(metadata.get("version") or "")
+        local_etag = str(metadata.get("etag") or "")
+        local_size = self.db_path.stat().st_size
+
+        if remote.version and not local_version:
+            return True
+        if remote.version and local_version and remote.version != local_version:
+            return True
+        if remote.etag and local_etag and remote.etag != local_etag:
+            return True
+        if remote.size_bytes and remote.size_bytes != local_size:
+            return True
+        if remote.version and local_version:
+            return False
+        # A valid but untracked legacy DB should be refreshed once from Robo Ninon.
+        return not metadata
+
+    def ensure_latest(
+        self,
+        *,
+        on_log: Callable[[str, str], None] | None = None,
+        legacy_candidates: tuple[Path | str, ...] = (),
+        force: bool = False,
+    ) -> Path:
+        """
+        Ensure an up-to-date database is available.
+
+        Valid legacy copies are adopted only as an offline fallback; when the
+        endpoint is reachable, an untracked copy is refreshed and versioned.
+        """
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+
+        if not self.db_path.is_file():
+            for candidate in legacy_candidates:
+                legacy_path = Path(candidate).expanduser()
+                if legacy_path.resolve() == self.db_path or not legacy_path.is_file():
+                    continue
+                validation = self.validate_database_file(legacy_path)
+                if validation.valid:
+                    shutil.copy2(legacy_path, self.db_path)
+                    self._log(
+                        on_log,
+                        "info",
+                        f"Adopted existing valid master.db from {legacy_path}.",
+                    )
+                    break
+
+        local_validation = self.validate_database_file(self.db_path)
+        try:
+            remote = self.inspect_remote()
+        except DatabaseUpdateError as exc:
+            if local_validation.valid:
+                self._log(
+                    on_log,
+                    "warn",
+                    f"Robo Ninon could not be checked; using the validated local database. {exc}",
+                )
+                return self.db_path
+            raise DatabaseUpdateError(
+                f"No valid local master.db is available and the remote source is unreachable. {exc}"
+            ) from exc
+
+        if not force and not self._needs_update(remote, local_validation):
+            self._log(
+                on_log,
+                "info",
+                f"master.db is current (version {remote.version or 'unknown'}; "
+                f"{local_validation.table_count} tables).",
+            )
+            return self.db_path
+
+        reason = (
+            "installing the initial database"
+            if not local_validation.valid
+            else f"updating to version {remote.version or 'latest'}"
+        )
+        self._log(
+            on_log,
+            "info",
+            f"Downloading Robo Ninon master.db ({reason})...",
+        )
+        self.download_and_install(remote, on_log=on_log)
+        return self.db_path
+
+    def download_and_install(
+        self,
+        remote: RemoteDatabaseInfo | None = None,
+        *,
+        on_log: Callable[[str, str], None] | None = None,
+    ) -> Path:
+        remote = remote or self.inspect_remote()
+        temporary = self.db_path.with_name(self.db_path.name + ".downloading")
+        temporary.unlink(missing_ok=True)
+        digest = hashlib.sha256()
+        downloaded = 0
+        headers: Mapping[str, str] = {}
+
+        request = Request(
+            remote.url,
+            headers={"User-Agent": USER_AGENT},
+            method="GET",
+        )
+        try:
+            with urlopen(request, timeout=self.timeout) as response:
+                headers = response.headers
+                response_info = parse_remote_database_info(headers, remote.url)
+                with temporary.open("wb") as output:
+                    while True:
+                        chunk = response.read(256 * 1024)
+                        if not chunk:
+                            break
+                        output.write(chunk)
+                        digest.update(chunk)
+                        downloaded += len(chunk)
+
+            expected_size = remote.size_bytes or response_info.size_bytes
+            if expected_size and downloaded != expected_size:
+                raise DatabaseUpdateError(
+                    f"Incomplete database download: expected {expected_size:,} bytes, "
+                    f"received {downloaded:,} bytes."
+                )
+
+            validation = self.validate_database_file(temporary)
+            if not validation.valid:
+                raise DatabaseUpdateError(
+                    f"Downloaded master.db failed validation: {validation.message}"
+                )
+
+            # Keep the old, known-good database before atomic activation.
+            if self.db_path.is_file():
+                shutil.copy2(self.db_path, self.backup_path)
+            os.replace(temporary, self.db_path)
+
+            effective_info = response_info
+            if not effective_info.version and remote.version:
+                effective_info = RemoteDatabaseInfo(
+                    url=remote.url,
+                    filename=remote.filename,
+                    version=remote.version,
+                    size_bytes=remote.size_bytes or downloaded,
+                    etag=remote.etag,
+                    last_modified=remote.last_modified,
+                )
+            metadata = {
+                "source": "Robo Ninon",
+                "source_url": self.remote_url,
+                "download_url": effective_info.url,
+                "filename": effective_info.filename,
+                "version": effective_info.version,
+                "size_bytes": downloaded,
+                "etag": effective_info.etag or remote.etag,
+                "last_modified": effective_info.last_modified or remote.last_modified,
+                "sha256": digest.hexdigest(),
+                "table_count": validation.table_count,
+                "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            }
+            meta_temp = self.meta_path.with_name(self.meta_path.name + ".tmp")
+            try:
+                meta_temp.write_text(
+                    json.dumps(metadata, indent=2, ensure_ascii=False),
+                    encoding="utf-8",
+                )
+                os.replace(meta_temp, self.meta_path)
+            finally:
+                meta_temp.unlink(missing_ok=True)
+
+            self._log(
+                on_log,
+                "success",
+                f"Installed Robo Ninon master.db version "
+                f"{effective_info.version or 'unknown'} "
+                f"({validation.table_count} tables, {downloaded:,} bytes).",
+            )
+            return self.db_path
+        except DatabaseUpdateError:
+            raise
+        except Exception as exc:
+            raise DatabaseUpdateError(f"Could not download/install master.db: {exc}") from exc
+        finally:
+            temporary.unlink(missing_ok=True)

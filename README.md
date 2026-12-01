@@ -62,21 +62,113 @@ python kyouka_asset_explorer.py --help
 | **Spine .skel Builder** | Downloads shared and unit-specific Spine dependencies, then assembles a .skel file from a Unit ID. |
 | **Settings** | Controls the output folder, existing-file policy, conversion options, image format, parallel workers, timeouts, retry count, TruthVersion, and external converter paths. |
 
-### Recommended download workflow
+### Download filter meanings
 
-1. Select a preset or enter custom manifest, bundle, and file filters.
-2. Select the existing-file policy and conversion options.
-3. Click **Preview Targets** and review the manifest count, matching file count, and estimated size.
-4. Start the download only after checking the preview.
-5. Review the activity log and retry any recorded failures when needed.
+The three positive filters are **not interchangeable**:
 
-The **Except** field accepts comma-separated plain-text keywords. A downloadable target is skipped when its filename contains any listed keyword; matching is case-insensitive, and keywords are not regular expressions. Preview reports how many targets were excluded.
+| Field | What it selects | When it applies |
+| :--- | :--- | :--- |
+| **Manifest Filter** | CDN index names, such as `movie2manifest`, `soundmanifest`, or `storydata2_assetmanifest`. | First: chooses which manifest list is read. |
+| **AssetBundle Filter** | `.unity3d` AssetBundle filenames from asset manifests. | Before download: narrows which bundles are downloaded. It is not used by the sound or movie manifests. |
+| **File Filter** | For asset manifests, Unity object names inside each bundle. For sound/movie manifests, downloadable `.awb`/`.usm` target filenames. | After bundle download for Unity objects; before download for audio/video files. |
+| **Except** | Comma-separated filename keywords to skip. | Before download: a target is skipped if its filename contains any keyword. |
 
-For AssetBundles, exclusion is checked against the bundle filename before download. Objects stored *inside* a Unity AssetBundle are not separate CDN downloads, so their internal names cannot prevent the containing bundle from being downloaded; use **File Filter** to limit which objects are extracted after download.
+For example, to download videos, choose **Video Cutscene / Union Burst**. It selects the exact `movie2manifest` index. Leave File Filter empty for all listed videos, or enter a filename pattern to narrow the `.usm` targets. The application always supports downloading raw `.usm` files; converting them to `.mp4` is optional and requires conversion to be enabled and UsmToolkit configured. A missing converter must not be confused with a failed raw download.
+
+For Unity AssetBundles, **File Filter does not reduce network downloads**. It limits which objects are extracted after a selected `.unity3d` bundle has been downloaded. Use **AssetBundle Filter** when you need fewer bundle downloads.
+### Content-aware `.unity3d` filtering
+
+A `.unity3d` extension identifies a Unity AssetBundle container; it does not tell the application whether that container holds labels, story scripts, images, or Spine data. The **Content Inside .unity3d Bundles** selector inspects supported Unity objects and offers these profiles:
+
+| Profile | Bundles included when they contain |
+| :--- | :--- |
+| **All supported content** | At least one supported object |
+| **Text + Story (no images / Spine)** | An ordinary TextAsset or a recognized Storydata TextAsset |
+| **Storydata only** | A Storydata TextAsset |
+| **TextAssets only (no Story / Spine)** | An ordinary TextAsset |
+| **Images only** | A Texture2D or Sprite |
+| **Spine .cysp only** | A TextAsset whose internal name identifies a `.cysp` file |
+
+**First use versus later runs matters:**
+
+- A bundle with no content-index entry is *unknown*. In normal mode, the first run downloads that bundle once, inspects its internal objects with UnityPy, stores the result in `.kyouka_bundle_index.json` in the selected output directory, and then keeps or removes the newly downloaded bundle according to the selected profile.
+- Later previews use the hash-and-size keyed index to exclude known non-matching bundles **before download**. If the CDN hash or size changes, the old entry is not trusted.
+- **Strict cache-only** skips unknown bundles without downloading them. This can miss new content, so use it only when you prefer not to fetch unindexed bundles.
+- A mixed bundle is still one indivisible `.unity3d` download. For example, if a bundle contains both a label TextAsset and a background texture, selecting Text + Story still downloads the complete container on first use, but only the matching text/story objects are extracted when conversion is enabled. The texture bytes are not downloaded separately because they are inside that same bundle.
+- If an existing local bundle has a size different from the current manifest, its contents are not indexed under the new hash. Refresh it with **Skip** (which redownloads size-mismatched files) or **Redownload** rather than relying on **Skip any** for content indexing.
+
+The current Unity extractor recognizes `TextAsset`, `Texture2D`, and `Sprite` objects. Storydata TextAssets are deserialized to JSON; ordinary TextAssets are saved as text; `.cysp` TextAssets are handled by the separate Spine option. This is not yet a general Unity serialized-object text extractor: `MonoBehaviour` and `ScriptableObject` objects are not currently parsed as label sources. The content scan counts those two types as **unparsed script candidates** and conservatively keeps their bundles in text/story profiles, with a warning. Their objects are not extracted yet; this avoids deleting a bundle that may contain labels/story data the current parser cannot read.
+
+The GUI offers the selector and strict-cache checkbox on the Download tab. The CLI accepts `--content-profile all|text_story|story|text|images|spine` and `--skip-unindexed-content-bundles`.
+
+The **Except** field accepts comma-separated plain-text keywords. Matching is case-insensitive; keywords are not regular expressions. Preview reports how many downloadable targets were excluded.
 
 An empty positive filter can match a very large portion of the game CDN. Always preview broad searches before downloading.
 
 ---
+
+## Master DB Metadata Explorer
+
+The **Master DB Metadata** tab reads metadata from the validated Robo Ninon `master.db`. It is separate from CDN manifest parsing: a DB row may describe a character, story, skill, or dialogue, while its related downloadable content may still live in a Unity AssetBundle or sound manifest.
+
+### Metadata categories
+
+| Category | Database tables |
+| :--- | :--- |
+| Homescreen dialogue | `unit_comments` |
+| Unit skills | `unit_skill_data`, `skill_data`, `skill_action`, and optional `unit_skill_data_rf` level replacements |
+| Guildhouse chibi chirps | `room_unit_comments` (singular `room_unit_comment` alias also checked) |
+| Unit descriptions | `unit_data` |
+| Voice group labels | `voice_group`, `voice_group_chara` |
+| Monster descriptions | `unit_enemy_data`, `enemy_comment_override` |
+| Character / main / guild / special / anniversary stories | `story_detail` |
+| Legacy event stories | `event_story_detail` |
+| Event stories from the newer 7th-anniversary data model | `seven_story_data` |
+| Dear / intimacy stories | `dear_story_detail` |
+| Luna Tower stories | `tower_story_detail` |
+| Caravan / event navigation comments | `caravan_navi_comment`, `event_navi_comment`, `seven_navi_comment`, and the additional `*_navi_comment` tables discovered in the active DB |
+| Detected comment/text fields | Dynamic scan of all tables for comment/description/dialogue/text-like column names |
+| Additional dialogue / message sources | `login_bonus_message_data`, `hatsune_diary_script`, plus other discovered text-bearing tables |
+
+**Unit skill parsing** is relational rather than a flat text search. Search by Unit ID/name, skill ID/name, or an action ID/description. The explorer follows `unit_data.unit_id` → `unit_skill_data` slot (for example `union_burst`, `main_skill_1`, `ex_skill_1`) → `skill_data.skill_id` → each non-zero `action_N` / `depend_action_N` reference in `skill_action`. It shows English/Japanese skill names and descriptions, cast time, every linked action, the raw `action_value_1..7` parameters, action type/details, target fields, and `level_up_disp`.
+
+The **Skill Level** control (1–999) previews only formula patterns currently verified against the supplied database. For `skill_action.action_type=1` damage rows with a supported class ID and a `{0}` description placeholder, it shows `action_value_1 + action_value_2 × Skill Lv + action_value_3 × Physical/Magic ATK`; the attack stat is left as a variable because the actual character stats, defense, critical state, and battle modifiers are not all part of that skill row. For observed `action_type=10` regular stat effects and `action_type=90` start-of-battle stat effects with the supported parameter signature, it evaluates `action_value_2 + action_value_3 × Skill Lv` and substitutes the result into the Japanese description. As an example from the supplied Hiyori data, the normal Union Burst damage action uses `30 + 30 × Skill Lv + 2.4 × Physical ATK`; the `Kitty Combo` buff uses `30 + 30 × Skill Lv`; and the EX skill buff uses `15 + 15 × Skill Lv`. At selected Skill Lv 10 these yield a 330 damage coefficient before ATK scaling, a 330-point stat effect, and a 165-point start-of-battle stat effect respectively. These are previews of the DB parameters, not a full battle simulator. Other action types (the DB contains over 100 distinct action types) are deliberately shown with their original raw fields and an explicit “formula not mapped” note; the viewer never applies a guessed formula to them.
+
+The supplied database has 2,782 unit-to-skill slot rows, 8,192 skill definitions, 24,925 skill-action rows, and 72 level-based replacement rows in `unit_skill_data_rf`. The Hiyori example confirms the actual links and parameter values against the real `unit_data`, `unit_skill_data`, `skill_data`, and `skill_action` tables.
+
+The optional `unit_skill_data_rf` relation is checked for level-based skill replacement. If the selected Skill Level reaches a row's `min_lv` (and does not exceed a non-negative `max_lv`), the viewer follows `rf_skill_id` and displays the active replacement skill. This matters because Cygames has announced level-threshold changes to skill effects and descriptions, including changes at skill Lv 261+ and 301+ ([official 2022 notice](https://priconne-redive.jp/news/20200/), [official 2023 notice](https://priconne-redive.jp/news/25235/)). Those notices also state that description wording can switch at specified levels, so formulas must not be extrapolated blindly.
+
+**Comments & dialogues** searches the known comment-bearing families, including the generic and event-specific navigation-comment tables. It also covers `unit_data.comment`, `enemy_comment_override.comment`, login-bonus messages, and Hatsune diary script text. Voice group names are searchable separately through **Voice group labels**. The additional **Detected comment/text fields** category dynamically selects tables with text-affinity columns named like `comment`, `description`, `dialog`, `message`, `text`, `line`, `script`, or `detail`, so uncurated tables can also be searched. **Find Comment Fields** reports those candidate columns and counts non-empty rows across the database; numeric IDs and other non-text fields are excluded from this inventory. Text search inspects every non-BLOB column in each selected table, rather than assuming all text is stored in a column named `description`. For example, monster text is stored in `unit_enemy_data.comment`, homescreen text in `unit_comments.description`, and skill actions use `skill_action.description` / `level_up_disp`.
+
+### Story ID routing
+
+The first digit is a discovery hint, not proof that a CDN file exists:
+
+| Prefix | Meaning | Metadata source |
+| :---: | :--- | :--- |
+| 0 | System / other | Check all story metadata tables |
+| 1 | Character story | `story_detail` |
+| 2 | Main story | `story_detail` |
+| 3 | Guild story | `story_detail` |
+| 4 | Special (Guild / Arena / Dungeon / April Fool) | `story_detail` |
+| 5 | Event story | `event_story_detail` and `seven_story_data` |
+| 6 | Dear / intimacy story | `dear_story_detail` |
+| 7 | Luna Tower | `tower_story_detail` |
+| 9 | Anniversary / raid | `story_detail` |
+
+Each story table is searched by its actual `story_id` column. The explorer returns the database row; it does not assume an asset filename or queue a CDN download unless a separate, verified manifest mapping is available.
+
+**Verified character-story example: `1001012`.** The supplied real bundle is named `1001012.unity3d` and contains a `TextAsset` named `storydata_1001012`. In the supplied `PriconneMasterDatabase_10071800.db`, the matching `story_detail` row has `story_group_id=1001`, `love_level=12`, `requirement_id=100101`, and `pre_story_id=1001011`. The related `unit_data` row resolves `unit_id=100101` to Hiyori (`ヒヨリ`), and `chara_story_status` has `chara_id_1=1001` plus the localized unlock name.
+
+For this verified prefix-1, seven-digit character-story format, the ID can therefore be displayed as `1 | 001 | 012`: prefix `1` is the Character Story category; prefix plus the next three digits yields the database `story_group_id=1001` (also matched by `chara_id_1)); the final three digits yield `love_level=12`. The actual character Unit ID is `requirement_id=100101`, not the three-digit segment `001`. The explorer verifies these segments against the row before labeling the layout as verified. Do not generalize this exact slicing to other story prefixes or database releases without matching their own schema fields.
+
+### Integrity and coverage audit
+
+The database updater checks SQLite `quick_check`, table count, Spine-required columns, and the required metadata families above before replacing the active database. In the GUI, **Audit Expected Tables** reports the actual table name, row count, columns, and missing fields for each category. **All DB Tables** lists the database's complete actual table inventory, including tables outside the curated search categories.
+
+`unit_skill_data`, `skill_action`, and `seven_navi_comment` were verified in the supplied `PriconneMasterDatabase_10071800.db` and are now required by the updater's schema gate, including their key text/ID columns. The `unit_skill_data_rf` table is exposed as an optional release-specific mapping and is not required for older database releases. A green core audit means the listed required categories are present and structurally usable. It does **not** mean every one of the database's hundreds of tables has a dedicated curated category; the dynamic text-field discovery and full table inventory expose additional tables.
+
+The complete search and audit run in a background worker to keep the GUI responsive. Results show their source table and complete row values, so column provenance remains visible. Automatic field discovery is heuristic and name-based: it helps surface uncurated candidates, but does not prove that every candidate contains player-facing dialogue or guarantee that a field with an unusual name is found. The All DB Tables inventory remains the authoritative view of the actual schema.
 
 ## Conversion Tools
 
@@ -172,10 +264,20 @@ New settings are saved to `kyouka_config.json` beside the application source, in
 
 For compatibility, an existing `pae_config.json` is read when `kyouka_config.json` does not yet exist. Older configuration files found in the launcher's current working directory are also read as a migration fallback. Saving settings creates or updates the application-side `kyouka_config.json`; the legacy file is left untouched.
 
+### Game master database
+
+The Spine Builder uses the deobfuscated game database from [Robo Ninon](https://roboninon.win/db/download), rather than the older static database mirror. When the Spine Builder first needs the database, the application checks the endpoint's HTTP metadata, reads the database version from its filename (for example, `PriconneMasterDatabase_10071800.db`), and downloads a newer version when necessary.
+
+The database is stored as `master.db` beside the application source, not in the selected asset output directory. Downloads are staged and checked with SQLite `PRAGMA quick_check`, a minimum table-count check, and required `unit_data` / `unit_enemy_data` columns before activation. A previous database is preserved as `master.db.bak`; version, ETag, size, table count, and SHA-256 are recorded in `master.db.meta.json`. If the remote endpoint is unavailable, a valid local database can still be used. A valid legacy copy in the previous output folder or launch folder is adopted as an offline fallback and refreshed when the endpoint is reachable.
+
+**Current feature scope:** the existing .skel builder reads `unit_data` and `unit_enemy_data` to resolve unit prefab and motion data. The full deobfuscated SQLite database is retained locally, but the application does not yet provide a general browser/search interface for every database table.
+
 Other runtime files include:
 
 - failed_tasks.json — retry records for failed downloads.
-- master.db — data used by the Spine builder.
+- master.db — validated deobfuscated game database used by the Spine builder.
+- master.db.meta.json — source/version and integrity metadata for the local DB.
+- master.db.bak — previous DB preserved before a successful replacement.
 - kyouka_log.txt — an activity log when exported from the GUI.
 
 ---

@@ -8,6 +8,8 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
+from .bundle_content_index import BundleContentProfile
+
 try:
     import UnityPy.config  # type: ignore[import]
 
@@ -80,6 +82,12 @@ class RuntimeSettings:
     convert_images: bool = True
     convert_text: bool = True
     convert_storydata: bool = True
+    convert_spine: bool = False
+
+    # Optional object-aware AssetBundle selection. Unknown bundles can be scanned
+    # once and indexed, or skipped in strict cached-only mode.
+    asset_content_profile: str = BundleContentProfile.ALL.value
+    skip_unindexed_content_bundles: bool = False
     convert_audio: bool = False
     convert_video: bool = False
     image_format: str = ".png"
@@ -113,7 +121,7 @@ class RuntimeSettings:
     @property
     def should_extract_unity(self) -> bool:
         return self.enable_convert and (
-            self.convert_images or self.convert_text or self.convert_storydata
+            self.convert_images or self.convert_text or self.convert_storydata or self.convert_spine
         )
 
     @property
@@ -201,6 +209,8 @@ class RuntimeSettings:
             settings.connect_timeout = max(3, int(settings.connect_timeout))
             settings.read_timeout = max(5, int(settings.read_timeout))
             settings.max_retries = max(0, min(10, int(settings.max_retries)))
+            if settings.asset_content_profile not in BundleContentProfile.choices():
+                settings.asset_content_profile = BundleContentProfile.ALL.value
             settings.converter_timeout = max(10, int(settings.converter_timeout))
             if settings.image_format and not settings.image_format.startswith("."):
                 settings.image_format = "." + settings.image_format
@@ -217,6 +227,7 @@ class RuntimeSettings:
             convert_images=True,
             convert_text=True,
             convert_storydata=True,
+            convert_spine=True,
             convert_audio=True,
             convert_video=True,
             image_format=Config.image_format,

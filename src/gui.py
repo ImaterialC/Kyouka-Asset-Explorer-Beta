@@ -10,6 +10,7 @@ extra GUI dependencies, while remaining non-blocking via background worker threa
 
 from __future__ import annotations
 
+import json
 import os
 import queue
 import subprocess
@@ -26,6 +27,7 @@ from typing import Any, Callable
 from . import __version__, version_finder
 from assets import KyoukaSplashScreen, SupportAuthorDialog, apply_window_icon
 from .cli import PRESETS, _format_bytes
+from .bundle_content_index import BundleContentProfile
 from .config import (
     APP_ROOT,
     Config,
@@ -40,6 +42,12 @@ from .dataminer import (
     Dataminer,
     DatamineSummary,
 )
+from .metadata_catalog import (
+    CATEGORY_TABLES,
+    MetadataAudit,
+    MetadataSearchResult,
+    MetadataCatalog,
+)
 from .files.file_container import compile_filter, parse_exclude_terms
 from .glossary import (
     ASSET_GLOSSARY,
@@ -50,6 +58,29 @@ from .glossary import (
 )
 
 # Kyouka-inspired palette: lavender, ice blue, deep navy, and soft gold.
+def describe_filter_scope(manifest_filter: str) -> str:
+    """Explain how File Filter behaves for the currently selected CDN manifest."""
+    selected = (manifest_filter or "").casefold()
+    if "movie" in selected:
+        return (
+            "VIDEO MODE — File Filter matches .usm target filenames BEFORE download. "
+            "Leave it empty to download every video in movie2manifest. AssetBundle Filter is not used here. "
+            "Raw .usm downloads do not need UsmToolkit; converting to .mp4 requires conversion to be enabled "
+            "and UsmToolkit to be configured."
+        )
+    if "sound" in selected:
+        return (
+            "AUDIO MODE — File Filter matches .awb target filenames BEFORE download. "
+            "Leave it empty to download every sound entry. AssetBundle Filter is not used "
+            "by soundmanifest."
+        )
+    return (
+        "ASSET MODE — AssetBundle Filter selects .unity3d files BEFORE download. "
+        "File Filter selects Unity object names INSIDE each downloaded bundle, so it only "
+        "limits extraction and does not reduce the number of .unity3d downloads."
+    )
+
+
 COLORS = {
     "bg": "#F6F3FB",
     "surface": "#FFFFFF",
@@ -102,7 +133,7 @@ class KyoukaAssetExplorerApp:
         self._worker_thread: threading.Thread | None = None
         self._busy: bool = False
         self._last_preview: DataminePreview | None = None
-        self._last_preview_key: tuple[str, str, str, bool, str] | None = None
+        self._last_preview_key: tuple[Any, ...] | None = None
         self._loaded_manifests: list[Any] = []
         self._local_paths: list[Path] = []
         self._support_dialog: SupportAuthorDialog | None = None
@@ -224,9 +255,9 @@ class KyoukaAssetExplorerApp:
         sections = (
             (
                 "1. Download & Presets",
-                "Choose a ready-made asset category or enter custom manifest, bundle, and file filters. "
+                "Choose a category, then use Manifest Filter to select a CDN index, AssetBundle Filter to select .unity3d downloads, and File Filter to select inner objects or media targets. "
                 "Use Preview Targets first to estimate the number of matching files and total download size. "
-                "Review the preview before starting broad downloads. Use the Except field for comma-separated keywords; any matching downloadable filename is skipped (case-insensitive).",
+                "Review the preview before starting broad downloads. Except is a separate pre-download exclusion for comma-separated filename keywords.",
             ),
             (
                 "2. CDN Manifest Browser",
@@ -254,7 +285,15 @@ class KyoukaAssetExplorerApp:
                 "then assemble the .skel file.",
             ),
             (
-                "7. Settings",
+                "7. Master DB Metadata",
+                "Search homescreen dialogue, unit skills/actions, Guildhouse chirps, unit/monster "
+                "descriptions, story metadata, and discovered event/navigation comments. The audit "
+                "checks required metadata families including skill_action and seven_navi_comment. "
+                "Find Comment Fields discovers text comment/dialogue columns across the full schema; "
+                "All DB Tables lists every actual SQLite table. Prefix 5 checks both event-story tables.",
+            ),
+            (
+                "8. Settings",
                 "Choose the output directory, existing-file policy, conversion formats, worker count, "
                 "timeouts, retry limit, TruthVersion, and optional external converter paths.",
             ),
@@ -645,6 +684,7 @@ class KyoukaAssetExplorerApp:
         self._build_tab_retry()
         self._build_tab_spine()
         self._build_tab_settings()
+        self._build_tab_metadata()
 
         # Bottom Activity & Log Dock
         dock = ttk.Frame(paned, style="Card.TFrame", padding=10)
@@ -782,30 +822,138 @@ class KyoukaAssetExplorerApp:
         self.manifest_filter_var = tk.StringVar(value="story")
         self.bundle_filter_var = tk.StringVar(value="storydata")
         self.file_filter_var = tk.StringVar(value="")
-        self.extra_filter_var = tk.StringVar(value="")
         self.except_filter_var = tk.StringVar(value="")
         self.literal_search_var = tk.BooleanVar(value=False)
+        self.filter_scope_var = tk.StringVar(
+            value=describe_filter_scope(self.manifest_filter_var.get())
+        )
 
         rows = [
-            ("Manifest Filter:", self.manifest_filter_var, "Examples: story, bg, hatsune, sound, movie"),
-            ("AssetBundle Filter:", self.bundle_filter_var, "Examples: storydata, still, 1001"),
-            ("File Filter:", self.file_filter_var, "Examples: vo_, bgm_, cysp (optional)"),
-            ("ID / Extra:", self.extra_filter_var, "Optional: character ID (1001) or story ID"),
-            ("Except:", self.except_filter_var, "Comma-separated keywords; matching filenames are skipped"),
+            (
+                "1. Manifest Filter",
+                self.manifest_filter_var,
+                "Chooses which CDN manifest list to read (e.g. movie2manifest, soundmanifest).",
+            ),
+            (
+                "2. AssetBundle Filter",
+                self.bundle_filter_var,
+                "Filters .unity3d bundle filenames before download; only applies to asset manifests.",
+            ),
+            (
+                "3. File Filter",
+                self.file_filter_var,
+                "Context-sensitive: see the explanation below.",
+            ),
         ]
         for r_idx, (label, var, hint) in enumerate(rows):
-            ttk.Label(filter_box, text=label, style="Card.TLabel").grid(
-                row=r_idx, column=0, sticky="w", pady=3, padx=(0, 8)
+            ttk.Label(filter_box, text=label, style="Section.TLabel").grid(
+                row=r_idx, column=0, sticky="w", pady=5, padx=(0, 8)
             )
             entry = ttk.Entry(filter_box, textvariable=var)
-            entry.grid(row=r_idx, column=1, sticky="ew", pady=3)
-            ttk.Label(filter_box, text=hint, style="Muted.TLabel").grid(
-                row=r_idx, column=2, sticky="w", padx=(8, 0)
-            )
+            entry.grid(row=r_idx, column=1, sticky="ew", pady=5)
+            ttk.Label(
+                filter_box,
+                text=hint,
+                style="Muted.TLabel",
+                wraplength=360,
+                justify="left",
+            ).grid(row=r_idx, column=2, sticky="w", padx=(8, 0))
             var.trace_add("write", lambda *_: self._validate_filters_live())
 
+        self.manifest_filter_var.trace_add(
+            "write", lambda *_: self._update_filter_scope_hint()
+        )
+        ttk.Label(
+            filter_box,
+            textvariable=self.filter_scope_var,
+            style="Muted.TLabel",
+            wraplength=620,
+            justify="left",
+        ).grid(row=3, column=0, columnspan=3, sticky="ew", pady=(5, 8))
+
+        # A .unity3d extension identifies a container, not its internal content.
+        content_box = ttk.LabelFrame(
+            filter_box,
+            text="4. Content Inside .unity3d Bundles",
+            padding=(8, 5),
+        )
+        content_box.grid(row=4, column=0, columnspan=3, sticky="ew", pady=(2, 5))
+        content_box.columnconfigure(1, weight=1)
+
+        self.asset_content_profile_var = tk.StringVar()
+        self.asset_content_profile_options = {
+            BundleContentProfile.label(profile): profile
+            for profile in BundleContentProfile.choices()
+        }
+        ttk.Label(
+            content_box,
+            text="Include bundles containing:",
+            style="Card.TLabel",
+        ).grid(row=0, column=0, sticky="w", padx=(0, 8))
+        self.asset_content_profile_combo = ttk.Combobox(
+            content_box,
+            textvariable=self.asset_content_profile_var,
+            state="readonly",
+            values=list(self.asset_content_profile_options),
+            width=38,
+        )
+        self.asset_content_profile_combo.grid(
+            row=0, column=1, sticky="ew", padx=(0, 8)
+        )
+        self.asset_content_profile_combo.bind(
+            "<<ComboboxSelected>>", self._on_asset_content_profile_changed
+        )
+
+        self.skip_unindexed_content_var = tk.BooleanVar(value=False)
+        self.skip_unindexed_content_check = ttk.Checkbutton(
+            content_box,
+            text="Strict cache-only: skip bundles not indexed yet (can miss new text)",
+            variable=self.skip_unindexed_content_var,
+            command=self._on_asset_content_profile_changed,
+        )
+        self.skip_unindexed_content_check.grid(
+            row=1, column=0, columnspan=2, sticky="w", pady=(5, 0)
+        )
+        ttk.Label(
+            content_box,
+            text=(
+                "First use downloads unknown bundles once to inspect them. Later runs can skip "
+                "known non-matching bundles. A mixed bundle is still downloaded as one file; "
+                "when conversion is enabled, only supported matching objects are extracted. "
+                "Bundles with unparsed MonoBehaviour/ScriptableObject candidates are kept safely, "
+                "but those objects are not extracted yet. A mixed bundle is never split into separate downloads."
+            ),
+            style="Muted.TLabel",
+            wraplength=620,
+            justify="left",
+        ).grid(row=2, column=0, columnspan=2, sticky="w", pady=(4, 0))
+
+        except_box = ttk.LabelFrame(
+            filter_box,
+            text="5. Except — Exclude Download Targets",
+            padding=(8, 5),
+        )
+        except_box.grid(row=5, column=0, columnspan=3, sticky="ew", pady=(2, 4))
+        except_box.columnconfigure(1, weight=1)
+        ttk.Label(
+            except_box,
+            text="Skip names containing any keyword:",
+            style="Card.TLabel",
+        ).grid(row=0, column=0, sticky="w", padx=(0, 8))
+        ttk.Entry(except_box, textvariable=self.except_filter_var).grid(
+            row=0, column=1, sticky="ew"
+        )
+        ttk.Label(
+            except_box,
+            text="Comma-separated plain text; case-insensitive. This prevents matching files from downloading.",
+            style="Muted.TLabel",
+            wraplength=620,
+            justify="left",
+        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        self.except_filter_var.trace_add("write", lambda *_: self._validate_filters_live())
+
         opt_row = ttk.Frame(filter_box, style="Card.TFrame")
-        opt_row.grid(row=5, column=0, columnspan=3, sticky="ew", pady=(6, 0))
+        opt_row.grid(row=6, column=0, columnspan=3, sticky="ew", pady=(6, 0))
         ttk.Checkbutton(
             opt_row,
             text="Literal Search (no regex required)",
@@ -857,13 +1005,15 @@ class KyoukaAssetExplorerApp:
         self.quick_conv_img = tk.BooleanVar(value=True)
         self.quick_conv_story = tk.BooleanVar(value=True)
         self.quick_conv_text = tk.BooleanVar(value=True)
+        self.quick_conv_spine = tk.BooleanVar(value=False)
         self.quick_conv_audio = tk.BooleanVar(value=False)
         self.quick_conv_video = tk.BooleanVar(value=False)
 
         self._quick_conv_checks = [
             ttk.Checkbutton(sub_conv, text="Images (.png/.webp)", variable=self.quick_conv_img, command=self._push_quick_settings),
             ttk.Checkbutton(sub_conv, text="Storydata (.json)", variable=self.quick_conv_story, command=self._push_quick_settings),
-            ttk.Checkbutton(sub_conv, text="Text / .cysp", variable=self.quick_conv_text, command=self._push_quick_settings),
+            ttk.Checkbutton(sub_conv, text="TextAssets (.txt)", variable=self.quick_conv_text, command=self._push_quick_settings),
+            ttk.Checkbutton(sub_conv, text="Spine (.cysp)", variable=self.quick_conv_spine, command=self._push_quick_settings),
             ttk.Checkbutton(sub_conv, text="Audio (.wav)", variable=self.quick_conv_audio, command=self._push_quick_settings),
             ttk.Checkbutton(sub_conv, text="Video (.mp4)", variable=self.quick_conv_video, command=self._push_quick_settings),
         ]
@@ -1058,12 +1208,14 @@ class KyoukaAssetExplorerApp:
         self.local_img_var = tk.BooleanVar(value=True)
         self.local_story_var = tk.BooleanVar(value=True)
         self.local_text_var = tk.BooleanVar(value=True)
+        self.local_spine_var = tk.BooleanVar(value=False)
         self.local_audio_var = tk.BooleanVar(value=True)
         self.local_video_var = tk.BooleanVar(value=False)
         for text, var in [
             ("Images (.png/.webp)", self.local_img_var),
             ("Storydata (.json)", self.local_story_var),
-            ("Text / .cysp", self.local_text_var),
+            ("TextAssets (.txt)", self.local_text_var),
+            ("Spine (.cysp)", self.local_spine_var),
             ("Audio (.awb -> .wav)", self.local_audio_var),
             ("Video (.usm -> .mp4)", self.local_video_var),
         ]:
@@ -1263,8 +1415,10 @@ class KyoukaAssetExplorerApp:
         ttk.Label(
             card,
             text=(
-                "Note: master.db is downloaded automatically when building a .skel file. "
-                "Output will be saved to a/spine/sdnormal/spine_<unit_id>/<unit_id>.skel."
+                "The complete deobfuscated master.db is checked and updated from Robo Ninon when the builder first needs it. "
+                "It is stored beside the application, separate from the asset output folder, and validated before activation. "
+                "The current .skel builder reads unit_data and unit_enemy_data. "
+                "Output: a/spine/sdnormal/spine_<unit_id>/<unit_id>.skel."
             ),
             style="Muted.TLabel",
             wraplength=820,
@@ -1335,6 +1489,7 @@ class KyoukaAssetExplorerApp:
         self.set_conv_img = tk.BooleanVar(value=True)
         self.set_conv_story = tk.BooleanVar(value=True)
         self.set_conv_text = tk.BooleanVar(value=True)
+        self.set_conv_spine = tk.BooleanVar(value=False)
         self.set_conv_audio = tk.BooleanVar(value=False)
         self.set_conv_video = tk.BooleanVar(value=False)
 
@@ -1360,7 +1515,8 @@ class KyoukaAssetExplorerApp:
             ("Enable automatic conversion after download", self.set_enable_conv),
             ("Convert Unity Images (.unity3d -> png/webp)", self.set_conv_img),
             ("Convert Storydata Dialog (.unity3d -> .json)", self.set_conv_story),
-            ("Extract Text & Spine .cysp", self.set_conv_text),
+            ("Extract TextAssets (.txt)", self.set_conv_text),
+            ("Extract Spine .cysp", self.set_conv_spine),
             ("Convert Audio (.awb -> .wav, requires vgmstream)", self.set_conv_audio),
             ("Convert Video (.usm -> .mp4, requires UsmToolkit)", self.set_conv_video),
         ]
@@ -1404,8 +1560,13 @@ class KyoukaAssetExplorerApp:
         self.set_conv_img.set(s.convert_images)
         self.set_conv_story.set(s.convert_storydata)
         self.set_conv_text.set(s.convert_text)
+        self.set_conv_spine.set(s.convert_spine)
         self.set_conv_audio.set(s.convert_audio)
         self.set_conv_video.set(s.convert_video)
+        self.asset_content_profile_var.set(
+            BundleContentProfile.label(s.asset_content_profile)
+        )
+        self.skip_unindexed_content_var.set(s.skip_unindexed_content_bundles)
 
         # Quick download tab
         mode_idx = {
@@ -1418,6 +1579,7 @@ class KyoukaAssetExplorerApp:
         self.quick_conv_img.set(s.convert_images)
         self.quick_conv_story.set(s.convert_storydata)
         self.quick_conv_text.set(s.convert_text)
+        self.quick_conv_spine.set(s.convert_spine)
         self.quick_conv_audio.set(s.convert_audio)
         self.quick_conv_video.set(s.convert_video)
         self._update_quick_conv_state()
@@ -1426,6 +1588,56 @@ class KyoukaAssetExplorerApp:
         state = "normal" if self.quick_enable_conv_var.get() else "disabled"
         for cb in self._quick_conv_checks:
             cb.configure(state=state)
+
+    def _current_preview_key(
+        self,
+        manifest_filter: str,
+        bundle_filter: str,
+        file_filter: str,
+        literal: bool,
+        except_filter: str,
+    ) -> tuple[Any, ...]:
+        return (
+            manifest_filter,
+            bundle_filter,
+            file_filter,
+            literal,
+            except_filter,
+            self.settings.asset_content_profile,
+            self.settings.skip_unindexed_content_bundles,
+            str(self.settings.resolve_output_dir()),
+            self.settings.version,
+        )
+
+    def _on_asset_content_profile_changed(self, _event: Any = None) -> None:
+        selected_label = self.asset_content_profile_var.get()
+        profile = self.asset_content_profile_options.get(
+            selected_label, BundleContentProfile.ALL.value
+        )
+        strict_cache_only = bool(self.skip_unindexed_content_var.get())
+        changed = (
+            profile != self.settings.asset_content_profile
+            or strict_cache_only != self.settings.skip_unindexed_content_bundles
+        )
+        if not changed:
+            return
+        self.settings.asset_content_profile = profile
+        self.settings.skip_unindexed_content_bundles = strict_cache_only
+        try:
+            self.settings.save()
+        except OSError as exc:
+            messagebox.showerror(
+                "Unable to Save Content Filter",
+                f"The content filter changed in this session but could not be saved: {exc}",
+            )
+            self._append_log("error", f"Unable to save bundle content filter: {exc}")
+        self._last_preview = None
+        self._last_preview_key = None
+        self._append_log(
+            "info",
+            f"AssetBundle content filter: {BundleContentProfile.label(profile)}; "
+            f"cache-only={'on' if strict_cache_only else 'off'}.",
+        )
 
     def _on_quick_mode_changed(self, _event: Any = None) -> None:
         selected = self.quick_mode_combo.get().split(" ", 1)[0].strip()
@@ -1442,15 +1654,573 @@ class KyoukaAssetExplorerApp:
         self.settings.convert_images = self.quick_conv_img.get()
         self.settings.convert_storydata = self.quick_conv_story.get()
         self.settings.convert_text = self.quick_conv_text.get()
+        self.settings.convert_spine = self.quick_conv_spine.get()
         self.settings.convert_audio = self.quick_conv_audio.get()
         self.settings.convert_video = self.quick_conv_video.get()
         self.set_enable_conv.set(self.settings.enable_convert)
         self.set_conv_img.set(self.settings.convert_images)
         self.set_conv_story.set(self.settings.convert_storydata)
         self.set_conv_text.set(self.settings.convert_text)
+        self.set_conv_spine.set(self.settings.convert_spine)
         self.set_conv_audio.set(self.settings.convert_audio)
         self.set_conv_video.set(self.settings.convert_video)
         self.settings.save()
+
+    def _build_tab_metadata(self) -> None:
+        """Build a focused, schema-aware browser for metadata stored in master.db."""
+        tab = ttk.Frame(self.notebook, padding=10)
+        self.notebook.add(tab, text="  Master DB Metadata  ")
+        tab.columnconfigure(0, weight=1)
+        tab.rowconfigure(2, weight=1)
+
+        intro = ttk.LabelFrame(tab, text="Master Database — Metadata Explorer", padding=10)
+        intro.grid(row=0, column=0, sticky="ew")
+        intro.columnconfigure(1, weight=1)
+        ttk.Label(
+            intro,
+            text=(
+                "Search game text and metadata stored in master.db. Results show the source table "
+                "and every field from the matching row."
+            ),
+            style="Card.TLabel",
+            wraplength=900,
+            justify="left",
+        ).grid(row=0, column=0, columnspan=5, sticky="w", pady=(0, 8))
+
+        ttk.Label(intro, text="Category:", style="Card.TLabel").grid(
+            row=1, column=0, sticky="w", padx=(0, 6)
+        )
+        self.metadata_category_var = tk.StringVar(value="All metadata categories")
+        self.metadata_category_combo = ttk.Combobox(
+            intro,
+            textvariable=self.metadata_category_var,
+            state="readonly",
+            values=list(CATEGORY_TABLES),
+            width=38,
+        )
+        self.metadata_category_combo.grid(row=1, column=1, sticky="ew", padx=(0, 8))
+
+        ttk.Label(intro, text="ID / Japanese / English text:", style="Card.TLabel").grid(
+            row=2, column=0, sticky="w", padx=(0, 6), pady=(8, 0)
+        )
+        self.metadata_query_var = tk.StringVar()
+        self.metadata_query_entry = ttk.Entry(
+            intro, textvariable=self.metadata_query_var
+        )
+        self.metadata_query_entry.grid(
+            row=2, column=1, sticky="ew", padx=(0, 8), pady=(8, 0)
+        )
+        self.metadata_query_entry.bind(
+            "<Return>", lambda _event: self._start_metadata_search()
+        )
+
+        actions = ttk.Frame(intro, style="Card.TFrame")
+        actions.grid(row=1, column=2, rowspan=2, sticky="e")
+        self.btn_metadata_search = ttk.Button(
+            actions,
+            text="Search Metadata",
+            style="Primary.TButton",
+            command=self._start_metadata_search,
+        )
+        self.btn_metadata_search.pack(side="left", padx=(0, 6))
+        self.btn_metadata_audit = ttk.Button(
+            actions,
+            text="Audit Expected Tables",
+            command=self._start_metadata_audit,
+        )
+        self.btn_metadata_audit.pack(side="left", padx=(0, 6))
+        self.btn_metadata_inventory = ttk.Button(
+            actions,
+            text="All DB Tables",
+            command=self._start_metadata_inventory,
+        )
+        self.btn_metadata_inventory.pack(side="left", padx=(0, 6))
+        self.btn_metadata_comment_fields = ttk.Button(
+            actions,
+            text="Find Comment Fields",
+            command=self._start_metadata_comment_inventory,
+        )
+        self.btn_metadata_comment_fields.pack(side="left")
+
+        ttk.Label(
+            intro,
+            text=(
+                "Story ID prefixes: 0 System/other · 1 Character · 2 Main · 3 Guild · "
+                "4 Special · 5 Event · 6 Dear/intimacy · 7 Luna Tower · 9 Anniversary/raid. "
+                "Prefix 5 searches both event_story_detail and seven_story_data. "
+                "For Unit skills, search a Unit ID/name or skill/action ID; the viewer follows "
+                "unit_skill_data → skill_data → skill_action."
+            ),
+            style="Muted.TLabel",
+            wraplength=1050,
+            justify="left",
+        ).grid(row=3, column=0, columnspan=5, sticky="w", pady=(8, 0))
+
+        skill_level_bar = ttk.Frame(intro, style="Card.TFrame")
+        skill_level_bar.grid(row=4, column=0, columnspan=5, sticky="w", pady=(8, 0))
+        ttk.Label(skill_level_bar, text="Skill Level:", style="Card.TLabel").pack(side="left")
+        self.metadata_skill_level_var = tk.StringVar(value="1")
+        self.metadata_skill_level_spinbox = ttk.Spinbox(
+            skill_level_bar,
+            from_=1,
+            to=999,
+            increment=1,
+            width=7,
+            textvariable=self.metadata_skill_level_var,
+        )
+        self.metadata_skill_level_spinbox.pack(side="left", padx=(6, 12))
+        ttk.Label(
+            skill_level_bar,
+            text=(
+                "Unit Skills only: known formula patterns are calculated; unsupported "
+                "action types keep their original raw parameters."
+            ),
+            style="Muted.TLabel",
+        ).pack(side="left")
+
+        body = ttk.Frame(tab)
+        body.grid(row=2, column=0, sticky="nsew", pady=(10, 0))
+        body.columnconfigure(0, weight=3)
+        body.columnconfigure(1, weight=2)
+        body.rowconfigure(0, weight=1)
+
+        results_box = ttk.LabelFrame(body, text="Matching Database Records", padding=8)
+        results_box.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
+        results_box.columnconfigure(0, weight=1)
+        results_box.rowconfigure(1, weight=1)
+
+        self.metadata_count_var = tk.StringVar(
+            value="No metadata search has been run yet."
+        )
+        ttk.Label(
+            results_box,
+            textvariable=self.metadata_count_var,
+            style="Muted.TLabel",
+        ).grid(row=0, column=0, sticky="w", pady=(0, 6))
+
+        self.metadata_tree = ttk.Treeview(
+            results_box,
+            columns=("table", "key", "title", "preview"),
+            show="headings",
+            selectmode="browse",
+        )
+        for name, label, width in (
+            ("table", "Source Table", 150),
+            ("key", "Record ID", 105),
+            ("title", "Title / Name", 190),
+            ("preview", "Text Preview", 310),
+        ):
+            self.metadata_tree.heading(name, text=label)
+            self.metadata_tree.column(
+                name, width=width, minwidth=70, anchor="w",
+                stretch=(name in ("title", "preview")),
+            )
+        meta_scroll = ttk.Scrollbar(
+            results_box, orient="vertical", command=self.metadata_tree.yview
+        )
+        self.metadata_tree.configure(yscrollcommand=meta_scroll.set)
+        self.metadata_tree.grid(row=1, column=0, sticky="nsew")
+        meta_scroll.grid(row=1, column=1, sticky="ns")
+        self.metadata_tree.bind(
+            "<<TreeviewSelect>>", self._show_selected_metadata_record
+        )
+        self._metadata_results: list[MetadataSearchResult] = []
+
+        detail_box = ttk.LabelFrame(body, text="Complete Record", padding=8)
+        detail_box.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
+        detail_box.columnconfigure(0, weight=1)
+        detail_box.rowconfigure(0, weight=1)
+        self.metadata_detail_text = tk.Text(
+            detail_box,
+            wrap="word",
+            bg=COLORS["input_bg"],
+            fg=COLORS["text"],
+            insertbackground=COLORS["text"],
+            relief="flat",
+            font=("Consolas", 9) if sys.platform == "win32" else ("Monospace", 9),
+            state="disabled",
+        )
+        detail_scroll = ttk.Scrollbar(
+            detail_box, orient="vertical", command=self.metadata_detail_text.yview
+        )
+        self.metadata_detail_text.configure(yscrollcommand=detail_scroll.set)
+        self.metadata_detail_text.grid(row=0, column=0, sticky="nsew")
+        detail_scroll.grid(row=0, column=1, sticky="ns")
+
+        self._set_metadata_detail(
+            "Search a character ID/name, Story ID, skill, monster, or dialogue keyword.\n\n"
+            "The audit reports whether each expected metadata table exists and whether its "
+            "key text/ID columns are present. Find Comment Fields scans every table for columns "
+            "whose names suggest comments or dialogue text; choose Detected comment/text fields "
+            "as the search category to search those tables. All DB Tables lists the full schema."
+        )
+
+    def _start_metadata_search(self) -> None:
+        query = self.metadata_query_var.get().strip()
+        if not query:
+            messagebox.showinfo(
+                "Enter a Search Term",
+                "Enter an ID, Japanese/English name, or text keyword first.",
+            )
+            return
+        category = self.metadata_category_var.get()
+        skill_level = 1
+        if category == "Unit skills":
+            try:
+                skill_level = int(self.metadata_skill_level_var.get() or "1")
+            except ValueError:
+                messagebox.showerror(
+                    "Invalid Skill Level",
+                    "Skill Level must be a whole number from 1 to 999.",
+                )
+                return
+            if not 1 <= skill_level <= 999:
+                messagebox.showerror(
+                    "Invalid Skill Level",
+                    "Skill Level must be a whole number from 1 to 999.",
+                )
+                return
+
+        def _task(cb: DatamineCallbacks, cancel: threading.Event) -> list[MetadataSearchResult]:
+            if cancel.is_set():
+                raise RuntimeError("Metadata search cancelled.")
+            cb.on_stage("Opening the validated master.db and searching metadata...")
+            dm = self._get_dataminer(cb, cancel)
+            return dm.get_metadata_catalog().search(
+                query,
+                category=category,
+                limit=250,
+                skill_level=skill_level,
+            )
+
+        def _done(results: list[MetadataSearchResult]) -> None:
+            self._metadata_results = results
+            for item in self.metadata_tree.get_children():
+                self.metadata_tree.delete(item)
+            for idx, result in enumerate(results):
+                self.metadata_tree.insert(
+                    "",
+                    "end",
+                    iid=str(idx),
+                    values=(
+                        result.table_name,
+                        result.key,
+                        result.title,
+                        result.preview,
+                    ),
+                )
+            note = f"{len(results)} result(s) · category: {category}"
+            if query.isdigit() and len(query) == 7:
+                note += f" · {MetadataCatalog.story_id_type(query)}"
+            if len(results) >= 250:
+                note += " · result limit reached; narrow your search"
+            self.metadata_count_var.set(note)
+            if results:
+                first = self.metadata_tree.get_children()[0]
+                self.metadata_tree.selection_set(first)
+                self.metadata_tree.focus(first)
+                self._show_selected_metadata_record()
+            else:
+                self._set_metadata_detail(
+                    "No matching row was found in the selected metadata category.\n\n"
+                    "Use Audit Expected Tables to check table availability, or All DB Tables "
+                    "to inspect the complete SQLite schema."
+                )
+
+        self._run_in_background(_task, on_done=_done)
+
+    def _show_selected_metadata_record(self, _event: Any = None) -> None:
+        selected = self.metadata_tree.selection()
+        if not selected:
+            return
+        try:
+            result = self._metadata_results[int(selected[0])]
+        except (IndexError, ValueError):
+            return
+
+        lines = [
+            f"Source table: {result.table_name}",
+            f"Record key: {result.key or '(no common ID column detected)'}",
+            "",
+        ]
+        if result.derived:
+            heading = (
+                "Skill interpretation and level calculations"
+                if "Resolved skill actions" in result.derived
+                else "Story ID interpretation (derived from DB relationships)"
+            )
+            lines.extend([heading, ""])
+            for name, value in result.derived.items():
+                if isinstance(value, (dict, list, tuple)):
+                    display = json.dumps(value, ensure_ascii=False, indent=2, default=str)
+                else:
+                    display = str(value)
+                lines.append(f"{name}\n{display}\n")
+            lines.append("Original database records\n")
+        for name, value in result.values.items():
+            if isinstance(value, bytes):
+                display = f"<binary value: {len(value)} bytes>"
+            elif value is None:
+                display = "NULL"
+            elif isinstance(value, (dict, list, tuple)):
+                display = json.dumps(value, ensure_ascii=False, indent=2, default=str)
+            else:
+                display = str(value)
+            lines.append(f"{name}\n{display}\n")
+        self._set_metadata_detail("\n".join(lines))
+
+    def _set_metadata_detail(self, content: str) -> None:
+        self.metadata_detail_text.configure(state="normal")
+        self.metadata_detail_text.delete("1.0", "end")
+        self.metadata_detail_text.insert("1.0", content)
+        self.metadata_detail_text.configure(state="disabled")
+
+    def _start_metadata_audit(self) -> None:
+        def _task(cb: DatamineCallbacks, cancel: threading.Event) -> MetadataAudit:
+            if cancel.is_set():
+                raise RuntimeError("Metadata audit cancelled.")
+            cb.on_stage("Auditing expected master.db metadata tables and columns...")
+            dm = self._get_dataminer(cb, cancel)
+            return dm.get_metadata_catalog().audit()
+
+        self._run_in_background(_task, on_done=self._show_metadata_audit)
+
+    def _show_metadata_audit(self, audit: MetadataAudit) -> None:
+        win = tk.Toplevel(self.root)
+        win.title("Master DB — Expected Metadata Coverage")
+        win.geometry("940x560")
+        win.minsize(760, 420)
+        win.configure(bg=COLORS["bg"])
+        win.columnconfigure(0, weight=1)
+        win.rowconfigure(1, weight=1)
+
+        missing = len(audit.missing_required)
+        warnings = len(audit.warnings)
+        status = (
+            f"{'CORE METADATA COMPLETE' if audit.is_complete else 'CORE METADATA INCOMPLETE'}"
+            f" · {audit.total_tables:,} total database tables"
+            f" · {missing} required issue(s)"
+            f" · {warnings} optional/release-specific warning(s)"
+        )
+        ttk.Label(
+            win,
+            text=status,
+            style="Section.TLabel" if audit.is_complete else "MutedBg.TLabel",
+            wraplength=900,
+        ).grid(row=0, column=0, sticky="ew", padx=12, pady=12)
+
+        tree = ttk.Treeview(
+            win,
+            columns=("group", "table", "required", "rows", "status", "missing"),
+            show="headings",
+        )
+        columns = (
+            ("group", "Metadata Category", 250),
+            ("table", "Actual Table", 160),
+            ("required", "Required", 75),
+            ("rows", "Rows", 90),
+            ("status", "Status", 100),
+            ("missing", "Missing Columns", 220),
+        )
+        for key, label, width in columns:
+            tree.heading(key, text=label)
+            tree.column(key, width=width, minwidth=70, anchor="w")
+        scroll = ttk.Scrollbar(win, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=scroll.set)
+        tree.grid(row=1, column=0, sticky="nsew", padx=(12, 0), pady=(0, 12))
+        scroll.grid(row=1, column=1, sticky="ns", padx=(0, 12), pady=(0, 12))
+
+        for entry in audit.entries:
+            tree.insert(
+                "",
+                "end",
+                values=(
+                    entry.label,
+                    entry.table_name or "—",
+                    "Yes" if entry.required else "Optional",
+                    f"{entry.row_count:,}" if entry.row_count is not None else "—",
+                    entry.status,
+                    ", ".join(entry.missing_columns),
+                ),
+                tags=(entry.status.lower(),),
+            )
+        tree.tag_configure("ok", foreground=COLORS["success"])
+        tree.tag_configure("missing", foreground=COLORS["danger"])
+        tree.tag_configure("incomplete", foreground=COLORS["danger"])
+
+        ttk.Button(win, text="Close", command=win.destroy).grid(
+            row=2, column=0, sticky="e", padx=12, pady=(0, 12)
+        )
+
+    def _start_metadata_inventory(self) -> None:
+        def _task(cb: DatamineCallbacks, cancel: threading.Event) -> list[dict[str, Any]]:
+            if cancel.is_set():
+                raise RuntimeError("Database inventory cancelled.")
+            cb.on_stage("Reading the complete SQLite table inventory...")
+            dm = self._get_dataminer(cb, cancel)
+            return dm.get_metadata_catalog().table_inventory(limit=2000)
+
+        self._run_in_background(_task, on_done=self._show_metadata_inventory)
+
+    def _show_metadata_inventory(self, tables: list[dict[str, Any]]) -> None:
+        win = tk.Toplevel(self.root)
+        win.title(f"Master DB — All Tables ({len(tables):,})")
+        win.geometry("820x580")
+        win.minsize(680, 440)
+        win.configure(bg=COLORS["bg"])
+        win.columnconfigure(0, weight=1)
+        win.rowconfigure(1, weight=1)
+
+        filter_var = tk.StringVar()
+        top = ttk.Frame(win, style="Card.TFrame", padding=8)
+        top.grid(row=0, column=0, sticky="ew", padx=12, pady=12)
+        top.columnconfigure(1, weight=1)
+        ttk.Label(top, text="Filter table name:", style="Card.TLabel").grid(
+            row=0, column=0, sticky="w", padx=(0, 8)
+        )
+        ttk.Entry(top, textvariable=filter_var).grid(
+            row=0, column=1, sticky="ew"
+        )
+
+        tree = ttk.Treeview(
+            win,
+            columns=("table", "count", "columns"),
+            show="headings",
+        )
+        tree.heading("table", text="Table Name")
+        tree.heading("count", text="Columns")
+        tree.heading("columns", text="Column Names")
+        tree.column("table", width=230, anchor="w")
+        tree.column("count", width=80, anchor="center", stretch=False)
+        tree.column("columns", width=460, anchor="w")
+        scroll = ttk.Scrollbar(win, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=scroll.set)
+        tree.grid(row=1, column=0, sticky="nsew", padx=(12, 0), pady=(0, 12))
+        scroll.grid(row=1, column=1, sticky="ns", padx=(0, 12), pady=(0, 12))
+
+        def _refill(*_args: Any) -> None:
+            needle = filter_var.get().casefold().strip()
+            for item in tree.get_children():
+                tree.delete(item)
+            for info in tables:
+                if needle and needle not in info["table_name"].casefold():
+                    continue
+                tree.insert(
+                    "",
+                    "end",
+                    values=(
+                        info["table_name"],
+                        info["column_count"],
+                        ", ".join(info["columns"]),
+                    ),
+                )
+
+        filter_var.trace_add("write", _refill)
+        _refill()
+        ttk.Button(win, text="Close", command=win.destroy).grid(
+            row=2, column=0, sticky="e", padx=12, pady=(0, 12)
+        )
+
+    def _start_metadata_comment_inventory(self) -> None:
+        def _task(
+            cb: DatamineCallbacks, cancel: threading.Event
+        ) -> list[dict[str, Any]]:
+            if cancel.is_set():
+                raise RuntimeError("Comment field discovery cancelled.")
+            cb.on_stage(
+                "Discovering comment/text-like columns across all master.db tables..."
+            )
+            dm = self._get_dataminer(cb, cancel)
+            return dm.get_metadata_catalog().comment_field_inventory(limit=5000)
+
+        self._run_in_background(
+            _task, on_done=self._show_metadata_comment_inventory
+        )
+
+    def _show_metadata_comment_inventory(
+        self, fields: list[dict[str, Any]]
+    ) -> None:
+        win = tk.Toplevel(self.root)
+        win.title(f"Master DB — Discovered Comment/Text Fields ({len(fields):,})")
+        win.geometry("900x580")
+        win.minsize(720, 440)
+        win.configure(bg=COLORS["bg"])
+        win.columnconfigure(0, weight=1)
+        win.rowconfigure(2, weight=1)
+
+        ttk.Label(
+            win,
+            text=(
+                "Automatic schema-name discovery. These are candidate fields, not a guarantee "
+                "that every field contains player-facing dialogue. Review the table, column, "
+                "and non-empty row count before adding a new curated category."
+            ),
+            style="Muted.TLabel",
+            wraplength=860,
+            justify="left",
+        ).grid(row=0, column=0, sticky="ew", padx=12, pady=(12, 8))
+
+        filter_var = tk.StringVar()
+        top = ttk.Frame(win, style="Card.TFrame", padding=8)
+        top.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 8))
+        top.columnconfigure(1, weight=1)
+        ttk.Label(top, text="Filter table / column:", style="Card.TLabel").grid(
+            row=0, column=0, sticky="w", padx=(0, 8)
+        )
+        ttk.Entry(top, textvariable=filter_var).grid(
+            row=0, column=1, sticky="ew"
+        )
+
+        tree = ttk.Treeview(
+            win,
+            columns=("table", "column", "type", "rows"),
+            show="headings",
+        )
+        for key, label, width in (
+            ("table", "Table", 270),
+            ("column", "Candidate Field", 220),
+            ("type", "SQLite Type", 120),
+            ("rows", "Non-empty Rows", 120),
+        ):
+            tree.heading(key, text=label)
+            tree.column(
+                key,
+                width=width,
+                minwidth=70,
+                anchor="w" if key != "rows" else "e",
+            )
+        scroll = ttk.Scrollbar(win, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=scroll.set)
+        tree.grid(row=2, column=0, sticky="nsew", padx=(12, 0), pady=(0, 12))
+        scroll.grid(row=2, column=1, sticky="ns", padx=(0, 12), pady=(0, 12))
+
+        def _refill(*_args: Any) -> None:
+            needle = filter_var.get().casefold().strip()
+            for item in tree.get_children():
+                tree.delete(item)
+            for field in fields:
+                searchable = (
+                    f"{field['table_name']} {field['column_name']} "
+                    f"{field['declared_type']}"
+                ).casefold()
+                if needle and needle not in searchable:
+                    continue
+                tree.insert(
+                    "",
+                    "end",
+                    values=(
+                        field["table_name"],
+                        field["column_name"],
+                        field["declared_type"] or "(unspecified)",
+                        f"{field['non_empty_rows']:,}",
+                    ),
+                )
+
+        filter_var.trace_add("write", _refill)
+        _refill()
+        ttk.Button(win, text="Close", command=win.destroy).grid(
+            row=3, column=0, sticky="e", padx=12, pady=(0, 12)
+        )
 
     def _save_settings_from_tab(self) -> None:
         """Validate, persist, and apply every field from the Settings tab."""
@@ -1494,6 +2264,7 @@ class KyoukaAssetExplorerApp:
                 convert_images=bool(self.set_conv_img.get()),
                 convert_storydata=bool(self.set_conv_story.get()),
                 convert_text=bool(self.set_conv_text.get()),
+                convert_spine=bool(self.set_conv_spine.get()),
                 convert_audio=bool(self.set_conv_audio.get()),
                 convert_video=bool(self.set_conv_video.get()),
             )
@@ -1555,6 +2326,13 @@ class KyoukaAssetExplorerApp:
         _style_badge(self.badge_vgm, "Audio(vgmstream)", vgm_ok)
         _style_badge(self.badge_usm, "Video(UsmToolkit)", usm_ok)
 
+    def _update_filter_scope_hint(self) -> None:
+        """Refresh the File Filter explanation when the manifest scope changes."""
+        if hasattr(self, "filter_scope_var"):
+            self.filter_scope_var.set(
+                describe_filter_scope(self.manifest_filter_var.get())
+            )
+
     def _on_preset_selected(self, _event: Any = None) -> None:
         sel = self.preset_tree.selection()
         if not sel:
@@ -1570,19 +2348,13 @@ class KyoukaAssetExplorerApp:
         self._last_preview_key = None
 
     def _effective_filters(self) -> tuple[str, str, str, bool]:
-        mf = self.manifest_filter_var.get().strip()
-        bf = self.bundle_filter_var.get().strip()
-        ff = self.file_filter_var.get().strip()
-        extra = self.extra_filter_var.get().strip()
-        literal = self.literal_search_var.get()
-
-        if extra:
-            is_media = any(tok in mf.lower() for tok in ("sound", "movie"))
-            if is_media:
-                ff = f"{ff}.*{extra}" if (ff and not literal) else (extra if not ff else f"{ff}{extra}")
-            else:
-                bf = f"{bf}.*{extra}" if (bf and not literal) else (extra if not bf else f"{bf}{extra}")
-        return mf, bf, ff, literal
+        """Return the three explicitly scoped filters without hidden ID concatenation."""
+        return (
+            self.manifest_filter_var.get().strip(),
+            self.bundle_filter_var.get().strip(),
+            self.file_filter_var.get().strip(),
+            self.literal_search_var.get(),
+        )
 
     def _validate_filters_live(self) -> bool:
         mf, bf, ff, literal = self._effective_filters()
@@ -1618,8 +2390,18 @@ class KyoukaAssetExplorerApp:
             self.btn_retry_all,
             self.btn_spine_deps,
             self.btn_spine_build,
+            self.btn_metadata_search,
+            self.btn_metadata_audit,
+            self.btn_metadata_inventory,
+            self.btn_metadata_comment_fields,
         ):
             btn.configure(state=state)
+        self.asset_content_profile_combo.configure(
+            state="disabled" if busy else "readonly"
+        )
+        self.skip_unindexed_content_check.configure(
+            state="disabled" if busy else "normal"
+        )
         self.btn_cancel.configure(state="normal" if busy else "disabled")
 
     def _run_in_background(
@@ -1761,6 +2543,7 @@ class KyoukaAssetExplorerApp:
             return
         mf, bf, ff, literal = self._effective_filters()
         except_filter = self.except_filter_var.get().strip()
+        preview_ui_key = self._current_preview_key(mf, bf, ff, literal, except_filter)
 
         def _task(cb: DatamineCallbacks, cancel: threading.Event) -> DataminePreview:
             dm = self._get_dataminer(cb, cancel)
@@ -1777,7 +2560,7 @@ class KyoukaAssetExplorerApp:
 
         def _done(preview: DataminePreview) -> None:
             self._last_preview = preview
-            self._last_preview_key = (mf, bf, ff, literal, except_filter)
+            self._last_preview_key = preview_ui_key
             self.progress_bar.configure(maximum=100, value=100)
             self.progress_pct_var.set("Complete")
             self.stage_var.set(
@@ -1785,6 +2568,12 @@ class KyoukaAssetExplorerApp:
             )
             lines = [
                 f"Matching manifests: {len(preview.matched_manifests)}",
+                f"Content profile: {BundleContentProfile.label(preview.content_profile)}",
+                f"Known non-matching bundles skipped: {preview.content_filtered_bundles}",
+                f"Unindexed bundles queued for first-time scan: {preview.unknown_content_bundles}",
+                f"Unindexed bundles skipped (strict cache-only): {preview.unknown_content_skipped}",
+                f"Existing bundles indexed during preview: {preview.indexed_local_bundles}",
+                f"Content scan warnings: {preview.content_scan_failures}",
                 f"Excluded by Except: {preview.excluded_targets}",
                 f"Total files    : {preview.total_files} "
                 f"(Bundle: {len(preview.bundles)}, Audio: {len(preview.sounds)}, Video: {len(preview.movies)})",
@@ -1821,6 +2610,7 @@ class KyoukaAssetExplorerApp:
             return
         mf, bf, ff, literal = self._effective_filters()
         except_filter = self.except_filter_var.get().strip()
+        preview_ui_key = self._current_preview_key(mf, bf, ff, literal, except_filter)
         if not mf and not bf and not ff:
             if not messagebox.askyesno(
                 "Confirm Download All",
@@ -1831,7 +2621,7 @@ class KyoukaAssetExplorerApp:
         cached_preview = (
             self._last_preview
             if self._last_preview is not None
-            and self._last_preview_key == (mf, bf, ff, literal, except_filter)
+            and self._last_preview_key == preview_ui_key
             else None
         )
         run_settings = replace(self.settings)
@@ -1856,18 +2646,26 @@ class KyoukaAssetExplorerApp:
         self._refresh_failed_table()
         self.stats_var.set(
             f"DL: {summary.downloaded}  |  SKIP: {summary.skipped}  |  "
-            f"FAIL: {summary.failed_downloads}  |  EXCLUDED: {summary.excluded_targets}  |  CONV: {summary.converted}"
+            f"FAIL: {summary.failed_downloads}  |  FILTERED: {summary.content_filtered_bundles}  |  "
+            f"CONV: {summary.converted}"
         )
         status_txt = "Cancelled" if summary.cancelled else "Complete"
         self.stage_var.set(
             f"{status_txt} — DL: {summary.downloaded}, Skip: {summary.skipped}, "
-            f"Failed: {summary.failed_downloads}, Excluded: {summary.excluded_targets}, Converted: {summary.converted}"
+            f"Failed: {summary.failed_downloads}, Excluded: {summary.excluded_targets}, "
+            f"Content-filtered bundles: {summary.content_filtered_bundles}, "
+            f"Indexed: {summary.content_indexed_bundles}, "
+            f"Scan warnings: {summary.content_scan_failures}, "
+            f"Unknown skipped: {summary.unknown_content_skipped}, Converted: {summary.converted}"
         )
         self._append_log(
             "warn" if (summary.failed_downloads or summary.cancelled) else "success",
             f"=== RINGKASAN ({status_txt}) === Target: {summary.total_targets} | "
             f"DL: {summary.downloaded} | SKIP: {summary.skipped} | "
             f"FAIL DL: {summary.failed_downloads} | CONV: {summary.converted} | "
+            f"CONTENT FILTERED: {summary.content_filtered_bundles} | "
+            f"INDEXED: {summary.content_indexed_bundles} | "
+            f"SCAN WARNINGS: {summary.content_scan_failures} | "
             f"FAIL CONV: {summary.failed_converts}",
         )
 
@@ -1986,7 +2784,6 @@ class KyoukaAssetExplorerApp:
         self.manifest_filter_var.set(pattern)
         self.bundle_filter_var.set("")
         self.file_filter_var.set("")
-        self.extra_filter_var.set("")
         self._last_preview = None
         self._last_preview_key = None
 
@@ -2078,6 +2875,7 @@ class KyoukaAssetExplorerApp:
             convert_images=self.local_img_var.get(),
             convert_storydata=self.local_story_var.get(),
             convert_text=self.local_text_var.get(),
+            convert_spine=self.local_spine_var.get(),
             convert_audio=self.local_audio_var.get(),
             convert_video=self.local_video_var.get(),
         )
