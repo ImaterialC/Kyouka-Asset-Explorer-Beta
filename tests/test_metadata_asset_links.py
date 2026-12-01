@@ -14,6 +14,7 @@ from src.config import RuntimeSettings
 from src.dataminer import DatamineSummary, Dataminer
 from src.metadata_asset_links import (
     MetadataAssetMatch,
+    MetadataAssetQuery,
     build_exact_regex,
     build_metadata_search_plan,
     iter_manifest_asset_matches,
@@ -250,6 +251,7 @@ class MetadataAssetLinkTests(unittest.TestCase):
             )
         )
         self.assertEqual(story_plan.typed_queries[0].role, "story_id")
+        self.assertEqual(story_plan.typed_queries[0].manifest_kinds, ("asset_bundle",))
         self.assertIn("story_id", story_plan.typed_queries[0].evidence)
 
     def test_monster_description_search_includes_db_linked_prefab_id(self) -> None:
@@ -315,6 +317,50 @@ class MetadataAssetLinkTests(unittest.TestCase):
     def test_story_metadata_uses_story_id(self) -> None:
         result = SimpleNamespace(table_name='story_detail', values={'story_id': 9080155})
         self.assertEqual(build_metadata_search_plan(result).query, '9080155')
+
+    def test_batched_cdn_queries_load_manifests_once_and_merge_match_provenance(self) -> None:
+        miner = Dataminer.__new__(Dataminer)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            settings = RuntimeSettings(output_dir=temp_dir)
+            shared = AssetBundle(
+                "unit_asset_100101_100111.unity3d",
+                2048,
+                Path(temp_dir) / "a/unit/assetbundle/unit_asset_100101_100111.unity3d",
+                "shared-hash",
+            )
+            manifest = Manifest([shared], Path(temp_dir))
+            queries = (
+                MetadataAssetQuery(
+                    "100101",
+                    "unit_id",
+                    ("asset_bundle",),
+                    "unit_data relation",
+                ),
+                MetadataAssetQuery(
+                    "100111",
+                    "prefab_id_battle",
+                    ("asset_bundle",),
+                    "prefab relation",
+                ),
+            )
+            with (
+                patch.object(Dataminer, "get_manifests", return_value=[manifest]) as get_manifests,
+                patch("src.dataminer.RobustDownloader") as downloader_cls,
+            ):
+                matches = miner.find_cdn_asset_queries(
+                    queries,
+                    settings=settings,
+                )
+
+            get_manifests.assert_called_once()
+            downloader_cls.return_value.close.assert_called_once()
+            self.assertEqual(len(matches), 1)
+            self.assertEqual(matches[0].matched_queries, ("100101", "100111"))
+            self.assertEqual(matches[0].match_roles, ("unit_id", "prefab_id_battle"))
+            self.assertEqual(
+                matches[0].match_evidence,
+                ("unit_data relation", "prefab relation"),
+            )
 
     def test_dataminer_cdn_lookup_honors_manifest_scope_and_keeps_query_evidence(self) -> None:
         miner = Dataminer.__new__(Dataminer)
