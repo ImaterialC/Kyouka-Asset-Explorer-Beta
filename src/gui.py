@@ -2908,13 +2908,13 @@ class KyoukaAssetExplorerApp:
             selectmode="browse",
         )
         for key, label, width in (
-            ("evidence", "Evidence", 230),
-            ("asset", "CDN / Unity Bundle", 230),
-            ("manifest", "Manifest", 190),
-            ("text_count", "Exact Text Fields", 105),
-            ("object_ids", "Object ID Hits", 100),
-            ("matched_by", "DB Identifier", 180),
-            ("path", "Manifest-relative Path", 330),
+            ("evidence", "Evidence", 200),
+            ("asset", "CDN / Unity Bundle", 200),
+            ("manifest", "Manifest", 160),
+            ("text_count", "Exact Text Fields", 85),
+            ("object_ids", "Object ID Hits", 85),
+            ("matched_by", "CDN Matched By", 150),
+            ("path", "Manifest-relative Path", 280),
         ):
             tree.heading(key, text=label)
             tree.column(key, width=width, minwidth=75, anchor="w")
@@ -3012,6 +3012,7 @@ class KyoukaAssetExplorerApp:
                             f"{item.get('object_type')} · path_id={item.get('path_id')}"
                         ),
                         f"  Matched field: {item.get('matched_field')}",
+                        f"  Matched value: {item.get('matched_value')}",
                         f"  Object name: {item.get('object_name')}",
                         f"  Container: {item.get('container')}",
                         f"  Script: {item.get('script_namespace') or ''}.{item.get('script_name') or '(not available)'}",
