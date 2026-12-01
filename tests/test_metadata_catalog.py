@@ -250,6 +250,27 @@ class MetadataCatalogTests(unittest.TestCase):
                     "UPDATE unit_data SET prefab_id=101001, prefab_id_battle=0 "
                     "WHERE unit_id=100101"
                 )
+                conn.execute(
+                    "CREATE TABLE unit_background "
+                    "(unit_id INTEGER PRIMARY KEY, unit_name TEXT, bg_name TEXT, bg_id INTEGER)"
+                )
+                conn.execute(
+                    "INSERT INTO unit_background VALUES "
+                    "(100101, 'Hiyori', 'Guildhouse', 500040)"
+                )
+                conn.execute("ALTER TABLE story_detail ADD COLUMN requirement_id INTEGER")
+                conn.execute(
+                    "INSERT INTO story_detail "
+                    "(story_id, title, sub_title, requirement_id) "
+                    "VALUES (1001001, 'Hiyori Episode 1', 'Sample', 100101)"
+                )
+                conn.execute(
+                    "CREATE TABLE still "
+                    "(my_page_flag INTEGER, story_id INTEGER, still_id INTEGER, unit_id_1 INTEGER)"
+                )
+                conn.execute(
+                    "INSERT INTO still VALUES (1, 1001001, 100100101, 100111)"
+                )
             with _database_context(path) as db:
                 catalog = MetadataCatalog(db)
                 results = catalog.search("welcome back", category="Homescreen dialogue")
@@ -262,7 +283,13 @@ class MetadataCatalogTests(unittest.TestCase):
             self.assertEqual(
                 results[0].derived["Related unit data for CDN search"]["prefab_id"],
                 101001,
+            )            self.assertEqual(
+                results[0].derived["Related homepage background for CDN search"]["bg_id"],
+                500040,
             )
+            still = results[0].derived["My Page still assets for CDN search"][0]
+            self.assertEqual(still["still_id"], 100100101)
+            self.assertEqual(still["unit_id_1"], 100111)
 
     def test_searches_monster_description_from_comment_column(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
