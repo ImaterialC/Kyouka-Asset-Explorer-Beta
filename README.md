@@ -111,6 +111,20 @@ An empty positive filter can match a very large portion of the game CDN. Always 
 
 The **Master DB Metadata** tab reads metadata from the validated Robo Ninon `master.db`. It is separate from CDN manifest parsing: a DB row may describe a character, story, skill, or dialogue, while its related downloadable content may still live in a Unity AssetBundle or sound manifest.
 
+### Search, export, and download from a metadata row
+
+The metadata result is now the starting point for a CDN cross-reference workflow:
+
+1. Search a character, dialogue, story, skill, or other record in **Master DB Metadata**.
+2. Select one matching row and choose **Find Related CDN Files...**.
+3. The application reads the CDN manifests for the active TruthVersion and searches actual manifest filenames for the selected row's identifier. This step downloads/reads manifest indexes only, not the matching game assets.
+4. Review the returned manifest, filename, type, and size. Select only the files you want and choose **Download Selected CDN Files**.
+5. Use **Export Search Results (JSON)** to save the text/metadata currently shown in the search result list. This is important for homescreen and Guildhouse comments: the dialogue strings are already in master.db, so they should be exported directly rather than re-downloaded from a .unity3d bundle.
+
+For unit_comments, the cross-reference starts with unit_id; the known homescreen voice filename convention is vo_cmn_<unit_id>. For room_unit_comments, it starts with unit_id and the known Guildhouse voice convention is vo_room_<unit_id>. The cross-reference verifies matches against the actual current manifests and does not invent a CDN target when none is found.
+
+A filename match is a candidate, not proof that every visual resource is linked to that DB row. Some homepage presentation assets can use prefab IDs, base-character IDs, or shared resource IDs instead of the exact unit_id; the UI therefore lists concrete matches and does not claim that every homepage visual has been resolved.
+
 ### Metadata categories
 
 | Category | Database tables |
