@@ -904,12 +904,15 @@ class KyoukaAssetExplorerApp:
         )
 
         self.skip_unindexed_content_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(
+        self.skip_unindexed_content_check = ttk.Checkbutton(
             content_box,
             text="Strict cache-only: skip bundles not indexed yet (can miss new text)",
             variable=self.skip_unindexed_content_var,
             command=self._on_asset_content_profile_changed,
-        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(5, 0))
+        )
+        self.skip_unindexed_content_check.grid(
+            row=1, column=0, columnspan=2, sticky="w", pady=(5, 0)
+        )
         ttk.Label(
             content_box,
             text=(
@@ -1557,6 +1560,10 @@ class KyoukaAssetExplorerApp:
         self.set_conv_spine.set(s.convert_spine)
         self.set_conv_audio.set(s.convert_audio)
         self.set_conv_video.set(s.convert_video)
+        self.asset_content_profile_var.set(
+            BundleContentProfile.label(s.asset_content_profile)
+        )
+        self.skip_unindexed_content_var.set(s.skip_unindexed_content_bundles)
 
         # Quick download tab
         mode_idx = {
@@ -1578,6 +1585,56 @@ class KyoukaAssetExplorerApp:
         state = "normal" if self.quick_enable_conv_var.get() else "disabled"
         for cb in self._quick_conv_checks:
             cb.configure(state=state)
+
+    def _current_preview_key(
+        self,
+        manifest_filter: str,
+        bundle_filter: str,
+        file_filter: str,
+        literal: bool,
+        except_filter: str,
+    ) -> tuple[Any, ...]:
+        return (
+            manifest_filter,
+            bundle_filter,
+            file_filter,
+            literal,
+            except_filter,
+            self.settings.asset_content_profile,
+            self.settings.skip_unindexed_content_bundles,
+            str(self.settings.resolve_output_dir()),
+            self.settings.version,
+        )
+
+    def _on_asset_content_profile_changed(self, _event: Any = None) -> None:
+        selected_label = self.asset_content_profile_var.get()
+        profile = self.asset_content_profile_options.get(
+            selected_label, BundleContentProfile.ALL.value
+        )
+        strict_cache_only = bool(self.skip_unindexed_content_var.get())
+        changed = (
+            profile != self.settings.asset_content_profile
+            or strict_cache_only != self.settings.skip_unindexed_content_bundles
+        )
+        if not changed:
+            return
+        self.settings.asset_content_profile = profile
+        self.settings.skip_unindexed_content_bundles = strict_cache_only
+        try:
+            self.settings.save()
+        except OSError as exc:
+            messagebox.showerror(
+                "Unable to Save Content Filter",
+                f"The content filter changed in this session but could not be saved: {exc}",
+            )
+            self._append_log("error", f"Unable to save bundle content filter: {exc}")
+        self._last_preview = None
+        self._last_preview_key = None
+        self._append_log(
+            "info",
+            f"AssetBundle content filter: {BundleContentProfile.label(profile)}; "
+            f"cache-only={'on' if strict_cache_only else 'off'}.",
+        )
 
     def _on_quick_mode_changed(self, _event: Any = None) -> None:
         selected = self.quick_mode_combo.get().split(" ", 1)[0].strip()
@@ -2279,6 +2336,12 @@ class KyoukaAssetExplorerApp:
             self.btn_metadata_comment_fields,
         ):
             btn.configure(state=state)
+        self.asset_content_profile_combo.configure(
+            state="disabled" if busy else "readonly"
+        )
+        self.skip_unindexed_content_check.configure(
+            state="disabled" if busy else "normal"
+        )
         self.btn_cancel.configure(state="normal" if busy else "disabled")
 
     def _run_in_background(
@@ -2420,6 +2483,7 @@ class KyoukaAssetExplorerApp:
             return
         mf, bf, ff, literal = self._effective_filters()
         except_filter = self.except_filter_var.get().strip()
+        preview_ui_key = self._current_preview_key(mf, bf, ff, literal, except_filter)
 
         def _task(cb: DatamineCallbacks, cancel: threading.Event) -> DataminePreview:
             dm = self._get_dataminer(cb, cancel)
@@ -2436,7 +2500,7 @@ class KyoukaAssetExplorerApp:
 
         def _done(preview: DataminePreview) -> None:
             self._last_preview = preview
-            self._last_preview_key = (mf, bf, ff, literal, except_filter)
+            self._last_preview_key = preview_ui_key
             self.progress_bar.configure(maximum=100, value=100)
             self.progress_pct_var.set("Complete")
             self.stage_var.set(
@@ -2444,6 +2508,12 @@ class KyoukaAssetExplorerApp:
             )
             lines = [
                 f"Matching manifests: {len(preview.matched_manifests)}",
+                f"Content profile: {BundleContentProfile.label(preview.content_profile)}",
+                f"Known non-matching bundles skipped: {preview.content_filtered_bundles}",
+                f"Unindexed bundles queued for first-time scan: {preview.unknown_content_bundles}",
+                f"Unindexed bundles skipped (strict cache-only): {preview.unknown_content_skipped}",
+                f"Existing bundles indexed during preview: {preview.indexed_local_bundles}",
+                f"Content scan warnings: {preview.content_scan_failures}",
                 f"Excluded by Except: {preview.excluded_targets}",
                 f"Total files    : {preview.total_files} "
                 f"(Bundle: {len(preview.bundles)}, Audio: {len(preview.sounds)}, Video: {len(preview.movies)})",
@@ -2480,6 +2550,7 @@ class KyoukaAssetExplorerApp:
             return
         mf, bf, ff, literal = self._effective_filters()
         except_filter = self.except_filter_var.get().strip()
+        preview_ui_key = self._current_preview_key(mf, bf, ff, literal, except_filter)
         if not mf and not bf and not ff:
             if not messagebox.askyesno(
                 "Confirm Download All",
@@ -2490,7 +2561,7 @@ class KyoukaAssetExplorerApp:
         cached_preview = (
             self._last_preview
             if self._last_preview is not None
-            and self._last_preview_key == (mf, bf, ff, literal, except_filter)
+            and self._last_preview_key == preview_ui_key
             else None
         )
         run_settings = replace(self.settings)
@@ -2515,18 +2586,26 @@ class KyoukaAssetExplorerApp:
         self._refresh_failed_table()
         self.stats_var.set(
             f"DL: {summary.downloaded}  |  SKIP: {summary.skipped}  |  "
-            f"FAIL: {summary.failed_downloads}  |  EXCLUDED: {summary.excluded_targets}  |  CONV: {summary.converted}"
+            f"FAIL: {summary.failed_downloads}  |  FILTERED: {summary.content_filtered_bundles}  |  "
+            f"CONV: {summary.converted}"
         )
         status_txt = "Cancelled" if summary.cancelled else "Complete"
         self.stage_var.set(
             f"{status_txt} — DL: {summary.downloaded}, Skip: {summary.skipped}, "
-            f"Failed: {summary.failed_downloads}, Excluded: {summary.excluded_targets}, Converted: {summary.converted}"
+            f"Failed: {summary.failed_downloads}, Excluded: {summary.excluded_targets}, "
+            f"Content-filtered bundles: {summary.content_filtered_bundles}, "
+            f"Indexed: {summary.content_indexed_bundles}, "
+            f"Scan warnings: {summary.content_scan_failures}, "
+            f"Unknown skipped: {summary.unknown_content_skipped}, Converted: {summary.converted}"
         )
         self._append_log(
             "warn" if (summary.failed_downloads or summary.cancelled) else "success",
             f"=== RINGKASAN ({status_txt}) === Target: {summary.total_targets} | "
             f"DL: {summary.downloaded} | SKIP: {summary.skipped} | "
             f"FAIL DL: {summary.failed_downloads} | CONV: {summary.converted} | "
+            f"CONTENT FILTERED: {summary.content_filtered_bundles} | "
+            f"INDEXED: {summary.content_indexed_bundles} | "
+            f"SCAN WARNINGS: {summary.content_scan_failures} | "
             f"FAIL CONV: {summary.failed_converts}",
         )
 
