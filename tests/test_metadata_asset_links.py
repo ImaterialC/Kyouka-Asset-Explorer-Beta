@@ -158,6 +158,51 @@ class MetadataAssetLinkTests(unittest.TestCase):
         self.assertEqual(plan.query, '100101')
         self.assertIn('vo_room_100101', plan.explanation)
 
+    def test_unit_skill_results_use_nested_unit_skill_and_action_ids(self) -> None:
+        result = SimpleNamespace(
+            table_name="unit_skill_data → skill_data → skill_action",
+            title="Hiyori Rush",
+            values={
+                "unit_data": {
+                    "unit_id": 100101,
+                    "prefab_id": 100101,
+                    "prefab_id_battle": 100111,
+                },
+                "active_skill_data": {"skill_id": 1001001},
+                "base_skill_data": {"skill_id": 1001001},
+                "skill_action_records": [
+                    {"action_id": 100100101},
+                    {"action_id": 100100102},
+                ],
+            },
+        )
+
+        plan = build_metadata_search_plan(result)
+
+        self.assertEqual(
+            plan.search_queries,
+            ("100101", "100111", "1001001", "100100101", "100100102"),
+        )
+        self.assertIn("Hiyori Rush", plan.entity_label)
+        self.assertIn("owning Unit ID", plan.explanation)
+
+    def test_voice_group_metadata_uses_its_actual_primary_key_columns(self) -> None:
+        group = build_metadata_search_plan(
+            SimpleNamespace(
+                table_name="voice_group",
+                values={"group_id": 100101001, "group_id_comment": "Twinkle Wish"},
+            )
+        )
+        character = build_metadata_search_plan(
+            SimpleNamespace(
+                table_name="voice_group_chara",
+                values={"group_unit_id": 100101001, "group_unit_id_comment": "Hiyori"},
+            )
+        )
+
+        self.assertEqual(group.query, "100101001")
+        self.assertEqual(character.query, "100101001")
+
     def test_story_metadata_uses_story_id(self) -> None:
         result = SimpleNamespace(table_name='story_detail', values={'story_id': 9080155})
         self.assertEqual(build_metadata_search_plan(result).query, '9080155')
