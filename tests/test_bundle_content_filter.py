@@ -1,0 +1,312 @@
+from __future__ import annotations
+
+import base64
+import json
+import struct
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from src.asset_bundle import AssetBundle
+from src.bundle_content_index import (
+    BundleContentIndex,
+    BundleContentProfile,
+    BundleContentSummary,
+)
+from src.config import RuntimeSettings
+from src.files.bundle_file import BundleFile
+from src.story_deserializer import CommandId, deserialize_story, deserialize_story_raw
+
+
+class FakeUnityObject:
+    def __init__(
+        self,
+        type_name: str,
+        name: str,
+        *,
+        script: bytes | str = b"",
+        path_id: int = 1,
+    ) -> None:
+        self.type = SimpleNamespace(name=type_name)
+        self.path_id = path_id
+        self.container = None
+        raw_script = (
+            script
+            if isinstance(script, bytes)
+            else script.encode("utf-8", errors="surrogateescape")
+        )
+        self._data = SimpleNamespace(
+            m_Name=name,
+            m_Script=raw_script,
+            image=SimpleNamespace(save=lambda *_args, **_kwargs: None),
+        )
+
+    def read(self):
+        return self._data
+
+
+class FakeUnityEnvironment:
+    def __init__(self, objects):
+        self.objects = objects
+
+
+class FakeParentBundle:
+    def __init__(self, path: Path, name: str = "test_bundle.unity3d") -> None:
+        self.path = path
+        self.name = name
+        self.base_dir = path.parent.parent
+
+
+class BundleContentIndexTests(unittest.TestCase):
+    def test_content_profiles_match_only_the_requested_object_families(self) -> None:
+        summary = BundleContentSummary(
+            story_assets=2,
+            text_assets=3,
+            spine_assets=4,
+            image_assets=5,
+        )
+
+        self.assertTrue(summary.matches(BundleContentProfile.ALL))
+        self.assertTrue(summary.matches(BundleContentProfile.TEXT_AND_STORY))
+        self.assertTrue(summary.matches(BundleContentProfile.STORY_ONLY))
+        self.assertTrue(summary.matches(BundleContentProfile.TEXT_ONLY))
+        self.assertTrue(summary.matches(BundleContentProfile.IMAGES_ONLY))
+        self.assertTrue(summary.matches(BundleContentProfile.SPINE_ONLY))
+        self.assertFalse(
+            BundleContentSummary(image_assets=2).matches(
+                BundleContentProfile.TEXT_AND_STORY
+            )
+        )
+        self.assertFalse(
+            BundleContentSummary(spine_assets=2).matches(
+                BundleContentProfile.TEXT_AND_STORY
+            )
+        )
+
+    def test_index_round_trips_by_hash_and_checks_manifest_size(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / ".kyouka_bundle_index.json"
+            summary = BundleContentSummary(
+                story_assets=1, text_assets=2, image_assets=3
+            )
+            index = BundleContentIndex(path)
+            index.store(
+                "ABCDEF",
+                1234,
+                "a/sample_bundle.unity3d",
+                "sample_bundle.unity3d",
+                summary,
+            )
+
+            reloaded = BundleContentIndex(path)
+            self.assertEqual(reloaded.indexed_bundles, 1)
+            self.assertEqual(
+                reloaded.lookup("abcdef", 1234, "a/sample_bundle.unity3d"),
+                summary,
+            )
+            self.assertIsNone(
+                reloaded.lookup("abcdef", 1235, "a/sample_bundle.unity3d")
+            )
+
+    def test_corrupt_index_falls_back_to_unknown_without_crashing(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / ".kyouka_bundle_index.json"
+            path.write_text("{not valid json", encoding="utf-8")
+
+            index = BundleContentIndex(path)
+
+            self.assertEqual(index.indexed_bundles, 0)
+            self.assertIsNone(index.lookup("hash", 100, "a/bundle.unity3d"))
+
+
+class AssetBundleInspectionTests(unittest.TestCase):
+    def test_inspection_counts_images_text_story_and_spine_separately(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            bundle_path = Path(temp_dir) / "a" / "assetbundle" / "mixed.unity3d"
+            bundle_path.parent.mkdir(parents=True)
+            bundle_path.write_bytes(b"fake Unity bundle")
+
+            env = FakeUnityEnvironment(
+                [
+                    FakeUnityObject("Texture2D", "background"),
+                    FakeUnityObject("Sprite", "unit_icon"),
+                    FakeUnityObject("TextAsset", "storydata_1001001", script=b"story"),
+                    FakeUnityObject("TextAsset", "label_character_name", script=b"label"),
+                    FakeUnityObject("TextAsset", "sdnormal_100101.cysp", script=b"spine"),
+                ]
+            )
+            fake_unitypy = SimpleNamespace(load=lambda _path: env)
+            bundle = AssetBundle.from_local(bundle_path)
+
+            with patch("src.asset_bundle.UnityPy", fake_unitypy):
+                counts = bundle.inspect_content()
+
+            self.assertEqual(counts.story_assets, 1)
+            self.assertEqual(counts.text_assets, 1)
+            self.assertEqual(counts.spine_assets, 1)
+            self.assertEqual(counts.image_assets, 2)
+
+    def test_story_bundle_name_is_used_when_textasset_name_is_ambiguous(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            parent = FakeParentBundle(
+                Path(temp_dir) / "a" / "assetbundle" / "storydata_5001001.unity3d",
+                "storydata_5001001.unity3d",
+            )
+            obj = FakeUnityObject("TextAsset", "script_5001001", script=b"story bytes")
+            item = BundleFile(parent, obj)
+
+            self.assertTrue(item.is_storydata)
+            self.assertEqual(item.name, "script_5001001.json")
+
+    def test_storydata_extracts_without_a_prior_filename_filter_read(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            parent = FakeParentBundle(
+                Path(temp_dir) / "a" / "assetbundle" / "storydata_5001001.unity3d",
+                "storydata_5001001.unity3d",
+            )
+            obj = FakeUnityObject(
+                "TextAsset", "script_5001001", script=b"binary story payload"
+            )
+            item = BundleFile(parent, obj)
+            settings = RuntimeSettings(
+                enable_convert=True,
+                convert_images=False,
+                convert_storydata=True,
+                convert_text=False,
+                convert_spine=False,
+            )
+
+            with patch(
+                "src.files.bundle_file.deserialize_story",
+                return_value={0: {"title": "Synthetic Story"}},
+            ):
+                status = item.extract(settings=settings, overwrite=True)
+
+            output = Path(temp_dir) / "script_5001001.json"
+            self.assertEqual(status, "extracted")
+            self.assertTrue(output.is_file())
+            self.assertEqual(
+                json.loads(output.read_text(encoding="utf-8"))[ "0" ]["title"],
+                "Synthetic Story",
+            )
+
+    def test_spine_cysp_requires_its_own_setting(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "a" / "assetbundle" / "spine_bundle.unity3d"
+            parent = FakeParentBundle(path, "spine_bundle.unity3d")
+
+            ordinary_text_settings = RuntimeSettings(
+                enable_convert=True,
+                convert_images=False,
+                convert_storydata=False,
+                convert_text=True,
+                convert_spine=False,
+            )
+            not_enabled = BundleFile(
+                parent,
+                FakeUnityObject("TextAsset", "sdnormal_100101.cysp", script=b"cysp"),
+            )
+            self.assertEqual(
+                not_enabled.extract(settings=ordinary_text_settings, overwrite=True),
+                "skipped",
+            )
+
+            spine_settings = RuntimeSettings(
+                enable_convert=True,
+                convert_images=False,
+                convert_storydata=False,
+                convert_text=False,
+                convert_spine=True,
+            )
+            enabled = BundleFile(
+                parent,
+                FakeUnityObject("TextAsset", "sdnormal_100101.cysp", script=b"cysp"),
+            )
+            self.assertEqual(
+                enabled.extract(settings=spine_settings, overwrite=True),
+                "extracted",
+            )
+            self.assertEqual((Path(temp_dir) / "sdnormal_100101.cysp").read_bytes(), b"cysp")
+
+    def test_extract_matching_profile_ignores_images_and_spine(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            bundle_path = Path(temp_dir) / "a" / "assetbundle" / "mixed_bundle.unity3d"
+            bundle_path.parent.mkdir(parents=True)
+            bundle_path.write_bytes(b"fake Unity bundle")
+            env = FakeUnityEnvironment(
+                [
+                    FakeUnityObject("Texture2D", "background"),
+                    FakeUnityObject("TextAsset", "storydata_1001001", script=b"story"),
+                    FakeUnityObject("TextAsset", "label_text", script=b"plain text"),
+                    FakeUnityObject("TextAsset", "sdnormal_100101.cysp", script=b"spine"),
+                ]
+            )
+            fake_unitypy = SimpleNamespace(load=lambda _path: env)
+            bundle = AssetBundle.from_local(bundle_path)
+            settings = RuntimeSettings(
+                enable_convert=True,
+                convert_images=True,
+                convert_storydata=True,
+                convert_text=True,
+                convert_spine=True,
+            )
+
+            with (
+                patch("src.asset_bundle.UnityPy", fake_unitypy),
+                patch(
+                    "src.files.bundle_file.deserialize_story",
+                    return_value={0: {"title": "Synthetic Story"}},
+                ),
+            ):
+                extracted, skipped, errors = bundle.extract_matching(
+                    settings=settings,
+                    content_profile=BundleContentProfile.TEXT_AND_STORY.value,
+                )
+
+            self.assertEqual(errors, [])
+            self.assertEqual(extracted, 2)
+            self.assertEqual(skipped, 2)
+            self.assertTrue((Path(temp_dir) / "a" / "storydata_1001001.json").is_file())
+            self.assertTrue((Path(temp_dir) / "a" / "label_text.txt").is_file())
+            self.assertFalse((Path(temp_dir) / "a" / "background.png").exists())
+            self.assertFalse((Path(temp_dir) / "a" / "sdnormal_100101.cysp").exists())
+
+
+class StoryDeserializerTests(unittest.TestCase):
+    @staticmethod
+    def _encode_command(command_id: CommandId, *args: str) -> bytes:
+        encoded = bytearray(struct.pack(">H", command_id.value))
+        for arg in args:
+            payload = base64.b64encode(arg.encode("utf-8"))
+            encoded.extend(struct.pack(">l", len(payload)))
+            encoded.extend(payload)
+        encoded.extend(struct.pack(">l", 0))
+        return bytes(encoded)
+
+    def test_deserializes_title_and_print_text_from_story_bytes(self) -> None:
+        raw = b"".join(
+            (
+                self._encode_command(CommandId.TITLE, "Synthetic Story"),
+                self._encode_command(
+                    CommandId.PRINT, "Karyl", r"Hello\n{0}"
+                ),
+            )
+        )
+
+        story = deserialize_story(raw)
+
+        self.assertEqual(story[0]["title"], "Synthetic Story")
+        self.assertEqual(story[0]["print"]["name"], "Karyl")
+        self.assertEqual(
+            story[0]["print"]["text"], "Hello\n{player_name}"
+        )
+
+    def test_empty_and_truncated_story_data_do_not_crash(self) -> None:
+        self.assertEqual(deserialize_story_raw(b""), [])
+        self.assertEqual(deserialize_story_raw(b"\x00\x06\x00\x00\x00\xff"), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
