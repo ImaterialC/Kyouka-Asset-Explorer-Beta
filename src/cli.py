@@ -413,6 +413,7 @@ def _confirm_and_run(
 
 def _preset_download_menu(dm: Dataminer, settings: RuntimeSettings) -> None:
     print("\n================ SELECT DOWNLOAD TARGET ================")
+    print("Presets are verified against the active TruthVersion; CDN path prefixes are reference labels only.")
     for idx, preset in enumerate(PRESETS, start=1):
         print(f"  [{idx:>2}] [{preset['cdn']:<2}] {preset['label']}")
         print(f"            {preset['desc']}")
