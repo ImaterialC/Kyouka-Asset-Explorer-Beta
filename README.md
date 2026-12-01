@@ -168,9 +168,9 @@ Run python kyouka_asset_explorer.py --help to view all supported command-line ar
 
 ## Configuration and Runtime Files
 
-New settings are saved to kyouka_config.json in the working directory.
+New settings are saved to `kyouka_config.json` beside the application source, independent of the folder from which Python is launched. Relative output folders are resolved against the application directory; absolute paths are preserved. Saving Settings validates and creates the selected output folder, writes the configuration atomically, and recreates the cached Dataminer so subsequent downloads use the new path.
 
-For compatibility, an existing pae_config.json is read when kyouka_config.json does not yet exist. Saving settings creates or updates kyouka_config.json; the legacy file is left untouched.
+For compatibility, an existing `pae_config.json` is read when `kyouka_config.json` does not yet exist. Older configuration files found in the launcher's current working directory are also read as a migration fallback. Saving settings creates or updates the application-side `kyouka_config.json`; the legacy file is left untouched.
 
 Other runtime files include:
 
