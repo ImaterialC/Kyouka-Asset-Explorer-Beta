@@ -72,6 +72,7 @@ class DatamineSummary:
     content_filtered_bundles: int = 0
     content_indexed_bundles: int = 0
     content_scan_failures: int = 0
+    unknown_content_skipped: int = 0
 
 
 @dataclass
