@@ -311,8 +311,9 @@ class KyoukaAssetExplorerApp:
             (
                 "Optional conversion tools",
                 "UnityPy is required to extract Unity AssetBundles. Audio conversion uses vgmstream-cli; "
-                "video conversion uses UsmToolkit. Click the Video (UsmToolkit) status badge to open its "
-                "upstream repository. Raw downloads remain available when optional converters are missing.",
+                "video conversion uses UsmToolkit. Click the Audio (vgmstream) or Video (UsmToolkit) "
+                "status badge to open the corresponding upstream repository. Raw downloads remain available "
+                "when optional converters are missing.",
             ),
         )
 
@@ -655,6 +656,10 @@ class KyoukaAssetExplorerApp:
             badge_row, text="vgmstream", padx=8, pady=2, font=("Segoe UI", 8, "bold")
         )
         self.badge_vgm.pack(side="left", padx=3)
+        self.badge_vgm.configure(cursor="hand2")
+        self.badge_vgm.bind(
+            "<Button-1>", lambda _event: self._open_vgmstream_repository()
+        )
         self.badge_usm = tk.Label(
             badge_row, text="UsmToolkit", padx=8, pady=2, font=("Segoe UI", 8, "bold")
         )
@@ -2835,6 +2840,10 @@ class KyoukaAssetExplorerApp:
         _style_badge(self.badge_unity, "UnityPy", HAS_UNITYPY)
         _style_badge(self.badge_vgm, "Audio(vgmstream)", vgm_ok)
         _style_badge(self.badge_usm, "Video(UsmToolkit)", usm_ok)
+
+    def _open_vgmstream_repository(self) -> None:
+        """Open the upstream vgmstream audio conversion repository."""
+        webbrowser.open_new_tab("https://github.com/vgmstream/vgmstream")
 
     def _open_usmtoolkit_repository(self) -> None:
         """Open the upstream UsmToolkit source repository."""
