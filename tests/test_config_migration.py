@@ -11,6 +11,62 @@ import src.config as config_module
 
 
 class SettingsMigrationTests(unittest.TestCase):
+    def test_relative_output_path_is_anchored_to_application_root(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            app_root = Path(temp_dir)
+            with patch.object(config_module, "APP_ROOT", app_root):
+                settings = config_module.RuntimeSettings(output_dir="downloads/assets")
+                self.assertEqual(
+                    settings.resolve_output_dir(),
+                    (app_root / "downloads" / "assets").resolve(),
+                )
+
+    def test_default_settings_file_is_absolute_and_independent_of_cwd(self) -> None:
+        self.assertTrue(config_module.SETTINGS_PATH.is_absolute())
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            settings_path = root / "profile" / "kyouka_config.json"
+            settings = config_module.RuntimeSettings(
+                output_dir=str(root / "assets"), max_workers=9, read_timeout=91
+            )
+            with patch.object(config_module, "SETTINGS_PATH", settings_path):
+                settings.save()
+                with patch.object(Path, "cwd", return_value=root / "different-launch-folder"):
+                    loaded = config_module.RuntimeSettings.load()
+            self.assertEqual(loaded.output_dir, str(root / "assets"))
+            self.assertEqual(loaded.max_workers, 9)
+            self.assertEqual(loaded.read_timeout, 91)
+
+    def test_settings_round_trip_preserves_all_gui_options(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "kyouka_config.json"
+            settings = config_module.RuntimeSettings(
+                download_mode="redownload",
+                enable_convert=True,
+                convert_images=False,
+                convert_text=False,
+                convert_storydata=True,
+                convert_audio=True,
+                convert_video=True,
+                image_format=".webp",
+                max_workers=8,
+                connect_timeout=33,
+                read_timeout=88,
+                max_retries=6,
+                converter_timeout=260,
+                version=123456,
+                output_dir=str(Path(temp_dir) / "chosen output"),
+                vgmstream_path="C:/tools/vgmstream.exe",
+                usmtoolkit_path="C:/tools/UsmToolkit.exe",
+            )
+            settings.save(path=path)
+            loaded = config_module.RuntimeSettings.load(path=path)
+            for field_name in config_module.RuntimeSettings.__dataclass_fields__:
+                with self.subTest(field=field_name):
+                    self.assertEqual(
+                        getattr(loaded, field_name), getattr(settings, field_name)
+                    )
+
     def test_legacy_pae_settings_are_read_and_saved_as_kyouka(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
