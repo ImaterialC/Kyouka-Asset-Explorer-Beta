@@ -308,6 +308,8 @@ New settings are saved to `kyouka_config.json` beside the application source, in
 
 For compatibility, an existing `pae_config.json` is read when `kyouka_config.json` does not yet exist. Older configuration files found in the launcher's current working directory are also read as a migration fallback. Saving settings creates or updates the application-side `kyouka_config.json`; the legacy file is left untouched.
 
+The runtime state files `versions.json` (detected TruthVersion cache) and `failed_tasks.json` (download retry records) are also stored beside the application, independent of the launcher's current working directory. On first access, a legacy copy in the current working directory is copied into the application folder and retained in its original location as a recovery copy.
+
 ### Game master database
 
 The game database is obtained from [Robo Ninon's database endpoint](https://roboninon.win/db/download). The endpoint returns a versioned deobfuscated database filename (for example, `PriconneMasterDatabase_10071800.db`); this database version is independent of the game's CDN TruthVersion. The site's main page is [roboninon.win](https://roboninon.win/), which is the broader Robo Ninon service rather than merely a database download link.
@@ -318,7 +320,8 @@ The Metadata Explorer searches the validated database and resolves selected reco
 
 Other runtime files include:
 
-- failed_tasks.json — retry records for failed downloads.
+- versions.json — cached CDN TruthVersion values, stored beside the application.
+- failed_tasks.json — retry records for failed downloads, stored beside the application.
 - master.db — validated deobfuscated game database used by the Metadata Explorer and Spine Builder.
 - master.db.meta.json — source/version and integrity metadata for the local DB.
 - master.db.bak — previous DB preserved before a successful replacement.
