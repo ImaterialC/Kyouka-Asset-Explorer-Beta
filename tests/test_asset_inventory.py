@@ -415,6 +415,116 @@ class AssetInventoryTests(unittest.TestCase):
                 {"日本語の文字列", "日本語の文字列の続き"},
             )
 
+    def test_typed_identifier_tokens_match_object_names_and_containers_only(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            inventory = AssetInventory(root / "inventory.sqlite3")
+            inventory.index_bundle(
+                truth_version=100,
+                manifest_name="storydata2_assetmanifest",
+                raw_path="a/storydata/assetbundle/storydata_1209003.unity3d",
+                original_name="storydata_1209003.unity3d",
+                content_hash="story-hash",
+                expected_size=100,
+                local_path=root / "storydata_1209003.unity3d",
+                objects=[
+                    UnityObjectRecord(
+                        1, "TextAsset", "storydata_1209003",
+                        "assets/story/storydata_1209003",
+                    ),
+                    UnityObjectRecord(
+                        2, "TextAsset", "storydata_12090030",
+                        "assets/story/storydata_12090030",
+                    ),
+                    UnityObjectRecord(
+                        3, "TextAsset", "prefix1209003suffix",
+                        "assets/story/x1209003",
+                    ),
+                    UnityObjectRecord(
+                        4, "MonoBehaviour", "character_100101_skill",
+                        "assets/unit_100101/skill",
+                    ),
+                    UnityObjectRecord(
+                        5, "TextAsset", "unrelated_object",
+                        "assets/resources/unrelated",
+                    ),
+                ],
+            )
+            inventory.index_bundle(
+                truth_version=200,
+                manifest_name="storydata2_assetmanifest",
+                raw_path="a/storydata/assetbundle/storydata_1209003_new.unity3d",
+                original_name="storydata_1209003_new.unity3d",
+                content_hash="new-story-hash",
+                expected_size=100,
+                local_path=root / "storydata_1209003_new.unity3d",
+                objects=[
+                    UnityObjectRecord(
+                        6, "TextAsset", "storydata_1209003",
+                        "assets/story/storydata_1209003",
+                    )
+                ],
+            )
+
+            queries = [
+                {
+                    "value": "1209003",
+                    "role": "story_id",
+                    "manifest_kinds": ("asset_bundle",),
+                    "evidence": "story_detail.story_id",
+                },
+                {
+                    "value": "1209003",
+                    "role": "skill_id",
+                    "manifest_kinds": ("asset_bundle",),
+                    "evidence": "skill_data.skill_id",
+                },
+                {
+                    "value": "100101",
+                    "role": "unit_id",
+                    "manifest_kinds": ("asset_bundle",),
+                    "evidence": "unit_comments.unit_id",
+                },
+                {
+                    "value": "100101",
+                    "role": "voice_id",
+                    "manifest_kinds": ("sound",),
+                    "evidence": "Audio filename convention, not an AssetBundle ID",
+                },
+            ]
+
+            matches = inventory.find_object_identifier_matches(
+                queries,
+                truth_version=100,
+            )
+
+            self.assertEqual(len(matches), 6)
+            self.assertEqual({row["truth_version"] for row in matches}, {100})
+            self.assertEqual(
+                {row["match_role"] for row in matches},
+                {"story_id", "skill_id", "unit_id"},
+            )
+            self.assertEqual(
+                {row["path_id"] for row in matches},
+                {1, 4},
+            )
+            self.assertEqual(
+                {(row["matched_query"], row["match_role"]) for row in matches},
+                {
+                    ("1209003", "story_id"),
+                    ("1209003", "skill_id"),
+                    ("100101", "unit_id"),
+                },
+            )
+            self.assertEqual(
+                {row["matched_field"] for row in matches},
+                {"object_name", "container"},
+            )
+            self.assertTrue(
+                all(row["raw_path"] == "a/storydata/assetbundle/storydata_1209003.unity3d"
+                    for row in matches)
+            )
+
     def test_rejects_a_database_created_with_a_newer_schema(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "future.sqlite3"
