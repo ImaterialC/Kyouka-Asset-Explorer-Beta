@@ -19,6 +19,7 @@ class BundleContentSummary:
     spine_assets: int = 0
     image_assets: int = 0
     unparsed_script_objects: int = 0
+    parsed_script_objects: int = 0
 
     @property
     def supported_assets(self) -> int:
@@ -34,9 +35,9 @@ class BundleContentSummary:
         value = profile.value if isinstance(profile, BundleContentProfile) else str(profile or BundleContentProfile.ALL.value)
         if value == BundleContentProfile.ALL.value:
             return self.supported_assets > 0
-        # Keep bundles containing serialized script objects in text/story
-        # profiles until a parser for those object types is implemented. They
-        # may contain label or story data, but are not extracted yet.
+        # Keep script objects whose custom TypeTree was unavailable in
+        # text/story profiles. Their contents remain unknown, so dropping the
+        # bundle could silently omit translation data.
         if value == BundleContentProfile.TEXT_AND_STORY.value:
             return (
                 self.text_assets
@@ -153,6 +154,9 @@ class BundleContentIndex:
                 image_assets=max(0, int(counts.get("image_assets", 0))),
                 unparsed_script_objects=max(
                     0, int(counts.get("unparsed_script_objects", 0))
+                ),
+                parsed_script_objects=max(
+                    0, int(counts.get("parsed_script_objects", 0))
                 ),
             )
         except (KeyError, TypeError, ValueError):
