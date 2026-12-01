@@ -164,6 +164,9 @@ def create_metadata_db(path: Path, *, singular_room_table: bool = False) -> None
             "INSERT INTO future_dialogue_source VALUES "
             "(1, 'Unlisted narrative phrase', 'ja-JP')"
         )
+        conn.execute(
+            "INSERT INTO future_dialogue_source VALUES (2, '   ', 'en-US')"
+        )
         conn.commit()
 
 
