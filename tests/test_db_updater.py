@@ -16,7 +16,7 @@ from src.db_updater import (
 
 
 def create_full_master_db(path: Path) -> None:
-    """Create a compact SQLite fixture with the required schema and table coverage."""
+    """Create a compact SQLite fixture with all core metadata and Spine tables."""
     with sqlite3.connect(path) as conn:
         conn.execute(
             "CREATE TABLE unit_data "
@@ -24,10 +24,50 @@ def create_full_master_db(path: Path) -> None:
         )
         conn.execute(
             "CREATE TABLE unit_enemy_data "
-            "(unit_id INTEGER, prefab_id TEXT, motion_type TEXT)"
+            "(unit_id INTEGER, prefab_id TEXT, motion_type TEXT, comment TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE unit_comments "
+            "(id INTEGER, unit_id INTEGER, description TEXT)"
+        )
+        conn.execute("CREATE TABLE skill_data (skill_id INTEGER, skill_name TEXT)")
+        conn.execute(
+            "CREATE TABLE room_unit_comments "
+            "(id INTEGER, unit_id INTEGER, description TEXT)"
+        )
+        for table_name in (
+            "story_detail",
+            "event_story_detail",
+            "seven_story_data",
+            "dear_story_detail",
+            "tower_story_detail",
+        ):
+            conn.execute(
+                f'CREATE TABLE "{table_name}" (story_id INTEGER, title TEXT, sub_title TEXT)'
+            )
+        conn.execute(
+            "CREATE TABLE caravan_navi_comment (comment_id INTEGER, description TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE event_navi_comment (comment_id INTEGER, description TEXT)"
         )
         for index in range(48):
             conn.execute(f"CREATE TABLE sample_table_{index:02d} (id INTEGER)")
+        conn.execute(
+            "INSERT INTO unit_comments VALUES (1, 100101, 'Homescreen sample dialogue')"
+        )
+        conn.execute(
+            "INSERT INTO unit_enemy_data VALUES "
+            "(200100, '200100', '0', '[Physical] A sample monster description')"
+        )
+        conn.execute(
+            "INSERT INTO story_detail VALUES "
+            "(1058001, 'Character story title', 'Episode 1')"
+        )
+        conn.execute(
+            "INSERT INTO seven_story_data VALUES "
+            "(5203052, 'Seven event story title', 'Opening')"
+        )
         conn.commit()
 
 
@@ -84,8 +124,9 @@ class DatabaseUpdaterTests(unittest.TestCase):
             result = DatabaseUpdater.validate_database_file(db_path)
 
             self.assertTrue(result.valid, result.message)
-            self.assertEqual(result.table_count, 50)
+            self.assertGreaterEqual(result.table_count, 60)
             self.assertIn("quick_check", result.message)
+            self.assertIn("core metadata coverage verified", result.message)
 
     def test_rejects_incomplete_schema(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -103,6 +144,28 @@ class DatabaseUpdaterTests(unittest.TestCase):
 
             self.assertFalse(result.valid)
             self.assertIn("unit_enemy_data", result.message)
+
+    def test_rejects_database_with_spine_tables_but_missing_comment_metadata(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            db_path = Path(temp_dir) / "incomplete.db"
+            with sqlite3.connect(db_path) as conn:
+                conn.execute(
+                    "CREATE TABLE unit_data "
+                    "(unit_id INTEGER, prefab_id TEXT, prefab_id_battle TEXT, motion_type TEXT)"
+                )
+                conn.execute(
+                    "CREATE TABLE unit_enemy_data "
+                    "(unit_id INTEGER, prefab_id TEXT, motion_type TEXT, comment TEXT)"
+                )
+                for index in range(60):
+                    conn.execute(f"CREATE TABLE other_{index:02d} (id INTEGER)")
+                conn.commit()
+
+            result = DatabaseUpdater.validate_database_file(db_path)
+
+            self.assertFalse(result.valid)
+            self.assertIn("unit_comments", result.message)
+            self.assertIn("Metadata coverage incomplete", result.message)
 
     def test_downloads_and_atomically_installs_roboninon_database(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
