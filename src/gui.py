@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -43,6 +44,7 @@ from .dataminer import (
     DatamineSummary,
 )
 from .metadata_asset_links import MetadataAssetMatch, build_metadata_search_plan
+from .preset_resolver import resolve_preset_targets
 from .metadata_catalog import (
     CATEGORY_TABLES,
     MetadataAudit,
@@ -807,7 +809,7 @@ class KyoukaAssetExplorerApp:
         targets_tab.rowconfigure(0, weight=1)
 
         left = ttk.LabelFrame(
-            targets_tab, text="Quick Presets (CDN Glossary)", padding=8
+            targets_tab, text="Quick Target Presets (live-verified)", padding=8
         )
         left.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
         left.columnconfigure(0, weight=1)
@@ -819,10 +821,10 @@ class KyoukaAssetExplorerApp:
             show="headings",
             selectmode="browse",
         )
-        self.preset_tree.heading("cdn", text="CDN")
+        self.preset_tree.heading("cdn", text="CDN Path (reference)")
         self.preset_tree.heading("label", text="Target Category")
-        self.preset_tree.column("cdn", width=48, anchor="center", stretch=False)
-        self.preset_tree.column("label", width=320, anchor="w")
+        self.preset_tree.column("cdn", width=105, anchor="center", stretch=False)
+        self.preset_tree.column("label", width=285, anchor="w")
         p_scroll = ttk.Scrollbar(
             left, orient="vertical", command=self.preset_tree.yview
         )
@@ -837,7 +839,11 @@ class KyoukaAssetExplorerApp:
         self.preset_tree.bind("<<TreeviewSelect>>", self._on_preset_selected)
 
         self.preset_desc_var = tk.StringVar(
-            value="Select a preset to populate the target filters."
+            value=(
+                "Choose a target preset, then click Verify & Apply. "
+                "The app checks the active TruthVersion and applies only exact manifests "
+                "that contain matching downloadable files."
+            )
         )
         ttk.Label(
             left,
@@ -845,7 +851,24 @@ class KyoukaAssetExplorerApp:
             style="Muted.TLabel",
             wraplength=360,
             justify="left",
-        ).grid(row=1, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+        ).grid(row=1, column=0, columnspan=2, sticky="ew", pady=(8, 4))
+        ttk.Label(
+            left,
+            text=(
+                "CDN Path is reference information only. Presets are not trusted until "
+                "their matching files are found in the live manifest."
+            ),
+            style="Muted.TLabel",
+            wraplength=360,
+            justify="left",
+        ).grid(row=2, column=0, columnspan=2, sticky="ew", pady=(0, 8))
+        self.btn_apply_preset = ttk.Button(
+            left,
+            text="Verify & Apply Preset",
+            style="Primary.TButton",
+            command=self._apply_selected_quick_preset,
+        )
+        self.btn_apply_preset.grid(row=3, column=0, columnspan=2, sticky="ew")
 
         right = ttk.Frame(targets_tab)
         right.grid(row=0, column=1, sticky="nsew")
@@ -896,7 +919,7 @@ class KyoukaAssetExplorerApp:
                 wraplength=300,
                 justify="left",
             ).grid(row=r_idx, column=2, sticky="w", padx=(8, 0))
-            var.trace_add("write", lambda *_: self._validate_filters_live())
+            var.trace_add("write", lambda *_: self._on_manual_filter_edit())
 
         self.manifest_filter_var.trace_add(
             "write", lambda *_: self._update_filter_scope_hint()
@@ -937,7 +960,7 @@ class KyoukaAssetExplorerApp:
             opt_row,
             text="Literal Search (no regex required)",
             variable=self.literal_search_var,
-            command=self._validate_filters_live,
+            command=self._on_manual_filter_edit,
         ).pack(side="left")
         self.filter_status_label = tk.Label(
             opt_row,
@@ -1178,8 +1201,8 @@ class KyoukaAssetExplorerApp:
         self.btn_download.pack(side="left")
 
         # Select the first preset so the filter fields start with a useful example.
-        self.preset_tree.selection_set("0")
-        self._on_preset_selected()
+        self._validate_filters_live()
+        self._update_download_action_summary()
 
     # ------------------------------------------------------------------
     # Tab 2: Manifest Browser
@@ -2654,19 +2677,120 @@ class KyoukaAssetExplorerApp:
             )
 
     def _on_preset_selected(self, _event: Any = None) -> None:
-        sel = self.preset_tree.selection()
-        if not sel:
+        """Describe a selected shortcut without applying unverified filters."""
+        selection = self.preset_tree.selection()
+        if not selection:
             return
-        idx = int(sel[0])
-        preset = PRESETS[idx]
-        self.preset_desc_var.set(f"[{preset['cdn']}] {preset['desc']}")
-        if preset["manifest_filter"] != "__CUSTOM__":
-            self.manifest_filter_var.set(preset["manifest_filter"])
-            self.bundle_filter_var.set(preset["assetbundle_filter"])
-            self.file_filter_var.set(preset["file_filter"])
-        self._last_preview = None
-        self._last_preview_key = None
-        self._update_download_action_summary()
+        preset = PRESETS[int(selection[0])]
+        if preset["manifest_filter"] == "__CUSTOM__":
+            self.preset_desc_var.set(
+                "Custom Filters is a manual-entry shortcut. Set the three filter fields "
+                "yourself; no automatic manifest matching is possible."
+            )
+            return
+        self.preset_desc_var.set(
+            f"[Needs live verification · {preset['cdn']} reference path] "
+            f"{preset['desc']} Click Verify & Apply to inspect the active manifests. "
+            "Current filter fields remain unchanged until matching files are confirmed."
+        )
+
+    def _on_manual_filter_edit(self) -> None:
+        """Clear a stale preset highlight when its target filters are edited manually."""
+        self._validate_filters_live()
+        if getattr(self, "_applying_preset", False):
+            return
+        if not hasattr(self, "preset_tree"):
+            return
+        selected = self.preset_tree.selection()
+        if selected:
+            self.preset_tree.selection_remove(*selected)
+            self.preset_desc_var.set(
+                "Manual filters are active. The preset selection was cleared because "
+                "the target filters were edited. Select and verify a preset to replace them."
+            )
+
+    def _apply_selected_quick_preset(self) -> None:
+        """Resolve a selected shortcut against real files in the active CDN manifests."""
+        selection = self.preset_tree.selection()
+        if not selection:
+            messagebox.showinfo(
+                "Select a Preset",
+                "Select a target preset first, then click Verify & Apply Preset.",
+            )
+            return
+
+        preset = dict(PRESETS[int(selection[0])])
+        if preset["manifest_filter"] == "__CUSTOM__":
+            self.preset_desc_var.set(
+                "Custom Filters selected. Enter Manifest Filter, AssetBundle Filter, "
+                "and File Filter manually; then use Preview Targets."
+            )
+            self.notebook.select(0)
+            return
+
+        self.preset_desc_var.set(
+            f"Checking '{preset['label']}' against TruthVersion "
+            f"{self.version_var.get()}..."
+        )
+
+        def _task(cb: DatamineCallbacks, cancel: threading.Event) -> Any:
+            if cancel.is_set():
+                raise RuntimeError("Preset verification cancelled.")
+            dm = self._get_dataminer(cb, cancel)
+            cb.on_stage(
+                f"Verifying preset against live CDN manifests: {preset['label']}..."
+            )
+            manifests = dm.get_manifests(
+                preset["manifest_filter"],
+                base_dir=self.settings.resolve_output_dir(),
+            )
+            if cancel.is_set():
+                raise RuntimeError("Preset verification cancelled.")
+            return resolve_preset_targets(preset, manifests)
+
+        def _done(resolution: Any) -> None:
+            self._applying_preset = True
+            try:
+                self.manifest_filter_var.set(resolution.manifest_filter)
+                self.bundle_filter_var.set(preset["assetbundle_filter"])
+                self.file_filter_var.set(preset["file_filter"])
+                self.literal_search_var.set(False)
+            finally:
+                self._applying_preset = False
+            self._last_preview = None
+            self._last_preview_key = None
+            targets = resolution.total_targets
+            resolved_names = ", ".join(resolution.manifest_names[:4])
+            if len(resolution.manifest_names) > 4:
+                resolved_names += f" (+{len(resolution.manifest_names) - 4} more)"
+            self.preset_desc_var.set(
+                f"[VERIFIED · {targets:,} matching target(s) in "
+                f"{len(resolution.manifest_names)} exact manifest(s)] "
+                f"{resolved_names}. Preview before downloading."
+            )
+            self._validate_filters_live()
+            self._update_download_action_summary()
+            self.stage_var.set(
+                f"Preset verified: {targets:,} matching targets across "
+                f"{len(resolution.manifest_names)} manifest(s). Review with Preview Targets."
+            )
+            self._append_log(
+                "success",
+                f"Quick preset '{preset['label']}' resolved to "
+                f"{len(resolution.manifest_names)} exact manifest(s) and "
+                f"{targets:,} matching target(s).",
+            )
+
+        def _error(exc: Exception) -> None:
+            self.preset_desc_var.set(
+                f"[NOT APPLIED] {exc} Existing filter values were left unchanged."
+            )
+            if isinstance(exc, ValueError):
+                messagebox.showwarning("Preset Has No Matching Targets", str(exc))
+            else:
+                messagebox.showerror("Preset Verification Failed", str(exc))
+
+        self._run_in_background(_task, on_done=_done, on_error=_error)
 
     def _effective_filters(self) -> tuple[str, str, str, bool]:
         """Return the three explicitly scoped filters without hidden ID concatenation."""
@@ -2755,6 +2879,7 @@ class KyoukaAssetExplorerApp:
             self.btn_detect_ver,
             self.btn_preview,
             self.btn_download,
+            self.btn_apply_preset,
             self.btn_load_manifests,
             self.btn_refresh_manifests,
             self.btn_inspect_manifest,
