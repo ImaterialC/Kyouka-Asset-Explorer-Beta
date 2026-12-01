@@ -60,7 +60,7 @@ REM 4. Ensure the core requests and Pillow packages are installed
 !PY_CMD! -c "import requests, PIL" >nul 2>&1
 if not errorlevel 1 goto :check_unitypy
 
-echo [INFO] Installing core packages: requests dan Pillow...
+echo [INFO] Installing core packages: requests and Pillow...
 !PY_CMD! -m pip install "requests>=2.31.0" "Pillow>=10.0.0"
 if errorlevel 1 goto :core_install_failed
 goto :check_unitypy

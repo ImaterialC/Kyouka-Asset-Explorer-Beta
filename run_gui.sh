@@ -34,7 +34,7 @@ if ! "$PY_CMD" -c "import requests, PIL" >/dev/null 2>&1; then
 fi
 
 if ! "$PY_CMD" -c "import UnityPy" >/dev/null 2>&1; then
-  echo "[INFO] Memasang UnityPy..."
+  echo "[INFO] Installing UnityPy..."
   if ! "$PY_CMD" -m pip install "UnityPy>=1.10.18"; then
     echo "[WARNING] UnityPy installation failed (Python 3.12/3.13 is recommended). Launching Kyouka Asset Explorer in Raw Download mode..."
   fi
