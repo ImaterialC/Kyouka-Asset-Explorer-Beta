@@ -1288,31 +1288,93 @@ class KyoukaAssetExplorerApp:
         self.preset_tree.grid(row=0, column=0, sticky="nsew")
         p_scroll.grid(row=0, column=1, sticky="ns")
 
-        for idx, preset in enumerate(PRESETS):
+        for idx, preset in enumerate(self._preset_entries):
             self.preset_tree.insert(
-                "", "end", iid=str(idx), values=(preset["cdn"], preset["label"])
+                "", "end", iid=str(idx),
+                values=(preset.get("cdn", "CUSTOM"), preset.get("label", "Saved preset")),
             )
         self.preset_tree.bind("<<TreeviewSelect>>", self._on_preset_selected)
         self.preset_tree.bind("<Double-1>", self._on_preset_double_click)
-        self._preset_status_by_index: dict[int, str] = {}
         self._preset_tooltip = HoverTooltip(
             self.preset_tree, self._preset_tooltip_text, delay_ms=110
         )
 
         self.preset_desc_var = tk.StringVar(
             value=(
-                "Choose a target preset, then click Verify & Apply. "
-                "The app checks the active TruthVersion and applies only exact manifests "
-                "that contain matching downloadable files."
+                "Delta Update is first: compare current CDN and Master DB changes. "
+                "Other presets are one-click shortcuts; saved presets remember your own recipe."
             )
         )
-        self.btn_apply_preset = ttk.Button(
+        ttk.Label(
             left,
-            text="Verify & Apply Preset",
-            style="Primary.TButton",
+            textvariable=self.preset_desc_var,
+            style="Muted.TLabel",
+            wraplength=470,
+            justify="left",
+        ).grid(row=1, column=0, columnspan=2, sticky="ew", pady=(7, 6))
+
+        preset_actions = ttk.Frame(left)
+        preset_actions.grid(row=2, column=0, columnspan=2, sticky="ew")
+        preset_actions.columnconfigure(0, weight=1)
+        preset_actions.columnconfigure(1, weight=1)
+        self.btn_apply_preset = ttk.Button(
+            preset_actions,
+            text="Apply Filters",
             command=self._apply_selected_quick_preset,
         )
-        self.btn_apply_preset.grid(row=1, column=0, columnspan=2, sticky="ew")
+        self.btn_apply_preset.grid(row=0, column=0, sticky="ew", padx=(0, 4))
+        self.btn_download_preset = ttk.Button(
+            preset_actions,
+            text="Download Now",
+            style="Primary.TButton",
+            command=self._download_selected_preset,
+        )
+        self.btn_download_preset.grid(row=0, column=1, sticky="ew", padx=(4, 0))
+
+        saved_actions = ttk.Frame(left)
+        saved_actions.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(5, 0))
+        saved_actions.columnconfigure(0, weight=1)
+        saved_actions.columnconfigure(1, weight=1)
+        self.btn_save_preset = ttk.Button(
+            saved_actions,
+            text="Save Current as Preset...",
+            command=self._save_current_preset,
+        )
+        self.btn_save_preset.grid(row=0, column=0, sticky="ew", padx=(0, 4))
+        self.btn_delete_preset = ttk.Button(
+            saved_actions,
+            text="Delete Saved Preset",
+            command=self._delete_selected_preset,
+            state="disabled",
+        )
+        self.btn_delete_preset.grid(row=0, column=1, sticky="ew", padx=(4, 0))
+
+        delta_options = ttk.LabelFrame(left, text="Delta Update Scope", padding=(7, 5))
+        delta_options.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(7, 0))
+        delta_options.columnconfigure(1, weight=1)
+        ttk.Label(delta_options, text="Include:", style="Card.TLabel").grid(
+            row=0, column=0, sticky="w", padx=(0, 6)
+        )
+        self.delta_scope_var = tk.StringVar(value="All new / changed")
+        self.delta_scope_combo = ttk.Combobox(
+            delta_options,
+            textvariable=self.delta_scope_var,
+            state="readonly",
+            values=("All new / changed", "Event-linked only", "Unit-linked only"),
+            width=23,
+        )
+        self.delta_scope_combo.grid(row=0, column=1, sticky="ew")
+        self.delta_include_media_var = tk.BooleanVar(value=False)
+        self.delta_include_media_check = ttk.Checkbutton(
+            delta_options,
+            text="Include audio/video raw files too",
+            variable=self.delta_include_media_var,
+        )
+        self.delta_include_media_check.grid(
+            row=1, column=0, columnspan=2, sticky="w", pady=(4, 0)
+        )
+        self.preset_tree.selection_set("0")
+        self._on_preset_selected()
 
         right = ttk.Frame(targets_tab)
         right.grid(row=0, column=1, sticky="nsew")
