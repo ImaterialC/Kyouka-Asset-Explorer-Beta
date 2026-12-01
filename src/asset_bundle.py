@@ -16,6 +16,11 @@ from .bundle_content_index import (
     classify_text_asset_name,
 )
 from .asset_inventory import UnityObjectRecord
+from .unity_text import (
+    decode_text_asset_payload,
+    extract_japanese_text_fields,
+    read_monoscript_metadata,
+)
 from .files import BundleFile, FileContainer
 from .files.file_container import compile_filter
 
@@ -174,13 +179,26 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
 
                 object_name = ""
                 name_error = ""
+                script_name = ""
+                script_namespace = ""
+                script_assembly = ""
+                japanese_texts = ()
                 data = None
                 if object_type in {
                     "TextAsset", "Texture2D", "Sprite", "MonoBehaviour", "ScriptableObject"
                 }:
                     try:
-                        data = obj.read()
-                        raw_name = getattr(data, "m_Name", None)
+                        if object_type in ("MonoBehaviour", "ScriptableObject"):
+                            # Read the common serialized header even when a custom
+                            # MonoBehaviour TypeTree is unavailable.
+                            data = obj.read(check_read=False)
+                        else:
+                            data = obj.read()
+                        raw_name = (
+                            data.get("m_Name")
+                            if isinstance(data, dict)
+                            else getattr(data, "m_Name", None)
+                        )
                         if raw_name is not None:
                             object_name = str(raw_name)
                     except Exception as exc:
@@ -189,6 +207,45 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
                             raise RuntimeError(
                                 f"Unable to inspect TextAsset in {self.name}: {exc}"
                             ) from exc
+
+                if object_type == "TextAsset" and data is not None:
+                    raw_payload = (
+                        data.get("m_Script")
+                        if isinstance(data, dict)
+                        else getattr(data, "m_Script", None)
+                    )
+                    decoded_payload = decode_text_asset_payload(raw_payload)
+                    if decoded_payload:
+                        japanese_texts = extract_japanese_text_fields(
+                            {"m_Script": decoded_payload}
+                        )
+
+                if object_type in ("MonoBehaviour", "ScriptableObject") and data is not None:
+                    if object_type == "MonoBehaviour":
+                        (
+                            script_name,
+                            script_namespace,
+                            script_assembly,
+                        ) = read_monoscript_metadata(data)
+                    try:
+                        read_tree = getattr(obj, "read_typetree", None)
+                        if callable(read_tree):
+                            serialized_tree = read_tree()
+                        else:
+                            parse_tree = getattr(obj, "parse_as_dict", None)
+                            if not callable(parse_tree):
+                                raise RuntimeError("UnityPy object exposes no TypeTree reader.")
+                            serialized_tree = parse_tree()
+                        japanese_texts = extract_japanese_text_fields(serialized_tree)
+                        if not object_name and isinstance(serialized_tree, dict):
+                            object_name = str(serialized_tree.get("m_Name", "") or "")
+                    except Exception as exc:
+                        tree_error = (
+                            f"TypeTree unavailable: {type(exc).__name__}: {exc}"
+                        )
+                        name_error = "; ".join(
+                            item for item in (name_error, tree_error) if item
+                        )
 
                 if object_type in ("Texture2D", "Sprite"):
                     counts["image_assets"] += 1
@@ -201,9 +258,12 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
                     else:
                         counts["text_assets"] += 1
                 elif object_type in ("MonoBehaviour", "ScriptableObject"):
-                    # These serialized types may contain text-bearing data, but
-                    # this application does not yet interpret their type trees.
+                    # Keep script objects in conservative content profiles. When
+                    # a TypeTree is available, count any Japanese-bearing fields
+                    # as text while retaining the unparsed-object safety count.
                     counts["unparsed_script_objects"] += 1
+                    if japanese_texts:
+                        counts["text_assets"] += 1
 
                 records.append(
                     UnityObjectRecord(
@@ -212,6 +272,10 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
                         object_name=object_name,
                         container=container_value,
                         name_error=name_error,
+                        script_name=script_name,
+                        script_namespace=script_namespace,
+                        script_assembly=script_assembly,
+                        japanese_texts=tuple(japanese_texts),
                     )
                 )
         finally:
