@@ -203,15 +203,20 @@ def build_metadata_unity_link_rows(
     references: Iterable[MetadataJapaneseTextReference],
     indexed_text_matches: Iterable[Mapping[str, Any]],
     cdn_candidates: Iterable[Any] = (),
+    indexed_object_identifier_matches: Iterable[Mapping[str, Any]] = (),
 ) -> list[dict[str, Any]]:
-    """Combine exact DB/Unity text equality with separately identified CDN candidates.
+    """Combine independent Master DB, Unity text, object-token, and CDN observations.
 
-    Three evidence labels are deliberately kept distinct:
-      * identifier_candidate: filename/ID relationship only;
-      * exact_text_match: an exact Japanese string occurs in an indexed Unity object;
-      * combined: both facts apply to the same manifest/path/hash identity.
+    Evidence labels:
+      * identifier_candidate: DB-derived CDN filename candidate only;
+      * exact_text_match: an exact Japanese source string occurs in a Unity field;
+      * unity_object_identifier: a typed DB ID occurs as a complete token in an
+        indexed Unity object name or container;
+      * identifier_and_object_match: a CDN candidate and an internal object token
+        occur in the same exact manifest/path/hash bundle;
+      * combined: a CDN candidate and exact Japanese text match the same bundle.
 
-    None of these labels claims semantic ownership or a verified script reference.
+    Neither object-token matches nor the combined label proves semantic ownership.
     """
     refs = tuple(references)
     references_by_text: dict[str, list[MetadataJapaneseTextReference]] = {}
@@ -220,6 +225,31 @@ def build_metadata_unity_link_rows(
 
     links: list[dict[str, Any]] = []
     by_bundle: dict[tuple[str, str, str], dict[str, Any]] = {}
+
+    def _new_bundle_link(
+        hit: Mapping[str, Any],
+        *,
+        evidence_level: str,
+        evidence_label: str,
+    ) -> dict[str, Any]:
+        link = {
+            "manifest_name": str(hit.get("manifest_name", "") or ""),
+            "asset_name": str(hit.get("original_name", hit.get("asset_name", "")) or ""),
+            "kind": "asset_bundle",
+            "path": str(hit.get("raw_path", hit.get("path", "")) or ""),
+            "hash": str(hit.get("content_hash", hit.get("hash", "")) or ""),
+            "truth_version": hit.get("truth_version"),
+            "local_path": str(hit.get("local_path", "") or ""),
+            "evidence_level": evidence_level,
+            "evidence_label": evidence_label,
+            "matched_queries": [],
+            "match_roles": [],
+            "match_evidence": [],
+            "metadata_fields": [],
+            "unity_text_matches": [],
+            "unity_identifier_matches": [],
+        }
+        return link
 
     for hit in indexed_text_matches:
         source_text = str(hit.get("source_text", "") or "")
@@ -231,24 +261,15 @@ def build_metadata_unity_link_rows(
             hit.get("raw_path"),
             hit.get("content_hash"),
         )
+        if not identity[0] or not identity[1]:
+            continue
         link = by_bundle.get(identity)
         if link is None:
-            link = {
-                "manifest_name": str(hit.get("manifest_name", "") or ""),
-                "asset_name": str(hit.get("original_name", "") or ""),
-                "kind": "asset_bundle",
-                "path": str(hit.get("raw_path", "") or ""),
-                "hash": str(hit.get("content_hash", "") or ""),
-                "truth_version": hit.get("truth_version"),
-                "local_path": str(hit.get("local_path", "") or ""),
-                "evidence_level": "exact_text_match",
-                "evidence_label": "Exact Japanese text",
-                "matched_queries": [],
-                "match_roles": [],
-                "match_evidence": [],
-                "metadata_fields": [],
-                "unity_text_matches": [],
-            }
+            link = _new_bundle_link(
+                hit,
+                evidence_level="exact_text_match",
+                evidence_label="Exact Japanese text",
+            )
             by_bundle[identity] = link
             links.append(link)
 
@@ -272,6 +293,41 @@ def build_metadata_unity_link_rows(
         if unity_match not in link["unity_text_matches"]:
             link["unity_text_matches"].append(unity_match)
 
+    for hit in indexed_object_identifier_matches:
+        identity = _normalise_bundle_identity(
+            hit.get("manifest_name"),
+            hit.get("raw_path"),
+            hit.get("content_hash"),
+        )
+        if not identity[0] or not identity[1]:
+            continue
+        link = by_bundle.get(identity)
+        if link is None:
+            link = _new_bundle_link(
+                hit,
+                evidence_level="unity_object_identifier",
+                evidence_label="Unity object identifier only",
+            )
+            by_bundle[identity] = link
+            links.append(link)
+
+        identifier_match = {
+            "matched_query": str(hit.get("matched_query", "") or ""),
+            "match_role": str(hit.get("match_role", "") or "unclassified_identifier"),
+            "match_evidence": str(hit.get("match_evidence", "") or ""),
+            "matched_field": str(hit.get("matched_field", "") or ""),
+            "matched_value": str(hit.get("matched_value", "") or ""),
+            "path_id": hit.get("path_id"),
+            "object_type": str(hit.get("object_type", "") or ""),
+            "object_name": str(hit.get("object_name", "") or ""),
+            "container": str(hit.get("container", "") or ""),
+            "script_name": str(hit.get("script_name", "") or ""),
+            "script_namespace": str(hit.get("script_namespace", "") or ""),
+            "script_assembly": str(hit.get("script_assembly", "") or ""),
+        }
+        if identifier_match not in link["unity_identifier_matches"]:
+            link["unity_identifier_matches"].append(identifier_match)
+
     candidates: list[dict[str, Any]] = []
     for candidate in cdn_candidates:
         if hasattr(candidate, "manifest_name"):
@@ -291,6 +347,9 @@ def build_metadata_unity_link_rows(
         candidates.append(item)
 
     for candidate in candidates:
+        # Do not fall back to path-only or blank-hash identity here. A CDN
+        # manifest candidate merges with local Unity evidence only when both
+        # sources expose the same non-empty content hash for the same path.
         existing = next(
             (
                 link
@@ -299,13 +358,6 @@ def build_metadata_unity_link_rows(
             ),
             None,
         )
-        if existing is None:
-            identity = _normalise_bundle_identity(
-                candidate.get("manifest_name"),
-                candidate.get("path"),
-                candidate.get("hash"),
-            )
-            existing = by_bundle.get(identity)
         if existing is None:
             existing = {
                 "manifest_name": str(candidate.get("manifest_name", "") or ""),
@@ -322,11 +374,15 @@ def build_metadata_unity_link_rows(
                 "match_evidence": [],
                 "metadata_fields": [],
                 "unity_text_matches": [],
+                "unity_identifier_matches": [],
             }
             links.append(existing)
-        else:
+        elif existing["unity_text_matches"]:
             existing["evidence_level"] = "combined"
             existing["evidence_label"] = "CDN identifier + exact Japanese text"
+        elif existing["unity_identifier_matches"]:
+            existing["evidence_level"] = "identifier_and_object_match"
+            existing["evidence_label"] = "CDN identifier + Unity object ID token"
 
         for key in ("matched_queries", "match_roles", "match_evidence"):
             for value in candidate.get(key, ()) or ():
@@ -338,8 +394,10 @@ def build_metadata_unity_link_rows(
 
     evidence_order = {
         "combined": 0,
-        "exact_text_match": 1,
-        "identifier_candidate": 2,
+        "identifier_and_object_match": 1,
+        "exact_text_match": 2,
+        "unity_object_identifier": 3,
+        "identifier_candidate": 4,
     }
     links.sort(
         key=lambda item: (
@@ -351,21 +409,41 @@ def build_metadata_unity_link_rows(
     )
     for link in links:
         link["matched_text_count"] = len(link["unity_text_matches"])
+        link["matched_identifier_count"] = len(link["unity_identifier_matches"])
         link["matched_field_count"] = len(link["metadata_fields"])
         link["evidence_note"] = {
             "combined": (
-                "The exact CDN manifest/path candidate is linked to this metadata result by its DB-derived identifier, "
-                "and at least one Japanese source string from the selected DB result was found character-for-character identical "
-                "as a serialized string in this indexed Unity bundle. This is strong cross-evidence, not proof that "
-                "the object implements or owns the DB record."
+                "The DB-derived CDN candidate and an exact Japanese source string both match this same indexed bundle "
+                "by manifest, path, and equal non-empty content hash. "
+                + (
+                    "Typed DB identifier tokens were also found in Unity object names/containers; "
+                    "these are supporting observations, not proof of semantic ownership. "
+                    if link["unity_identifier_matches"] else ""
+                )
+                + "This strong cross-evidence still does not prove that a Unity object implements or owns the DB record."
+            ),
+            "identifier_and_object_match": (
+                "A DB-derived CDN filename candidate and one or more typed DB identifier tokens were observed in "
+                "the same indexed Unity bundle, with matching manifest/path and equal non-empty content hash. "
+                "The token occurs in an object name or container only. It does not prove what the object represents, "
+                "and numeric namespaces may collide (for example, a skill_id can share digits with a story_id)."
             ),
             "exact_text_match": (
                 "At least one Japanese string from the selected DB result is exactly equal to a serialized string "
                 "in this indexed Unity bundle. No matching DB-derived CDN filename candidate was established."
+                + (
+                    " Typed identifier tokens were also observed in object names/containers, but do not establish ownership."
+                    if link["unity_identifier_matches"] else ""
+                )
+            ),
+            "unity_object_identifier": (
+                "A typed DB identifier occurs as a complete token in this Unity object's name or container. "
+                "This is internal identifier evidence only, not proof of semantic ownership or that the matching "
+                "role is the object's data type. Numeric ID namespaces may overlap."
             ),
             "identifier_candidate": (
                 "The bundle/audio/video filename matches a DB-derived identifier or documented filename convention. "
-                "No exact Japanese text match was found in this local Unity inventory."
+                "No exact Japanese text or internal Unity object-token match was found in this local inventory."
             ),
         }[link["evidence_level"]]
 
