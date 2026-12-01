@@ -187,7 +187,10 @@ def _candidate_matches_bundle(
         return False
     if (candidate_manifest, candidate_path) != (bundle_manifest, bundle_path):
         return False
-    return not candidate_hash or not bundle_hash or candidate_hash == bundle_hash
+    # Only call the cross-evidence "combined" when both sources carry the
+    # same non-empty manifest hash. A path match without hash provenance remains
+    # two separate observations rather than an assumed content identity.
+    return bool(candidate_hash and bundle_hash and candidate_hash == bundle_hash)
 
 
 def build_metadata_unity_link_rows(
