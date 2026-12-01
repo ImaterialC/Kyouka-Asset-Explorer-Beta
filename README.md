@@ -162,6 +162,7 @@ The Metadata tab also provides **Cross-check DB ↔ Unity Text** for a selected 
 
 - **Identifier / filename candidate only** — a DB-derived ID or documented filename convention matched a CDN manifest entry; no exact local Unity text match was found.
 - **Exact Japanese text** — a complete Japanese string from the selected DB result also exists in an indexed Unity serialized field, but no matching DB-derived CDN candidate was established.
+- **CDN identifier + exact Japanese text** — both observations apply to the same TruthVersion, manifest, CDN-relative path, and compatible content hash.
 - **Unity object identifier only** — a typed DB identifier appears as a complete token in an indexed Unity `object_name` or `container`; this does not establish the object's semantic meaning.
 - **CDN identifier + Unity object ID token** — the CDN filename candidate and internal Unity object-token hit refer to the same manifest/path and equal non-empty content hash. This is still token-level evidence, not proof of ownership.
 
