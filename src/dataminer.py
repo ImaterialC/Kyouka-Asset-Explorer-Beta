@@ -376,6 +376,7 @@ class Dataminer:
     @staticmethod
     def reset_database_cache() -> None:
         """Close cached SQLite state so an activated database can be reopened safely."""
+        MetadataCatalog.clear_japanese_text_cache()
         if Dataminer._mdb is not None:
             Dataminer._mdb.close()
         Dataminer._mdb = None
