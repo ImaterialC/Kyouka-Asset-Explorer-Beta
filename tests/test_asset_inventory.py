@@ -3,9 +3,21 @@ from __future__ import annotations
 import sqlite3
 import tempfile
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 
 from src.asset_inventory import AssetInventory, UnityObjectRecord, UnityTextField
+
+
+@contextmanager
+def _sqlite_connection(path: Path):
+    """Commit test writes and always release the SQLite file handle (Windows-safe)."""
+    connection = sqlite3.connect(path)
+    try:
+        with connection:
+            yield connection
+    finally:
+        connection.close()
 
 
 class AssetInventoryTests(unittest.TestCase):
