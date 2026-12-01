@@ -16,7 +16,8 @@ def create_metadata_db(path: Path, *, singular_room_table: bool = False) -> None
             "(id INTEGER PRIMARY KEY, unit_id INTEGER, description TEXT)"
         )
         conn.execute(
-            "CREATE TABLE skill_data (skill_id INTEGER PRIMARY KEY, skill_name TEXT)"
+            "CREATE TABLE skill_data "
+            "(skill_id INTEGER PRIMARY KEY, name TEXT, description TEXT)"
         )
         conn.execute(
             "CREATE TABLE skill_action (action_id INTEGER PRIMARY KEY, description TEXT)"
@@ -85,7 +86,8 @@ def create_metadata_db(path: Path, *, singular_room_table: bool = False) -> None
             "(1001001, 100101, 'Homescreen greeting: welcome back')"
         )
         conn.execute(
-            "INSERT INTO skill_data VALUES (100101, 'Princess Strike')"
+            "INSERT INTO skill_data VALUES "
+            "(100101, 'Princess Strike', 'A focused physical attack')"
         )
         conn.execute(
             "INSERT INTO skill_action VALUES (900001, 'Physical damage increase')"
