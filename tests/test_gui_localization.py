@@ -27,6 +27,10 @@ class GuiLocalizationContractTests(unittest.TestCase):
             "Read Timeout (detik)",
             "Maksimal Auto-Retry",
             "Timeout Converter (detik)",
+            "Paksa download ulang",
+            "butuh vgmstream",
+            "butuh UsmToolkit",
+            "ID / Kata Tambahan",
         )
         for label in legacy_labels:
             with self.subTest(label=label):
