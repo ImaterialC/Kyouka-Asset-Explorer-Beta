@@ -2066,14 +2066,6 @@ class KyoukaAssetExplorerApp:
             ),
             delay_ms=110,
         )
-        self._metadata_search_tooltip = HoverTooltip(
-            self.btn_metadata_search,
-            lambda _event: (
-                "Search the validated local master.db by ID, Japanese/English name, "
-                "or text keyword. This does not download game assets."
-            ),
-            delay_ms=110,
-        )
 
         ttk.Label(intro, text="Category:", style="Card.TLabel").grid(
             row=1, column=0, sticky="w", padx=(0, 6)
@@ -2126,6 +2118,14 @@ class KyoukaAssetExplorerApp:
             command=self._start_metadata_search,
         )
         self.btn_metadata_search.pack(side="left")
+        self._metadata_search_tooltip = HoverTooltip(
+            self.btn_metadata_search,
+            lambda _event: (
+                "Search the validated local master.db by ID, Japanese/English name, "
+                "or text keyword. This does not download game assets."
+            ),
+            delay_ms=110,
+        )
 
         secondary_actions = ttk.Frame(intro, style="Card.TFrame")
         secondary_actions.grid(row=3, column=0, columnspan=3, sticky="w", pady=(6, 0))
@@ -2161,14 +2161,6 @@ class KyoukaAssetExplorerApp:
             HoverTooltip(
                 self.btn_metadata_comment_fields,
                 lambda _event: "Discover candidate comment/text fields across all database tables.",
-                delay_ms=110,
-            ),
-            HoverTooltip(
-                self.btn_master_db_update,
-                lambda _event: (
-                    "Validate the local DB and compare the remote Robo Ninon version; "
-                    "install only if missing or outdated."
-                ),
                 delay_ms=110,
             ),
         )
