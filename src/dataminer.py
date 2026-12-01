@@ -276,6 +276,14 @@ class Dataminer:
                 downloader=dl,
                 mode=DownloadMode.SKIP,
                 base_dir=active.resolve_output_dir(),
+            )            # The sound manifest is checked first so a broad Unit ID search
+            # cannot consume the result cap before homescreen/Guildhouse audio appears.
+            manifests.sort(
+                key=lambda item: (
+                    0 if isinstance(item, SoundManifest)
+                    else 2 if isinstance(item, MovieManifest)
+                    else 1
+                )
             )
             results: list[MetadataAssetMatch] = []
             total = len(manifests)
@@ -329,7 +337,13 @@ class Dataminer:
                 summary.cancelled = True
                 break
             manifest_filter = build_exact_regex(match.manifest_name for match in selected)
+            run_settings = replace(active)
             if kind == 'asset_bundle':
+                # A metadata CDN result is already an explicit file selection.
+                # Do not let the unrelated global content profile silently drop
+                # a chosen image/Spine/model bundle after it has been selected.
+                run_settings.asset_content_profile = BundleContentProfile.ALL.value
+                run_settings.skip_unindexed_content_bundles = False
                 bundle_filter = build_exact_regex(match.asset_name for match in selected)
                 file_filter = ''
             else:
@@ -345,7 +359,7 @@ class Dataminer:
                 assetbundle_filter=bundle_filter,
                 file_filter=file_filter,
                 literal=False,
-                settings=active,
+                settings=run_settings,
                 callbacks=callbacks,
                 cancel_event=cancel_event,
             )
