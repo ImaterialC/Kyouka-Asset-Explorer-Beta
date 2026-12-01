@@ -253,6 +253,9 @@ class AssetBundleInspectionTests(unittest.TestCase):
 
             mono = FakeUnityObject("MonoBehaviour", "skill_label", path_id=200)
             mono._data.m_Script = FakeScriptPointer()
+            mono.serialized_type = SimpleNamespace(
+                node=[{"type": "UnitSkillLabel"}]
+            )
             mono.container = "assets/resources/skill/skill_label"
             mono.read_typetree = lambda: {
                 "m_Name": "skill_label",
