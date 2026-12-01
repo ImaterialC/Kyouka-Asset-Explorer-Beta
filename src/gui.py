@@ -2663,7 +2663,7 @@ class KyoukaAssetExplorerApp:
         count = len(queue_items)
         if hasattr(self, "btn_metadata_queue"):
             self.btn_metadata_queue.configure(
-                text=f"Metadata Queue ({count})",
+                text=f"Download Metadata ({count})",
                 state="normal" if count else "disabled",
             )
         if hasattr(self, "btn_clear_metadata_queue"):
