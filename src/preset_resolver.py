@@ -40,7 +40,7 @@ class PresetResolutionError(ValueError):
             if len(checked_manifests) > 6:
                 details += f"; plus {len(checked_manifests) - 6} more manifest(s)"
             message = (
-                f"No downloadable targets matched preset '{preset_label}'. "
+                f"No downloadable files matched preset '{preset_label}'. "
                 f"Manifest filter: '{manifest_pattern}'. Checked: {details}. "
                 "This indicates that the selected target pattern did not match the "
                 "files currently listed in those manifest(s)."
