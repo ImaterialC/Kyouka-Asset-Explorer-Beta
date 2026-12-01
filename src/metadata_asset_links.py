@@ -165,6 +165,22 @@ def build_metadata_search_plan(result: Any) -> MetadataAssetSearchPlan:
     if "story" in table:
         identifier = _nonempty_identifier(values, ("story_id",))
         label = f"Story ID {identifier}" if identifier else "Story metadata"
+        requirement_id = _nonempty_identifier(values, ("requirement_id",))
+        if identifier and table == "story_detail" and requirement_id:
+            related_ids, related_notes = _related_unit_search_ids(result, requirement_id)
+            alternates = tuple(dict.fromkeys((requirement_id, *related_ids)))
+            detail = (
+                " The character-story requirement Unit ID and its DB-linked prefab, "
+                "homepage background, and My Page still IDs are also searched where present."
+            )
+            if related_notes:
+                detail += " Related DB-backed IDs: " + "; ".join(related_notes) + "."
+            return MetadataAssetSearchPlan(
+                identifier,
+                label,
+                "Search the Story ID and its related character assets in the active CDN manifests." + detail,
+                alternates,
+            )
     elif "skill" in table:
         identifier = _nonempty_identifier(values, ("skill_id", "action_id"))
         label = f"Skill/action ID {identifier}" if identifier else "Skill metadata"
