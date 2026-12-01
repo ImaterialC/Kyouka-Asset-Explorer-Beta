@@ -282,7 +282,8 @@ def configure_settings_wizard(settings: RuntimeSettings) -> RuntimeSettings:
     )
     print(
         "    Note: the first scan must download unknown .unity3d containers once. "
-        "A mixed bundle can still contain textures even when only text/story objects are extracted."
+        "A mixed bundle can still contain textures even when only text/story objects are extracted. "
+        "Bundles with unparsed MonoBehaviour/ScriptableObject candidates are retained safely but not parsed."
     )
 
     print("\n[4] Stability Settings (reduce freezes and crashes):")
