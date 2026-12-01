@@ -811,6 +811,7 @@ class KyoukaAssetExplorerApp:
     def _show_about(self) -> None:
         """Show application identity, credits, and the two primary actions."""
         win = tk.Toplevel(self.root)
+        win.after_idle(lambda window=win: self._install_control_tooltips(window))
         win.title("About Kyouka Asset Explorer")
         win.geometry("560x390")
         win.minsize(500, 360)
@@ -3489,6 +3490,7 @@ class KyoukaAssetExplorerApp:
 
         entity_label = str(report.get("entity_label", "Selected metadata record"))
         win = tk.Toplevel(self.root)
+        win.after_idle(lambda window=win: self._install_control_tooltips(window))
         win.title(f"DB ↔ Unity Evidence — {entity_label}")
         win.geometry("1280x760")
         win.minsize(960, 560)
@@ -4089,6 +4091,7 @@ class KyoukaAssetExplorerApp:
             object_tab_label = f"Indexed Unity objects ({object_count})"
 
         win = tk.Toplevel(self.root)
+        win.after_idle(lambda window=win: self._install_control_tooltips(window))
         win.title(f"Resource References — {plan.entity_label}")
         win.geometry("1220x680")
         win.minsize(900, 520)
@@ -4612,6 +4615,7 @@ class KyoukaAssetExplorerApp:
 
     def _show_metadata_audit(self, audit: MetadataAudit) -> None:
         win = tk.Toplevel(self.root)
+        win.after_idle(lambda window=win: self._install_control_tooltips(window))
         win.title("Master DB — Expected Metadata Coverage")
         win.geometry("940x560")
         win.minsize(760, 420)
@@ -4689,6 +4693,7 @@ class KyoukaAssetExplorerApp:
 
     def _show_metadata_inventory(self, tables: list[dict[str, Any]]) -> None:
         win = tk.Toplevel(self.root)
+        win.after_idle(lambda window=win: self._install_control_tooltips(window))
         win.title(f"Master DB — All Tables ({len(tables):,})")
         win.geometry("820x580")
         win.minsize(680, 440)
@@ -4766,6 +4771,7 @@ class KyoukaAssetExplorerApp:
         self, fields: list[dict[str, Any]]
     ) -> None:
         win = tk.Toplevel(self.root)
+        win.after_idle(lambda window=win: self._install_control_tooltips(window))
         win.title(f"Master DB — Discovered Comment/Text Fields ({len(fields):,})")
         win.geometry("900x580")
         win.minsize(720, 440)
@@ -6182,6 +6188,7 @@ class KyoukaAssetExplorerApp:
         def _done(files: list[Any]) -> None:
             self.stage_var.set(f"Contents of {manifest.name}: {len(files)} files.")
             win = tk.Toplevel(self.root)
+        win.after_idle(lambda window=win: self._install_control_tooltips(window))
             win.title(f"Manifest Contents: {manifest.name} ({len(files)} files)")
             win.geometry("1000x520")
             win.minsize(780, 420)
