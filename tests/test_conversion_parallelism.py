@@ -4,12 +4,36 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from src.config import Config, RuntimeSettings
-from src.dataminer import Dataminer
+from src.dataminer import Dataminer, _iter_worker_results
+
+
+def _worker_pid_after_delay(delay: float) -> int:
+    time.sleep(delay)
+    return os.getpid()
+
+
+class ProcessPoolSpawnTests(unittest.TestCase):
+    def test_spawn_workers_run_tasks_in_separate_processes(self) -> None:
+        results = list(
+            _iter_worker_results(
+                _worker_pid_after_delay,
+                [0.35, 0.35],
+                max_workers=2,
+            )
+        )
+        self.assertEqual({index for index, _result, _error in results}, {0, 1})
+        self.assertTrue(all(error is None for _index, _result, error in results))
+        self.assertGreaterEqual(
+            len({result for _index, result, _error in results}),
+            2,
+            "The spawn-based pool should run simultaneous tasks in separate processes.",
+        )
 
 
 @unittest.skipIf(sys.platform == "win32", "the executable Python stub is POSIX-specific")
