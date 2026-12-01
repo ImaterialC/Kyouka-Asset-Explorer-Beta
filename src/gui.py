@@ -61,6 +61,7 @@ from .metadata_catalog import (
     MetadataCatalog,
 )
 from .files.file_container import compile_filter, parse_exclude_terms
+from .translation_export import extract_translation_entries
 from .glossary import (
     ASSET_GLOSSARY,
     decode_unit_id,
@@ -2258,9 +2259,37 @@ class KyoukaAssetExplorerApp:
             lambda _event: "Save the currently displayed database search records and their complete fields to JSON.",
             delay_ms=110,
         )
+        self.btn_export_translation = ttk.Button(
+            metadata_actions,
+            text="Export Translation Entries",
+            command=self._export_translation_entries,
+        )
+        self.btn_export_translation.pack(side="left", padx=(0, 8))
+        self._export_translation_tooltip = HoverTooltip(
+            self.btn_export_translation,
+            lambda _event: (
+                "Flatten Japanese text from the current search results into translation entries. "
+                "Each entry keeps its source table, record key, field path, context, and an empty translation field."
+            ),
+            delay_ms=110,
+        )
+        self.btn_export_all_japanese = ttk.Button(
+            metadata_actions,
+            text="Export All Japanese Text",
+            command=self._export_all_japanese_text,
+        )
+        self.btn_export_all_japanese.pack(side="left", padx=(0, 8))
+        self._export_all_japanese_tooltip = HoverTooltip(
+            self.btn_export_all_japanese,
+            lambda _event: (
+                "Scan every textual column in master.db for Japanese content and export each value "
+                "with its table, record key, field, context, and empty translation field. This does not use the CDN."
+            ),
+            delay_ms=110,
+        )
         self.btn_find_related_cdn = ttk.Button(
             metadata_actions,
-            text="Find Related CDN Files...",
+            text="Find Supporting CDN Assets...",
             style="Primary.TButton",
             command=self._start_metadata_asset_search,
         )
@@ -2268,9 +2297,8 @@ class KyoukaAssetExplorerApp:
         self._find_related_cdn_tooltip = HoverTooltip(
             self.btn_find_related_cdn,
             lambda _event: (
-                "Search the current TruthVersion CDN manifests for filename candidates "
-                "related to the selected database record. This reads manifest indexes; "
-                "it does not download the selected game assets."
+                "Search the current TruthVersion CDN manifests for supporting files such as voices, "
+                "images, or bundles. Japanese database text is exported separately from master.db."
             ),
             delay_ms=110,
         )
@@ -2538,6 +2566,112 @@ class KyoukaAssetExplorerApp:
             return
         self._append_log("success", f"Exported {len(payload)} metadata record(s) to {target}")
         self.stage_var.set(f"Exported {len(payload)} metadata record(s).")
+
+    def _export_translation_entries(self) -> None:
+        """Export Japanese strings from the currently displayed metadata results."""
+        if not self._metadata_results:
+            messagebox.showinfo("No Metadata Results", "Run a metadata search first.")
+            return
+        entries = extract_translation_entries(self._metadata_results)
+        if not entries:
+            messagebox.showinfo(
+                "No Japanese Text Found",
+                "The current search results do not contain Japanese text fields to export.",
+            )
+            return
+        target = filedialog.asksaveasfilename(
+            title="Export Translation Entries",
+            defaultextension=".json",
+            filetypes=[("JSON files", "*.json"), ("All files", "*.*")],
+            initialfile="translation_entries.json",
+        )
+        if not target:
+            return
+        try:
+            Path(target).write_text(
+                json.dumps(entries, ensure_ascii=False, indent=2, default=str),
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            messagebox.showerror(
+                "Translation Export Failed",
+                f"Could not write translation entries:\\n{exc}",
+            )
+            return
+        self._append_log(
+            "success",
+            f"Exported {len(entries)} Japanese translation entr(y/ies) to {target}",
+        )
+        self.stage_var.set(f"Exported {len(entries)} translation entr(y/ies).")
+
+    def _export_all_japanese_text(self) -> None:
+        """Export every Japanese-bearing text cell in the active master.db."""
+        target = filedialog.asksaveasfilename(
+            title="Export All Japanese Text from Master DB",
+            defaultextension=".json",
+            filetypes=[("JSON files", "*.json"), ("All files", "*.*")],
+            initialfile="all_japanese_text.json",
+        )
+        if not target:
+            return
+
+        output_path = Path(target)
+        temporary_path = output_path.with_name(output_path.name + ".tmp")
+
+        def _task(cb: DatamineCallbacks, cancel: threading.Event) -> int:
+            dm = self._get_dataminer(cb, cancel)
+            catalog = dm.get_metadata_catalog()
+            count = 0
+            cb.on_stage("Scanning master.db for Japanese-bearing text columns...")
+            try:
+                with temporary_path.open("w", encoding="utf-8") as stream:
+                    stream.write("[\\n")
+                    for entry in catalog.iter_japanese_text_entries():
+                        if cancel.is_set():
+                            raise RuntimeError("Japanese text export cancelled.")
+                        if count:
+                            stream.write(",\\n")
+                        json.dump(entry, stream, ensure_ascii=False, default=str)
+                        count += 1
+                        if count % 5000 == 0:
+                            cb.on_stage(
+                                f"Writing Japanese translation entries: {count:,}..."
+                            )
+                    stream.write("\\n]\\n")
+                if cancel.is_set():
+                    raise RuntimeError("Japanese text export cancelled.")
+                os.replace(temporary_path, output_path)
+                return count
+            except Exception:
+                temporary_path.unlink(missing_ok=True)
+                raise
+
+        def _done(count: int) -> None:
+            if count == 0:
+                self.stage_var.set("No Japanese text values were found in master.db.")
+                messagebox.showinfo(
+                    "No Japanese Text Found",
+                    "No Japanese-bearing text cells were found in the active master.db.",
+                )
+                return
+            self._append_log(
+                "success",
+                f"Exported {count:,} Japanese translation entr(y/ies) to {output_path}",
+            )
+            self.stage_var.set(f"Exported {count:,} Japanese translation entr(y/ies).")
+            messagebox.showinfo(
+                "Japanese Text Export Complete",
+                f"Exported {count:,} Japanese text entr(y/ies) to:\\n{output_path}",
+            )
+
+        def _error(exc: Exception) -> None:
+            temporary_path.unlink(missing_ok=True)
+            if self._cancel_event.is_set():
+                self.stage_var.set("Japanese text export cancelled.")
+                return
+            messagebox.showerror("Japanese Text Export Failed", str(exc))
+
+        self._run_in_background(_task, on_done=_done, on_error=_error)
 
     def _on_metadata_record_double_click(self, event: Any = None) -> str | None:
         """Double-click a metadata row to inspect its DB-backed CDN relationships."""
