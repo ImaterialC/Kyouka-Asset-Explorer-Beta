@@ -667,14 +667,14 @@ This section is the hand-off point for a fresh AI session. Update it whenever a 
 
 - `source=cdn, failure_stage=download`: use the normal CDN download pipeline and respect the configured download mode.
 - `source=cdn, failure_stage=conversion`: if the local raw file exists, is non-empty, and matches the recorded manifest size when known, run conversion only. Do not redownload it, including when the user's download mode is `redownload`.
-- If a CDN conversion record's raw file is missing or its known size does not match, recover it through the CDN pipeline before conversion.
+- If a CDN conversion record's raw file is missing or its known size does not match, recover it through the CDN pipeline before conversion. Force `DownloadMode.SKIP` for this recovery pass so expected-size validation is used; `SKIP_ANY` would otherwise accept a non-empty but known-mismatched stale file.
 - Manual conversion retry turns on the master `enable_convert` switch for that explicit retry only; the per-type toggles (`convert_text`, `convert_storydata`, `convert_images`, `convert_spine`, `convert_audio`, `convert_video`) remain authoritative. A disabled per-type conversion stays pending rather than being silently treated as success.
 - Preserve `file_filter`, `literal`, and `asset_content_profile` exactly.
 - If a target has both download and conversion failures, the download attempt owns it for that retry pass when automatic conversion is enabled, avoiding duplicate conversion or consuming unverified stale bytes.
 - A failed conversion remains in `failed_tasks.json`; successful conversion resolves only the exact matching source/stage/scope. Cancellation must leave unprocessed records intact.
 - Local conversion failures continue to use the offline local conversion path.
 
-**Validation status:** regression tests cover existing raw files under `redownload`, failed conversion retention, missing raw-file fallback, disabled per-type conversion retention, and paired download/conversion tasks. CI must pass on Windows and Ubuntu for the exact PR head before merge. No local execution result should be claimed when the environment cannot run the test suite.
+**Validation status:** regression tests cover existing raw files under `redownload`, failed conversion retention, missing raw-file fallback, mismatched-size recovery even under `skip_any`, disabled per-type conversion retention, and paired download/conversion tasks. An initial CI run exposed two incorrect test assertions (queue file deletion after full resolution and the MovieFile internal path attribute); both were corrected. CI must pass on Windows and Ubuntu for the exact latest PR head before merge. No local execution result should be claimed when the environment cannot run the test suite.
 
 ### Next milestones (recommended order)
 
