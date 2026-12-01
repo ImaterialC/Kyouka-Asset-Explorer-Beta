@@ -158,6 +158,14 @@ When a local Unity object inventory exists, **Find Supporting CDN Assets** also 
 
 The local inventory also stores Japanese scalar strings found in TextAssets and readable Unity TypeTrees. Each extracted string is linked to its serialized field path, object type/name, Path ID, optional MonoScript class/namespace/assembly, TruthVersion, manifest, original CDN path, content hash, and local bundle path. Existing schema-v1 inventories are migrated in place without discarding their bundle/object rows. The Metadata tab's **Export Indexed Unity Text** writes these strings as a separate translation-ready JSON corpus; **Export All Japanese Text** continues to export only the active `master.db`. The two sources remain separate and are never silently merged. A TypeTree parsing failure is reported as unavailable; it is not treated as an empty or verified translation record.
 
+The Metadata tab also provides **Cross-check DB ↔ Unity Text** for a selected row. It collects the row's Japanese source strings, compares them by exact string equality with serialized Japanese text in the local Unity inventory for the active TruthVersion, and combines those matches with the row's typed CDN filename candidates. The report separates three evidence levels:
+
+- **Identifier / filename candidate only** — a DB-derived ID or documented filename convention matched a CDN manifest entry; no exact local Unity text match was found.
+- **Exact Japanese text** — a complete Japanese string from the selected DB result also exists in an indexed Unity serialized field, but no matching DB-derived CDN candidate was established.
+- **CDN identifier + exact Japanese text** — both observations apply to the same TruthVersion, manifest, CDN-relative path, and compatible content hash.
+
+The combined label is deliberately not called verified: identical text and a DB-linked filename are strong cross-evidence, but do not by themselves prove that a Unity object semantically owns or implements the selected DB record. The report exposes the master.db table/record/field, Unity field/object/Path ID, script metadata, CDN path/hash, and can be exported as JSON. The scan collects at most 150 Japanese fields from the selected DB search result to keep the comparison bounded. It does not merge either source into the other translation export.
+
 ### Homepage and My Page asset relationships
 
 For character rows and homescreen comments, the cross-reference also follows optional relationships found in the active master.db schema:
