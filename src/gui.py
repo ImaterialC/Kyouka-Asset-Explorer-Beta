@@ -42,7 +42,7 @@ from .dataminer import (
     Dataminer,
     DatamineSummary,
 )
-from .db_updater import DatabaseUpdater, MASTER_DB_PATH
+from .db_updater import DatabaseUpdater, MASTER_DB_PATH, bundled_database_candidates
 from .metadata_asset_links import MetadataAssetMatch, build_metadata_search_plan
 from .preset_resolver import build_exact_target_filters, resolve_preset_targets
 from .metadata_catalog import (
@@ -2069,9 +2069,17 @@ class KyoukaAssetExplorerApp:
             return
         try:
             if not MASTER_DB_PATH.is_file():
-                self.master_db_status_var.set(
-                    "Master DB: Missing locally — it is not bundled in this repository."
-                )
+                snapshots = bundled_database_candidates()
+                if snapshots:
+                    self.master_db_status_var.set(
+                        "Master DB: Active master.db is missing; repository snapshot "
+                        f"{snapshots[0].name} is available but not yet validated. "
+                        "Use Check / Download Latest to validate/adopt it and compare with Robo Ninon."
+                    )
+                else:
+                    self.master_db_status_var.set(
+                        "Master DB: No active master.db or bundled versioned snapshot was found."
+                    )
                 return
             metadata = DatabaseUpdater().get_local_metadata()
             version = str(metadata.get("version") or "version not recorded")
@@ -2107,6 +2115,7 @@ class KyoukaAssetExplorerApp:
                 legacy_candidates=(
                     self.settings.resolve_output_dir() / "master.db",
                     Path.cwd() / "master.db",
+                    *bundled_database_candidates(),
                 ),
             )
             if cancel.is_set():
