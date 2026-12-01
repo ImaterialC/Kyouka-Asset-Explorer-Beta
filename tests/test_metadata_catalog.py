@@ -250,6 +250,33 @@ class MetadataCatalogTests(unittest.TestCase):
                     "UPDATE unit_data SET prefab_id=101001, prefab_id_battle=0 "
                     "WHERE unit_id=100101"
                 )
+                conn.execute(
+                    "CREATE TABLE unit_background "
+                    "(unit_id INTEGER PRIMARY KEY, unit_name TEXT, bg_name TEXT, bg_id INTEGER)"
+                )
+                conn.execute(
+                    "INSERT INTO unit_background VALUES "
+                    "(100101, 'Hiyori', 'Guildhouse', 500040)"
+                )
+                conn.execute("ALTER TABLE story_detail ADD COLUMN requirement_id INTEGER")
+                conn.execute(
+                    "INSERT INTO story_detail "
+                    "(story_id, title, sub_title, requirement_id) "
+                    "VALUES (1001001, 'Hiyori Episode 1', 'Sample', 100101)"
+                )
+                conn.execute(
+                    "CREATE TABLE still "
+                    "(my_page_flag INTEGER, story_id INTEGER, still_id INTEGER, unit_id_1 INTEGER)"
+                )
+                # More than the old 250-row pre-filter cap: the My Page still must
+                # still be found even though earlier rows are not My Page assets.
+                conn.executemany(
+                    "INSERT INTO still VALUES (0, 1001001, ?, 100111)",
+                    ((100200000 + index,) for index in range(260)),
+                )
+                conn.execute(
+                    "INSERT INTO still VALUES (1, 1001001, 100100101, 100111)"
+                )
             with _database_context(path) as db:
                 catalog = MetadataCatalog(db)
                 results = catalog.search("welcome back", category="Homescreen dialogue")
@@ -263,6 +290,13 @@ class MetadataCatalogTests(unittest.TestCase):
                 results[0].derived["Related unit data for CDN search"]["prefab_id"],
                 101001,
             )
+            self.assertEqual(
+                results[0].derived["Related homepage background for CDN search"]["bg_id"],
+                500040,
+            )
+            still = results[0].derived["My Page still assets for CDN search"][0]
+            self.assertEqual(still["still_id"], 100100101)
+            self.assertEqual(still["unit_id_1"], 100111)
 
     def test_searches_monster_description_from_comment_column(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -361,6 +395,26 @@ class MetadataCatalogTests(unittest.TestCase):
                     "CREATE TABLE chara_story_status "
                     "(story_id INTEGER PRIMARY KEY, chara_id_1 INTEGER, unlock_story_name TEXT)"
                 )
+                conn.execute("ALTER TABLE unit_data ADD COLUMN prefab_id INTEGER")
+                conn.execute("ALTER TABLE unit_data ADD COLUMN prefab_id_battle INTEGER")
+                conn.execute(
+                    "UPDATE unit_data SET prefab_id=100101, prefab_id_battle=100111 "
+                    "WHERE unit_id=100101"
+                )
+                conn.execute(
+                    "CREATE TABLE unit_background "
+                    "(unit_id INTEGER, bg_name TEXT, bg_id INTEGER)"
+                )
+                conn.execute(
+                    "INSERT INTO unit_background VALUES (100101, 'Guildhouse', 500040)"
+                )
+                conn.execute(
+                    "CREATE TABLE still "
+                    "(my_page_flag INTEGER, story_id INTEGER, still_id INTEGER, unit_id_1 INTEGER)"
+                )
+                conn.execute(
+                    "INSERT INTO still VALUES (1, 1001012, 100101201, 100111)"
+                )
                 conn.execute(
                     "INSERT INTO chara_story_status VALUES "
                     "(1001012, 1001, 'ヒヨリのエピソード第12話')"
@@ -396,6 +450,18 @@ class MetadataCatalogTests(unittest.TestCase):
                 result.derived["Unlock story name"], "ヒヨリのエピソード第12話"
             )
             self.assertEqual(result.derived["Previous Story ID"], 1001011)
+            self.assertEqual(
+                result.derived["Related unit data for CDN search"]["prefab_id"],
+                100101,
+            )
+            self.assertEqual(
+                result.derived["Related homepage background for CDN search"]["bg_id"],
+                500040,
+            )
+            self.assertEqual(
+                result.derived["My Page still assets for CDN search"][0]["still_id"],
+                100101201,
+            )
 
     def test_unit_skill_search_resolves_character_slots_and_damage_formula(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

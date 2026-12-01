@@ -1,11 +1,16 @@
 from __future__ import annotations
 
 import re
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
+from src.config import RuntimeSettings
+from src.dataminer import DatamineSummary, Dataminer
 from src.metadata_asset_links import (
+    MetadataAssetMatch,
     build_exact_regex,
     build_metadata_search_plan,
     iter_manifest_asset_matches,
@@ -13,35 +18,81 @@ from src.metadata_asset_links import (
 
 
 class _File:
-    def __init__(self, name: str, size: int = 128) -> None:
+    def __init__(
+        self,
+        name: str,
+        size: int = 128,
+        path: Path | str | None = None,
+        hash_: str = "",
+    ) -> None:
         self.name = name
         self.size = size
-        self.path = Path(name)
+        self.path = Path(path if path is not None else name)
+        self.hash = hash_
+
+
+class AssetBundle(_File):
+    pass
+
+
+class SoundFile(_File):
+    pass
+
+
+class MovieFile(_File):
+    pass
 
 
 class Manifest:
     name = 'unit2_assetmanifest'
 
-    def get_files(self, query: str, *, literal: bool = False):
+    def __init__(self, files=None, base_dir: Path | None = None) -> None:
+        self._files = list(files or [AssetBundle('unit_chara_serif_100101.unity3d', 2048)])
+        self._base_dir = base_dir or Path(".")
+
+    def get_files(self, query: str = "", *, literal: bool = False):
         self.last_query = query
         self.last_literal = literal
-        return [_File('unit_chara_serif_100101.unity3d', 2048)]
+        if not query:
+            return list(self._files)
+        if literal:
+            return [item for item in self._files if query in item.name]
+        pattern = re.compile(query)
+        return [item for item in self._files if pattern.search(item.name)]
 
 
 class SoundManifest:
     name = 'soundmanifest'
 
-    def get_files(self, query: str, *, literal: bool = False):
+    def __init__(self, files=None, base_dir: Path | None = None) -> None:
+        self._files = list(files or [SoundFile('vo_cmn_100101.awb', 4096)])
+        self._base_dir = base_dir or Path(".")
+
+    def get_files(self, query: str = "", *, literal: bool = False):
         self.last_query = query
         self.last_literal = literal
-        return [_File('vo_cmn_100101.awb', 4096)]
+        if not query:
+            return list(self._files)
+        if literal:
+            return [item for item in self._files if query in item.name]
+        pattern = re.compile(query)
+        return [item for item in self._files if pattern.search(item.name)]
 
 
 class MovieManifest:
     name = 'movie2manifest'
 
-    def get_files(self, query: str, *, literal: bool = False):
-        return [_File('movie_100101.usm', 8192)]
+    def __init__(self, files=None, base_dir: Path | None = None) -> None:
+        self._files = list(files or [MovieFile('movie_100101.usm', 8192)])
+        self._base_dir = base_dir or Path(".")
+
+    def get_files(self, query: str = "", *, literal: bool = False):
+        if not query:
+            return list(self._files)
+        if literal:
+            return [item for item in self._files if query in item.name]
+        pattern = re.compile(query)
+        return [item for item in self._files if pattern.search(item.name)]
 
 
 class MetadataAssetLinkTests(unittest.TestCase):
@@ -69,6 +120,28 @@ class MetadataAssetLinkTests(unittest.TestCase):
         self.assertEqual(plan.search_queries, ('905801', '105801'))
         self.assertIn('105801', plan.explanation)
 
+    def test_homescreen_plan_includes_database_linked_background_and_my_page_stills(self) -> None:
+        result = SimpleNamespace(
+            table_name='unit_comments',
+            values={'unit_id': 100101},
+            derived={
+                'Related unit data for CDN search': {
+                    'unit_id': 100101, 'prefab_id': 100101, 'prefab_id_battle': 0
+                },
+                'Related homepage background for CDN search': {
+                    'unit_id': 100101, 'bg_name': 'Guildhouse', 'bg_id': 500040
+                },
+                'My Page still assets for CDN search': [
+                    {'story_id': 1001001, 'still_id': 100100101, 'my_page_flag': 1, 'unit_id_1': 100111}
+                ],
+            },
+        )
+        plan = build_metadata_search_plan(result)
+        self.assertEqual(plan.search_queries, ('100101', '500040', '100100101', '100111'))
+        self.assertIn('homepage background bg_id=500040', plan.explanation)
+        self.assertIn('My Page still ID(s): 100100101', plan.explanation)
+        self.assertIn('My Page still character ID(s): 100111', plan.explanation)
+
     def test_unit_data_search_uses_prefab_aliases(self) -> None:
         result = SimpleNamespace(
             table_name='unit_data',
@@ -84,6 +157,88 @@ class MetadataAssetLinkTests(unittest.TestCase):
         plan = build_metadata_search_plan(result)
         self.assertEqual(plan.query, '100101')
         self.assertIn('vo_room_100101', plan.explanation)
+
+    def test_character_story_search_includes_requirement_and_linked_character_assets(self) -> None:
+        result = SimpleNamespace(
+            table_name="story_detail",
+            values={"story_id": 1001012, "requirement_id": 100101},
+            derived={
+                "Related unit data for CDN search": {
+                    "unit_id": 100101,
+                    "prefab_id": 100101,
+                    "prefab_id_battle": 100111,
+                },
+                "Related homepage background for CDN search": {"bg_id": 500040},
+                "My Page still assets for CDN search": [
+                    {"still_id": 100101201, "unit_id_1": 100111}
+                ],
+            },
+        )
+
+        plan = build_metadata_search_plan(result)
+
+        self.assertEqual(
+            plan.search_queries,
+            ("1001012", "100101", "100111", "500040", "100101201"),
+        )
+        self.assertIn("character-story requirement Unit ID", plan.explanation)
+
+    def test_non_character_story_does_not_treat_requirement_as_unit_id(self) -> None:
+        result = SimpleNamespace(
+            table_name="story_detail",
+            values={"story_id": 2001001, "requirement_id": 100101},
+            derived={},
+        )
+
+        plan = build_metadata_search_plan(result)
+
+        self.assertEqual(plan.query, "2001001")
+        self.assertEqual(plan.alternate_queries, ())
+
+    def test_unit_skill_results_use_nested_unit_skill_and_action_ids(self) -> None:
+        result = SimpleNamespace(
+            table_name="unit_skill_data → skill_data → skill_action",
+            title="Hiyori Rush",
+            values={
+                "unit_data": {
+                    "unit_id": 100101,
+                    "prefab_id": 100101,
+                    "prefab_id_battle": 100111,
+                },
+                "active_skill_data": {"skill_id": 1001001},
+                "base_skill_data": {"skill_id": 1001001},
+                "skill_action_records": [
+                    {"action_id": 100100101},
+                    {"action_id": 100100102},
+                ],
+            },
+        )
+
+        plan = build_metadata_search_plan(result)
+
+        self.assertEqual(
+            plan.search_queries,
+            ("100101", "100111", "1001001", "100100101", "100100102"),
+        )
+        self.assertIn("Hiyori Rush", plan.entity_label)
+        self.assertIn("owning Unit ID", plan.explanation)
+
+    def test_voice_group_metadata_uses_its_actual_primary_key_columns(self) -> None:
+        group = build_metadata_search_plan(
+            SimpleNamespace(
+                table_name="voice_group",
+                values={"group_id": 100101001, "group_id_comment": "Twinkle Wish"},
+            )
+        )
+        character = build_metadata_search_plan(
+            SimpleNamespace(
+                table_name="voice_group_chara",
+                values={"group_unit_id": 100101001, "group_unit_id_comment": "Hiyori"},
+            )
+        )
+
+        self.assertEqual(group.query, "100101001")
+        self.assertEqual(character.query, "100101001")
 
     def test_story_metadata_uses_story_id(self) -> None:
         result = SimpleNamespace(table_name='story_detail', values={'story_id': 9080155})
@@ -101,11 +256,159 @@ class MetadataAssetLinkTests(unittest.TestCase):
                 ('movie2manifest', 'movie_100101.usm', 'movie', 8192),
             ],
         )
+        self.assertTrue(all(match.path for match in matches))
+
+    def test_manifest_search_preserves_same_filename_from_different_paths(self) -> None:
+        first = AssetBundle(
+            "same_name.unity3d", 2048, "a/one/assetbundle/same_name.unity3d", "hash-one"
+        )
+        second = AssetBundle(
+            "same_name.unity3d", 2048, "a/two/assetbundle/same_name.unity3d", "hash-two"
+        )
+        manifest = Manifest([first, second], Path("."))
+
+        matches = iter_manifest_asset_matches([manifest], "same_name", limit=10)
+
+        self.assertEqual(len(matches), 2)
+        self.assertEqual(
+            {match.path for match in matches},
+            {
+                "a/one/assetbundle/same_name.unity3d",
+                "a/two/assetbundle/same_name.unity3d",
+            },
+        )
+        self.assertEqual({match.hash for match in matches}, {"hash-one", "hash-two"})
+
+    def test_download_api_routes_exact_objects_and_bypasses_unrelated_profile(self) -> None:
+        miner = Dataminer.__new__(Dataminer)
+        calls = []
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            chosen_bundle = AssetBundle(
+                'unit_chara_serif_100101.unity3d',
+                2048,
+                root / 'a/unit/assetbundle/unit_chara_serif_100101.unity3d',
+                'bundle-hash-chosen',
+            )
+            # Same exposed filename, different CDN path/hash: only the chosen one
+            # may enter the download pipeline.
+            duplicate_bundle = AssetBundle(
+                'unit_chara_serif_100101.unity3d',
+                2048,
+                root / 'a/legacy/assetbundle/unit_chara_serif_100101.unity3d',
+                'bundle-hash-duplicate',
+            )
+            chosen_sound = SoundFile(
+                'vo_cmn_100101.awb',
+                4096,
+                root / 'v/sound/awb/vo_cmn_100101.awb',
+                'sound-hash',
+            )
+            manifests = [
+                Manifest([chosen_bundle, duplicate_bundle], root),
+                SoundManifest([chosen_sound], root),
+            ]
+            selected = [
+                MetadataAssetMatch(
+                    'unit2_assetmanifest',
+                    'unit_chara_serif_100101.unity3d',
+                    'asset_bundle',
+                    2048,
+                    'a/unit/assetbundle/unit_chara_serif_100101.unity3d',
+                    'bundle-hash-chosen',
+                ),
+                MetadataAssetMatch(
+                    'soundmanifest',
+                    'vo_cmn_100101.awb',
+                    'sound',
+                    4096,
+                    'v/sound/awb/vo_cmn_100101.awb',
+                    'sound-hash',
+                ),
+            ]
+            settings = RuntimeSettings(
+                asset_content_profile='text_story',
+                skip_unindexed_content_bundles=True,
+                output_dir=str(root),
+            )
+
+            def fake_pipeline(_self, **kwargs):
+                calls.append(kwargs)
+                return DatamineSummary(
+                    total_targets=len(kwargs["bundles"]) + len(kwargs["sounds"]) + len(kwargs["movies"]),
+                    downloaded=len(kwargs["bundles"]) + len(kwargs["sounds"]) + len(kwargs["movies"]),
+                )
+
+            with (
+                patch.object(Dataminer, "get_manifests", return_value=manifests),
+                patch.object(Dataminer, "_run_pipeline", new=fake_pipeline),
+                patch("src.dataminer.RobustDownloader") as downloader_cls,
+            ):
+                summary = miner.download_cdn_assets(selected, settings=settings)
+
+            downloader_cls.return_value.close.assert_called_once()
+            self.assertEqual(summary.downloaded, 2)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0]["bundles"], [chosen_bundle])
+            self.assertEqual(calls[0]["sounds"], [chosen_sound])
+            self.assertEqual(calls[0]["movies"], [])
+            self.assertEqual(calls[0]["content_profile"], "all")
+            self.assertEqual(calls[0]["settings"].asset_content_profile, "all")
+            self.assertFalse(calls[0]["settings"].skip_unindexed_content_bundles)
+            self.assertEqual(settings.asset_content_profile, "text_story")
+            self.assertTrue(settings.skip_unindexed_content_bundles)
+
+    def test_download_api_rejects_stale_or_ambiguous_manifest_candidates_before_queueing(self) -> None:
+        miner = Dataminer.__new__(Dataminer)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            item_a = AssetBundle(
+                "same.unity3d", 100, root / "a/one/assetbundle/same.unity3d", "hash-a"
+            )
+            item_b = AssetBundle(
+                "same.unity3d", 100, root / "a/two/assetbundle/same.unity3d", "hash-b"
+            )
+            manifest = Manifest([item_a, item_b], root)
+            settings = RuntimeSettings(output_dir=str(root))
+            match = MetadataAssetMatch(
+                "unit2_assetmanifest",
+                "same.unity3d",
+                "asset_bundle",
+                100,
+                "a/missing/assetbundle/same.unity3d",
+                "missing-hash",
+            )
+            pipeline = patch.object(Dataminer, "_run_pipeline")
+            with (
+                patch.object(Dataminer, "get_manifests", return_value=[manifest]),
+                pipeline as pipeline_mock,
+                patch("src.dataminer.RobustDownloader"),
+            ):
+                with self.assertRaisesRegex(ValueError, "not found"):
+                    miner.download_cdn_assets([match], settings=settings)
+            pipeline_mock.assert_not_called()
+
+    def test_download_api_rejects_empty_selection(self) -> None:
+        miner = Dataminer.__new__(Dataminer)
+        with self.assertRaises(ValueError):
+            miner.download_cdn_assets([], settings=RuntimeSettings())
 
     def test_exact_regex_rejects_partial_filename(self) -> None:
         pattern = re.compile(build_exact_regex(['unit_a.unity3d', 'unit_b.unity3d']))
         self.assertIsNotNone(pattern.fullmatch('unit_a.unity3d'))
         self.assertIsNone(pattern.fullmatch('prefix_unit_a.unity3d'))
+
+    def test_uncurated_text_rows_use_their_real_sqlite_primary_key(self) -> None:
+        result = SimpleNamespace(
+            table_name="future_numeric_line_table",
+            key="line_id=7001001",
+            values={"comment_text": "A newly discovered dialogue line"},
+        )
+
+        plan = build_metadata_search_plan(result)
+
+        self.assertEqual(plan.query, "7001001")
+        self.assertIn("line_id=7001001", plan.entity_label)
 
     def test_missing_identifier_is_rejected(self) -> None:
         with self.assertRaises(ValueError):
