@@ -442,6 +442,9 @@ class Dataminer:
         settings: RuntimeSettings | None = None,
         callbacks: DatamineCallbacks | None = None,
         cancel_event: threading.Event | None = None,
+        query_role: str = "unclassified_identifier",
+        query_evidence: str = "",
+        allowed_kinds: tuple[str, ...] | None = None,
     ) -> list[MetadataAssetMatch]:
         """Search actual manifest filenames; this reads indexes but downloads no game assets."""
         needle = str(query or '').strip()
@@ -470,6 +473,18 @@ class Dataminer:
                     else 1
                 )
             )
+            if allowed_kinds is not None:
+                accepted_kinds = {str(value) for value in allowed_kinds}
+                manifests = [
+                    manifest
+                    for manifest in manifests
+                    if (
+                        "sound" if isinstance(manifest, SoundManifest)
+                        else "movie" if isinstance(manifest, MovieManifest)
+                        else "asset_bundle" if isinstance(manifest, Manifest)
+                        else ""
+                    ) in accepted_kinds
+                ]
             results: list[MetadataAssetMatch] = []
             total = len(manifests)
             for index, manifest in enumerate(manifests, start=1):
@@ -478,7 +493,12 @@ class Dataminer:
                 _emit_stage(callbacks, f'Searching manifest {index}/{total}: {manifest.name}')
                 try:
                     found = iter_manifest_asset_matches(
-                        (manifest,), needle, limit=max(1, active_limit - len(results))
+                        (manifest,),
+                        needle,
+                        limit=max(1, active_limit - len(results)),
+                        query_role=query_role,
+                        query_evidence=query_evidence,
+                        allowed_kinds=allowed_kinds,
                     )
                     results.extend(found)
                 except DownloadCancelledError:
