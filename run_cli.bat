@@ -3,7 +3,7 @@ setlocal EnableExtensions EnableDelayedExpansion
 cd /d "%~dp0"
 
 echo ========================================================
-echo   Kyouka Asset Explorer Beta 1.0.6 [CLI]
+echo   Kyouka Asset Explorer Beta 1.0.7 [CLI]
 echo ========================================================
 
 set "PY_CMD="
