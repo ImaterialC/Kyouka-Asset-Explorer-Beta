@@ -2713,53 +2713,15 @@ class KyoukaAssetExplorerApp:
             cb: DatamineCallbacks, cancel: threading.Event
         ) -> tuple[list[MetadataAssetMatch], list[dict[str, object]] | None]:
             dm = self._get_dataminer(cb, cancel)
-            combined: dict[tuple[str, str, str, str, str], MetadataAssetMatch] = {}
             queries = plan.search_queries
             typed_queries = plan.typed_queries
-            per_query_limit = max(25, 500 // max(1, len(typed_queries)))
-            for asset_query in typed_queries:
-                if cancel.is_set() or len(combined) >= 500:
-                    break
-                found = dm.find_cdn_assets(
-                    asset_query.value,
-                    limit=min(per_query_limit, 500 - len(combined)),
-                    settings=self.settings,
-                    callbacks=cb,
-                    cancel_event=cancel,
-                    query_role=asset_query.role,
-                    query_evidence=asset_query.evidence,
-                    allowed_kinds=asset_query.manifest_kinds,
-                )
-                for match in found:
-                    key = (
-                        match.manifest_name,
-                        match.asset_name,
-                        match.kind,
-                        match.path,
-                        match.hash,
-                    )
-                    existing = combined.get(key)
-                    if existing is None:
-                        combined[key] = match
-                        continue
-                    provenance = list(zip(
-                        existing.matched_queries,
-                        existing.match_roles,
-                        existing.match_evidence,
-                    ))
-                    for record in zip(
-                        match.matched_queries,
-                        match.match_roles,
-                        match.match_evidence,
-                    ):
-                        if record not in provenance:
-                            provenance.append(record)
-                    combined[key] = replace(
-                        existing,
-                        matched_queries=tuple(item[0] for item in provenance),
-                        match_roles=tuple(item[1] for item in provenance),
-                        match_evidence=tuple(item[2] for item in provenance),
-                    )
+            matches = dm.find_cdn_asset_queries(
+                typed_queries,
+                limit=500,
+                settings=self.settings,
+                callbacks=cb,
+                cancel_event=cancel,
+            )
 
             indexed_objects: list[dict[str, object]] | None
             try:
