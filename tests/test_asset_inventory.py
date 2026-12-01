@@ -107,6 +107,15 @@ class AssetInventoryTests(unittest.TestCase):
             self.assertEqual(stats.bundle_count, 1)
             self.assertEqual(stats.object_count, 1)
             self.assertEqual(stats.japanese_text_count, 2)
+            self.assertTrue(
+                inventory.has_current_text_scan(
+                    truth_version=987654,
+                    manifest_name="unit2_assetmanifest",
+                    raw_path="a/unit_chara_100101.unity3d",
+                    content_hash="bundle-hash",
+                    expected_size=8192,
+                )
+            )
 
             object_row = inventory.search_objects("UnitSkillLabel")[0]
             self.assertEqual(object_row["script_name"], "UnitSkillLabel")
@@ -185,13 +194,59 @@ class AssetInventoryTests(unittest.TestCase):
                 "old_label",
             )
             with sqlite3.connect(path) as upgraded:
-                self.assertEqual(upgraded.execute("PRAGMA user_version").fetchone()[0], 2)
+                self.assertEqual(upgraded.execute("PRAGMA user_version").fetchone()[0], 3)
                 columns = {
                     row[1] for row in upgraded.execute("PRAGMA table_info(unity_objects)")
                 }
             self.assertIn("script_name", columns)
             self.assertIn("script_namespace", columns)
             self.assertIn("script_assembly", columns)
+            with sqlite3.connect(path) as upgraded:
+                bundle_columns = {
+                    row[1] for row in upgraded.execute("PRAGMA table_info(bundles)")
+                }
+            self.assertIn("text_scan_version", bundle_columns)
+
+            # Legacy v1 data is preserved, but it is explicitly marked for a
+            # new text pass rather than considered complete after migration.
+            self.assertFalse(
+                inventory.has_current_text_scan(
+                    truth_version=100,
+                    manifest_name="assetmanifest",
+                    raw_path="a/unit_100101.unity3d",
+                    content_hash="old-hash",
+                    expected_size=500,
+                )
+            )
+            inventory.index_bundle(
+                truth_version=100,
+                manifest_name="assetmanifest",
+                raw_path="a/unit_100101.unity3d",
+                original_name="unit_100101.unity3d",
+                content_hash="old-hash",
+                expected_size=500,
+                local_path=Path("C:/assets/unit_100101.unity3d"),
+                objects=[
+                    UnityObjectRecord(
+                        101,
+                        "TextAsset",
+                        "old_label",
+                        japanese_texts=(
+                            UnityTextField("m_Script", "古いラベル"),
+                        ),
+                    )
+                ],
+            )
+            self.assertTrue(
+                inventory.has_current_text_scan(
+                    truth_version=100,
+                    manifest_name="assetmanifest",
+                    raw_path="a/unit_100101.unity3d",
+                    content_hash="old-hash",
+                    expected_size=500,
+                )
+            )
+            self.assertEqual(inventory.stats().japanese_text_count, 1)
 
     def test_reindexing_replaces_stale_object_rows_atomically(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
