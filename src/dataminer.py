@@ -105,6 +105,7 @@ class Dataminer:
     __slots__ = (
         "_version",
         "_settings",
+        "_on_log",
         "_asset_manifest",
         "_sound_manifest",
         "_movie_manifest",
@@ -121,6 +122,7 @@ class Dataminer:
         self._settings: RuntimeSettings = (
             settings if settings is not None else RuntimeSettings.for_legacy_api()
         )
+        self._on_log = on_log
         resolved_version = version if version is not None else self._settings.version
         if resolved_version is None:
             resolved_version = version_finder.get_latest_version(
@@ -196,6 +198,7 @@ class Dataminer:
                 Path.cwd() / "master.db",
             )
             db_path = DatabaseUpdater(MASTER_DB_PATH).ensure_latest(
+                on_log=self._on_log,
                 legacy_candidates=legacy_candidates,
             )
             Dataminer._mdb = MDB(db_path)
