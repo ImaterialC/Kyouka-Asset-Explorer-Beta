@@ -284,12 +284,11 @@ class KyoukaAssetExplorerApp:
             ),
             (
                 "7. Master DB Metadata",
-                "Search homescreen dialogue (unit_comments), unit skills (skill_data / skill_action), "
-                "Guildhouse chirps (room_unit_comments), monster descriptions (unit_enemy_data), "
-                "story metadata, Caravan comments, and event navigation comments. Audit Expected Tables "
-                "checks curated coverage; Find Comment Fields discovers comment/text-like columns across "
-                "the full schema; All DB Tables lists every actual SQLite table. Prefix 5 story IDs "
-                "searches both event_story_detail and seven_story_data.",
+                "Search homescreen dialogue, unit skills/actions, Guildhouse chirps, unit/monster "
+                "descriptions, story metadata, and discovered event/navigation comments. The audit "
+                "checks required metadata families including skill_action and seven_navi_comment. "
+                "Find Comment Fields discovers text comment/dialogue columns across the full schema; "
+                "All DB Tables lists every actual SQLite table. Prefix 5 checks both event-story tables.",
             ),
             (
                 "8. Settings",
@@ -1625,7 +1624,9 @@ class KyoukaAssetExplorerApp:
             text=(
                 "Story ID prefixes: 0 System/other · 1 Character · 2 Main · 3 Guild · "
                 "4 Special · 5 Event · 6 Dear/intimacy · 7 Luna Tower · 9 Anniversary/raid. "
-                "Prefix 5 searches both event_story_detail and seven_story_data."
+                "Prefix 5 searches both event_story_detail and seven_story_data. "
+                "Comment search also includes unit/enemy overrides, additional navi tables, "
+                "login messages, and Hatsune diary text found in this database."
             ),
             style="Muted.TLabel",
             wraplength=1050,
