@@ -2600,6 +2600,7 @@ class KyoukaAssetExplorerApp:
                 limit=250,
                 skill_level=skill_level,
                 unit_id=selected_unit_id,
+                browse=(not bool(query) and category != "Specific Unit (ID)"),
             )
 
         def _done(results: list[MetadataSearchResult]) -> None:
