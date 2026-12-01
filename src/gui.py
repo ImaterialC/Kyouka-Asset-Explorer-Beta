@@ -39,7 +39,7 @@ from .dataminer import (
     Dataminer,
     DatamineSummary,
 )
-from .files.file_container import compile_filter
+from .files.file_container import compile_filter, parse_exclude_terms
 from .glossary import (
     ASSET_GLOSSARY,
     decode_unit_id,
@@ -101,7 +101,7 @@ class KyoukaAssetExplorerApp:
         self._worker_thread: threading.Thread | None = None
         self._busy: bool = False
         self._last_preview: DataminePreview | None = None
-        self._last_preview_key: tuple[str, str, str, bool] | None = None
+        self._last_preview_key: tuple[str, str, str, bool, str] | None = None
         self._loaded_manifests: list[Any] = []
         self._local_paths: list[Path] = []
         self._support_dialog: SupportAuthorDialog | None = None
@@ -225,7 +225,7 @@ class KyoukaAssetExplorerApp:
                 "1. Download & Presets",
                 "Choose a ready-made asset category or enter custom manifest, bundle, and file filters. "
                 "Use Preview Targets first to estimate the number of matching files and total download size. "
-                "Review the preview before starting broad downloads.",
+                "Review the preview before starting broad downloads. Use the Except field for comma-separated keywords; any matching downloadable filename is skipped (case-insensitive).",
             ),
             (
                 "2. CDN Manifest Browser",
@@ -438,16 +438,18 @@ class KyoukaAssetExplorerApp:
         )
         style.configure(
             "TNotebook.Tab",
-            background=COLORS["surface"],
+            background=COLORS["surface_alt"],
             foreground=COLORS["muted"],
-            padding=(14, 7),
-            font=bold_font,
+            padding=(12, 6),
+            font=base_font,
             borderwidth=0,
         )
         style.map(
             "TNotebook.Tab",
-            background=[("selected", COLORS["accent"]), ("active", COLORS["surface_alt"])],
-            foreground=[("selected", "#ffffff"), ("active", COLORS["text"])],
+            background=[("selected", COLORS["surface"]), ("active", COLORS["surface_alt"])],
+            foreground=[("selected", COLORS["accent"]), ("active", COLORS["text"])],
+            padding=[("selected", (18, 10)), ("!selected", (12, 6))],
+            font=[("selected", bold_font), ("!selected", base_font)],
         )
 
         style.configure(
@@ -780,13 +782,15 @@ class KyoukaAssetExplorerApp:
         self.bundle_filter_var = tk.StringVar(value="storydata")
         self.file_filter_var = tk.StringVar(value="")
         self.extra_filter_var = tk.StringVar(value="")
+        self.except_filter_var = tk.StringVar(value="")
         self.literal_search_var = tk.BooleanVar(value=False)
 
         rows = [
             ("Manifest Filter:", self.manifest_filter_var, "Examples: story, bg, hatsune, sound, movie"),
             ("AssetBundle Filter:", self.bundle_filter_var, "Examples: storydata, still, 1001"),
             ("File Filter:", self.file_filter_var, "Examples: vo_, bgm_, cysp (optional)"),
-            ("ID / Kata Tambahan:", self.extra_filter_var, "Optional: character ID (1001) or story ID"),
+            ("ID / Extra:", self.extra_filter_var, "Optional: character ID (1001) or story ID"),
+            ("Except:", self.except_filter_var, "Comma-separated keywords; matching download names are skipped"),
         ]
         for r_idx, (label, var, hint) in enumerate(rows):
             ttk.Label(filter_box, text=label, style="Card.TLabel").grid(
@@ -800,7 +804,7 @@ class KyoukaAssetExplorerApp:
             var.trace_add("write", lambda *_: self._validate_filters_live())
 
         opt_row = ttk.Frame(filter_box, style="Card.TFrame")
-        opt_row.grid(row=4, column=0, columnspan=3, sticky="ew", pady=(6, 0))
+        opt_row.grid(row=5, column=0, columnspan=3, sticky="ew", pady=(6, 0))
         ttk.Checkbutton(
             opt_row,
             text="Literal Search (no regex required)",
@@ -1544,8 +1548,9 @@ class KyoukaAssetExplorerApp:
             compile_filter(bf, literal=literal)
             compile_filter(ff, literal=literal)
             mode_tag = "Literal" if literal else "Regex"
+            exclude_count = len(parse_exclude_terms(self.except_filter_var.get()))
             self.filter_status_label.configure(
-                text=f"Valid filter ({mode_tag})", fg=COLORS["success"]
+                text=f"Valid filter ({mode_tag}; {exclude_count} exclusions)", fg=COLORS["success"]
             )
             return True
         except ValueError as exc:
@@ -1712,6 +1717,7 @@ class KyoukaAssetExplorerApp:
             messagebox.showwarning("Invalid Filter", self.filter_status_label.cget("text"))
             return
         mf, bf, ff, literal = self._effective_filters()
+        except_filter = self.except_filter_var.get().strip()
 
         def _task(cb: DatamineCallbacks, cancel: threading.Event) -> DataminePreview:
             dm = self._get_dataminer(cb, cancel)
@@ -1719,6 +1725,7 @@ class KyoukaAssetExplorerApp:
                 manifest_filter=mf,
                 assetbundle_filter=bf,
                 file_filter=ff,
+                except_filter=except_filter,
                 literal=literal,
                 settings=self.settings,
                 callbacks=cb,
@@ -1727,7 +1734,7 @@ class KyoukaAssetExplorerApp:
 
         def _done(preview: DataminePreview) -> None:
             self._last_preview = preview
-            self._last_preview_key = (mf, bf, ff, literal)
+            self._last_preview_key = (mf, bf, ff, literal, except_filter)
             self.progress_bar.configure(maximum=100, value=100)
             self.progress_pct_var.set("Complete")
             self.stage_var.set(
@@ -1735,6 +1742,7 @@ class KyoukaAssetExplorerApp:
             )
             lines = [
                 f"Matching manifests: {len(preview.matched_manifests)}",
+                f"Excluded by Except: {preview.excluded_targets}",
                 f"Total files    : {preview.total_files} "
                 f"(Bundle: {len(preview.bundles)}, Audio: {len(preview.sounds)}, Video: {len(preview.movies)})",
                 f"Estimated size: {_format_bytes(preview.total_bytes)}",
@@ -1759,7 +1767,7 @@ class KyoukaAssetExplorerApp:
             self._set_preview_text("\n".join(lines))
             self._append_log(
                 "info",
-                f"Preview: {preview.total_files} matching files, estimated size {_format_bytes(preview.total_bytes)}.",
+                f"Preview: {preview.total_files} matching files, {preview.excluded_targets} excluded, estimated size {_format_bytes(preview.total_bytes)}.",
             )
 
         self._run_in_background(_task, on_done=_done)
@@ -1769,6 +1777,7 @@ class KyoukaAssetExplorerApp:
             messagebox.showwarning("Invalid Filter", self.filter_status_label.cget("text"))
             return
         mf, bf, ff, literal = self._effective_filters()
+        except_filter = self.except_filter_var.get().strip()
         if not mf and not bf and not ff:
             if not messagebox.askyesno(
                 "Confirm Download All",
@@ -1778,7 +1787,8 @@ class KyoukaAssetExplorerApp:
 
         cached_preview = (
             self._last_preview
-            if self._last_preview is not None and self._last_preview_key == (mf, bf, ff, literal)
+            if self._last_preview is not None
+            and self._last_preview_key == (mf, bf, ff, literal, except_filter)
             else None
         )
         run_settings = replace(self.settings)
@@ -1789,6 +1799,7 @@ class KyoukaAssetExplorerApp:
                 manifest_filter=mf,
                 assetbundle_filter=bf,
                 file_filter=ff,
+                except_filter=except_filter,
                 literal=literal,
                 settings=run_settings,
                 preview=cached_preview,
@@ -1802,12 +1813,12 @@ class KyoukaAssetExplorerApp:
         self._refresh_failed_table()
         self.stats_var.set(
             f"DL: {summary.downloaded}  |  SKIP: {summary.skipped}  |  "
-            f"FAIL: {summary.failed_downloads}  |  CONV: {summary.converted}"
+            f"FAIL: {summary.failed_downloads}  |  EXCLUDED: {summary.excluded_targets}  |  CONV: {summary.converted}"
         )
         status_txt = "Cancelled" if summary.cancelled else "Complete"
         self.stage_var.set(
             f"{status_txt} — DL: {summary.downloaded}, Skip: {summary.skipped}, "
-            f"Failed: {summary.failed_downloads}, Converted: {summary.converted}"
+            f"Failed: {summary.failed_downloads}, Excluded: {summary.excluded_targets}, Converted: {summary.converted}"
         )
         self._append_log(
             "warn" if (summary.failed_downloads or summary.cancelled) else "success",
