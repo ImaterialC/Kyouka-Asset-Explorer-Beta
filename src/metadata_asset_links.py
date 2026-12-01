@@ -42,6 +42,8 @@ def _related_unit_search_ids(result: Any, unit_id: str) -> tuple[tuple[str, ...]
     notes: list[str] = []
 
     unit_data = dict(derived.get('Related unit data for CDN search', {}) or {})
+    if not unit_data and str(getattr(result, 'table_name', '')).casefold() == 'unit_data':
+        unit_data = dict(getattr(result, 'values', {}) or {})
     prefab_ids = [
         str(unit_data[name]).strip()
         for name in ('prefab_id', 'prefab_id_battle')
