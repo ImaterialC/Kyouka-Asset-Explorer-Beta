@@ -676,7 +676,7 @@ class KyoukaAssetExplorerApp:
         paned.grid(row=1, column=0, sticky="nsew", padx=10, pady=(8, 10))
 
         self.notebook = ttk.Notebook(paned)
-        paned.add(self.notebook, weight=4)
+        paned.add(self.notebook, weight=5)
 
         self._build_tab_download()
         self._build_tab_manifests()
@@ -689,7 +689,7 @@ class KyoukaAssetExplorerApp:
 
         # Bottom Activity & Log Dock
         dock = ttk.Frame(paned, style="Card.TFrame", padding=10)
-        paned.add(dock, weight=2)
+        paned.add(dock, weight=1)
         dock.columnconfigure(0, weight=1)
         dock.rowconfigure(2, weight=1)
 
@@ -762,18 +762,51 @@ class KyoukaAssetExplorerApp:
         ttk.Button(log_btns, text="Clear Log", command=self._clear_log).pack(side="left", padx=4)
         ttk.Button(log_btns, text="Save Log...", command=self._save_log).pack(side="left")
 
+        def _set_initial_split() -> None:
+            try:
+                height = paned.winfo_height()
+                if height > 0:
+                    desired = max(360, min(int(height * 0.72), height - 150))
+                    paned.sashpos(0, desired)
+            except tk.TclError:
+                pass
+
+        self.root.after_idle(_set_initial_split)
+
     # ------------------------------------------------------------------
     # Tab 1: Quick Download & Presets
     # ------------------------------------------------------------------
     def _build_tab_download(self) -> None:
+        """Build a compact download workspace with persistent primary actions."""
         tab = ttk.Frame(self.notebook, padding=10)
-        self.notebook.add(tab, text="  Download & Presets  ")
-        tab.columnconfigure(0, weight=5)
-        tab.columnconfigure(1, weight=6)
+        self.notebook.add(tab, text="Download")
+        tab.columnconfigure(0, weight=1)
         tab.rowconfigure(0, weight=1)
 
-        # Left Card: Preset List
-        left = ttk.LabelFrame(tab, text="1. Quick Presets (CDN Glossary)", padding=8)
+        # The nested notebook keeps advanced controls from pushing the run
+        # buttons below the visible area on shorter screens.
+        sections = ttk.Notebook(tab)
+        sections.grid(row=0, column=0, sticky="nsew")
+
+        targets_tab = ttk.Frame(sections, padding=8)
+        content_tab = ttk.Frame(sections, padding=8)
+        options_tab = ttk.Frame(sections, padding=8)
+        preview_tab = ttk.Frame(sections, padding=8)
+        sections.add(targets_tab, text="1. Targets & Filters")
+        sections.add(content_tab, text="2. Bundle Content")
+        sections.add(options_tab, text="3. Download Options")
+        sections.add(preview_tab, text="4. Preview")
+
+        # --------------------------------------------------------------
+        # 1. Targets & Filters
+        # --------------------------------------------------------------
+        targets_tab.columnconfigure(0, weight=5)
+        targets_tab.columnconfigure(1, weight=6)
+        targets_tab.rowconfigure(0, weight=1)
+
+        left = ttk.LabelFrame(
+            targets_tab, text="Quick Presets (CDN Glossary)", padding=8
+        )
         left.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
         left.columnconfigure(0, weight=1)
         left.rowconfigure(0, weight=1)
@@ -788,8 +821,9 @@ class KyoukaAssetExplorerApp:
         self.preset_tree.heading("label", text="Target Category")
         self.preset_tree.column("cdn", width=48, anchor="center", stretch=False)
         self.preset_tree.column("label", width=320, anchor="w")
-
-        p_scroll = ttk.Scrollbar(left, orient="vertical", command=self.preset_tree.yview)
+        p_scroll = ttk.Scrollbar(
+            left, orient="vertical", command=self.preset_tree.yview
+        )
         self.preset_tree.configure(yscrollcommand=p_scroll.set)
         self.preset_tree.grid(row=0, column=0, sticky="nsew")
         p_scroll.grid(row=0, column=1, sticky="ns")
@@ -801,23 +835,23 @@ class KyoukaAssetExplorerApp:
         self.preset_tree.bind("<<TreeviewSelect>>", self._on_preset_selected)
 
         self.preset_desc_var = tk.StringVar(
-            value="Select a preset above to populate the filters automatically."
+            value="Select a preset to populate the target filters."
         )
         ttk.Label(
             left,
             textvariable=self.preset_desc_var,
             style="Muted.TLabel",
             wraplength=360,
+            justify="left",
         ).grid(row=1, column=0, columnspan=2, sticky="ew", pady=(8, 0))
 
-        # Right Card: Filter & Run Options
-        right = ttk.Frame(tab)
+        right = ttk.Frame(targets_tab)
         right.grid(row=0, column=1, sticky="nsew")
         right.columnconfigure(0, weight=1)
-        right.rowconfigure(2, weight=1)
+        right.rowconfigure(0, weight=1)
 
-        filter_box = ttk.LabelFrame(right, text="2. Download Filters", padding=10)
-        filter_box.grid(row=0, column=0, sticky="ew")
+        filter_box = ttk.LabelFrame(right, text="Target Filters", padding=10)
+        filter_box.grid(row=0, column=0, sticky="nsew")
         filter_box.columnconfigure(1, weight=1)
 
         self.manifest_filter_var = tk.StringVar(value="story")
@@ -831,32 +865,33 @@ class KyoukaAssetExplorerApp:
 
         rows = [
             (
-                "1. Manifest Filter",
+                "Manifest Filter",
                 self.manifest_filter_var,
-                "Chooses which CDN manifest list to read (e.g. movie2manifest, soundmanifest).",
+                "Selects the CDN manifest list, such as movie2manifest or soundmanifest.",
             ),
             (
-                "2. AssetBundle Filter",
+                "AssetBundle Filter",
                 self.bundle_filter_var,
-                "Filters .unity3d bundle filenames before download; only applies to asset manifests.",
+                "Selects .unity3d bundle filenames before download; asset manifests only.",
             ),
             (
-                "3. File Filter",
+                "File Filter",
                 self.file_filter_var,
-                "Context-sensitive: see the explanation below.",
+                "Matches media filenames or Unity object names, depending on manifest type.",
             ),
         ]
         for r_idx, (label, var, hint) in enumerate(rows):
-            ttk.Label(filter_box, text=label, style="Section.TLabel").grid(
-                row=r_idx, column=0, sticky="w", pady=5, padx=(0, 8)
-            )
-            entry = ttk.Entry(filter_box, textvariable=var)
-            entry.grid(row=r_idx, column=1, sticky="ew", pady=5)
+            ttk.Label(
+                filter_box, text=label, style="Section.TLabel"
+            ).grid(row=r_idx, column=0, sticky="w", pady=5, padx=(0, 8))
+            ttk.Entry(
+                filter_box, textvariable=var
+            ).grid(row=r_idx, column=1, sticky="ew", pady=5)
             ttk.Label(
                 filter_box,
                 text=hint,
                 style="Muted.TLabel",
-                wraplength=360,
+                wraplength=300,
                 justify="left",
             ).grid(row=r_idx, column=2, sticky="w", padx=(8, 0))
             var.trace_add("write", lambda *_: self._validate_filters_live())
@@ -870,91 +905,32 @@ class KyoukaAssetExplorerApp:
             style="Muted.TLabel",
             wraplength=620,
             justify="left",
-        ).grid(row=3, column=0, columnspan=3, sticky="ew", pady=(5, 8))
-
-        # A .unity3d extension identifies a container, not its internal content.
-        content_box = ttk.LabelFrame(
-            filter_box,
-            text="4. Content Inside .unity3d Bundles",
-            padding=(8, 5),
-        )
-        content_box.grid(row=4, column=0, columnspan=3, sticky="ew", pady=(2, 5))
-        content_box.columnconfigure(1, weight=1)
-
-        self.asset_content_profile_var = tk.StringVar()
-        self.asset_content_profile_options = {
-            BundleContentProfile.label(profile): profile
-            for profile in BundleContentProfile.choices()
-        }
-        ttk.Label(
-            content_box,
-            text="Include bundles containing:",
-            style="Card.TLabel",
-        ).grid(row=0, column=0, sticky="w", padx=(0, 8))
-        self.asset_content_profile_combo = ttk.Combobox(
-            content_box,
-            textvariable=self.asset_content_profile_var,
-            state="readonly",
-            values=list(self.asset_content_profile_options),
-            width=38,
-        )
-        self.asset_content_profile_combo.grid(
-            row=0, column=1, sticky="ew", padx=(0, 8)
-        )
-        self.asset_content_profile_combo.bind(
-            "<<ComboboxSelected>>", self._on_asset_content_profile_changed
-        )
-
-        self.skip_unindexed_content_var = tk.BooleanVar(value=False)
-        self.skip_unindexed_content_check = ttk.Checkbutton(
-            content_box,
-            text="Strict cache-only: skip bundles not indexed yet (can miss new text)",
-            variable=self.skip_unindexed_content_var,
-            command=self._on_asset_content_profile_changed,
-        )
-        self.skip_unindexed_content_check.grid(
-            row=1, column=0, columnspan=2, sticky="w", pady=(5, 0)
-        )
-        ttk.Label(
-            content_box,
-            text=(
-                "First use downloads unknown bundles once to inspect them. Later runs can skip "
-                "known non-matching bundles. A mixed bundle is still downloaded as one file; "
-                "when conversion is enabled, only supported matching objects are extracted. "
-                "Bundles with unparsed MonoBehaviour/ScriptableObject candidates are kept safely, "
-                "but those objects are not extracted yet. A mixed bundle is never split into separate downloads."
-            ),
-            style="Muted.TLabel",
-            wraplength=620,
-            justify="left",
-        ).grid(row=2, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        ).grid(row=3, column=0, columnspan=3, sticky="ew", pady=(7, 2))
 
         except_box = ttk.LabelFrame(
-            filter_box,
-            text="5. Except — Exclude Download Targets",
-            padding=(8, 5),
+            right, text="Exclude Download Targets", padding=(8, 6)
         )
-        except_box.grid(row=5, column=0, columnspan=3, sticky="ew", pady=(2, 4))
+        except_box.grid(row=1, column=0, sticky="ew", pady=(8, 0))
         except_box.columnconfigure(1, weight=1)
         ttk.Label(
             except_box,
-            text="Skip names containing any keyword:",
+            text="Skip names containing:",
             style="Card.TLabel",
         ).grid(row=0, column=0, sticky="w", padx=(0, 8))
-        ttk.Entry(except_box, textvariable=self.except_filter_var).grid(
-            row=0, column=1, sticky="ew"
-        )
+        ttk.Entry(
+            except_box, textvariable=self.except_filter_var
+        ).grid(row=0, column=1, sticky="ew")
         ttk.Label(
             except_box,
-            text="Comma-separated plain text; case-insensitive. This prevents matching files from downloading.",
+            text="Comma-separated keywords; case-insensitive.",
             style="Muted.TLabel",
-            wraplength=620,
-            justify="left",
         ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 0))
-        self.except_filter_var.trace_add("write", lambda *_: self._validate_filters_live())
+        self.except_filter_var.trace_add(
+            "write", lambda *_: self._validate_filters_live()
+        )
 
-        opt_row = ttk.Frame(filter_box, style="Card.TFrame")
-        opt_row.grid(row=6, column=0, columnspan=3, sticky="ew", pady=(6, 0))
+        opt_row = ttk.Frame(right, style="Card.TFrame")
+        opt_row.grid(row=2, column=0, sticky="ew", pady=(7, 0))
         ttk.Checkbutton(
             opt_row,
             text="Literal Search (no regex required)",
@@ -970,14 +946,81 @@ class KyoukaAssetExplorerApp:
         )
         self.filter_status_label.pack(side="right")
 
-        # Quick Run Settings Box
-        run_box = ttk.LabelFrame(right, text="3. File Handling & Quick Conversion", padding=10)
-        run_box.grid(row=1, column=0, sticky="ew", pady=(8, 0))
+        # --------------------------------------------------------------
+        # 2. Bundle Content
+        # --------------------------------------------------------------
+        content_tab.columnconfigure(0, weight=1)
+        content_box = ttk.LabelFrame(
+            content_tab,
+            text="Filter by the contents inside .unity3d bundles",
+            padding=14,
+        )
+        content_box.grid(row=0, column=0, sticky="new", padx=8, pady=8)
+        content_box.columnconfigure(1, weight=1)
+
+        self.asset_content_profile_var = tk.StringVar()
+        self.asset_content_profile_options = {
+            BundleContentProfile.label(profile): profile
+            for profile in BundleContentProfile.choices()
+        }
+        ttk.Label(
+            content_box,
+            text="Include bundles containing:",
+            style="Card.TLabel",
+        ).grid(row=0, column=0, sticky="w", padx=(0, 8), pady=4)
+        self.asset_content_profile_combo = ttk.Combobox(
+            content_box,
+            textvariable=self.asset_content_profile_var,
+            state="readonly",
+            values=list(self.asset_content_profile_options),
+            width=38,
+        )
+        self.asset_content_profile_combo.grid(
+            row=0, column=1, sticky="ew", padx=(0, 8), pady=4
+        )
+        self.asset_content_profile_combo.bind(
+            "<<ComboboxSelected>>", self._on_asset_content_profile_changed
+        )
+
+        self.skip_unindexed_content_var = tk.BooleanVar(value=False)
+        self.skip_unindexed_content_check = ttk.Checkbutton(
+            content_box,
+            text="Strict cache-only: skip bundles not indexed yet (may miss new content)",
+            variable=self.skip_unindexed_content_var,
+            command=self._on_asset_content_profile_changed,
+        )
+        self.skip_unindexed_content_check.grid(
+            row=1, column=0, columnspan=2, sticky="w", pady=(8, 2)
+        )
+        ttk.Label(
+            content_box,
+            text=(
+                "Important: .unity3d is a container format, not a content category. "
+                "This profile inspects/indexes the Unity objects inside a bundle to decide "
+                "whether the bundle matches. A mixed bundle is still downloaded as one file; "
+                "when conversion is enabled, only supported matching objects are extracted. "
+                "Unknown bundles may need a first download and scan before later runs can "
+                "exclude known non-matching bundles. Unparsed MonoBehaviour/ScriptableObject "
+                "objects are retained safely but are not extracted yet."
+            ),
+            style="Muted.TLabel",
+            wraplength=850,
+            justify="left",
+        ).grid(row=2, column=0, columnspan=2, sticky="ew", pady=(8, 2))
+
+        # --------------------------------------------------------------
+        # 3. Download Options
+        # --------------------------------------------------------------
+        options_tab.columnconfigure(0, weight=1)
+        run_box = ttk.LabelFrame(
+            options_tab, text="File Handling & Quick Conversion", padding=14
+        )
+        run_box.grid(row=0, column=0, sticky="new", padx=8, pady=8)
         run_box.columnconfigure(1, weight=1)
 
-        ttk.Label(run_box, text="Existing File Mode:", style="Card.TLabel").grid(
-            row=0, column=0, sticky="w", padx=(0, 8)
-        )
+        ttk.Label(
+            run_box, text="Existing File Mode:", style="Card.TLabel"
+        ).grid(row=0, column=0, sticky="w", padx=(0, 8))
         self.quick_mode_var = tk.StringVar(value=DownloadMode.SKIP.value)
         mode_combo = ttk.Combobox(
             run_box,
@@ -999,10 +1042,12 @@ class KyoukaAssetExplorerApp:
             text="Enable conversion after download (disable to keep raw files only)",
             variable=self.quick_enable_conv_var,
             command=self._on_quick_conv_toggled,
-        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(8, 4))
+        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(12, 6))
 
         sub_conv = ttk.Frame(run_box, style="Card.TFrame")
-        sub_conv.grid(row=2, column=0, columnspan=2, sticky="w", padx=(18, 0))
+        sub_conv.grid(row=2, column=0, columnspan=2, sticky="ew", padx=(18, 0))
+        for col in range(3):
+            sub_conv.columnconfigure(col, weight=1)
         self.quick_conv_img = tk.BooleanVar(value=True)
         self.quick_conv_story = tk.BooleanVar(value=True)
         self.quick_conv_text = tk.BooleanVar(value=True)
@@ -1011,41 +1056,70 @@ class KyoukaAssetExplorerApp:
         self.quick_conv_video = tk.BooleanVar(value=False)
 
         self._quick_conv_checks = [
-            ttk.Checkbutton(sub_conv, text="Images (.png/.webp)", variable=self.quick_conv_img, command=self._push_quick_settings),
-            ttk.Checkbutton(sub_conv, text="Storydata (.json)", variable=self.quick_conv_story, command=self._push_quick_settings),
-            ttk.Checkbutton(sub_conv, text="TextAssets (.txt)", variable=self.quick_conv_text, command=self._push_quick_settings),
-            ttk.Checkbutton(sub_conv, text="Spine (.cysp)", variable=self.quick_conv_spine, command=self._push_quick_settings),
-            ttk.Checkbutton(sub_conv, text="Audio (.wav)", variable=self.quick_conv_audio, command=self._push_quick_settings),
-            ttk.Checkbutton(sub_conv, text="Video (.mp4)", variable=self.quick_conv_video, command=self._push_quick_settings),
+            ttk.Checkbutton(
+                sub_conv, text="Images (.png/.webp)",
+                variable=self.quick_conv_img, command=self._push_quick_settings,
+            ),
+            ttk.Checkbutton(
+                sub_conv, text="Storydata (.json)",
+                variable=self.quick_conv_story, command=self._push_quick_settings,
+            ),
+            ttk.Checkbutton(
+                sub_conv, text="TextAssets (.txt)",
+                variable=self.quick_conv_text, command=self._push_quick_settings,
+            ),
+            ttk.Checkbutton(
+                sub_conv, text="Spine (.cysp)",
+                variable=self.quick_conv_spine, command=self._push_quick_settings,
+            ),
+            ttk.Checkbutton(
+                sub_conv, text="Audio (.wav)",
+                variable=self.quick_conv_audio, command=self._push_quick_settings,
+            ),
+            ttk.Checkbutton(
+                sub_conv, text="Video (.mp4)",
+                variable=self.quick_conv_video, command=self._push_quick_settings,
+            ),
         ]
-        for cb in self._quick_conv_checks:
-            cb.pack(side="left", padx=(0, 10))
+        for index, checkbox in enumerate(self._quick_conv_checks):
+            checkbox.grid(
+                row=index // 3, column=index % 3, sticky="w", padx=(0, 14), pady=5
+            )
+        ttk.Label(
+            run_box,
+            text=(
+                "Conversion choices apply after download. Disable conversion to keep the "
+                "original downloaded files only."
+            ),
+            style="Muted.TLabel",
+            wraplength=850,
+            justify="left",
+        ).grid(row=3, column=0, columnspan=2, sticky="w", pady=(10, 0))
 
-        # Action Buttons + Preview Summary Card
-        act_box = ttk.LabelFrame(right, text="4. Preview & Run", padding=10)
-        act_box.grid(row=2, column=0, sticky="nsew", pady=(8, 0))
-        act_box.columnconfigure(0, weight=1)
-        act_box.rowconfigure(1, weight=1)
-
-        btn_row = ttk.Frame(act_box, style="Card.TFrame")
-        btn_row.grid(row=0, column=0, sticky="ew")
-        self.btn_preview = ttk.Button(
-            btn_row,
-            text="1. Preview Targets (Count & Size)",
-            command=self._start_preview,
+        # --------------------------------------------------------------
+        # 4. Preview
+        # --------------------------------------------------------------
+        preview_tab.columnconfigure(0, weight=1)
+        preview_tab.rowconfigure(0, weight=1)
+        preview_box = ttk.LabelFrame(
+            preview_tab, text="Target Preview & Download Estimate", padding=10
         )
-        self.btn_preview.pack(side="left", padx=(0, 8))
-        self.btn_download = ttk.Button(
-            btn_row,
-            text="2. Start Download",
-            style="Primary.TButton",
-            command=self._start_download,
-        )
-        self.btn_download.pack(side="left")
-
+        preview_box.grid(row=0, column=0, sticky="nsew", padx=8, pady=8)
+        preview_box.columnconfigure(0, weight=1)
+        preview_box.rowconfigure(1, weight=1)
+        ttk.Label(
+            preview_box,
+            text=(
+                "Use Preview Targets to count matching files and estimate total size. "
+                "The Preview and Start Download buttons remain available below every subtab."
+            ),
+            style="Muted.TLabel",
+            wraplength=850,
+            justify="left",
+        ).grid(row=0, column=0, sticky="ew", pady=(0, 8))
         self.preview_text = tk.Text(
-            act_box,
-            height=6,
+            preview_box,
+            height=12,
             bg=COLORS["input_bg"],
             fg=COLORS["text"],
             relief="flat",
@@ -1053,12 +1127,43 @@ class KyoukaAssetExplorerApp:
             state="disabled",
             font=("Consolas", 9) if sys.platform == "win32" else ("Monospace", 9),
         )
-        self.preview_text.grid(row=1, column=0, sticky="nsew", pady=(8, 0))
+        preview_scroll = ttk.Scrollbar(
+            preview_box, orient="vertical", command=self.preview_text.yview
+        )
+        self.preview_text.configure(yscrollcommand=preview_scroll.set)
+        self.preview_text.grid(row=1, column=0, sticky="nsew")
+        preview_scroll.grid(row=1, column=1, sticky="ns")
         self._set_preview_text(
-            "Click 'Preview Targets' to estimate the file count and total download size (MB/GB) before starting."
+            "No preview yet. Click Preview Targets to estimate the number of matching "
+            "files and total download size before starting."
         )
 
-        # Select first preset by default
+        # Persistent action bar: these controls never move into a subtab.
+        action_bar = ttk.Frame(tab, style="Card.TFrame", padding=(10, 8))
+        action_bar.grid(row=1, column=0, sticky="ew", pady=(8, 0))
+        action_bar.columnconfigure(0, weight=1)
+        ttk.Label(
+            action_bar,
+            text="Actions stay visible on every Download subtab.",
+            style="Muted.TLabel",
+        ).grid(row=0, column=0, sticky="w")
+        action_buttons = ttk.Frame(action_bar, style="Card.TFrame")
+        action_buttons.grid(row=0, column=1, sticky="e")
+        self.btn_preview = ttk.Button(
+            action_buttons,
+            text="Preview Targets",
+            command=self._start_preview,
+        )
+        self.btn_preview.pack(side="left", padx=(0, 8))
+        self.btn_download = ttk.Button(
+            action_buttons,
+            text="Start Download",
+            style="Primary.TButton",
+            command=self._start_download,
+        )
+        self.btn_download.pack(side="left")
+
+        # Select the first preset so the filter fields start with a useful example.
         self.preset_tree.selection_set("0")
         self._on_preset_selected()
 
@@ -1067,7 +1172,7 @@ class KyoukaAssetExplorerApp:
     # ------------------------------------------------------------------
     def _build_tab_manifests(self) -> None:
         tab = ttk.Frame(self.notebook, padding=10)
-        self.notebook.add(tab, text="  CDN Manifest Browser  ")
+        self.notebook.add(tab, text="Manifests")
         tab.columnconfigure(0, weight=1)
         tab.rowconfigure(1, weight=1)
 
@@ -1147,7 +1252,7 @@ class KyoukaAssetExplorerApp:
     # ------------------------------------------------------------------
     def _build_tab_local_converter(self) -> None:
         tab = ttk.Frame(self.notebook, padding=10)
-        self.notebook.add(tab, text="  Local Converter (Offline)  ")
+        self.notebook.add(tab, text="Converter")
         tab.columnconfigure(0, weight=1)
         tab.rowconfigure(1, weight=1)
 
@@ -1235,7 +1340,7 @@ class KyoukaAssetExplorerApp:
     # ------------------------------------------------------------------
     def _build_tab_glossary(self) -> None:
         tab = ttk.Frame(self.notebook, padding=10)
-        self.notebook.add(tab, text="  Glossary & ID Decoder  ")
+        self.notebook.add(tab, text="Glossary")
         tab.columnconfigure(0, weight=1)
         tab.rowconfigure(1, weight=1)
 
@@ -1318,7 +1423,7 @@ class KyoukaAssetExplorerApp:
     # ------------------------------------------------------------------
     def _build_tab_retry(self) -> None:
         tab = ttk.Frame(self.notebook, padding=10)
-        self.notebook.add(tab, text="  Failed Downloads  ")
+        self.notebook.add(tab, text="Failed")
         tab.columnconfigure(0, weight=1)
         tab.rowconfigure(1, weight=1)
 
@@ -1370,7 +1475,7 @@ class KyoukaAssetExplorerApp:
     # ------------------------------------------------------------------
     def _build_tab_spine(self) -> None:
         tab = ttk.Frame(self.notebook, padding=10)
-        self.notebook.add(tab, text="  Spine .skel Builder  ")
+        self.notebook.add(tab, text="Spine")
         tab.columnconfigure(0, weight=1)
 
         card = ttk.LabelFrame(
@@ -1430,7 +1535,7 @@ class KyoukaAssetExplorerApp:
     # ------------------------------------------------------------------
     def _build_tab_settings(self) -> None:
         tab = ttk.Frame(self.notebook, padding=10)
-        self.notebook.add(tab, text="  Settings  ")
+        self.notebook.add(tab, text="Settings")
         tab.columnconfigure(0, weight=1)
         tab.columnconfigure(1, weight=1)
 
@@ -1670,7 +1775,7 @@ class KyoukaAssetExplorerApp:
     def _build_tab_metadata(self) -> None:
         """Build a focused, schema-aware browser for metadata stored in master.db."""
         tab = ttk.Frame(self.notebook, padding=10)
-        self.notebook.add(tab, text="  Master DB Metadata  ")
+        self.notebook.add(tab, text="Metadata")
         tab.columnconfigure(0, weight=1)
         tab.rowconfigure(2, weight=1)
 
