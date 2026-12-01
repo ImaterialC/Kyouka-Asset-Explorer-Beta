@@ -2873,6 +2873,8 @@ class KyoukaAssetExplorerApp:
             summary_parts.append("DB text reference cap reached")
         if report.get("cdn_error"):
             summary_parts.append("CDN lookup failed; local text checks retained")
+        if report.get("cdn_lookup_skipped"):
+            summary_parts.append("No DB identifier; text-only local comparison")
         if report.get("inventory_error"):
             summary_parts.append("Unity inventory could not be searched")
         ttk.Label(
@@ -3013,6 +3015,8 @@ class KyoukaAssetExplorerApp:
         ]
         if report.get("cdn_error"):
             status_messages.append("CDN manifest lookup error: " + str(report["cdn_error"]))
+        if report.get("cdn_lookup_skipped"):
+            status_messages.append("No supported DB identifier was found; CDN filename lookup was skipped.")
         if report.get("inventory_error"):
             status_messages.append("Unity inventory error: " + str(report["inventory_error"]))
         status = " ".join(item for item in status_messages if item)
