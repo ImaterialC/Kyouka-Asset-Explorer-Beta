@@ -202,7 +202,12 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         self.assertEqual(app.file_filter_var.get(), "manual_file")
         self.assertIn("Verify & Apply", app.preset_desc_var.get())
         self.assertIn(".usm", app.preset_desc_var.get())
-        self.assertIn("UsmToolkit", app.preset_desc_var.get())
+        self.assertIn("Hover", app.preset_desc_var.get())
+        app.preset_tree.identify_row.return_value = app.preset_tree.selection.return_value[0]
+        tooltip = KyoukaAssetExplorerApp._preset_tooltip_text(
+            app, SimpleNamespace(y=1)
+        )
+        self.assertIn("UsmToolkit", tooltip)
         self.assertIn("movie2manifest", describe_filter_scope("movie2manifest"))
         self.assertIsNotNone(app._last_preview)
         self.assertIsNotNone(app._last_preview_key)
