@@ -70,6 +70,14 @@ def create_metadata_db(path: Path, *, singular_room_table: bool = False) -> None
             "CREATE TABLE navi_comment (comment_id INTEGER PRIMARY KEY, description TEXT)"
         )
         conn.execute(
+            "CREATE TABLE voice_group "
+            "(group_id INTEGER PRIMARY KEY, group_id_comment TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE voice_group_chara "
+            "(group_unit_id INTEGER PRIMARY KEY, group_unit_id_comment TEXT)"
+        )
+        conn.execute(
             "CREATE TABLE future_numeric_line_table (line_id INTEGER, comment_id INTEGER)"
         )
         conn.execute(
@@ -142,6 +150,11 @@ def create_metadata_db(path: Path, *, singular_room_table: bool = False) -> None
             "INSERT INTO navi_comment VALUES "
             "(10004, 'Generic navigation comment')"
         )
+        conn.execute("INSERT INTO voice_group VALUES (20001, 'Twinkle Wish')")
+        conn.execute(
+            "INSERT INTO voice_group_chara VALUES "
+            "(100101001, 'Twinkle Wish (Hiyori)')"
+        )
         conn.execute("CREATE TABLE arbitrary_extra_table (id INTEGER, payload TEXT)")
         conn.execute(
             "CREATE TABLE future_dialogue_source "
@@ -207,6 +220,27 @@ class MetadataCatalogTests(unittest.TestCase):
             self.assertEqual(len(results), 1)
             self.assertEqual(results[0].table_name, "skill_action")
             self.assertEqual(results[0].key, "action_id=900001")
+
+    def test_searches_voice_group_labels_by_name_and_primary_key(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "master.db"
+            create_metadata_db(path)
+            with _database_context(path) as db:
+                results = MetadataCatalog(db).search(
+                    "Twinkle Wish", category="Voice group labels"
+                )
+
+            self.assertEqual(len(results), 2)
+            self.assertEqual(
+                {result.table_name for result in results},
+                {"voice_group", "voice_group_chara"},
+            )
+            character = next(
+                result for result in results
+                if result.table_name == "voice_group_chara"
+            )
+            self.assertEqual(character.key, "group_unit_id=100101001")
+            self.assertEqual(character.title, "Twinkle Wish (Hiyori)")
 
     def test_story_id_prefix_selects_expected_story_source_tables(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
