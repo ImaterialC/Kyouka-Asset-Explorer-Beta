@@ -11,7 +11,11 @@ from unittest.mock import Mock, patch
 import src.config as config_module
 from src.config import RuntimeSettings
 from src.cli import PRESETS
-from src.gui import KyoukaAssetExplorerApp, describe_filter_scope
+from src.gui import (
+    KyoukaAssetExplorerApp,
+    _preview_display_rows,
+    describe_filter_scope,
+)
 
 
 class FakeValue:
@@ -278,6 +282,72 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         app.preset_tree.selection_set.assert_called_once_with("2")
         app._on_preset_selected.assert_called_once()
         app._apply_selected_quick_preset.assert_called_once()
+
+    def test_preview_display_rows_include_every_real_target(self) -> None:
+        bundles = [
+            SimpleNamespace(
+                name=f"bundle_{index}.unity3d",
+                path=Path("downloads") / f"bundle_{index}.unity3d",
+                size=100 + index,
+            )
+            for index in range(15)
+        ]
+        sounds = [
+            SimpleNamespace(
+                name="voice.awb",
+                path=Path("downloads/audio/voice.awb"),
+                size=250,
+            )
+        ]
+        movies = [
+            SimpleNamespace(
+                name="movie.usm",
+                path=Path("downloads/movie.usm"),
+                size=500,
+            )
+        ]
+        preview = SimpleNamespace(
+            bundles=bundles,
+            sounds=sounds,
+            movies=movies,
+        )
+
+        rows = _preview_display_rows(preview)
+
+        self.assertEqual(len(rows), 17)
+        self.assertEqual(rows[0][1], "bundle_0.unity3d")
+        self.assertEqual(rows[14][1], "bundle_14.unity3d")
+        self.assertEqual(rows[15][0], "Audio (.awb)")
+        self.assertEqual(rows[16][0], "Video (.usm)")
+        self.assertTrue(rows[0][2].endswith("bundle_0.unity3d"))
+
+    def test_start_preview_switches_to_preview_subtab_before_running(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app._validate_filters_live = Mock(return_value=True)
+        app._effective_filters = Mock(return_value=("assetmanifest", "", "", False))
+        app.except_filter_var = FakeValue("")
+        app._current_preview_key = Mock(return_value=("preview-key",))
+        app._settings_for_current_target = Mock(return_value=RuntimeSettings())
+        app.download_sections = Mock()
+        app._run_in_background = Mock()
+
+        KyoukaAssetExplorerApp._start_preview(app)
+
+        app.download_sections.select.assert_called_once_with(3)
+        app._run_in_background.assert_called_once()
+
+    def test_metadata_category_only_shows_skill_level_for_unit_skills(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app.metadata_category_var = FakeValue("All metadata categories")
+        app.metadata_skill_level_bar = Mock()
+
+        KyoukaAssetExplorerApp._on_metadata_category_changed(app)
+        app.metadata_skill_level_bar.grid_remove.assert_called_once()
+
+        app.metadata_category_var.set("Unit skills")
+        KyoukaAssetExplorerApp._on_metadata_category_changed(app)
+        app.metadata_skill_level_bar.grid.assert_called_once()
+
 
     def test_metadata_queue_keeps_exact_path_and_hash_targets(self) -> None:
         from src.metadata_asset_links import MetadataAssetMatch
