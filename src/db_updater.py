@@ -21,6 +21,23 @@ APP_ROOT = Path(__file__).resolve().parents[1]
 MASTER_DB_PATH = APP_ROOT / "master.db"
 USER_AGENT = "KyoukaAssetExplorer/1.1 (+https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta)"
 MIN_EXPECTED_TABLES = 50
+_BUNDLED_DATABASE_PATTERN = re.compile(
+    r"^PriconneMasterDatabase_(\d{8})\.db$", re.IGNORECASE
+)
+
+
+def bundled_database_candidates(app_root: Path | str = APP_ROOT) -> tuple[Path, ...]:
+    """Return versioned repository database snapshots, newest filename version first."""
+    root = Path(app_root)
+    candidates = [
+        path for path in root.glob("PriconneMasterDatabase_*.db")
+        if path.is_file() and _BUNDLED_DATABASE_PATTERN.match(path.name)
+    ]
+    candidates.sort(
+        key=lambda path: _BUNDLED_DATABASE_PATTERN.match(path.name).group(1),
+        reverse=True,
+    )
+    return tuple(candidates)
 
 REQUIRED_TABLE_COLUMNS: dict[str, set[str]] = {
     "unit_data": {"unit_id", "prefab_id", "prefab_id_battle", "motion_type"},
@@ -205,6 +222,48 @@ class DatabaseUpdater:
         except (OSError, json.JSONDecodeError):
             return {}
 
+    def _record_adopted_database(
+        self,
+        source_path: Path,
+        validation: DatabaseValidation,
+    ) -> None:
+        """Record provenance/version when a legacy or bundled DB becomes master.db."""
+        source_meta_path = source_path.with_name(source_path.name + ".meta.json")
+        source_metadata: dict[str, object] = {}
+        try:
+            raw = json.loads(source_meta_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                source_metadata = raw
+        except (OSError, json.JSONDecodeError):
+            pass
+
+        version_match = _BUNDLED_DATABASE_PATTERN.match(source_path.name)
+        version = str(
+            source_metadata.get("version")
+            or (version_match.group(1) if version_match else "")
+        )
+        metadata = {
+            **source_metadata,
+            "source": source_metadata.get("source")
+            or ("Repository database snapshot" if version_match else "Adopted local database"),
+            "source_filename": source_path.name,
+            "filename": source_metadata.get("filename") or source_path.name,
+            "version": version,
+            "size_bytes": self.db_path.stat().st_size,
+            "table_count": validation.table_count,
+            "adopted_from": str(source_path),
+            "adopted_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        }
+        temporary = self.meta_path.with_name(self.meta_path.name + ".tmp")
+        try:
+            temporary.write_text(
+                json.dumps(metadata, indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            os.replace(temporary, self.meta_path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
     def inspect_remote(self) -> RemoteDatabaseInfo:
         request = Request(
             self.remote_url,
@@ -272,10 +331,11 @@ class DatabaseUpdater:
                 validation = self.validate_database_file(legacy_path)
                 if validation.valid:
                     shutil.copy2(legacy_path, self.db_path)
+                    self._record_adopted_database(legacy_path, validation)
                     self._log(
                         on_log,
                         "info",
-                        f"Adopted existing valid master.db from {legacy_path}.",
+                        f"Adopted existing valid database snapshot from {legacy_path}.",
                     )
                     break
 
