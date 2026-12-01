@@ -300,6 +300,9 @@ _TITLE_COLUMNS = (
     "group_id_comment",
     "group_unit_id_comment",
     "skill_name",
+    "name_jp",
+    "unit_name_jp",
+    "skill_name",
     "name",
     "sub_title",
 )
@@ -727,6 +730,8 @@ class MetadataCatalog:
             ordered = [
                 name for name, _fields in self._comment_field_candidates()
             ]
+        elif category == "All Japanese text":
+            ordered = list(self._japanese_text_fields_by_table())
         else:
             candidates = CATEGORY_TABLES.get(category)
             if candidates is None:
@@ -773,17 +778,26 @@ class MetadataCatalog:
         if not tables:
             return []
 
+        japanese_fields = (
+            self._japanese_text_fields_by_table()
+            if category == "All Japanese text"
+            else {}
+        )
         escaped = needle.replace("!", "!!").replace("%", "!%").replace("_", "!_")
         pattern = f"%{escaped}%"
         results: list[MetadataSearchResult] = []
 
         for table_name in tables:
             schema = self._columns(table_name)
-            searchable = [
-                item["name"]
-                for item in schema
-                if "BLOB" not in item["type"].upper()
-            ]
+            searchable = (
+                [item["name"] for item in japanese_fields.get(table_name, ())]
+                if category == "All Japanese text"
+                else [
+                    item["name"]
+                    for item in schema
+                    if "BLOB" not in item["type"].upper()
+                ]
+            )
             if not searchable:
                 continue
 
@@ -810,7 +824,10 @@ class MetadataCatalog:
             remaining = active_limit - len(results)
             if remaining <= 0:
                 break
-            table_limit = min(remaining, 40)
+            # Broad Japanese-text searches span hundreds of tables. A smaller
+            # per-table cap prevents the first alphabetic tables from consuming
+            # the entire result window before later tables can contribute.
+            table_limit = min(remaining, 20 if category == "All Japanese text" else 40)
             parameters.append(table_limit)
             rows = self.database.fetchall(query_sql, tuple(parameters))
             names = [item["name"] for item in schema]
@@ -1637,6 +1654,13 @@ class MetadataCatalog:
             value = _as_text(values.get(name)).strip()
             if value:
                 return value.replace("\r", " ").replace("\n", " ")[:220]
+        # Also expose Japanese values in fields such as quest_name,
+        # equipment_name, and enemy name_jp that are not named "comment" or
+        # "description".
+        for value in values.values():
+            text_value = _as_text(value).strip()
+            if contains_japanese_text(text_value):
+                return text_value.replace("\r", " ").replace("\n", " ")[:220]
         return ""
 
 
