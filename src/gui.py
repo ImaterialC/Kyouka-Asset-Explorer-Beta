@@ -1144,11 +1144,23 @@ class KyoukaAssetExplorerApp:
         action_bar = ttk.Frame(tab, style="Card.TFrame", padding=(10, 8))
         action_bar.grid(row=1, column=0, sticky="ew", pady=(8, 0))
         action_bar.columnconfigure(0, weight=1)
+        action_summary = ttk.Frame(action_bar, style="Card.TFrame")
+        action_summary.grid(row=0, column=0, sticky="ew", padx=(0, 12))
+        action_summary.columnconfigure(0, weight=1)
+        self.action_target_summary_var = tk.StringVar(value="Targets: preparing filter summary...")
+        self.action_preview_summary_var = tk.StringVar(
+            value="Preview: not generated for the current filters."
+        )
         ttk.Label(
-            action_bar,
-            text="Actions stay visible on every Download subtab.",
-            style="Muted.TLabel",
+            action_summary,
+            textvariable=self.action_target_summary_var,
+            style="Section.TLabel",
         ).grid(row=0, column=0, sticky="w")
+        ttk.Label(
+            action_summary,
+            textvariable=self.action_preview_summary_var,
+            style="Muted.TLabel",
+        ).grid(row=1, column=0, sticky="w", pady=(3, 0))
         action_buttons = ttk.Frame(action_bar, style="Card.TFrame")
         action_buttons.grid(row=0, column=1, sticky="e")
         self.btn_preview = ttk.Button(
@@ -1691,6 +1703,7 @@ class KyoukaAssetExplorerApp:
         self.quick_conv_audio.set(s.convert_audio)
         self.quick_conv_video.set(s.convert_video)
         self._update_quick_conv_state()
+        self._update_download_action_summary()
 
     def _update_quick_conv_state(self) -> None:
         state = "normal" if self.quick_enable_conv_var.get() else "disabled"
@@ -1746,6 +1759,7 @@ class KyoukaAssetExplorerApp:
             f"AssetBundle content filter: {BundleContentProfile.label(profile)}; "
             f"cache-only={'on' if strict_cache_only else 'off'}.",
         )
+        self._update_download_action_summary()
 
     def _on_quick_mode_changed(self, _event: Any = None) -> None:
         selected = self.quick_mode_combo.get().split(" ", 1)[0].strip()
@@ -2652,6 +2666,7 @@ class KyoukaAssetExplorerApp:
             self.file_filter_var.set(preset["file_filter"])
         self._last_preview = None
         self._last_preview_key = None
+        self._update_download_action_summary()
 
     def _effective_filters(self) -> tuple[str, str, str, bool]:
         """Return the three explicitly scoped filters without hidden ID concatenation."""
@@ -2660,6 +2675,56 @@ class KyoukaAssetExplorerApp:
             self.bundle_filter_var.get().strip(),
             self.file_filter_var.get().strip(),
             self.literal_search_var.get(),
+        )
+
+    def _update_download_action_summary(self) -> None:
+        """Use the persistent action footer to summarize active filters and preview state."""
+        if not hasattr(self, "action_target_summary_var"):
+            return
+
+        manifest, bundle, file_filter, literal = self._effective_filters()
+
+        def _brief(value: str, empty_label: str) -> str:
+            compact = " ".join(value.split())
+            if not compact:
+                return empty_label
+            return compact if len(compact) <= 26 else compact[:23] + "..."
+
+        try:
+            exclusions = len(parse_exclude_terms(self.except_filter_var.get()))
+        except ValueError:
+            exclusions = 0
+
+        mode = "literal" if literal else "regex"
+        self.action_target_summary_var.set(
+            f"Targets  |  Manifest: {_brief(manifest, 'all')}  |  "
+            f"Bundle: {_brief(bundle, 'all')}  |  "
+            f"File: {_brief(file_filter, 'all')}  |  "
+            f"Exclude: {exclusions}  |  {mode}"
+        )
+
+        profile_label = self.asset_content_profile_var.get().strip() or "all bundle content"
+        current_key = self._current_preview_key(
+            manifest,
+            bundle,
+            file_filter,
+            literal,
+            self.except_filter_var.get().strip(),
+        )
+        if self._last_preview is None:
+            preview_text = "Preview: not generated for these filters"
+        elif self._last_preview_key != current_key:
+            preview_text = "Preview: outdated — run Preview Targets again for the current filters"
+        else:
+            preview = self._last_preview
+            preview_text = (
+                f"Preview: {preview.total_files:,} files  |  "
+                f"{_format_bytes(preview.total_bytes)}  |  "
+                f"{len(preview.matched_manifests)} manifest(s)  |  "
+                f"{preview.excluded_targets:,} excluded"
+            )
+        self.action_preview_summary_var.set(
+            f"{preview_text}  |  Content: {profile_label}"
         )
 
     def _validate_filters_live(self) -> bool:
@@ -2673,9 +2738,11 @@ class KyoukaAssetExplorerApp:
             self.filter_status_label.configure(
                 text=f"Valid filter ({mode_tag}; {exclude_count} exclusions)", fg=COLORS["success"]
             )
+            self._update_download_action_summary()
             return True
         except ValueError as exc:
             self.filter_status_label.configure(text=str(exc), fg=COLORS["danger"])
+            self._update_download_action_summary()
             return False
 
     # ------------------------------------------------------------------
@@ -2903,6 +2970,7 @@ class KyoukaAssetExplorerApp:
                     lines.append(f"  * {s_name}")
 
             self._set_preview_text("\n".join(lines))
+            self._update_download_action_summary()
             self._append_log(
                 "info",
                 f"Preview: {preview.total_files} matching files, {preview.excluded_targets} excluded, estimated size {_format_bytes(preview.total_bytes)}.",
@@ -3102,6 +3170,7 @@ class KyoukaAssetExplorerApp:
             f"[Manual CDN manifest] {len(selected)} selected. Choose a preset to replace this filter."
         )
         self.notebook.select(0)
+        self._update_download_action_summary()
         self._append_log("info", f"Manifest filter sent to Download tab: {pattern}")
 
     def _download_selected_manifests(self) -> None:
