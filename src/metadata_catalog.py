@@ -5,7 +5,7 @@ import re
 import sqlite3
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, ClassVar, Iterable, Mapping, Sequence
 
 from .mdb import MDB
 from .translation_export import (
@@ -433,6 +433,15 @@ def validate_metadata_connection(
 class MetadataCatalog:
     """Read-only, schema-aware search and audit API for Priconne master.db."""
 
+    _japanese_fields_cache_by_database: ClassVar[
+        dict[MDB, dict[str, list[dict[str, Any]]]]
+    ] = {}
+
+    @classmethod
+    def clear_japanese_text_cache(cls) -> None:
+        """Forget DB-specific Japanese field indexes when the active DB is replaced."""
+        cls._japanese_fields_cache_by_database.clear()
+
     def __init__(self, database: MDB, *, max_results: int = 250) -> None:
         self.database = database
         self.max_results = max(1, min(int(max_results), 1000))
@@ -485,6 +494,10 @@ class MetadataCatalog:
         """
         if self._japanese_text_fields_cache is not None:
             return self._japanese_text_fields_cache
+        shared = self._japanese_fields_cache_by_database.get(self.database)
+        if shared is not None:
+            self._japanese_text_fields_cache = shared
+            return shared
 
         tables = self._table_names()
         discovered: dict[str, list[dict[str, Any]]] = {}
@@ -518,6 +531,7 @@ class MetadataCatalog:
                 discovered[table_name] = fields
 
         self._japanese_text_fields_cache = discovered
+        self._japanese_fields_cache_by_database[self.database] = discovered
         return discovered
 
     def japanese_text_field_inventory(
