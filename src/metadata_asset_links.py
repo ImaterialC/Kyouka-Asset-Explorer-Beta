@@ -383,6 +383,21 @@ def build_metadata_search_plan(result: Any) -> MetadataAssetSearchPlan:
                 alternates,
                 tuple(story_queries),
             )
+        if identifier:
+            return MetadataAssetSearchPlan(
+                identifier,
+                label,
+                "Search the story ID only in Unity AssetBundle manifests. Inspect the bundle's internal TextAsset/container names before classifying its contents.",
+                (),
+                (
+                    MetadataAssetQuery(
+                        identifier,
+                        "story_id",
+                        ("asset_bundle",),
+                        "Story ID from a story metadata table; the filename match must still be checked against the bundle's internal content.",
+                    ),
+                ),
+            )
     elif "skill" in table:
         identifier = _nonempty_identifier(values, ("skill_id", "action_id"))
         if not identifier:
@@ -449,6 +464,22 @@ def build_metadata_search_plan(result: Any) -> MetadataAssetSearchPlan:
             "The monster description is stored in master.db. Search CDN only for possible supporting visual bundles; unit_id/prefab_id filename hits are not semantic proof.",
             tuple(item.value for item in enemy_queries[1:]),
             tuple(enemy_queries),
+        )
+
+    if table == "enemy_comment_override":
+        return MetadataAssetSearchPlan(
+            identifier,
+            label,
+            "This override description is already stored in master.db. Search Unity AssetBundle filenames only for possible supporting monster resources.",
+            (),
+            (
+                MetadataAssetQuery(
+                    identifier,
+                    "enemy_id",
+                    ("asset_bundle",),
+                    "enemy_comment_override.enemy_id is an override-record identifier; no direct CDN mapping is established by that row.",
+                ),
+            ),
         )
 
     if "skill" in table:
