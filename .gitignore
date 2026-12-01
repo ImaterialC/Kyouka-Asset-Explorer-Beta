@@ -32,8 +32,11 @@ kyouka_config.json
 /master.db.downloading
 /master.db.adopting
 
-# Local Unity AssetBundle content classification cache
+# Local Unity AssetBundle content classification and object inventory
 .kyouka_bundle_index.json
+.kyouka_asset_inventory.sqlite3
+*.sqlite3-shm
+*.sqlite3-wal
 *.db-shm
 *.db-wal
 *.downloading-shm
