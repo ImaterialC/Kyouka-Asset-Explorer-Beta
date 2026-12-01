@@ -229,6 +229,77 @@ class DeltaQueueTests(unittest.TestCase):
             )
             self.assertEqual([item.asset_name for item in refreshed.select("all")], ["unit_2000.unity3d"])
 
+    def test_unmatched_master_db_changes_are_retained_until_a_cdn_candidate_appears(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            base_db = root / "base.db"
+            next_db = root / "next.db"
+            self._create_database(base_db)
+            self._create_database(next_db, add_records=True)
+
+            prepare_delta_plan(
+                output_dir=root,
+                current_truth_version=1000,
+                current_targets=[target("base.unity3d")],
+                master_db_path=base_db,
+            )
+            no_candidate = prepare_delta_plan(
+                output_dir=root,
+                current_truth_version=1010,
+                current_targets=[target("base.unity3d")],
+                master_db_path=next_db,
+            )
+            self.assertEqual(no_candidate.select("all"), [])
+
+            state_path = no_candidate.state_path
+            import json
+            saved_state = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertTrue(saved_state["pending_master_records"])
+
+            later = prepare_delta_plan(
+                output_dir=root,
+                current_truth_version=1020,
+                current_targets=[
+                    target("base.unity3d"),
+                    target("unit_2000.unity3d", path="a/unit_2000.unity3d"),
+                    target("storydata_600.unity3d", path="a/storydata_600.unity3d"),
+                ],
+                master_db_path=next_db,
+            )
+            selected = later.select("all")
+            self.assertEqual(
+                {item.asset_name for item in selected},
+                {"unit_2000.unity3d", "storydata_600.unity3d"},
+            )
+            self.assertTrue(
+                any("candidate" in evidence for item in selected for evidence in item.evidence)
+            )
+            saved_state = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertEqual(saved_state["pending_master_records"], [])
+
+    def test_pending_changed_target_keeps_redownload_reason_and_evidence(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            old = target("unit_100.unity3d", content_hash="old", size=100)
+            new = target("unit_100.unity3d", content_hash="new", size=100)
+            prepare_delta_plan(
+                output_dir=root,
+                current_truth_version=1000,
+                current_targets=[old],
+            )
+            first = prepare_delta_plan(
+                output_dir=root,
+                current_truth_version=1010,
+                current_targets=[new],
+            )
+            self.assertEqual(first.pending_targets[0].reason, "changed")
+            second = prepare_delta_plan(
+                output_dir=root,
+                current_truth_version=1010,
+                current_targets=[new],
+            )
+            self.assertEqual(second.pending_targets[0].reason, "changed")
+
     def test_failed_download_does_not_clear_pending_delta_targets(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
