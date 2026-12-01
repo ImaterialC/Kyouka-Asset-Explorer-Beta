@@ -57,9 +57,9 @@ class DatamineSummary:
     converted: int = 0
     skipped_convert: int = 0
     failed_converts: int = 0
-    excluded_targets: int = 0
     cancelled: bool = False
     errors: list[str] = field(default_factory=list)
+    excluded_targets: int = 0
 
 
 @dataclass
