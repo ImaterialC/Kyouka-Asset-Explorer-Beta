@@ -125,8 +125,6 @@ class AssetInventory:
                     ON unity_objects(object_name COLLATE NOCASE);
                 CREATE INDEX IF NOT EXISTS idx_unity_objects_type
                     ON unity_objects(object_type);
-                CREATE INDEX IF NOT EXISTS idx_unity_objects_script
-                    ON unity_objects(script_name COLLATE NOCASE);
                 CREATE INDEX IF NOT EXISTS idx_unity_object_texts_object
                     ON unity_object_texts(object_id);
                 CREATE INDEX IF NOT EXISTS idx_unity_object_texts_source
