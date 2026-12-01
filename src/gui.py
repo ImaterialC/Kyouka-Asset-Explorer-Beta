@@ -2836,10 +2836,14 @@ class KyoukaAssetExplorerApp:
 
         self._run_in_background(
             _task,
-            on_done=self._show_metadata_unity_cross_reference,
+            on_done=lambda report: self._show_metadata_unity_cross_reference(report, result),
         )
 
-    def _show_metadata_unity_cross_reference(self, report: dict[str, Any]) -> None:
+    def _show_metadata_unity_cross_reference(
+        self,
+        report: dict[str, Any],
+        metadata_result: MetadataSearchResult | None = None,
+    ) -> None:
         """Display the evidence layers and exact source/object provenance."""
         if report.get("cancelled"):
             self.stage_var.set("Metadata ↔ Unity cross-reference cancelled.")
@@ -3087,7 +3091,7 @@ class KyoukaAssetExplorerApp:
             footer,
             text="Download & Inspect Selected Bundle",
             style="Primary.TButton",
-            command=_inspect_selected_bundle,
+            command=lambda: _inspect_selected_bundle(),
             state="disabled",
         )
         inspect_button.grid(row=0, column=1, sticky="e", padx=(8, 0))
@@ -3117,6 +3121,7 @@ class KyoukaAssetExplorerApp:
             link = _selected_evidence_link()
             eligible = (
                 HAS_UNITYPY
+                and metadata_result is not None
                 and link is not None
                 and str(link.get("evidence_level", "")) == "identifier_candidate"
                 and str(link.get("kind", "")) == "asset_bundle"
@@ -3143,6 +3148,13 @@ class KyoukaAssetExplorerApp:
                 messagebox.showwarning(
                     "UnityPy Unavailable",
                     "UnityPy is required to inspect serialized AssetBundle contents.",
+                    parent=win,
+                )
+                return
+            if metadata_result is None:
+                messagebox.showwarning(
+                    "Metadata Context Unavailable",
+                    "The original Master DB result is no longer available to refresh the cross-reference.",
                     parent=win,
                 )
                 return
@@ -3195,7 +3207,7 @@ class KyoukaAssetExplorerApp:
                 if cb.on_stage is not None:
                     cb.on_stage("Refreshing exact Japanese text evidence after bundle inspection...")
                 refreshed = dm.cross_reference_metadata_with_indexed_unity_text(
-                    result,
+                    metadata_result,
                     settings=run_settings,
                     callbacks=cb,
                     cancel_event=cancel,
@@ -3223,7 +3235,7 @@ class KyoukaAssetExplorerApp:
                     _update_inspect_button()
                     return
                 win.destroy()
-                self._show_metadata_unity_cross_reference(refreshed)
+                self._show_metadata_unity_cross_reference(refreshed, metadata_result)
 
             def _error(exc: Exception) -> None:
                 status_var.set(f"Bundle inspection failed: {type(exc).__name__}: {exc}")
