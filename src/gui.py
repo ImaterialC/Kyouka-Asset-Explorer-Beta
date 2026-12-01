@@ -1337,8 +1337,10 @@ class KyoukaAssetExplorerApp:
         ttk.Label(
             card,
             text=(
-                "Note: master.db is downloaded automatically when building a .skel file. "
-                "Output will be saved to a/spine/sdnormal/spine_<unit_id>/<unit_id>.skel."
+                "The complete deobfuscated master.db is checked and updated from Robo Ninon when the builder first needs it. "
+                "It is stored beside the application, separate from the asset output folder, and validated before activation. "
+                "The current .skel builder reads unit_data and unit_enemy_data. "
+                "Output: a/spine/sdnormal/spine_<unit_id>/<unit_id>.skel."
             ),
             style="Muted.TLabel",
             wraplength=820,
