@@ -271,8 +271,9 @@ class KyoukaAssetExplorerApp:
             ),
             (
                 "2. CDN Manifest Browser",
-                "Load the latest manifest list, search by name, inspect a manifest, or send selected "
-                "manifests to the Download tab. The browser helps you discover available CDN content.",
+                "Load the latest manifest list and inspect its actual files. In the Inspect Manifest window, "
+                "double-click a .unity3d, .awb, or .usm entry to prepare that exact item in the Download tab. "
+                "The file type determines the correct filter field; no download starts until you preview and start it.",
             ),
             (
                 "3. Local Converter",
@@ -296,11 +297,11 @@ class KyoukaAssetExplorerApp:
             ),
             (
                 "7. Master DB Metadata",
-                "Search homescreen dialogue, unit skills/actions, Guildhouse chirps, unit/monster "
-                "descriptions, story metadata, and discovered event/navigation comments. The audit "
-                "checks required metadata families including skill_action and seven_navi_comment. "
-                "Find Comment Fields discovers text comment/dialogue columns across the full schema; "
-                "All DB Tables lists every actual SQLite table. Prefix 5 checks both event-story tables.",
+                "The master.db is not bundled with this repository. Check the local-file indicator and use "
+                "Check / Download Latest to validate it and compare the Robo Ninon database version. The site "
+                "link opens Robo Ninon's main page and broader resources. Search metadata rows; double-click "
+                "a row to find its DB-linked CDN candidates. In the candidate list, double-click one file or "
+                "choose Use as Download Target to prepare an exact Download-tab filter. Preview before downloading.",
             ),
             (
                 "8. Settings",
@@ -310,8 +311,8 @@ class KyoukaAssetExplorerApp:
             (
                 "Optional conversion tools",
                 "UnityPy is required to extract Unity AssetBundles. Audio conversion uses vgmstream-cli; "
-                "video conversion uses UsmToolkit. Raw downloads remain available when optional converters "
-                "are not installed.",
+                "video conversion uses UsmToolkit. Click the Video (UsmToolkit) status badge to open its "
+                "upstream repository. Raw downloads remain available when optional converters are missing.",
             ),
         )
 
@@ -2096,7 +2097,13 @@ class KyoukaAssetExplorerApp:
                 raise RuntimeError("Master DB check cancelled.")
             cb.on_stage("Checking Robo Ninon's Master DB endpoint and current version...")
             updater = DatabaseUpdater()
-            path = updater.ensure_latest(on_log=cb.on_log)
+            path = updater.ensure_latest(
+                on_log=cb.on_log,
+                legacy_candidates=(
+                    self.settings.resolve_output_dir() / "master.db",
+                    Path.cwd() / "master.db",
+                ),
+            )
             if cancel.is_set():
                 raise RuntimeError("Master DB check cancelled.")
             validation = updater.validate_database_file(path)
@@ -2866,7 +2873,7 @@ class KyoukaAssetExplorerApp:
         self._validate_filters_live()
         if getattr(self, "_applying_preset", False):
             return
-        if self._exact_target_requires_all_content:
+        if getattr(self, "_exact_target_requires_all_content", False):
             self._exact_target_requires_all_content = False
             self._last_preview = None
             self._last_preview_key = None
