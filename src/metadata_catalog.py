@@ -1307,11 +1307,15 @@ class MetadataCatalog:
             "unit_profile", "unit_data", "story_detail",
         }:
             return {}
-        unit_id = (
-            values.get("requirement_id")
-            if table_name == "story_detail"
-            else values.get("unit_id")
-        )
+        if table_name == "story_detail":
+            story_id = _as_text(values.get("story_id")).strip()
+            # The requirement_id -> Unit ID relation is verified for character
+            # stories only; do not infer it for other story families.
+            if not (len(story_id) == 7 and story_id.startswith("1")):
+                return {}
+            unit_id = values.get("requirement_id")
+        else:
+            unit_id = values.get("unit_id")
         if unit_id in (None, 0, "0", ""):
             return {}
 
