@@ -4,7 +4,11 @@ from __future__ import annotations
 import re
 import unittest
 
-from src.preset_resolver import build_exact_target_filters, resolve_preset_targets
+from src.preset_resolver import (
+    PresetResolutionError,
+    build_exact_target_filters,
+    resolve_preset_targets,
+)
 
 
 class Manifest:
@@ -94,6 +98,44 @@ class PresetResolverTests(unittest.TestCase):
         self.assertEqual(result.manifest_names, ("movie2manifest",))
         self.assertEqual(result.target_counts, (1,))
         self.assertEqual(manifests[0].last_filter, "ub_")
+
+    def test_no_manifest_match_explains_the_manifest_pattern(self) -> None:
+        preset = {
+            "label": "Story / Dialog Visual Novel",
+            "manifest_filter": "story",
+            "assetbundle_filter": "storydata",
+            "file_filter": "",
+        }
+
+        with self.assertRaises(PresetResolutionError) as context:
+            resolve_preset_targets(preset, [])
+
+        message = str(context.exception)
+        self.assertIn("Story / Dialog Visual Novel", message)
+        self.assertIn("manifest filter 'story'", message)
+        self.assertIn("current manifest naming", message)
+
+    def test_no_target_match_lists_checked_manifest_and_target_pattern(self) -> None:
+        preset = {
+            "label": "Story / Dialog Visual Novel",
+            "manifest_filter": "story",
+            "assetbundle_filter": "storydata",
+            "file_filter": "",
+        }
+        manifests = [
+            Manifest("storydata2_assetmanifest", ["bg_adv_001.unity3d"]),
+            Manifest("storydata3_assetmanifest", ["story_cg_001.unity3d"]),
+        ]
+
+        with self.assertRaises(PresetResolutionError) as context:
+            resolve_preset_targets(preset, manifests)
+
+        message = str(context.exception)
+        self.assertIn("storydata2_assetmanifest", message)
+        self.assertIn("storydata3_assetmanifest", message)
+        self.assertIn("matched 'storydata'", message)
+        self.assertIn("0 target(s)", message)
+
 
     def test_no_matching_downloadable_targets_raises_without_a_filter(self) -> None:
         preset = {
