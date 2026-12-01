@@ -1304,10 +1304,14 @@ class MetadataCatalog:
         """Resolve character, homepage background, and My Page still IDs from the DB."""
         if table_name not in {
             "unit_comments", "room_unit_comments", "room_unit_comment",
-            "unit_profile", "unit_data",
+            "unit_profile", "unit_data", "story_detail",
         }:
             return {}
-        unit_id = values.get("unit_id")
+        unit_id = (
+            values.get("requirement_id")
+            if table_name == "story_detail"
+            else values.get("unit_id")
+        )
         if unit_id in (None, 0, "0", ""):
             return {}
 
