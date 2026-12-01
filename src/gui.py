@@ -2096,28 +2096,31 @@ class KyoukaAssetExplorerApp:
         )
 
         actions = ttk.Frame(intro, style="Card.TFrame")
-        actions.grid(row=3, column=0, columnspan=3, sticky="w", pady=(6, 0))
+        actions.grid(row=2, column=2, sticky="e", padx=(8, 0))
         self.btn_metadata_search = ttk.Button(
             actions,
             text="Search Metadata",
             style="Primary.TButton",
             command=self._start_metadata_search,
         )
-        self.btn_metadata_search.pack(side="left", padx=(0, 6))
+        self.btn_metadata_search.pack(side="left")
+
+        secondary_actions = ttk.Frame(intro, style="Card.TFrame")
+        secondary_actions.grid(row=3, column=0, columnspan=3, sticky="w", pady=(6, 0))
         self.btn_metadata_audit = ttk.Button(
-            actions,
+            secondary_actions,
             text="Audit Tables",
             command=self._start_metadata_audit,
         )
         self.btn_metadata_audit.pack(side="left", padx=(0, 6))
         self.btn_metadata_inventory = ttk.Button(
-            actions,
+            secondary_actions,
             text="All DB Tables",
             command=self._start_metadata_inventory,
         )
         self.btn_metadata_inventory.pack(side="left", padx=(0, 6))
         self.btn_metadata_comment_fields = ttk.Button(
-            actions,
+            secondary_actions,
             text="Find Comment Fields",
             command=self._start_metadata_comment_inventory,
         )
