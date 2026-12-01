@@ -2038,13 +2038,14 @@ class KyoukaAssetExplorerApp:
             command=self._start_master_db_update,
         )
         self.btn_master_db_update.grid(row=0, column=1, padx=(0, 6))
-        ttk.Button(
+        self.btn_roboninon_site = ttk.Button(
             db_source_bar,
             text="Robo Ninon Site ↗",
             command=self._open_roboninon_site,
-        ).grid(row=0, column=2)
+        )
+        self.btn_roboninon_site.grid(row=0, column=2)
         self._robo_site_tooltip = HoverTooltip(
-            db_source_bar.winfo_children()[-1],
+            self.btn_roboninon_site,
             lambda _event: (
                 "Open Robo Ninon's website for its other tools and resources. "
                 "The app uses its Master DB download endpoint."
@@ -3671,6 +3672,38 @@ class KyoukaAssetExplorerApp:
 
         self._run_in_background(_detect, on_done=_done, on_error=_err)
 
+    def _populate_preview_tree(
+        self,
+        rows: list[tuple[str, str, str, str]],
+        *,
+        batch_size: int = 500,
+    ) -> None:
+        """Populate the full preview in UI-sized batches so large results stay responsive."""
+        tree = self.preview_tree
+        for item_id in tree.get_children():
+            tree.delete(item_id)
+
+        def _insert_batch(offset: int = 0) -> None:
+            try:
+                if not tree.winfo_exists():
+                    return
+                end = min(len(rows), offset + max(1, batch_size))
+                for index in range(offset, end):
+                    tree.insert(
+                        "",
+                        "end",
+                        iid=f"preview-{index}",
+                        values=rows[index],
+                    )
+                if end < len(rows):
+                    self.root.after(1, _insert_batch, end)
+                elif rows:
+                    tree.yview_moveto(0)
+            except tk.TclError:
+                return
+
+        _insert_batch()
+
     def _start_preview(self) -> None:
         if not self._validate_filters_live():
             messagebox.showwarning("Invalid Filter", self.filter_status_label.cget("text"))
@@ -3710,17 +3743,7 @@ class KyoukaAssetExplorerApp:
                 f"{_format_bytes(preview.total_bytes)} estimated · "
                 f"{preview.excluded_targets:,} excluded"
             )
-            for item_id in self.preview_tree.get_children():
-                self.preview_tree.delete(item_id)
-            for index, row in enumerate(rows):
-                self.preview_tree.insert(
-                    "",
-                    "end",
-                    iid=f"preview-{index}",
-                    values=row,
-                )
-            if rows:
-                self.preview_tree.yview_moveto(0)
+            self._populate_preview_tree(rows)
 
             self._update_download_action_summary()
             self._append_log(
