@@ -3696,12 +3696,15 @@ class KyoukaAssetExplorerApp:
     ) -> None:
         """Populate the full preview in UI-sized batches so large results stay responsive."""
         tree = self.preview_tree
-        for item_id in tree.get_children():
-            tree.delete(item_id)
+        self._preview_render_generation = getattr(self, "_preview_render_generation", 0) + 1
+        generation = self._preview_render_generation
+        existing_rows = tree.get_children()
+        if existing_rows:
+            tree.delete(*existing_rows)
 
         def _insert_batch(offset: int = 0) -> None:
             try:
-                if not tree.winfo_exists():
+                if generation != self._preview_render_generation or not tree.winfo_exists():
                     return
                 end = min(len(rows), offset + max(1, batch_size))
                 for index in range(offset, end):
@@ -3730,11 +3733,13 @@ class KyoukaAssetExplorerApp:
         preview_settings = self._settings_for_current_target()
 
         self.download_sections.select(3)
+        self._preview_render_generation = getattr(self, "_preview_render_generation", 0) + 1
         self._last_preview = None
         self._last_preview_key = None
         self._update_download_action_summary()
-        for item_id in self.preview_tree.get_children():
-            self.preview_tree.delete(item_id)
+        existing_rows = self.preview_tree.get_children()
+        if existing_rows:
+            self.preview_tree.delete(*existing_rows)
         self.preview_summary_var.set("Resolving every matching target for the current filters...")
 
         def _task(cb: DatamineCallbacks, cancel: threading.Event) -> DataminePreview:
