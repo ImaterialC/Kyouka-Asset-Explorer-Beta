@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer Beta
 
-**Version 1.0.6** · A desktop and command-line utility for exploring, downloading, extracting, and converting **Princess Connect! Re:Dive** assets.
+**Version 1.0.7** · A desktop and command-line utility for exploring, downloading, extracting, and converting **Princess Connect! Re:Dive** assets.
 
 Kyouka Asset Explorer brings CDN manifest discovery, targeted asset downloads, local asset conversion, asset-name decoding, and Spine .skel building together in one Python application.
 
@@ -294,7 +294,7 @@ Check that vgmstream or UsmToolkit is installed and that its executable path is 
 Check the activity log, verify your connection, and use the Failed Downloads tab to retry recorded files.
 
 **The application does not detect the latest TruthVersion.**  
-You can enter a numeric TruthVersion manually in Settings. The application version (1.0.6) is separate from the game's CDN TruthVersion.
+You can enter a numeric TruthVersion manually in Settings. The application version (1.0.7) is separate from the game's CDN TruthVersion.
 
 ---
 
@@ -326,6 +326,7 @@ See example.py for an additional usage example.
 
 ## Version History
 
+- **1.0.7** — isolate HTTP sessions per concurrent download worker and add regression coverage for worker-session separation and safe cleanup.
 - **1.0.5** — previous PAE-temp application version.
 - **1.0.6** — Kyouka Asset Explorer branding, English interface, Kyouka theme, splash and icon helpers, Help/About, creator support, and settings compatibility.
 
