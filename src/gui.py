@@ -1335,7 +1335,7 @@ class KyoukaAssetExplorerApp:
         self.btn_download.pack(side="left")
         self.btn_metadata_queue = ttk.Button(
             action_buttons,
-            text="Metadata Queue (0)",
+            text="Download Metadata (0)",
             command=self._download_metadata_queue,
             state="disabled",
         )
