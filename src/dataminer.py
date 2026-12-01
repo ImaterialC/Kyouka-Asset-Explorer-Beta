@@ -276,6 +276,14 @@ class Dataminer:
                 downloader=dl,
                 mode=DownloadMode.SKIP,
                 base_dir=active.resolve_output_dir(),
+            )            # The sound manifest is checked first so a broad Unit ID search
+            # cannot consume the result cap before homescreen/Guildhouse audio appears.
+            manifests.sort(
+                key=lambda item: (
+                    0 if isinstance(item, SoundManifest)
+                    else 2 if isinstance(item, MovieManifest)
+                    else 1
+                )
             )
             results: list[MetadataAssetMatch] = []
             total = len(manifests)
