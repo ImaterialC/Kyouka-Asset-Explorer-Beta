@@ -38,6 +38,7 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
             app.set_vgm_path = FakeValue("C:/tools/vgmstream.exe")
             app.set_usm_path = FakeValue("C:/tools/UsmToolkit.exe")
             app.set_workers = FakeValue(8)
+            app.set_convert_workers = FakeValue(4)
             app.set_conn_timeout = FakeValue(31)
             app.set_read_timeout = FakeValue(92)
             app.set_retries = FakeValue(5)
@@ -74,6 +75,7 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
             self.assertEqual(app.settings.resolve_output_dir(), output_dir.resolve())
             self.assertEqual(loaded.resolve_output_dir(), output_dir.resolve())
             self.assertEqual(loaded.max_workers, 8)
+            self.assertEqual(loaded.max_convert_workers, 4)
             self.assertEqual(loaded.connect_timeout, 31)
             self.assertEqual(loaded.read_timeout, 92)
             self.assertEqual(loaded.max_retries, 5)
@@ -254,6 +256,70 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
 
         app._validate_filters_live.assert_called_once()
         app.preset_tree.selection_remove.assert_not_called()
+
+
+    def test_double_clicking_preset_triggers_verification_and_application(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app.preset_tree = Mock()
+        app.preset_tree.identify_row.return_value = "2"
+        app._on_preset_selected = Mock()
+        app._apply_selected_quick_preset = Mock()
+
+        result = KyoukaAssetExplorerApp._on_preset_double_click(
+            app, SimpleNamespace(y=12)
+        )
+
+        self.assertEqual(result, "break")
+        app.preset_tree.selection_set.assert_called_once_with("2")
+        app._on_preset_selected.assert_called_once()
+        app._apply_selected_quick_preset.assert_called_once()
+
+    def test_metadata_queue_keeps_exact_path_and_hash_targets(self) -> None:
+        from src.metadata_asset_links import MetadataAssetMatch
+
+        first = MetadataAssetMatch(
+            "assetmanifest", "same.unity3d", "asset_bundle", 100, "a/same.unity3d", "hash-a"
+        )
+        duplicate = MetadataAssetMatch(
+            "assetmanifest", "same.unity3d", "asset_bundle", 100, "a/same.unity3d", "hash-a"
+        )
+        different_path = MetadataAssetMatch(
+            "assetmanifest", "same.unity3d", "asset_bundle", 120, "b/same.unity3d", "hash-b"
+        )
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app._metadata_download_queue = []
+        app.btn_metadata_queue = Mock()
+        app.btn_clear_metadata_queue = Mock()
+        app.notebook = Mock()
+        app.download_sections = Mock()
+        app.stage_var = FakeValue("")
+        app._append_log = Mock()
+
+        added = KyoukaAssetExplorerApp._queue_metadata_targets(
+            app, [first, duplicate, different_path]
+        )
+
+        self.assertEqual(added, 2)
+        self.assertEqual(len(app._metadata_download_queue), 2)
+        self.assertEqual(
+            {item.path for item in app._metadata_download_queue},
+            {"a/same.unity3d", "b/same.unity3d"},
+        )
+        app.notebook.select.assert_called_once_with(0)
+        app.download_sections.select.assert_called_once_with(0)
+        app.btn_metadata_queue.configure.assert_called_with(
+            text="Metadata Queue (2)", state="normal"
+        )
+
+    def test_metadata_queue_identity_includes_hash(self) -> None:
+        from src.metadata_asset_links import MetadataAssetMatch
+
+        left = MetadataAssetMatch("m", "same.awb", "sound", 10, "audio/same.awb", "aaa")
+        right = MetadataAssetMatch("m", "same.awb", "sound", 10, "audio/same.awb", "bbb")
+        self.assertNotEqual(
+            KyoukaAssetExplorerApp._metadata_match_identity(left),
+            KyoukaAssetExplorerApp._metadata_match_identity(right),
+        )
 
 
 if __name__ == "__main__":
