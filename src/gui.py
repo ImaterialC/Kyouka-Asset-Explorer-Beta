@@ -2155,8 +2155,6 @@ class KyoukaAssetExplorerApp:
         self.metadata_query_label = ttk.Label(
             intro, text="ID / Japanese / English text:", style="Card.TLabel"
         )
-            row=2, column=0, sticky="w", padx=(0, 6), pady=(6, 0)
-        )
         self.metadata_query_label.grid(
             row=2, column=0, sticky="w", padx=(0, 6), pady=(6, 0)
         )
