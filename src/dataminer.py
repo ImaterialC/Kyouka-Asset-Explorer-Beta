@@ -33,9 +33,27 @@ from .files.file_container import (
 from .manifests import AssetManifest, Manifest, MovieManifest, SoundManifest
 from .mdb import MDB
 from .metadata_catalog import MetadataCatalog
-from .metadata_asset_links import MetadataAssetMatch, build_exact_regex, iter_manifest_asset_matches
+from .metadata_asset_links import (
+    MetadataAssetMatch,
+    MetadataAssetQuery,
+    build_exact_regex,
+    iter_manifest_asset_matches,
+)
 
 FAILED_TASKS_PATH = APP_ROOT / "failed_tasks.json"
+
+
+
+def _metadata_manifest_kind(manifest: object) -> str:
+    """Return the supported manifest kind, including compatible test doubles."""
+    class_name = type(manifest).__name__
+    if isinstance(manifest, SoundManifest) or class_name == "SoundManifest":
+        return "sound"
+    if isinstance(manifest, MovieManifest) or class_name == "MovieManifest":
+        return "movie"
+    if isinstance(manifest, Manifest) or class_name == "Manifest":
+        return "asset_bundle"
+    return ""
 
 
 @dataclass
@@ -376,6 +394,7 @@ class Dataminer:
     @staticmethod
     def reset_database_cache() -> None:
         """Close cached SQLite state so an activated database can be reopened safely."""
+        MetadataCatalog.clear_japanese_text_cache()
         if Dataminer._mdb is not None:
             Dataminer._mdb.close()
         Dataminer._mdb = None
@@ -441,11 +460,54 @@ class Dataminer:
         settings: RuntimeSettings | None = None,
         callbacks: DatamineCallbacks | None = None,
         cancel_event: threading.Event | None = None,
+        query_role: str = "unclassified_identifier",
+        query_evidence: str = "",
+        allowed_kinds: tuple[str, ...] | None = None,
     ) -> list[MetadataAssetMatch]:
-        """Search actual manifest filenames; this reads indexes but downloads no game assets."""
-        needle = str(query or '').strip()
+        """Compatibility wrapper for a single typed CDN filename lookup."""
+        needle = str(query or "").strip()
         if not needle:
-            raise ValueError('Enter a Unit, Story, Skill, or other metadata ID first.')
+            raise ValueError("Enter a Unit, Story, Skill, or other metadata ID first.")
+        kinds = (
+            tuple(str(value) for value in allowed_kinds)
+            if allowed_kinds is not None
+            else ("asset_bundle", "sound", "movie")
+        )
+        return self.find_cdn_asset_queries(
+            (
+                MetadataAssetQuery(
+                    value=needle,
+                    role=query_role,
+                    manifest_kinds=kinds,
+                    evidence=query_evidence,
+                ),
+            ),
+            limit=limit,
+            settings=settings,
+            callbacks=callbacks,
+            cancel_event=cancel_event,
+        )
+
+    def find_cdn_asset_queries(
+        self,
+        queries: tuple[MetadataAssetQuery, ...] | list[MetadataAssetQuery],
+        *,
+        limit: int = 500,
+        settings: RuntimeSettings | None = None,
+        callbacks: DatamineCallbacks | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> list[MetadataAssetMatch]:
+        """Search multiple typed DB identifiers against the CDN manifests in one pass.
+
+        Each match retains the exact query value, semantic role, and DB relationship
+        explanation. Duplicate manifest entries are merged without losing provenance.
+        """
+        active_queries = tuple(
+            query for query in queries if str(getattr(query, "value", "")).strip()
+        )
+        if not active_queries:
+            raise ValueError("At least one typed metadata identifier is required.")
+
         active = settings or self._settings
         active_limit = max(1, int(limit))
         dl = RobustDownloader(
@@ -454,43 +516,118 @@ class Dataminer:
             on_log=callbacks.on_log if callbacks else None,
         )
         try:
-            _emit_stage(callbacks, 'Loading CDN manifests for metadata cross-reference...')
+            _emit_stage(callbacks, "Loading CDN manifests for metadata cross-reference...")
             manifests = self.get_manifests(
-                '',
+                "",
                 downloader=dl,
                 mode=DownloadMode.SKIP,
                 base_dir=active.resolve_output_dir(),
-            )            # The sound manifest is checked first so a broad Unit ID search
-            # cannot consume the result cap before homescreen/Guildhouse audio appears.
+            )
+            # Preserve deterministic ordering while loading/parsing the manifests only once.
             manifests.sort(
                 key=lambda item: (
-                    0 if isinstance(item, SoundManifest)
-                    else 2 if isinstance(item, MovieManifest)
+                    0 if _metadata_manifest_kind(item) == "sound"
+                    else 2 if _metadata_manifest_kind(item) == "movie"
                     else 1
                 )
             )
-            results: list[MetadataAssetMatch] = []
-            total = len(manifests)
-            for index, manifest in enumerate(manifests, start=1):
+
+            results: dict[
+                tuple[str, str, str, str, str], MetadataAssetMatch
+            ] = {}
+            # Preserve a fair share for each DB-linked identifier. A broad Unit ID
+            # must not consume the whole display limit before prefab/bg/still IDs
+            # have had a chance to contribute their more specific candidates.
+            per_query_limit = max(25, active_limit // len(active_queries))
+            for query_index, query in enumerate(active_queries, start=1):
                 if cancel_event is not None and cancel_event.is_set():
                     break
-                _emit_stage(callbacks, f'Searching manifest {index}/{total}: {manifest.name}')
-                try:
-                    found = iter_manifest_asset_matches(
-                        (manifest,), needle, limit=max(1, active_limit - len(results))
+                needle = str(query.value).strip()
+                allowed = set(query.manifest_kinds)
+                if not allowed:
+                    continue
+                query_match_count = 0
+
+                for manifest_index, manifest in enumerate(manifests, start=1):
+                    if cancel_event is not None and cancel_event.is_set():
+                        break
+                    remaining_query_matches = per_query_limit - query_match_count
+                    if remaining_query_matches <= 0 or len(results) >= active_limit:
+                        break
+                    kind = _metadata_manifest_kind(manifest)
+                    if kind not in allowed:
+                        continue
+
+                    _emit_stage(
+                        callbacks,
+                        f"Searching CDN query {query_index}/{len(active_queries)} "
+                        f"({query.role}={needle}) in manifest {manifest_index}/{len(manifests)}: "
+                        f"{manifest.name}",
                     )
-                    results.extend(found)
-                except DownloadCancelledError:
-                    break
-                except Exception as exc:
-                    _emit_log(callbacks, 'warn', f'Could not search manifest {manifest.name}: {exc}')
-                if len(results) >= active_limit:
-                    _emit_log(
-                        callbacks, 'warn',
-                        f'CDN search reached the {active_limit}-match display limit; narrow the identifier.',
-                    )
-                    break
-            return results
+                    try:
+                        found = iter_manifest_asset_matches(
+                            (manifest,),
+                            needle,
+                            limit=remaining_query_matches,
+                            query_role=query.role,
+                            query_evidence=query.evidence,
+                            allowed_kinds=query.manifest_kinds,
+                        )
+                    except DownloadCancelledError:
+                        break
+                    except Exception as exc:
+                        _emit_log(
+                            callbacks,
+                            "warn",
+                            f"Could not search manifest {manifest.name} for "
+                            f"{query.role}={needle}: {exc}",
+                        )
+                        continue
+
+                    query_match_count += len(found)
+                    for match in found:
+                        key = (
+                            match.manifest_name,
+                            match.asset_name,
+                            match.kind,
+                            match.path,
+                            match.hash,
+                        )
+                        existing = results.get(key)
+                        if existing is None:
+                            results[key] = match
+                            continue
+                        provenance = list(
+                            zip(
+                                existing.matched_queries,
+                                existing.match_roles,
+                                existing.match_evidence,
+                            )
+                        )
+                        for record in zip(
+                            match.matched_queries,
+                            match.match_roles,
+                            match.match_evidence,
+                        ):
+                            if record not in provenance:
+                                provenance.append(record)
+                        results[key] = replace(
+                            existing,
+                            matched_queries=tuple(item[0] for item in provenance),
+                            match_roles=tuple(item[1] for item in provenance),
+                            match_evidence=tuple(item[2] for item in provenance),
+                        )
+
+                    if len(results) >= active_limit:
+                        _emit_log(
+                            callbacks,
+                            "warn",
+                            f"CDN search reached the {active_limit}-match display limit; "
+                            "narrow the metadata search.",
+                        )
+                        break
+
+            return list(results.values())
         finally:
             dl.close()
 
