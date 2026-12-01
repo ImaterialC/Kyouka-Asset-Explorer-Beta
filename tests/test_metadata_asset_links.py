@@ -106,7 +106,7 @@ class MetadataAssetLinkTests(unittest.TestCase):
             ],
         )
 
-    def test_download_api_routes_only_exact_selected_asset_and_sound_targets(self) -> None:
+    def test_download_api_routes_exact_targets_and_bypasses_unrelated_profile(self) -> None:
         miner = Dataminer.__new__(Dataminer)
         calls = []
 
@@ -124,49 +124,32 @@ class MetadataAssetLinkTests(unittest.TestCase):
                 'sound', 4096, 'v/awb/vo_cmn_100101.awb'
             ),
         ]
+        settings = RuntimeSettings(
+            asset_content_profile='text_story',
+            skip_unindexed_content_bundles=True,
+        )
         with patch.object(Dataminer, 'datamine', new=fake_datamine):
-            settings = RuntimeSettings(\n            asset_content_profile='text_story',\n            skip_unindexed_content_bundles=True,\n        )\n        with patch.object(Dataminer, 'datamine', new=fake_datamine):\n            summary = miner.download_cdn_assets(selected, settings=settings)
+            summary = miner.download_cdn_assets(selected, settings=settings)
 
         self.assertEqual(summary.downloaded, 2)
         self.assertEqual(len(calls), 2)
         self.assertEqual(calls[0]['manifest_filter'], '^unit2_assetmanifest$')
         self.assertEqual(calls[0]['assetbundle_filter'], r'^unit_chara_serif_100101\.unity3d$')
-        self.assertEqual(calls[0]['file_filter'], '')\n        self.assertEqual(calls[0]['settings'].asset_content_profile, 'all')\n        self.assertFalse(calls[0]['settings'].skip_unindexed_content_bundles)\n        self.assertEqual(settings.asset_content_profile, 'text_story')\n        self.assertTrue(settings.skip_unindexed_content_bundles)
+        self.assertEqual(calls[0]['file_filter'], '')
+        self.assertEqual(calls[0]['settings'].asset_content_profile, 'all')
+        self.assertFalse(calls[0]['settings'].skip_unindexed_content_bundles)
+        self.assertEqual(settings.asset_content_profile, 'text_story')
+        self.assertTrue(settings.skip_unindexed_content_bundles)
         self.assertEqual(calls[1]['manifest_filter'], '^soundmanifest$')
         self.assertEqual(calls[1]['assetbundle_filter'], '')
-        self.assertEqual(calls[1]['file_filter'], r'^vo_cmn_100101\.awb
+        self.assertEqual(calls[1]['file_filter'], r'^vo_cmn_100101\.awb$')
         self.assertFalse(calls[0]['literal'])
         self.assertFalse(calls[1]['literal'])
 
     def test_download_api_rejects_empty_selection(self) -> None:
         miner = Dataminer.__new__(Dataminer)
         with self.assertRaises(ValueError):
-            miner.download_cdn_assets([], settings=SimpleNamespace())
-
-    def test_exact_regex_rejects_partial_filename(self) -> None:
-        pattern = re.compile(build_exact_regex(['unit_a.unity3d', 'unit_b.unity3d']))
-        self.assertIsNotNone(pattern.fullmatch('unit_a.unity3d'))
-        self.assertIsNone(pattern.fullmatch('prefix_unit_a.unity3d'))
-
-    def test_missing_identifier_is_rejected(self) -> None:
-        with self.assertRaises(ValueError):
-            build_metadata_search_plan(
-                SimpleNamespace(table_name='unknown_table', values={'name': 'No ID'})
-            )
-        with self.assertRaises(ValueError):
-            iter_manifest_asset_matches([Manifest()], '')
-
-
-if __name__ == '__main__':
-    unittest.main()
-)
-        self.assertFalse(calls[0]['literal'])
-        self.assertFalse(calls[1]['literal'])
-
-    def test_download_api_rejects_empty_selection(self) -> None:
-        miner = Dataminer.__new__(Dataminer)
-        with self.assertRaises(ValueError):
-            miner.download_cdn_assets([], settings=SimpleNamespace())
+            miner.download_cdn_assets([], settings=RuntimeSettings())
 
     def test_exact_regex_rejects_partial_filename(self) -> None:
         pattern = re.compile(build_exact_regex(['unit_a.unity3d', 'unit_b.unity3d']))
