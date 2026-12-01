@@ -26,6 +26,7 @@ from typing import Any, Callable
 from . import __version__, version_finder
 from assets import KyoukaSplashScreen, SupportAuthorDialog, apply_window_icon
 from .cli import PRESETS, _format_bytes
+from .bundle_content_index import BundleContentProfile
 from .config import (
     APP_ROOT,
     Config,
@@ -131,7 +132,7 @@ class KyoukaAssetExplorerApp:
         self._worker_thread: threading.Thread | None = None
         self._busy: bool = False
         self._last_preview: DataminePreview | None = None
-        self._last_preview_key: tuple[str, str, str, bool, str] | None = None
+        self._last_preview_key: tuple[Any, ...] | None = None
         self._loaded_manifests: list[Any] = []
         self._local_paths: list[Path] = []
         self._support_dialog: SupportAuthorDialog | None = None
@@ -869,12 +870,64 @@ class KyoukaAssetExplorerApp:
             justify="left",
         ).grid(row=3, column=0, columnspan=3, sticky="ew", pady=(5, 8))
 
-        except_box = ttk.LabelFrame(
+        # A .unity3d extension identifies a container, not its internal content.
+        content_box = ttk.LabelFrame(
             filter_box,
-            text="4. Except — Exclude Download Targets",
+            text="4. Content Inside .unity3d Bundles",
             padding=(8, 5),
         )
-        except_box.grid(row=4, column=0, columnspan=3, sticky="ew", pady=(2, 4))
+        content_box.grid(row=4, column=0, columnspan=3, sticky="ew", pady=(2, 5))
+        content_box.columnconfigure(1, weight=1)
+
+        self.asset_content_profile_var = tk.StringVar()
+        self.asset_content_profile_options = {
+            BundleContentProfile.label(profile): profile
+            for profile in BundleContentProfile.choices()
+        }
+        ttk.Label(
+            content_box,
+            text="Include bundles containing:",
+            style="Card.TLabel",
+        ).grid(row=0, column=0, sticky="w", padx=(0, 8))
+        self.asset_content_profile_combo = ttk.Combobox(
+            content_box,
+            textvariable=self.asset_content_profile_var,
+            state="readonly",
+            values=list(self.asset_content_profile_options),
+            width=38,
+        )
+        self.asset_content_profile_combo.grid(
+            row=0, column=1, sticky="ew", padx=(0, 8)
+        )
+        self.asset_content_profile_combo.bind(
+            "<<ComboboxSelected>>", self._on_asset_content_profile_changed
+        )
+
+        self.skip_unindexed_content_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(
+            content_box,
+            text="Strict cache-only: skip bundles not indexed yet (can miss new text)",
+            variable=self.skip_unindexed_content_var,
+            command=self._on_asset_content_profile_changed,
+        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(5, 0))
+        ttk.Label(
+            content_box,
+            text=(
+                "First use downloads unknown bundles once to inspect them. Later runs can skip "
+                "known non-matching bundles. A mixed bundle still downloads as one file; "
+                "only matching internal objects are extracted."
+            ),
+            style="Muted.TLabel",
+            wraplength=620,
+            justify="left",
+        ).grid(row=2, column=0, columnspan=2, sticky="w", pady=(4, 0))
+
+        except_box = ttk.LabelFrame(
+            filter_box,
+            text="5. Except — Exclude Download Targets",
+            padding=(8, 5),
+        )
+        except_box.grid(row=5, column=0, columnspan=3, sticky="ew", pady=(2, 4))
         except_box.columnconfigure(1, weight=1)
         ttk.Label(
             except_box,
@@ -894,7 +947,7 @@ class KyoukaAssetExplorerApp:
         self.except_filter_var.trace_add("write", lambda *_: self._validate_filters_live())
 
         opt_row = ttk.Frame(filter_box, style="Card.TFrame")
-        opt_row.grid(row=5, column=0, columnspan=3, sticky="ew", pady=(6, 0))
+        opt_row.grid(row=6, column=0, columnspan=3, sticky="ew", pady=(6, 0))
         ttk.Checkbutton(
             opt_row,
             text="Literal Search (no regex required)",
@@ -946,13 +999,15 @@ class KyoukaAssetExplorerApp:
         self.quick_conv_img = tk.BooleanVar(value=True)
         self.quick_conv_story = tk.BooleanVar(value=True)
         self.quick_conv_text = tk.BooleanVar(value=True)
+        self.quick_conv_spine = tk.BooleanVar(value=False)
         self.quick_conv_audio = tk.BooleanVar(value=False)
         self.quick_conv_video = tk.BooleanVar(value=False)
 
         self._quick_conv_checks = [
             ttk.Checkbutton(sub_conv, text="Images (.png/.webp)", variable=self.quick_conv_img, command=self._push_quick_settings),
             ttk.Checkbutton(sub_conv, text="Storydata (.json)", variable=self.quick_conv_story, command=self._push_quick_settings),
-            ttk.Checkbutton(sub_conv, text="Text / .cysp", variable=self.quick_conv_text, command=self._push_quick_settings),
+            ttk.Checkbutton(sub_conv, text="TextAssets (.txt)", variable=self.quick_conv_text, command=self._push_quick_settings),
+            ttk.Checkbutton(sub_conv, text="Spine (.cysp)", variable=self.quick_conv_spine, command=self._push_quick_settings),
             ttk.Checkbutton(sub_conv, text="Audio (.wav)", variable=self.quick_conv_audio, command=self._push_quick_settings),
             ttk.Checkbutton(sub_conv, text="Video (.mp4)", variable=self.quick_conv_video, command=self._push_quick_settings),
         ]
@@ -1147,12 +1202,14 @@ class KyoukaAssetExplorerApp:
         self.local_img_var = tk.BooleanVar(value=True)
         self.local_story_var = tk.BooleanVar(value=True)
         self.local_text_var = tk.BooleanVar(value=True)
+        self.local_spine_var = tk.BooleanVar(value=False)
         self.local_audio_var = tk.BooleanVar(value=True)
         self.local_video_var = tk.BooleanVar(value=False)
         for text, var in [
             ("Images (.png/.webp)", self.local_img_var),
             ("Storydata (.json)", self.local_story_var),
-            ("Text / .cysp", self.local_text_var),
+            ("TextAssets (.txt)", self.local_text_var),
+            ("Spine (.cysp)", self.local_spine_var),
             ("Audio (.awb -> .wav)", self.local_audio_var),
             ("Video (.usm -> .mp4)", self.local_video_var),
         ]:
@@ -1426,6 +1483,7 @@ class KyoukaAssetExplorerApp:
         self.set_conv_img = tk.BooleanVar(value=True)
         self.set_conv_story = tk.BooleanVar(value=True)
         self.set_conv_text = tk.BooleanVar(value=True)
+        self.set_conv_spine = tk.BooleanVar(value=False)
         self.set_conv_audio = tk.BooleanVar(value=False)
         self.set_conv_video = tk.BooleanVar(value=False)
 
@@ -1451,7 +1509,8 @@ class KyoukaAssetExplorerApp:
             ("Enable automatic conversion after download", self.set_enable_conv),
             ("Convert Unity Images (.unity3d -> png/webp)", self.set_conv_img),
             ("Convert Storydata Dialog (.unity3d -> .json)", self.set_conv_story),
-            ("Extract Text & Spine .cysp", self.set_conv_text),
+            ("Extract TextAssets (.txt)", self.set_conv_text),
+            ("Extract Spine .cysp", self.set_conv_spine),
             ("Convert Audio (.awb -> .wav, requires vgmstream)", self.set_conv_audio),
             ("Convert Video (.usm -> .mp4, requires UsmToolkit)", self.set_conv_video),
         ]
@@ -1495,6 +1554,7 @@ class KyoukaAssetExplorerApp:
         self.set_conv_img.set(s.convert_images)
         self.set_conv_story.set(s.convert_storydata)
         self.set_conv_text.set(s.convert_text)
+        self.set_conv_spine.set(s.convert_spine)
         self.set_conv_audio.set(s.convert_audio)
         self.set_conv_video.set(s.convert_video)
 
@@ -1509,6 +1569,7 @@ class KyoukaAssetExplorerApp:
         self.quick_conv_img.set(s.convert_images)
         self.quick_conv_story.set(s.convert_storydata)
         self.quick_conv_text.set(s.convert_text)
+        self.quick_conv_spine.set(s.convert_spine)
         self.quick_conv_audio.set(s.convert_audio)
         self.quick_conv_video.set(s.convert_video)
         self._update_quick_conv_state()
@@ -1533,12 +1594,14 @@ class KyoukaAssetExplorerApp:
         self.settings.convert_images = self.quick_conv_img.get()
         self.settings.convert_storydata = self.quick_conv_story.get()
         self.settings.convert_text = self.quick_conv_text.get()
+        self.settings.convert_spine = self.quick_conv_spine.get()
         self.settings.convert_audio = self.quick_conv_audio.get()
         self.settings.convert_video = self.quick_conv_video.get()
         self.set_enable_conv.set(self.settings.enable_convert)
         self.set_conv_img.set(self.settings.convert_images)
         self.set_conv_story.set(self.settings.convert_storydata)
         self.set_conv_text.set(self.settings.convert_text)
+        self.set_conv_spine.set(self.settings.convert_spine)
         self.set_conv_audio.set(self.settings.convert_audio)
         self.set_conv_video.set(self.settings.convert_video)
         self.settings.save()
@@ -2084,6 +2147,7 @@ class KyoukaAssetExplorerApp:
                 convert_images=bool(self.set_conv_img.get()),
                 convert_storydata=bool(self.set_conv_story.get()),
                 convert_text=bool(self.set_conv_text.get()),
+                convert_spine=bool(self.set_conv_spine.get()),
                 convert_audio=bool(self.set_conv_audio.get()),
                 convert_video=bool(self.set_conv_video.get()),
             )
@@ -2672,6 +2736,7 @@ class KyoukaAssetExplorerApp:
             convert_images=self.local_img_var.get(),
             convert_storydata=self.local_story_var.get(),
             convert_text=self.local_text_var.get(),
+            convert_spine=self.local_spine_var.get(),
             convert_audio=self.local_audio_var.get(),
             convert_video=self.local_video_var.get(),
         )
