@@ -25,7 +25,7 @@ class MetadataUnityLinkTests(unittest.TestCase):
             "kind": "asset_bundle",
             "manifest_name": "unit2_assetmanifest",
             "asset_name": "unit_100101.unity3d",
-            "path": r"a\\unit\\assetbundle\\unit_100101.unity3d",
+            "path": r"a\unit\assetbundle\unit_100101.unity3d",
             "hash": "bundle-hash",
             "cdn_size": 4096,
             "matched_queries": ["100101", "500040"],
