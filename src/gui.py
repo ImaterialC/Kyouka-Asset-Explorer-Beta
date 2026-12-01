@@ -1981,7 +1981,7 @@ class KyoukaAssetExplorerApp:
                 encoding="utf-8",
             )
         except OSError as exc:
-            messagebox.showerror("Export Failed", f"Could not write metadata JSON:\\n{exc}")
+            messagebox.showerror("Export Failed", f"Could not write metadata JSON:\n{exc}")
             return
         self._append_log("success", f"Exported {len(payload)} metadata record(s) to {target}")
         self.stage_var.set(f"Exported {len(payload)} metadata record(s).")
@@ -2002,7 +2002,7 @@ class KyoukaAssetExplorerApp:
             return
 
         self._set_metadata_detail(
-            f"{plan.entity_label}\\n\\n{plan.explanation}\\n\\n"
+            f"{plan.entity_label}\n\n{plan.explanation}\n\n"
             "Searching manifest filenames does not download the selected game files. "
             "You will review concrete CDN matches and choose which ones to download."
         )
@@ -2022,7 +2022,7 @@ class KyoukaAssetExplorerApp:
     def _show_metadata_asset_matches(self, matches: list[MetadataAssetMatch], plan: Any) -> None:
         if not matches:
             self._set_metadata_detail(
-                f"{plan.entity_label}\\n\\n{plan.explanation}\\n\\n"
+                f"{plan.entity_label}\n\n{plan.explanation}\n\n"
                 "No CDN filename containing this identifier was found in the manifests "
                 "that could be read for the current TruthVersion. The database text is "
                 "still available for JSON export. A missing exact filename match does not "
@@ -2085,7 +2085,7 @@ class KyoukaAssetExplorerApp:
             estimate = sum(match.size for match in chosen)
             if not messagebox.askyesno(
                 "Confirm Targeted CDN Download",
-                f"Download {len(chosen)} selected file(s)?\\nEstimated total: {_format_bytes(estimate)}",
+                f"Download {len(chosen)} selected file(s)?\nEstimated total: {_format_bytes(estimate)}",
                 parent=win,
             ):
                 return
