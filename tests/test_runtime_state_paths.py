@@ -63,7 +63,7 @@ class RuntimeStatePathTests(unittest.TestCase):
                 10071810,
             )
 
-    def test_failed_download_records_migrate_read_and_clear_in_app_root(self) -> None:
+    def test_failed_download_records_migrate_merge_and_clear_in_app_root(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             app_root = root / "application"
@@ -85,7 +85,8 @@ class RuntimeStatePathTests(unittest.TestCase):
                 Dataminer._save_failed_records(replacement)
                 self.assertEqual(
                     json.loads(canonical.read_text(encoding="utf-8")),
-                    replacement,
+                    [*legacy_payload, *replacement],
+                    "Saving a new failure must not erase an unrelated unresolved task.",
                 )
 
                 Dataminer.clear_failed_records()
