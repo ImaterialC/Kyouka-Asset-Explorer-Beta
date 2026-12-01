@@ -2866,7 +2866,7 @@ class KyoukaAssetExplorerApp:
             f"{reference_count} DB Japanese field(s)",
             f"{exact_count} exact Unity field match(es)",
             f"{candidate_count} CDN candidate(s)",
-            f"{link_count} combined/evidence row(s)",
+            f"{link_count} evidence row(s)",
         ]
         if not inventory_available:
             summary_parts.append("Unity text inventory not built")
@@ -3160,11 +3160,11 @@ class KyoukaAssetExplorerApp:
             confirmed = messagebox.askyesno(
                 "Download & Inspect Selected Bundle",
                 (
-                    f"Download and inspect only this Unity AssetBundle?\\n\\n"
-                    f"File: {target.asset_name}\\n"
-                    f"Manifest: {target.manifest_name}\\n"
-                    f"Path: {target.path}\\n"
-                    f"Estimated size: {size_text}\\n\\n"
+                    f"Download and inspect only this Unity AssetBundle?\n\n"
+                    f"File: {target.asset_name}\n"
+                    f"Manifest: {target.manifest_name}\n"
+                    f"Path: {target.path}\n"
+                    f"Estimated size: {size_text}\n\n"
                     "The application will revalidate the current manifest path/hash, download this one "
                     "target if needed, parse it with UnityPy, update the local inventory, and refresh "
                     "the evidence report. No other candidate will be downloaded."
@@ -3253,6 +3253,7 @@ class KyoukaAssetExplorerApp:
             tree.selection_set(first)
             tree.focus(first)
             _show_link_detail()
+            _update_inspect_button()
         else:
             note_parts = [
                 "No cross-reference row was found.",
