@@ -157,6 +157,15 @@ CATEGORY_TABLES: dict[str, tuple[str, ...]] = {
         for group in METADATA_GROUPS
         for table in group.tables
     ),
+    "Comments & dialogues": (
+        "unit_comments",
+        "room_unit_comments",
+        "room_unit_comment",
+        "unit_enemy_data",
+        "caravan_navi_comment",
+        "event_navi_comment",
+        "seven_navi_comment",
+    ),
     "Homescreen dialogue": ("unit_comments",),
     "Unit skills": ("skill_data", "skill_action"),
     "Guildhouse chibi chirps": ("room_unit_comments", "room_unit_comment"),
