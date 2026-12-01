@@ -3,6 +3,7 @@ from __future__ import annotations
 import sqlite3
 import threading
 from pathlib import Path
+from urllib.parse import quote
 
 
 class MDB:
@@ -12,8 +13,12 @@ class MDB:
         # check_same_thread=False allows safe reads from GUI background workers
         # while _lock serializes query execution.
         self._lock = threading.Lock()
+        resolved_path = Path(path).expanduser().resolve()
+        uri_path = quote(resolved_path.as_posix(), safe="/:")
         self._mdb: sqlite3.Connection = sqlite3.connect(
-            str(path), check_same_thread=False
+            f"file:{uri_path}?mode=ro",
+            uri=True,
+            check_same_thread=False,
         )
         self._c: sqlite3.Cursor = self._mdb.cursor()
         self._closed = False
