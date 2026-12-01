@@ -1379,7 +1379,9 @@ class Dataminer:
                 else:
                     unsafe_scan_ids.add(identity)
 
-            scan_results: dict[str, BundleContentSummary] = {}
+            scan_results: dict[
+                str, tuple[BundleContentSummary, list[dict[str, object]]]
+            ] = {}
             scan_errors: dict[str, str] = {}
             scan_workers = _conversion_worker_count(settings, len(safe_scan_targets))
             if safe_scan_targets:
@@ -1389,7 +1391,16 @@ class Dataminer:
                     f"({scan_workers} process worker(s))...",
                 )
                 scan_jobs = [
-                    (str(item.path), str(item.base_dir)) for item in safe_scan_targets
+                    (
+                        str(item.path),
+                        str(item.base_dir),
+                        item.raw_path,
+                        item.hash,
+                        item.size,
+                        item.manifest_name,
+                        item.truth_version or self.version,
+                    )
+                    for item in safe_scan_targets
                 ]
                 for index, result, error in _iter_worker_results(
                     _inspect_bundle_content_worker,
@@ -1405,6 +1416,20 @@ class Dataminer:
                         )
                     else:
                         scan_results[identity] = result
+
+            inventory: AssetInventory | None = None
+            if safe_scan_targets:
+                try:
+                    inventory = AssetInventory(
+                        settings.resolve_output_dir() / INVENTORY_FILENAME
+                    )
+                except Exception as inventory_exc:
+                    _emit_log(
+                        callbacks,
+                        "warn",
+                        "[ASSET INVENTORY] Could not open the local object inventory; "
+                        f"content filtering will continue without it: {inventory_exc}",
+                    )
 
             if cancel_event is not None and cancel_event.is_set():
                 summary.cancelled = True
@@ -1459,8 +1484,8 @@ class Dataminer:
                         )
                         continue
 
-                    content = scan_results.get(identity)
-                    if content is None:
+                    scan_result = scan_results.get(identity)
+                    if scan_result is None:
                         summary.content_scan_failures += 1
                         _emit_log(
                             callbacks,
@@ -1472,11 +1497,44 @@ class Dataminer:
                             callbacks, "content_index", scan_done, scan_total, item.name, summary
                         )
                         continue
+
+                    content, object_records = scan_result
                     content_index.store(
                         item.hash, item.size, item.raw_path, item.name, content,
                         persist=False,
                     )
                     summary.content_indexed_bundles += 1
+
+                    if inventory is not None:
+                        try:
+                            object_count = inventory.index_bundle(
+                                truth_version=item.truth_version or self.version,
+                                manifest_name=item.manifest_name,
+                                raw_path=item.raw_path,
+                                original_name=item.original_name,
+                                content_hash=item.hash,
+                                expected_size=item.size,
+                                local_path=item.path,
+                                objects=object_records,
+                            )
+                            summary.asset_inventory_indexed_bundles += 1
+                            summary.asset_inventory_indexed_objects += object_count
+                            _emit_log(
+                                callbacks,
+                                "info",
+                                f"[ASSET INVENTORY] Indexed {object_count} Unity object(s) "
+                                f"from {item.name}.",
+                            )
+                        except Exception as inventory_exc:
+                            summary.asset_inventory_failures += 1
+                            _emit_log(
+                                callbacks,
+                                "warn",
+                                f"[ASSET INVENTORY] Could not index {item.name}: "
+                                f"{type(inventory_exc).__name__}: {inventory_exc}",
+                            )
+                    else:
+                        summary.asset_inventory_failures += 1
 
                 if content.matches(content_profile):
                     if content.unparsed_script_objects:
