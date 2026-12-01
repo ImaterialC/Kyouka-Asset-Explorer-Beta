@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer
 
-**Version 1.0.8** · A Windows/Linux/macOS desktop and command-line toolkit for discovering, downloading, inspecting, extracting, and converting Princess Connect! Re:Dive assets.
+**Version 1.0.9** · A Windows/Linux/macOS desktop and command-line toolkit for discovering, downloading, inspecting, extracting, and converting Princess Connect! Re:Dive assets.
 
 Kyouka connects live CDN manifests, a deobfuscated Master DB, and local Unity AssetBundle inspection in one workflow. Its goal is to make game assets and their source metadata easier to find, understand, archive, translate, and reverse-engineer.
 
@@ -59,7 +59,7 @@ Important source families include:
 - Monster descriptions: unit_enemy_data.comment and enemy_comment_override.comment.
 - Stories: story_detail, event_story_detail, seven_story_data, dear_story_detail, and tower_story_detail.
 
-A Japanese translation export from master.db is separate from the export of Japanese strings found in local Unity bundles. The application does not silently merge those corpora.
+A Japanese translation export from master.db is separate from the export of Japanese strings found in local Unity bundles. The application does not silently merge those corpora. Category Corpus Export streams every Japanese-bearing cell from the selected metadata category without the 250-row search-result limit. Skill exports include verified Unit/slot/action links; monster override entries include exact enemy_parameter matches when present. The Specific Unit view continues to export from its selected search results.
 
 ## Metadata Explorer
 

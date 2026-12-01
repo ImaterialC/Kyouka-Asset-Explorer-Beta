@@ -486,25 +486,38 @@ class MetadataCatalog:
                 candidates.append((table_name, fields))
         return candidates
 
-    def _japanese_text_fields_by_table(self) -> dict[str, list[dict[str, Any]]]:
-        """Discover actual Japanese-bearing text columns across the whole database.
+    def _japanese_text_fields_by_table(
+        self, table_names: Iterable[str] | None = None
+    ) -> dict[str, list[dict[str, Any]]]:
+        """Discover Japanese-bearing columns globally or within selected tables.
 
-        Unlike the name-based comment-field heuristic, this inspects stored values.
-        The result is cached for this MetadataCatalog instance so search and export
-        can reuse the schema scan.
+        Global discovery is cached per open MDB connection. Scoped discovery is
+        deliberately independent: category exports need not scan hundreds of
+        unrelated tables just to find the text columns in one selected category.
         """
-        if self._japanese_text_fields_cache is not None:
-            return self._japanese_text_fields_cache
-        shared = self._japanese_fields_cache_by_database.get(self.database)
-        if shared is not None:
-            self._japanese_text_fields_cache = shared
-            return shared
+        requested = (
+            None
+            if table_names is None
+            else {str(name) for name in table_names if str(name)}
+        )
+        if requested is None:
+            if self._japanese_text_fields_cache is not None:
+                return self._japanese_text_fields_cache
+            shared = self._japanese_fields_cache_by_database.get(self.database)
+            if shared is not None:
+                self._japanese_text_fields_cache = shared
+                return shared
 
         tables = self._table_names()
+        selected_tables = (
+            sorted(tables)
+            if requested is None
+            else sorted(tables.intersection(requested))
+        )
         discovered: dict[str, list[dict[str, Any]]] = {}
         text_affinities = ("CHAR", "CLOB", "TEXT", "VARCHAR", "NCHAR", "NVARCHAR", "STRING")
 
-        for table_name in sorted(tables):
+        for table_name in selected_tables:
             fields: list[dict[str, Any]] = []
             for item in self._columns(table_name, tables):
                 declared_type = item["type"].upper()
@@ -531,8 +544,9 @@ class MetadataCatalog:
             if fields:
                 discovered[table_name] = fields
 
-        self._japanese_text_fields_cache = discovered
-        self._japanese_fields_cache_by_database[self.database] = discovered
+        if requested is None:
+            self._japanese_text_fields_cache = discovered
+            self._japanese_fields_cache_by_database[self.database] = discovered
         return discovered
 
     def japanese_text_field_inventory(
@@ -556,9 +570,17 @@ class MetadataCatalog:
         return inventory
 
     def iter_japanese_text_entries(
-        self, *, limit: int | None = None, batch_size: int = 500
+        self,
+        *,
+        limit: int | None = None,
+        batch_size: int = 500,
+        table_names: Iterable[str] | None = None,
     ) -> Iterator[dict[str, Any]]:
-        """Yield Japanese text cells with stable provenance using bounded DB batches.
+        """Yield Japanese text cells with provenance, optionally scoped to tables.
+
+        Table-scoped iteration discovers text columns only in the requested tables,
+        while the default global iterator retains its existing per-database cache.
+        Rows are streamed in bounded batches rather than materialized all at once.
 
         Each entry represents one Japanese-bearing table cell. The iterator never
         fetches every matching row from a large table into memory at once.
@@ -567,7 +589,9 @@ class MetadataCatalog:
         active_batch_size = max(1, int(batch_size))
         emitted = 0
 
-        for table_name, fields in sorted(self._japanese_text_fields_by_table().items()):
+        for table_name, fields in sorted(
+            self._japanese_text_fields_by_table(table_names).items()
+        ):
             schema = self._columns(table_name)
             # Translation provenance/context never uses binary payload columns.
             # Excluding declared BLOBs avoids reading large opaque values for every row.
