@@ -50,6 +50,29 @@ from .glossary import (
 )
 
 # Kyouka-inspired palette: lavender, ice blue, deep navy, and soft gold.
+def describe_filter_scope(manifest_filter: str) -> str:
+    """Explain how File Filter behaves for the currently selected CDN manifest."""
+    selected = (manifest_filter or "").casefold()
+    if "movie" in selected:
+        return (
+            "VIDEO MODE — File Filter matches .usm target filenames BEFORE download. "
+            "Leave it empty to download every video in movie2manifest. Raw .usm downloads "
+            "do not need UsmToolkit; converting to .mp4 requires conversion to be enabled "
+            "and UsmToolkit to be configured."
+        )
+    if "sound" in selected:
+        return (
+            "AUDIO MODE — File Filter matches .awb target filenames BEFORE download. "
+            "Leave it empty to download every sound entry. AssetBundle Filter is not used "
+            "by soundmanifest."
+        )
+    return (
+        "ASSET MODE — AssetBundle Filter selects .unity3d files BEFORE download. "
+        "File Filter selects Unity object names INSIDE each downloaded bundle, so it only "
+        "limits extraction and does not reduce the number of .unity3d downloads."
+    )
+
+
 COLORS = {
     "bg": "#F6F3FB",
     "surface": "#FFFFFF",
@@ -224,9 +247,9 @@ class KyoukaAssetExplorerApp:
         sections = (
             (
                 "1. Download & Presets",
-                "Choose a ready-made asset category or enter custom manifest, bundle, and file filters. "
+                "Choose a category, then use Manifest Filter to select a CDN index, AssetBundle Filter to select .unity3d downloads, and File Filter to select inner objects or media targets. "
                 "Use Preview Targets first to estimate the number of matching files and total download size. "
-                "Review the preview before starting broad downloads. Use the Except field for comma-separated keywords; any matching downloadable filename is skipped (case-insensitive).",
+                "Review the preview before starting broad downloads. Except is a separate pre-download exclusion for comma-separated filename keywords.",
             ),
             (
                 "2. CDN Manifest Browser",
@@ -782,27 +805,78 @@ class KyoukaAssetExplorerApp:
         self.manifest_filter_var = tk.StringVar(value="story")
         self.bundle_filter_var = tk.StringVar(value="storydata")
         self.file_filter_var = tk.StringVar(value="")
-        self.extra_filter_var = tk.StringVar(value="")
         self.except_filter_var = tk.StringVar(value="")
         self.literal_search_var = tk.BooleanVar(value=False)
+        self.filter_scope_var = tk.StringVar(
+            value=describe_filter_scope(self.manifest_filter_var.get())
+        )
 
         rows = [
-            ("Manifest Filter:", self.manifest_filter_var, "Examples: story, bg, hatsune, sound, movie"),
-            ("AssetBundle Filter:", self.bundle_filter_var, "Examples: storydata, still, 1001"),
-            ("File Filter:", self.file_filter_var, "Examples: vo_, bgm_, cysp (optional)"),
-            ("ID / Extra:", self.extra_filter_var, "Optional: character ID (1001) or story ID"),
-            ("Except:", self.except_filter_var, "Comma-separated keywords; matching filenames are skipped"),
+            (
+                "1. Manifest Filter",
+                self.manifest_filter_var,
+                "Chooses which CDN manifest list to read (e.g. movie2manifest, soundmanifest).",
+            ),
+            (
+                "2. AssetBundle Filter",
+                self.bundle_filter_var,
+                "Filters .unity3d bundle filenames before download; only applies to asset manifests.",
+            ),
+            (
+                "3. File Filter",
+                self.file_filter_var,
+                "Context-sensitive: see the explanation below.",
+            ),
         ]
         for r_idx, (label, var, hint) in enumerate(rows):
-            ttk.Label(filter_box, text=label, style="Card.TLabel").grid(
-                row=r_idx, column=0, sticky="w", pady=3, padx=(0, 8)
+            ttk.Label(filter_box, text=label, style="Section.TLabel").grid(
+                row=r_idx, column=0, sticky="w", pady=5, padx=(0, 8)
             )
             entry = ttk.Entry(filter_box, textvariable=var)
-            entry.grid(row=r_idx, column=1, sticky="ew", pady=3)
-            ttk.Label(filter_box, text=hint, style="Muted.TLabel").grid(
-                row=r_idx, column=2, sticky="w", padx=(8, 0)
-            )
+            entry.grid(row=r_idx, column=1, sticky="ew", pady=5)
+            ttk.Label(
+                filter_box,
+                text=hint,
+                style="Muted.TLabel",
+                wraplength=360,
+                justify="left",
+            ).grid(row=r_idx, column=2, sticky="w", padx=(8, 0))
             var.trace_add("write", lambda *_: self._validate_filters_live())
+
+        self.manifest_filter_var.trace_add(
+            "write", lambda *_: self._update_filter_scope_hint()
+        )
+        ttk.Label(
+            filter_box,
+            textvariable=self.filter_scope_var,
+            style="Muted.TLabel",
+            wraplength=620,
+            justify="left",
+        ).grid(row=3, column=0, columnspan=3, sticky="ew", pady=(5, 8))
+
+        except_box = ttk.LabelFrame(
+            filter_box,
+            text="4. Except — Exclude Download Targets",
+            padding=(8, 5),
+        )
+        except_box.grid(row=4, column=0, columnspan=3, sticky="ew", pady=(2, 4))
+        except_box.columnconfigure(1, weight=1)
+        ttk.Label(
+            except_box,
+            text="Skip names containing any keyword:",
+            style="Card.TLabel",
+        ).grid(row=0, column=0, sticky="w", padx=(0, 8))
+        ttk.Entry(except_box, textvariable=self.except_filter_var).grid(
+            row=0, column=1, sticky="ew"
+        )
+        ttk.Label(
+            except_box,
+            text="Comma-separated plain text; case-insensitive. This prevents matching files from downloading.",
+            style="Muted.TLabel",
+            wraplength=620,
+            justify="left",
+        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        self.except_filter_var.trace_add("write", lambda *_: self._validate_filters_live())
 
         opt_row = ttk.Frame(filter_box, style="Card.TFrame")
         opt_row.grid(row=5, column=0, columnspan=3, sticky="ew", pady=(6, 0))
@@ -1555,6 +1629,13 @@ class KyoukaAssetExplorerApp:
         _style_badge(self.badge_vgm, "Audio(vgmstream)", vgm_ok)
         _style_badge(self.badge_usm, "Video(UsmToolkit)", usm_ok)
 
+    def _update_filter_scope_hint(self) -> None:
+        """Refresh the File Filter explanation when the manifest scope changes."""
+        if hasattr(self, "filter_scope_var"):
+            self.filter_scope_var.set(
+                describe_filter_scope(self.manifest_filter_var.get())
+            )
+
     def _on_preset_selected(self, _event: Any = None) -> None:
         sel = self.preset_tree.selection()
         if not sel:
@@ -1570,19 +1651,13 @@ class KyoukaAssetExplorerApp:
         self._last_preview_key = None
 
     def _effective_filters(self) -> tuple[str, str, str, bool]:
-        mf = self.manifest_filter_var.get().strip()
-        bf = self.bundle_filter_var.get().strip()
-        ff = self.file_filter_var.get().strip()
-        extra = self.extra_filter_var.get().strip()
-        literal = self.literal_search_var.get()
-
-        if extra:
-            is_media = any(tok in mf.lower() for tok in ("sound", "movie"))
-            if is_media:
-                ff = f"{ff}.*{extra}" if (ff and not literal) else (extra if not ff else f"{ff}{extra}")
-            else:
-                bf = f"{bf}.*{extra}" if (bf and not literal) else (extra if not bf else f"{bf}{extra}")
-        return mf, bf, ff, literal
+        """Return the three explicitly scoped filters without hidden ID concatenation."""
+        return (
+            self.manifest_filter_var.get().strip(),
+            self.bundle_filter_var.get().strip(),
+            self.file_filter_var.get().strip(),
+            self.literal_search_var.get(),
+        )
 
     def _validate_filters_live(self) -> bool:
         mf, bf, ff, literal = self._effective_filters()
@@ -1986,7 +2061,6 @@ class KyoukaAssetExplorerApp:
         self.manifest_filter_var.set(pattern)
         self.bundle_filter_var.set("")
         self.file_filter_var.set("")
-        self.extra_filter_var.set("")
         self._last_preview = None
         self._last_preview_key = None
 
