@@ -287,8 +287,9 @@ class KyoukaAssetExplorerApp:
                 "Search homescreen dialogue (unit_comments), unit skills (skill_data / skill_action), "
                 "Guildhouse chirps (room_unit_comments), monster descriptions (unit_enemy_data), "
                 "story metadata, Caravan comments, and event navigation comments. Audit Expected Tables "
-                "checks required table/column coverage; All DB Tables lists the actual SQLite schema. "
-                "Prefix 5 story IDs searches both event_story_detail and seven_story_data.",
+                "checks curated coverage; Find Comment Fields discovers comment/text-like columns across "
+                "the full schema; All DB Tables lists every actual SQLite table. Prefix 5 story IDs "
+                "searches both event_story_detail and seven_story_data.",
             ),
             (
                 "8. Settings",
@@ -1611,7 +1612,13 @@ class KyoukaAssetExplorerApp:
             text="All DB Tables",
             command=self._start_metadata_inventory,
         )
-        self.btn_metadata_inventory.pack(side="left")
+        self.btn_metadata_inventory.pack(side="left", padx=(0, 6))
+        self.btn_metadata_comment_fields = ttk.Button(
+            actions,
+            text="Find Comment Fields",
+            command=self._start_metadata_comment_inventory,
+        )
+        self.btn_metadata_comment_fields.pack(side="left")
 
         ttk.Label(
             intro,
@@ -1697,8 +1704,9 @@ class KyoukaAssetExplorerApp:
         self._set_metadata_detail(
             "Search a character ID/name, Story ID, skill, monster, or dialogue keyword.\n\n"
             "The audit reports whether each expected metadata table exists and whether its "
-            "key text/ID columns are present. All DB Tables lists the actual SQLite schema, "
-            "including tables outside this curated metadata set."
+            "key text/ID columns are present. Find Comment Fields scans every table for columns "
+            "whose names suggest comments or dialogue text; choose Detected comment/text fields "
+            "as the search category to search those tables. All DB Tables lists the full schema."
         )
 
     def _start_metadata_search(self) -> None:
@@ -1932,6 +1940,107 @@ class KyoukaAssetExplorerApp:
             row=2, column=0, sticky="e", padx=12, pady=(0, 12)
         )
 
+    def _start_metadata_comment_inventory(self) -> None:
+        def _task(
+            cb: DatamineCallbacks, cancel: threading.Event
+        ) -> list[dict[str, Any]]:
+            if cancel.is_set():
+                raise RuntimeError("Comment field discovery cancelled.")
+            cb.on_stage(
+                "Discovering comment/text-like columns across all master.db tables..."
+            )
+            dm = self._get_dataminer(cb, cancel)
+            return dm.get_metadata_catalog().comment_field_inventory(limit=5000)
+
+        self._run_in_background(
+            _task, on_done=self._show_metadata_comment_inventory
+        )
+
+    def _show_metadata_comment_inventory(
+        self, fields: list[dict[str, Any]]
+    ) -> None:
+        win = tk.Toplevel(self.root)
+        win.title(f"Master DB — Discovered Comment/Text Fields ({len(fields):,})")
+        win.geometry("900x580")
+        win.minsize(720, 440)
+        win.configure(bg=COLORS["bg"])
+        win.columnconfigure(0, weight=1)
+        win.rowconfigure(2, weight=1)
+
+        ttk.Label(
+            win,
+            text=(
+                "Automatic schema-name discovery. These are candidate fields, not a guarantee "
+                "that every field contains player-facing dialogue. Review the table, column, "
+                "and non-empty row count before adding a new curated category."
+            ),
+            style="Muted.TLabel",
+            wraplength=860,
+            justify="left",
+        ).grid(row=0, column=0, sticky="ew", padx=12, pady=(12, 8))
+
+        filter_var = tk.StringVar()
+        top = ttk.Frame(win, style="Card.TFrame", padding=8)
+        top.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 8))
+        top.columnconfigure(1, weight=1)
+        ttk.Label(top, text="Filter table / column:", style="Card.TLabel").grid(
+            row=0, column=0, sticky="w", padx=(0, 8)
+        )
+        ttk.Entry(top, textvariable=filter_var).grid(
+            row=0, column=1, sticky="ew"
+        )
+
+        tree = ttk.Treeview(
+            win,
+            columns=("table", "column", "type", "rows"),
+            show="headings",
+        )
+        for key, label, width in (
+            ("table", "Table", 270),
+            ("column", "Candidate Field", 220),
+            ("type", "SQLite Type", 120),
+            ("rows", "Non-empty Rows", 120),
+        ):
+            tree.heading(key, text=label)
+            tree.column(
+                key,
+                width=width,
+                minwidth=70,
+                anchor="w" if key != "rows" else "e",
+            )
+        scroll = ttk.Scrollbar(win, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=scroll.set)
+        tree.grid(row=2, column=0, sticky="nsew", padx=(12, 0), pady=(0, 12))
+        scroll.grid(row=2, column=1, sticky="ns", padx=(0, 12), pady=(0, 12))
+
+        def _refill(*_args: Any) -> None:
+            needle = filter_var.get().casefold().strip()
+            for item in tree.get_children():
+                tree.delete(item)
+            for field in fields:
+                searchable = (
+                    f"{field['table_name']} {field['column_name']} "
+                    f"{field['declared_type']}"
+                ).casefold()
+                if needle and needle not in searchable:
+                    continue
+                tree.insert(
+                    "",
+                    "end",
+                    values=(
+                        field["table_name"],
+                        field["column_name"],
+                        field["declared_type"] or "(unspecified)",
+                        f"{field['non_empty_rows']:,}",
+                    ),
+                )
+
+        filter_var.trace_add("write", _refill)
+        _refill()
+        ttk.Button(win, text="Close", command=win.destroy).grid(
+            row=3, column=0, sticky="e", padx=12, pady=(0, 12)
+        )
+
     def _save_settings_from_tab(self) -> None:
         """Validate, persist, and apply every field from the Settings tab."""
         try:
@@ -2102,6 +2211,7 @@ class KyoukaAssetExplorerApp:
             self.btn_metadata_search,
             self.btn_metadata_audit,
             self.btn_metadata_inventory,
+            self.btn_metadata_comment_fields,
         ):
             btn.configure(state=state)
         self.btn_cancel.configure(state="normal" if busy else "disabled")
