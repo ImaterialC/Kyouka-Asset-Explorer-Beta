@@ -35,53 +35,81 @@ def _nonempty_identifier(values: dict[str, Any], names: Iterable[str]) -> str:
     return ''
 
 
+def _related_unit_search_ids(result: Any, unit_id: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Collect DB-backed prefab, homepage background, and My Page still identifiers."""
+    derived = dict(getattr(result, 'derived', {}) or {})
+    candidates: list[str] = []
+    notes: list[str] = []
+
+    unit_data = dict(derived.get('Related unit data for CDN search', {}) or {})
+    if not unit_data and str(getattr(result, 'table_name', '')).casefold() == 'unit_data':
+        unit_data = dict(getattr(result, 'values', {}) or {})
+    prefab_ids = [
+        str(unit_data[name]).strip()
+        for name in ('prefab_id', 'prefab_id_battle')
+        if unit_data.get(name) not in (None, '', 0, '0')
+    ]
+    for value in prefab_ids:
+        if value != unit_id and value not in candidates:
+            candidates.append(value)
+    if prefab_ids:
+        notes.append('prefab ID(s): ' + ', '.join(prefab_ids))
+
+    background = dict(derived.get('Related homepage background for CDN search', {}) or {})
+    bg_id = _nonempty_identifier(background, ('bg_id',))
+    if bg_id:
+        if bg_id != unit_id and bg_id not in candidates:
+            candidates.append(bg_id)
+        notes.append(f"homepage background bg_id={bg_id}")
+
+    my_page_stills = derived.get('My Page still assets for CDN search', ()) or ()
+    still_ids: list[str] = []
+    still_character_ids: list[str] = []
+    for item in my_page_stills:
+        row = dict(item or {})
+        still_id = _nonempty_identifier(row, ('still_id',))
+        if still_id:
+            still_ids.append(still_id)
+            if still_id != unit_id and still_id not in candidates:
+                candidates.append(still_id)
+        internal_unit_id = _nonempty_identifier(row, ('unit_id_1',))
+        if internal_unit_id:
+            still_character_ids.append(internal_unit_id)
+            if internal_unit_id != unit_id and internal_unit_id not in candidates:
+                candidates.append(internal_unit_id)
+    if still_ids:
+        notes.append('My Page still ID(s): ' + ', '.join(dict.fromkeys(still_ids)))
+    if still_character_ids:
+        notes.append('My Page still character ID(s): ' + ', '.join(dict.fromkeys(still_character_ids)))
+    return tuple(candidates), tuple(notes)
+
 def build_metadata_search_plan(result: Any) -> MetadataAssetSearchPlan:
     """Create an identifier-only CDN search plan from a selected master.db row."""
     table = str(getattr(result, 'table_name', '')).casefold()
     values = dict(getattr(result, 'values', {}) or {})
 
-    if table == 'unit_comments':
+    if table in {'unit_comments', 'room_unit_comments', 'room_unit_comment', 'unit_profile', 'unit_data'}:
         unit_id = _nonempty_identifier(values, ('unit_id',))
         if unit_id:
-            related = dict((getattr(result, 'derived', {}) or {}).get(
-                'Related unit data for CDN search', {}
-            ) or {})
-            prefab_ids = tuple(
-                str(related[name]).strip()
-                for name in ('prefab_id', 'prefab_id_battle')
-                if related.get(name) not in (None, '', 0, '0')
-                and str(related[name]).strip() != unit_id
-            )
-            prefab_note = (
-                f' Related prefab IDs also searched: {", ".join(prefab_ids)}.'
-                if prefab_ids else ''
-            )
+            aliases, alias_notes = _related_unit_search_ids(result, unit_id)
+            if table == 'unit_comments':
+                entity_label = f'Homescreen dialogue · Unit {unit_id}'
+                intro = (
+                    f'The known homescreen voice filename convention is vo_cmn_{unit_id}; '
+                    'the dialogue text itself is already stored in master.db.'
+                )
+            elif table in {'room_unit_comments', 'room_unit_comment'}:
+                entity_label = f'Guildhouse dialogue · Unit {unit_id}'
+                intro = f'The known Guildhouse voice filename convention is vo_room_{unit_id}.'
+            elif table == 'unit_profile':
+                entity_label = f'Character profile · Unit {unit_id}'
+                intro = 'Search the character, background, and My Page still references linked by master.db.'
+            else:
+                entity_label = f'Character assets · Unit {unit_id}'
+                intro = 'Search the character, background, and My Page still references linked by master.db.'
+            detail = (' Related DB-backed IDs also searched: ' + '; '.join(alias_notes) + '.') if alias_notes else ''
             return MetadataAssetSearchPlan(
-                unit_id, f'Homescreen dialogue · Unit {unit_id}',
-                f'The known homescreen voice filename convention is vo_cmn_{unit_id}; '
-                'the dialogue text itself is already stored in master.db.' + prefab_note,
-                prefab_ids,
-            )
-    if table in {'room_unit_comments', 'room_unit_comment'}:
-        unit_id = _nonempty_identifier(values, ('unit_id',))
-        if unit_id:
-            related = dict((getattr(result, 'derived', {}) or {}).get(
-                'Related unit data for CDN search', {}
-            ) or {})
-            prefab_ids = tuple(
-                str(related[name]).strip()
-                for name in ('prefab_id', 'prefab_id_battle')
-                if related.get(name) not in (None, '', 0, '0')
-                and str(related[name]).strip() != unit_id
-            )
-            prefab_note = (
-                f' Related prefab IDs also searched: {", ".join(prefab_ids)}.'
-                if prefab_ids else ''
-            )
-            return MetadataAssetSearchPlan(
-                unit_id, f'Guildhouse dialogue · Unit {unit_id}',
-                f'The known Guildhouse voice filename convention is vo_room_{unit_id}.' + prefab_note,
-                prefab_ids,
+                unit_id, entity_label, intro + detail, aliases
             )
 
     if 'story' in table:
@@ -99,22 +127,11 @@ def build_metadata_search_plan(result: Any) -> MetadataAssetSearchPlan:
         raise ValueError(
             'The selected row has no supported Unit, Story, Skill, Action, Comment, or Enemy ID.'
         )
-    alternates: tuple[str, ...] = ()
-    if table == 'unit_data':
-        alternates = tuple(
-            str(values[name]).strip()
-            for name in ('prefab_id', 'prefab_id_battle')
-            if values.get(name) not in (None, '', 0, '0')
-            and str(values[name]).strip() != identifier
-        )
-    alias_note = f' Related prefab IDs also searched: {", ".join(alternates)}.' if alternates else ''
     return MetadataAssetSearchPlan(
         identifier, label,
         f'Search actual CDN manifest filenames for identifier {identifier}. '
-        'Matches are candidates; review names and sizes before downloading.' + alias_note,
-        alternates,
+        'Matches are candidates; review names and sizes before downloading.'
     )
-
 
 def iter_manifest_asset_matches(manifests: Iterable[Any], query: str, *, limit: int = 500) -> list[MetadataAssetMatch]:
     """Search parsed asset/sound/movie manifests by literal filename text."""
