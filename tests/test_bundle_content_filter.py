@@ -193,6 +193,41 @@ class AssetBundleInspectionTests(unittest.TestCase):
             self.assertEqual(bundle.name, "storydata_0000011.unity3d")
             self.assertEqual(bundle.path, local_path)
 
+    def test_inspection_returns_searchable_metadata_for_unity_objects(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            bundle_path = Path(temp_dir) / "a" / "assetbundle" / "mixed.unity3d"
+            bundle_path.parent.mkdir(parents=True)
+            bundle_path.write_bytes(b"fake Unity bundle")
+            text_asset = FakeUnityObject(
+                "TextAsset", "storydata_1001001", script=b"story", path_id=101
+            )
+            text_asset.container = "assets/_elementsresources/resources/a/story/storydata_1001001"
+            image = FakeUnityObject("Texture2D", "bg_adv_001", path_id=202)
+            script_object = FakeUnityObject(
+                "MonoBehaviour", "label_component", path_id=303
+            )
+            env = FakeUnityEnvironment([text_asset, image, script_object])
+            bundle = AssetBundle.from_local(bundle_path)
+
+            with patch("src.asset_bundle.UnityPy", SimpleNamespace(load=lambda _path: env)):
+                summary, records = bundle.inspect_bundle_details()
+
+            self.assertEqual(summary.story_assets, 1)
+            self.assertEqual(summary.image_assets, 1)
+            self.assertEqual(summary.unparsed_script_objects, 1)
+            self.assertEqual(
+                [(row.path_id, row.object_type, row.object_name) for row in records],
+                [
+                    (101, "TextAsset", "storydata_1001001"),
+                    (202, "Texture2D", "bg_adv_001"),
+                    (303, "MonoBehaviour", "label_component"),
+                ],
+            )
+            self.assertEqual(
+                records[0].container,
+                "assets/_elementsresources/resources/a/story/storydata_1001001",
+            )
+
     def test_inspection_counts_images_text_story_and_spine_separately(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             bundle_path = Path(temp_dir) / "a" / "assetbundle" / "mixed.unity3d"
