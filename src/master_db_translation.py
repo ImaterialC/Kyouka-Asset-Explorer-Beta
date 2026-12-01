@@ -134,7 +134,7 @@ def _skill_links(catalog: MetadataCatalog):
     action_columns = sorted(
         (name for name in skill_cols if _ACTION.fullmatch(name)),
         key=lambda name: (
-            int(re.search(r"(\\d+)$", name).group(1)),
+            int(name.rsplit("_", 1)[-1]),
             name.startswith("depend_"),
         ),
     )
