@@ -2125,8 +2125,6 @@ class KyoukaAssetExplorerApp:
                 ),
                 cancel_event=cancel,
             )
-            if cancel.is_set():
-                raise RuntimeError("Master DB check cancelled.")
             validation = updater.validate_database_file(path)
             if not validation.valid:
                 raise RuntimeError(f"Master DB validation failed: {validation.message}")
@@ -2149,6 +2147,9 @@ class KyoukaAssetExplorerApp:
             )
 
         def _error(exc: Exception) -> None:
+            Dataminer.reset_database_cache()
+            with self._dm_lock:
+                self._dm = None
             self._refresh_master_db_status()
             if isinstance(exc, DatabaseUpdateCancelledError) or self._cancel_event.is_set():
                 self.stage_var.set("Master DB check/download cancelled.")
