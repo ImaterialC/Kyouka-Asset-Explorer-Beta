@@ -32,6 +32,8 @@ UNIT_RECORD_FIELDS: dict[str, tuple[str, ...]] = {
 EVENT_RECORD_FIELDS: dict[str, tuple[str, ...]] = {
     "event_story_detail": ("story_id",),
     "seven_story_data": ("story_id",),
+    "event_navi_comment": ("comment_id",),
+    "seven_navi_comment": ("comment_id",),
 }
 
 
@@ -445,6 +447,9 @@ def prepare_delta_plan(
         old_master = state.get("master_records", {})
         if not isinstance(old_master, dict):
             old_master = {}
+        old_pending_master = state.get("pending_master_records", [])
+        if not isinstance(old_pending_master, list):
+            old_pending_master = []
 
         is_first_baseline = not bool(state)
         if is_first_baseline and baseline_targets is not None:
@@ -469,21 +474,61 @@ def prepare_delta_plan(
             else []
         )
 
+        # Retain typed DB changes that have not matched any manifest path yet.
+        # Otherwise the state snapshot would advance and those new IDs would be
+        # lost before a corresponding CDN resource appears in a later update.
+        tracked_master: dict[tuple[str, str], ChangedMasterRecord] = {}
+        for raw_record in old_pending_master:
+            if not isinstance(raw_record, Mapping):
+                continue
+            table = str(raw_record.get("table", "") or "")
+            row_key = str(raw_record.get("row_key", "") or "")
+            raw_ids = raw_record.get("identifiers", {})
+            if table and row_key and isinstance(raw_ids, Mapping):
+                tracked_master[(table, row_key)] = ChangedMasterRecord(
+                    table=table,
+                    row_key=row_key,
+                    identifiers={str(k): str(v) for k, v in raw_ids.items()},
+                )
+        for record in changed_master:
+            tracked_master[(record.table, record.row_key)] = record
+        active_master_changes = list(tracked_master.values())
+
         raw_changes = [
             *manifest_diff.added,
             *manifest_diff.changed,
         ]
-        tagged_changes = classify_manifest_targets(raw_changes, changed_master)
+        tagged_changes = classify_manifest_targets(raw_changes, active_master_changes)
 
         # Master DB additions may point to an unchanged CDN entry that the local
-        # user has not downloaded yet. Include those as explicit candidates too.
-        db_candidates = classify_manifest_targets(current_list, changed_master)
+        # user has not downloaded yet. Include these as explicit candidates too.
+        db_candidates = classify_manifest_targets(current_list, active_master_changes)
         candidate_keys = {
             target.identity
             for target in db_candidates
             if target.tags and target.kind == "asset_bundle"
         }
         current_tagged_by_key = {target.identity: target for target in db_candidates}
+
+        matched_master_keys: set[tuple[str, str]] = set()
+        for record in active_master_changes:
+            for column, value in record.identifiers.items():
+                expected = f"master.db {record.table}.{column}={value};"
+                if any(
+                    any(evidence.startswith(expected) for evidence in target.evidence)
+                    for target in db_candidates
+                ):
+                    matched_master_keys.add((record.table, record.row_key))
+                    break
+        pending_master_out = [
+            {
+                "table": record.table,
+                "row_key": record.row_key,
+                "identifiers": dict(record.identifiers),
+            }
+            for key, record in tracked_master.items()
+            if key not in matched_master_keys
+        ][-2000:]
 
         pending: dict[tuple[str, str, str], ManifestTarget] = {}
         for item in state.get("pending_targets", []):
@@ -492,7 +537,18 @@ def prepare_delta_plan(
             old_target = ManifestTarget.from_dict(item)
             current = current_by_key.get(old_target.identity)
             if current is not None:
-                pending[current.identity] = current
+                pending[current.identity] = ManifestTarget(
+                    manifest_name=current.manifest_name,
+                    kind=current.kind,
+                    asset_name=current.asset_name,
+                    cdn_path=current.cdn_path,
+                    local_path=current.local_path,
+                    content_hash=current.content_hash,
+                    size=current.size,
+                    reason=old_target.reason or current.reason,
+                    tags=tuple(sorted(set(old_target.tags) | set(current.tags))),
+                    evidence=tuple(dict.fromkeys((*old_target.evidence, *current.evidence))),
+                )
 
         for target in tagged_changes:
             pending[target.identity] = target
@@ -529,6 +585,7 @@ def prepare_delta_plan(
             "truth_version": int(current_truth_version),
             "manifest_targets": [item.to_dict() for item in current_list],
             "master_records": current_master,
+            "pending_master_records": pending_master_out,
             "pending_targets": [item.to_dict() for item in pending_targets],
         }
         _save_state(path, state_out)
