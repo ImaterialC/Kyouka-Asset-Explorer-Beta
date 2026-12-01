@@ -16,6 +16,7 @@ from src.gui import (
     _preview_display_rows,
     describe_filter_scope,
 )
+from src.preset_resolver import PresetResolutionError
 
 
 class FakeValue:
@@ -265,6 +266,49 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
 
         app._validate_filters_live.assert_called_once()
         app.preset_tree.selection_remove.assert_not_called()
+
+
+    def test_expected_preset_no_match_clears_selection_and_preserves_filters(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app._preset_status_by_index = {}
+        app.preset_tree = Mock()
+        app.preset_tree.selection.return_value = ("0",)
+        app.preset_desc_var = FakeValue("")
+        app.stage_var = FakeValue("")
+        app.manifest_filter_var = FakeValue("^(?:soundmanifest)$")
+        app.bundle_filter_var = FakeValue("")
+        app.file_filter_var = FakeValue("bgm_")
+        app._append_log = Mock()
+        preset = dict(PRESETS[0])
+        error = PresetResolutionError(
+            preset_label=preset["label"],
+            manifest_pattern="story",
+            checked_manifests=[("storydata2_assetmanifest", "storydata", 0)],
+        )
+
+        with patch("src.gui.messagebox.showwarning") as warning:
+            KyoukaAssetExplorerApp._handle_preset_no_match(app, 0, preset, error)
+
+        app.preset_tree.selection_remove.assert_called_once_with("0")
+        self.assertEqual(app.manifest_filter_var.get(), "^(?:soundmanifest)$")
+        self.assertEqual(app.file_filter_var.get(), "bgm_")
+        self.assertIn("Not applied", app._preset_status_by_index[0])
+        self.assertIn("Existing Download filters were preserved", app.stage_var.get())
+        app._append_log.assert_called_once()
+        warning.assert_called_once()
+        self.assertIn("No filter was changed", warning.call_args.args[1])
+
+    def test_preset_tooltip_shows_last_verification_status(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app.preset_tree = Mock()
+        app.preset_tree.identify_row.return_value = "6"
+        app._preset_status_by_index = {6: "Verified · 2,504 target(s)"}
+
+        tooltip = KyoukaAssetExplorerApp._preset_tooltip_text(
+            app, SimpleNamespace(y=12)
+        )
+
+        self.assertIn("Verified · 2,504 target(s)", tooltip)
 
 
     def test_double_clicking_preset_triggers_verification_and_application(self) -> None:
