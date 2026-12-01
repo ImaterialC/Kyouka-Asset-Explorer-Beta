@@ -94,17 +94,18 @@ The **Master DB Metadata** tab reads metadata from the validated Robo Ninon `mas
 | Homescreen dialogue | `unit_comments` |
 | Unit skills | `skill_data`, `skill_action` |
 | Guildhouse chibi chirps | `room_unit_comments` (singular `room_unit_comment` alias also checked) |
-| Monster descriptions | `unit_enemy_data` |
+| Unit descriptions | `unit_data` |
+| Monster descriptions | `unit_enemy_data`, `enemy_comment_override` |
 | Character / main / guild / special / anniversary stories | `story_detail` |
 | Legacy event stories | `event_story_detail` |
 | Event stories from the newer 7th-anniversary data model | `seven_story_data` |
 | Dear / intimacy stories | `dear_story_detail` |
 | Luna Tower stories | `tower_story_detail` |
-| Caravan navigation comments | `caravan_navi_comment` |
+| Caravan / event navigation comments | `caravan_navi_comment`, `event_navi_comment`, `seven_navi_comment`, and the additional `*_navi_comment` tables discovered in the active DB |
 | Detected comment/text fields | Dynamic scan of all tables for comment/description/dialogue/text-like column names |
-| Event navigation comments | `event_navi_comment`, `seven_navi_comment` |
+| Additional dialogue / message sources | `login_bonus_message_data`, `hatsune_diary_script`, plus other discovered text-bearing tables |
 
-**Comments & dialogues** searches the curated comment-bearing families together. The additional **Detected comment/text fields** category dynamically selects tables with schema columns named like `comment`, `description`, `dialog`, `message`, `text`, `line`, `script`, or `detail`, so uncurated tables can also be searched. **Find Comment Fields** reports those candidate columns and counts non-empty rows across the database. Text search inspects every non-BLOB column in each selected table, rather than assuming all text is stored in a column named `description`. For example, monster text is stored in `unit_enemy_data.comment`, while homescreen text is in `unit_comments.description`.
+**Comments & dialogues** searches the known comment-bearing families, including the generic and event-specific navigation-comment tables. It also covers `unit_data.comment`, `enemy_comment_override.comment`, login-bonus messages, and Hatsune diary script text. The additional **Detected comment/text fields** category dynamically selects tables with text-affinity columns named like `comment`, `description`, `dialog`, `message`, `text`, `line`, `script`, or `detail`, so uncurated tables can also be searched. **Find Comment Fields** reports those candidate columns and counts non-empty rows across the database; numeric IDs and other non-text fields are excluded from this inventory. Text search inspects every non-BLOB column in each selected table, rather than assuming all text is stored in a column named `description`. For example, monster text is stored in `unit_enemy_data.comment`, homescreen text in `unit_comments.description`, and skill actions use `skill_action.description` / `level_up_disp`.
 
 ### Story ID routing
 
@@ -128,7 +129,7 @@ Each story table is searched by its actual `story_id` column. The explorer retur
 
 The database updater checks SQLite `quick_check`, table count, Spine-required columns, and the required metadata families above before replacing the active database. In the GUI, **Audit Expected Tables** reports the actual table name, row count, columns, and missing fields for each category. **All DB Tables** lists the database's complete actual table inventory, including tables outside the curated search categories.
 
-Release-specific tables such as `skill_action` and `seven_navi_comment` are reported as optional warnings when absent; they do not silently become fabricated data or invalidate otherwise usable core metadata. A green core audit means the listed required categories are present and structurally usable. It does **not** mean every one of the database's hundreds of tables has a dedicated search view.
+`skill_action` and `seven_navi_comment` were verified in the supplied `PriconneMasterDatabase_10071800.db` and are now required by the updater's schema gate, including their key text/ID columns. A green core audit means the listed required categories are present and structurally usable. It does **not** mean every one of the database's hundreds of tables has a dedicated curated category; the dynamic text-field discovery and full table inventory expose additional tables.
 
 The complete search and audit run in a background worker to keep the GUI responsive. Results show their source table and complete row values, so column provenance remains visible. Automatic field discovery is heuristic and name-based: it helps surface uncurated candidates, but does not prove that every candidate contains player-facing dialogue or guarantee that a field with an unusual name is found. The All DB Tables inventory remains the authoritative view of the actual schema.
 
