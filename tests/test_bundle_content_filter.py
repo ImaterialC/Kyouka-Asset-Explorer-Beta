@@ -66,6 +66,7 @@ class BundleContentIndexTests(unittest.TestCase):
             text_assets=3,
             spine_assets=4,
             image_assets=5,
+            unparsed_script_objects=2,
         )
 
         self.assertTrue(summary.matches(BundleContentProfile.ALL))
@@ -74,6 +75,9 @@ class BundleContentIndexTests(unittest.TestCase):
         self.assertTrue(summary.matches(BundleContentProfile.TEXT_ONLY))
         self.assertTrue(summary.matches(BundleContentProfile.IMAGES_ONLY))
         self.assertTrue(summary.matches(BundleContentProfile.SPINE_ONLY))
+        self.assertTrue(summary.matches(BundleContentProfile.TEXT_AND_STORY))
+        self.assertTrue(summary.matches(BundleContentProfile.STORY_ONLY))
+        self.assertTrue(summary.matches(BundleContentProfile.TEXT_ONLY))
         self.assertFalse(
             BundleContentSummary(image_assets=2).matches(
                 BundleContentProfile.TEXT_AND_STORY
@@ -166,6 +170,8 @@ class AssetBundleInspectionTests(unittest.TestCase):
                     FakeUnityObject("TextAsset", "storydata_1001001", script=b"story"),
                     FakeUnityObject("TextAsset", "label_character_name", script=b"label"),
                     FakeUnityObject("TextAsset", "sdnormal_100101.cysp", script=b"spine"),
+                    FakeUnityObject("MonoBehaviour", "unit_label_component"),
+                    FakeUnityObject("ScriptableObject", "story_text_asset"),
                 ]
             )
             fake_unitypy = SimpleNamespace(load=lambda _path: env)
@@ -178,6 +184,7 @@ class AssetBundleInspectionTests(unittest.TestCase):
             self.assertEqual(counts.text_assets, 1)
             self.assertEqual(counts.spine_assets, 1)
             self.assertEqual(counts.image_assets, 2)
+            self.assertEqual(counts.unparsed_script_objects, 2)
 
     def test_story_bundle_name_is_used_when_textasset_name_is_ambiguous(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
