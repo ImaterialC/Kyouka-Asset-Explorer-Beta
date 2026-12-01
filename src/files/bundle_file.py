@@ -29,6 +29,7 @@ def _sanitize_filename(name: str) -> str:
 class BundleFile(Extractable):
     __slots__ = (
         "_parent_path",
+        "_parent_bundle_name",
         "_base_dir",
         "_object",
         "_type",
@@ -47,6 +48,7 @@ class BundleFile(Extractable):
     def __init__(self, pcr_file: AssetBundle, obj: Any) -> None:
         self._base_dir: Path = getattr(pcr_file, "base_dir", Path("."))
         self._parent_path: Path = pcr_file.path.parent.parent
+        self._parent_bundle_name = str(getattr(pcr_file, "name", "") or "")
         self._object: Any = obj
         self._type: BundleType = BundleType(obj.type.name)
         self._data: Any = None
@@ -93,7 +95,9 @@ class BundleFile(Extractable):
     def is_storydata(self) -> bool:
         return (
             self.is_text
-            and classify_text_asset_name(self._resolved_asset_name())
+            and classify_text_asset_name(
+                self._resolved_asset_name(), self._parent_bundle_name
+            )
             == BundleContentProfile.STORY_ONLY.value
         )
 
