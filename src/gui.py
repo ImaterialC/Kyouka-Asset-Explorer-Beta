@@ -277,8 +277,9 @@ class KyoukaAssetExplorerApp:
             (
                 "2. CDN Manifest Browser",
                 "Load the latest manifest list and inspect its actual files. In the Inspect Manifest window, "
-                "double-click a .unity3d, .awb, or .usm entry to prepare that exact item in the Download tab. "
-                "The file type determines the correct filter field; no download starts until you preview and start it.",
+                "double-click a filename-unique .unity3d, .awb, or .usm entry to prepare the matching filter "
+                "in the Download tab. Duplicate displayed filenames are blocked because a filename filter "
+                "cannot distinguish their paths. No download starts until you preview and start it.",
             ),
             (
                 "3. Local Converter",
@@ -302,11 +303,14 @@ class KyoukaAssetExplorerApp:
             ),
             (
                 "7. Master DB Metadata",
-                "The master.db is not bundled with this repository. Check the local-file indicator and use "
-                "Check / Download Latest to validate it and compare the Robo Ninon database version. The site "
-                "link opens Robo Ninon's main page and broader resources. Search metadata rows; double-click "
-                "a row to find its DB-linked CDN candidates. In the candidate list, double-click one file or "
-                "choose Use as Download Target to prepare an exact Download-tab filter. Preview before downloading.",
+                "The canonical master.db is stored locally; this repository also contains a versioned database "
+                "snapshot that can be adopted offline. Check the status indicator and use Check / Download Latest "
+                "to validate the local file, recover a missing/corrupt one from a valid snapshot, and compare "
+                "against Robo Ninon. The site link opens Robo Ninon's broader resources. Double-click metadata "
+                "rows to search their linked CDN IDs, including nested skill/action IDs, voice-group keys, and "
+                "character-story homepage/My Page relations. The candidate list shows manifest-relative paths; "
+                "Download Selected CDN Files verifies each selection by path and hash. Filename-only handoff is "
+                "blocked when a displayed name is duplicated. Preview before downloading.",
             ),
             (
                 "8. Settings",
