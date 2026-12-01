@@ -2327,7 +2327,7 @@ class KyoukaAssetExplorerApp:
                     self._set_master_db_status(
                         "Snapshot available",
                         "Active master.db is missing. Repository snapshot "
-                        f"{snapshots[0].name} is available but has not yet been validated. "
+                        f"{snapshots[0].name} is available but not yet validated. "
                         "Use Check / Download Latest to validate/adopt it and compare with Robo Ninon.",
                     )
                 else:
