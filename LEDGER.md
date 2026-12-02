@@ -977,3 +977,37 @@ The former GUI kept a large Activity/Log dock beneath the main notebook. Its tex
 - GUI regression tests cover action locking/state restoration, Cancel and Save Log exemptions, automatic Log selection for background jobs, and Log tab guidance. Preset tooltip/help wording is kept aligned with the visible Run Preset label.
 - Validate the exact PR head on Windows and Ubuntu CI. Automated/headless checks do not replace manual Windows UI review at normal and narrow window sizes, including all four screen corners for tooltips.
 - The main branch remains at application 1.0.17 until this change is merged. The application patch version is 1.0.18 on the UX branch and must merge together with README and this ledger update.
+
+
+---
+
+## 25. Download navigation, preset interaction, and selectable Master DB provider (application 1.0.18)
+
+### Download workspace and preset behavior
+
+- Download contains one continuous Targets & Filters workspace. Bundle Content and Download Options are groups in the right column, not separate notebook pages. Preview is a peer tab in the main notebook.
+- Target filters and filename exclusions remain pre-download filters. Bundle Content selection is separate because a .unity3d file is a container: its contents can only be inspected after the containing file is available locally. Strict cache-only is the opt-in exception that may skip unindexed bundles before download; it can miss new bundles and is disabled by default.
+- The RegEx checkbox replaces Literal Search. It is checked by default and applies regex semantics to Manifest, AssetBundle, and File filters. Unchecking it switches those fields to literal matching. Except remains a comma-separated, case-insensitive literal filename exclusion.
+- Ordinary Quick Target Presets are applied by double-click. The app verifies the selected preset against the current TruthVersion and fills the resolved filters only. It does not open Preview or start a download. Users explicitly press Preview Targets and Start Download.
+- The old Apply Filters and Run Preset buttons are removed. The compact preset action row has Save Preset, Delete Preset, and Run Delta Update. Run Delta Update is enabled only for the built-in Delta preset or a saved Delta recipe because Delta is a live snapshot comparison rather than a static filter recipe.
+- A normal saved download recipe restores filters/options on double-click, then awaits the user's explicit Preview and Start Download actions.
+
+### Header status and interaction
+
+- TruthVersion lives in the header, not the progress footer. Its tooltip explains that it identifies the game data/CDN release and is distinct from the application version. Startup checks the current value; double-click the version label to run the previous Detect action manually. The redundant Detect button is removed.
+- Header tool indicators are named UnityPy, Audio codec, Video codec, and Master DB. Hover text describes UnityPy, vgmstream/vgmstream-cli (audio codec), and UsmToolkit (video codec); codec indicators remain clickable to open upstream projects.
+- Clicking the Master DB indicator checks the configured provider, validates the local SQLite file, and downloads/installs if missing or outdated. Its tooltip reports provider, local version/source/size, and the next action.
+- If the Master DB is absent, Metadata shows an explicit install notice and disables functions that depend on it. CDN discovery/download, manifests, local conversion, and local Unity inventory export remain available. Direct callback guards prevent disabled DB operations from being invoked accidentally.
+
+### Third-party Master DB ownership and provider settings
+
+- The Master DB is third-party content and is not bundled or committed. Git ignore rules cover the canonical runtime file and common versioned legacy snapshots.
+- Runtime settings add master_db_source and master_db_custom_url. The provider selector defaults to Robo Ninon and also supports a custom direct HTTPS URL. A custom endpoint must return the database file itself and expose useful HEAD metadata (for example a versioned filename, ETag, or Content-Length).
+- DatabaseUpdater.for_settings resolves the provider centrally. Dataminer metadata access, the GUI update indicator, and Delta Update use the saved choice. Switching provider is treated as a different source even when the reported version is identical.
+- Every downloaded/adopted candidate still passes the existing SQLite integrity and required-schema validation before it becomes active. Without a local Master DB, Metadata functions remain unavailable rather than pretending the bundled application contains an authoritative database.
+
+### Tests and release checks
+
+- GUI tests cover double-click applying filters rather than auto-downloading, main-level Preview navigation, and Metadata unavailable/available control states.
+- Updater tests cover the default Robo Ninon provider, direct HTTPS custom providers, rejection of empty/non-HTTPS URLs, and provider switching that triggers an update check.
+- CI on Windows and Ubuntu remains mandatory. Manual Windows checks must inspect the compact header row, Settings provider layout, narrow window sizes, and tooltip placement before merge.
