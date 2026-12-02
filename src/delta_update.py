@@ -11,6 +11,8 @@ from typing import Any, Iterable, Mapping
 from urllib.parse import quote
 
 from .metadata_asset_links import MetadataAssetMatch
+from .metadata_catalog import MetadataSearchResult
+from .translation_export import extract_translation_entries
 
 
 STATE_FILENAME = ".kyouka_delta_state.json"
@@ -126,6 +128,7 @@ class DeltaPlan:
     changed_count: int = 0
     removed_count: int = 0
     changed_master_records: int = 0
+    changed_master_items: list[ChangedMasterRecord] = field(default_factory=list)
     pending_targets: list[ManifestTarget] = field(default_factory=list)
     unit_candidate_count: int = 0
     event_candidate_count: int = 0
@@ -319,6 +322,140 @@ def diff_master_record_snapshots(
                     )
                 )
     return changed
+
+
+def export_changed_master_translation_entries(
+    database_path: Path | str,
+    records: Iterable[ChangedMasterRecord],
+    destination: Path | str,
+) -> tuple[int, Path | None]:
+    """Export only changed/new Master DB rows as provenance-preserving translation JSON."""
+    path = Path(database_path)
+    if not path.is_file():
+        return 0, None
+    try:
+        connection = _readonly_connection(path)
+    except sqlite3.Error:
+        return 0, None
+
+    entries: list[dict[str, Any]] = []
+    seen_entries: set[str] = set()
+    try:
+        tables = {
+            str(row[0])
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+            )
+        }
+        for record in records:
+            if record.table not in tables:
+                continue
+            quoted_table = record.table.replace('"', '""')
+            info = list(connection.execute(f'PRAGMA table_info("{quoted_table}")'))
+            columns = [str(row[1]) for row in info]
+            primary_columns = [
+                str(row[1])
+                for row in sorted(info, key=lambda row: int(row[5] or 0))
+                if int(row[5] or 0) > 0
+            ]
+            row: tuple[Any, ...] | None = None
+            key_values: list[Any] = []
+            if primary_columns:
+                try:
+                    decoded_key = json.loads(record.row_key)
+                except (json.JSONDecodeError, TypeError):
+                    decoded_key = None
+                if isinstance(decoded_key, list) and len(decoded_key) == len(primary_columns):
+                    key_values = decoded_key
+                    clauses = " AND ".join(
+                        f'"{column.replace(chr(34), chr(34) * 2)}" = ?'
+                        for column in primary_columns
+                    )
+                    row = connection.execute(
+                        f'SELECT * FROM "{quoted_table}" WHERE {clauses} LIMIT 1',
+                        tuple(key_values),
+                    ).fetchone()
+            elif record.row_key.startswith("row:"):
+                expected_hash = record.row_key.split(":", 2)[1]
+                cursor = connection.execute(f'SELECT * FROM "{quoted_table}" LIMIT ?', (MAX_MASTER_ROWS_PER_TABLE,))
+                for candidate in cursor:
+                    values = {
+                        name: candidate[index]
+                        for index, name in enumerate(columns)
+                    }
+                    serialized = json.dumps(
+                        values,
+                        ensure_ascii=False,
+                        sort_keys=True,
+                        default=str,
+                        separators=(",", ":"),
+                    )
+                    digest = hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+                    if digest == expected_hash:
+                        row = candidate
+                        break
+
+            if row is None:
+                continue
+            values = {
+                name: row[index]
+                for index, name in enumerate(columns)
+            }
+            if primary_columns:
+                record_key = ";".join(
+                    f"{name}={values.get(name)}"
+                    for name in primary_columns
+                )
+            else:
+                record_key = record.row_key
+            title = next(
+                (
+                    str(values[name])
+                    for name in ("title", "unit_name", "name", "description", "comment")
+                    if values.get(name) not in (None, "")
+                ),
+                record.table,
+            )
+            result = MetadataSearchResult(
+                table_name=record.table,
+                key=record_key,
+                title=title,
+                preview="",
+                values=values,
+            )
+            for entry in extract_translation_entries((result,)):
+                if entry["entry_id"] in seen_entries:
+                    continue
+                seen_entries.add(entry["entry_id"])
+                entries.append(entry)
+    except sqlite3.Error:
+        return 0, None
+    finally:
+        connection.close()
+
+    if not entries:
+        return 0, None
+    output_path = Path(destination)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = output_path.with_name(output_path.name + ".tmp")
+    try:
+        temporary.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "source": "Master DB delta",
+                    "entry_count": len(entries),
+                    "entries": entries,
+                },
+                ensure_ascii=False,
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        temporary.replace(output_path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return len(entries), output_path
 
 
 def _scope_ids(records: Iterable[ChangedMasterRecord]) -> dict[str, list[tuple[str, str]]]:
@@ -598,6 +735,7 @@ def prepare_delta_plan(
         changed_count=len(manifest_diff.changed),
         removed_count=len(manifest_diff.removed),
         changed_master_records=len(changed_master),
+        changed_master_items=changed_master,
         pending_targets=pending_targets,
         unit_candidate_count=sum("unit" in item.tags for item in pending_targets),
         event_candidate_count=sum("event" in item.tags for item in pending_targets),
@@ -660,6 +798,7 @@ __all__ = [
     "diff_manifest_targets",
     "diff_master_record_snapshots",
     "discover_cached_manifest_versions",
+    "export_changed_master_translation_entries",
     "prepare_delta_plan",
     "resolve_delta_targets",
 ]
