@@ -1,11 +1,19 @@
 from __future__ import annotations
 
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from src.asset_bundle import AssetBundle
+from src.asset_inventory import (
+    AssetInventory,
+    INVENTORY_FILENAME,
+    UNITY_TEXT_SCAN_VERSION,
+    UnityObjectRecord,
+    UnityTextField,
+)
 from src.bundle_content_index import (
     BundleContentIndex,
     BundleContentProfile,
@@ -26,6 +34,36 @@ class FakeDownloader:
 
 
 class DataminerContentPreviewTests(unittest.TestCase):
+    def _seed_stale_inventory(
+        self,
+        root: Path,
+        bundle: AssetBundle,
+    ) -> AssetInventory:
+        inventory = AssetInventory(root / INVENTORY_FILENAME)
+        inventory.index_bundle(
+            truth_version=bundle.truth_version or 123456,
+            manifest_name=bundle.manifest_name,
+            raw_path=bundle.raw_path,
+            original_name=bundle.original_name,
+            content_hash=bundle.hash,
+            expected_size=bundle.size,
+            local_path=bundle.path,
+            objects=[
+                UnityObjectRecord(
+                    path_id=1,
+                    object_type="TextAsset",
+                    object_name="old_scanner_text",
+                    japanese_texts=(UnityTextField("m_Script", "古い文章"),),
+                )
+            ],
+        )
+        with sqlite3.connect(inventory.path) as connection:
+            connection.execute(
+                "UPDATE bundles SET text_scan_version = ? WHERE raw_path = ?",
+                (max(0, UNITY_TEXT_SCAN_VERSION - 1), bundle.raw_path),
+            )
+        return inventory
+
     def _build_manifest(self, root: Path) -> Manifest:
         return Manifest(
             "test_assetmanifest",
@@ -186,6 +224,163 @@ class DataminerContentPreviewTests(unittest.TestCase):
             )
             self.assertEqual(summary.content_scan_failures, 1)
             self.assertEqual(summary.content_filtered_bundles, 0)
+
+    def test_preview_reindexes_existing_bundle_after_text_scanner_upgrade(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            settings = RuntimeSettings(
+                output_dir=str(root),
+                asset_content_profile=BundleContentProfile.TEXT_AND_STORY.value,
+            )
+            manifest = self._build_manifest(root)
+            bundle = AssetBundle(
+                "a/text_bundle.unity3d",
+                "text-hash",
+                100,
+                base_dir=root,
+                manifest_name=manifest.name,
+                truth_version=123456,
+            )
+            bundle.path.parent.mkdir(parents=True, exist_ok=True)
+            bundle.path.write_bytes(b"x" * bundle.size)
+            inventory = self._seed_stale_inventory(root, bundle)
+
+            # The profile cache is current, so the preview must inspect only
+            # because the richer Unity text inventory's scanner version is stale.
+            content_index = BundleContentIndex(root / ".kyouka_bundle_index.json")
+            cached_summary = BundleContentSummary(text_assets=1)
+            content_index.store(
+                bundle.hash,
+                bundle.size,
+                bundle.raw_path,
+                bundle.name,
+                cached_summary,
+            )
+            content_index.save()
+
+            new_objects = [
+                UnityObjectRecord(
+                    path_id=2,
+                    object_type="TextAsset",
+                    object_name="new_scanner_text",
+                    japanese_texts=(UnityTextField("m_Script", "新しい文章"),),
+                )
+            ]
+            miner = Dataminer(version=123456, settings=settings)
+            with (
+                patch("src.dataminer.RobustDownloader", FakeDownloader),
+                patch("src.dataminer.HAS_UNITYPY", True),
+                patch.object(Dataminer, "get_manifests", return_value=[manifest]),
+                patch.object(Manifest, "get_files", return_value=[bundle]),
+                patch.object(
+                    AssetBundle,
+                    "inspect_bundle_details",
+                    return_value=(cached_summary, new_objects),
+                ) as inspect,
+            ):
+                preview = miner.preview_targets(
+                    manifest_filter="assetmanifest",
+                    settings=settings,
+                )
+
+            inspect.assert_called_once()
+            self.assertEqual(preview.bundles, [bundle])
+            self.assertEqual(preview.asset_inventory_indexed_bundles, 1)
+            self.assertTrue(
+                inventory.has_current_text_scan(
+                    truth_version=123456,
+                    manifest_name=manifest.name,
+                    raw_path=bundle.raw_path,
+                    content_hash=bundle.hash,
+                    expected_size=bundle.size,
+                )
+            )
+            self.assertEqual(inventory.search_japanese_text("古い文章"), [])
+            self.assertEqual(
+                [row["source_text"] for row in inventory.search_japanese_text("新しい文章")],
+                ["新しい文章"],
+            )
+
+    def test_content_pipeline_reindexes_existing_bundle_after_text_scanner_upgrade(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            settings = RuntimeSettings(
+                output_dir=str(root),
+                asset_content_profile=BundleContentProfile.TEXT_AND_STORY.value,
+                enable_convert=False,
+                max_workers=1,
+            )
+            manifest = self._build_manifest(root)
+            bundle = AssetBundle(
+                "a/text_bundle.unity3d",
+                "text-hash",
+                100,
+                base_dir=root,
+                manifest_name=manifest.name,
+                truth_version=123456,
+            )
+            bundle.path.parent.mkdir(parents=True, exist_ok=True)
+            bundle.path.write_bytes(b"x" * bundle.size)
+            inventory = self._seed_stale_inventory(root, bundle)
+
+            content_index = BundleContentIndex(root / ".kyouka_bundle_index.json")
+            cached_summary = BundleContentSummary(text_assets=1)
+            content_index.store(
+                bundle.hash,
+                bundle.size,
+                bundle.raw_path,
+                bundle.name,
+                cached_summary,
+            )
+            content_index.save()
+
+            new_objects = [
+                UnityObjectRecord(
+                    path_id=3,
+                    object_type="TextAsset",
+                    object_name="pipeline_new_text",
+                    japanese_texts=(UnityTextField("m_Script", "更新後の文章"),),
+                )
+            ]
+
+            def fake_worker_results(_worker, jobs, **_kwargs):
+                for index, _job in enumerate(jobs):
+                    yield index, (cached_summary, new_objects), None
+
+            miner = Dataminer(version=123456, settings=settings)
+            with (
+                patch("src.dataminer.RobustDownloader", FakeDownloader),
+                patch.object(AssetBundle, "download", return_value="skipped"),
+                patch("src.dataminer._iter_worker_results", side_effect=fake_worker_results),
+                patch.object(Dataminer, "_save_failed_records"),
+            ):
+                summary = miner._run_pipeline(
+                    bundles=[bundle],
+                    sounds=[],
+                    movies=[],
+                    file_filter="",
+                    literal=False,
+                    settings=settings,
+                    workers=1,
+                    content_profile=BundleContentProfile.TEXT_AND_STORY.value,
+                )
+
+            self.assertEqual(summary.asset_inventory_indexed_bundles, 1)
+            self.assertEqual(summary.asset_inventory_indexed_objects, 1)
+            self.assertTrue(
+                inventory.has_current_text_scan(
+                    truth_version=123456,
+                    manifest_name=manifest.name,
+                    raw_path=bundle.raw_path,
+                    content_hash=bundle.hash,
+                    expected_size=bundle.size,
+                )
+            )
+            self.assertEqual(inventory.search_japanese_text("古い文章"), [])
+            self.assertEqual(
+                [row["source_text"] for row in inventory.search_japanese_text("更新後の文章")],
+                ["更新後の文章"],
+            )
 
     def test_first_use_preview_queues_unknown_bundles_for_one_time_scan(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
