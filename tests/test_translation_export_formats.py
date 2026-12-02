@@ -21,7 +21,7 @@ class TranslationTableExportTests(unittest.TestCase):
             "record_key": "id=12;unit_id=100101",
             "record_title": "ヒヨリ",
             "field_path": "description",
-            "source_text": '「こんにちは、世界」\\n次の行です。',
+            "source_text": '「こんにちは、世界」\n次の行です。',
             "translation": "",
             "context": {
                 "unit_id": 100101,
@@ -48,11 +48,11 @@ class TranslationTableExportTests(unittest.TestCase):
 
     def test_tsv_round_trip_handles_tabs_and_embedded_newlines(self) -> None:
         entry = self._entry()
-        entry["source_text"] = "一行目\\n二行目\\t補足"
+        entry["source_text"] = "一行目\n二行目\t補足"
         stream = io.StringIO(newline="")
 
-        count = write_translation_entries_table([entry], stream, delimiter="\\t")
-        rows = list(csv.DictReader(io.StringIO(stream.getvalue(), newline=""), delimiter="\\t"))
+        count = write_translation_entries_table([entry], stream, delimiter="\t")
+        rows = list(csv.DictReader(io.StringIO(stream.getvalue(), newline=""), delimiter="\t"))
 
         self.assertEqual(count, 1)
         self.assertEqual(rows[0]["source_text"], entry["source_text"])
