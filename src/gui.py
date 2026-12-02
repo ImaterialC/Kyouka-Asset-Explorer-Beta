@@ -690,8 +690,30 @@ class KyoukaAssetExplorerApp:
         help_menu.add_command(label="Project Repository", command=self._open_project_repository)
         help_menu.add_command(label="Report an Issue", command=self._open_issue_tracker)
         menubar.add_cascade(label="Help", menu=help_menu)
+        self.help_menu = help_menu
+        self._help_menu_tooltip = HoverTooltip(
+            help_menu, self._help_menu_tooltip_text, delay_ms=180
+        )
         self.root.configure(menu=menubar)
         self.root.bind("<F1>", lambda _event: self._show_help())
+
+    def _help_menu_tooltip_text(self, event: Any) -> str:
+        """Explain each Help-menu command when the user hovers over its row."""
+        try:
+            index = self.help_menu.index(f"@{event.x},{event.y}")
+            if self.help_menu.type(index) != "command":
+                return ""
+            label = str(self.help_menu.entrycget(index, "label") or "")
+        except (tk.TclError, AttributeError, TypeError, ValueError):
+            return ""
+        descriptions = {
+            "Quick Guide": "Open the beginner guide covering Delta Update, Quick Target Presets, download filters, conversion, metadata, and the main workflows. You can also press F1.",
+            "About Kyouka Asset Explorer": "Show the application version, project identity, credits, and project links.",
+            "Support the Author...": "Open the optional support dialog. This does not unlock or change application features.",
+            "Project Repository": "Open the public GitHub repository containing source code, releases, documentation, and development history.",
+            "Report an Issue": "Open the GitHub issue tracker to report a reproducible bug or request a feature. Include steps, expected behavior, actual behavior, and relevant logs.",
+        }
+        return descriptions.get(label, "")
 
     @staticmethod
     def _open_external_url(url: str) -> None:
