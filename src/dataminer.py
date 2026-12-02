@@ -200,6 +200,7 @@ def _failed_record_for_target(
         "kind": kind,
         "raw_path": raw_path,
         "hash": item.hash,
+        "content_md5": item.content_md5,
         "size": item.size,
         "name": item.name,
         "file_filter": file_filter,
@@ -1690,6 +1691,7 @@ class Dataminer:
                 kind = str(record.get("kind", "") or "")
                 raw_path = str(record.get("raw_path", "") or "")
                 hash_ = str(record.get("hash", "") or "")
+                content_md5 = str(record.get("content_md5", "") or "")
                 try:
                     size = max(0, int(record.get("size", 0) or 0))
                 except (TypeError, ValueError):
@@ -1697,11 +1699,11 @@ class Dataminer:
                 if not raw_path:
                     _emit_log(callbacks, "warn", "[RETRY] A CDN download record has no raw path.")
                 elif kind == "asset_bundle":
-                    bundles.append(AssetBundle(raw_path, hash_, size, base_dir=base_dir))
+                    bundles.append(AssetBundle(raw_path, hash_, size, base_dir=base_dir, content_md5=content_md5))
                 elif kind == "sound":
-                    sounds.append(SoundFile(raw_path, hash_, size, base_dir=base_dir))
+                    sounds.append(SoundFile(raw_path, hash_, size, base_dir=base_dir, content_md5=content_md5))
                 elif kind == "movie":
-                    movies.append(MovieFile(raw_path, hash_, size, base_dir=base_dir))
+                    movies.append(MovieFile(raw_path, hash_, size, base_dir=base_dir, content_md5=content_md5))
                 else:
                     _emit_log(
                         callbacks,
@@ -1790,18 +1792,18 @@ class Dataminer:
 
                 if kind == "asset_bundle":
                     item: AssetBundle | SoundFile | MovieFile = AssetBundle(
-                        raw_path, hash_, size, base_dir=base_dir
+                        raw_path, hash_, size, base_dir=base_dir, content_md5=content_md5
                     )
                 elif kind == "sound":
-                    item = SoundFile(raw_path, hash_, size, base_dir=base_dir)
+                    item = SoundFile(raw_path, hash_, size, base_dir=base_dir, content_md5=content_md5)
                 else:
-                    item = MovieFile(raw_path, hash_, size, base_dir=base_dir)
+                    item = MovieFile(raw_path, hash_, size, base_dir=base_dir, content_md5=content_md5)
 
-                try:
-                    actual_size = item.path.stat().st_size if item.path.is_file() else 0
-                    raw_is_current = actual_size > 0 and (size <= 0 or actual_size == size)
-                except OSError:
-                    raw_is_current = False
+                raw_is_current = RobustDownloader.file_matches(
+                    item.path,
+                    expected_size=size,
+                    expected_md5=content_md5 or None,
+                )
 
                 if raw_is_current:
                     ready_targets.append((kind, item, record))
@@ -1825,16 +1827,17 @@ class Dataminer:
                     kind = str(record.get("kind", "") or "")
                     raw_path = str(record.get("raw_path") or record.get("local_path") or "")
                     hash_ = str(record.get("hash", "") or "")
+                    content_md5 = str(record.get("content_md5", "") or "")
                     try:
                         size = max(0, int(record.get("size", 0) or 0))
                     except (TypeError, ValueError):
                         size = 0
                     if kind == "asset_bundle":
-                        bundles.append(AssetBundle(raw_path, hash_, size, base_dir=base_dir))
+                        bundles.append(AssetBundle(raw_path, hash_, size, base_dir=base_dir, content_md5=content_md5))
                     elif kind == "sound":
-                        sounds.append(SoundFile(raw_path, hash_, size, base_dir=base_dir))
+                        sounds.append(SoundFile(raw_path, hash_, size, base_dir=base_dir, content_md5=content_md5))
                     elif kind == "movie":
-                        movies.append(MovieFile(raw_path, hash_, size, base_dir=base_dir))
+                        movies.append(MovieFile(raw_path, hash_, size, base_dir=base_dir, content_md5=content_md5))
 
                 if bundles or sounds or movies:
                     _emit_log(
@@ -2288,6 +2291,8 @@ class Dataminer:
                         raw_path=bundle.raw_path,
                         original_name=bundle.original_name,
                         content_hash=bundle.hash,
+                        content_md5=bundle.content_md5,
+                        cdn_pool_token=bundle.cdn_pool_token,
                         expected_size=bundle.size,
                         local_path=bundle.path,
                         objects=object_records,
@@ -2721,6 +2726,8 @@ class Dataminer:
                                 raw_path=item.raw_path,
                                 original_name=item.original_name,
                                 content_hash=item.hash,
+                                content_md5=item.content_md5,
+                                cdn_pool_token=item.cdn_pool_token,
                                 expected_size=item.size,
                                 local_path=item.path,
                                 objects=scan_result[1],
@@ -2969,6 +2976,7 @@ class Dataminer:
                     "kind": kind,
                     "raw_path": raw_path,
                     "hash": obj.hash,
+                    "content_md5": obj.content_md5,
                     "size": obj.size,
                     "name": obj.name,
                     "file_filter": file_filter,
