@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — AI Engineering Ledger
 
-**Ledger revision:** 1.0.32 (PR #39/#40/#45/#41/#44/#58/#59/#60/#61/#62/#63/#64 merged; PR #65 metadata raw-path correlation candidate; current main 1.0.31)  
+**Ledger revision:** 1.0.33 (PR #39/#40/#45/#41/#44/#58/#59/#60/#61/#62/#63/#64/#65 merged; PR #66 AWB subsong preservation candidate; current main 1.0.32)  
 **Repository:** ImaterialC/Kyouka-Asset-Explorer-Beta  
 **Project type:** Python desktop + CLI application  
 **Primary data target:** Japanese Princess Connect! Re:Dive  
@@ -509,7 +509,7 @@ Regression coverage: `tests/test_translation_export_formats.py` checks CSV/TSV r
 - **src/cysp2skel.py** builds a Spine skeleton buffer/file using CYSP data and Master DB Unit mappings/dependencies.
 - **src/glossary.py** explains Cygames asset prefixes/codenames and decodes common Story ID / Unit ID conventions.
 - **src/files/bundle_file.py** represents supported objects inside a Unity bundle and handles story/TextAsset/image extraction.
-- **src/files/sound_file.py** and **src/files/movie_file.py** wrap raw audio/video targets and optional conversion.
+- **src/files/sound_file.py** and **src/files/movie_file.py** wrap raw audio/video targets and optional conversion. AWB vgmstream subsongs must map to distinct WAV outputs; duplicate output destinations are rejected before any rename (Section 39).
 - Optional converter binaries are external dependencies and must be detected/configured, not assumed to exist.
 
 ---
@@ -699,6 +699,7 @@ Use this index to find the relevant historical discussion. Open the smallest rel
 | [#62](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/62) | Application 1.0.29: fail closed on malformed Delta state, continue exports when Master DB tables are retired, and refresh recent-key retention; merged at `597abfd` |
 | [#63](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/63) | Application 1.0.30: validate failed-task record size fields while preserving malformed queue files and legacy numeric-string sizes; merged at `9b03b1b` |
 | [#64](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/64) | Application 1.0.31: persist Unity object/text re-indexes when existing bundle rows use an older text-scanner version; merged at `efb2fca` |
+| [#65](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/65) | Application 1.0.32: preserve raw CDN path separately from local output path in Metadata ↔ Unity evidence; merged at `4ae32fa` |
 
 
 
@@ -1359,35 +1360,44 @@ The audit intentionally does not equate “not a direct entry point” with dead
 - Final PR #64 head `4e71f3213e9b920894c5ee4ea5dd0a8c93ac024f`; push run `46985617635` and pull_request run `46985710128` passed compile and full unit tests on Ubuntu and Windows.
 - PR #64 merged at `efb2fca7003c28b3065fbb4b17fe0a2584e3242a` as application version **1.0.31**. Post-merge main Python quality checks passed on Ubuntu and Windows (run `46986066508`).
 
-## 38. Separate raw CDN path from local output path in Metadata ↔ Unity evidence (PR #65; application 1.0.32 candidate)
+## 38. Separate raw CDN path from local output path in Metadata ↔ Unity evidence (PR #65 merged in application 1.0.32)
+
+- AssetBundle.path is transformed for local storage (for example, raw a/unit_100101.unity3d becomes local a/unit/assetbundle/unit_100101.unity3d), while the Unity inventory stores the original manifest-relative raw_path.
+- MetadataAssetMatch.path remains the local output-relative path used by download_cdn_assets(); new MetadataAssetMatch.raw_path carries the original CDN/manifest identity.
+- Candidate-to-inventory matching compares raw path, manifest name, and equal non-empty hash. It does not compare transformed local path against inventory raw path. Legacy candidate objects without raw_path retain a path fallback.
+- Raw path is carried through manifest search de-duplication, evidence-link rows, and selected inspection targets. The explicit downloader still resolves the exact local path and revalidates manifest, filename, size, and hash.
+- Regression tests verify separate local/raw path values, positive raw-path correlation, non-merging of different raw paths, and exact local download resolution.
+- Tests use synthetic metadata/inventory observations and a temporary AssetBundle object; real indexed game-bundle acceptance was not available during this audit.
+- Final PR #65 head c74478afc807023dc57c2e2745385b1e378f861a; push run 46986899058 and pull_request run 46987069269 passed compile and full unit tests on Ubuntu and Windows.
+- PR #65 merged at 4ae32fa817ed1a4a97c58714c398aca763a346fc as application version 1.0.32.
+
+## 39. Preserve distinct AWB subsong WAV outputs (PR #66; application 1.0.33 candidate)
 
 ### Confirmed defect
 
-- `iter_manifest_asset_matches()` exposes `AssetBundle.path`, which is transformed for local storage (for example, a CDN entry `a/unit_100101.unity3d` is stored at `a/unit/assetbundle/unit_100101.unity3d`).
-- The Unity inventory correctly stores the original manifest-relative `raw_path`.
-- `_candidate_matches_bundle()` compared the candidate local path with the inventory raw path. This prevented the same bundle from reaching `combined` or `identifier_and_object_match` even when manifest and non-empty hash were identical.
-- Fixing the mismatch by replacing the local path would be unsafe: `download_cdn_assets()` deliberately resolves the selected item by its local output-relative path, then validates the current manifest entry, size, and hash.
+- vgmstream emits multiple AWB subsongs using filenames such as voice;1.wav, voice;2.wav, and voice;3.wav.
+- The previous converter removed the semicolon suffix from every output, so all tracks targeted voice.wav. Later tracks silently overwrote earlier tracks, leaving incomplete converted audio while the raw AWB remained.
+- Skip mode checked only the base output and _1.wav, so a partially existing later subsong such as voice_2.wav could be missed and overwritten by a later non-overwrite run.
+- The prior source also filtered non-empty output files twice with identical code; the second filter had no effect.
 
 ### Candidate correction
 
-- Add `MetadataAssetMatch.raw_path` while preserving `MetadataAssetMatch.path` as the local output-relative path.
-- Capture raw path from the manifest-backed AssetBundle and preserve it through CDN query merging.
-- Match the candidate's raw path against the inventory's raw path, with backward-compatible fallback to `path` for legacy candidate objects that do not supply `raw_path`.
-- Keep the existing manifest-name and equal non-empty hash checks; blank or mismatched hashes must remain separate evidence.
-- Preserve raw path through evidence-link serialization and selected-bundle target construction. The target continues carrying the local path used by the exact download resolver.
-- Include raw path in manifest-match deduplication so distinct CDN identities are not collapsed solely because their local paths/hash appear alike.
+- Map vgmstream track 1 to voice.wav, track 2 to voice_1.wav, track 3 to voice_2.wav, and so on.
+- Parse only an ASCII numeric semicolon suffix of 1 or greater; leave non-subsong filenames unchanged.
+- Plan all source-to-target renames before moving files. If two generated files map to the same destination, raise before renaming any track.
+- In non-overwrite mode, detect any candidate output (semicolon output, numbered WAV, or base WAV) before invoking vgmstream. Explicit overwrite remains required to replace existing tracks.
+- Remove the duplicate non-empty output filter.
 
 ### Regression coverage
 
-- Manifest iterator returns both transformed local path and original raw CDN path.
-- Same manifest + same raw path + same non-empty hash combines exact Japanese text and CDN candidate evidence.
-- Different raw paths do not merge merely because the local path is the same.
-- Selected inspection target retains both local path and raw path.
-- The exact download resolver receives the selected local path and queues only the matching current manifest object; it still validates filename, size, and hash.
-- No real indexed game AssetBundle was provided in this audit; representative local-bundle acceptance remains an external validation boundary.
+- Mock vgmstream outputs three distinct voice;N.wav files with different byte contents and verify they survive as voice.wav, voice_1.wav, and voice_2.wav.
+- Simulate a direct voice.wav plus voice;1.wav collision; conversion must raise before renaming or overwriting either file.
+- Verify non-overwrite mode skips when only a later track output such as voice_2.wav exists.
+- Verify the raw .awb source remains unchanged.
+- Tests simulate vgmstream filenames and payloads; no real game AWB multi-subsong file was available for this audit.
 
 ### Validation boundary
 
-- Fresh branch `fix/metadata-unity-raw-path-identity` is based on current main `efb2fca7003c28b3065fbb4b17fe0a2584e3242a` (application 1.0.31).
-- Candidate application version is **1.0.32**. Exact-head Ubuntu and Windows push + pull_request workflows must pass after code, tests, and all documentation/version updates.
-- Original PR #50 targets stale main `70476bd...` and must be closed as superseded after fresh-main PR #65 is opened.
+- Fresh branch fix/awb-subsong-output-collisions is based on main 4ae32fa817ed1a4a97c58714c398aca763a346fc (application 1.0.32).
+- Candidate application version is 1.0.33. Exact-head Ubuntu and Windows push + pull_request workflows must pass after code, tests, version, and documentation updates.
+- Original PR #52 targets stale main 70476bd... and must be closed as superseded after fresh-main PR #66 is opened.
