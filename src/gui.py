@@ -609,8 +609,8 @@ class KyoukaAssetExplorerApp:
             "Use as Download Target": "Transfer the selected exact CDN entry into the Download tab as a target so you can preview and process it there.",
             "Copy Local Bundle Path": "Copy the local filesystem path of the selected Unity bundle to the clipboard.",
             "Browse...": "Open a file/folder picker for the setting shown beside this button. The chosen path is saved only after you press Save Settings.",
-            "Apply Filters": "Copy the selected Quick Target Preset or saved download recipe into the Download filters without starting a download. Use this to inspect or edit the resolved filter values before running them.",
-            "Run Preset": "Run the selected built-in shortcut or saved recipe. Kyouka verifies current live manifest matches, previews the exact targets and estimated size, and asks before downloading. Delta Update instead compares CDN and Master DB snapshots, applies the selected scope, exports changed Japanese DB entries, reviews the target breakdown, and asks for confirmation. This is different from Start Download, which runs the filter fields currently shown.",
+            "Double-click preset": "Copy the selected Quick Target Preset or saved download recipe into the Download filters without starting a download. Use this to inspect or edit the resolved filter values before running them.",
+            "Run Delta Update": "Run the selected built-in shortcut or saved recipe. Kyouka verifies current live manifest matches, previews the exact targets and estimated size, and asks before downloading. Delta Update instead compares CDN and Master DB snapshots, applies the selected scope, exports changed Japanese DB entries, reviews the target breakdown, and asks for confirmation. This is different from Start Download, which runs the filter fields currently shown.",
             "Save Current as Preset...": "Record the current Manifest/AssetBundle/File filters, exclusions, literal mode, content profile, existing-file handling, and per-type conversion options as a reusable user preset.",
             "Delete Saved Preset": "Delete only the selected user-saved recipe. Built-in shortcuts and Delta Update cannot be deleted.",
             "Include A/V": "Include new or changed audio (.awb) and video (.usm) manifest targets in Delta Update. They are downloaded as raw files only; this translation-focused Delta workflow does not convert them. This option is independent of the Unit/Event scope.",
@@ -846,9 +846,9 @@ class KyoukaAssetExplorerApp:
             (
                 "1. Download & Presets",
                 "The Download workspace is divided into Targets & Filters, Bundle Content, Download Options, and Preview. "
-                "Delta Update is the first Quick Target Preset. For normal shortcuts, double-click or click Run Preset: "
-                "the app verifies live manifests, previews the exact matching files and estimated size, then asks before downloading. "
-                "Apply Filters only prepares a shortcut so you can edit it first. "
+                "Delta Update is the first Quick Target Preset. For normal shortcuts, double-click or click Run Delta Update: "
+                "the app verifies live manifest matches and applies the filter values. Preview Targets and Start Download remain separate actions. "
+                "Double-click preset only prepares a shortcut so you can edit it first. "
                 "Save Current as Preset records your own filters, exclusions, literal/regex choice, content profile, download mode, and conversion options. "
                 "CDN Path in the preset list is reference information, not a download filter. "
                 "You can also edit Manifest Filter, AssetBundle Filter, and File Filter manually. "
@@ -5200,8 +5200,8 @@ class KyoukaAssetExplorerApp:
                 lbl.configure(text=f"{name}: Not Found", bg="#F7ECD3", fg=COLORS["warn"])
 
         _style_badge(self.badge_unity, "UnityPy", HAS_UNITYPY)
-        _style_badge(self.badge_vgm, "Audio(vgmstream)", vgm_ok)
-        _style_badge(self.badge_usm, "Video(UsmToolkit)", usm_ok)
+        _style_badge(self.badge_vgm, "Audio codec", vgm_ok)
+        _style_badge(self.badge_usm, "Video codec", usm_ok)
 
     def _open_vgmstream_repository(self) -> None:
         """Open the upstream vgmstream audio conversion repository."""
@@ -5248,7 +5248,7 @@ class KyoukaAssetExplorerApp:
             )
 
     def _preset_tooltip_text(self, event: Any) -> str:
-        """Explain the actual selected Delta, built-in shortcut, or saved recipe."""
+        """Explain whether a preset applies fixed filters or performs a Delta comparison."""
         row = self.preset_tree.identify_row(event.y)
         if not row:
             return ""
@@ -5263,25 +5263,24 @@ class KyoukaAssetExplorerApp:
                 "DELTA UPDATE · Compare the current CDN manifest snapshot and validated Master DB "
                 "against saved baselines. Added/hash-or-size-changed CDN targets and changed DB "
                 "translation rows are queued separately. Choose All, Event-linked, or Unit-linked; "
-                "optional audio/video raw files can be included. The first run may only establish "
-                "a baseline if no previous snapshot exists. Numeric path/ID matches are candidates, "
-                "not proof of ownership. Double-click or choose Run Preset to scan, review, and confirm."
+                "optional audio/video raw files can be included. A first run may only establish a baseline. "
+                "Delta is not a static filename filter: select it and click Run Delta Update to review changes "
+                "and confirm the operation."
             )
         if kind == "custom":
-            recipe_kind = preset.get("preset_kind", "download")
-            if recipe_kind == "delta":
+            if preset.get("preset_kind") == "delta":
                 return (
                     f"SAVED DELTA RECIPE · {preset['name']}\n"
                     f"Scope: {preset.get('delta_scope', 'all')} · "
                     f"Include audio/video: {bool(preset.get('delta_include_media', False))}\n\n"
-                    "Run Preset restores this Delta scope and compares the current CDN/Master DB "
-                    "snapshots. Unselected Event/Unit candidates remain queued."
+                    "Select this recipe and click Run Delta Update to restore its scope, compare the current "
+                    "CDN/Master DB snapshots, review changes, and confirm."
                 )
             return (
                 f"SAVED DOWNLOAD RECIPE · {preset['name']}\n\n"
                 f"{preset.get('desc', '')}\n\n"
-                "Run Preset restores the recorded filters, exclusions, content profile, "
-                "existing-file mode, and conversion choices, then previews exact targets for confirmation."
+                "Double-click to restore the saved filters, exclusions, content profile, existing-file mode, "
+                "and conversion choices. Then use Preview Targets and Start Download when ready."
             )
         status = getattr(self, "_preset_status_by_index", {}).get(
             int(row), "Not checked in this session."
@@ -5291,22 +5290,39 @@ class KyoukaAssetExplorerApp:
             f"CDN path (reference only): {preset.get('cdn', '')}\n\n"
             f"{preset.get('desc', '')}\n\n"
             f"Verification status: {status}\n\n"
-            "Run Preset verifies the current TruthVersion, previews exact manifest targets and "
-            "estimated size, then asks before downloading. Apply Filters prepares the selection for editing."
+            "Double-click to verify the current TruthVersion and apply the resolved filters only. "
+            "This does not preview or download. Use Preview Targets to inspect the exact targets."
         )
 
+
     def _on_preset_double_click(self, event: Any) -> str | None:
-        """Double-click a preset to execute the instant, preview-confirmed path."""
+        """Double-click a normal preset to verify/apply filters without starting a download."""
+        if getattr(self, "_busy", False):
+            return "break"
         row = self.preset_tree.identify_row(event.y)
         if not row:
             return None
         self.preset_tree.selection_set(row)
         self._on_preset_selected()
-        self._download_selected_preset()
+        entries = getattr(self, "_preset_entries", PRESETS)
+        try:
+            preset = entries[int(row)]
+        except (IndexError, ValueError):
+            return "break"
+        is_delta = preset.get("preset_type") == "delta" or (
+            preset.get("preset_type") == "custom" and preset.get("preset_kind") == "delta"
+        )
+        if is_delta:
+            self.preset_desc_var.set(
+                "Delta Update has no fixed filename filters. Choose scope and click Run Delta Update."
+            )
+            return "break"
+        self._apply_selected_quick_preset()
         return "break"
 
+
     def _on_preset_selected(self, _event: Any = None) -> None:
-        """Show the selected recipe and enable only actions relevant to its type."""
+        """Show selected preset guidance and enable only the action relevant to its type."""
         if getattr(self, "_busy", False):
             return
         selection = self.preset_tree.selection()
@@ -5323,62 +5339,55 @@ class KyoukaAssetExplorerApp:
             self.btn_delete_preset.configure(
                 state="normal" if kind == "custom" else "disabled"
             )
+        if hasattr(self, "btn_run_delta"):
+            self.btn_run_delta.configure(state="normal" if is_delta_recipe else "disabled")
+
         if kind == "delta":
             self.preset_desc_var.set(
-                "DELTA UPDATE · Compare actual CDN manifest content (added/hash/size changes) "
-                "and Master DB record changes. Select All, Event-linked or Unit-linked scope below, "
-                "then Run Preset. The first run may create a baseline."
+                "DELTA UPDATE · Compare live CDN manifest and Master DB changes. "
+                "Choose All, Event-linked, or Unit-linked scope, then click Run Delta Update. "
+                "The first run may establish a baseline."
             )
-            if hasattr(self, "btn_apply_preset"):
-                self.btn_apply_preset.configure(state="disabled")
-            if hasattr(self, "delta_scope_combo"):
-                self.delta_scope_combo.configure(state="readonly")
-            if hasattr(self, "delta_include_media_check"):
-                self.delta_include_media_check.configure(state="normal")
+            self.delta_scope_combo.configure(state="readonly")
+            self.delta_include_media_check.configure(state="normal")
         elif kind == "custom" and is_delta_recipe:
+            self.delta_scope_var.set({
+                "all": "All new / changed",
+                "event": "Event-linked only",
+                "unit": "Unit-linked only",
+            }.get(str(preset.get("delta_scope", "all")), "All new / changed"))
+            self.delta_include_media_var.set(bool(preset.get("delta_include_media", False)))
             self.preset_desc_var.set(
-                f"SAVED DELTA RECIPE · {preset['name']} · Restores All/Event/Unit scope and media inclusion. "
-                "Run Preset compares the current CDN and Master DB snapshots."
+                f"SAVED DELTA RECIPE · {preset['name']} · Scope and media inclusion restored. "
+                "Click Run Delta Update to compare, review, and confirm."
             )
-            if hasattr(self, "btn_apply_preset"):
-                self.btn_apply_preset.configure(state="disabled")
-            if hasattr(self, "delta_scope_combo"):
-                self.delta_scope_combo.configure(state="readonly")
-            if hasattr(self, "delta_include_media_check"):
-                self.delta_include_media_check.configure(state="normal")
+            self.delta_scope_combo.configure(state="readonly")
+            self.delta_include_media_check.configure(state="normal")
         elif kind == "custom":
             self.preset_desc_var.set(
-                f"SAVED RECIPE · {preset['name']} · Double-click or Run Preset restores "
-                "the saved filters, exclusions, content profile, download mode and conversion options."
+                f"SAVED RECIPE · {preset['name']} · Double-click to restore filters and processing options. "
+                "Preview Targets and Start Download remain separate actions."
             )
-            if hasattr(self, "btn_apply_preset"):
-                self.btn_apply_preset.configure(state="normal")
-            if hasattr(self, "delta_scope_combo"):
-                self.delta_scope_combo.configure(state="disabled")
-            if hasattr(self, "delta_include_media_check"):
-                self.delta_include_media_check.configure(state="disabled")
+            self.delta_scope_combo.configure(state="disabled")
+            self.delta_include_media_check.configure(state="disabled")
         else:
             self.preset_desc_var.set(
-                f"QUICK SHORTCUT · {preset['label']} · {preset.get('desc', '')} "
-                "Run Preset verifies live matches, previews exact targets and asks before downloading. "
-                "Apply Filters prepares it for editing. Hover for details."
+                f"QUICK SHORTCUT · {preset['label']} · Double-click verifies live matches and applies filters. "
+                "It does not preview or download. Hover for details."
             )
-            if hasattr(self, "btn_apply_preset"):
-                self.btn_apply_preset.configure(state="normal")
-            if hasattr(self, "delta_scope_combo"):
-                self.delta_scope_combo.configure(state="disabled")
-            if hasattr(self, "delta_include_media_check"):
-                self.delta_include_media_check.configure(state="disabled")
+            self.delta_scope_combo.configure(state="disabled")
+            self.delta_include_media_check.configure(state="disabled")
 
-    def _apply_selected_quick_preset(self, *, download_after_apply: bool = False) -> None:
-        """Resolve a built-in shortcut against live CDN manifests before applying filters."""
+
+    def _apply_selected_quick_preset(self) -> None:
+        """Verify a built-in shortcut against live CDN manifests, then apply filters only."""
         if getattr(self, "_busy", False):
             return
         selection = self.preset_tree.selection()
         if not selection:
             messagebox.showinfo(
                 "Select a Preset",
-                "Select a target preset first, then click Verify & Apply Preset.",
+                "Select an ordinary Quick Target Preset first, then double-click to apply its filters.",
             )
             return
 
@@ -5388,10 +5397,15 @@ class KyoukaAssetExplorerApp:
         if preset_type == "delta":
             self.preset_desc_var.set(
                 "Delta Update compares version snapshots and cannot be represented as fixed filename filters. "
-                "Choose Run Preset to run Delta Update."
+                "Choose Run Delta Update to compare snapshots and review changes."
             )
             return
         if preset_type == "custom":
+            if preset.get("preset_kind") == "delta":
+                self.preset_desc_var.set(
+                    "Saved Delta recipes do not contain static filters. Choose Run Delta Update."
+                )
+                return
             self._apply_saved_preset(preset)
             return
         if preset.get("manifest_filter") == "__CUSTOM__":
@@ -5474,9 +5488,6 @@ class KyoukaAssetExplorerApp:
                 f"{len(resolution.manifest_names)} exact manifest(s) and "
                 f"{targets:,} matching target(s).",
             )
-            if download_after_apply:
-                self._start_preview(confirm_download=True)
-
         def _error(exc: Exception) -> None:
             self._preset_status_by_index[preset_index] = (
                 f"Verification failed: {type(exc).__name__}"
@@ -5499,27 +5510,6 @@ class KyoukaAssetExplorerApp:
         self._run_in_background(_task, on_done=_done, on_error=_error)
 
 
-    def _download_selected_preset(self) -> None:
-        """Run a saved/built-in shortcut through verification, preview, and confirmation."""
-        if getattr(self, "_busy", False):
-            return
-        selection = self.preset_tree.selection()
-        if not selection:
-            messagebox.showinfo("Select a Preset", "Select Delta Update or a Quick Target Preset first.")
-            return
-        entries = getattr(self, "_preset_entries", PRESETS)
-        preset = entries[int(selection[0])]
-        kind = preset.get("preset_type", "builtin")
-        if kind == "delta":
-            self._start_delta_update()
-        elif kind == "custom":
-            self._apply_saved_preset(preset)
-            if preset.get("preset_kind") == "delta":
-                self._start_delta_update()
-            else:
-                self._start_preview(confirm_download=True)
-        else:
-            self._apply_selected_quick_preset(download_after_apply=True)
 
     def _apply_saved_preset(self, preset: dict[str, Any]) -> None:
         """Restore all user-recorded filters and download/conversion decisions."""
@@ -5571,7 +5561,7 @@ class KyoukaAssetExplorerApp:
         self.preset_desc_var.set(
             f"SAVED RECIPE APPLIED · {preset['name']} · The recorded filters and handling/conversion choices are active."
         )
-        self.stage_var.set(f"Saved preset '{preset['name']}' applied. Preview or choose Run Preset.")
+        self.stage_var.set(f"Saved preset '{preset['name']}' applied. Review with Preview Targets before downloading.")
         self._append_log("success", f"Restored saved user preset: {preset['name']}.")
 
     def _save_current_preset(self) -> None:
