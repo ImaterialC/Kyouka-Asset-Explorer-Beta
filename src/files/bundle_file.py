@@ -100,7 +100,7 @@ class BundleFile(Extractable):
                     # node; retain a compatibility fallback to the full reader.
                     raw_name = None
 
-            if raw_name is None:
+            if not raw_name:
                 data = self.data
                 raw_name = getattr(data, "m_Name", None) if data is not None else None
 
