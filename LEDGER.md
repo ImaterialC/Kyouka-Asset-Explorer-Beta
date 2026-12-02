@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — AI Engineering Ledger
 
-**Ledger revision:** 1.0.19 (UX branch based on application 1.0.17)  
+**Ledger revision:** 1.0.19 (PR #38 merged; PR #39 and #40 are unreleased work based on main 1.0.19)  
 **Repository:** ImaterialC/Kyouka-Asset-Explorer-Beta  
 **Project type:** Python desktop + CLI application  
 **Primary data target:** Japanese Princess Connect! Re:Dive  
@@ -8,7 +8,7 @@
 
 This document is the detailed engineering reference for AI agents, maintainers, researchers, and developers who want to understand, reuse, extract, clone, or independently reimplement parts of Kyouka Asset Explorer. It records architecture, data relationships, APIs, tests, evidence rules, known behavior, and historical decisions. It is intentionally more detailed than README.md. Document ownership is split: start at AI_INDEX.md; user intent lives in PROJECT_BRIEF.md; concise feature state lives in IMPLEMENTATION_STATUS.md; current research evidence lives in RESEARCH_NOTES.md; and proposed work lives in ROADMAP.md. Do not duplicate those documents here.
 
-### Current engineering snapshot (main 1.0.17 — PR #33–#36 merged; PR #38 contains unreleased UX work)
+### Current engineering snapshot (main 1.0.19 — PR #38 merged; PR #39 and #40 are unreleased work)
 
 - Previous main application release: **1.0.13**, PR [#27](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/27), merged at `c4a0a9158a4152f59cffc445c138d66642236edb`.
 - Master DB category corpus export is implemented for Homescreen, Unit Skills, Guildhouse chirps, and Monster descriptions; see Section 10 and PR #23.
@@ -17,7 +17,7 @@ This document is the detailed engineering reference for AI agents, maintainers, 
 - Download and conversion are separate stages. Raw files remain on disk when conversion is unavailable or fails.
 - **Merged reliability baseline (PR #24):** bounded in-flight download futures; persistent download/conversion failure records; exact filter/profile retention; per-item two-decimal GUI progress; bounded GUI update/log retention.
 - **Merged in PR #25 (application 1.0.11):** `retry_failed()` routes download failures through the downloader, while conversion failures reuse an existing raw file and run conversion only. A missing or manifest-size-mismatched raw file falls back to CDN recovery using size-verifying `DownloadMode.SKIP`, so `SKIP_ANY` cannot accept stale non-empty data. Manual conversion retry enables the master conversion switch but respects per-type toggles. Failed and unprocessed records remain queued.
-- The current `main` application version is **1.0.17**, released by PR [#35](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/35) (merge commit `deeed697ebac86f86a3eb664e3d057f4e1233367`). PR #33 added AssetBundle content-MD5 verification; PR #34 consolidated documentation continuity; PR #35 added the initial read-only Parser Validation Lab. The exact PR #35 head `9c5e56d48f4ab8785d1fa58d2830c075cf66c669` passed Windows and Ubuntu CI with 272 tests per platform. The exact post-merge `main` commit `deeed697ebac86f86a3eb664e3d057f4e1233367` also passed run [46860019039](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46860019039) with 272 tests on Windows and 272 on Ubuntu. Real-file Parser Lab compatibility remains unverified until tested with an actual supplied game sample.
+- The current `main` application version is **1.0.19**, released by merged PR [#38](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/38). PR #38 is part of the shipped baseline; its UX work is not an unreleased branch-only change. PR #39 and PR #40 are still open drafts and must not be described as merged or released. The exact live version remains authoritative in `src/__init__.py`.
 
 
 ---
