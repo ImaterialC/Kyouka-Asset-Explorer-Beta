@@ -4,15 +4,15 @@ Last verified: 2026-12-03 (Asia/Jakarta)
 Repository: https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta
 Source of truth: current main, source/tests, live PR heads, exact-head Actions, and AGENTS.md. Reports and this file are navigation aids, not implementation proof.
 
-> CURRENT MAIN: 4ae32fa817ed1a4a97c58714c398aca763a346fc — application 1.0.32 (PR #65 merged).
-> Latest merged fix: PR #65 — preserve raw CDN path separately from local output path in Metadata ↔ Unity evidence.
-> Current candidate: PR #66 — preserve distinct AWB subsong WAV outputs; candidate 1.0.33.
+> CURRENT MAIN: 6e418c36947a4747b0f2c531020600cbe291761f — application 1.0.33 (PR #66 merged).
+> Latest merged fix: PR #66 — preserve distinct AWB subsong WAV outputs and reject destination collisions.
+> Current candidate: PR #67 — reliable GUI control-event delivery and resilient Tk polling; candidate 1.0.34.
 
 ## 1. Mandatory restart
 
 1. Read AGENTS.md, then AI_INDEX.md.
 2. Read this handoff and LEDGER.md Section 16.
-3. Read Ledger Sections 8–9 and 33–39 for inventory, metadata evidence, retry, Delta, and audio conversion.
+3. Read Ledger Sections 8–9 and 33–40 for inventory, metadata evidence, retry, Delta, audio conversion, and GUI queue reliability.
 4. Read relevant IMPLEMENTATION_STATUS.md rows and inspect their source/test pointers.
 5. Re-query live main, PR heads/bases, reviews, and exact-head CI before every merge.
 
@@ -33,35 +33,33 @@ Source of truth: current main, source/tests, live PR heads, exact-head Actions, 
 | #63 | 1.0.30 | Failed-task record size-field validation | 9b03b1be792fb3594603b7e36828eb299ca657d8 |
 | #64 | 1.0.31 | Persist Unity inventory re-indexes after scanner upgrades | efb2fca7003c28b3065fbb4b17fe0a2584e3242a |
 | #65 | 1.0.32 | Separate raw CDN path from local output path in Metadata ↔ Unity evidence | 4ae32fa817ed1a4a97c58714c398aca763a346fc |
+| #66 | 1.0.33 | Preserve distinct AWB subsong WAV outputs and reject destination collisions | 6e418c36947a4747b0f2c531020600cbe291761f |
 
-Every merged PR, including docs-only, increments patch exactly one. Next PR may use 1.0.33 only while main remains 1.0.32. Update src/__init__.py, README version header, and Ledger preamble in the same PR. Recalculate from live main before every merge. Never edit main directly.
+Every merged PR, including docs-only, increments patch exactly one. Next PR may use 1.0.34 only while main remains 1.0.33. Update src/__init__.py, README version header, and Ledger preamble in the same PR. Recalculate from live main before every merge. Never edit main directly.
 
-## 3. Active candidate — PR #66
+## 3. Active candidate — PR #67
 
-Branch: fix/awb-subsong-output-collisions
-Base: main 4ae32fa817ed1a4a97c58714c398aca763a346fc
-Candidate version: 1.0.33.
+Branch: fix/gui-control-event-queue-current-main
+Base: main 6e418c36947a4747b0f2c531020600cbe291761f
+Candidate version: 1.0.34.
 
 Confirmed defect:
-- vgmstream emits AWB subsongs as voice;1.wav, voice;2.wav, voice;3.wav, etc.
-- Current code removed the semicolon suffix from every output, causing all tracks to target voice.wav; later tracks overwrote earlier tracks.
-- Skip mode checked only voice.wav and voice_1.wav, so a partial higher subsong such as voice_2.wav could be missed.
+- The GUI sent log/stage/progress and control events (done/error/version) through one bounded activity queue with maxsize 5000. Under backpressure, producers discarded the oldest event regardless of kind, so a completion or error could be evicted.
+- _drain_queue() scheduled its next Tk poll only after processing. An exception from an event callback could prevent root.after(), stopping future queue polling for the GUI session.
 
 Candidate fix:
-- Track 1 -> voice.wav; track 2 -> voice_1.wav; track 3 -> voice_2.wav.
-- Precompute all destinations and reject collisions before moving any output.
-- Non-overwrite mode checks all known semicolon, numbered, and base output patterns.
-- Raw AWB remains unchanged.
-- Regression tests cover three distinct subsong payloads, an explicit target collision, and Skip with only a later-numbered output.
+- Keep activity events in the bounded lossy queue; send done/error/version to a separate queue.SimpleQueue.
+- Drain activity first and control events last so the final completion/error state is applied after stale progress.
+- Handle each event separately and move root.after(60, _drain_queue) into finally.
+- Add headless regression tests for activity queue saturation, control event ordering, and callback exception recovery.
 
-Tests mock vgmstream output and do not use a real game AWB multi-subsong sample. Real-file acceptance remains a separate validation boundary.
+Boundary: automated tests are headless. Manual Windows GUI acceptance for real task success, failure, and cancellation is still required and must not be described as complete.
 
 ## 4. Open backlog snapshot
 
 | PR / area | Remaining work |
 |---|---|
-| #43 GUI control queue | Rebase old branch; exact-head CI and manual GUI completion/error/cancel/shutdown tests |
-| #46 Story parser | Rebase; verify command semantics and zero-argument cases using real Story samples |
+| #46 Story parser | Rebase old branch; verify command semantics and zero-argument cases using real Story samples |
 | #47 Image format/config paths | Rebase; compatibility tests for old settings and Windows |
 | #48 CSV/TSV formula injection | Rebase; exact-head CI and inspect exports with dangerous cell prefixes |
 | #49 Master DB HTTPS redirect/download | Keep blocked until redirects cannot reach private/loopback/link-local networks and unknown-size cap policy is defined |
@@ -69,7 +67,7 @@ Tests mock vgmstream output and do not use a real game AWB multi-subsong sample.
 | #56 CYSP parser bounds | Rebase; real game CYSP extraction and target viewer/runtime validation |
 | #57 Windows output paths | Rebase after #55; manually check reserved filenames in GUI and CLI |
 
-Original PR #52 targets stale main 70476bd... and is superseded by fresh-main PR #66; close it after #66 is opened. Original PR #50 was superseded by merged #65. Original PR #51 was superseded by merged #64. Old #42/#54/#53 were closed after #60/#61/#62 merged.
+Original PR #43 targets stale main 70476bd... and is superseded by fresh-main PR #67; close it after #67 is opened. Original #52 was superseded by merged #66. Original #50/#51 were superseded by merged #65/#64. Old #42/#54/#53 were closed after #60/#61/#62 merged.
 
 ## 5. Current verified fixes in main
 
@@ -83,10 +81,11 @@ Original PR #52 targets stale main 70476bd... and is superseded by fresh-main PR
 - #62: malformed Delta state fails closed, retired Master tables do not abort unrelated exports, and recent changes move to the retention tail.
 - #64: preview and content-profile pipeline persist re-indexed Unity inventory when text scanner version is stale.
 - #65: Metadata ↔ Unity evidence compares raw CDN path identity while selected downloads still use the exact local output path.
+- #66: vgmstream subsongs map to unique WAV paths; collisions fail before rename and Skip detects later-numbered partial tracks. Real AWB acceptance is still outstanding.
 
 ## 6. Residual risks and acceptance boundaries
 
-- AWB subsong logic is unit-tested against simulated vgmstream output; use a representative multi-subsong game AWB for final acceptance.
+- PR #67 manual Windows GUI acceptance is still outstanding.
 - #49 redirect SSRF: private/loopback/link-local destinations and DNS rebinding still require a robust policy.
 - Unknown-size downloads have no absolute cap; measure legitimate AssetBundle and Master DB sizes before choosing one.
 - Story command semantics need real game fixtures.
@@ -100,8 +99,9 @@ Original PR #52 targets stale main 70476bd... and is superseded by fresh-main PR
 
 - [ ] Branch is based on current main and has no commits behind.
 - [ ] Full diff checked for accidental rollback of merged fixes.
-- [ ] Regression tests cover distinct subsong contents, output collisions, and Skip behavior.
+- [ ] Regression tests cover queue saturation, final-state ordering, and callback failure.
 - [ ] Exact final-head Ubuntu and Windows push + pull_request workflows all pass.
+- [ ] Manual Windows GUI acceptance is performed or explicitly retained as a documented residual limitation.
 - [ ] Version, README, Ledger preamble, implementation status, and handoff agree.
 - [ ] Main SHA/version and post-merge CI are rechecked after merge.
 
