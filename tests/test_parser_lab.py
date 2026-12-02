@@ -270,7 +270,7 @@ class ParserLabTests(unittest.TestCase):
             invalid = FakeUnityObject(
                 "TextAsset",
                 "invalid_text",
-                script=b"invalid utf8: \\xff",
+                script=b"invalid utf8: \xff",
                 path_id=91,
             )
             unitypy, _env = self._fake_unity([invalid])
@@ -295,7 +295,7 @@ class ParserLabTests(unittest.TestCase):
             with patch("src.parser_lab._get_unitypy", return_value=unitypy):
                 report = run_parser_lab(path)
 
-            self.assertEqual(report.outcome, "partial")
+            self.assertEqual(report.outcome, "complete")
             payload = next(
                 stage for stage in report.stages if stage.name == "object_payload_read"
             )
