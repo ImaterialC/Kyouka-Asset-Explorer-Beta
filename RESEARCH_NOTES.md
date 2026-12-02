@@ -113,16 +113,16 @@ The observed offset alignment is consistent with the modern UnityFS block-info p
 
 The manifest files in that commit contain these entries:
 
-| Manifest | Path | Manifest hash used by downloader | Expected size | Observation |
-| :--- | :--- | :--- | ---: | :--- |
-| `masterdata_assetmanifest` | `a/masterdata_master_0003.cdb` | `09a0933e0a0055cd` | 30,409,188 bytes | Current CDN master-data CDB candidate |
-| `masterdata_assetmanifest` | `a/masterdata_master_0004.cdb` | `857a740bd1113507` | 112,844,800 bytes | Second current CDN master-data CDB candidate |
-| `masterdata_assetmanifest` | `a/masterdata_master_0004.cdb.sig` | `30abb23d2457dca9` | 256 bytes | Companion `.sig` entry; its exact role is not verified |
-| `consttext2_assetmanifest` | `a/consttext_consttext.unity3d` | `eb262277b5d1cfc7` | 197,638 bytes | Current Unity bundle candidate; internal content not inspected |
-| `unit2_assetmanifest` | `a/unit_chara_serif_100101.unity3d` and suffix variants `_01`–`_05` | See source manifest | 12,749–22,169 bytes per entry | Unit/serif-named candidates; payload not inspected |
-| `icon2_assetmanifest` | `a/icon_icon_skill_1001.unity3d` | `6219ec695245275b` | 8,626 bytes | Skill icon candidate, not proof of skill description text |
-| `room2_assetmanifest` | `room_emotion_icon_*`, `room_mixspine_*`, room Spine/animation families | See source manifest | Varies | Visual/animation-named candidates; payload not inspected |
-| `storydata2_assetmanifest` | `a/storydata_1236001.unity3d` | `27a21112a1a97372` | 19,623 bytes | Exact expected-size match for supplied `1236001.unity3d` sample |
+| Manifest | Path | Content MD5 (field 2) | CDN pool token (field 3) | Expected size | Observation |
+| :--- | :--- | :--- | :--- | ---: | :--- |
+| `masterdata_assetmanifest` | `a/masterdata_master_0003.cdb` | `70030f0182609d42e5ed6981a2003c7c` | `09a0933e0a0055cd` | 30,409,188 bytes | Current JP Master Data CDB candidate |
+| `masterdata_assetmanifest` | `a/masterdata_master_0004.cdb` | `cb9938046b2f08303502fe1a3f177168` | `857a740bd1113507` | 112,844,800 bytes | Second current JP Master Data CDB candidate |
+| `masterdata_assetmanifest` | `a/masterdata_master_0004.cdb.sig` | `3b049863334904e9cc6bfe7998eb768b` | `30abb23d2457dca9` | 256 bytes | Companion `.sig` entry; exact role is not verified |
+| `consttext2_assetmanifest` | `a/consttext_consttext.unity3d` | `b4677e46e708872ed9f22d3033289fd8` | `eb262277b5d1cfc7` | 197,638 bytes | Current Unity bundle candidate; internal content not inspected |
+| `unit2_assetmanifest` | `a/unit_chara_serif_100101.unity3d` | `961f33bb4792b88c1a08f6508d292e66` | `c39b0efedb5e9f7f` | 12,749 bytes | Unit/serif-named candidate; payload not inspected |
+| `icon2_assetmanifest` | `a/icon_icon_skill_1001.unity3d` | `4aedc6fc74466977ef53ce20084c3e3e` | `6219ec695245275b` | 8,626 bytes | Skill icon candidate, not proof of skill description text |
+| `room2_assetmanifest` | `room_emotion_icon_*`, `room_mixspine_*`, room Spine/animation families | See source manifest | See source manifest | Varies | Visual/animation-named candidates; payload not inspected |
+| `storydata2_assetmanifest` | `a/storydata_1236001.unity3d` | `a618791b52d4ba9667bf4ac168b24e2b` | `27a21112a1a97372` | 19,623 bytes | Exact expected-size match for supplied `1236001.unity3d` sample |
 
 Source manifest files:
 - [`+manifest_masterdata.txt`](https://github.com/esterTion/redive_master_db_diff/blob/3253b6b85f1cbccc61602fba174b51f1c05b7c3f/%2Bmanifest_masterdata.txt)
@@ -131,6 +131,19 @@ Source manifest files:
 - [`+manifest_room2.txt`](https://github.com/esterTion/redive_master_db_diff/blob/3253b6b85f1cbccc61602fba174b51f1c05b7c3f/%2Bmanifest_room2.txt)
 - [`+manifest_icon2.txt`](https://github.com/esterTion/redive_master_db_diff/blob/3253b6b85f1cbccc61602fba174b51f1c05b7c3f/%2Bmanifest_icon2.txt)
 - [`+manifest_storydata2.txt`](https://github.com/esterTion/redive_master_db_diff/blob/3253b6b85f1cbccc61602fba174b51f1c05b7c3f/%2Bmanifest_storydata2.txt)
+
+### Manifest hash semantics and Kyouka integrity gap
+
+The JP manifest rows have two distinct hash-like values. This is not merely naming preference:
+
+- Field 2 is the full 32-hex MD5 used to validate downloaded bytes.
+- Field 3 is the CDN pool path token used to construct `/dl/pool/AssetBundles/{token-prefix}/{token}`; it is 16 hex characters in this snapshot and is not interchangeable with the content MD5.
+
+This interpretation is directly confirmed by the independent [`esterTion/unity-texture-toolkit` JP updater](https://github.com/esterTion/unity-texture-toolkit/blob/138aa6a9bda38a98dc247942cfb4ab1d4026619f/redive/main.php): it selects the `masterdata_master_0003.cdb` row, uses field 2 as the expected MD5, field 3 as the pool path token, downloads from `/dl/pool/AssetBundles/<prefix>/<token>`, and rejects the result unless both the exact byte size and `md5(downloadedBytes)` match. It then invokes `Coneshell_call.exe -cdb master.cdb master.mdb`, opens `redive.db` with PDO SQLite, enumerates `sqlite_master`, and exports table SQL/data. That is a documented JP data-mining pipeline for `0003`; it does not establish `0004` handling or current binary success in this session.
+
+Kyouka's current parser, `src/manifests/manifest.py`, unpacks `path, _old_hash, new_hash, _, size` but discards `_old_hash`, retaining only the field-3 pool token in `AssetBundle.hash`. `src/asset_bundle.py` uses that token to build the pool URL. `RobustDownloader` verifies expected size but does not verify the field-2 MD5. Therefore a same-size payload with incorrect bytes could pass the current download-size check. In the current Unity inventory/evidence flow, do not automatically describe `AssetBundle.hash` as the actual content MD5: it is the CDN pool token. The actual content MD5 must be retained and verified separately.
+
+This is a separate implementation gap from CDB decryption. Before using Kyouka to acquire a research sample, independently compute the downloaded file's MD5 and compare it to field 2, as well as checking its expected size. A future reliability change should preserve both values with distinct names and verify the content MD5 during download/indexing.
 
 ### Interpretation
 
