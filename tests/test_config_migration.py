@@ -117,6 +117,52 @@ class SettingsMigrationTests(unittest.TestCase):
                         getattr(loaded, field_name), getattr(settings, field_name)
                     )
 
+    def test_invalid_saved_image_format_does_not_reset_other_settings(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "kyouka_config.json"
+            path.write_text(
+                json.dumps(
+                    {
+                        "image_format": ".png/../../../outside",
+                        "max_workers": 7,
+                        "output_dir": str(Path(temp_dir) / "chosen"),
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            loaded = config_module.RuntimeSettings.load(path=path)
+
+            self.assertEqual(loaded.image_format, ".png")
+            self.assertEqual(loaded.max_workers, 7)
+            self.assertEqual(loaded.output_dir, str(Path(temp_dir) / "chosen"))
+
+    def test_save_rejects_unsupported_image_format(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "kyouka_config.json"
+            settings = config_module.RuntimeSettings(
+                image_format=".png/../../../outside",
+                output_dir=temp_dir,
+            )
+            with self.assertRaisesRegex(ValueError, "Image format must be one of"):
+                settings.save(path=path)
+            self.assertFalse(path.exists())
+
+    def test_normalize_image_format_accepts_only_supported_extensions(self) -> None:
+        for value, expected in (
+            (".png", ".png"),
+            ("PNG", ".png"),
+            ("webp", ".webp"),
+            (".jpg", ".jpg"),
+        ):
+            with self.subTest(value=value):
+                self.assertEqual(config_module.normalize_image_format(value), expected)
+
+        for value in (".png/../../x", "../png", ".exe", ".jpeg"):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    config_module.normalize_image_format(value)
+
     def test_conversion_worker_count_is_clamped_when_loading_legacy_values(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "kyouka_config.json"

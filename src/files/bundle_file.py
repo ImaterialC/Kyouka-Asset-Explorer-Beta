@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from src.story_deserializer import deserialize_story
 
-from ..config import BundleType, Config, RuntimeSettings
+from ..config import BundleType, Config, RuntimeSettings, normalize_image_format
 from ..bundle_content_index import BundleContentProfile, classify_text_asset_name
 from ..protocols import Extractable
 
@@ -130,7 +130,7 @@ class BundleFile(Extractable):
     @property
     def extention(self) -> str:
         if self.is_image:
-            return self._image_format or Config.image_format
+            return normalize_image_format(self._image_format or Config.image_format)
         if self.is_text:
             if self.is_storydata:
                 return ".json"
