@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer
 
-**Version 1.0.15** · A Windows/Linux/macOS desktop and command-line toolkit for discovering, downloading, inspecting, extracting, and converting Princess Connect! Re:Dive assets.
+**Version 1.0.16** · A Windows/Linux/macOS desktop and command-line toolkit for discovering, downloading, inspecting, extracting, and converting Princess Connect! Re:Dive assets.
 
 Kyouka connects live CDN manifests, a deobfuscated Master DB, and local Unity AssetBundle inspection in one workflow. Its goal is to make game assets and their source metadata easier to find, understand, archive, translate, and reverse-engineer.
 
@@ -25,7 +25,7 @@ Raw downloads remain available when UnityPy is absent. Reading or extracting Uni
 ## What it does
 
 - **CDN discovery:** detects or pins a TruthVersion, loads asset/audio/video manifests, searches entries, and previews the exact files that match.
-- **Safe downloads:** supports skip, skip-any, and redownload modes; cancellable retries, timeouts, expected-size checks, bounded parallel scheduling, atomic file replacement, and cancellation.
+- **Safe downloads:** supports skip, skip-any, and redownload modes; cancellable retries, timeouts, bounded parallel scheduling, atomic replacement, and AssetBundle manifest size + full MD5 verification. Normal Skip also validates cached bundle bytes; Skip Any deliberately skips non-empty files without rechecking their integrity.
 - **Instant target shortcuts:** Delta Update is the first shortcut and compares CDN manifest additions/hash/size changes with Master DB record changes. Filter the pending set to All, Event-linked, or Unit-linked; optional audio/video raw downloads can be included. The first run may establish a baseline instead of claiming unknown files are new. Other Quick Target Presets verify live matches and preview exact targets before confirmation. User-saved presets record and replay complete download recipes or Delta scope choices.
 - **Content-aware Unity selection:** distinguishes bundle containers from the objects inside them. Profiles can select text/story, images, Spine, or other supported content; object filters do not reduce the number of .unity3d files downloaded.
 - **Local extraction/conversion:** inspects and extracts Unity TextAssets, readable TypeTrees, images, and Spine-related assets; audio/video conversion is optional.
@@ -48,6 +48,8 @@ Raw downloads remain available when UnityPy is absent. Reading or extracting Uni
 | Except | Skips downloadable filenames containing any listed term. |
 
 The distinction matters: a .unity3d file is only a container. Its extension does not reveal whether it contains dialogue, labels, textures, or Spine data.
+
+For AssetBundle manifests, the full content MD5 and CDN pool URL token are separate values. Kyouka keeps both: the pool token constructs the CDN URL, while the full MD5 verifies downloaded bytes and cached files in normal Skip mode. Skip Any is an explicit speed-first override and does not verify an existing non-empty file.
 
 Downloaded AssetBundles retain the original CDN filename. A CDN path such as a/storydata_0000011.unity3d is stored in the local category layout under a/storydata/assetbundle/storydata_0000011.unity3d. The prefix remains part of the filename.
 
@@ -88,7 +90,7 @@ AI agents must read `AGENTS.md` and `AI_INDEX.md` first, then consult only the t
 
 The GitHub Actions quality workflow runs on Windows and Ubuntu with Python 3.12. It installs dependencies, verifies UnityPy, compiles the application, imports the GUI/assets, and runs the unit-test suite. Check the status of the current commit separately rather than treating an earlier CI pass as proof for later revisions.
 
-Project versions follow 1.0.x. Every accepted merge increments the patch number by one. Current release: **1.0.15** (Misora-style compact splash screen with PriconneRe:TL and Cornelia branding, live single-source CLI/launcher version parity, and faster splash startup via lazy UnityPy loading and non-importing launcher checks). PR #28 added streaming CSV/TSV formats to the Master DB corpus exporter; PR #27 added Help-menu command tooltips; PR #26 introduced Delta Update, reusable download/Delta recipes, CPU-aware conversion workers, and contextual GUI tooltips. Generic asset replacement/repacking is not currently implemented in Kyouka. The game CDN TruthVersion is separate from the application's semantic version.
+Project versions follow 1.0.x. Every accepted merge increments the patch number by one. Current branch target: **1.0.16** (AssetBundle manifest MD5 verification; PR #33 pending CI/review). The current main release is **1.0.15** (PR #32: compact splash branding, live CLI/launcher version parity, and faster startup). PR #28 added streaming CSV/TSV formats to the Master DB corpus exporter; PR #27 added Help-menu command tooltips; PR #26 introduced Delta Update, reusable download/Delta recipes, CPU-aware conversion workers, and contextual GUI tooltips. Generic asset replacement/repacking is not currently implemented in Kyouka. The game CDN TruthVersion is separate from the application's semantic version.
 
 ## License
 
