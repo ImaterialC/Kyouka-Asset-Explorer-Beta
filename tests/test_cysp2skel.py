@@ -6,7 +6,7 @@ from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
 
-from src.cysp2skel import Cysp2Skel, _read_varint
+from src.cysp2skel import Cysp2Skel, _read_cysp_animation_count, _read_varint
 
 
 class CyspDefaultBaseCacheTests(unittest.TestCase):
@@ -177,6 +177,14 @@ class CyspVarintValidationTests(unittest.TestCase):
     def test_varint_rejects_values_outside_the_32_bit_range(self) -> None:
         with self.assertRaisesRegex(ValueError, "32-bit range"):
             _read_varint(BytesIO(bytes((0x80, 0x80, 0x80, 0x80, 0x10))))
+
+    def test_cysp_count_rejects_a_negative_decoded_varint(self) -> None:
+        invalid_negative_one = bytes((0xFF, 0xFF, 0xFF, 0xFF, 0x0F))
+        with self.assertRaisesRegex(ValueError, "negative animation count"):
+            _read_cysp_animation_count(
+                BytesIO(invalid_negative_one),
+                source="negative.cysp",
+            )
 
     def test_truncated_cysp_count_error_identifies_the_source_file(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
