@@ -1093,7 +1093,7 @@ The former GUI kept a large Activity/Log dock beneath the main notebook. Its tex
 - Base animation count 256 is rejected rather than wrapped to 0.
 - Combined base + class + unit count 255 is preserved exactly.
 - Combined count 256 is rejected before returning a misleading skeleton buffer.
-- Truncated varint inputs, missing continuation bytes, a fifth-byte continuation bit, and 32-bit overflow are rejected; the file-level test asserts the source filename is included.
+- Truncated varint inputs, missing continuation bytes, a fifth-byte continuation bit, 32-bit overflow, and negative decoded counts are rejected; the file-level test asserts the source filename is included.
 
 ### Validation boundary
 
