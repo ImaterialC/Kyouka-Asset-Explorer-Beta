@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import hashlib
 import os
+import re
 import threading
 import time
 from pathlib import Path
@@ -27,7 +29,7 @@ class RobustDownloader:
     - Explicit (connect, read) socket timeouts on every request.
     - Automatic exponential backoff retries on transient HTTP/network errors.
     - Streaming writes to a temporary `.part` file followed by atomic `os.replace`.
-    - Exact size verification against manifest size when known.
+    - Exact size and optional content-MD5 verification against the manifest.
     - Configurable skip vs. redownload policies.
     - Thread-safe cancellation via shared `cancel_event` or `cancel()`.
     """
@@ -100,28 +102,69 @@ class RobustDownloader:
         for session in sessions:
             session.close()
 
+    @staticmethod
+    def normalize_expected_md5(expected_md5: str | None) -> str | None:
+        """Normalize a manifest MD5 and reject malformed non-empty values."""
+        value = str(expected_md5 or "").strip().casefold()
+        if not value:
+            return None
+        if len(value) != 32 or re.fullmatch(r"[0-9a-f]{32}", value) is None:
+            raise ValueError(f"Invalid manifest content MD5: {expected_md5!r}")
+        return value
+
+    @staticmethod
+    def file_matches(
+        dest: Path,
+        *,
+        expected_size: int = 0,
+        expected_md5: str | None = None,
+    ) -> bool:
+        """Return whether a non-empty local file matches its manifest identity."""
+        path = Path(dest)
+        try:
+            if not path.is_file():
+                return False
+            stat_size = path.stat().st_size
+            if stat_size <= 0:
+                return False
+            if expected_size > 0 and stat_size != expected_size:
+                return False
+
+            checksum = RobustDownloader.normalize_expected_md5(expected_md5)
+            if checksum is None:
+                return True
+
+            digest = hashlib.md5(usedforsecurity=False)
+            with path.open("rb") as stream:
+                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            return digest.hexdigest() == checksum
+        except OSError:
+            return False
+
     def should_skip(
         self,
         dest: Path,
         expected_size: int = 0,
         mode: DownloadMode | None = None,
+        expected_md5: str | None = None,
     ) -> bool:
         active_mode = mode or self.settings.mode
         if active_mode == DownloadMode.REDOWNLOAD:
             return False
         if not dest.exists():
             return False
-        try:
-            local_size = dest.stat().st_size
-        except OSError:
-            return False
-        if local_size <= 0:
-            return False
         if active_mode == DownloadMode.SKIP_ANY:
-            return True
-        if expected_size > 0:
-            return local_size == expected_size
-        return True
+            # Explicit fast mode: skip any non-empty file without integrity checks.
+            try:
+                return dest.is_file() and dest.stat().st_size > 0
+            except OSError:
+                return False
+        return self.file_matches(
+            dest,
+            expected_size=expected_size,
+            expected_md5=expected_md5,
+        )
 
     def download(
         self,
@@ -129,14 +172,21 @@ class RobustDownloader:
         dest: Path,
         *,
         expected_size: int = 0,
+        expected_md5: str | None = None,
         mode: DownloadMode | None = None,
         quiet: bool = False,
     ) -> DownloadStatus:
-        """Download `url` into `dest` safely, returning 'downloaded' or 'skipped'."""
+        """Download `url` into `dest` and verify all supplied manifest integrity fields."""
+        normalized_md5 = self.normalize_expected_md5(expected_md5)
         if self._cancel_event.is_set():
             raise DownloadCancelledError("Download cancelled by user.")
 
-        if self.should_skip(dest, expected_size=expected_size, mode=mode):
+        if self.should_skip(
+            dest,
+            expected_size=expected_size,
+            mode=mode,
+            expected_md5=normalized_md5,
+        ):
             return "skipped"
 
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -155,6 +205,7 @@ class RobustDownloader:
                 with self._get_session().get(url, stream=True, timeout=timeout) as resp:
                     resp.raise_for_status()
                     bytes_written = 0
+                    digest = hashlib.md5(usedforsecurity=False) if normalized_md5 else None
                     with part_path.open("wb") as f:
                         for chunk in resp.iter_content(chunk_size=64 * 1024):
                             if self._cancel_event.is_set():
@@ -162,13 +213,22 @@ class RobustDownloader:
                             if chunk:
                                 f.write(chunk)
                                 bytes_written += len(chunk)
+                                if digest is not None:
+                                    digest.update(chunk)
 
                 if expected_size > 0 and bytes_written != expected_size:
-                    part_path.unlink(missing_ok=True)
                     raise IOError(
                         f"Incomplete download for {dest.name}: "
                         f"expected {expected_size} bytes, got {bytes_written} bytes"
                     )
+
+                if digest is not None:
+                    actual_md5 = digest.hexdigest()
+                    if actual_md5 != normalized_md5:
+                        raise IOError(
+                            f"Content MD5 mismatch for {dest.name}: "
+                            f"expected {normalized_md5}, got {actual_md5}"
+                        )
 
                 os.replace(part_path, dest)
                 if not quiet:
