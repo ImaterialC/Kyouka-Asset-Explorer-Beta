@@ -55,6 +55,8 @@ class MetadataAssetMatch:
     matched_queries: tuple[str, ...] = ()
     match_roles: tuple[str, ...] = ()
     match_evidence: tuple[str, ...] = ()
+    # Exact CDN/manifest identity; path remains the local output-relative path.
+    raw_path: str = ""
 
 
 def _nonempty_identifier(values: dict[str, Any], names: Iterable[str]) -> str:
@@ -530,7 +532,7 @@ def iter_manifest_asset_matches(
         raise ValueError('A metadata identifier is required for CDN asset search.')
     active_limit = max(1, int(limit))
     results: list[MetadataAssetMatch] = []
-    seen: set[tuple[str, str, str, str, str]] = set()
+    seen: set[tuple[str, str, str, str, str, str]] = set()
     allowed = None if allowed_kinds is None else {str(value) for value in allowed_kinds}
     for manifest in manifests:
         manifest_name = str(getattr(manifest, 'name', ''))
@@ -561,7 +563,8 @@ def iter_manifest_asset_matches(
                 except ValueError:
                     item_path = item_path_obj.as_posix()
             item_hash = str(getattr(item, "hash", "") or "")
-            key = (manifest_name, asset_name, kind, item_path, item_hash)
+            item_cdn_path = str(getattr(item, "raw_path", "") or "")
+            key = (manifest_name, asset_name, kind, item_path, item_hash, item_cdn_path)
             if key in seen:
                 continue
             seen.add(key)
@@ -575,6 +578,7 @@ def iter_manifest_asset_matches(
                 (needle,),
                 (query_role,),
                 (query_evidence,),
+                item_cdn_path,
             ))
             if len(results) >= active_limit:
                 return results
