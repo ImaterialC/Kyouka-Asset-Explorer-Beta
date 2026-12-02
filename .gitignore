@@ -31,6 +31,8 @@ kyouka_config.json
 /master.db.bak
 /master.db.downloading
 /master.db.adopting
+/PriconneMasterDatabase_*.db
+/MasterDatabase_*.db
 
 # Local Unity AssetBundle content classification and object inventory
 .kyouka_bundle_index.json

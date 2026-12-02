@@ -11,13 +11,33 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Mapping
-from urllib.parse import quote, unquote
+from urllib.parse import quote, unquote, urlsplit
 from urllib.request import Request, urlopen
 
 from .metadata_catalog import validate_metadata_connection
 
 
 ROBONINON_DATABASE_URL = "https://roboninon.win/db/download"
+MASTER_DB_SOURCE_ROBO_NINON = "robo_ninon"
+MASTER_DB_SOURCE_CUSTOM = "custom"
+
+
+def master_db_source_details(settings: object | None = None) -> tuple[str, str]:
+    """Resolve a saved provider choice to its display name and direct download URL."""
+    source = str(getattr(settings, "master_db_source", MASTER_DB_SOURCE_ROBO_NINON))
+    if source == MASTER_DB_SOURCE_ROBO_NINON:
+        return "Robo Ninon", ROBONINON_DATABASE_URL
+    if source == MASTER_DB_SOURCE_CUSTOM:
+        url = str(getattr(settings, "master_db_custom_url", "") or "").strip()
+        parsed = urlsplit(url)
+        if parsed.scheme.casefold() != "https" or not parsed.hostname:
+            raise DatabaseUpdateError(
+                "Custom Master DB source must be a complete HTTPS direct-download URL."
+            )
+        return "Custom source", url
+    raise DatabaseUpdateError(f"Unknown Master DB source: {source!r}")
+
+
 APP_ROOT = Path(__file__).resolve().parents[1]
 MASTER_DB_PATH = APP_ROOT / "master.db"
 USER_AGENT = "KyoukaAssetExplorer/1.1 (+https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta)"
@@ -127,20 +147,39 @@ def parse_remote_database_info(
 
 
 class DatabaseUpdater:
-    """Fetch, validate, and atomically activate Robo Ninon's deobfuscated master.db."""
+    """Fetch, validate, and atomically activate a selected third-party Master DB."""
 
     def __init__(
         self,
         db_path: Path | str = MASTER_DB_PATH,
         *,
         remote_url: str = ROBONINON_DATABASE_URL,
+        source_name: str = "Robo Ninon",
         timeout: int = 30,
     ) -> None:
         self.db_path = Path(db_path).expanduser().resolve()
-        self.remote_url = remote_url
+        self.remote_url = str(remote_url).strip()
+        self.source_name = str(source_name).strip() or "Custom source"
         self.timeout = max(5, int(timeout))
         self.meta_path = self.db_path.with_name(self.db_path.name + ".meta.json")
         self.backup_path = self.db_path.with_name(self.db_path.name + ".bak")
+
+    @classmethod
+    def for_settings(
+        cls,
+        settings: object,
+        db_path: Path | str = MASTER_DB_PATH,
+        *,
+        timeout: int = 30,
+    ) -> "DatabaseUpdater":
+        """Build an updater for the provider saved in RuntimeSettings."""
+        source_name, remote_url = master_db_source_details(settings)
+        return cls(
+            db_path,
+            remote_url=remote_url,
+            source_name=source_name,
+            timeout=timeout,
+        )
 
     def _log(
         self,
@@ -285,7 +324,7 @@ class DatabaseUpdater:
                 info = parse_remote_database_info(response.headers, self.remote_url)
         except Exception as exc:
             raise DatabaseUpdateError(
-                f"Unable to check the Robo Ninon database endpoint: {exc}"
+                f"Unable to check the {self.source_name} database endpoint: {exc}"
             ) from exc
         if not info.filename and not info.version and not info.etag and not info.size_bytes:
             raise DatabaseUpdateError(
@@ -301,6 +340,11 @@ class DatabaseUpdater:
         if not local_validation.valid:
             return True
         metadata = self.get_local_metadata()
+        local_source_url = str(metadata.get("source_url") or "")
+        if local_source_url and local_source_url.rstrip("/") != self.remote_url.rstrip("/"):
+            return True
+        if metadata and not local_source_url and self.remote_url != ROBONINON_DATABASE_URL:
+            return True
         local_version = str(metadata.get("version") or "")
         local_etag = str(metadata.get("etag") or "")
         local_size = self.db_path.stat().st_size
@@ -330,8 +374,8 @@ class DatabaseUpdater:
         Ensure an up-to-date database is available.
 
         Valid local candidates are adopted when the canonical file is missing
-        or invalid. When Robo Ninon is reachable, the adopted copy is compared
-        with the published version and refreshed when needed.
+        or invalid. The selected provider is checked when reachable, and the
+        local copy is refreshed when its version or transfer metadata differs.
         """
         _raise_if_cancelled(cancel_event)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -393,11 +437,11 @@ class DatabaseUpdater:
                 self._log(
                     on_log,
                     "warn",
-                    f"Robo Ninon could not be checked; using the validated local database. {exc}",
+                    f"{self.source_name} could not be checked; using the validated local database. {exc}",
                 )
                 return self.db_path
             raise DatabaseUpdateError(
-                f"No valid local master.db is available and the remote source is unreachable. {exc}"
+                f"No valid local master.db is available and {self.source_name} is unreachable. {exc}"
             ) from exc
 
         if not force and not self._needs_update(remote, local_validation):
@@ -417,7 +461,7 @@ class DatabaseUpdater:
         self._log(
             on_log,
             "info",
-            f"Downloading Robo Ninon master.db ({reason})...",
+            f"Downloading {self.source_name} master.db ({reason})...",
         )
         self.download_and_install(remote, on_log=on_log, cancel_event=cancel_event)
         return self.db_path
@@ -490,7 +534,7 @@ class DatabaseUpdater:
                     last_modified=remote.last_modified,
                 )
             metadata = {
-                "source": "Robo Ninon",
+                "source": self.source_name,
                 "source_url": self.remote_url,
                 "download_url": effective_info.url,
                 "filename": effective_info.filename,
@@ -515,7 +559,7 @@ class DatabaseUpdater:
             self._log(
                 on_log,
                 "success",
-                f"Installed Robo Ninon master.db version "
+                f"Installed {self.source_name} master.db version "
                 f"{effective_info.version or 'unknown'} "
                 f"({validation.table_count} tables, {downloaded:,} bytes).",
             )

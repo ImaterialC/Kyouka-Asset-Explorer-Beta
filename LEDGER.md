@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — AI Engineering Ledger
 
-**Ledger revision:** 1.0.17  
+**Ledger revision:** 1.0.19 (UX branch based on application 1.0.17)  
 **Repository:** ImaterialC/Kyouka-Asset-Explorer-Beta  
 **Project type:** Python desktop + CLI application  
 **Primary data target:** Japanese Princess Connect! Re:Dive  
@@ -8,7 +8,7 @@
 
 This document is the detailed engineering reference for AI agents, maintainers, researchers, and developers who want to understand, reuse, extract, clone, or independently reimplement parts of Kyouka Asset Explorer. It records architecture, data relationships, APIs, tests, evidence rules, known behavior, and historical decisions. It is intentionally more detailed than README.md. Document ownership is split: start at AI_INDEX.md; user intent lives in PROJECT_BRIEF.md; concise feature state lives in IMPLEMENTATION_STATUS.md; current research evidence lives in RESEARCH_NOTES.md; and proposed work lives in ROADMAP.md. Do not duplicate those documents here.
 
-### Current engineering snapshot (main 1.0.17 — PR #33–#36 merged)
+### Current engineering snapshot (main 1.0.17 — PR #33–#36 merged; PR #38 contains unreleased UX work)
 
 - Previous main application release: **1.0.13**, PR [#27](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/27), merged at `c4a0a9158a4152f59cffc445c138d66642236edb`.
 - Master DB category corpus export is implemented for Homescreen, Unit Skills, Guildhouse chirps, and Monster descriptions; see Section 10 and PR #23.
@@ -937,3 +937,109 @@ A status of `skipped` means the stage was deliberately not applicable (for examp
 **No real supplied Unity sample has been successfully opened by this lab in this environment.** In particular, the supplied `1236001.unity3d` remains only at the earlier container/SerializedFile-header evidence boundary. Do not upgrade that finding because synthetic CI tests pass. The next real validation requires the exact sample bytes and recorded SHA-256; see `ROADMAP.md` Priority 0.
 
 The initial implementation was merged by PR #35. Both its exact PR head and the post-merge `main` commit passed Windows and Ubuntu CI with 272 tests per platform; post-merge run [46860019039](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46860019039) is the authoritative `main` result. This is still only synthetic-test validation, not evidence that the real supplied `1236001.unity3d` sample opens or that any CDB is decrypted. Keep the capability status **Partial** until real-file diagnostics are recorded with the sample SHA-256.
+
+---
+
+## 24. Compact GUI workspace, activity-log tab, and task-state locking (application 1.0.18)
+
+### User problem and intended outcome
+
+The former GUI kept a large Activity/Log dock beneath the main notebook. Its text output and helper descriptions consumed vertical room even when no task was running, while the resizable split could reduce the workspace. The compact UX update moves the log into a dedicated tab and keeps task state in a fixed footer.
+
+### Layout and information hierarchy
+
+- The primary notebook now contains Download, Manifests, Converter, Glossary, Failed, Spine, Settings, Metadata, and Log. Log is immediately after Metadata.
+- The former always-visible log dock is removed. The Log tab owns the bounded, tagged activity text widget and compact icon-only Clear / Save controls.
+- TruthVersion, task stage, statistics, progress bar, percent, and Cancel are placed in a fixed footer outside the notebook. The footer is not part of a resizable Panedwindow and remains visible while switching tabs or resizing the workspace.
+- Main and nested notebook tabs and common buttons use shorter padding and narrower uniform tab widths.
+- Explanatory copy that repeated the same concepts beneath preset, filter, Bundle Content, and conversion controls is moved into hover tooltips. The selected preset's internal status text is retained for programmatic/help use but is not rendered as a paragraph in the workspace.
+- Delta scope and Include A/V are arranged on one row. The Include A/V tooltip states that .awb/.usm additions/changes are downloaded raw and are not converted in the Delta translation workflow.
+- Hover tooltips use a short delay and are positioned inside the containing application/dialog window, flipping above or left near an edge before clamping.
+
+### Task interaction contract
+
+- Starting a data download, Delta run, retry, local conversion, Spine dependency download/build, or relevant Unity inspection/cross-reference selects the Log tab automatically. Preview-only and metadata-browse tasks retain their own workspace.
+- While a background task is active, state-changing buttons, inputs, and options are disabled to prevent overlapping jobs or changes to a run's captured settings. Main/nested tab navigation and read-only result selection remain available.
+- Cancel and Save Log remain available throughout a task. Clear Log is disabled while busy so streamed diagnostic output cannot be erased accidentally. Previous log entries remain visible; no pre-task log acknowledgement or separate note is required.
+- When the task completes or fails, the saved widget states are restored, including controls that were already disabled or readonly before the task.
+- Direct callbacks reachable from read-only Treeview selection/double-click events are guarded as well, so they cannot mutate presets, filters, or metadata queues during an active task. Since preset rows remain selectable for reference, their dependent Delta/Apply controls are recalculated after the task unlocks.
+- Footer progress labels are clipped to a compact width while preserving the end of long target paths; the completion status is concise and the detailed per-stage counts remain in the Log summary.
+- All specialised tooltips use a 90 ms hover delay.
+
+### Preset action naming
+
+- **Apply Filters** copies the selected preset/recipe into the filter fields without running a download.
+- **Run Preset** (renamed from Download Now) resolves built-in shortcuts or saved recipes against current live data, previews exact targets, and asks for confirmation; Delta performs its CDN/Master DB comparison and scope flow.
+- **Start Download** runs the filter values currently shown in the manual Download workspace. It is not a second name for Run Preset.
+
+### Regression coverage and release discipline
+
+- GUI regression tests cover action locking/state restoration, Cancel and Save Log exemptions, automatic Log selection for background jobs, and Log tab guidance. Preset tooltip/help wording is kept aligned with the visible Run Preset label.
+- Validate the exact PR head on Windows and Ubuntu CI. Automated/headless checks do not replace manual Windows UI review at normal and narrow window sizes, including all four screen corners for tooltips.
+- The main branch remains at application 1.0.17 until this change is merged. The application patch version is 1.0.18 on the UX branch and must merge together with README and this ledger update.
+
+
+---
+
+## 25. Download navigation, preset interaction, and selectable Master DB provider (application 1.0.18)
+
+### Download workspace and preset behavior
+
+- Download contains one continuous Targets & Filters workspace. Bundle Content and Download Options are groups in the right column, not separate notebook pages. Preview is a peer tab in the main notebook.
+- Target filters and filename exclusions remain pre-download filters. Bundle Content selection is separate because a .unity3d file is a container: its contents can only be inspected after the containing file is available locally. Strict cache-only is the opt-in exception that may skip unindexed bundles before download; it can miss new bundles and is disabled by default.
+- The RegEx checkbox replaces Literal Search. It is checked by default and applies regex semantics to Manifest, AssetBundle, and File filters. Unchecking it switches those fields to literal matching. Except remains a comma-separated, case-insensitive literal filename exclusion.
+- Ordinary Quick Target Presets are applied by double-click. The app verifies the selected preset against the current TruthVersion and fills the resolved filters only. It does not open Preview or start a download. Users explicitly press Preview Targets and Start Download.
+- The old Apply Filters and Run Preset buttons are removed. The compact preset action row has Save Preset, Delete Preset, and Run Delta Update. Run Delta Update is enabled only for the built-in Delta preset or a saved Delta recipe because Delta is a live snapshot comparison rather than a static filter recipe.
+- A normal saved download recipe restores filters/options on double-click, then awaits the user's explicit Preview and Start Download actions.
+
+### Header status and interaction
+
+- TruthVersion lives in the header, not the progress footer. Its tooltip explains that it identifies the game data/CDN release and is distinct from the application version. Startup checks the current value; double-click the version label to run the previous Detect action manually. The redundant Detect button is removed.
+- Header tool indicators are named UnityPy, Audio codec, Video codec, and Master DB. Hover text describes UnityPy, vgmstream/vgmstream-cli (audio codec), and UsmToolkit (video codec); codec indicators remain clickable to open upstream projects.
+- Clicking the Master DB indicator checks the configured provider, validates the local SQLite file, and downloads/installs if missing or outdated. Its tooltip reports provider, local version/source/size, and the next action.
+- If the Master DB is absent, Metadata shows an explicit install notice and disables functions that depend on it. CDN discovery/download, manifests, local conversion, and local Unity inventory export remain available. Direct callback guards prevent disabled DB operations from being invoked accidentally.
+
+### Third-party Master DB ownership and provider settings
+
+- The Master DB is third-party content and is not bundled or committed. Git ignore rules cover the canonical runtime file and common versioned legacy snapshots.
+- Runtime settings add master_db_source and master_db_custom_url. The provider selector defaults to Robo Ninon and also supports a custom direct HTTPS URL. A custom endpoint must return the database file itself and expose useful HEAD metadata (for example a versioned filename, ETag, or Content-Length).
+- DatabaseUpdater.for_settings resolves the provider centrally. Dataminer metadata access, the GUI update indicator, and Delta Update use the saved choice. Switching provider is treated as a different source even when the reported version is identical.
+- Every downloaded/adopted candidate still passes the existing SQLite integrity and required-schema validation before it becomes active. Without a local Master DB, Metadata functions remain unavailable rather than pretending the bundled application contains an authoritative database.
+
+### Tests and release checks
+
+- GUI tests cover double-click applying filters rather than auto-downloading, main-level Preview navigation, and Metadata unavailable/available control states.
+- Updater tests cover the default Robo Ninon provider, direct HTTPS custom providers, rejection of empty/non-HTTPS URLs, and provider switching that triggers an update check.
+- CI on Windows and Ubuntu remains mandatory. Manual Windows checks must inspect the compact header row, Settings provider layout, narrow window sizes, and tooltip placement before merge.
+
+---
+
+## 26. CDN root filtering, adaptive Download panel, and header compaction (application 1.0.19 — PR #38 branch)
+
+### CDN path selection and preset semantics
+
+- The former Quick Preset CDN Path column was reference text only. It is now a real pre-download filter over each manifest entry's original CDN path.
+- Current known roots are `a/` (Unity AssetBundles), `v/` (character voice), `b/` (background music), `s/` (sound effects), and `m/` (video). The Target Filters dropdown offers those roots and puts `* — All CDN Paths` last.
+- Path selection is applied consistently in live preset verification, GUI Preview, GUI Start Download, and CLI preset preview/download. AssetBundle entries use their original `raw_path`; audio/video entries use their original manifest `_path`. Local output paths are never used to infer a remote root.
+- The final built-in `*` row now resets CDN Path to wildcard, Manifest, AssetBundle, File, and Except filters to empty, and Bundle Content to All with strict cache-only disabled. Download mode and conversion checkboxes remain configured as before. The row never starts a download; users still review Preview and explicitly start.
+- CDN Path is included in GUI and Dataminer preview request keys, preventing a preview for one root from being reused for another. Entries without original remote path metadata fail closed for a specific root, but remain included under `*`.
+
+### Layout and interaction refinement
+
+- TruthVersion returns to the upper-right header next to a compact Open Folder action. Double-clicking TruthVersion still performs manual refresh; the separate Detect button remains removed.
+- Open Folder uses a compact button style and no longer takes a slot from the progress footer.
+- The progress percentage label is narrowed from 19 to 8 characters; the bar receives the freed horizontal width and sits closer to Cancel. The footer no longer contains the Output button.
+- Main notebook tab padding and Download workspace/group padding are modestly reduced. The right Target Filters / Exclude / Bundle Content / Download Options column is hosted in a canvas with a vertical scrollbar that appears only when requested filter height exceeds the viewport.
+- The preset list's CDN column is narrowed to recover space for category names. Windows visual review is still necessary to decide whether this trade-off remains readable at minimum width.
+
+### Future folder-tree research target
+
+- A separate CDN folder tree should be lazy-loaded from the active TruthVersion's manifest entries, with discovered path segments and counts. Selecting a folder should hand its exact prefix to the Download CDN Path control and use Preview to resolve concrete targets. It must not download every bundle merely to render the tree.
+- A separate Master DB tree should inspect the validated SQLite schema read-only, lazily exposing tables, columns, verified relationships, and bounded table previews. Do not hardcode provider-specific table assumptions into the UI.
+- The two trees may share navigation, expand/collapse, search, count display, and selection conventions, but their data models remain separate: CDN = live manifest/path graph; Master DB = SQLite schema/relationship graph. Both are proposed research work, not implemented features.
+
+### Validation and release boundary
+
+- Tests now cover original-path root filtering, path normalization, wildcard behavior, fail-closed unknown paths, preset path restriction, all-target filter reset, and GUI filter-state validation. The actual CI result for the current head must be checked before considering this change verified.
+- Windows visual acceptance is required at normal, narrow, and maximized sizes. Confirm header alignment, compact Open Folder height, adaptive scrollbar show/hide, preset readability, and that Download Options are not clipped.
+- Application 1.0.19 exists on this PR branch only; `main` remains 1.0.17 until an explicit merge.
