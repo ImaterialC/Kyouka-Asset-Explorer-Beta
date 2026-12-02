@@ -2814,8 +2814,9 @@ class KyoukaAssetExplorerApp:
             self.btn_export_category_corpus,
             lambda _event: (
                 "Stream every Japanese-bearing cell from the selected Master DB category, "
-                "not just the first 250 search results. Skill and monster override records "
-                "include verified relationship context. Unity text remains a separate corpus."
+                "not just the first 250 search results. Export as JSON, Excel-friendly CSV, or TSV. "
+                "Skill and monster override records include verified relationship context. "
+                "Unity text remains a separate corpus."
             ),
             delay_ms=110,
         )
@@ -3455,7 +3456,7 @@ class KyoukaAssetExplorerApp:
                         count = write_translation_entries_table(
                             _checked_entries(),
                             stream,
-                            delimiter="\t if output_format == ".tsv" else ",",
+                            delimiter="\t" if output_format == ".tsv" else ",",
                         )
                 else:
                     with temporary_path.open("w", encoding="utf-8") as stream:
