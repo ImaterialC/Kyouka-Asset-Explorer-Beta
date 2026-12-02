@@ -5491,8 +5491,6 @@ class KyoukaAssetExplorerApp:
             scope = "all"
         include_media = bool(self.delta_include_media_var.get())
         output_dir = self.settings.resolve_output_dir()
-        master_db = MASTER_DB_PATH
-        previous_db = master_db.with_name(master_db.name + ".bak")
 
         self.preset_desc_var.set(
             f"Scanning current CDN TruthVersion {self.version_var.get()} and comparing its manifest entries and Master DB records..."
@@ -5503,8 +5501,54 @@ class KyoukaAssetExplorerApp:
             callbacks: DatamineCallbacks,
             cancel: threading.Event,
         ) -> tuple[Any, list[ManifestTarget], dict[str, Any]]:
+            master_db: Path | None = None
+            previous_db: Path | None = None
+            callbacks.on_stage("Checking and updating the latest validated Master DB...")
+            try:
+                Dataminer.reset_database_cache()
+                master_db = DatabaseUpdater(MASTER_DB_PATH).ensure_latest(
+                    on_log=callbacks.on_log,
+                    legacy_candidates=(
+                        output_dir / "master.db",
+                        Path.cwd() / "master.db",
+                        *bundled_database_candidates(),
+                    ),
+                    cancel_event=cancel,
+                )
+                Dataminer.reset_database_cache()
+                previous_db = master_db.with_name(master_db.name + ".bak")
+                callbacks.on_log(
+                    "success",
+                    f"[DELTA] Master DB is ready: {master_db.name}. "
+                    "The updater's previous validated snapshot will be used as the comparison baseline when available.",
+                )
+            except DatabaseUpdateCancelledError:
+                Dataminer.reset_database_cache()
+                raise
+            except Exception as exc:
+                Dataminer.reset_database_cache()
+                validation = DatabaseUpdater.validate_database_file(MASTER_DB_PATH)
+                if validation.valid:
+                    master_db = MASTER_DB_PATH
+                    previous_db = master_db.with_name(master_db.name + ".bak")
+                    callbacks.on_log(
+                        "warn",
+                        "[DELTA] Could not check/update the Master DB source; "
+                        f"using the validated local database instead: {type(exc).__name__}: {exc}",
+                    )
+                else:
+                    master_db = None
+                    previous_db = None
+                    callbacks.on_log(
+                        "warn",
+                        "[DELTA] No validated Master DB is available. This run will compare CDN manifests only: "
+                        f"{type(exc).__name__}: {exc}",
+                    )
+
+            if cancel.is_set():
+                raise RuntimeError("Delta Update cancelled.")
             dm = self._get_dataminer(callbacks, cancel)
-            callbacks.on_stage(f"Loading current TruthVersion {dm.version} manifests...")
+            callbacks.on_stage(f"Loading current TruthVersion {dm.version} CDN manifests...")
             manifest_downloader = RobustDownloader(
                 self.settings, cancel_event=cancel, on_log=callbacks.on_log
             )
@@ -5554,8 +5598,8 @@ class KyoukaAssetExplorerApp:
                 output_dir=output_dir,
                 current_truth_version=dm.version,
                 current_targets=current_targets,
-                master_db_path=master_db if master_db.is_file() else None,
-                previous_master_db_path=previous_db if previous_db.is_file() else None,
+                master_db_path=master_db if master_db is not None and master_db.is_file() else None,
+                previous_master_db_path=previous_db if previous_db is not None and previous_db.is_file() else None,
                 baseline_truth_version=baseline_version,
                 baseline_targets=baseline_targets,
             )
@@ -5565,6 +5609,7 @@ class KyoukaAssetExplorerApp:
             db_translation_pending = len(plan.pending_master_translation_items)
             if (
                 plan.master_snapshot_available
+                and master_db is not None
                 and master_db.is_file()
                 and plan.pending_master_translation_items
             ):
