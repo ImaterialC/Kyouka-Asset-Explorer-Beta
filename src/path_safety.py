@@ -41,6 +41,15 @@ def _validate_windows_component(component: str) -> None:
         )
 
 
+def validate_output_path_component(component: str) -> str:
+    """Validate one output filename component without resolving its parent path."""
+    value = str(component or "")
+    if not value or value in {".", ".."} or "/" in value or chr(92) in value:
+        raise ValueError(f"Invalid output path component: {value!r}")
+    _validate_windows_component(value)
+    return value
+
+
 def resolve_output_path(base_dir: Path | str, relative_path: Path | str) -> Path:
     """Resolve an untrusted manifest/container path beneath the output directory."""
     raw = str(relative_path or "").replace(chr(92), "/")
@@ -73,4 +82,4 @@ def resolve_output_path(base_dir: Path | str, relative_path: Path | str) -> Path
     return candidate
 
 
-__all__ = ["resolve_output_path"]
+__all__ = ["resolve_output_path", "validate_output_path_component"]
