@@ -32,12 +32,47 @@ MAX_CONVERSION_WORKERS = 8
 
 
 def available_cpu_count() -> int:
-    """Return CPUs available to this process, respecting container/job affinity."""
+    """Return CPUs available to this process, respecting OS affinity where possible."""
+    process_count = getattr(os, "process_cpu_count", None)
+    if callable(process_count):
+        try:
+            value = process_count()
+            if value:
+                return max(1, int(value))
+        except OSError:
+            pass
+
     affinity = getattr(os, "sched_getaffinity", None)
     if callable(affinity):
         try:
             return max(1, len(affinity(0)))
         except OSError:
+            pass
+
+    # Python 3.12 (the project's CI runtime) does not expose process_cpu_count.
+    # On Windows, use the process affinity mask so constrained desktop/worker
+    # processes do not assume every logical CPU is available.
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            get_mask = kernel32.GetProcessAffinityMask
+            get_mask.argtypes = [
+                ctypes.c_void_p,
+                ctypes.POINTER(ctypes.c_size_t),
+                ctypes.POINTER(ctypes.c_size_t),
+            ]
+            get_mask.restype = ctypes.c_int
+            process_mask = ctypes.c_size_t()
+            system_mask = ctypes.c_size_t()
+            if get_mask(
+                kernel32.GetCurrentProcess(),
+                ctypes.byref(process_mask),
+                ctypes.byref(system_mask),
+            ):
+                return max(1, int(process_mask.value).bit_count())
+        except (AttributeError, OSError, TypeError, ValueError):
             pass
     return max(1, int(os.cpu_count() or 1))
 
