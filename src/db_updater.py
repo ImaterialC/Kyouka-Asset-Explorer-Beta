@@ -12,7 +12,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Mapping
 from urllib.parse import quote, unquote, urlsplit
-from urllib.request import Request, urlopen
+from urllib.error import HTTPError
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from .metadata_catalog import validate_metadata_connection
 
@@ -29,11 +30,7 @@ def master_db_source_details(settings: object | None = None) -> tuple[str, str]:
         return "Robo Ninon", ROBONINON_DATABASE_URL
     if source == MASTER_DB_SOURCE_CUSTOM:
         url = str(getattr(settings, "master_db_custom_url", "") or "").strip()
-        parsed = urlsplit(url)
-        if parsed.scheme.casefold() != "https" or not parsed.hostname:
-            raise DatabaseUpdateError(
-                "Custom Master DB source must be a complete HTTPS direct-download URL."
-            )
+        _validate_https_endpoint(url, context="Custom Master DB source")
         return "Custom source", url
     raise DatabaseUpdateError(f"Unknown Master DB source: {source!r}")
 
@@ -73,6 +70,38 @@ class DatabaseUpdateError(RuntimeError):
 class DatabaseUpdateCancelledError(DatabaseUpdateError):
     """Raised when a user cancels a Master DB check or download."""
 
+
+def _validate_https_endpoint(url: str, *, context: str) -> None:
+    """Require HTTPS and a hostname for direct endpoints and redirect targets."""
+    try:
+        parsed = urlsplit(str(url).strip())
+        valid = (
+            parsed.scheme.casefold() == "https"
+            and bool(parsed.hostname)
+            and parsed.username is None
+            and parsed.password is None
+        )
+    except ValueError:
+        valid = False
+    if not valid:
+        raise DatabaseUpdateError(f"{context} must use HTTPS and include a valid hostname.")
+
+
+class _HTTPSOnlyRedirectHandler(HTTPRedirectHandler):
+    """Allow HTTPS redirects, including provider/CDN host changes, but block downgrades."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _validate_https_endpoint(
+            newurl,
+            context="Master DB redirect target",
+        )
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _open_https_url(request: Request, *, timeout: int):
+    """Open an HTTPS request with a redirect policy that never follows HTTP."""
+    opener = build_opener(_HTTPSOnlyRedirectHandler())
+    return opener.open(request, timeout=timeout)
 
 def _raise_if_cancelled(cancel_event: threading.Event | None) -> None:
     if cancel_event is not None and cancel_event.is_set():
@@ -159,6 +188,7 @@ class DatabaseUpdater:
     ) -> None:
         self.db_path = Path(db_path).expanduser().resolve()
         self.remote_url = str(remote_url).strip()
+        _validate_https_endpoint(self.remote_url, context="Master DB source")
         self.source_name = str(source_name).strip() or "Custom source"
         self.timeout = max(5, int(timeout))
         self.meta_path = self.db_path.with_name(self.db_path.name + ".meta.json")
@@ -320,7 +350,7 @@ class DatabaseUpdater:
             method="HEAD",
         )
         try:
-            with urlopen(request, timeout=self.timeout) as response:
+            with _open_https_url(request, timeout=self.timeout) as response:
                 info = parse_remote_database_info(response.headers, self.remote_url)
         except Exception as exc:
             raise DatabaseUpdateError(
@@ -489,7 +519,7 @@ class DatabaseUpdater:
             method="GET",
         )
         try:
-            with urlopen(request, timeout=self.timeout) as response:
+            with _open_https_url(request, timeout=self.timeout) as response:
                 headers = response.headers
                 response_info = parse_remote_database_info(headers, remote.url)
                 with temporary.open("wb") as output:

@@ -1043,3 +1043,32 @@ The former GUI kept a large Activity/Log dock beneath the main notebook. Its tex
 - Tests now cover original-path root filtering, path normalization, wildcard behavior, fail-closed unknown paths, preset path restriction, all-target filter reset, and GUI filter-state validation. The actual CI result for the current head must be checked before considering this change verified.
 - Windows visual acceptance is required at normal, narrow, and maximized sizes. Confirm header alignment, compact Open Folder height, adaptive scrollbar show/hide, preset readability, and that Download Options are not clipped.
 - Application 1.0.19 exists on this PR branch only; `main` remains 1.0.17 until an explicit merge.
+
+## 33. Master DB HTTPS redirect-downgrade protection (PR #49 candidate; not merged)
+
+### Confirmed defect
+
+- Custom Master DB URLs were required to start with HTTPS, but both HEAD inspection and GET download used the default urllib redirect policy.
+- The default redirect handler can follow an HTTPS endpoint's redirect to HTTP, so the final response could be fetched over an insecure transport despite the UI/config accepting only an HTTPS initial URL.
+- Direct construction of `DatabaseUpdater(remote_url=...)` also bypassed `master_db_source_details()` validation.
+
+### Correction in this candidate
+
+- Add a shared HTTPS endpoint validator for initial provider URLs and redirect targets; require a hostname and reject URL userinfo.
+- Add an `HTTPRedirectHandler` that permits redirects to other HTTPS hosts (so provider-to-CDN signed URLs remain supported) but raises before following any non-HTTPS target.
+- Use that opener for both HEAD and GET.
+- Validate direct `DatabaseUpdater` construction as well as settings-backed providers.
+- This change does not claim to prevent a user-selected HTTPS host from resolving to a private address; custom providers are intentionally user-configurable, and DNS/IP egress policy is a separate decision.
+
+### Regression coverage
+
+- HTTP downgrade redirects are rejected by the redirect handler.
+- Cross-host HTTPS redirects remain allowed.
+- Direct construction with an HTTP URL is rejected.
+- Existing DB updater mocks now patch the secure opener entry point.
+
+### Validation boundary
+
+- Candidate branch: `fix/master-db-https-redirects`; base: `main`.
+- Run exact-head Ubuntu and Windows CI before merge.
+- No application version bump, merge, or release is included.

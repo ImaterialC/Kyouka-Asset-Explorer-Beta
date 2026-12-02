@@ -138,6 +138,32 @@ class CancelAfterFirstReadResponse(FakeResponse):
 
 
 class DatabaseUpdaterTests(unittest.TestCase):
+    def test_master_db_redirect_handler_rejects_http_downgrade(self) -> None:
+        from urllib.error import HTTPError
+        from src.db_updater import _HTTPSOnlyRedirectHandler
+
+        handler = _HTTPSOnlyRedirectHandler()
+        request = Request("https://provider.invalid/master.db")
+        with self.assertRaisesRegex(HTTPError, "HTTPS"):
+            handler.redirect_request(
+                request, None, 302, "Found", {}, "http://insecure.invalid/master.db"
+            )
+
+    def test_master_db_redirect_handler_allows_cross_host_https_redirect(self) -> None:
+        from src.db_updater import _HTTPSOnlyRedirectHandler
+
+        handler = _HTTPSOnlyRedirectHandler()
+        request = Request("https://provider.invalid/master.db")
+        redirected = handler.redirect_request(
+            request, None, 302, "Found", {}, "https://cdn.invalid/signed/master.db"
+        )
+        self.assertIsNotNone(redirected)
+        self.assertEqual(redirected.full_url, "https://cdn.invalid/signed/master.db")
+
+    def test_database_updater_rejects_direct_http_url_even_when_constructed_directly(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with self.assertRaisesRegex(DatabaseUpdateError, "must use HTTPS"):
+                DatabaseUpdater(Path(temp_dir) / "master.db", remote_url="http://insecure.invalid/master.db")
     def test_database_updater_uses_roboninon_as_the_default_provider(self) -> None:
         updater = DatabaseUpdater.for_settings(RuntimeSettings())
         self.assertEqual(updater.source_name, "Robo Ninon")
@@ -230,7 +256,7 @@ class DatabaseUpdaterTests(unittest.TestCase):
             updater = DatabaseUpdater(root / "app" / "master.db")
 
             with patch(
-                "src.db_updater.urlopen",
+                "src.db_updater._open_https_url",
                 side_effect=URLError("offline"),
             ):
                 installed = updater.ensure_latest(
@@ -345,7 +371,7 @@ class DatabaseUpdaterTests(unittest.TestCase):
                     return FakeResponse(headers)
                 return FakeResponse(headers, database_bytes)
 
-            with patch("src.db_updater.urlopen", side_effect=fake_urlopen):
+            with patch("src.db_updater._open_https_url", side_effect=fake_urlopen):
                 installed = updater.ensure_latest()
 
             self.assertEqual(installed, destination.resolve())
@@ -378,7 +404,7 @@ class DatabaseUpdaterTests(unittest.TestCase):
             cancel_event = threading.Event()
             response = CancelAfterFirstReadResponse(headers, database_bytes, cancel_event)
 
-            with patch("src.db_updater.urlopen", return_value=response):
+            with patch("src.db_updater._open_https_url", return_value=response):
                 with self.assertRaises(DatabaseUpdateCancelledError):
                     updater.download_and_install(
                         remote=RemoteDatabaseInfo(
@@ -400,7 +426,7 @@ class DatabaseUpdaterTests(unittest.TestCase):
             updater = DatabaseUpdater(db_path)
 
             with patch(
-                "src.db_updater.urlopen",
+                "src.db_updater._open_https_url",
                 side_effect=URLError("offline"),
             ):
                 result = updater.ensure_latest()
@@ -419,7 +445,7 @@ class DatabaseUpdaterTests(unittest.TestCase):
             updater = DatabaseUpdater(active)
 
             with patch(
-                "src.db_updater.urlopen",
+                "src.db_updater._open_https_url",
                 side_effect=URLError("offline"),
             ):
                 installed = updater.ensure_latest(legacy_candidates=(snapshot,))
@@ -435,7 +461,7 @@ class DatabaseUpdaterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             updater = DatabaseUpdater(Path(temp_dir) / "master.db")
             with patch(
-                "src.db_updater.urlopen",
+                "src.db_updater._open_https_url",
                 side_effect=URLError("offline"),
             ):
                 with self.assertRaises(DatabaseUpdateError) as raised:
