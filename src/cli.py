@@ -661,10 +661,70 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "--explain",
         help="Explain an asset name, codename, Story ID, or Unit ID using the glossary, then exit",
     )
+    parser.add_argument(
+        "--validate-sample",
+        metavar="PATH",
+        help="Run the read-only Parser Validation Lab on one local sample file",
+    )
+    parser.add_argument(
+        "--expected-size",
+        type=int,
+        help="Optional manifest byte size for --validate-sample",
+    )
+    parser.add_argument(
+        "--expected-md5",
+        help="Optional 32-character manifest content MD5 (not the CDN pool token)",
+    )
+    parser.add_argument(
+        "--report-json",
+        metavar="PATH",
+        help="Optional JSON report destination for --validate-sample",
+    )
+    parser.add_argument(
+        "--max-objects",
+        type=int,
+        default=100_000,
+        help="Maximum Unity objects to inspect (default: 100000; capped at 1000000)",
+    )
+    parser.add_argument(
+        "--max-text-samples",
+        type=int,
+        default=20,
+        help="Maximum Japanese text samples to include in the JSON report (default: 20; capped at 100)",
+    )
     return parser
 
 
 def _run_noninteractive(args: argparse.Namespace, settings: RuntimeSettings) -> int:
+    if args.validate_sample:
+        from .parser_lab import (
+            format_parser_lab_summary,
+            run_parser_lab,
+            save_parser_lab_report,
+        )
+
+        try:
+            report = run_parser_lab(
+                args.validate_sample,
+                expected_size=args.expected_size,
+                expected_md5=args.expected_md5 or "",
+                max_objects=args.max_objects,
+                max_text_samples=args.max_text_samples,
+            )
+            print(format_parser_lab_summary(report))
+            if args.report_json:
+                saved = save_parser_lab_report(report, args.report_json)
+                print(f"JSON report: {saved}")
+        except (OSError, ValueError) as exc:
+            print(f"[ERROR] Parser Validation Lab: {exc}")
+            return 2
+        return {
+            "complete": 0,
+            "partial": 2,
+            "failed": 1,
+            "unsupported": 3,
+        }.get(report.outcome, 1)
+
     if args.explain:
         for line in explain_asset_name(args.explain):
             print(line)
@@ -731,6 +791,13 @@ def _print_cli_help() -> None:
     print("  UnityPy       - Unity AssetBundle extraction (.unity3d)")
     print("  vgmstream-cli - Audio conversion (.awb to .wav)")
     print("  UsmToolkit    - Video conversion (.usm to .mp4)")
+    print()
+    print("Parser Validation Lab:")
+    print("  python kyouka_asset_explorer.py --validate-sample path/to/sample.unity3d")
+    print("  Add --expected-size N --expected-md5 HEX to check manifest integrity.")
+    print("  Add --report-json report.json to save the staged diagnostic.")
+    print("  Use --max-objects N and --max-text-samples N to adjust bounded report detail.")
+    print("  CDB files are identified but remain unsupported until a reader is implemented.")
     print()
     print("Use the --help option for command-line arguments.")
     print("============================================================")
@@ -821,8 +888,29 @@ def run_interactive() -> None:
 def main(argv: list[str] | None = None) -> None:
     parser = _build_arg_parser()
     args = parser.parse_args(argv)
-    settings = RuntimeSettings.load()
+    if args.expected_size is not None and args.expected_size < 0:
+        parser.error("--expected-size cannot be negative")
+    if args.max_objects < 1:
+        parser.error("--max-objects must be at least 1")
+    if args.max_text_samples < 0:
+        parser.error("--max-text-samples cannot be negative")
+    if args.report_json and not args.validate_sample:
+        parser.error("--report-json requires --validate-sample")
+    if (args.expected_size is not None or args.expected_md5) and not args.validate_sample:
+        parser.error("--expected-size and --expected-md5 require --validate-sample")
+    if (
+        not args.validate_sample
+        and (args.max_objects != 100_000 or args.max_text_samples != 20)
+    ):
+        parser.error("--max-objects and --max-text-samples require --validate-sample")
 
+    if args.validate_sample:
+        # The local Parser Lab is independent of downloader/runtime settings.
+        # Keep this path read-only with respect to the user's application config.
+        code = _run_noninteractive(args, RuntimeSettings())
+        sys.exit(code)
+
+    settings = RuntimeSettings.load()
     if (
         args.explain
         or args.retry_failed
