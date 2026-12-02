@@ -87,8 +87,11 @@ class OutputPathSafetyTests(unittest.TestCase):
                 def read():
                     return SimpleNamespace(m_Name="label", m_Script=b"text")
 
+            # BundleFile construction is lazy; reject the untrusted container
+            # when a caller requests its output path.
+            bundle_file = BundleFile(parent, UntrustedContainerObject())
             with self.assertRaises(ValueError):
-                BundleFile(parent, UntrustedContainerObject())
+                _ = bundle_file.path
 
 
 if __name__ == "__main__":
