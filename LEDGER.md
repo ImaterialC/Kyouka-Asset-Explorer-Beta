@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — AI Engineering Ledger
 
-**Ledger revision:** 1.0.16  
+**Ledger revision:** 1.0.17  
 **Repository:** ImaterialC/Kyouka-Asset-Explorer-Beta  
 **Project type:** Python desktop + CLI application  
 **Primary data target:** Japanese Princess Connect! Re:Dive  
@@ -8,7 +8,7 @@
 
 This document is the detailed engineering reference for AI agents, maintainers, researchers, and developers who want to understand, reuse, extract, clone, or independently reimplement parts of Kyouka Asset Explorer. It records architecture, data relationships, APIs, tests, evidence rules, known behavior, and historical decisions. It is intentionally more detailed than README.md. Document ownership is split: start at AI_INDEX.md; user intent lives in PROJECT_BRIEF.md; concise feature state lives in IMPLEMENTATION_STATUS.md; current research evidence lives in RESEARCH_NOTES.md; and proposed work lives in ROADMAP.md. Do not duplicate those documents here.
 
-### Current engineering snapshot (main 1.0.16 — PR #33 merged)
+### Current engineering snapshot (main 1.0.16 — PR #33/#34 merged; Parser Validation Lab 1.0.17 candidate)
 
 - Previous main application release: **1.0.13**, PR [#27](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/27), merged at `c4a0a9158a4152f59cffc445c138d66642236edb`.
 - Master DB category corpus export is implemented for Homescreen, Unit Skills, Guildhouse chirps, and Monster descriptions; see Section 10 and PR #23.
@@ -17,7 +17,7 @@ This document is the detailed engineering reference for AI agents, maintainers, 
 - Download and conversion are separate stages. Raw files remain on disk when conversion is unavailable or fails.
 - **Merged reliability baseline (PR #24):** bounded in-flight download futures; persistent download/conversion failure records; exact filter/profile retention; per-item two-decimal GUI progress; bounded GUI update/log retention.
 - **Merged in PR #25 (application 1.0.11):** `retry_failed()` routes download failures through the downloader, while conversion failures reuse an existing raw file and run conversion only. A missing or manifest-size-mismatched raw file falls back to CDN recovery using size-verifying `DownloadMode.SKIP`, so `SKIP_ANY` cannot accept stale non-empty data. Manual conversion retry enables the master conversion switch but respects per-type toggles. Failed and unprocessed records remain queued.
-- The current `main` application version is **1.0.16**, released by PR [#33](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/33) (merge commit `f5a63a206e68dc8c079f92c62931d28405a8ea3c`). The exact PR head `9d25b009561f28b4bee571e9d3125ea58f469d8c` passed both Windows and Ubuntu CI with 252 unit tests per platform. The post-merge `main` commit `f5a63a206e68dc8c079f92c62931d28405a8ea3c` also passed run [46850742467](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46850742467): 252 tests on Windows and 252 on Ubuntu, including all five integrity tests.
+- The current `main` application version is **1.0.16**, released by PR [#33](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/33) (merge commit `f5a63a206e68dc8c079f92c62931d28405a8ea3c`). PR #34 subsequently merged documentation continuity updates at `d1736fbe6f57a44025b6f89aa560383e00662b8d`. The exact PR #33 head and post-merge `main` both passed Windows and Ubuntu CI with 252 tests per platform. The current feature branch targets application 1.0.17 with an initial CLI Parser Validation Lab; its real-file compatibility remains unverified until tested with a supplied game sample.
 
 
 ---
@@ -135,7 +135,7 @@ Splash artwork convention: assets/Splash_1.jpg, Splash_2.jpg, and so on. assets/
 | :--- | :--- | :--- |
 | Launchers | priconne_asset_extractor.py, kyouka_asset_explorer.py, pae_gui.py | Dispatch GUI/CLI and preserve compatibility. |
 | GUI | src/gui.py | Tkinter tabs, controls, previews, result tables, queues, dialogs, background callbacks. |
-| CLI | src/cli.py | Interactive/non-interactive downloads, previews, presets, manifests, glossary, Spine builder, retries. |
+| CLI | src/cli.py | Interactive/non-interactive downloads, previews, presets, manifests, glossary, Spine builder, retries, and the local Parser Validation Lab entry point. |
 | Settings | src/config.py | Host/manifest enums, dependency detection, persistent settings, path migration. |
 | TruthVersion | src/version_finder.py | CDN version probing, fallback endpoint, per-host cache. |
 | Database update | src/db_updater.py | Fetch, validate, adopt, and atomically activate Master DB. |
@@ -147,6 +147,7 @@ Splash artwork convention: assets/Splash_1.jpg, Splash_2.jpg, and so on. assets/
 | File abstractions | src/abc/*, src/files/*, src/protocols.py | Common path/download/extract interfaces and typed file containers. |
 | HTTP | src/downloader.py | Requests sessions, retry policy, streaming, atomic replacement, size checks, cancellation. |
 | Unity loading | src/asset_bundle.py | UnityPy loading, object classification, content inspection, metadata extraction. |
+| Parser Validation Lab | src/parser_lab.py | Read-only local sample identity/integrity checks, bounded UnityPy stage diagnostics, Japanese text samples, and JSON reporting; CDB remains unsupported. |
 | Unity text parsing | src/unity_text.py | Bounded TypeTree recursion, TextAsset decoding, JSON flattening, MonoScript metadata. |
 | Unity index | src/asset_inventory.py | Separate SQLite index for bundle/object/serialized-text provenance. |
 | Content profiles | src/bundle_content_index.py | Bundle content classification and JSON cache. |
@@ -720,8 +721,16 @@ The current status and exit criteria are maintained in `ROADMAP.md`; the finding
 
 - Quick Target Presets have validation/preview code, but their end-to-end usefulness should still be manually reviewed with the live TruthVersion and the user's actual target categories.
 - Delta Update has synthetic/CI coverage, but large live Master DB/manifest performance and per-target partial-success behavior still need measurement.
-- Parser Validation Lab and generic format-specific editing/repacking are not implemented.
+- Parser Validation Lab has an initial read-only CLI implementation (Section 23); real-file acceptance and optional GUI integration remain open. Generic format-specific editing/repacking is not implemented.
 - The 8-process conversion ceiling remains an application safety cap until representative throughput/memory/UI/cancellation benchmarks justify a change.
+
+### Version 1.0.17 candidate — Parser Validation Lab (feature branch)
+
+- The feature branch changes `src/__init__.py` to 1.0.17 and updates the README header; this is a candidate until PR/CI/merge completes.
+- The live `main` remains 1.0.16 until an accepted 1.0.17 PR is merged.
+- `src/parser_lab.py`, `src/cli.py`, and `tests/test_parser_lab.py` contain the first CLI implementation and synthetic regression suite.
+- The lab is read-only. It does not download samples, modify inputs, decrypt CDB, verify signatures, rebuild assets, or establish game acceptance.
+- Real-file evidence for `1236001.unity3d` is still absent from this environment; see `RESEARCH_NOTES.md` for the exact historical stage boundary and `ROADMAP.md` for acceptance tasks.
 
 ---
 
@@ -867,3 +876,61 @@ PR #33 closes the manifest-hash gap described in `RESEARCH_NOTES.md` §6 without
 - **Scope boundary:** this verifies the raw AssetBundle bytes represented by the manifest. It does not parse Unity objects, verify CDB samples, migrate the Unity inventory's `content_hash` column, or implement any asset editing/repacking.
 
 **Merged:** PR [#33](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/33), merge commit `f5a63a206e68dc8c079f92c62931d28405a8ea3c`. Exact PR head `9d25b009561f28b4bee571e9d3125ea58f469d8c` passed Windows and Ubuntu quality jobs, including all five new integrity tests and 252 total unit tests per platform. The exact post-merge `main` commit `f5a63a206e68dc8c079f92c62931d28405a8ea3c` also passed run [46850742467](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46850742467): all quality steps passed and 252 tests ran on each platform.
+
+---
+
+## 23. Parser Validation Lab — initial CLI diagnostic (1.0.17 candidate)
+
+### Purpose and current boundary
+
+`src/parser_lab.py` provides a bounded, read-only diagnostic for one local sample. The initial implementation is exposed through `src/cli.py` and is intended to answer: what exact bytes were inspected, what integrity reference (if any) was checked, how far did UnityPy get, and which was the first failed or blocked stage?
+
+It is a diagnostic harness, **not a new file-format parser**. It does not download, modify, convert, or rebuild the selected sample. It does not implement CDB VFS decryption, publisher-signature verification, CDB writing, or game/runtime acceptance. `.cdb` and `.sig` inputs are explicitly reported as unsupported until a licensed, compatible reader and real binary evidence exist.
+
+### Public API and command line
+
+- `ParserLabReport` — structured sample identity, runtime/parser versions, stage outcomes, object counts, and bounded Japanese-text sample list.
+- `ParserLabStage` — one named stage with status `passed | partial | failed | skipped | unsupported`, a concise explanation, bounded metrics, and bounded error excerpts.
+- `run_parser_lab(path, expected_size=None, expected_md5="", max_objects=100000, max_text_samples=20)` — performs the diagnostic and returns a report.
+- `save_parser_lab_report(report, destination)` — writes JSON to a temporary sibling and atomically replaces the report destination; it refuses to overwrite the sample input.
+- `format_parser_lab_summary(report)` — produces the concise terminal view.
+
+CLI examples:
+
+```bash
+python kyouka_asset_explorer.py --validate-sample path/to/sample.unity3d
+python kyouka_asset_explorer.py --validate-sample path/to/sample.unity3d --expected-size 123456 --expected-md5 0123456789abcdef0123456789abcdef --report-json reports/sample.json
+python kyouka_asset_explorer.py --validate-sample path/to/sample.unity3d --max-objects 50000 --max-text-samples 10
+```
+
+`--expected-md5` expects the full manifest content MD5 (field 2), not the CDN pool token (field 3). Supplying the 16-character pool token is rejected as an invalid expected digest.
+
+### Stage model
+
+1. `input_read` — verify the file exists and is readable; stream byte size, MD5, and SHA-256.
+2. `manifest_integrity` — optionally compare expected byte size and full content MD5 before calling any parser.
+3. `format_dispatch` — extension selects the UnityPy diagnostic path, or explicitly reports a known/unknown unsupported format.
+4. `unitypy_load` — call the existing lazy UnityPy loader and open the file. UnityPy performs container/block processing behind its public API; this implementation does not claim separate visibility into every compressed block.
+5. `serialized_file_open` — record whether UnityPy exposes a non-empty SerializedFile inventory.
+6. `object_enumeration` — enumerate up to the configured object ceiling and record object-type counts.
+7. `object_payload_read` — read TextAsset, MonoBehaviour, and ScriptableObject payloads; count failures and mark missing game-specific TypeTrees as partial evidence.
+8. `text_decode_extraction` — decode supported UTF-8 TextAsset data and extract bounded Japanese-bearing field samples.
+
+A status of `skipped` means the stage was deliberately not applicable (for example, no TextAsset/script payload exists in an image-only bundle). A status of `partial` means some meaningful work completed but a known gap remains. Unsupported CDB is not a parser failure and must not be described as decryption failure.
+
+### Resource and report limits
+
+- Default object enumeration ceiling: 100,000. Hard ceiling: 1,000,000.
+- Default text samples in JSON: 20. Hard ceiling: 100. Full TextAsset payloads are not written to reports.
+- Individual error messages are bounded; the report keeps at most 50 error excerpts per stage while preserving total failure counts.
+- UnityPy object graph references are released after inspection; the input file remains unchanged.
+- Image objects are counted but Texture2D/Sprite pixel payloads are not decoded in this text-focused first version.
+- Normal sample identity includes exact path, file name, byte count, MD5, SHA-256, UTC inspection time, OS, Python version, application version, and UnityPy version when loaded.
+
+### Validation coverage and known gaps
+
+`tests/test_parser_lab.py` uses synthetic byte files and fake UnityPy environments. It covers CLI arguments/report flow, size and MD5 mismatch short-circuiting, exact MD5 length validation, CDB/unknown-extension unsupported status, UnityPy missing/load/object-enumeration/read failures, unparsed TypeTrees, invalid UTF-8 TextAssets, image-only stage skips, bounded object scans, JSON atomic output, and summary content.
+
+**No real supplied Unity sample has been successfully opened by this lab in this environment.** In particular, the supplied `1236001.unity3d` remains only at the earlier container/SerializedFile-header evidence boundary. Do not upgrade that finding because synthetic CI tests pass. The next real validation requires the exact sample bytes and recorded SHA-256; see `ROADMAP.md` Priority 0.
+
+The initial implementation is tracked on the `feature/parser-validation-lab` branch and is not a merged `main` capability until its PR and CI are complete.
