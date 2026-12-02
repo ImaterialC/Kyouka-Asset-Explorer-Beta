@@ -14,6 +14,19 @@ An independent JP tool source, `esterTion/unity-texture-toolkit/redive/Coneshell
 
 Priority 0 may validate a reader and the identity/schema of current Master Data, but **reader success is not asset-swap readiness**. Priority 1 must independently prove a writer and signature-compatible round trip before text replacement is implemented.
 
+### Parser Validation Lab — planned diagnostic harness
+
+The lab is a separate diagnostic feature, not a new parser or a claim that the supplied real samples already work. It should report the first failed stage and preserve enough provenance for another developer to reproduce the result.
+
+- Record the exact input path/name, byte size, SHA-256, computed MD5, optional manifest expected size/content MD5, application/parser versions, operating system, and UTC test time.
+- Keep stage results distinct: input readable → manifest integrity check → format dispatch → container open/decompression → SerializedFile/VFS open → object enumeration → object/payload read → text decoding/extraction → optional rebuild/round-trip.
+- For Unity AssetBundles, reuse the current UnityPy inspection code where possible; report object counts/types, unreadable objects, parsed TypeTrees, Japanese text-field counts, and the first fatal stage.
+- For CDB, distinguish format/header observations from successful VFS decryption, SQLite validation, publisher-signature verification, and writer/repack. The application has no CDB reader/writer today; report unsupported stages explicitly rather than faking a parser result.
+- Emit a compact machine-readable JSON report and a concise human-readable summary. Never modify the input sample. Avoid dumping full game payloads or unbounded text into logs.
+- Synthetic fixtures may verify stage bookkeeping, integrity checks, and failure reporting. A real-file success claim requires the exact input SHA-256 and demonstrated completion of the corresponding real parser stages.
+
+The supplied `1236001.unity3d` currently has only container/SerializedFile-header evidence; UnityPy object-level extraction remains unverified. The current CDB binaries have not been acquired in this environment. Do not mark the lab's real-file validation complete until a real sample is available.
+
 ### Tasks
 
 1. Re-resolve the live TruthVersion before each new research snapshot. The current recorded snapshot is `10071800`; it is not a permanent constant.
@@ -21,7 +34,7 @@ Priority 0 may validate a reader and the identity/schema of current Master Data,
    - `a/masterdata_master_0003.cdb`, expected 30,409,188 bytes, content MD5 `70030f0182609d42e5ed6981a2003c7c`, pool token `09a0933e0a0055cd`.
    - `a/masterdata_master_0004.cdb`, expected 112,844,800 bytes, content MD5 `cb9938046b2f08303502fe1a3f177168`, pool token `857a740bd1113507`.
    Also preserve and inspect the 256-byte `masterdata_master_0004.cdb.sig` companion (content MD5 `3b049863334904e9cc6bfe7998eb768b`, pool token `30abb23d2457dca9`); do not infer its role from its extension.
-   **Integrity warning:** Kyouka currently discards manifest field-2 content MD5 and verifies expected size only. For this experiment, independently verify both actual byte size and full content MD5; do not treat a size-only download as integrity-verified.
+   **Integrity handling:** the merged AssetBundle path now retains manifest field-2 content MD5 separately from the field-3 pool token. Use normal `DownloadMode.SKIP` (not `SKIP_ANY`) when the manifest digest is available; it verifies expected size and MD5 for downloads and cached files. Independently record SHA-256 for research provenance. Do not infer CDB decryption or signature validity from a successful download.
 3. The previous direct download attempt from this runtime failed at CDN DNS resolution. Repeat from a network environment that can access the JP CDN. A network error is not a file failure.
 4. For `0003`, test the recent JP reader paths documented in `RESEARCH_NOTES.md` against the exact current manifest bytes. PCRCalculator uses `ConeshellV3.FromTally(...).DecryptVfs()`; the separate `Coneshell_call` wrapper calls `OpenCustomVFS()` and extracts the MDB payload. Both are reader paths only. Respect each repository's license and do not bundle proprietary Cygames DLLs.
 5. Inspect `0004` independently. Neither inspected JP reader implementation references it, so do not assume it is another V3-decryptable Master DB until its header and structure are checked. Never confuse filename suffix `0004` with Coneshell protocol V4.
@@ -30,7 +43,8 @@ Priority 0 may validate a reader and the identity/schema of current Master Data,
 8. Determine whether `enemy_comment_override` appears as a separate current-version table/export. The core Monster description table `unit_enemy_data` is already confirmed at SQL-export level; the override table is not yet mapped.
 9. Test `consttext_consttext.unity3d` independently only to determine whether it contains duplicated or secondary text. It is not needed to establish the already confirmed Master Data SQL records.
 10. Keep Unit/Room/Icon voice and visual bundles separate from the text-source evidence. Inspect them only for a specific supporting-asset task; filename matches alone remain candidates.
-11. Keep story bundle validation separate: the supplied `1236001.unity3d` is size-matched to the story manifest entry, but UnityPy object-level extraction remains unverified.
+11. Revisit the public `redive_jp.db` mirror as a separate historical/current comparison source. The previous listing snapshot reported 28 October 2026, but the live index now reports 20 November 2026; fetch into a controlled research workspace, record its actual SHA-256, SQLite schema/version metadata, and retrieval time, then compare only directly observed tables/rows. Do not treat the mirror's modification date as a TruthVersion or proof of CDB provenance.
+12. Keep story bundle validation separate: the supplied `1236001.unity3d` is size-matched to the story manifest entry, but UnityPy object-level extraction remains unverified.
 
 ### Exit criteria
 
