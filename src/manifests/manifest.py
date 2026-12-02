@@ -59,12 +59,13 @@ class Manifest(
             parts = line.split(",")
             if len(parts) < 5:
                 continue
-            path, _old_hash, new_hash, _, size, *_ = parts
+            path, content_md5, pool_token, _, size, *_ = parts
             files.append(
                 AssetBundle(
                     path,
-                    new_hash,
+                    pool_token,
                     int(size),
+                    content_md5=content_md5,
                     base_dir=self._base_dir,
                     manifest_name=self.name,
                     truth_version=self.version,
