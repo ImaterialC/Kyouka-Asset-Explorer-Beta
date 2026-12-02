@@ -5,18 +5,22 @@ These rules apply to every AI assistant or coding agent modifying this repositor
 ## Mandatory preflight
 
 1. Read this file first.
-2. Read `README.md` for the human-facing product summary.
-3. Read `LEDGER.md` before designing or editing code. At minimum read Sections 1–2, then identify and read only the ledger subsections relevant to the task. Do not load the whole ledger by default.
-4. Inspect the current source files and relevant tests. This ledger is an index and technical reference, not a substitute for the actual implementation.
-5. When the task concerns a milestone, previous decision, regression, or historical behavior, use Section 16 of `LEDGER.md` to identify and inspect only the relevant pull request(s). Pull requests are the detailed historical record. Never read every closed PR as routine context.
+2. Read `AI_INDEX.md`. It is the single navigation entry point for project context; use its task-routing table to select only the relevant documents.
+3. Read `README.md` for the human-facing product summary when needed. Read `PROJECT_BRIEF.md` when the task involves project intent, target workflow, priorities, or scope.
+4. Read the relevant rows in `IMPLEMENTATION_STATUS.md` before claiming a capability exists. For detailed engineering context, read only the relevant `LEDGER.md` sections.
+5. For reverse-engineering, DB/CDN/Unity mapping, parser experiments, or sample files, read the relevant sections of `RESEARCH_NOTES.md`. Treat historical leads and hypotheses as unverified until checked against current data.
+6. For planning, read `ROADMAP.md`; do not treat planned work as implemented.
+7. Inspect the current source files and relevant tests before designing or editing code. This index and the ledger are maps, not substitutes for implementation.
+8. When a task concerns a milestone, previous decision, regression, or historical behavior, use `LEDGER.md` Section 16 to identify and inspect only the relevant pull request(s). Never read every closed PR as routine context.
 
 ## Token and context discipline
 
-- Do not paste or summarize the entire ledger into the conversation.
+- Begin at `AI_INDEX.md`; do not rely on chat history or ask the user to repeat context already recorded in the repository.
+- Do not paste or summarize every project document into the conversation.
 - Do not fetch the complete closed-PR archive unless the user explicitly asks for a full historical audit.
 - Prefer targeted file reads, exact function ranges, and tests over broad source dumps.
-- Separate facts observed in source/tests/PRs from hypotheses and proposed changes.
-- Do not repeat setup or repository context already documented here.
+- Keep intent, implementation status, research evidence, and proposals separate. Never turn a user goal, historical lead, or roadmap item into an implementation claim.
+- Current source and relevant tests are authoritative for what the program actually does. When documentation and source disagree, report the discrepancy and correct the relevant document.
 
 ## Engineering rules
 
@@ -28,15 +32,20 @@ These rules apply to every AI assistant or coding agent modifying this repositor
 - Preserve the exact File Filter, literal flag, and content profile when retrying a failed conversion.
 - Keep parallel work bounded; avoid submitting an unbounded Future for every target.
 - Close HTTP sessions and release UnityPy/bundle resources on success, failure, and cancellation.
-- Show progress with the current item and a percentage formatted to two decimal places (for example, `100.00%`).
-- Avoid unbounded GUI queues, logs, caches, or retained object graphs.
+- Keep GUI queues, logs, caches, parser recursion, result sizes, and retained object graphs bounded.
 - Do not claim a parser works on a real game file unless that specific file has been parsed successfully. Synthetic tests and CI imports are not proof of real-file compatibility.
+- Do not infer DB-to-CDN ownership from numeric ID or filename matches. Preserve provenance and evidence level.
+- Do not make broad downloads or destructive replacement implicit. Preview the exact target set and preserve original data.
 
 ## Completion and documentation
 
 - Run the relevant tests first, then the full test suite and compilation/import checks where practical.
 - Do not claim tests passed unless the exact code revision was tested.
-- Update `LEDGER.md` whenever architecture, behavior, findings, limitations, or meaningful tests change.
+- Update `IMPLEMENTATION_STATUS.md` when implemented capability/status changes.
+- Update `RESEARCH_NOTES.md` when evidence, sample findings, or unresolved questions change.
+- Update `ROADMAP.md` when priorities/dependencies/exit criteria change.
+- Update `LEDGER.md` whenever architecture, behavior, APIs, findings, limitations, or meaningful tests change.
+- Update `PROJECT_BRIEF.md` only when the user's actual intent or priority changes.
 - Keep `README.md` concise and human-readable; do not move the full engineering ledger into it.
 - Update `src/__init__.py` and `README.md` together when the application version changes. Follow the 1.0.x patch-version policy in Ledger Section 15.
 - Open a focused PR with a clear scope and validation report. Verify CI for the exact PR head and then verify post-merge main CI.
