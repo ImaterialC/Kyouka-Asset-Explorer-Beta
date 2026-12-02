@@ -254,8 +254,8 @@ The prior audit published maintainer comments on PR #39 and #40. Those were issu
 
 | PR | Current head | State | Exact-head CI status |
 |---|---|---|---|
-| #39 | 96f91babfcaebf1e86e7c5faaa00c0f521cf8cca | Draft/open | Earlier code head de3d3c8 passed Ubuntu + Windows; latest documentation commits have no new exact-head run |
-| #40 | Live PR branch head (see GitHub) | Draft/open, stacked on #39 | Earlier code head d31fcfd passed Ubuntu + Windows; version-cache, documentation, and stack-sync commits need fresh exact-head CI |
+| #39 | e9155e4b02c66d374ec4f62b155bf9e5f9ea7a83 | Draft/open | Version 1.0.20 candidate; no exact-head CI run surfaced after the version/policy commits |
+| #40 | 8c49083b31ae1d270cf98d3f64895bbbbb4d80ed | Draft/open, stacked on #39 | Version 1.0.21 candidate; no exact-head CI run surfaced after version-cache, documentation, and stack-sync commits |
 | #41 | 12dfe261f9c3b2f8bb198e9540f62aa02ebde317 | Draft/open | Passed Ubuntu + Windows |
 | #42 | d42e6b22478054091747319f177687f4a7c764bb | Draft/open | Earlier head a4869d6 passed Ubuntu + Windows; provenance and corrupt-queue commits need fresh CI |
 | #43 | 565c6ff38221ae965ddd512c5f6d13c66c86385f | Draft/open | Passed Ubuntu + Windows |
@@ -270,6 +270,7 @@ The prior audit published maintainer comments on PR #39 and #40. Those were issu
 | #52 | fb4fe30e314d73ef4c2113fba6095468fbd9264d | Draft/open | No exact-head workflow run surfaced |
 | #53 | 6741974d0ea80956fff8507e2024b492b58de585 | Draft/open | No exact-head workflow run surfaced |
 | #54 | bf1dfba82bc961ab239039edd7e46e231b45ef96 | Draft/open | No exact-head workflow run surfaced |
+| #55 | 367aa042705e537f332074a0c8de01f042c9f23d | Draft/open, stacked on #40 | No exact-head workflow run surfaced; requires new real-bundle profiling |
 
 Treat earlier successful runs as evidence only for the exact commit they tested. They do not validate later commits.
 
@@ -343,10 +344,21 @@ Treat earlier successful runs as evidence only for the exact commit they tested.
 - Regression tests cover duplicate Path ID 0 objects with separate Japanese text, v1 migration, and v3 migration preserving existing Japanese text rows.
 - Current head bf1dfba needs exact-head Ubuntu + Windows CI and a real multi-SerializedFile AssetBundle check.
 
+#### PR #55 — Defer Unity object payload reads
+- Branch: fix/lazy-unity-object-metadata (stacked on PR #40 head 8c49083).
+- Removes constructor-time `self.name` / `self.path` evaluation that forced `obj.read()` for every supported Unity object.
+- Uses optional UnityPy `ObjectReader.peek_name()` for metadata lookup without full payload parsing. Objects/UnityPy versions without a usable peek node retain a lazy full-read fallback.
+- Captures container metadata separately and only parses full image/TextAsset payloads after extraction selects the object.
+- Defers unreadable-object warnings until selection, then logs and skips the object without leaving an empty output directory.
+- Regression tests cover wrapper creation, peek-only name/path lookup, the no-peek fallback, payload read exactly on demand, and unreadable-object skip behavior.
+- Upstream API evidence: UnityPy README documents deferred object parsing and recommends `peek_name()`; see the source links in PR #55.
+- No patch number is reserved while parallel PRs #41–#54 remain open. Calculate the next patch from live main immediately before #55 becomes the merge candidate.
+- Current head 367aa04 has no exact-head CI run surfaced; profile a representative large game AssetBundle before merge.
+
 ### Findings verified but not yet fixed or fully closed
 
 1. **AssetInventory object identity collision:** implementation is addressed by PR #54 schema v4 per-bundle ordinals. It remains unverified until exact-head CI and a real multi-SerializedFile AssetBundle test pass; do not merge on synthetic tests alone.
-2. **BundleFile eager object reads:** constructor initialization resolves both name and path through data, which calls obj.read(). AssetBundle loading constructs wrappers for many objects, so filtering can still force eager payload reads and retain data in memory. Profile on a large real bundle before refactoring.
+2. **BundleFile eager object reads:** implementation is addressed by PR #55 through UnityPy `peek_name()` and deferred payload reads. It remains unverified until exact-head CI and real large-bundle profiling pass; verify fallback behavior on the project's minimum supported UnityPy version.
 3. **Spine animation count encoding:** merged count is written with a single byte (count & 0xFF). Counts above the format's one-byte range may corrupt the output; verify the actual CYSP/Spine encoding and real counts before changing the serializer.
 4. **Spine malformed varints:** truncated input can bubble low-level unpack errors; improve contextual validation after establishing fixtures.
 5. **Config type validation:** PR #47 now covers non-object JSON roots and malformed string, boolean, integer, and pinned-version fields in addition to image_format. Fresh CI is required; review remaining direct API settings paths for any unvalidated fields.
@@ -369,8 +381,8 @@ Treat earlier successful runs as evidence only for the exact commit they tested.
 ### Integration and merge gates
 
 - PR #40 is stacked on PR #39 and has been synchronized with PR #39 head 96f91babfcaebf1e86e7c5faaa00c0f521cf8cca (ahead 22, behind 0 at the time of verification). After #39 merges, retarget #40 to main and recheck the diff; any new #39 commit requires another sync.
-- PR #41–#49 were independently based on the old main commit. Some overlap in files/tests (notably #40/#42/#51 dataminer, #39/#43 GUI, #39/#40/#52 SoundFile, #40/#47 BundleFile, #40/#53 Delta updater, #44/#49 DB updater, #51/#54 asset-inventory tests). Rebase and rerun tests after each integration; do not assume they can be merged in any order without conflicts.
+- PR #41–#49 were independently based on the old main commit. Some overlap in files/tests (notably #40/#42/#51 dataminer, #39/#43 GUI, #39/#40/#52 SoundFile, #40/#47/#55 BundleFile, #40/#53 Delta updater, #44/#49 DB updater, #51/#54 asset-inventory tests). Rebase and rerun tests after each integration; do not assume they can be merged in any order without conflicts.
 - PR #41 and #43 both append a similarly numbered LEDGER section from the same base. Resolve/renumber the ledger during integration rather than accepting duplicate section numbers.
-- No PR #39–#54 has been merged by this audit.
+- No PR #39–#55 has been merged by this audit.
 - Before merging any behavior-changing PR: exact-head Ubuntu + Windows CI, required manual Windows acceptance, branch synchronization, ledger consistency, and the next patch-version increment are all required.
 - Do not close or merge another AI's PR as duplicate until its fix is compared against the current candidate and the original issue is demonstrably covered.
