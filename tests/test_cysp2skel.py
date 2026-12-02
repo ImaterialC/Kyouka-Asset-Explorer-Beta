@@ -165,29 +165,29 @@ class CyspAnimationCountTests(unittest.TestCase):
 
 class CyspVarintValidationTests(unittest.TestCase):
     def test_truncated_varints_raise_a_clear_value_error(self) -> None:
-        for payload in (b"", b"\\x80", b"\\x80\\x80\\x80\\x80"):
+        for payload in (b"", bytes((0x80,)), bytes((0x80, 0x80, 0x80, 0x80))):
             with self.subTest(payload=payload):
                 with self.assertRaisesRegex(ValueError, "Unexpected end of CYSP data"):
                     _read_varint(BytesIO(payload))
 
     def test_varint_rejects_a_sixth_byte_continuation(self) -> None:
         with self.assertRaisesRegex(ValueError, "five-byte limit"):
-            _read_varint(BytesIO(b"\\x80" * 5))
+            _read_varint(BytesIO(bytes((0x80,) * 5)))
 
     def test_varint_rejects_values_outside_the_32_bit_range(self) -> None:
         with self.assertRaisesRegex(ValueError, "32-bit range"):
-            _read_varint(BytesIO(b"\\x80\\x80\\x80\\x80\\x10"))
+            _read_varint(BytesIO(bytes((0x80, 0x80, 0x80, 0x80, 0x10))))
 
     def test_truncated_cysp_count_error_identifies_the_source_file(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             source = root / "000000_CHARA_BASE.cysp"
-            source.write_bytes(bytes(12) + b"\\x80")
+            source.write_bytes(bytes(12) + bytes((0x80,)))
 
             converter = Cysp2Skel(root, object())
             with self.assertRaisesRegex(
                 ValueError,
-                r"Invalid animation count in 000000_CHARA_BASE\\.cysp",
+                r"Invalid animation count in 000000_CHARA_BASE[.]cysp",
             ):
                 converter._get_base("000000")
 
