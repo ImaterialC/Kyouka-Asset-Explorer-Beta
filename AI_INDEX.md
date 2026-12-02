@@ -25,6 +25,7 @@
 | "How does this module/function work?" | `LEDGER.md` Section 4 module map | Narrow source range and tests |
 | "Why was this behavior chosen / what regressed before?" | `LEDGER.md` Section 16 PR index | Only the relevant PR discussion/patch |
 | "How do I run/use the app?" | `README.md` | `AGENTS.md` for development rules |
+| "How do I diagnose a local Unity sample?" | `README.md` → Parser Validation Lab CLI flags | `IMPLEMENTATION_STATUS.md`, `LEDGER.md` Section 23, `src/parser_lab.py`, and `tests/test_parser_lab.py`; CDB is currently unsupported |
 | "How do I start an AI session in a client without repository instructions?" | `AI_BOOTSTRAP.md` | Follow its prompt; do not paste the whole ledger |
 
 ## Document ownership and authority
