@@ -350,7 +350,7 @@ class MasterDatabaseDeltaTests(unittest.TestCase):
             self.assertIn("event", classified_story.tags)
             self.assertTrue(any("candidate" in note for note in classified_story.evidence))
 
-    def test_current_master_ids_override_stale_recent_ids_for_same_row(self) -> None:
+    def test_classification_uses_current_typed_master_ids(self) -> None:
         previous = ChangedMasterRecord(
             table="unit_data",
             row_key="[100]",
