@@ -8,6 +8,12 @@ Proposed work only; nothing here is an implementation claim.
 
 A JP implementation committed 2026-11-29 uses Coneshell V3 to decrypt `masterdata_master_0003.cdb`, and decompiled JP game code routes the same resource name to `manifest/master.mdb`. This strongly supports the CDB → Master DB route. **The exact raw CDB bytes for 10071800 have not yet been acquired/decrypted in this environment**, so direct binary provenance from CDB to the published SQL exports remains to be reproduced. A CDB writer/repack/signature-generation path has not been demonstrated.
 
+### Reader-only implementation boundary
+
+An independent JP tool source, `esterTion/unity-texture-toolkit/redive/Coneshell_call/main.cpp`, implements only `-cdb <input> <output>`. It loads an external Cygames `coneshell.dll`, invokes `OpenCustomVFS`, and writes the plaintext MDB payload. It declares a `Pack` function pointer but does not call it in the CDB path; no CDB output/repack/signature path exists in the inspected source. The wrapper source is MIT-licensed, but that does not license the proprietary DLL. See `RESEARCH_NOTES.md` Section 7 for line-level evidence.
+
+Priority 0 may validate a reader and the identity/schema of current Master Data, but **reader success is not asset-swap readiness**. Priority 1 must independently prove a writer and signature-compatible round trip before text replacement is implemented.
+
 ### Tasks
 
 1. Re-resolve the live TruthVersion before each new research snapshot. The current recorded snapshot is `10071800`; it is not a permanent constant.
@@ -17,8 +23,8 @@ A JP implementation committed 2026-11-29 uses Coneshell V3 to decrypt `masterdat
    Also preserve and inspect the 256-byte `masterdata_master_0004.cdb.sig` companion (content MD5 `3b049863334904e9cc6bfe7998eb768b`, pool token `30abb23d2457dca9`); do not infer its role from its extension.
    **Integrity warning:** Kyouka currently discards manifest field-2 content MD5 and verifies expected size only. For this experiment, independently verify both actual byte size and full content MD5; do not treat a size-only download as integrity-verified.
 3. The previous direct download attempt from this runtime failed at CDN DNS resolution. Repeat from a network environment that can access the JP CDN. A network error is not a file failure.
-4. For `0003`, test the recent JP Coneshell V3 reader path documented in `RESEARCH_NOTES.md` against the exact current manifest bytes. The 2026-11-29 PCRCalculator source is research evidence only; its custom noncommercial/source-sharing license prohibits assuming its code can be copied into Kyouka.
-5. Inspect `0004` independently. The inspected recent JP implementation does not reference it, so do not assume it is another V3-decryptable Master DB until its header and structure are checked. Never confuse filename suffix `0004` with Coneshell protocol V4.
+4. For `0003`, test the recent JP reader paths documented in `RESEARCH_NOTES.md` against the exact current manifest bytes. PCRCalculator uses `ConeshellV3.FromTally(...).DecryptVfs()`; the separate `Coneshell_call` wrapper calls `OpenCustomVFS()` and extracts the MDB payload. Both are reader paths only. Respect each repository's license and do not bundle proprietary Cygames DLLs.
+5. Inspect `0004` independently. Neither inspected JP reader implementation references it, so do not assume it is another V3-decryptable Master DB until its header and structure are checked. Never confuse filename suffix `0004` with Coneshell protocol V4.
 6. Decode the current CDB payload to SQLite (or record the precise failure stage). Record actual input SHA-256, actual size, manifest identity, header fields, exact tool/commit version, VFS version, AES-GCM authentication result, publisher-signature verification result, SQLite `quick_check`, tables, and columns. Distinguish "decrypted with signature verification skipped" from "signature fully verified".
 7. Compare the extracted current SQLite schema and target rows with the five 10071800 SQL exports and with the supplied `master(2).db`. Prove or disprove the CDB → SQLite → SQL-export chain; do not infer full-table equality from matching table counts and a few records.
 8. Determine whether `enemy_comment_override` appears as a separate current-version table/export. The core Monster description table `unit_enemy_data` is already confirmed at SQL-export level; the override table is not yet mapped.
