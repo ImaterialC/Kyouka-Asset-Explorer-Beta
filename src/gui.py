@@ -437,10 +437,10 @@ def _delta_review_page_indices(
             searchable = " ".join(
                 str(value)
                 for value in (
-                    getattr(target, "asset_name", ""),
+                    getattr(target, "asset_name", "") or getattr(target, "name", ""),
                     getattr(target, "manifest_name", ""),
                     getattr(target, "kind", ""),
-                    getattr(target, "cdn_path", ""),
+                    getattr(target, "cdn_path", "") or getattr(target, "raw_path", ""),
                     getattr(target, "reason", ""),
                     *getattr(target, "tags", ()),
                     *getattr(target, "evidence", ()),
@@ -7285,18 +7285,30 @@ class KyoukaAssetExplorerApp:
             win = tk.Toplevel(self.root)
             win.after_idle(lambda window=win: self._install_control_tooltips(window))
             win.title(f"Manifest Contents: {manifest.name} ({len(files)} files)")
-            win.geometry("1240x560")
-            win.minsize(900, 440)
+            win.geometry("1240x600")
+            win.minsize(900, 460)
             win.configure(bg=COLORS["bg"])
             win.columnconfigure(0, weight=1)
             win.rowconfigure(1, weight=1)
+            win.transient(self.root)
 
             top = ttk.Frame(win, style="Card.TFrame", padding=8)
-            top.grid(row=0, column=0, sticky="ew")
+            top.grid(row=0, column=0, sticky="ew", padx=8, pady=(8, 4))
             top.columnconfigure(1, weight=1)
-            ttk.Label(top, text="Quick filter:", style="Card.TLabel").grid(row=0, column=0, padx=(0, 6))
+            ttk.Label(top, text="Search name or CDN path:", style="Card.TLabel").grid(
+                row=0, column=0, padx=(0, 6)
+            )
             q_var = tk.StringVar()
-            ttk.Entry(top, textvariable=q_var).grid(row=0, column=1, sticky="ew")
+            q_entry = ttk.Entry(top, textvariable=q_var)
+            q_entry.grid(row=0, column=1, sticky="ew")
+            page_info_var = tk.StringVar(value="")
+            ttk.Label(top, textvariable=page_info_var, style="Muted.TLabel").grid(
+                row=0, column=2, padx=(8, 8)
+            )
+            previous_button = ttk.Button(top, text="Previous", state="disabled")
+            previous_button.grid(row=0, column=3, padx=(0, 4))
+            next_button = ttk.Button(top, text="Next", state="disabled")
+            next_button.grid(row=0, column=4)
 
             tree = ttk.Treeview(
                 win, columns=("name", "cdn_path", "local_path", "size"), show="headings"
@@ -7311,8 +7323,8 @@ class KyoukaAssetExplorerApp:
             tree.column("size", width=100, anchor="e", stretch=False)
             sb = ttk.Scrollbar(win, orient="vertical", command=tree.yview)
             tree.configure(yscrollcommand=sb.set)
-            tree.grid(row=1, column=0, sticky="nsew", padx=(8, 0), pady=8)
-            sb.grid(row=1, column=1, sticky="ns", pady=8, padx=(0, 8))
+            tree.grid(row=1, column=0, sticky="nsew", padx=(8, 0), pady=4)
+            sb.grid(row=1, column=1, sticky="ns", pady=4, padx=(0, 8))
 
             def _path_text(value: Any) -> str:
                 if value is None:
@@ -7327,28 +7339,62 @@ class KyoukaAssetExplorerApp:
                 local_path = Path(local_value)
                 base_dir = getattr(manifest, "_base_dir", None)
                 try:
-                    return local_path.relative_to(Path(base_dir)).as_posix() if base_dir is not None else local_path.as_posix()
+                    return (
+                        local_path.relative_to(Path(base_dir)).as_posix()
+                        if base_dir is not None
+                        else local_path.as_posix()
+                    )
                 except (ValueError, OSError):
                     return local_path.as_posix()
 
-            def _refill(*_: Any) -> None:
-                query = q_var.get().strip().casefold()
-                for child in tree.get_children():
-                    tree.delete(child)
-                for index, file_entry in enumerate(files):
+            page_state = {"page": 0}
+
+            def _render_page() -> None:
+                indices, current_page, page_count, match_count = _delta_review_page_indices(
+                    files,
+                    q_var.get(),
+                    page_state["page"],
+                    DELTA_REVIEW_PAGE_SIZE,
+                )
+                page_state["page"] = current_page
+                old_rows = tree.get_children()
+                if old_rows:
+                    tree.delete(*old_rows)
+                for index in indices:
+                    file_entry = files[index]
                     raw_path = getattr(file_entry, "raw_path", None)
-                    raw_text = _path_text(raw_path) if raw_path is not None else "Unavailable"
-                    if query and query not in str(file_entry.name).casefold() and query not in raw_text.casefold():
-                        continue
                     tree.insert(
                         "", "end", iid=str(index),
                         values=(
                             file_entry.name,
-                            raw_text,
+                            _path_text(raw_path) if raw_path is not None else "Unavailable",
                             _local_relative(file_entry),
                             _format_bytes(getattr(file_entry, "size", 0)),
                         ),
                     )
+                if match_count:
+                    first = current_page * DELTA_REVIEW_PAGE_SIZE + 1
+                    last = first + len(indices) - 1
+                    page_info_var.set(
+                        f"Showing {first:,}–{last:,} of {match_count:,} · "
+                        f"Page {current_page + 1}/{page_count}"
+                    )
+                else:
+                    page_info_var.set("No matching entries")
+                previous_button.configure(
+                    state="normal" if current_page > 0 else "disabled"
+                )
+                next_button.configure(
+                    state="normal" if current_page + 1 < page_count else "disabled"
+                )
+
+            def _change_page(offset: int) -> None:
+                page_state["page"] += offset
+                _render_page()
+
+            def _search_changed(*_: Any) -> None:
+                page_state["page"] = 0
+                _render_page()
 
             def _use_as_target(event: Any) -> str | None:
                 row = tree.identify_row(event.y)
@@ -7363,7 +7409,7 @@ class KyoukaAssetExplorerApp:
                     messagebox.showwarning(
                         "Filename Is Not Unique",
                         "This manifest contains multiple entries with the same filename. "
-                        "The current Download filename filter cannot distinguish their full paths, "
+                        "The Download filename filter cannot distinguish their full paths, "
                         "so the handoff was cancelled to prevent an unintended download.",
                         parent=win,
                     )
@@ -7387,17 +7433,25 @@ class KyoukaAssetExplorerApp:
                     win.destroy()
                 return "break"
 
+            previous_button.configure(command=lambda: _change_page(-1))
+            next_button.configure(command=lambda: _change_page(1))
+            q_var.trace_add("write", _search_changed)
             tree.bind("<Double-1>", _use_as_target)
+
             footer = ttk.Frame(win, style="Card.TFrame", padding=8)
-            footer.grid(row=2, column=0, columnspan=2, sticky="ew", padx=8, pady=(0, 8))
+            footer.grid(row=2, column=0, columnspan=2, sticky="ew", padx=8, pady=(4, 8))
             ttk.Label(
                 footer,
-                text="Double-click a file to prepare its exact CDN-root filter. No download starts until Preview and Start Download.",
+                text=(
+                    "Double-click a unique entry to prepare its exact CDN-root filter. "
+                    "No download starts until Preview and Start Download."
+                ),
                 style="Muted.TLabel",
             ).pack(side="left")
 
-            q_var.trace_add("write", _refill)
-            _refill()
+            _render_page()
+            q_entry.focus_set()
+            win.bind("<Escape>", lambda _event: win.destroy())
 
         self._run_in_background(_task, on_done=_done)
 

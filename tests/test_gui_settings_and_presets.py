@@ -563,6 +563,19 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         self.assertEqual(page_count, 3)
         self.assertEqual(total, 602)
 
+    def test_manifest_inspect_paging_searches_original_cdn_path(self) -> None:
+        entries = [
+            SimpleNamespace(name=f"voice_{index}.awb", raw_path=f"v/awb/voice_{index}.awb")
+            for index in range(502)
+        ]
+        page, page_index, page_count, total = _delta_review_page_indices(
+            entries, query="v/awb/voice_501", page=0, page_size=250
+        )
+        self.assertEqual(page, [501])
+        self.assertEqual(page_index, 0)
+        self.assertEqual(page_count, 1)
+        self.assertEqual(total, 1)
+
     def test_delta_review_search_with_no_matches_returns_an_empty_page(self) -> None:
         targets = [
             SimpleNamespace(
