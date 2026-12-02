@@ -308,6 +308,7 @@ Treat earlier successful runs as evidence only for the exact commit they tested.
 - Added lock-protected merge and atomic replacement to avoid partial writes and cross-host lost updates.
 - Atomic temp-file naming uses the imported threading get_ident function (verified in the latest branch).
 - Added regression tests for malformed cache roots/values.
+- Prevented an unverified built-in default from being persisted when both the fallback endpoint and CDN probes fail.
 - Corrected README/LEDGER baseline to state PR #38 is merged and main is 1.0.19.
 - Current branch head is the live PR head; it needs fresh exact-head CI. The branch is now synchronized with the latest PR #39 head (compare: ahead 22, behind 0). After #39 merges, retarget #40 to main and recheck the diff.
 
@@ -335,7 +336,7 @@ Treat earlier successful runs as evidence only for the exact commit they tested.
 7. **PR #45 residual cache risk:** same-instance files changed in place are not revalidated automatically; concurrent access to one instance's shared readers also needs review.
 8. **PR #46 residual Story semantics:** positive truncated lengths are rejected, but zero-argument command semantics, speaker/TAG grouping, and real game Story fixtures remain unverified.
 9. **PR #49 residual redirect policy:** HTTPS-to-HTTP downgrade is blocked, but HTTPS redirects to loopback/private IPs are still allowed. Assess threat model and DNS-rebinding behavior before adding host/IP restrictions.
-10. **Version probe offline ambiguity:** find_version() returns its default when probes all fail; the caller cannot distinguish “no newer manifest” from “network probes all failed.” Avoid caching a guessed default as a verified latest version without a probe result.
+10. **Version probe offline UX:** PR #40 now avoids caching an unverified built-in default when both fallback and CDN probes fail, but it still returns that default for the current run. The UI should clearly mark this as an unverified/degraded version rather than presenting it as a confirmed latest TruthVersion.
 12. **Local converter output layout:** AssetBundle.from_local() uses the source file's parent as base directory while container paths may include transformed CDN prefixes. Verify whether this duplicates output subdirectories against the intended UI contract before changing it.
 13. **Windows reserved path components:** path containment is improved, but Windows device names (CON, NUL, AUX, COM1...) and trailing-dot/space behavior need explicit tests.
 14. **GUI shutdown:** closing the window while conversion/process-pool work is active may exit before workers/subprocesses finish. Confirm child-process cleanup and data integrity on Windows.
