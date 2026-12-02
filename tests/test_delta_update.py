@@ -649,6 +649,50 @@ class DeltaQueueTests(unittest.TestCase):
                 any("candidate" in note for note in later_unit_targets[0].evidence)
             )
 
+    def test_unmatched_master_db_identifier_queue_does_not_drop_large_updates(self) -> None:
+        import json
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            old_db = root / "old.db"
+            new_db = root / "new.db"
+            connection = sqlite3.connect(old_db)
+            try:
+                connection.execute(
+                    "CREATE TABLE unit_data (unit_id INTEGER PRIMARY KEY, prefab_id INTEGER, unit_name TEXT)"
+                )
+                connection.execute("INSERT INTO unit_data VALUES (1, 1001, 'Base')")
+                connection.commit()
+            finally:
+                connection.close()
+            connection = sqlite3.connect(new_db)
+            try:
+                connection.execute(
+                    "CREATE TABLE unit_data (unit_id INTEGER PRIMARY KEY, prefab_id INTEGER, unit_name TEXT)"
+                )
+                connection.executemany(
+                    "INSERT INTO unit_data VALUES (?, ?, ?)",
+                    [(index, 10000 + index, f"Unit {index}") for index in range(1, 2003)],
+                )
+                connection.commit()
+            finally:
+                connection.close()
+
+            prepare_delta_plan(
+                output_dir=root,
+                current_truth_version=1000,
+                current_targets=[target("base.unity3d")],
+                master_db_path=old_db,
+            )
+            plan = prepare_delta_plan(
+                output_dir=root,
+                current_truth_version=1010,
+                current_targets=[target("base.unity3d")],
+                master_db_path=new_db,
+            )
+            state = json.loads(plan.state_path.read_text(encoding="utf-8"))
+            self.assertEqual(len(state["pending_master_records"]), 2002)
+
     def test_master_db_table_truncation_is_reported_and_not_diffed_as_complete(self) -> None:
         from unittest.mock import patch
 
