@@ -329,6 +329,21 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         app._on_preset_selected.assert_called_once()
         app._download_selected_preset.assert_called_once()
 
+    def test_help_menu_commands_have_beginner_tooltips(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        menu = Mock()
+        menu.index.return_value = 0
+        menu.type.return_value = "command"
+        menu.entrycget.return_value = "Quick Guide"
+        app.help_menu = menu
+
+        tooltip = KyoukaAssetExplorerApp._help_menu_tooltip_text(
+            app, SimpleNamespace(x=10, y=12)
+        )
+
+        self.assertIn("beginner guide", tooltip)
+        menu.index.assert_called_once_with("@10,12")
+
     def test_preview_display_rows_include_every_real_target(self) -> None:
         bundles = [
             SimpleNamespace(
