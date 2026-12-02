@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from src.preset_resolver import (
     PresetResolutionError,
     build_exact_target_filters,
+    manifest_cdn_path_filter,
     resolve_preset_targets,
 )
 
@@ -220,16 +221,17 @@ class PresetResolverTests(unittest.TestCase):
         self.assertTrue(filters.requires_all_bundle_content)
 
     def test_exact_audio_and_video_targets_use_file_filter(self) -> None:
-        for manifest, filename in (
-            ("soundmanifest", "vo_cmn_100101.awb"),
-            ("soundmanifest", "vo_cmn_100101.acb"),
-            ("movie2manifest", "ub_1001001.usm"),
+        for manifest, filename, raw_path in (
+            ("soundmanifest", "vo_cmn_100101.awb", "v/vo_cmn_100101.awb"),
+            ("soundmanifest", "bgm_0001.acb", "b/bgm_0001.acb"),
+            ("movie2manifest", "ub_1001001.usm", "m/ub_1001001.usm"),
         ):
             with self.subTest(filename=filename):
-                filters = build_exact_target_filters(manifest, filename)
+                filters = build_exact_target_filters(manifest, filename, raw_cdn_path=raw_path)
                 self.assertEqual(filters.assetbundle_filter, "")
                 self.assertEqual(filters.file_filter, f"^(?:{re.escape(filename)})$")
                 self.assertFalse(filters.requires_all_bundle_content)
+                self.assertEqual(filters.cdn_path_filter, raw_path.split("/", 1)[0] + "/")
 
     def test_exact_filters_escape_regex_metacharacters(self) -> None:
         filters = build_exact_target_filters(
@@ -263,6 +265,39 @@ class PresetResolverTests(unittest.TestCase):
         self.assertEqual([x.name for x in filter_files_by_cdn_path(items, "v/")], ["voice.awb"])
         self.assertEqual(filter_files_by_cdn_path(items, "*"), items)
         self.assertEqual(filter_files_by_cdn_path(items, ""), items)
+
+    def test_cdn_path_filter_accepts_multiple_original_roots(self) -> None:
+        from src.files.file_container import filter_files_by_cdn_path
+
+        items = [
+            SimpleNamespace(name="voice.awb", raw_path="v/voice.awb"),
+            SimpleNamespace(name="bgm.awb", raw_path="b/bgm.awb"),
+            SimpleNamespace(name="se.awb", raw_path="s/se.awb"),
+            SimpleNamespace(name="video.usm", raw_path="m/video.usm"),
+        ]
+        selected = filter_files_by_cdn_path(items, "v/|b/|s/")
+        self.assertEqual([item.name for item in selected], ["voice.awb", "bgm.awb", "se.awb"])
+
+    def test_manifest_cdn_roots_preserve_sound_manifest_three_root_scope(self) -> None:
+        class Manifest:
+            name = "storydata_assetmanifest"
+
+        class SoundManifest:
+            name = "soundmanifest"
+
+        class MovieManifest:
+            name = "movie2manifest"
+
+        self.assertEqual(manifest_cdn_path_filter([Manifest()]), "a/")
+        self.assertEqual(manifest_cdn_path_filter([SoundManifest()]), "v/|b/|s/")
+        self.assertEqual(manifest_cdn_path_filter([MovieManifest()]), "m/")
+        self.assertEqual(manifest_cdn_path_filter([Manifest(), MovieManifest()]), "a/|m/")
+
+    def test_exact_target_uses_original_path_root_instead_of_manifest_wildcard(self) -> None:
+        filters = build_exact_target_filters(
+            "soundmanifest", "vo_cmn_100101.awb", raw_cdn_path="v/vo_cmn_100101.awb"
+        )
+        self.assertEqual(filters.cdn_path_filter, "v/")
 
     def test_custom_preset_is_not_resolved_automatically(self) -> None:
         with self.assertRaisesRegex(ValueError, "entered manually"):
