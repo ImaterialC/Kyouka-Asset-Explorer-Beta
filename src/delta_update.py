@@ -27,6 +27,8 @@ UNIT_RECORD_FIELDS: dict[str, tuple[str, ...]] = {
     "room_unit_comment": ("unit_id", "voice_id"),
     "unit_skill_data": ("unit_id", "skill_id"),
     "unit_skill_data_rf": ("unit_id", "skill_id", "rf_skill_id"),
+    "skill_data": ("skill_id",),
+    "skill_action": ("action_id",),
     "unit_background": ("unit_id", "bg_id"),
     "still": ("still_id", "unit_id", "unit_id_1"),
     "unit_enemy_data": ("unit_id", "prefab_id"),
@@ -436,6 +438,23 @@ def export_changed_master_translation_entries(
     if not entries:
         return 0, None
     output_path = Path(destination)
+    existing_entries: list[dict[str, Any]] = []
+    try:
+        existing_data = json.loads(output_path.read_text(encoding="utf-8"))
+        if isinstance(existing_data, Mapping) and isinstance(existing_data.get("entries"), list):
+            existing_entries = [
+                item for item in existing_data["entries"] if isinstance(item, dict)
+            ]
+    except (OSError, json.JSONDecodeError):
+        existing_entries = []
+    merged: dict[str, dict[str, Any]] = {
+        str(item.get("entry_id", "")): item
+        for item in existing_entries
+        if item.get("entry_id")
+    }
+    for item in entries:
+        merged.setdefault(str(item["entry_id"]), item)
+    all_entries = list(merged.values())
     output_path.parent.mkdir(parents=True, exist_ok=True)
     temporary = output_path.with_name(output_path.name + ".tmp")
     try:
@@ -444,8 +463,9 @@ def export_changed_master_translation_entries(
                 {
                     "schema_version": 1,
                     "source": "Master DB delta",
-                    "entry_count": len(entries),
-                    "entries": entries,
+                    "new_entries_this_scan": len(entries),
+                    "entry_count": len(all_entries),
+                    "entries": all_entries,
                 },
                 ensure_ascii=False,
                 indent=2,
