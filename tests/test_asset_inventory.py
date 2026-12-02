@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from src.asset_inventory import AssetInventory, UnityObjectRecord, UnityTextField
+from src.dataminer import _inventory_needs_reindex
 
 
 @contextmanager
@@ -21,6 +22,12 @@ def _sqlite_connection(path: Path):
 
 
 class AssetInventoryTests(unittest.TestCase):
+    def test_existing_bundle_with_stale_text_scan_requires_reindex(self) -> None:
+        self.assertFalse(_inventory_needs_reindex(True, True))
+        self.assertTrue(_inventory_needs_reindex(True, False))
+        self.assertTrue(_inventory_needs_reindex(False, True))
+        self.assertTrue(_inventory_needs_reindex(False, False))
+
     def test_indexes_and_searches_object_metadata_with_cdn_identity(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
