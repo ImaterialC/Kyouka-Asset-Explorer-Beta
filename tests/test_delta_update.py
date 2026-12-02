@@ -58,6 +58,55 @@ class ManifestDeltaTests(unittest.TestCase):
         self.assertEqual([item.asset_name for item in result.removed], ["removed.unity3d"])
         self.assertEqual(result.changed[0].reason, "changed")
 
+    def test_changed_master_db_rows_export_exact_japanese_source_cells(self) -> None:
+        from src.delta_update import export_changed_master_translation_entries
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            old_db = root / "old.db"
+            new_db = root / "new.db"
+
+            def create(path: Path, unit_text: str, event_text: str) -> None:
+                connection = sqlite3.connect(path)
+                try:
+                    connection.execute(
+                        "CREATE TABLE unit_data (unit_id INTEGER PRIMARY KEY, prefab_id INTEGER, unit_name TEXT)"
+                    )
+                    connection.execute(
+                        "CREATE TABLE event_story_detail (story_id INTEGER PRIMARY KEY, title TEXT)"
+                    )
+                    connection.execute("INSERT INTO unit_data VALUES (100, 1000, ?)", (unit_text,))
+                    connection.execute("INSERT INTO event_story_detail VALUES (500, ?)", (event_text,))
+                    connection.commit()
+                finally:
+                    connection.close()
+
+            create(old_db, "旧ユニット", "旧イベント")
+            create(new_db, "新しいユニット", "新しいイベント")
+            previous = build_master_record_snapshot(old_db)
+            current = build_master_record_snapshot(new_db)
+            changed = diff_master_record_snapshots(previous, current)
+
+            destination = root / "translation" / "master_db_delta.json"
+            new_count, output = export_changed_master_translation_entries(
+                new_db, changed, destination
+            )
+            self.assertEqual(new_count, 2)
+            self.assertEqual(output, destination)
+            import json
+            payload = json.loads(destination.read_text(encoding="utf-8"))
+            texts = {entry["source_text"] for entry in payload["entries"]}
+            self.assertEqual(texts, {"新しいユニット", "新しいイベント"})
+            self.assertEqual(payload["entry_count"], 2)
+
+            # Re-exporting another changed row must append without duplicating stable IDs.
+            new_count, _ = export_changed_master_translation_entries(
+                new_db, changed, destination
+            )
+            payload = json.loads(destination.read_text(encoding="utf-8"))
+            self.assertEqual(new_count, 2)
+            self.assertEqual(payload["entry_count"], 2)
+
     def test_size_change_is_a_delta_even_when_hash_is_unchanged(self) -> None:
         old = [target("entry.unity3d", content_hash="same", size=100)]
         current = [target("entry.unity3d", content_hash="same", size=101)]
