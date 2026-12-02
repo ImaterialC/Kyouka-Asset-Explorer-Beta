@@ -207,6 +207,28 @@ class DatabaseUpdaterTests(unittest.TestCase):
             with self.assertRaisesRegex(DatabaseUpdateError, "non-public"):
                 _resolve_public_addresses("db.example.invalid", 443)
 
+        nat64_result = (
+            socket.AF_INET6,
+            socket.SOCK_STREAM,
+            socket.IPPROTO_TCP,
+            "",
+            ("64:ff9b::7f00:1", 443, 0, 0),
+        )
+        with patch("src.db_updater.socket.getaddrinfo", return_value=[nat64_result]):
+            with self.assertRaisesRegex(DatabaseUpdateError, "translated IPv6"):
+                _resolve_public_addresses("db.example.invalid", 443)
+
+        six_to_four_result = (
+            socket.AF_INET6,
+            socket.SOCK_STREAM,
+            socket.IPPROTO_TCP,
+            "",
+            ("2002:7f00:1::", 443, 0, 0),
+        )
+        with patch("src.db_updater.socket.getaddrinfo", return_value=[six_to_four_result]):
+            with self.assertRaisesRegex(DatabaseUpdateError, "translated IPv6"):
+                _resolve_public_addresses("db.example.invalid", 443)
+
     def test_master_db_dns_pins_validated_ip_and_keeps_tls_hostname(self) -> None:
         handler = _PinnedHTTPSHandler()
         fake_socket = object()
