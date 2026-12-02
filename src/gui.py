@@ -5251,6 +5251,12 @@ class KyoukaAssetExplorerApp:
             self.skip_unindexed_content_var.set(
                 bool(preset.get("skip_unindexed_content_bundles", False))
             )
+            self.delta_scope_var.set({
+                "all": "All new / changed",
+                "event": "Event-linked only",
+                "unit": "Unit-linked only",
+            }.get(str(preset.get("delta_scope", "all")), "All new / changed"))
+            self.delta_include_media_var.set(bool(preset.get("delta_include_media", False)))
             for mode_label in self.quick_mode_combo.cget("values"):
                 if str(mode_label).split(" ", 1)[0] == str(preset.get("download_mode", "skip")):
                     self.quick_mode_combo.set(mode_label)
@@ -5309,6 +5315,21 @@ class KyoukaAssetExplorerApp:
             "convert_spine": bool(self.quick_conv_spine.get()),
             "convert_audio": bool(self.quick_conv_audio.get()),
             "convert_video": bool(self.quick_conv_video.get()),
+            "preset_kind": (
+                "delta"
+                if self.preset_tree.selection()
+                and (
+                    self._preset_entries[int(self.preset_tree.selection()[0])].get("preset_type") == "delta"
+                    or self._preset_entries[int(self.preset_tree.selection()[0])].get("preset_kind") == "delta"
+                )
+                else "download"
+            ),
+            "delta_scope": {
+                "All new / changed": "all",
+                "Event-linked only": "event",
+                "Unit-linked only": "unit",
+            }.get(self.delta_scope_var.get(), "all"),
+            "delta_include_media": bool(self.delta_include_media_var.get()),
             "desc": "User-recorded recipe for filters, content selection, existing-file handling, and conversion.",
         }
         try:
@@ -5353,6 +5374,7 @@ class KyoukaAssetExplorerApp:
             return
         if deleted:
             self._refresh_preset_entries()
+            self.btn_delete_preset.configure(state="disabled")
             self.preset_desc_var.set("Saved preset deleted. Your active Download filters were not changed.")
             self._append_log("info", f"Deleted saved user preset '{preset['name']}'.")
         else:
