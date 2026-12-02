@@ -11,6 +11,9 @@ import requests
 from .config import ManifestType, PricoHost, runtime_state_path
 
 
+_VERSION_CACHE_LOCK = Lock()
+
+
 def _probe_url(session: requests.Session, url: str, timeout: float = 8.0) -> bool:
     try:
         resp = session.head(url, timeout=timeout)
@@ -86,16 +89,34 @@ def find_version_fallback(host: PricoHost, *, timeout: float = 12.0) -> int:
     raise RuntimeError(f"Could not find version for unsupported host: {host.name}")
 
 
+def _load_version_cache(path) -> dict[str, int]:
+    """Load only positive integer TruthVersion values from a JSON object."""
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, TypeError, ValueError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+
+    versions: dict[str, int] = {}
+    for key, value in raw.items():
+        if isinstance(value, bool):
+            continue
+        try:
+            parsed = int(value)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if parsed > 0:
+            versions[str(key)] = parsed
+    return versions
+
+
 def get_cached_version(host: PricoHost) -> int | None:
     path = runtime_state_path("versions.json")
     if not path.exists():
         return None
-    try:
-        versions = json.loads(path.read_text(encoding="utf-8"))
-        val = versions.get(host.value)
-        return int(val) if val is not None else None
-    except (OSError, json.JSONDecodeError, ValueError, TypeError):
-        return None
+    with _VERSION_CACHE_LOCK:
+        return _load_version_cache(path).get(host.value)
 
 
 def get_latest_version(
@@ -112,17 +133,12 @@ def get_latest_version(
 
     _log("info", "Detecting the latest TruthVersion from the CDN...")
     default_version = 10068510
-    versions: dict[str, int] = {}
     path = runtime_state_path("versions.json")
-    cached_version: int | None = None
-    if path.exists():
-        try:
-            versions = json.loads(path.read_text(encoding="utf-8"))
-            if host.value in versions:
-                cached_version = int(versions[host.value])
-                default_version = cached_version
-        except (OSError, json.JSONDecodeError, ValueError):
-            versions = {}
+    with _VERSION_CACHE_LOCK:
+        versions = _load_version_cache(path)
+    cached_version = versions.get(host.value)
+    if cached_version is not None:
+        default_version = cached_version
 
     version: int | None = None
     try:
@@ -149,10 +165,20 @@ def get_latest_version(
             version = find_version_fallback(host)
 
     assert version is not None
-    versions[host.value] = version
-    try:
-        path.write_text(json.dumps(versions, indent=2), encoding="utf-8")
-    except OSError:
-        pass
+    # Merge under the lock so concurrent host probes do not discard each
+    # other's cache entries, and replace atomically so interruption cannot
+    # leave a partially written versions.json.
+    with _VERSION_CACHE_LOCK:
+        versions = _load_version_cache(path)
+        versions[host.value] = version
+        temporary = path.with_name(f".{path.name}.{threading.get_ident()}.tmp")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temporary.write_text(json.dumps(versions, indent=2), encoding="utf-8")
+            temporary.replace(path)
+        except OSError:
+            pass
+        finally:
+            temporary.unlink(missing_ok=True)
     _log("success", f"Active TruthVersion: {version}")
     return version
