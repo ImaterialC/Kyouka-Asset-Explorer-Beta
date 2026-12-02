@@ -29,6 +29,8 @@ A new AI agent must:
   - Head branch: `audit/reliability-path-safety`
   - Audited pre-rebase head: `9e27c156520dae00356c97ef3c6b709e5840d8c4`
   - Rebase target: corrected PR #39 head `de3d3c80884b2e2c589ba504d2311d6950553db0`.
+  - Current rebased head: `cd6bdaf616faa1990f90bb2d31a42b43ddb7efeb`.
+  - Exact-head Actions run [#46929571659](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46929571659): Ubuntu and Windows both passed.
   - Base: `fix/manifest-delta-help-ux` (PR #39 branch)
   - State at inspection: open, Draft, not merged.
 
@@ -77,7 +79,7 @@ The rebased PR #40 correction now:
 - Connects `on_error=_error` to the worker.
 - Adds a failure-path test which forces `ensure_latest()` to fail and asserts the custom handler is called, the cached Dataminer is cleared, database status is refreshed, and an error dialog is shown.
 
-The branch has been rebased as a two-parent merge on corrected PR #39 head `de3d3c80884b2e2c589ba504d2311d6950553db0`. Verify the live PR base/head after this commit. **Exact-head Ubuntu and Windows CI are still required; this handoff makes no claim that they have passed.** Manual Windows checks must include success and failure paths after Metadata has opened the database.
+The branch was rebased as a two-parent merge on corrected PR #39 head `de3d3c80884b2e2c589ba504d2311d6950553db0`; the current PR #40 head is `cd6bdaf616faa1990f90bb2d31a42b43ddb7efeb`. GitHub Actions run #46929571659 passed on Ubuntu and Windows for that exact head. Manual Windows checks remain required for success and failure paths after Metadata has opened the database.
  
 ## 5. Other verified findings to schedule after #39/#40
 
@@ -117,7 +119,7 @@ The prior audit published maintainer comments on PR #39 and #40. Those were issu
    - `python -m compileall -q src assets pae_gui.py priconne_asset_extractor.py kyouka_asset_explorer.py`.
 3. Check GitHub Actions for the exact latest PR #39 SHA on Ubuntu and Windows. Read failed job logs; do not infer success from a previous commit.
 4. Update PR #39 description with the new explicit-profile API contract and added tests. Keep Draft until manual GUI acceptance and exact-head CI are complete.
-5. PR #40 rebase now connects `on_error=_error` and contains a forced-failure regression test. Verify its live stacked compare and exact-head Ubuntu/Windows CI.
+5. PR #40 was rebased with `on_error=_error` and a forced-failure regression test. Its compare against the updated PR #39 base contains only the reliability audit files, and exact-head Ubuntu/Windows CI passed in run #46929571659. Manual GUI acceptance remains outstanding.
 6. Inspect the stacked PR compare after the base branch advances. Confirm PR #40 contains only its own reliability changes beyond the updated PR #39 base.
 7. Continue with the independent high-priority backlog in Section 5 as separate focused changes/PRs.
 8. Do not merge, release, delete branches, or bump the application version without a new evidence-based gate. No version bump is appropriate for these unreleased bug fixes unless project policy explicitly requires a release commit.
