@@ -1,0 +1,124 @@
+# Active Maintainer Audit — Recovery Handoff
+
+**Last updated:** 2026-12-02  
+**Repository:** `ImaterialC/Kyouka-Asset-Explorer-Beta`  
+**Scope:** Independent verification of the five external AI audits and corrective work for PR #39 / #40.  
+**Authority:** Current source, tests, GitHub PR heads, and exact-head CI. This document is a navigation and continuation record, not a substitute for source inspection.
+
+## 1. Mandatory restart instructions
+
+A new AI agent must:
+
+1. Read `AGENTS.md` and `AI_INDEX.md`.
+2. Read this file, then inspect the live PR #39 and #40 metadata. Do not assume the SHAs below are still current.
+3. Read `LEDGER.md` Section 27 for the PR #39 candidate behavior and Section 26 for the merged CDN-root filter contract.
+4. Inspect the current code and tests named below. Do not rely on this conversation or earlier AI reports as evidence.
+5. Never merge a PR simply because its CI is green. Manual Windows acceptance remains an explicit gate.
+
+## 2. PR dependency and verified Git state at handoff
+
+- `main` base for PR #39: `70476bd7304d1393ac38a40ee9f61de09aba31ac` (PR #38 merge; application 1.0.19).
+- PR #39: [Fix manifest CDN handoff, add Delta review, and simplify Help](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/39)
+  - Head branch: `fix/manifest-delta-help-ux`
+  - Audited starting head: `3d34b5987a5149510ebb7ab8530d83117ffbb638`
+  - Base: `main`
+  - State at inspection: open, Draft, not merged.
+- PR #40: [Audit and harden path handling, Delta identities, and DB refresh](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/40)
+  - Head branch: `audit/reliability-path-safety`
+  - Audited head: `9e27c156520dae00356c97ef3c6b709e5840d8c4`
+  - Base: `fix/manifest-delta-help-ux` (PR #39 branch)
+  - State at inspection: open, Draft, not merged.
+
+**Review order is fixed: #39 first, then #40.** PR #40 is intentionally stacked on #39. Inspect the current live compare after each PR #39 update. Do not retarget or merge either PR without re-evaluating the stack.
+
+## 3. Corrective work recorded by this handoff
+
+### PR #39 — Delta exact-target content profile
+
+The audited starting code contained two connected defects:
+
+1. `src/gui.py::_download_delta_selection()` referenced `BundleContentProfile.TEXT_STORY`, but the actual enum is `BundleContentProfile.TEXT_AND_STORY = "text_story"`. Confirmed in `src/bundle_content_index.py`.
+2. After correcting that name, `Dataminer.download_cdn_assets()` still forced `BundleContentProfile.ALL` and passed `ALL` to `_run_pipeline()`. That silently discarded the Delta caller's translation-oriented profile.
+
+The intended compatible contract is:
+
+- A Metadata exact-target call that omits `content_profile` continues to use `ALL`, matching historical behavior for an explicit Metadata bundle selection.
+- A caller may pass a validated `BundleContentProfile` enum or a valid profile string.
+- Delta explicitly passes `BundleContentProfile.TEXT_AND_STORY` through both the unchanged-target and changed-target download legs.
+- The effective profile is applied to a copy of RuntimeSettings; do not mutate the saved settings object.
+- Unknown profile values fail before network access.
+
+The corrective change is intended to be on the existing PR #39 head branch, not a branch from main: the Delta Review implementation does not exist on main yet.
+
+### Required regression tests
+
+- `tests/test_metadata_asset_links.py`
+  - Existing `test_download_api_routes_exact_objects_and_bypasses_unrelated_profile` must continue proving the omitted/default API profile is `ALL`.
+  - New API test proves explicit `TEXT_AND_STORY` reaches both `settings.asset_content_profile` and `_run_pipeline(content_profile=...)`.
+  - New invalid-profile test proves an unsupported profile is rejected before network access.
+- `tests/test_gui_settings_and_presets.py`
+  - New GUI handoff test executes the background task and asserts both Delta target paths hand the `text_story` profile to `Dataminer.download_cdn_assets()`.
+
+### Validation state
+
+The exact starting PR #39 head had successful GitHub Actions jobs on Ubuntu and Windows (Python 3.12, UnityPy import, compileall, GUI import, full unittest discovery). Those checks did not cover the Delta confirmation-to-download path, which is why the additional tests are required.
+
+**Do not call the corrective implementation validated until the newly updated exact PR #39 head has successful Ubuntu and Windows CI.** Do not claim tests passed based only on the prior head.
+
+## 4. PR #40 — independent blocking finding
+
+In `src/gui.py::_start_master_db_update()`, a custom `_error(exc)` handler is defined, but the existing call to `_run_in_background()` omitted `on_error=_error`. The handler therefore never ran. Required correction:
+
+- Connect `on_error=_error`.
+- Add a failure-path test that forces `DatabaseUpdater.ensure_latest()` to fail and checks that the handler restores the Master DB state and clears the cached Dataminer reference.
+- Trigger and inspect exact-head Ubuntu and Windows CI. At the previous audited SHA `9e27c156520dae00356c97ef3c6b709e5840d8c4`, no workflow run or combined commit status was found.
+
+The PR #40 path-safety helper and thread-local VersionFinder sessions were judged directionally correct. Preserve their current tests. Re-check that new PR #39 commits are properly included in PR #40's effective base/merge comparison before accepting the stack.
+
+## 5. Other verified findings to schedule after #39/#40
+
+These are separate backlog items; they are not fixed merely by merging the current stack.
+
+| Priority | Finding | Evidence / next action |
+|---|---|---|
+| High | Preset CDN root can be lost on save/load | `_save_current_preset()` writes `cdn_path_filter`; `preset_store._normalize_preset()` currently does not retain it; `_apply_saved_preset()` defaults missing field to `*`. Add persistence regression tests before changing behavior. |
+| High | AssetBundle retry record loses content MD5 | `AssetBundle.content_md5` is not included by `_failed_record_for_target()` / download failure record and reconstruction in retry. Preserve MD5 separately from the pool hash; add migration-safe tests. |
+| High | Downloader has no streaming byte ceiling | `src/downloader.py::download()` validates expected size only after streaming has already written the response. Add bounded streaming and cleanup tests. Master DB updater also reads until EOF without a hard ceiling. |
+| High | Story parser can return partial commands on malformed/truncated input | `src/story_deserializer.py::deserialize_story_raw()` breaks on invalid lengths without always signalling parse failure. Add binary fixtures for truncation and invalid lengths before deciding strict/fallback behavior. |
+| Medium | UI queue can drop control events | `_queue_ui_event()` drops the oldest event indiscriminately, including `done` / `error`. Separate reliable control events from lossy progress/log events and test a saturated queue. |
+| Medium | UI queue poll can stop after callback failure | `_drain_queue()` catches `queue.Empty`, but callback errors can escape before the next `root.after()` call. Add a robust finally/reschedule strategy and tests. |
+| Medium | Spine default base cache is not reset with Master DB | `Dataminer.reset_database_cache()` resets `_unit_class_data` but not `Cysp2Skel._default_base` and its counters. Add explicit reset API / cache key by output root and tests. |
+| Medium | Delta translation export aborts whole export on one missing table | `export_changed_master_translation_entries()` returns failure immediately if one queued record's table is missing. Decide per-record skip vs fatal consistency with explicit reporting and tests. |
+| Medium | Master DB updater redirect/size trust boundary | Review HTTPS-to-HTTP redirects, host changes, private IPs, and hard size limits; enforce policy before reading bytes. Do not claim SSRF or downgrade exploitability without reproducing actual redirect behavior. |
+| Medium | CSV/TSV formula injection | Review exported user-controlled Japanese/English/context fields for spreadsheet formula prefixes; add a safe, documented export policy and tests. |
+
+Potential findings that are **not yet confirmed**: AWB multi-subsong overwrite collisions, SerializedFile path-ID collisions in Unity inventory, incorrect local-converter base paths, and SQLite cursor races through legacy raw-cursor consumers. Reproduce against focused fixtures/call-sites before opening fixes.
+
+## 6. External AI reports to cross-check (hypotheses, not authority)
+
+- [Gemini report](https://github.com/ImaterialC/Kyouka-Reference/blob/main/beta/1Gemini.md)
+- [Grok report](https://github.com/ImaterialC/Kyouka-Reference/blob/main/beta/1Grox.md)
+- [Perplexity report](https://github.com/ImaterialC/Kyouka-Reference/blob/main/beta/1Perplexity.md)
+- [Qwen report](https://github.com/ImaterialC/Kyouka-Reference/blob/main/beta/1Qwen.md)
+
+The prior audit published maintainer comments on PR #39 and #40. Those were issue-thread comments, not formal GitHub `REQUEST_CHANGES` reviews, because GitHub rejects requesting changes on the authenticated PR owner's own pull request.
+
+## 7. Exact continuation checklist
+
+1. Fetch the live PR #39 metadata and head SHA. Confirm it still points to `fix/manifest-delta-help-ux`.
+2. Inspect the corrective diff and run:
+   - `python -m unittest tests.test_metadata_asset_links -v` (or the repository's supported unittest invocation if module discovery requires it).
+   - `python -m unittest tests.test_gui_settings_and_presets -v`.
+   - `python -m unittest discover -s tests -v`.
+   - `python -m compileall -q src assets pae_gui.py priconne_asset_extractor.py kyouka_asset_explorer.py`.
+3. Check GitHub Actions for the exact latest PR #39 SHA on Ubuntu and Windows. Read failed job logs; do not infer success from a previous commit.
+4. Update PR #39 description with the new explicit-profile API contract and added tests. Keep Draft until manual GUI acceptance and exact-head CI are complete.
+5. Once #39 is green, fix PR #40's `on_error` omission and add the failure-path test on `audit/reliability-path-safety`; then run exact-head CI on both OSes.
+6. Inspect the stacked PR compare after the base branch advances. Confirm PR #40 contains only its own reliability changes beyond the updated PR #39 base.
+7. Continue with the independent high-priority backlog in Section 5 as separate focused changes/PRs.
+8. The user has now explicitly required a 1.0.x patch increment for every merged PR, including documentation-only PRs. Do not bump a PR that is merely being investigated or remains unmerged. Immediately before a PR becomes the next merge candidate, read the current main version and increment its patch by exactly one in `src/__init__.py`, `README.md`, and the `LEDGER.md` preamble. Merge sequentially; sync/rebase the following PR onto the new main, recalculate its next patch, and rerun exact-head CI. Closed/unmerged PRs consume no version number.
+
+## 8. User-facing working languages
+
+- Discussion and audit explanations to the user: Bahasa Indonesia.
+- Code, GitHub PR text, engineering documentation, and handoff instructions: English.

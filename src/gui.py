@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -77,6 +78,7 @@ from .metadata_unity_links import build_unity_inspection_target
 from .preset_resolver import (
     PresetResolutionError,
     build_exact_target_filters,
+    manifest_cdn_path_filter,
     resolve_preset_targets,
 )
 from .metadata_catalog import (
@@ -105,6 +107,7 @@ CDN_PATH_CHOICES = (
     ("v/ — Character Voice", "v/"),
     ("b/ — Background Music", "b/"),
     ("s/ — Sound Effects", "s/"),
+    ("Audio: v/ + b/ + s/", "v/|b/|s/"),
     ("m/ — Video", "m/"),
     ("* — All CDN Paths", "*"),
 )
@@ -414,6 +417,46 @@ def _open_folder_in_os(folder: Path) -> None:
         subprocess.Popen(["open", str(target)])
     else:
         subprocess.Popen(["xdg-open", str(target)])
+
+
+DELTA_REVIEW_PAGE_SIZE = 250
+
+
+def _delta_review_page_indices(
+    targets: list[Any],
+    query: str = "",
+    page: int = 0,
+    page_size: int = DELTA_REVIEW_PAGE_SIZE,
+) -> tuple[list[int], int, int, int]:
+    """Return bounded visible row indices while retaining complete target selection."""
+    size = max(1, min(int(page_size), 1000))
+    needle = str(query or "").strip().casefold()
+    matches: list[int] = []
+    for index, target in enumerate(targets):
+        if needle:
+            searchable = " ".join(
+                str(value)
+                for value in (
+                    getattr(target, "asset_name", "") or getattr(target, "name", ""),
+                    getattr(target, "manifest_name", ""),
+                    getattr(target, "kind", ""),
+                    getattr(target, "cdn_path", "") or getattr(target, "raw_path", ""),
+                    getattr(target, "reason", ""),
+                    *getattr(target, "tags", ()),
+                    *getattr(target, "evidence", ()),
+                )
+            ).casefold()
+            if needle not in searchable:
+                continue
+        matches.append(index)
+
+    match_count = len(matches)
+    page_count = (match_count + size - 1) // size
+    if not match_count:
+        return [], 0, 0, 0
+    current_page = max(0, min(int(page), page_count - 1))
+    start = current_page * size
+    return matches[start:start + size], current_page, page_count, match_count
 
 
 class KyoukaAssetExplorerApp:
@@ -852,85 +895,52 @@ class KyoukaAssetExplorerApp:
 
         sections = (
             (
-                "1. Download & Presets",
-                "The Download tab is one continuous workspace. Double-click an ordinary Quick Target Preset to verify its live manifest matches and apply the resolved filter values only; this does not preview or download. "
-                "A saved download recipe restores its saved filters and processing options by double-click as well. "
-                "Review the exact files in the main Preview tab, then press Start Download when ready. "
-                "Delta Update is different because it compares live CDN and Master DB snapshots rather than fixed filename filters: choose All, Event-linked, or Unit-linked scope and press Run Delta Update to review the changes and confirm. "
-                "Save Preset records the current filters, exclusions, RegEx choice, content profile, download mode, and conversion choices. "
-                "The CDN Path column is reference information, not a filter. RegEx is checked by default and applies to Manifest, AssetBundle, and File fields; Except is always a literal filename exclusion."
+                "I want Story / Dialogue data",
+                "1. Open Download and choose Story / Dialog Visual Novel.\n"
+                "2. Double-click the preset to verify it against the current TruthVersion.\n"
+                "3. Preview Targets and check the listed bundles.\n"
+                "4. Enable Storydata (.json) conversion in Download Options.\n"
+                "5. Start Download.",
             ),
             (
-                "2. Delta Update — New / Changed Content",
-                "Delta Update compares saved CDN manifest snapshots by manifest/path identity, hash, and expected size; it does not decide that a file is new just because its filename looks unfamiliar. "
-                "It also compares selected Unit/Event Master DB records with the previous local database snapshot. "
-                "Choose All new / changed, Event-linked only, or Unit-linked only. A first run without an older manifest snapshot creates a baseline, so it cannot claim a CDN delta until a later TruthVersion is compared. "
-                "Changed Master DB Japanese cells are exported separately to the output folder under translation/master_db_delta_<TruthVersion>.json. "
-                "Unit/Event CDN links derived from numeric filename/path tokens are candidate evidence, not semantic proof. Use All new / changed when you do not want to miss unlinked new CDN targets. "
-                "Use the Run Delta Update action to compare and review changed targets before confirming. The default scope is translation-oriented; optional audio/video files are included as raw downloads only.",
+                "I want Story / Bond CG",
+                "1. Choose Story & Bond CG Illustrations.\n"
+                "2. Verify the live matches.\n"
+                "3. Preview and check the actual still filenames.\n"
+                "4. Start Download after reviewing the targets.",
             ),
             (
-                "3. CDN Manifest Browser",
-                "Load the latest manifest list and inspect its actual files. In the Inspect Manifest window, "
-                "double-click a filename-unique .unity3d, .awb, or .usm entry to prepare the matching filter "
-                "in the Download tab. Duplicate displayed filenames are blocked because a filename filter "
-                "cannot distinguish their paths. No download starts until you preview and start it.",
+                "I want Character 3★ / 6★ artwork",
+                "1. Open Manifests and load the current manifests.\n"
+                "2. Inspect Unit-related manifests and search for still artwork.\n"
+                "3. Check the original CDN path and filename.\n"
+                "4. Double-click a unique entry to send its exact CDN root to Download.\n"
+                "5. Preview before downloading. Coverage of every Unit/rarity is not guaranteed by the general still preset.",
             ),
             (
-                "3. Local Converter",
-                "Add existing .unity3d, .awb, or .usm files (or a folder containing them) to convert "
-                "local assets without downloading them again.",
+                "I want new / changed content",
+                "1. Select Delta Update and choose All, Event-linked, or Unit-linked.\n"
+                "2. Click Run Delta Update to compare snapshots.\n"
+                "3. Review the complete target list and uncheck anything you do not want.\n"
+                "4. Click Download Selected and confirm the final estimate.\n"
+                "Unselected or failed CDN targets remain pending. A first run may only establish the baseline.",
             ),
             (
-                "5. Glossary & ID Decoder",
-                "Search CDN folder prefixes and Cygames codenames, or decode asset paths, 7-digit Story IDs, "
-                "and 6-digit Unit IDs.",
+                "I want to inspect or download a manifest",
+                "1. Open Manifests and select a manifest.\n"
+                "2. Click Inspect Manifest to see original CDN paths and local output paths.\n"
+                "3. Double-click a unique entry to prepare its exact target.\n"
+                "4. Preview the target, then Start Download. The handoff never starts a download by itself.",
             ),
             (
-                "6. Failed Downloads",
-                "Review failed_tasks.json and retry files recorded by the previous download session. "
-                "The raw partial files are cleaned up when a download is cancelled.",
+                "Other tools",
+                "Local Converter processes files already on your computer. Metadata searches the selected Master DB. "
+                "Failed lists retryable failures. Settings controls output paths, download behavior, converters, and worker counts.",
             ),
             (
-                "7. Spine .skel Builder",
-                "Enter a 6-digit Unit ID, download the required shared and unit-specific Spine dependencies, "
-                "then assemble the .skel file.",
-            ),
-            (
-                "8. Master DB Metadata",
-                "The canonical master.db is stored locally; this repository also contains a versioned database "
-                "snapshot that can be adopted offline. Check the status indicator and use Check / Download Latest "
-                "to validate the local file, recover a missing/corrupt one from a valid snapshot, and compare "
-                "against Robo Ninon. The site link opens Robo Ninon's broader resources. Double-click metadata "
-                "rows to search their linked CDN IDs, including nested skill/action IDs, voice-group keys, and "
-                "character-story homepage/My Page relations. The candidate list shows manifest-relative paths; "
-                "Download Selected CDN Files verifies each selection by path and hash. Filename-only handoff is "
-                "blocked when a displayed name is duplicated. Preview before downloading.",
-            ),
-            (
-                "9. Settings",
-                "Choose the output directory, Master DB provider (Robo Ninon or a direct Custom HTTPS URL), existing-file policy, conversion formats, download threads, "
-                "and independent conversion/parse processes, "
-                "timeouts, retry limit, TruthVersion, and optional external converter paths.",
-            ),
-            (
-                "Multi-core Processing",
-                "Download Threads are network I/O workers (hard cap 12). Conversion / Parse Processes are separate Python worker processes for CPU-heavy Unity parsing and conversion. "
-                "The default is calculated from CPUs available to the process, and each job is additionally limited by available CPUs and number of targets. "
-                "The application currently has a hard safety ceiling of 8 conversion/parse processes. This is an application memory/reliability limit, not a claim that your computer has only eight cores. "
-                "More processes can increase RAM use significantly. Use the process ID regression test and measured workloads before raising the cap.",
-            ),
-            (
-                "Beginner Tooltips",
-                "Hover the mouse over buttons, checkboxes, text fields, selectors, tables, and other interactive controls to see a short explanation. "
-                "The tooltips describe what the control does and what it affects. Press F1 or open Help → Quick Guide for the longer workflow overview.",
-            ),
-            (
-                "Optional conversion tools",
-                "UnityPy is required to extract Unity AssetBundles. Audio conversion uses vgmstream-cli; "
-                "video conversion uses UsmToolkit. Click the Audio (vgmstream) or Video (UsmToolkit) "
-                "status badge to open the corresponding upstream repository. Raw downloads remain available "
-                "when optional converters are missing.",
+                "Need more detail?",
+                "Use the project README and technical guides for full documentation. Hover any control for a short tooltip. "
+                "Press F1 to reopen this guide.",
             ),
         )
 
@@ -6205,32 +6215,301 @@ class KyoukaAssetExplorerApp:
                 f"Master DB changed records={plan.changed_master_records}, "
                 f"DB translation entries={totals['db_translation_entries']}, selected={len(selected)}.",
             )
-            if not selected:
-                messagebox.showinfo(
-                    "Delta Update",
-                    breakdown + db_translation_note + master_coverage_note + baseline_note
-                    + "\n\nNo targets match the selected scope. Unselected Event/Unit candidates remain pending in the delta state.",
-                    parent=self.root,
-                )
-                return
-            if not messagebox.askyesno(
-                "Confirm Delta Update",
+            review_notes = (
                 breakdown
                 + db_translation_note
                 + master_coverage_note
                 + baseline_note
                 + evidence_note
-                + "\n\nDownload these targets now?",
-                parent=self.root,
-            ):
-                self._append_log(
-                    "info",
-                    "[DELTA] Download was not started. Pending targets remain recorded for the next run.",
+                + (
+                    "\n\nMaster DB translation export was written during the scan, before this download decision. "
+                    "Cancelling the download does not undo that independent export."
+                    if totals["db_translation_path"]
+                    else ""
+                )
+            )
+            if not selected:
+                messagebox.showinfo(
+                    "Delta Update",
+                    review_notes
+                    + "\n\nNo targets match the selected scope. Unselected Event/Unit candidates remain pending in the delta state.",
+                    parent=self.root,
                 )
                 return
-            self._download_delta_selection(plan, selected, callbacks=None)
+            self._show_delta_review(plan, selected, review_notes)
 
         self._run_in_background(_task, on_done=_done, show_log=True)
+
+    def _show_delta_review(
+        self,
+        plan: Any,
+        targets: list[ManifestTarget],
+        notes: str,
+    ) -> None:
+        """Review all Delta targets with a bounded, searchable, selectable table."""
+        if not targets:
+            return
+
+        win = tk.Toplevel(self.root)
+        win.after_idle(lambda window=win: self._install_control_tooltips(window))
+        win.title("Delta Update — Review Targets")
+        win.geometry("1240x700")
+        win.minsize(900, 520)
+        win.configure(bg=COLORS["bg"])
+        win.transient(self.root)
+        win.columnconfigure(0, weight=1)
+        win.rowconfigure(3, weight=1)
+
+        header = ttk.Frame(win, style="Card.TFrame", padding=10)
+        header.grid(row=0, column=0, sticky="ew", padx=10, pady=(10, 6))
+        header.columnconfigure(0, weight=1)
+        ttk.Label(
+            header,
+            text=f"Review {len(targets):,} Delta target(s) · TruthVersion {plan.current_truth_version}",
+            style="Title.TLabel",
+        ).grid(row=0, column=0, sticky="w")
+        selection_var = tk.StringVar()
+        ttk.Label(header, textvariable=selection_var, style="Section.TLabel").grid(
+            row=1, column=0, sticky="w", pady=(4, 0)
+        )
+
+        note_frame = ttk.Frame(win, style="Card.TFrame", padding=(10, 6))
+        note_frame.grid(row=1, column=0, sticky="ew", padx=10, pady=(0, 6))
+        ttk.Label(
+            note_frame,
+            text=notes,
+            style="Muted.TLabel",
+            justify="left",
+            wraplength=1160,
+        ).pack(fill="x", anchor="w")
+
+        filter_frame = ttk.Frame(win, style="Card.TFrame", padding=(8, 6))
+        filter_frame.grid(row=2, column=0, sticky="ew", padx=10, pady=(0, 4))
+        filter_frame.columnconfigure(1, weight=1)
+        ttk.Label(filter_frame, text="Search targets:", style="Card.TLabel").grid(
+            row=0, column=0, sticky="w", padx=(0, 8)
+        )
+        search_var = tk.StringVar()
+        search_entry = ttk.Entry(filter_frame, textvariable=search_var)
+        search_entry.grid(row=0, column=1, sticky="ew")
+        page_info_var = tk.StringVar(value="")
+        ttk.Label(
+            filter_frame, textvariable=page_info_var, style="Muted.TLabel"
+        ).grid(row=0, column=2, sticky="e", padx=(10, 8))
+        previous_page_button = ttk.Button(
+            filter_frame, text="Previous", state="disabled"
+        )
+        previous_page_button.grid(row=0, column=3, padx=(0, 4))
+        next_page_button = ttk.Button(
+            filter_frame, text="Next", state="disabled"
+        )
+        next_page_button.grid(row=0, column=4)
+
+        table_frame = ttk.Frame(win, style="Card.TFrame", padding=8)
+        table_frame.grid(row=3, column=0, sticky="nsew", padx=10, pady=4)
+        table_frame.columnconfigure(0, weight=1)
+        table_frame.rowconfigure(0, weight=1)
+        columns = ("include", "kind", "name", "cdn_path", "change", "size", "evidence")
+        tree = ttk.Treeview(
+            table_frame, columns=columns, show="headings", selectmode="browse"
+        )
+        headers = (
+            ("include", "Download", 78, False),
+            ("kind", "Type", 105, False),
+            ("name", "File Name", 255, True),
+            ("cdn_path", "Original CDN Path", 300, True),
+            ("change", "Change", 105, False),
+            ("size", "Size", 95, False),
+            ("evidence", "Candidate Evidence", 260, True),
+        )
+        for key, label, width, stretch in headers:
+            tree.heading(key, text=label)
+            tree.column(
+                key,
+                width=width,
+                minwidth=65,
+                stretch=stretch,
+                anchor="e" if key == "size" else "w",
+            )
+        y_scroll = ttk.Scrollbar(table_frame, orient="vertical", command=tree.yview)
+        x_scroll = ttk.Scrollbar(table_frame, orient="horizontal", command=tree.xview)
+        tree.configure(yscrollcommand=y_scroll.set, xscrollcommand=x_scroll.set)
+        tree.grid(row=0, column=0, sticky="nsew")
+        y_scroll.grid(row=0, column=1, sticky="ns")
+        x_scroll.grid(row=1, column=0, sticky="ew")
+
+        selected_indexes = set(range(len(targets)))
+        selected_total_bytes = sum(target.size for target in targets)
+        page_state = {"page": 0}
+
+        def update_selection_summary() -> None:
+            count = len(selected_indexes)
+            selection_var.set(
+                f"Selected {count:,} / {len(targets):,} · Estimated download {_format_bytes(selected_total_bytes)}"
+            )
+            download_button.configure(
+                text=f"Download Selected ({count:,})",
+                state="normal" if count else "disabled",
+            )
+
+        def render_page() -> None:
+            indices, current_page, page_count, match_count = _delta_review_page_indices(
+                targets,
+                search_var.get(),
+                page_state["page"],
+                DELTA_REVIEW_PAGE_SIZE,
+            )
+            page_state["page"] = current_page
+            existing_rows = tree.get_children()
+            if existing_rows:
+                tree.delete(*existing_rows)
+            for index in indices:
+                target = targets[index]
+                evidence = " · ".join(
+                    str(value)
+                    for value in (*target.tags, *target.evidence)
+                    if str(value).strip()
+                ) or "—"
+                tree.insert(
+                    "",
+                    "end",
+                    iid=str(index),
+                    values=(
+                        "✓" if index in selected_indexes else "—",
+                        target.kind,
+                        target.asset_name,
+                        target.cdn_path,
+                        target.reason or "pending",
+                        _format_bytes(target.size),
+                        evidence,
+                    ),
+                )
+            if match_count:
+                first = current_page * DELTA_REVIEW_PAGE_SIZE + 1
+                last = first + len(indices) - 1
+                page_info_var.set(
+                    f"Showing {first:,}–{last:,} of {match_count:,} match(es) · "
+                    f"Page {current_page + 1}/{page_count}"
+                )
+            else:
+                page_info_var.set("No matching targets")
+            previous_page_button.configure(
+                state="normal" if current_page > 0 else "disabled"
+            )
+            next_page_button.configure(
+                state="normal" if current_page + 1 < page_count else "disabled"
+            )
+            update_selection_summary()
+
+        def change_page(offset: int) -> None:
+            page_state["page"] += offset
+            render_page()
+
+        def on_search_changed(*_: Any) -> None:
+            page_state["page"] = 0
+            render_page()
+
+        def set_all(selected: bool) -> None:
+            nonlocal selected_total_bytes
+            # These commands apply to the complete Delta result, not only the visible page.
+            selected_indexes.clear()
+            if selected:
+                selected_indexes.update(range(len(targets)))
+                selected_total_bytes = sum(target.size for target in targets)
+            else:
+                selected_total_bytes = 0
+            render_page()
+
+        def toggle_row(event: Any) -> str | None:
+            row = tree.identify_row(event.y)
+            if not row or tree.identify_column(event.x) != "#1":
+                return None
+            index = int(row)
+            nonlocal selected_total_bytes
+            if index in selected_indexes:
+                selected_indexes.remove(index)
+                selected_total_bytes -= targets[index].size
+            else:
+                selected_indexes.add(index)
+                selected_total_bytes += targets[index].size
+            current = list(tree.item(row, "values"))
+            current[0] = "✓" if index in selected_indexes else "—"
+            tree.item(row, values=current)
+            update_selection_summary()
+            return "break"
+
+        previous_page_button.configure(command=lambda: change_page(-1))
+        next_page_button.configure(command=lambda: change_page(1))
+        search_var.trace_add("write", on_search_changed)
+        tree.bind("<Button-1>", toggle_row)
+
+        footer = ttk.Frame(win, style="Card.TFrame", padding=10)
+        footer.grid(row=4, column=0, sticky="ew", padx=10, pady=(6, 10))
+        footer.columnconfigure(0, weight=1)
+        tools = ttk.Frame(footer, style="Card.TFrame")
+        tools.grid(row=0, column=0, sticky="w")
+        ttk.Button(
+            tools,
+            text="Select All Targets",
+            command=lambda: set_all(True),
+        ).pack(side="left", padx=(0, 6))
+        ttk.Button(
+            tools,
+            text="Select No Targets",
+            command=lambda: set_all(False),
+        ).pack(side="left")
+        actions = ttk.Frame(footer, style="Card.TFrame")
+        actions.grid(row=0, column=1, sticky="e")
+        ttk.Button(actions, text="Cancel", command=win.destroy).pack(
+            side="left", padx=(0, 6)
+        )
+        download_button = ttk.Button(
+            actions,
+            text="Download Selected",
+            style="Primary.TButton",
+            command=lambda: confirm_selected(),
+        )
+        download_button.pack(side="left")
+
+        def confirm_selected() -> None:
+            selected_targets = [
+                target for index, target in enumerate(targets)
+                if index in selected_indexes
+            ]
+            if not selected_targets:
+                messagebox.showinfo(
+                    "No Delta Targets Selected",
+                    "Select at least one target. Unselected targets remain pending.",
+                    parent=win,
+                )
+                return
+            estimated_bytes = sum(target.size for target in selected_targets)
+            summary = (
+                f"Selected targets: {len(selected_targets):,}\n"
+                f"Estimated download: {_format_bytes(estimated_bytes)}\n"
+                f"TruthVersion: {plan.current_truth_version}\n\n"
+                "Only the selected CDN targets will be downloaded. Unselected targets remain pending."
+            )
+            if not messagebox.askyesno(
+                "Confirm Delta Download", summary, parent=win
+            ):
+                return
+            win.destroy()
+            self._append_log(
+                "info",
+                f"[DELTA] User approved {len(selected_targets):,} of {len(targets):,} reviewed targets.",
+            )
+            self._download_delta_selection(plan, selected_targets, callbacks=None)
+
+        render_page()
+        search_entry.focus_set()
+        win.bind("<Escape>", lambda _event: win.destroy())
+        win.update_idletasks()
+        x = max(0, self.root.winfo_rootx() + (self.root.winfo_width() - win.winfo_width()) // 2)
+        y = max(0, self.root.winfo_rooty() + (self.root.winfo_height() - win.winfo_height()) // 2)
+        win.geometry(f"+{x}+{y}")
+        win.grab_set()
+        win.focus_set()
 
     def _download_delta_selection(
         self,
@@ -6245,7 +6524,7 @@ class KyoukaAssetExplorerApp:
         run_settings = replace(
             self.settings,
             enable_convert=True,
-            asset_content_profile=BundleContentProfile.TEXT_STORY.value,
+            asset_content_profile=BundleContentProfile.TEXT_AND_STORY.value,
             skip_unindexed_content_bundles=False,
             convert_images=False,
             convert_text=True,
@@ -6269,6 +6548,7 @@ class KyoukaAssetExplorerApp:
                 part = dm.download_cdn_assets(
                     [item.to_metadata_match() for item in other],
                     settings=other_settings,
+                    content_profile=run_settings.asset_content_profile,
                     callbacks=cb,
                     cancel_event=cancel,
                 )
@@ -6281,6 +6561,7 @@ class KyoukaAssetExplorerApp:
                 part = dm.download_cdn_assets(
                     [item.to_metadata_match() for item in refresh_targets],
                     settings=changed_settings,
+                    content_profile=run_settings.asset_content_profile,
                     callbacks=cb,
                     cancel_event=cancel,
                 )
@@ -6993,9 +7274,8 @@ class KyoukaAssetExplorerApp:
         def _task(cb: DatamineCallbacks, cancel: threading.Event) -> list[Any]:
             cb.on_stage(f"Reading {manifest.name}...")
             dm = self._get_dataminer(cb, cancel)
-            # Re-resolve manifest with active downloader
             ms = dm.get_manifests(
-                f"^{manifest.name}$",
+                f"^{re.escape(manifest.name)}$",
                 base_dir=self.settings.resolve_output_dir(),
             )
             if not ms:
@@ -7007,62 +7287,116 @@ class KyoukaAssetExplorerApp:
             win = tk.Toplevel(self.root)
             win.after_idle(lambda window=win: self._install_control_tooltips(window))
             win.title(f"Manifest Contents: {manifest.name} ({len(files)} files)")
-            win.geometry("1000x520")
-            win.minsize(780, 420)
+            win.geometry("1240x600")
+            win.minsize(900, 460)
             win.configure(bg=COLORS["bg"])
             win.columnconfigure(0, weight=1)
             win.rowconfigure(1, weight=1)
+            win.transient(self.root)
 
             top = ttk.Frame(win, style="Card.TFrame", padding=8)
-            top.grid(row=0, column=0, sticky="ew")
+            top.grid(row=0, column=0, sticky="ew", padx=8, pady=(8, 4))
             top.columnconfigure(1, weight=1)
-            ttk.Label(top, text="Quick filter:", style="Card.TLabel").grid(row=0, column=0, padx=(0, 6))
+            ttk.Label(top, text="Search name or CDN path:", style="Card.TLabel").grid(
+                row=0, column=0, padx=(0, 6)
+            )
             q_var = tk.StringVar()
-            ttk.Entry(top, textvariable=q_var).grid(row=0, column=1, sticky="ew")
+            q_entry = ttk.Entry(top, textvariable=q_var)
+            q_entry.grid(row=0, column=1, sticky="ew")
+            page_info_var = tk.StringVar(value="")
+            ttk.Label(top, textvariable=page_info_var, style="Muted.TLabel").grid(
+                row=0, column=2, padx=(8, 8)
+            )
+            previous_button = ttk.Button(top, text="Previous", state="disabled")
+            previous_button.grid(row=0, column=3, padx=(0, 4))
+            next_button = ttk.Button(top, text="Next", state="disabled")
+            next_button.grid(row=0, column=4)
 
             tree = ttk.Treeview(
-                win, columns=("name", "path", "size"), show="headings"
+                win, columns=("name", "cdn_path", "local_path", "size"), show="headings"
             )
             tree.heading("name", text="File Name / Bundle")
-            tree.heading("path", text="Manifest-relative Path")
+            tree.heading("cdn_path", text="Original CDN Path")
+            tree.heading("local_path", text="Local Output Path")
             tree.heading("size", text="Size")
-            tree.column("name", width=300, anchor="w")
-            tree.column("path", width=500, anchor="w")
-            tree.column("size", width=110, anchor="e", stretch=False)
+            tree.column("name", width=260, anchor="w")
+            tree.column("cdn_path", width=300, anchor="w")
+            tree.column("local_path", width=520, anchor="w")
+            tree.column("size", width=100, anchor="e", stretch=False)
             sb = ttk.Scrollbar(win, orient="vertical", command=tree.yview)
             tree.configure(yscrollcommand=sb.set)
-            tree.grid(row=1, column=0, sticky="nsew", padx=(8, 0), pady=8)
-            sb.grid(row=1, column=1, sticky="ns", pady=8, padx=(0, 8))
+            tree.grid(row=1, column=0, sticky="nsew", padx=(8, 0), pady=4)
+            sb.grid(row=1, column=1, sticky="ns", pady=4, padx=(0, 8))
 
-            def _refill(*_: Any) -> None:
-                q = q_var.get().strip().lower()
-                for child in tree.get_children():
-                    tree.delete(child)
-                count = 0
-                for index, f in enumerate(files):
-                    if q and q not in f.name.lower():
-                        continue
-                    item_path = Path(getattr(f, "path", ""))
-                    base_dir = getattr(manifest, "_base_dir", None)
-                    try:
-                        relative_path = (
-                            item_path.relative_to(Path(base_dir)).as_posix()
-                            if base_dir is not None
-                            else item_path.as_posix()
-                        )
-                    except ValueError:
-                        relative_path = item_path.as_posix()
+            def _path_text(value: Any) -> str:
+                if value is None:
+                    return "Unavailable"
+                as_posix = getattr(value, "as_posix", None)
+                return str(as_posix() if callable(as_posix) else value)
+
+            def _local_relative(file_entry: Any) -> str:
+                local_value = getattr(file_entry, "path", None)
+                if local_value is None:
+                    return "Unavailable"
+                local_path = Path(local_value)
+                base_dir = getattr(manifest, "_base_dir", None)
+                try:
+                    return (
+                        local_path.relative_to(Path(base_dir)).as_posix()
+                        if base_dir is not None
+                        else local_path.as_posix()
+                    )
+                except (ValueError, OSError):
+                    return local_path.as_posix()
+
+            page_state = {"page": 0}
+
+            def _render_page() -> None:
+                indices, current_page, page_count, match_count = _delta_review_page_indices(
+                    files,
+                    q_var.get(),
+                    page_state["page"],
+                    DELTA_REVIEW_PAGE_SIZE,
+                )
+                page_state["page"] = current_page
+                old_rows = tree.get_children()
+                if old_rows:
+                    tree.delete(*old_rows)
+                for index in indices:
+                    file_entry = files[index]
+                    raw_path = getattr(file_entry, "raw_path", None)
                     tree.insert(
                         "", "end", iid=str(index),
                         values=(
-                            f.name,
-                            relative_path,
-                            _format_bytes(getattr(f, "size", 0)),
+                            file_entry.name,
+                            _path_text(raw_path) if raw_path is not None else "Unavailable",
+                            _local_relative(file_entry),
+                            _format_bytes(getattr(file_entry, "size", 0)),
                         ),
                     )
-                    count += 1
-                    if count >= 2000:
-                        break
+                if match_count:
+                    first = current_page * DELTA_REVIEW_PAGE_SIZE + 1
+                    last = first + len(indices) - 1
+                    page_info_var.set(
+                        f"Showing {first:,}–{last:,} of {match_count:,} · "
+                        f"Page {current_page + 1}/{page_count}"
+                    )
+                else:
+                    page_info_var.set("No matching entries")
+                previous_button.configure(
+                    state="normal" if current_page > 0 else "disabled"
+                )
+                next_button.configure(
+                    state="normal" if current_page + 1 < page_count else "disabled"
+                )
+
+            def _change_page(offset: int) -> None:
+                page_state["page"] += offset
+                _render_page()
+
+            def _search_changed(*_: Any) -> None:
+                page_state["page"] = 0
+                _render_page()
 
             def _use_as_target(event: Any) -> str | None:
                 row = tree.identify_row(event.y)
@@ -7076,29 +7410,50 @@ class KyoukaAssetExplorerApp:
                 if len(same_name_entries) > 1:
                     messagebox.showwarning(
                         "Filename Is Not Unique",
-                        "This manifest contains multiple entries with the same displayed filename. "
-                        "A filename-only Download filter would select more than one item, so the "
-                        "handoff was cancelled to avoid an unintended download.",
+                        "This manifest contains multiple entries with the same filename. "
+                        "The Download filename filter cannot distinguish their full paths, "
+                        "so the handoff was cancelled to prevent an unintended download.",
                         parent=win,
                     )
                     return "break"
+                raw_path = getattr(file_entry, "raw_path", None)
+                if raw_path is None:
+                    messagebox.showwarning(
+                        "Original CDN Path Unavailable",
+                        "This entry has no preserved original CDN path. It cannot be safely handed off.",
+                        parent=win,
+                    )
+                    return "break"
+                as_posix = getattr(raw_path, "as_posix", None)
+                raw_path_text = str(as_posix() if callable(as_posix) else raw_path)
                 if self._apply_exact_download_target(
-                    manifest.name, file_entry.name, source="Inspect Manifest"
+                    manifest.name,
+                    file_entry.name,
+                    raw_cdn_path=raw_path_text,
+                    source="Inspect Manifest",
                 ):
                     win.destroy()
                 return "break"
 
+            previous_button.configure(command=lambda: _change_page(-1))
+            next_button.configure(command=lambda: _change_page(1))
+            q_var.trace_add("write", _search_changed)
             tree.bind("<Double-1>", _use_as_target)
+
             footer = ttk.Frame(win, style="Card.TFrame", padding=8)
-            footer.grid(row=2, column=0, columnspan=2, sticky="ew", padx=8, pady=(0, 8))
+            footer.grid(row=2, column=0, columnspan=2, sticky="ew", padx=8, pady=(4, 8))
             ttk.Label(
                 footer,
-                text="Double-click a file to prepare an exact Download target. This does not start the download.",
+                text=(
+                    "Double-click a unique entry to prepare its exact CDN-root filter. "
+                    "No download starts until Preview and Start Download."
+                ),
                 style="Muted.TLabel",
             ).pack(side="left")
 
-            q_var.trace_add("write", _refill)
-            _refill()
+            _render_page()
+            q_entry.focus_set()
+            win.bind("<Escape>", lambda _event: win.destroy())
 
         self._run_in_background(_task, on_done=_done)
 
@@ -7107,20 +7462,29 @@ class KyoukaAssetExplorerApp:
         manifest_name: str,
         target_name: str,
         *,
+        raw_cdn_path: str | None = None,
         source: str = "manifest inspection",
     ) -> bool:
         """Prepare one concrete CDN entry as exact filters without starting a download."""
         if getattr(self, "_busy", False):
             return False
         try:
-            filters = build_exact_target_filters(manifest_name, target_name)
+            filters = build_exact_target_filters(
+                manifest_name, target_name, raw_cdn_path=raw_cdn_path
+            )
         except ValueError as exc:
             messagebox.showwarning("Unsupported Download Target", str(exc))
+            return False
+        if filters.cdn_path_filter == "*":
+            messagebox.showwarning(
+                "Original CDN Path Required",
+                "The original CDN path could not be verified. Select the entry again from Inspect Manifest.",
+            )
             return False
 
         self._applying_preset = True
         try:
-            self._set_cdn_path_filter_value("*")
+            self._set_cdn_path_filter_value(filters.cdn_path_filter)
             self.manifest_filter_var.set(filters.manifest_filter)
             self.bundle_filter_var.set(filters.assetbundle_filter)
             self.file_filter_var.set(filters.file_filter)
@@ -7141,24 +7505,25 @@ class KyoukaAssetExplorerApp:
                 "the saved content profile is unchanged."
             )
         elif target_name.casefold().endswith(".awb"):
-            detail = "Exact audio target; the filename is filtered before download."
+            detail = "Exact audio target; its original CDN root is preserved."
         elif target_name.casefold().endswith(".acb"):
-            detail = "Exact audio container target; the filename is filtered before download."
+            detail = "Exact audio container target; its original CDN root is preserved."
         else:
-            detail = "Exact video target; the filename is filtered before download."
+            detail = "Exact video target; its original CDN root is preserved."
         self.preset_desc_var.set(
-            f"[Exact target · {source}] {manifest_name} → {target_name}. {detail}"
+            f"[Exact target · {source}] {manifest_name} → {target_name} · "
+            f"CDN {filters.cdn_path_filter}. {detail}"
         )
         self._show_download_targets_tab()
         self._validate_filters_live()
         self._update_download_action_summary()
         self.stage_var.set(
-            f"Exact target prepared: {target_name}. Run Preview Targets before downloading."
+            f"Exact target prepared: {target_name} ({filters.cdn_path_filter}). Run Preview Targets before downloading."
         )
         self._append_log(
             "info",
-            f"Prepared exact target from {source}: {manifest_name} → {target_name}. "
-            "No download was started.",
+            f"Prepared exact target from {source}: {manifest_name} → {target_name}; "
+            f"CDN root {filters.cdn_path_filter}. No download was started.",
         )
         return True
 
@@ -7169,27 +7534,35 @@ class KyoukaAssetExplorerApp:
         if not selected:
             messagebox.showinfo("Select a Manifest", "Select at least one manifest first.")
             return
-        pattern = "|".join(f"^{m.name}$" for m in selected)
+        try:
+            cdn_path_filter = manifest_cdn_path_filter(selected)
+        except ValueError as exc:
+            messagebox.showwarning("Unsupported Manifest Selection", str(exc))
+            return
+
+        pattern = "|".join(f"^{re.escape(m.name)}$" for m in selected)
         self._exact_target_requires_all_content = False
         self.literal_search_var.set(False)
-        self._set_cdn_path_filter_value("*")
+        self._set_cdn_path_filter_value(cdn_path_filter)
         self.manifest_filter_var.set(pattern)
         self.bundle_filter_var.set("")
         self.file_filter_var.set("")
         self._last_preview = None
         self._last_preview_key = None
 
-        # Clear the old preset selection so clicking that same preset again
-        # emits <<TreeviewSelect>> and replaces this manual manifest filter.
         selected_presets = self.preset_tree.selection()
         if selected_presets:
             self.preset_tree.selection_remove(*selected_presets)
         self.preset_desc_var.set(
-            f"[Manual CDN manifest] {len(selected)} selected. Choose a preset to replace this filter."
+            f"[Manual CDN manifest] {len(selected)} selected · CDN roots {cdn_path_filter}. "
+            "Review the actual targets in Preview."
         )
         self._show_download_targets_tab()
         self._update_download_action_summary()
-        self._append_log("info", f"Manifest filter sent to Download tab: {pattern}")
+        self._append_log(
+            "info",
+            f"Manifest filter sent to Download tab: {pattern}; CDN roots: {cdn_path_filter}",
+        )
 
     def _download_selected_manifests(self) -> None:
         selected = self._get_selected_manifests()
