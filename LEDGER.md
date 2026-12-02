@@ -1076,7 +1076,8 @@ The former GUI kept a large Activity/Log dock beneath the main notebook. Its tex
 
 - The [Princess Connect-specific `.cysp` to `.skel` tool Q&A, Section 05](https://github.com/IZH318/Priconne_cysp_To_skel/blob/main/Priconne%20cysp%20To%20skel%20QNA.md) describes this animation allocation field as one byte with a maximum value of 255, and warns that groups containing more than 255 animations fail. Its author explicitly notes that behavior above 255 was not fully characterized; this is game/tool-specific evidence, not a claim about every Spine binary format.
 - `Cysp2Skel._get_base()` and `get_skeleton_buffer()` previously wrote `count & 0xFF`. That silently converted 256 to 0, 257 to 1, etc., generating a structurally misleading output instead of reporting that the selected group exceeded the documented byte-sized allocation limit.
-- Do not replace this game-specific field with a generic Spine varint based on the standard Spine binary specification. The target game's CYSP-to-Skel layout and its runtime compatibility need direct sample validation.
+- The CYSP header reader also previously leaked low-level `struct.error` on truncated varints and did not explicitly reject a continuation bit on byte five. Malformed headers could therefore produce unhelpful diagnostics or be partially accepted.
+- Do not replace this game-specific allocation field with a generic Spine varint based on the standard Spine binary specification. The target game's CYSP-to-Skel layout and its runtime compatibility need direct sample validation.
 
 ### Correction in this candidate
 
@@ -1084,6 +1085,7 @@ The former GUI kept a large Activity/Log dock beneath the main notebook. Its tex
 - Accept the complete unsigned byte range, 0 through 255, including exactly 255.
 - Reject negative values and values above 255 with a contextual `ValueError` directing the user to reduce/split the selected CYSP group.
 - Apply the same check both when building the base skeleton and when adding class/unit animations.
+- Convert truncated varint reads, an unterminated five-byte varint, and values outside the supported 32-bit encoding into explicit `ValueError` diagnostics. Wrap malformed count errors with the source `.cysp` filename.
 
 ### Regression coverage
 
@@ -1091,6 +1093,7 @@ The former GUI kept a large Activity/Log dock beneath the main notebook. Its tex
 - Base animation count 256 is rejected rather than wrapped to 0.
 - Combined base + class + unit count 255 is preserved exactly.
 - Combined count 256 is rejected before returning a misleading skeleton buffer.
+- Truncated varint inputs, missing continuation bytes, a fifth-byte continuation bit, and 32-bit overflow are rejected; the file-level test asserts the source filename is included.
 
 ### Validation boundary
 
