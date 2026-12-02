@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — AI Engineering Ledger
 
-**Ledger revision:** 1.0.21 (PR #40 release candidate; includes PR #39 candidate 1.0.20; merged main is expected to be 1.0.20 after PR #39)  
+**Ledger revision:** 1.0.22 (PR #39 and PR #40 merged; PR #45 release candidate; current main 1.0.21)  
 **Repository:** ImaterialC/Kyouka-Asset-Explorer-Beta  
 **Project type:** Python desktop + CLI application  
 **Primary data target:** Japanese Princess Connect! Re:Dive  
@@ -8,7 +8,7 @@
 
 This document is the detailed engineering reference for AI agents, maintainers, researchers, and developers who want to understand, reuse, extract, clone, or independently reimplement parts of Kyouka Asset Explorer. It records architecture, data relationships, APIs, tests, evidence rules, known behavior, and historical decisions. It is intentionally more detailed than README.md. Document ownership is split: start at AI_INDEX.md; user intent lives in PROJECT_BRIEF.md; concise feature state lives in IMPLEMENTATION_STATUS.md; current research evidence lives in RESEARCH_NOTES.md; and proposed work lives in ROADMAP.md. Do not duplicate those documents here.
 
-### Current engineering snapshot (main 1.0.20 after PR #39 — PR #40 release candidate 1.0.21)
+### Current engineering snapshot (main 1.0.21 after PR #39 and PR #40 — PR #45 release candidate 1.0.22)
 
 - Previous main application release: **1.0.13**, PR [#27](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/27), merged at `c4a0a9158a4152f59cffc445c138d66642236edb`.
 - Master DB category corpus export is implemented for Homescreen, Unit Skills, Guildhouse chirps, and Monster descriptions; see Section 10 and PR #23.
@@ -17,7 +17,7 @@ This document is the detailed engineering reference for AI agents, maintainers, 
 - Download and conversion are separate stages. Raw files remain on disk when conversion is unavailable or fails.
 - **Merged reliability baseline (PR #24):** bounded in-flight download futures; persistent download/conversion failure records; exact filter/profile retention; per-item two-decimal GUI progress; bounded GUI update/log retention.
 - **Merged in PR #25 (application 1.0.11):** `retry_failed()` routes download failures through the downloader, while conversion failures reuse an existing raw file and run conversion only. A missing or manifest-size-mismatched raw file falls back to CDN recovery using size-verifying `DownloadMode.SKIP`, so `SKIP_ANY` cannot accept stale non-empty data. Manual conversion retry enables the master conversion switch but respects per-type toggles. Failed and unprocessed records remain queued.
-- The merged baseline before this stack is **1.0.19**, released by PR [#38](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/38). PR #39 carries release candidate **1.0.20**; PR #40 is stacked on it and carries release candidate **1.0.21**. These are candidate versions until their respective PRs merge; do not describe either as already released. The exact live version remains authoritative in `src/__init__.py`.
+- The merged baseline after PR [#38](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/38) was **1.0.19**. PR [#39](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/39) merged as **1.0.20** at `6dbc298acee77b8fc0b3b03d3ca80d512ac05fc4`; PR [#40](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/40) merged as **1.0.21** at `12cc07023ebc8867fabcbff8516402825ede9b0e`. PR #45 is the next release candidate at **1.0.22**. Every later merged PR must increment the patch component by one; recalculate from live `main` before promotion.
 
 
 ---
@@ -1136,4 +1136,31 @@ The audit intentionally does not equate “not a direct entry point” with dead
 - Startup status currently treats the presence of `master.db` as sufficient to enable Metadata controls. Full SQLite/schema validation is performed when the user runs the header database check/update; an invalid pre-existing file can therefore leave Metadata controls temporarily enabled until the first query fails. A future fix should validate in a background task and expose a distinct Checking/Invalid state without blocking Tk.
 - Run the exact PR #40 head CI on Ubuntu and Windows. Manual Windows validation remains necessary for asset/audio/movie Manifest handoff, nested Unity extraction destinations, Delta review, and Master DB replacement while Metadata has been used earlier in the session.
 - PR #40 is stacked on PR #39 and is not merged into main. No application version bump, release, or merge is included.
+
+## 29. Spine default-base cache scoping (PR #45 release candidate 1.0.22; not merged)
+
+### Confirmed defect
+
+- `Cysp2Skel._default_base`, `_default_base_animation_count`, and `_default_animation_count_index` were class-level attributes.
+- The cached buffer is built from `self._cysp_dir/000000_*.cysp`, but the class-level cache had no output-directory identity. Creating a converter for a second output folder could reuse the first folder's bytes and animation offsets.
+- Resetting the active Master DB cache also did not clear this default-base cache; that could leave stale animation bytes after a context switch.
+
+### Correction in this candidate
+
+- Move the default-base buffer and its two animation counters into `Cysp2Skel.__slots__` and initialize them per instance.
+- Reuse and rewind the buffer for repeated calls on the same converter instance.
+- Build a distinct default base and counter state for a different output directory.
+- Keep `_unit_class_data` class-scoped: it is explicitly cleared by `Dataminer.reset_database_cache()` and does not depend on the CYSP output directory.
+
+### Regression coverage
+
+- Two converter instances backed by different output directories receive separate buffers and animation offsets.
+- Repeated access through one instance rewinds and reuses that instance's buffer, without rebuilding it.
+
+### Validation boundary
+
+- Original candidate head `94c0f637e3f7bc833d7cef969176cde4534d9405` passed exact-head push workflows #46951844906 and #46932345796 on Ubuntu and Windows.
+- Synchronized PR45 head `9eef593f168384cb81232de54dd1f617cfb74d1e` passed exact-head push and pull_request CI on Ubuntu and Windows; pull_request run [#46961983302](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46961983302) ran 310 tests per platform, including the new cache-scope regression.
+- Synthetic tests prove cache isolation, but a representative real game Spine/CYSP extraction should still be checked manually before release.
+- Candidate version is **1.0.22** because main is currently 1.0.21. Do not merge another PR first without recalculating.
 
