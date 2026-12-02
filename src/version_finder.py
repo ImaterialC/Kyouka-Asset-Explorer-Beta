@@ -146,10 +146,10 @@ def get_latest_version(
     version: int | None = None
     try:
         fallback_ver = find_version_fallback(host)
-        if fallback_ver > default_version:
+        if fallback_ver >= default_version:
             default_version = fallback_ver
+            cache_verified = True
         version = fallback_ver
-        cache_verified = True
     except Exception:
         pass
 
