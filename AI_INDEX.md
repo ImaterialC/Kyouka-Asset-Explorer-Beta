@@ -61,8 +61,11 @@ Each document has one job. Do not copy the same long explanation into several fi
 - A filename/ID hit is a candidate, not content proof. Even an exact text hit does not automatically prove semantic ownership.
 - Unity object content can only be scanned after a local bundle is available. Current manifest lookup is filename-oriented; it is not a remote content search across every CDN bundle.
 - Do not download all manifests/bundles implicitly. Preview a bounded target set and size before broad downloads.
+- JP TruthVersion `10071800` currently lists `masterdata_master_0003.cdb` (30,409,188 bytes) and `masterdata_master_0004.cdb` (112,844,800 bytes), plus a 256-byte `.sig` companion. This confirms current manifest entries, not parsed contents.
+- Historical community research describes CDB as encrypted/compressed SQLite; LibConeshell has VFS decryptors for V2/V3 but no writer was found and current 10071800 binaries have not been acquired or parsed. Do not claim CDB editing/repacking works.
+- The current `consttext_consttext.unity3d`, Unit serif bundles, skill icon bundles, Room bundles, and story bundles are manifest candidates only until their actual contents are inspected.
 - The supplied `1236001.unity3d` sample has been decompressed to a SerializedFile header, but **UnityPy object-level extraction and Japanese text extraction from that exact file are not verified**.
-- `masterdata_master_0003.cdb` and `consttext_consttext.unity3d` are historical manifest leads from an old snapshot, not confirmed current TruthVersion targets and not confirmed sources of the requested text.
+- The supplied `master(2).db` sample contains all four text families, but has no embedded TruthVersion marker in its SQLite pragmas. Do not assume it is the exact DB represented by 10071800.
 - Kyouka and `Misora-Editor` are separate repositories. Do not import Misora behavior, assumptions, or code into Kyouka without an explicit integration task.
 - The 8-process conversion ceiling is an application safety cap, not an eight-core hardware limit. See Ledger Section 18.6 and `IMPLEMENTATION_STATUS.md`.
 
@@ -93,4 +96,4 @@ For parser work, report stages independently: container opened → block decompr
 
 ## Immediate continuation point
 
-Start with [`ROADMAP.md`](ROADMAP.md) Priority 0 and [`RESEARCH_NOTES.md`](RESEARCH_NOTES.md) sections **Master DB source map**, **Current code boundary**, and **Unverified CDN leads**. The immediate objective is to establish where the requested text is actually stored in current game data before implementing a generic asset-swap editor.
+Start with [`ROADMAP.md`](ROADMAP.md) Priority 0 and [`RESEARCH_NOTES.md`](RESEARCH_NOTES.md) Sections 6–9. Manifest enumeration for TruthVersion 10071800 is recorded; the immediate experiment is to acquire and identify the two current Master Data CDB binaries, extract SQLite if compatible, and compare its four target table families. The current execution environment failed to resolve the CDN host, so repeat binary acquisition from a network-enabled environment. Do not implement a generic asset-swap editor until the exact current source and a format-specific writer are proven.
