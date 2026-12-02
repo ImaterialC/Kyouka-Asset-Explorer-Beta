@@ -1,14 +1,17 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from src.cli import _build_arg_parser
+from src.cli import _build_arg_parser, _run_noninteractive
+from src.config import RuntimeSettings
 from src.parser_lab import (
     format_parser_lab_summary,
     run_parser_lab,
@@ -131,6 +134,29 @@ class ParserLabTests(unittest.TestCase):
                 ],
             )
             self.assertTrue(all(stage.status == "passed" for stage in report.stages))
+
+    def test_cli_runs_lab_and_saves_json_for_unsupported_cdb(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            sample = Path(temp_dir) / "masterdata.cdb"
+            sample.write_bytes(b"synthetic CDB bytes")
+            report_path = Path(temp_dir) / "report.json"
+            args = _build_arg_parser().parse_args(
+                [
+                    "--validate-sample",
+                    str(sample),
+                    "--report-json",
+                    str(report_path),
+                ]
+            )
+
+            with redirect_stdout(io.StringIO()):
+                exit_code = _run_noninteractive(args, RuntimeSettings())
+
+            self.assertEqual(exit_code, 3)
+            report_data = json.loads(report_path.read_text(encoding="utf-8"))
+            self.assertEqual(report_data["format_candidate"], "cdb")
+            self.assertEqual(report_data["outcome"], "unsupported")
+            self.assertEqual(sample.read_bytes(), b"synthetic CDB bytes")
 
     def test_manifest_size_mismatch_stops_before_unitypy(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
