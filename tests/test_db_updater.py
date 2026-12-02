@@ -8,6 +8,7 @@ import unittest
 from contextlib import contextmanager
 from pathlib import Path
 from urllib.error import URLError
+from urllib.request import Request
 from unittest.mock import patch
 
 @contextmanager
@@ -164,6 +165,7 @@ class DatabaseUpdaterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             with self.assertRaisesRegex(DatabaseUpdateError, "must use HTTPS"):
                 DatabaseUpdater(Path(temp_dir) / "master.db", remote_url="http://insecure.invalid/master.db")
+
     def test_database_updater_uses_roboninon_as_the_default_provider(self) -> None:
         updater = DatabaseUpdater.for_settings(RuntimeSettings())
         self.assertEqual(updater.source_name, "Robo Ninon")
