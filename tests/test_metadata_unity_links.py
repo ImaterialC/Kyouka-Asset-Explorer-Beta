@@ -9,7 +9,7 @@ from unittest.mock import patch
 from src.asset_inventory import AssetInventory, UnityObjectRecord, UnityTextField, INVENTORY_FILENAME
 from src.config import RuntimeSettings
 from src.dataminer import Dataminer
-from src.metadata_asset_links import MetadataAssetMatch
+from src.metadata_asset_links import MetadataAssetMatch, iter_manifest_asset_matches
 from src.metadata_unity_links import (
     MetadataJapaneseTextReference,
     build_metadata_unity_link_rows,
@@ -554,6 +554,70 @@ class MetadataUnityLinkTests(unittest.TestCase):
             self.assertEqual(report["links"][0]["evidence_level"], "exact_text_match")
 
 
+    def test_cdn_candidate_correlates_by_raw_path_not_local_storage_path(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            local_path = root / "a" / "unit" / "assetbundle" / "unit_100101.unity3d"
+            raw_cdn_path = "a/unit_100101.unity3d"
+
+            class Manifest:
+                name = "unit2_assetmanifest"
+                _base_dir = root
+
+                def get_files(self, _query: str, *, literal: bool = False):
+                    del literal
+                    return [
+                        SimpleNamespace(
+                            name="unit_100101.unity3d",
+                            path=local_path,
+                            raw_path=raw_cdn_path,
+                            hash="hash-a",
+                            size=100,
+                        )
+                    ]
+
+            candidates = iter_manifest_asset_matches(
+                [Manifest()],
+                "100101",
+                query_role="unit_id",
+                query_evidence="unit_data.unit_id",
+            )
+            self.assertEqual(len(candidates), 1)
+            self.assertEqual(candidates[0].path, "a/unit/assetbundle/unit_100101.unity3d")
+            self.assertEqual(candidates[0].raw_path, raw_cdn_path)
+
+            references = (
+                MetadataJapaneseTextReference(
+                    "unit_comments", "id=11", "values.description", "こんにちは。"
+                ),
+            )
+            indexed = [
+                {
+                    "manifest_name": "unit2_assetmanifest",
+                    "original_name": "unit_100101.unity3d",
+                    "raw_path": raw_cdn_path,
+                    "content_hash": "hash-a",
+                    "truth_version": 777,
+                    "local_path": str(local_path),
+                    "source_text": "こんにちは。",
+                    "field_path": "m_Text",
+                    "path_id": 1001,
+                    "object_type": "TextAsset",
+                    "object_name": "unit_label",
+                }
+            ]
+
+            links = build_metadata_unity_link_rows(references, indexed, candidates)
+
+            self.assertEqual(len(links), 1)
+            self.assertEqual(links[0]["evidence_level"], "combined")
+            self.assertEqual(links[0]["path"], raw_cdn_path)
+            self.assertEqual(links[0]["local_path"], str(local_path))
+
+            candidate_only = build_metadata_unity_link_rows((), (), candidates)[0]
+            target = build_unity_inspection_target(candidate_only)
+            self.assertEqual(target.path, "a/unit/assetbundle/unit_100101.unity3d")
+            self.assertEqual(target.raw_path, raw_cdn_path)
 
 if __name__ == "__main__":
     unittest.main()
