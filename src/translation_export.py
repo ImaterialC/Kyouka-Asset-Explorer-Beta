@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import csv
 import hashlib
+import json
 import re
 from collections.abc import Iterable, Mapping
-from typing import Any
+from typing import Any, TextIO
 
 
 # Covers Hiragana, Katakana, common CJK ideographs, compatibility ideographs,
@@ -211,10 +213,67 @@ def extract_translation_entries(
     return entries
 
 
+TRANSLATION_TABLE_FIELDS = (
+    "entry_id",
+    "source_language",
+    "target_language",
+    "source_table",
+    "record_key",
+    "record_title",
+    "field_path",
+    "source_text",
+    "translation",
+    "context_json",
+)
+
+
+def write_translation_entries_table(
+    entries: Iterable[Mapping[str, Any]],
+    stream: TextIO,
+    *,
+    delimiter: str = ",",
+) -> int:
+    """Write translation entries as a spreadsheet-friendly CSV or TSV table.
+
+    Nested context is preserved as compact, Unicode JSON in the context_json
+    column. The caller owns the stream and should open it with newline="".
+    """
+    if delimiter not in {",", "\t"}:
+        raise ValueError("Translation table delimiter must be a comma or tab.")
+
+    writer = csv.DictWriter(
+        stream,
+        fieldnames=TRANSLATION_TABLE_FIELDS,
+        delimiter=delimiter,
+        lineterminator="\n",
+        extrasaction="ignore",
+    )
+    writer.writeheader()
+    count = 0
+    for entry in entries:
+        row = {
+            field: entry.get(field, "")
+            for field in TRANSLATION_TABLE_FIELDS
+            if field != "context_json"
+        }
+        context = entry.get("context") or {}
+        row["context_json"] = json.dumps(
+            context,
+            ensure_ascii=False,
+            separators=(",", ":"),
+            default=str,
+        )
+        writer.writerow(row)
+        count += 1
+    return count
+
+
 __all__ = [
     "JAPANESE_TEXT_GLOB",
     "build_translation_context",
     "build_translation_entry",
     "contains_japanese_text",
     "extract_translation_entries",
+    "TRANSLATION_TABLE_FIELDS",
+    "write_translation_entries_table",
 ]

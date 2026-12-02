@@ -84,7 +84,10 @@ from .metadata_catalog import (
     MetadataCatalog,
 )
 from .files.file_container import compile_filter, parse_exclude_terms
-from .translation_export import extract_translation_entries
+from .translation_export import (
+    extract_translation_entries,
+    write_translation_entries_table,
+)
 from .master_db_translation import iter_category_translation_entries
 from .glossary import (
     ASSET_GLOSSARY,
@@ -2811,8 +2814,9 @@ class KyoukaAssetExplorerApp:
             self.btn_export_category_corpus,
             lambda _event: (
                 "Stream every Japanese-bearing cell from the selected Master DB category, "
-                "not just the first 250 search results. Skill and monster override records "
-                "include verified relationship context. Unity text remains a separate corpus."
+                "not just the first 250 search results. Export as JSON, Excel-friendly CSV, or TSV. "
+                "Skill and monster override records include verified relationship context. "
+                "Unity text remains a separate corpus."
             ),
             delay_ms=110,
         )
@@ -3387,7 +3391,7 @@ class KyoukaAssetExplorerApp:
         self._run_in_background(_task, on_done=_done, on_error=_error)
 
     def _export_metadata_category_corpus(self) -> None:
-        """Stream a complete category-specific Japanese corpus from the active master.db."""
+        """Export the complete selected Master DB corpus as CSV, TSV, or JSON."""
         category = self.metadata_category_var.get().strip()
         if category == "Specific Unit (ID)":
             messagebox.showinfo(
@@ -3403,14 +3407,24 @@ class KyoukaAssetExplorerApp:
         ).strip("_")
         target = filedialog.asksaveasfilename(
             title=f"Export {category} Translation Corpus",
-            defaultextension=".json",
-            filetypes=[("JSON files", "*.json"), ("All files", "*.*")],
-            initialfile=f"{slug or 'master_db'}_translation_entries.json",
+            filetypes=[
+                ("CSV spreadsheet (Excel, UTF-8)", "*.csv"),
+                ("Tab-separated spreadsheet (TSV)", "*.tsv"),
+                ("JSON data", "*.json"),
+            ],
+            initialfile=f"{slug or 'master_db'}_translation_entries",
         )
         if not target:
             return
 
         output_path = Path(target)
+        output_format = output_path.suffix.casefold()
+        if output_format not in {".csv", ".tsv", ".json"}:
+            messagebox.showerror(
+                "Unsupported Export Format",
+                "Choose a .csv, .tsv, or .json filename.",
+            )
+            return
         temporary_path = output_path.with_name(output_path.name + ".tmp")
 
         def _task(cb: DatamineCallbacks, cancel: threading.Event) -> int:
@@ -3418,23 +3432,41 @@ class KyoukaAssetExplorerApp:
             catalog = dm.get_metadata_catalog()
             count = 0
             cb.on_stage(f"Discovering Japanese text in Master DB category: {category}...")
+
+            def _checked_entries():
+                nonlocal count
+                for entry in iter_category_translation_entries(
+                    catalog, category, batch_size=500
+                ):
+                    if cancel.is_set():
+                        raise RuntimeError("Category translation export cancelled.")
+                    yield entry
+                    count += 1
+                    if count % 1000 == 0:
+                        cb.on_stage(
+                            f"Writing {category} translation entries: {count:,}..."
+                        )
+
             try:
-                with temporary_path.open("w", encoding="utf-8") as stream:
-                    stream.write("[\n")
-                    for entry in iter_category_translation_entries(
-                        catalog, category, batch_size=500
-                    ):
-                        if cancel.is_set():
-                            raise RuntimeError("Category translation export cancelled.")
-                        if count:
-                            stream.write(",\n")
-                        json.dump(entry, stream, ensure_ascii=False, default=str)
-                        count += 1
-                        if count % 1000 == 0:
-                            cb.on_stage(
-                                f"Writing {category} translation entries: {count:,}..."
-                            )
-                    stream.write("\n]\n")
+                if output_format in {".csv", ".tsv"}:
+                    with temporary_path.open(
+                        "w", encoding="utf-8-sig", newline=""
+                    ) as stream:
+                        count = write_translation_entries_table(
+                            _checked_entries(),
+                            stream,
+                            delimiter="\t" if output_format == ".tsv" else ",",
+                        )
+                else:
+                    with temporary_path.open("w", encoding="utf-8") as stream:
+                        stream.write("[\n")
+                        first = True
+                        for entry in _checked_entries():
+                            if not first:
+                                stream.write(",\n")
+                            json.dump(entry, stream, ensure_ascii=False, default=str)
+                            first = False
+                        stream.write("\n]\n")
                 if cancel.is_set():
                     raise RuntimeError("Category translation export cancelled.")
                 os.replace(temporary_path, output_path)
