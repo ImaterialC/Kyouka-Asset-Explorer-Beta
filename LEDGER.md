@@ -1100,11 +1100,14 @@ The former GUI kept a large Activity/Log dock beneath the main notebook. Its tex
 
 4. **Default output and runtime state were not fully ignored by Git.** With the default output directory at the application root, downloaded CDN folders and persistent failure/preset/Delta state could appear as untracked repository files. The candidate ignores root `a/`, `v/`, `b/`, `s/`, `m/`, the failure/preset/Delta state files, and transient `.part` / `.tmp` artifacts. Translation exports are not blanket-ignored so a user may deliberately version their own outputs.
 
+5. **TruthVersion probes shared one HTTP session between worker threads.** `find_version()` mapped up to 30 concurrent probes across ten workers while each probe reused the same mutable `requests.Session`. The candidate now creates one session per worker thread and closes every created session after the pool exits.
+
 ### Regression coverage added
 
 - Delta tests assert that sound/movie targets retain their original CDN path while their separate local path still contains the storage-only `awb/` or `usm/` segment.
 - Path safety tests cover safe relative paths, parent traversal, absolute POSIX paths, Windows drive paths, UNC paths, symlink escape where supported, all three CDN file classes, deliberate local-file overrides, and Unity container traversal.
 - A GUI unit test asserts that the cached SQLite connection is closed before the Master DB updater's replacement stage.
+- A TruthVersion probe test asserts that multiple worker-local sessions are created for concurrent probes and all are closed.
 
 ### Dead-script / compatibility audit
 
@@ -1125,6 +1128,7 @@ The audit intentionally does not equate “not a direct entry point” with dead
 - Output-path checks resolve existing symlinks and reject traversal before returning a destination. They are not a defence against a hostile local process racing to replace a directory with a symlink between validation and the later file write (TOCTOU).
 - Filename-only Inspect Manifest handoff still blocks duplicate basenames; selecting a full CDN path end-to-end is a separate feature, not silently introduced here.
 - Sound/movie raw download retry records continue to preserve the local storage path required by the existing retry constructor; do not replace that queue field with the remote CDN path without introducing a separate explicit local-path field and migration.
+- Startup status currently treats the presence of `master.db` as sufficient to enable Metadata controls. Full SQLite/schema validation is performed when the user runs the header database check/update; an invalid pre-existing file can therefore leave Metadata controls temporarily enabled until the first query fails. A future fix should validate in a background task and expose a distinct Checking/Invalid state without blocking Tk.
 - Run the exact PR #40 head CI on Ubuntu and Windows. Manual Windows validation remains necessary for asset/audio/movie Manifest handoff, nested Unity extraction destinations, Delta review, and Master DB replacement while Metadata has been used earlier in the session.
 - PR #40 is stacked on PR #39 and is not merged into main. No application version bump, release, or merge is included.
 
