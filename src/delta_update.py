@@ -326,22 +326,40 @@ def build_master_record_snapshot(database_path: Path | str) -> dict[str, dict[st
                 if int(row[5] or 0) > 0
             ]
             rows: dict[str, dict[str, Any]] = {}
-            cursor = connection.execute(
-                f'SELECT * FROM "{quoted}" LIMIT ?',
-                (MAX_MASTER_ROWS_PER_TABLE + 1,),
-            )
+            has_rowid = False
+            if not primary_columns:
+                try:
+                    cursor = connection.execute(
+                        f'SELECT rowid, * FROM "{quoted}" LIMIT ?',
+                        (MAX_MASTER_ROWS_PER_TABLE + 1,),
+                    )
+                    has_rowid = True
+                except sqlite3.Error:
+                    cursor = connection.execute(
+                        f'SELECT * FROM "{quoted}" LIMIT ?',
+                        (MAX_MASTER_ROWS_PER_TABLE + 1,),
+                    )
+            else:
+                cursor = connection.execute(
+                    f'SELECT * FROM "{quoted}" LIMIT ?',
+                    (MAX_MASTER_ROWS_PER_TABLE + 1,),
+                )
             truncated = False
             row_count = 0
             for index, raw_row in enumerate(cursor):
                 if index >= MAX_MASTER_ROWS_PER_TABLE:
                     truncated = True
                     break
-                values = {name: raw_row[column_index] for column_index, name in enumerate(columns)}
+                row_id = raw_row[0] if has_rowid else None
+                data_row = raw_row[1:] if has_rowid else raw_row
+                values = {name: data_row[column_index] for column_index, name in enumerate(columns)}
                 serialized = json.dumps(values, ensure_ascii=False, sort_keys=True, default=str, separators=(",", ":"))
                 digest = hashlib.sha256(serialized.encode("utf-8")).hexdigest()
                 if primary_columns:
                     key_value = [values.get(name) for name in primary_columns]
                     row_key = json.dumps(key_value, ensure_ascii=False, default=str, separators=(",", ":"))
+                elif has_rowid:
+                    row_key = f"rowid:{row_id}"
                 else:
                     row_key = f"row:{digest}:{index}"
                 identifiers: dict[str, str] = {}
