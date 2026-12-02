@@ -3081,7 +3081,11 @@ class Dataminer:
                 raise RuntimeError(
                     f"Failed-task queue has an invalid root value; refusing to overwrite the original file: {path}"
                 )
-            return [item for item in data if isinstance(item, dict)]
+            if any(not isinstance(item, dict) for item in data):
+                raise RuntimeError(
+                    f"Failed-task queue contains a malformed record; refusing to overwrite the original file: {path}"
+                )
+            return data
 
     @staticmethod
     def clear_failed_records() -> None:
