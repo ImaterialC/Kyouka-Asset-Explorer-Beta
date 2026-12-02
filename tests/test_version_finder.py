@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import json
+import tempfile
 import threading
 import time
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from src.config import PricoHost
-from src.version_finder import find_version
+from src.version_finder import find_version, get_cached_version, get_latest_version
 
 
 class _FakeSession:
@@ -19,6 +22,35 @@ class _FakeSession:
 
 
 class VersionFinderSessionTests(unittest.TestCase):
+    def test_malformed_version_cache_roots_and_values_are_ignored_safely(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            cache_path = Path(temp_dir) / "versions.json"
+            malformed_payloads = (
+                "null",
+                "[]",
+                '{"prd-priconne-redive.akamaized.net": null}',
+                '{"prd-priconne-redive.akamaized.net": "not-a-version"}',
+            )
+            for payload in malformed_payloads:
+                with self.subTest(payload=payload):
+                    cache_path.write_text(payload, encoding="utf-8")
+                    with patch(
+                        "src.version_finder.runtime_state_path",
+                        return_value=cache_path,
+                    ):
+                        self.assertIsNone(get_cached_version(PricoHost.JP))
+                        with (
+                            patch("src.version_finder.find_version_fallback", return_value=123456),
+                            patch("src.version_finder.find_version", return_value=123456),
+                        ):
+                            version = get_latest_version(
+                                PricoHost.JP,
+                                on_log=lambda *_args: None,
+                            )
+                    self.assertEqual(version, 123456)
+                    saved = json.loads(cache_path.read_text(encoding="utf-8"))
+                    self.assertEqual(saved[PricoHost.JP.value], 123456)
+
     def test_parallel_probes_use_thread_local_sessions_and_close_them(self) -> None:
         created: list[_FakeSession] = []
         lock = threading.Lock()
