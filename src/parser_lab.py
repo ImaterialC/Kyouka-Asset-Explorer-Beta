@@ -377,10 +377,10 @@ def _inspect_unity_bundle(
             script_name = ""
             script_namespace = ""
             script_assembly = ""
-            if object_type == "MonoBehaviour":
-                script_name, script_namespace, script_assembly = read_monoscript_metadata(data)
 
             try:
+                if object_type == "MonoBehaviour":
+                    script_name, script_namespace, script_assembly = read_monoscript_metadata(data)
                 has_tree = has_game_specific_typetree(
                     obj,
                     env,
