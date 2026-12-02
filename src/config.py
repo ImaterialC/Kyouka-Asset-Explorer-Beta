@@ -161,6 +161,8 @@ class RuntimeSettings:
     max_workers: int = 4
     # CPU-heavy parsing and conversion are independent from network download workers.
     max_convert_workers: int = field(default_factory=default_conversion_workers)
+    # Settings migration marker: older releases hard-coded a default of two processes.
+    worker_policy_version: int = 1
     connect_timeout: int = 15
     read_timeout: int = 45
     max_retries: int = 4
@@ -271,6 +273,11 @@ class RuntimeSettings:
             raw: dict[str, Any] = json.loads(source.read_text(encoding="utf-8"))
             valid = cls.__dataclass_fields__.keys()
             filtered = {k: v for k, v in raw.items() if k in valid}
+            if "worker_policy_version" not in raw:
+                # One-time upgrade: replace the old hard-coded two-process default
+                # with the CPU-aware default. Newer saved user choices are preserved.
+                filtered["max_convert_workers"] = default_conversion_workers()
+                filtered["worker_policy_version"] = 1
             settings = cls(**filtered)
             settings.max_workers = max(1, min(MAX_DOWNLOAD_WORKERS, int(settings.max_workers)))
             settings.max_convert_workers = max(1, min(MAX_CONVERSION_WORKERS, available_cpu_count(), int(settings.max_convert_workers)))
