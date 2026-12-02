@@ -181,7 +181,7 @@ def _candidate_matches_bundle(
 ) -> bool:
     candidate_manifest, candidate_path, candidate_hash = _normalise_bundle_identity(
         candidate.get("manifest_name"),
-        candidate.get("path"),
+        candidate.get("raw_path") or candidate.get("path"),
         candidate.get("hash"),
     )
     bundle_manifest, bundle_path, bundle_hash = _normalise_bundle_identity(
@@ -237,6 +237,7 @@ def build_metadata_unity_link_rows(
             "asset_name": str(hit.get("original_name", hit.get("asset_name", "")) or ""),
             "kind": "asset_bundle",
             "path": str(hit.get("raw_path", hit.get("path", "")) or ""),
+            "raw_path": str(hit.get("raw_path", hit.get("path", "")) or ""),
             "hash": str(hit.get("content_hash", hit.get("hash", "")) or ""),
             "truth_version": hit.get("truth_version"),
             "local_path": str(hit.get("local_path", "") or ""),
@@ -337,6 +338,7 @@ def build_metadata_unity_link_rows(
                 "kind": str(candidate.kind),
                 "size": int(candidate.size or 0),
                 "path": str(candidate.path or ""),
+                "raw_path": str(candidate.raw_path or ""),
                 "hash": str(candidate.hash or ""),
                 "matched_queries": list(candidate.matched_queries),
                 "match_roles": list(candidate.match_roles),
@@ -364,6 +366,7 @@ def build_metadata_unity_link_rows(
                 "asset_name": str(candidate.get("asset_name", "") or ""),
                 "kind": str(candidate.get("kind", "") or ""),
                 "path": str(candidate.get("path", "") or ""),
+                "raw_path": str(candidate.get("raw_path", "") or ""),
                 "hash": str(candidate.get("hash", "") or ""),
                 "truth_version": None,
                 "local_path": "",
@@ -495,6 +498,7 @@ def build_unity_inspection_target(link: Mapping[str, Any]) -> MetadataAssetMatch
         matched_queries=_string_tuple("matched_queries"),
         match_roles=_string_tuple("match_roles"),
         match_evidence=_string_tuple("match_evidence"),
+        raw_path=str(link.get("raw_path", "") or "").strip(),
     )
 
 
