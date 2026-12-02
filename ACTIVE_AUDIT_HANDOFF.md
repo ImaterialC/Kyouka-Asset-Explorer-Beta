@@ -1,8 +1,8 @@
 # Active Maintainer Audit — Recovery Handoff
 
-**Last updated:** 2026-12-02  
+**Last updated:** 2026-12-03  
 **Repository:** `ImaterialC/Kyouka-Asset-Explorer-Beta`  
-**Scope:** Independent verification of five external AI reports, corrective implementation, and recovery handoff across PRs #39–#49.  
+**Scope:** Independent verification of Gemini, Grox, Perplexity, and Qwen reports plus GPT's PRs; corrective implementation and recovery handoff across PRs #39–#53.  
 **Authority:** Current source, tests, GitHub PR heads, and exact-head CI. This document is a navigation and continuation record, not a substitute for source inspection.
 
 ## 1. Mandatory restart instructions
@@ -238,3 +238,114 @@ The prior audit published maintainer comments on PR #39 and #40. Those were issu
 - Discussion and audit explanations to the user: Bahasa Indonesia.
 - Code, GitHub PR text, engineering documentation, and handoff instructions: English.
 
+
+---
+
+## 8. Audit continuation — 2026-12-03 (authoritative current status)
+
+### Baseline and release policy
+
+- Live main is application **1.0.19**. PR #38 is merged; its UX work is part of the shipped baseline.
+- The old ledger preamble saying main is 1.0.17 / PR #38 unreleased was stale. PR #39 and PR #40 branches now correct their README/LEDGER baseline text.
+- Repository policy: every accepted merge that changes shipped behavior increments the patch version by exactly one. **None of PRs #39–#53 is merge-ready solely by virtue of its current draft state.** Version changes must be planned against the actual merge sequence; do not put the same 1.0.20 bump on multiple independent PRs.
+- No PR has been merged as part of this continuation.
+
+### Current PR heads and validation
+
+| PR | Current head | State | Exact-head CI status |
+|---|---|---|---|
+| #39 | 96f91babfcaebf1e86e7c5faaa00c0f521cf8cca | Draft/open | Earlier code head de3d3c8 passed Ubuntu + Windows; latest documentation commits have no new exact-head run |
+| #40 | af0ed8eed41d5a6afbe5cf7fe96a9d4e7d09fbd5 | Draft/open, stacked on #39 | Earlier code head d31fcfd passed Ubuntu + Windows; version-cache and documentation commits need fresh CI |
+| #41 | 12dfe261f9c3b2f8bb198e9540f62aa02ebde317 | Draft/open | Passed Ubuntu + Windows |
+| #42 | d42e6b22478054091747319f177687f4a7c764bb | Draft/open | Earlier head a4869d6 passed Ubuntu + Windows; provenance and corrupt-queue commits need fresh CI |
+| #43 | 565c6ff38221ae965ddd512c5f6d13c66c86385f | Draft/open | Passed Ubuntu + Windows |
+| #44 | b97a88600c4eb70d3183077a6d5cda78cf87d40f | Draft/open | Passed Ubuntu + Windows |
+| #45 | 94c0f637e3f7bc833d7cef969176cde4534d9405 | Draft/open | Passed Ubuntu + Windows |
+| #46 | 5502b9e06d780637f3e777718c129d02d5ef920b | Draft/open | Passed Ubuntu + Windows |
+| #47 | 5b7c63dcc64d72b6ace6f6af9d7e8a14c1c48fa7 | Draft/open | Passed Ubuntu + Windows |
+| #48 | c2c7ec27b5d418446ba9f1c14688ab9012373efb | Draft/open | Passed Ubuntu + Windows |
+| #49 | e7840b97ef471e37371075b2f1cc59cc513abedf | Draft/open | Passed Ubuntu + Windows |
+| #50 | 674aba47a9fe66759268f0d72e632e7dbd7773f0 | Draft/open | No exact-head workflow run surfaced |
+| #51 | 2814666fe8c3e44deaa6f0bc7c00edde2cb3300c | Draft/open | No exact-head workflow run surfaced |
+| #52 | fb4fe30e314d73ef4c2113fba6095468fbd9264d | Draft/open | No exact-head workflow run surfaced |
+| #53 | f93dbb23b925dc24eefa0dc445de82eb81959104 | Draft/open | No exact-head workflow run surfaced |
+
+Treat earlier successful runs as evidence only for the exact commit they tested. They do not validate later commits.
+
+### Independent corrective PRs created during this audit
+
+#### PR #50 — Metadata CDN identity
+- Branch: audit/metadata-cdn-identity
+- Separates MetadataAssetMatch.path (local output-relative path used for exact download) from raw_path (original CDN identity used for cross-evidence matching).
+- Fixes the path-namespace mismatch that prevented real AssetBundle candidates from reaching combined / identifier_and_object_match evidence despite equal manifest and hash.
+- Regression test exercises the actual manifest-candidate iterator with distinct local/CDN paths, checks combined evidence, and checks selected-bundle target path preservation.
+- Manual cross-reference against a real indexed AssetBundle remains required.
+
+#### PR #51 — Persist stale Unity inventory re-index
+- Branch: audit/inventory-rescan-version
+- Preview and pipeline now persist a new index_bundle() transaction when an existing bundle's text scanner version is stale, not only when the bundle row is absent.
+- Regression test covers current/stale and present/missing inventory decision states.
+- Manual check with a database created by an older scanner remains required.
+
+#### PR #52 — Preserve AWB subsongs
+- Branch: fix/awb-subsong-output-collision
+- vgmstream output names voice;1.wav, voice;2.wav, ... now map to voice.wav, voice_1.wav, ... instead of all collapsing to voice.wav.
+- Removes a duplicated output-filter pass.
+- Regression test emits three distinct mock subsongs and checks all payloads survive.
+- Validate with a real multi-subsong AWB before merge.
+
+#### PR #53 — Preserve Delta state and tolerate retired tables
+- Branch: fix/delta-state-preservation
+- Corrupt/invalid/unsupported Delta state now fails closed instead of becoming an empty queue that is later overwritten.
+- Missing optional/retired Master DB tables are skipped per record so one absent table does not abort other valid translation exports.
+- Regression tests assert corrupt state remains byte-for-byte unchanged and valid rows still export when another table is absent.
+- Review user-facing error handling before merge.
+
+### Additional corrections folded into existing PRs
+
+#### PR #40
+- Added validated versions.json loading: only a JSON object of positive integer versions is accepted; null/list roots and invalid values are ignored.
+- Added lock-protected merge and atomic replacement to avoid partial writes and cross-host lost updates.
+- Added regression tests for malformed cache roots/values.
+- Corrected README/LEDGER baseline to state PR #38 is merged and main is 1.0.19.
+- Current head is af0ed8e; it needs fresh exact-head CI.
+
+#### PR #42
+- Failed AssetBundle records now retain manifest_name and truth_version in addition to content_md5 and the CDN pool token.
+- Both download retry and conversion-fallback retry restore that provenance when rebuilding AssetBundle objects; retry identity includes manifest/version.
+- Corrupt or non-list failed_tasks.json now raises a recovery error rather than being treated as empty and overwritten.
+- Tests cover download-failure metadata, retry restoration, and byte-for-byte preservation of malformed queues.
+- Current head is d42e6b2; it needs fresh exact-head CI.
+
+### Findings verified but not yet fixed or fully closed
+
+1. **AssetInventory object identity collision:** schema uniqueness is (bundle_id, path_id, object_type). Multiple serialized files inside one AssetBundle can have the same Path ID; fallback Path ID 0 can also collide. A collision can abort the indexing transaction. Need a real multi-SerializedFile fixture and a schema-safe identity design before changing the schema.
+2. **BundleFile eager object reads:** constructor initialization resolves both name and path through data, which calls obj.read(). AssetBundle loading constructs wrappers for many objects, so filtering can still force eager payload reads and retain data in memory. Profile on a large real bundle before refactoring.
+3. **Spine animation count encoding:** merged count is written with a single byte (count & 0xFF). Counts above the format's one-byte range may corrupt the output; verify the actual CYSP/Spine encoding and real counts before changing the serializer.
+4. **Spine malformed varints:** truncated input can bubble low-level unpack errors; improve contextual validation after establishing fixtures.
+5. **Config type validation:** PR #47 fixes image_format, but non-string fields such as output_dir, vgmstream_path, and usmtoolkit_path still need systematic malformed-config validation.
+6. **PR #44 residual size risk:** a response with no positive declared size still has no absolute cap. Do not choose a cap without measuring legitimate large bundle/DB sizes.
+7. **PR #45 residual cache risk:** same-instance files changed in place are not revalidated automatically; concurrent access to one instance's shared readers also needs review.
+8. **PR #46 residual Story semantics:** positive truncated lengths are rejected, but zero-argument command semantics, speaker/TAG grouping, and real game Story fixtures remain unverified.
+9. **PR #49 residual redirect policy:** HTTPS-to-HTTP downgrade is blocked, but HTTPS redirects to loopback/private IPs are still allowed. Assess threat model and DNS-rebinding behavior before adding host/IP restrictions.
+10. **Version probe offline ambiguity:** find_version() returns its default when probes all fail; the caller cannot distinguish “no newer manifest” from “network probes all failed.” Avoid caching a guessed default as a verified latest version without a probe result.
+11. **Delta recent-master ordering:** updating an existing key in insertion-ordered recent_master does not move it to the end before the bounded tail slice. A newly changed old key may be dropped from the retained 5,000 records. Add a regression test and move updated keys to the end if confirmed.
+12. **Local converter output layout:** AssetBundle.from_local() uses the source file's parent as base directory while container paths may include transformed CDN prefixes. Verify whether this duplicates output subdirectories against the intended UI contract before changing it.
+13. **Windows reserved path components:** path containment is improved, but Windows device names (CON, NUL, AUX, COM1...) and trailing-dot/space behavior need explicit tests.
+14. **GUI shutdown:** closing the window while conversion/process-pool work is active may exit before workers/subprocesses finish. Confirm child-process cleanup and data integrity on Windows.
+15. **Story parser command handling:** PR #46 addresses impossible positive lengths only. Do not assume zero-argument commands are valid or invalid without game-format evidence.
+
+### Findings to reject or downgrade
+
+- The claim that separate SQLite cursors necessarily cancel each other on a shared connection is not established by the current code: MDB creates independent cursors and serializes connection fetch operations. Do not label it a confirmed race without a reproducible test.
+- Do not implement blanket except BaseException around worker tasks. It would swallow KeyboardInterrupt / SystemExit; use structured cleanup and narrower exception handling.
+- Unused locals and duplicate code are cleanup findings, not equivalent in severity to data loss, path escape, or silent no-op behavior.
+
+### Integration and merge gates
+
+- PR #40 is stacked on PR #39. Recheck and synchronize the base after every PR #39 update.
+- PR #41–#49 were independently based on the old main commit. Some overlap in files/tests (notably #40/#42 dataminer, #39/#43 GUI, #40/#47 BundleFile, #44/#49 DB updater). Rebase and rerun tests after each integration; do not assume they can be merged in any order without conflicts.
+- PR #41 and #43 both append a similarly numbered LEDGER section from the same base. Resolve/renumber the ledger during integration rather than accepting duplicate section numbers.
+- No PR #39–#53 has been merged by this audit.
+- Before merging any behavior-changing PR: exact-head Ubuntu + Windows CI, required manual Windows acceptance, branch synchronization, ledger consistency, and the next patch-version increment are all required.
+- Do not close or merge another AI's PR as duplicate until its fix is compared against the current candidate and the original issue is demonstrably covered.
