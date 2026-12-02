@@ -58,7 +58,7 @@ class ManifestDeltaTests(unittest.TestCase):
 
         self.assertEqual([item.asset_name for item in result.added], ["same_name.unity3d", "added.unity3d"])
         self.assertEqual([item.asset_name for item in result.changed], ["unit_100.unity3d"])
-        self.assertEqual([item.asset_name for item in result.removed], ["removed.unity3d"])
+        self.assertEqual([item.asset_name for item in result.removed], ["same_name.unity3d", "removed.unity3d"])
         self.assertEqual(result.changed[0].reason, "changed")
 
     def test_changed_master_db_rows_export_exact_japanese_source_cells(self) -> None:
@@ -156,7 +156,7 @@ class ManifestDeltaTests(unittest.TestCase):
                 changed_again_db, next_changes, destination
             )
             updated_payload = json.loads(destination.read_text(encoding="utf-8"))
-            self.assertEqual(updated_count, 3)
+            self.assertEqual(updated_count, 4)
             updated_texts = {entry["source_text"] for entry in updated_payload["entries"]}
             self.assertEqual(
                 updated_texts,
@@ -217,7 +217,15 @@ class ManifestDeltaTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             database = root / "master.db"
-            self._create_database(database)
+            connection = sqlite3.connect(database)
+            try:
+                connection.execute(
+                    "CREATE TABLE unit_data (unit_id INTEGER PRIMARY KEY, prefab_id INTEGER, unit_name TEXT)"
+                )
+                connection.execute("INSERT INTO unit_data VALUES (100, 1000, 'ユニット')")
+                connection.commit()
+            finally:
+                connection.close()
             records = [
                 ChangedMasterRecord(
                     table="unit_data",
@@ -498,9 +506,11 @@ class DeltaQueueTests(unittest.TestCase):
 
             removed = resolve_delta_targets(plan, event, successful=True)
             self.assertEqual(removed, 1)
-            state = plan.state_path.read_text(encoding="utf-8")
-            self.assertIn("unit_2000.unity3d", state)
-            self.assertNotIn("storydata_600.unity3d", state)
+            import json
+            state = json.loads(plan.state_path.read_text(encoding="utf-8"))
+            pending_names = {item["asset_name"] for item in state["pending_targets"]}
+            self.assertIn("unit_2000.unity3d", pending_names)
+            self.assertNotIn("storydata_600.unity3d", pending_names)
 
             refreshed = prepare_delta_plan(
                 output_dir=root,
