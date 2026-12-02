@@ -64,6 +64,8 @@ class ParserLabReport:
     object_scan_truncated: bool = False
     object_type_counts: dict[str, int] = field(default_factory=dict)
     object_read_failures: int = 0
+    supported_payload_objects: int = 0
+    successfully_read_payload_objects: int = 0
     unparsed_script_objects: int = 0
     text_decode_failures: int = 0
     japanese_text_field_count: int = 0
@@ -225,6 +227,8 @@ def _inspect_unity_bundle(
     scan_truncated = False
     script_unparsed = 0
     decode_failures = 0
+    supported_payload_objects = 0
+    successfully_read_payload_objects = 0
     object_types: dict[str, int] = {}
     text_samples_before = report.japanese_text_field_count
 
@@ -262,6 +266,8 @@ def _inspect_unity_bundle(
                 )
             if object_type not in SUPPORTED_OBJECT_TYPES:
                 continue
+            if object_type in {"TextAsset", "MonoBehaviour", "ScriptableObject"}:
+                supported_payload_objects += 1
 
             try:
                 path_id = int(_value(obj, "path_id", 0) or 0)
@@ -285,6 +291,7 @@ def _inspect_unity_bundle(
                     )
                 continue
 
+            successfully_read_payload_objects += 1
             object_name = str(_value(data, "m_Name", "") or "")
             if object_type == "TextAsset":
                 raw_payload = _value(data, "m_Script", None)
@@ -363,6 +370,8 @@ def _inspect_unity_bundle(
     report.object_scan_truncated = scan_truncated
     report.object_type_counts = dict(sorted(object_types.items()))
     report.object_read_failures = read_failure_count
+    report.supported_payload_objects = supported_payload_objects
+    report.successfully_read_payload_objects = successfully_read_payload_objects
     report.unparsed_script_objects = script_unparsed
     report.text_decode_failures = decode_failures
 
@@ -395,17 +404,29 @@ def _inspect_unity_bundle(
             },
         )
 
-    payload_status: StageStatus = "partial" if read_failure_count or script_unparsed else "passed"
+    if read_failure_count or script_unparsed:
+        payload_status: StageStatus = "partial"
+        payload_message = (
+            "One or more supported object payloads or game-specific TypeTrees could not be read."
+        )
+    elif supported_payload_objects == 0:
+        payload_status = "skipped"
+        payload_message = (
+            "No TextAsset, MonoBehaviour, or ScriptableObject payload was present; "
+            "image metadata was counted without decoding image payloads."
+        )
+    else:
+        payload_status = "passed"
+        payload_message = "All supported text/script payload objects were readable."
+
     _add_stage(
         report,
         "object_payload_read",
         payload_status,
-        (
-            "One or more supported object payloads or game-specific TypeTrees could not be read."
-            if payload_status == "partial"
-            else "All inspected supported object payloads were readable."
-        ),
+        payload_message,
         metrics={
+            "supported_payload_objects": supported_payload_objects,
+            "successfully_read_payload_objects": successfully_read_payload_objects,
             "object_read_failures": read_failure_count,
             "unparsed_script_objects": script_unparsed,
             "object_types_seen": len(object_types),
@@ -413,7 +434,11 @@ def _inspect_unity_bundle(
         errors=read_errors,
     )
 
-    extraction_status: StageStatus = "partial" if decode_failures else "passed"
+    extraction_status: StageStatus = (
+        "partial"
+        if decode_failures
+        else ("skipped" if supported_payload_objects == 0 else "passed")
+    )
     extracted_count = report.japanese_text_field_count - text_samples_before
     _add_stage(
         report,
@@ -423,13 +448,18 @@ def _inspect_unity_bundle(
             "At least one TextAsset payload could not be decoded as supported UTF-8 text."
             if extraction_status == "partial"
             else (
-                "Text extraction completed; no Japanese fields were found."
-                if extracted_count == 0
-                else "Text extraction completed and Japanese-bearing fields were found."
+                "Text extraction was skipped because no supported text/script payload object was available."
+                if extraction_status == "skipped"
+                else (
+                    "Text extraction completed; no Japanese fields were found."
+                    if extracted_count == 0
+                    else "Text extraction completed and Japanese-bearing fields were found."
+                )
             )
         ),
         metrics={
             "japanese_text_fields": extracted_count,
+            "supported_payload_objects": supported_payload_objects,
             "text_decode_failures": decode_failures,
             "sampled_fields": min(extracted_count, max_text_samples),
         },
