@@ -217,7 +217,7 @@ def extract_translation_entries(
 # Full-width forms matter for locales where those characters can be interpreted
 # as formula operators by spreadsheet applications.
 _SPREADSHEET_FORMULA_PREFIX_RE = re.compile(
-    r"^[\\s\\x00-\\x20\\uFEFF]*(?:[=+\\-@＝＋－＠]|\\t|\\r|\\n|\\x00)"
+    r"^[\s\x00-\x20\uFEFF]*(?:[=+\-@＝＋－＠]|\t|\r|\n|\x00)"
 )
 
 
