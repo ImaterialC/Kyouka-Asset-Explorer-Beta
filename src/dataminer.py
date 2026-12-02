@@ -1860,7 +1860,13 @@ class Dataminer:
                     except (TypeError, ValueError):
                         size = 0
                     if kind == "asset_bundle":
-                        bundles.append(AssetBundle(raw_path, hash_, size, base_dir=base_dir))
+                        bundles.append(AssetBundle(
+                            raw_path,
+                            hash_,
+                            size,
+                            base_dir=base_dir,
+                            content_md5=str(record.get("content_md5", "") or ""),
+                        ))
                     elif kind == "sound":
                         sounds.append(SoundFile(raw_path, hash_, size, base_dir=base_dir))
                     elif kind == "movie":
