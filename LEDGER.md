@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — AI Engineering Ledger
 
-**Ledger revision:** 1.0.23 (PR #39/#40/#45 merged; PR #41 release candidate; current main 1.0.22)  
+**Ledger revision:** 1.0.24 (PR #39/#40/#45/#41 merged; PR #44 release candidate; current main 1.0.23)  
 **Repository:** ImaterialC/Kyouka-Asset-Explorer-Beta  
 **Project type:** Python desktop + CLI application  
 **Primary data target:** Japanese Princess Connect! Re:Dive  
@@ -8,7 +8,7 @@
 
 This document is the detailed engineering reference for AI agents, maintainers, researchers, and developers who want to understand, reuse, extract, clone, or independently reimplement parts of Kyouka Asset Explorer. It records architecture, data relationships, APIs, tests, evidence rules, known behavior, and historical decisions. It is intentionally more detailed than README.md. Document ownership is split: start at AI_INDEX.md; user intent lives in PROJECT_BRIEF.md; concise feature state lives in IMPLEMENTATION_STATUS.md; current research evidence lives in RESEARCH_NOTES.md; and proposed work lives in ROADMAP.md. Do not duplicate those documents here.
 
-### Current engineering snapshot (main 1.0.22 after PR #39/#40/#45 — PR #41 release candidate 1.0.23)
+### Current engineering snapshot (main 1.0.23 after PR #39/#40/#45/#41 — PR #44 release candidate 1.0.24)
 
 - Previous main application release: **1.0.13**, PR [#27](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/27), merged at `c4a0a9158a4152f59cffc445c138d66642236edb`.
 - Master DB category corpus export is implemented for Homescreen, Unit Skills, Guildhouse chirps, and Monster descriptions; see Section 10 and PR #23.
@@ -17,7 +17,7 @@ This document is the detailed engineering reference for AI agents, maintainers, 
 - Download and conversion are separate stages. Raw files remain on disk when conversion is unavailable or fails.
 - **Merged reliability baseline (PR #24):** bounded in-flight download futures; persistent download/conversion failure records; exact filter/profile retention; per-item two-decimal GUI progress; bounded GUI update/log retention.
 - **Merged in PR #25 (application 1.0.11):** `retry_failed()` routes download failures through the downloader, while conversion failures reuse an existing raw file and run conversion only. A missing or manifest-size-mismatched raw file falls back to CDN recovery using size-verifying `DownloadMode.SKIP`, so `SKIP_ANY` cannot accept stale non-empty data. Manual conversion retry enables the master conversion switch but respects per-type toggles. Failed and unprocessed records remain queued.
-- The merged baseline after PR [#38](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/38) was **1.0.19**. PR [#39](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/39) merged as **1.0.20** at `6dbc298acee77b8fc0b3b03d3ca80d512ac05fc4`; PR [#40](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/40) merged as **1.0.21** at `12cc07023ebc8867fabcbff8516402825ede9b0e`. PR [#45](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/45) merged at `72837af0b7c8d8d2f160912ac7b8cb29a3a15597` as **1.0.22**. Every later merged PR must increment the patch component by one; recalculate from live `main` immediately before promotion.
+- The merged baseline after PR [#38](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/38) was **1.0.19**. PR [#39](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/39) merged as **1.0.20** at `6dbc298acee77b8fc0b3b03d3ca80d512ac05fc4`; PR [#40](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/40) merged as **1.0.21** at `12cc07023ebc8867fabcbff8516402825ede9b0e`. PR [#45](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/45) merged at `72837af0b7c8d8d2f160912ac7b8cb29a3a15597` as **1.0.22**; PR [#41](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/41) merged at `823df3dd3caf36de920c3f6744131c1e2632a982` as **1.0.23**. Every later merged PR must increment the patch component by one; recalculate from live `main` immediately before promotion.
 
 
 ---
@@ -1163,7 +1163,7 @@ The audit intentionally does not equate “not a direct entry point” with dead
 - PR #45 merged at `72837af0b7c8d8d2f160912ac7b8cb29a3a15597` as application version **1.0.22**.
 - Synthetic tests prove cache isolation, but a representative real game Spine/CYSP extraction should still be checked manually.
 
-## 30. Preserve CDN Path in saved presets (PR #41 candidate; not merged)
+## 30. Preserve CDN Path in saved presets (PR #41 merged in 1.0.23)
 
 ### Confirmed defect
 
@@ -1188,7 +1188,37 @@ The audit intentionally does not equate “not a direct entry point” with dead
 
 ### Validation boundary
 
-- The branch is synchronized with main `72837af0b7c8d8d2f160912ac7b8cb29a3a15597`; this sync retains only the intended `preset_store.py` and `test_preset_store.py` changes plus this ledger/history update.
-- Exact-head Ubuntu and Windows CI must pass after the final documentation update.
+- PR #41 merged at `823df3dd3caf36de920c3f6744131c1e2632a982` as app version **1.0.23**. Its final head `59c901077affa04b78807f1c40f126d083535a9f` passed push and pull_request CI on Ubuntu and Windows (314 tests each).
+- Exact final-head push and pull_request CI passed on Ubuntu and Windows; both platforms executed 314 tests, including GUI round-trip coverage.
 - Manual GUI acceptance should save a preset using a non-default CDN Path, close/reopen the preset, and verify the selected root is restored; also confirm a legacy preset opens as All CDN Paths.
-- This candidate carries application version **1.0.23** because current main is 1.0.22. Recalculate from live main immediately before merging; do not merge another PR first.
+- PR #44 is the next release candidate at **1.0.24**, based on current main 1.0.23. Recalculate immediately before merge.
+
+## 31. Streaming download declared-size guards (PR #44 candidate; not merged)
+
+### Confirmed defect
+
+- `RobustDownloader.download()` streamed every response chunk into the temporary file and compared the manifest `expected_size` only after EOF.
+- `DatabaseUpdater.download_and_install()` likewise read the entire response into `master.db.downloading` and compared the remote/GET size only after the body finished.
+- A server response larger than its declared manifest/header size could therefore consume disk until EOF before being rejected.
+
+### Correction in this candidate
+
+- Before writing each chunk, calculate the next cumulative byte count.
+- When a positive manifest/declared size is available, reject the response immediately if the next chunk would exceed it. The oversized chunk is not written.
+- Preserve the final exact-size check, MD5/SHA-256 validation, atomic replacement, retry/cleanup behavior, and old destination file.
+- Apply the same guard to the Master DB updater using HEAD/GET metadata as available.
+
+### Regression coverage
+
+- The generic CDN downloader stops reading after the first chunk that would exceed the declared manifest size, does not write that chunk, preserves the previous destination, and removes the partial file.
+- The Master DB updater rejects an oversized GET body before validation/activation and removes its temporary file.
+
+### Residual limitation (must not be overstated)
+
+- If the manifest/HTTP response provides no positive trusted size, these guards cannot impose a trustworthy absolute maximum. A configurable per-kind hard cap or source-specific allowlist remains a separate policy decision; do not introduce an arbitrary cap that rejects legitimate large Unity bundles or Master DB snapshots.
+
+### Validation boundary
+
+- Candidate branch: `fix/streaming-download-size-guards`, synchronized directly onto main `823df3dd3caf36de920c3f6744131c1e2632a982`; source/test delta was reapplied to current `src/db_updater.py`, `src/downloader.py`, and their current test modules rather than replacing those files with old-base copies.
+- Candidate app version is **1.0.24** because current main is 1.0.23. Exact-head Ubuntu and Windows CI must pass before merge.
+- Keep Draft until fresh exact-head CI passes and the remaining no-declared-size limitation is accepted; no merge has happened.

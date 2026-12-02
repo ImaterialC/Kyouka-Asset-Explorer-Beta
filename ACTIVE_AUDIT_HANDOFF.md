@@ -1,6 +1,19 @@
 # Active Maintainer Audit — Recovery Handoff
 
 
+> **LATEST LIVE OVERRIDE — verified 2026-12-03.**
+>
+> - `main` is `823df3dd3caf36de920c3f6744131c1e2632a982`, application version **1.0.23**. PR #39/#40/#45/#41 merged sequentially as 1.0.20/1.0.21/1.0.22/1.0.23.
+> - PR #44 (`fix/streaming-download-size-guards`) is being synchronized directly to main as candidate **1.0.24**. It re-applies only the before-write positive declared-size guards in CDN and Master DB streaming; fresh exact-head CI is mandatory.
+> - PR #44 does not impose an arbitrary hard cap when no positive trusted size is declared. That remains a separate policy decision.
+> - PR #55 head `24eaf8bcaf889e465a41f4589d2c1514bfe1675a` passed exact-head push and pull_request CI on Ubuntu/Windows (318 tests each); real large AssetBundle profiling and Windows extraction/corrupt-object acceptance remain outstanding.
+> - PR #57 head `fe1927697c4922977ffc514b88d9d4bf4fa2abb4` passed exact-head push and pull_request CI on Ubuntu/Windows (323 tests each); manual Windows GUI/CLI path acceptance remains outstanding.
+> - PR #56 head `5ead960df63d69d572e42114c8141bedead500e3` is now synchronized to main and exact-head CI is running; real game CYSP extraction and target viewer/runtime validation remain mandatory.
+> - Main remains 1.0.23; PR #44 candidate 1.0.24 is the next prospective merge. Recalculate version immediately before merge.
+> - PR #49 stays Draft until redirects to private/loopback HTTPS destinations and undeclared-size unbounded reads are addressed.
+
+
+
 > **LATEST LIVE OVERRIDE — checked 2026-12-03.**
 >
 > - `main` is `72837af0b7c8d8d2f160912ac7b8cb29a3a15597`, application version **1.0.22**. PR #39/#40/#45 merged sequentially as 1.0.20/1.0.21/1.0.22.

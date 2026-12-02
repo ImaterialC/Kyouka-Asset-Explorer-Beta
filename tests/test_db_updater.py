@@ -320,6 +320,35 @@ class DatabaseUpdaterTests(unittest.TestCase):
             self.assertIn("unit_comments", result.message)
             self.assertIn("Metadata coverage incomplete", result.message)
 
+    def test_database_download_stops_when_body_exceeds_declared_size(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            destination = root / "app" / "master.db"
+            updater = DatabaseUpdater(destination)
+            declared_size = 8
+            response = FakeResponse(
+                {
+                    "Content-Disposition": 'attachment; filename="master.db"',
+                    "Content-Length": str(declared_size),
+                },
+                b"x" * (declared_size + 1024),
+            )
+            remote = RemoteDatabaseInfo(
+                url=updater.remote_url,
+                filename="master.db",
+                size_bytes=declared_size,
+            )
+
+            with patch("src.db_updater.urlopen", return_value=response):
+                with self.assertRaisesRegex(
+                    DatabaseUpdateError,
+                    "Database response exceeded its declared size",
+                ):
+                    updater.download_and_install(remote=remote)
+
+            self.assertFalse(destination.exists())
+            self.assertFalse(destination.with_name("master.db.downloading").exists())
+
     def test_downloads_and_atomically_installs_roboninon_database(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
