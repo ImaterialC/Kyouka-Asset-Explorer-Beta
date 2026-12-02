@@ -1,8 +1,6 @@
 # Kyouka Asset Explorer — Reverse-Engineering Research Notes
 
 **Purpose:** Preserve research outcomes and uncertainty so a new AI agent does not repeat earlier work or turn an unverified lead into a product claim.  
-**Reviewed repository baseline:** `main` at `42a0b1f66a0a2716f2a911e4c7a76959e2c331da`  
-**Current application version:** 1.0.14
 
 > This file is a research notebook, not an implementation specification. Re-check current TruthVersion manifests and source files before acting on historical observations.
 
@@ -165,7 +163,7 @@ The JP manifest rows have two distinct hash-like values. This is not merely nami
 
 This interpretation is directly confirmed by the independent [`esterTion/unity-texture-toolkit` JP updater](https://github.com/esterTion/unity-texture-toolkit/blob/138aa6a9bda38a98dc247942cfb4ab1d4026619f/redive/main.php): it selects the `masterdata_master_0003.cdb` row, uses field 2 as the expected MD5, field 3 as the pool path token, downloads from `/dl/pool/AssetBundles/{token-prefix}/{token}`, and rejects the result unless both the exact byte size and `md5(downloadedBytes)` match. It then invokes `Coneshell_call.exe -cdb master.cdb master.mdb`, opens `redive.db` with PDO SQLite, enumerates `sqlite_master`, and exports table SQL/data. That is a documented JP data-mining pipeline for `0003`; it does not establish `0004` handling or current binary success in this session.
 
-Kyouka's current parser, `src/manifests/manifest.py`, unpacks `path, _old_hash, new_hash, _, size` but discards `_old_hash`, retaining only the field-3 pool token in `AssetBundle.hash`. `src/asset_bundle.py` uses that token to build the pool URL. `RobustDownloader` verifies expected size but does not verify the field-2 MD5. Therefore a same-size payload with incorrect bytes could pass the current download-size check. In the current Unity inventory/evidence flow, do not automatically describe `AssetBundle.hash` as the actual content MD5: it is the CDN pool token. The actual content MD5 must be retained and verified separately.
+**Historical implementation gap (before PR #33):** the previous parser unpacked `path, _old_hash, new_hash, _, size`, discarded field 2, and retained only the field-3 pool token in `AssetBundle.hash`. The previous downloader verified size but not field-2 MD5, so same-size incorrect bytes could pass its check. This finding is retained as history, not current implementation status. PR #33 has since added a separate `AssetBundle.content_md5` and streaming MD5 verification; see the implementation follow-up below. The evidence distinction remains important: `AssetBundle.hash` is the CDN pool token, not the byte-level content digest.
 
 This is a separate implementation gap from CDB decryption. Before using Kyouka to acquire a research sample, independently compute the downloaded file's MD5 and compare it to field 2, as well as checking its expected size. A future reliability change should preserve both values with distinct names and verify the content MD5 during download/indexing.
 
