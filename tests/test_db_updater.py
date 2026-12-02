@@ -229,6 +229,37 @@ class DatabaseUpdaterTests(unittest.TestCase):
             with self.assertRaisesRegex(DatabaseUpdateError, "translated IPv6"):
                 _resolve_public_addresses("db.example.invalid", 443)
 
+    def test_pinned_https_handler_rejects_private_destination_before_connect(self) -> None:
+        handler = _PinnedHTTPSHandler()
+        with patch.object(handler, "do_open") as do_open:
+            with self.assertRaisesRegex(DatabaseUpdateError, "non-public"):
+                handler.https_open(Request("https://127.0.0.1/master.db"))
+        do_open.assert_not_called()
+
+    def test_pinned_https_handler_rejects_mixed_public_and_private_dns_before_connect(self) -> None:
+        handler = _PinnedHTTPSHandler()
+        public_result = (
+            socket.AF_INET,
+            socket.SOCK_STREAM,
+            socket.IPPROTO_TCP,
+            "",
+            ("93.184.216.34", 443),
+        )
+        private_result = (
+            socket.AF_INET,
+            socket.SOCK_STREAM,
+            socket.IPPROTO_TCP,
+            "",
+            ("10.0.0.5", 443),
+        )
+        with (
+            patch("src.db_updater.socket.getaddrinfo", return_value=[public_result, private_result]),
+            patch.object(handler, "do_open") as do_open,
+        ):
+            with self.assertRaisesRegex(DatabaseUpdateError, "non-public"):
+                handler.https_open(Request("https://db.example.invalid/master.db"))
+        do_open.assert_not_called()
+
     def test_master_db_dns_pins_validated_ip_and_keeps_tls_hostname(self) -> None:
         handler = _PinnedHTTPSHandler()
         fake_socket = object()
