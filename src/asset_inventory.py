@@ -12,7 +12,7 @@ from .translation_export import build_translation_entry, contains_japanese_text
 
 
 INVENTORY_FILENAME = ".kyouka_asset_inventory.sqlite3"
-INVENTORY_SCHEMA_VERSION = 3
+INVENTORY_SCHEMA_VERSION = 4
 UNITY_TEXT_SCAN_VERSION = 1
 
 
@@ -104,6 +104,7 @@ class AssetInventory:
                     object_id INTEGER PRIMARY KEY,
                     bundle_id INTEGER NOT NULL
                         REFERENCES bundles(bundle_id) ON DELETE CASCADE,
+                    object_index INTEGER NOT NULL,
                     path_id INTEGER NOT NULL,
                     object_type TEXT NOT NULL,
                     object_name TEXT NOT NULL DEFAULT '',
@@ -112,7 +113,7 @@ class AssetInventory:
                     script_name TEXT NOT NULL DEFAULT '',
                     script_namespace TEXT NOT NULL DEFAULT '',
                     script_assembly TEXT NOT NULL DEFAULT '',
-                    UNIQUE (bundle_id, path_id, object_type)
+                    UNIQUE (bundle_id, object_index)
                 );
 
                 CREATE TABLE IF NOT EXISTS unity_object_texts (
@@ -173,6 +174,106 @@ class AssetInventory:
                 )
                 """
             )
+
+            # Path IDs are scoped to a SerializedFile, not necessarily to the
+            # entire AssetBundle. Use the stable enumeration ordinal within the
+            # inspected bundle as the row identity and keep path_id as metadata.
+            object_columns = {
+                str(row[1])
+                for row in connection.execute("PRAGMA table_info(unity_objects)")
+            }
+            if "object_index" not in object_columns:
+                legacy_objects = connection.execute(
+                    "SELECT * FROM unity_objects ORDER BY bundle_id, object_id"
+                ).fetchall()
+                legacy_texts = connection.execute(
+                    "SELECT * FROM unity_object_texts ORDER BY text_id"
+                ).fetchall()
+
+                connection.execute(
+                    """
+                    CREATE TABLE unity_objects_v4 (
+                        object_id INTEGER PRIMARY KEY,
+                        bundle_id INTEGER NOT NULL
+                            REFERENCES bundles(bundle_id) ON DELETE CASCADE,
+                        object_index INTEGER NOT NULL,
+                        path_id INTEGER NOT NULL,
+                        object_type TEXT NOT NULL,
+                        object_name TEXT NOT NULL DEFAULT '',
+                        container TEXT NOT NULL DEFAULT '',
+                        name_error TEXT NOT NULL DEFAULT '',
+                        script_name TEXT NOT NULL DEFAULT '',
+                        script_namespace TEXT NOT NULL DEFAULT '',
+                        script_assembly TEXT NOT NULL DEFAULT '',
+                        UNIQUE (bundle_id, object_index)
+                    )
+                    """
+                )
+                next_index: dict[int, int] = {}
+                for row in legacy_objects:
+                    bundle_id = int(row["bundle_id"])
+                    object_index = next_index.get(bundle_id, 0)
+                    next_index[bundle_id] = object_index + 1
+                    connection.execute(
+                        """
+                        INSERT INTO unity_objects_v4 (
+                            object_id, bundle_id, object_index, path_id, object_type,
+                            object_name, container, name_error, script_name,
+                            script_namespace, script_assembly
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            row["object_id"],
+                            bundle_id,
+                            object_index,
+                            row["path_id"],
+                            row["object_type"],
+                            row["object_name"],
+                            row["container"],
+                            row["name_error"],
+                            row["script_name"],
+                            row["script_namespace"],
+                            row["script_assembly"],
+                        ),
+                    )
+
+                connection.execute(
+                    """
+                    CREATE TABLE unity_object_texts_v4 (
+                        text_id INTEGER PRIMARY KEY,
+                        object_id INTEGER NOT NULL
+                            REFERENCES unity_objects_v4(object_id) ON DELETE CASCADE,
+                        field_path TEXT NOT NULL,
+                        source_text TEXT NOT NULL,
+                        UNIQUE (object_id, field_path, source_text)
+                    )
+                    """
+                )
+                for row in legacy_texts:
+                    connection.execute(
+                        """
+                        INSERT INTO unity_object_texts_v4 (
+                            text_id, object_id, field_path, source_text
+                        )
+                        VALUES (?, ?, ?, ?)
+                        """,
+                        (
+                            row["text_id"],
+                            row["object_id"],
+                            row["field_path"],
+                            row["source_text"],
+                        ),
+                    )
+
+                connection.execute("DROP TABLE unity_object_texts")
+                connection.execute("DROP TABLE unity_objects")
+                connection.execute(
+                    "ALTER TABLE unity_objects_v4 RENAME TO unity_objects"
+                )
+                connection.execute(
+                    "ALTER TABLE unity_object_texts_v4 RENAME TO unity_object_texts"
+                )
             connection.execute(
                 "CREATE INDEX IF NOT EXISTS idx_unity_objects_script "
                 "ON unity_objects(script_name COLLATE NOCASE)"
@@ -348,24 +449,27 @@ class AssetInventory:
                 connection.executemany(
                     """
                     INSERT INTO unity_objects (
-                        bundle_id, path_id, object_type, object_name, container, name_error,
+                        bundle_id, object_index, path_id, object_type, object_name, container, name_error,
                         script_name, script_namespace, script_assembly
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    [(bundle_id, *row) for row in rows],
+                    [
+                        (bundle_id, object_index, *row)
+                        for object_index, row in enumerate(rows)
+                    ],
                 )
 
-            for record, row in zip(records, rows):
+            for object_index, (record, row) in enumerate(zip(records, rows)):
                 text_fields = self._record_texts(record)
                 if not text_fields:
                     continue
                 object_row = connection.execute(
                     """
                     SELECT object_id FROM unity_objects
-                    WHERE bundle_id = ? AND path_id = ? AND object_type = ?
+                    WHERE bundle_id = ? AND object_index = ?
                     """,
-                    (bundle_id, row[0], row[1]),
+                    (bundle_id, object_index),
                 ).fetchone()
                 if object_row is None:
                     continue
