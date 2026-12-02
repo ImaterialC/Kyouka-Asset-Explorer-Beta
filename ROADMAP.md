@@ -10,10 +10,11 @@
    - `a/masterdata_master_0004.cdb`, expected 112,844,800 bytes, manifest hash `857a740bd1113507`.
    Also preserve and inspect the 256-byte `masterdata_master_0004.cdb.sig` companion; do not infer its role from its extension.
 3. The prior download attempt from this execution environment failed at DNS resolution. Repeat from a network environment with access to the JP CDN. A network error is not a file failure.
-4. Inspect the real CDB header and identify the exact VFS/Coneshell version. Candidate community code supports VFS decryption for V2/V3; do not infer that current CDB is V2/V3 until its header proves this. Do not confuse filename suffix `0004` with Coneshell protocol V4.
-5. Decode each CDB and establish whether the output is standard SQLite. Record actual input SHA-256, sizes, header fields, exact tool/commit version, VFS version, verification status, SQLite `quick_check`, tables, and columns.
-6. Compare the extracted current DB with the supplied deobfuscated `master(2).db`. Its `user_version=0` and `application_id=0` do not establish a TruthVersion. Do not assume the sample is 10071800.
-7. Confirm whether current SQLite contains the target tables and Japanese text:
+4. For `0003`, test the recent JP V3 reader path documented in `RESEARCH_NOTES.md` using an authorized test environment and the exact current manifest bytes. The 2026-11-29 PCRCalculator source uses `ConeshellV3.FromTally(...).DecryptVfs()`; use it as evidence, not as code to copy (its repository has a custom noncommercial/source-sharing license).
+5. Inspect `0004` independently. The inspected recent JP implementation does not reference it, so do not assume it is another V3-decryptable master DB until its first bytes and structure are checked. Never confuse filename suffix `0004` with Coneshell protocol V4.
+6. Decode each current CDB and establish whether the output is standard SQLite. Record actual input SHA-256, sizes, header fields, exact tool/commit version, VFS version, signature verification status, SQLite `quick_check`, tables, and columns.
+7. Compare the extracted current DB with the supplied deobfuscated `master(2).db`. Its `user_version=0` and `application_id=0` do not establish a TruthVersion. Do not assume the sample is 10071800.
+8. Confirm whether current SQLite contains the target tables and Japanese text:
    - Homescreen: `unit_comments`.
    - Guildhouse: `room_unit_comments` / singular alias.
    - Skills: `unit_skill_data` → `skill_data` → `skill_action`, plus `unit_skill_data_rf`.
