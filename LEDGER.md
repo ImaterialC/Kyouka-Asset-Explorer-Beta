@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — AI Engineering Ledger
 
-**Ledger revision:** 1.0.27 (PR #39/#40/#45/#41/#44/#58/#59 merged; PR #60 retry-integrity candidate; current main 1.0.26)  
+**Ledger revision:** 1.0.28 (PR #39/#40/#45/#41/#44/#58/#59/#60 merged; PR #61 inventory-migration candidate; current main 1.0.27)  
 **Repository:** ImaterialC/Kyouka-Asset-Explorer-Beta  
 **Project type:** Python desktop + CLI application  
 **Primary data target:** Japanese Princess Connect! Re:Dive  
@@ -8,7 +8,7 @@
 
 This document is the detailed engineering reference for AI agents, maintainers, researchers, and developers who want to understand, reuse, extract, clone, or independently reimplement parts of Kyouka Asset Explorer. It records architecture, data relationships, APIs, tests, evidence rules, known behavior, and historical decisions. It is intentionally more detailed than README.md. Document ownership is split: start at AI_INDEX.md; user intent lives in PROJECT_BRIEF.md; concise feature state lives in IMPLEMENTATION_STATUS.md; current research evidence lives in RESEARCH_NOTES.md; and proposed work lives in ROADMAP.md. Do not duplicate those documents here.
 
-### Current engineering snapshot (main 1.0.26 after PR #39/#40/#45/#41/#44/#58/#59)
+### Current engineering snapshot (main 1.0.27 after PR #39/#40/#45/#41/#44/#58/#59/#60)
 
 - Previous main application release: **1.0.13**, PR [#27](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/27), merged at `c4a0a9158a4152f59cffc445c138d66642236edb`.
 - Master DB category corpus export is implemented for Homescreen, Unit Skills, Guildhouse chirps, and Monster descriptions; see Section 10 and PR #23.
@@ -692,6 +692,7 @@ Use this index to find the relevant historical discussion. Open the smallest rel
 | [#44](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/44) | Application 1.0.24: stop streamed downloads immediately when they exceed a positive declared size; merged at `6224f06` |
 | [#58](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/58) | Application 1.0.25: skip malformed CDN manifest rows without aborting discovery across AssetBundle, Sound, and Movie manifests; merged at `e28c758` |
 | [#59](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/59) | Documentation-only continuity update: consolidate active audit handoff, record PR #58, and align docs; application 1.0.26; merged at `915e2bc` |
+| [#60](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/60) | Application 1.0.27: preserve AssetBundle retry content MD5/manifest/TruthVersion, fail closed on malformed failed-task state, and surface queue recovery errors safely in GUI; merged at `61b7b97` |
 
 
 
@@ -1053,7 +1054,7 @@ The former GUI kept a large Activity/Log dock beneath the main notebook. Its tex
 - Windows visual acceptance is required at normal, narrow, and maximized sizes. Confirm header alignment, compact Open Folder height, adaptive scrollbar show/hide, preset readability, and that Download Options are not clipped.
 - PR #38 was merged into main at commit 70476bd on 2026-12-02. Main now reports application 1.0.19. This section records the merged implementation; do not reuse the earlier pre-merge status statement.
 
-## 27. Manifest handoff, Delta target review, and beginner Help follow-up (PR #39 candidate; not merged)
+## 27. Manifest handoff, Delta target review, and beginner Help follow-up (PR #39 merged in 1.0.20)
 
 **Candidate branch:** `fix/manifest-delta-help-ux`  
 **Base:** main after PR #38 merge, commit `70476bd`  
@@ -1092,7 +1093,7 @@ The former GUI kept a large Activity/Log dock beneath the main notebook. Its tex
 - Manual Windows GUI acceptance remains required for all three manifest types, exact target handoff, large-manifest paging/search, Delta review paging/selection/cancellation, and Help layout.
 - Merge status: PR #39 merged as application version **1.0.20** at `6dbc298acee77b8fc0b3b03d3ca80d512ac05fc4`. Its manifest handoff, Delta review, and Help changes are part of current main.
 
-## 28. Reliability, original-path, and output-containment audit (PR #40 candidate; stacked on PR #39)
+## 28. Reliability, original-path, and output-containment audit (PR #40 merged in 1.0.21)
 
 **Audit branch:** `audit/reliability-path-safety`  
 **Base branch:** `fix/manifest-delta-help-ux` (PR #39 candidate)  
@@ -1257,34 +1258,66 @@ The audit intentionally does not equate “not a direct entry point” with dead
 - Synthetic fixtures cover malformed sizes and ensure later valid rows remain discoverable. No real CDN manifest containing a malformed record was available for this audit; the valid row layout is unchanged.
 - The next merged PR must recalculate the patch from live main and use **1.0.27** if main remains at 1.0.26.
 
-## 33. AssetBundle retry provenance and failed-task queue preservation (PR #60; application 1.0.27 candidate)
+## 33. AssetBundle retry provenance and failed-task queue preservation (PR #60 merged in application 1.0.27)
 
-### Confirmed defects in main before this candidate
+### Confirmed defects in main before this fix
 
 - Failed-download records for AssetBundles did not reliably preserve content MD5, manifest name, and TruthVersion.
 - Retry reconstruction could create AssetBundle objects without their original manifest/TruthVersion context or content-MD5 verification value.
 - Failed-task queue loading treated invalid JSON, invalid root types, and some malformed list entries as an empty or filtered queue. A subsequent save could overwrite unresolved retry records without warning.
-- Failure-record identity did not distinguish the same apparent target/hash across different manifest and TruthVersion provenance.
+- Failure-record identity did not distinguish the same apparent target/hash across different expected content MD5, manifest, or TruthVersion provenance.
+- The GUI loaded failed-task state in table refresh and Retry handlers without catching recovery errors.
 
-### Changes in this candidate
+### Merged correction
 
 - Persist content_md5, manifest_name, and truth_version for AssetBundle failures; non-AssetBundle record shapes remain compatible.
 - Include expected content MD5, manifest name, and TruthVersion in failed-record identity so distinct content/source snapshots are not collapsed into one retry record.
-- Restore all three provenance/integrity fields when reconstructing AssetBundles for download retry, conversion retry, and missing-raw-file recovery.
-- Treat unreadable JSON, non-list roots, and non-object list entries as a recovery error. Preserve original bytes and refuse to overwrite a malformed queue; explicit user clear remains a separate operation.
-- Keep the failure queue lock and existing atomic temporary-file replacement path.
-- Catch queue-recovery RuntimeError in both GUI entry points: the failed-task table shows a recovery-needed state and logs the error; Retry shows an error dialog and does not start a worker. The damaged file remains untouched.
+- Restore all three fields when reconstructing AssetBundles for download retry, conversion retry, and missing-raw-file recovery.
+- Treat unreadable JSON, non-list roots, and non-object list entries as a recovery error. Preserve original bytes and refuse to overwrite a malformed queue; explicit user clear remains separate.
+- Catch queue-recovery RuntimeError in both GUI entry points: the failed-task table shows a recovery-needed state and logs the error; Retry shows an error dialog and does not start a worker.
+- Preserve the failure queue lock and existing atomic temporary-file replacement path.
 
 ### Regression coverage
 
-- Content MD5 is recorded and restored on retry.
-- Manifest name and TruthVersion survive both failure record creation and retry reconstruction.
-- Malformed JSON and invalid object roots are not treated as empty queues or overwritten.
-- A JSON list containing one malformed non-object entry is rejected as a whole and remains byte-for-byte unchanged.
-- GUI table refresh and Retry button handle the recovery error without crashing; Retry does not start a background worker.
+- Content MD5, manifest name, and TruthVersion are recorded and restored on retry.
+- Same path/pool token with different content MD5, manifest, or TruthVersion remains distinct.
+- Malformed JSON, invalid roots, and non-object entries are rejected as a whole; original bytes remain unchanged.
+- GUI table refresh and Retry handle recovery errors without crashing or starting a worker.
+
+### Validation
+
+- Final PR #60 head: c210ebc0398ce806e5ec0c75a750f50162373620.
+- Exact-head push run 46979053292 and pull_request run 46979061821 passed compile and full unit tests on Ubuntu and Windows.
+- PR #60 merged at 61b7b977da7f4931820f8a6f3a7bf49d1dd2396d as application version 1.0.27.
+
+## 34. Unity inventory object ordinal and atomic schema-v4 migration (PR #61; application 1.0.28 candidate)
+
+### Confirmed schema defect
+
+- The legacy uniqueness key UNIQUE(bundle_id, path_id, object_type) assumes a Path ID is unique throughout an AssetBundle.
+- Unity Path IDs are scoped to SerializedFiles. One AssetBundle may contain several SerializedFiles, so the same Path ID and object type can legitimately appear more than once.
+- Legacy schema can therefore reject otherwise valid object rows or fail to represent every object. Fallback Path ID zero is particularly collision-prone.
+- Japanese text rows are attached through object_id and must remain associated with their original object after migration.
+
+### Candidate schema-v4 change
+
+- Retain path_id as descriptive metadata and introduce object_index as a per-bundle ordinal generated from UnityPy object enumeration.
+- Replace the old uniqueness key with UNIQUE(bundle_id, object_index).
+- Rebuild unity_objects and unity_object_texts while preserving object IDs, metadata, and Japanese text associations.
+- Use BEGIN IMMEDIATE before creating v4 replacement tables, copying rows, dropping old tables, and renaming new tables. This places the rebuild DDL and data operations in one SQLite transaction.
+- Test helper connections now use sqlite3.Row when migration assertions access columns by name.
+
+### Regression coverage
+
+- Existing v1 migration retains bundle/object data and requests a new text scan as required.
+- Existing v3 migration retains Japanese text, object provenance, and a clean foreign_key_check.
+- Duplicate Path ID values, including zero, can be indexed as distinct current-schema objects and retain separate text.
+- New rollback fixture creates a malformed legacy v3 database with an orphan text reference. Migration must fail, retain legacy tables/rows and user_version 3, leave no v4 tables, and succeed after the orphan is repaired.
+- The rollback fixture is synthetic; live game bundles are still desirable for confirming real-world duplicate Path ID cases.
 
 ### Validation boundary
 
-- Re-applied onto main 1.0.26 commit 915e2bc after PR #59; this is not the stale PR #42 branch.
-- Candidate version is 1.0.27. Exact-head Ubuntu and Windows push and pull_request CI must pass after the final source, test, documentation, and version commits.
-- No merge until the branch is zero commits behind main and all exact-head checks pass.
+- Re-applied from old PR #54 onto current main 61b7b977da7f4931820f8a6f3a7bf49d1dd2396d; source/test files were compared against the old PR base and had not changed on main since then.
+- Candidate application version is 1.0.28. Exact-head Ubuntu and Windows push + pull_request CI must pass after all source, test, version, Ledger, and handoff updates.
+- Old PR #54 targets stale main 70476bd... and must be closed as superseded by this fresh-main candidate once PR #61 is opened.
+- Do not merge unless CI is green and the migration rollback test passes on both operating systems.
