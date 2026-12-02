@@ -480,7 +480,7 @@ class DatabaseUpdaterTests(unittest.TestCase):
                 size_bytes=declared_size,
             )
 
-            with patch("src.db_updater.urlopen", return_value=response):
+            with patch("src.db_updater._open_https_url", return_value=response):
                 with self.assertRaisesRegex(
                     DatabaseUpdateError,
                     "Database response exceeded its declared size",
@@ -515,7 +515,7 @@ class DatabaseUpdaterTests(unittest.TestCase):
                     return FakeResponse(headers)
                 return FakeResponse(headers, database_bytes)
 
-            with patch("src.db_updater.urlopen", side_effect=fake_urlopen):
+            with patch("src.db_updater._open_https_url", side_effect=fake_urlopen):
                 installed = updater.ensure_latest()
 
             self.assertEqual(installed, destination.resolve())
@@ -548,7 +548,7 @@ class DatabaseUpdaterTests(unittest.TestCase):
             cancel_event = threading.Event()
             response = CancelAfterFirstReadResponse(headers, database_bytes, cancel_event)
 
-            with patch("src.db_updater.urlopen", return_value=response):
+            with patch("src.db_updater._open_https_url", return_value=response):
                 with self.assertRaises(DatabaseUpdateCancelledError):
                     updater.download_and_install(
                         remote=RemoteDatabaseInfo(
@@ -570,7 +570,7 @@ class DatabaseUpdaterTests(unittest.TestCase):
             updater = DatabaseUpdater(db_path)
 
             with patch(
-                "src.db_updater.urlopen",
+                "src.db_updater._open_https_url",
                 side_effect=URLError("offline"),
             ):
                 result = updater.ensure_latest()
@@ -589,7 +589,7 @@ class DatabaseUpdaterTests(unittest.TestCase):
             updater = DatabaseUpdater(active)
 
             with patch(
-                "src.db_updater.urlopen",
+                "src.db_updater._open_https_url",
                 side_effect=URLError("offline"),
             ):
                 installed = updater.ensure_latest(legacy_candidates=(snapshot,))
@@ -605,7 +605,7 @@ class DatabaseUpdaterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             updater = DatabaseUpdater(Path(temp_dir) / "master.db")
             with patch(
-                "src.db_updater.urlopen",
+                "src.db_updater._open_https_url",
                 side_effect=URLError("offline"),
             ):
                 with self.assertRaises(DatabaseUpdateError) as raised:
