@@ -134,7 +134,7 @@ Source manifest files:
 
 ### Direct target-table evidence in the 10071800 JP SQL snapshot
 
-The same 10071800 repository commit contains 947 hashed `v1_<hash>.sql` table exports alongside the manifests. I inspected five specific SQL files from commit `3253b6b85f1cbccc61602fba174b51f1c05b7c3f`. Each contains a `CREATE TABLE` statement and a sequence of `INSERT INTO` records. For these five files, the INSERT count matches the corresponding table's row count in supplied `master(2).db`, and at least one complete source row/text value matches exactly.
+The full recursive Git tree for commit `3253b6b85f1cbccc61602fba174b51f1c05b7c3f` contains 2,024 hashed `v1_<hash>.sql` table exports alongside the manifests (2,083 total files; GitHub reports the recursive tree as not truncated). I inspected five specific SQL files from commit `3253b6b85f1cbccc61602fba174b51f1c05b7c3f`. Each contains a `CREATE TABLE` statement and a sequence of `INSERT INTO` records. For these five files, the INSERT count matches the corresponding table's row count in supplied `master(2).db`, and at least one complete source row/text value matches exactly.
 
 | User-facing text family | Table identity inferred from the matched record/schema | 10071800 SQL export | INSERT rows / columns | Exact sample evidence |
 | :--- | :--- | :--- | :---: | :--- |
