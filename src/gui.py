@@ -565,6 +565,15 @@ class KyoukaAssetExplorerApp:
             "Parallel Conversion / Parse Processes": "Choose how many separate Python processes may parse Unity bundles or convert files at once. More processes can improve multi-core throughput but consume more RAM. The effective count is capped by available CPUs and a hard application limit of 8.",
             "Parallel Download Threads": "Choose how many network download threads run concurrently. This is I/O concurrency, not CPU-core usage; the application ceiling is 12 threads.",
         }
+        if label.startswith("Download Metadata ("):
+            return (
+                "Download the exact selected CDN resources discovered from the current Master DB search. "
+                "The number in the label is the current selection count; the action revalidates each manifest target."
+            )
+        if label.startswith("Step 1:"):
+            return "Download the selected Unit's Spine CYSP dependencies from the current CDN. This prepares source assets for the skeleton builder."
+        if label.startswith("Step 2:"):
+            return "Build a Spine .skel file from the downloaded or existing CYSP dependency set for the selected Unit."
         if label in common:
             return common[label]
         if isinstance(widget, (ttk.Checkbutton, ttk.Radiobutton, tk.Checkbutton, tk.Radiobutton)):
