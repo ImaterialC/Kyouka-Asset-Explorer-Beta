@@ -8,7 +8,7 @@
 
 This document is the technical reference for AI agents, maintainers, researchers, and developers who want to understand, reuse, extract, clone, or independently reimplement parts of Kyouka Asset Explorer. It records the current architecture, data relationships, evidence rules, reverse-engineering observations, and known limitations. It is intentionally more detailed than README.md.
 
-### Current engineering snapshot (1.0.12 — PR #26 merged)
+### Current engineering snapshot (1.0.13 — PR #27 merged)
 
 - Previous merged baseline: application **1.0.11**, merge commit `2cee9f8`, PR [#25](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/25); current release: application **1.0.12**, merge commit `abab7a0`, PR [#26](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/26).
 - Master DB category corpus export is implemented for Homescreen, Unit Skills, Guildhouse chirps, and Monster descriptions; see Section 10 and PR #23.
@@ -16,7 +16,7 @@ This document is the technical reference for AI agents, maintainers, researchers
 - Download and conversion are separate stages. Raw files remain on disk when conversion is unavailable or fails.
 - **Merged reliability baseline (PR #24):** bounded in-flight download futures; persistent download/conversion failure records; exact filter/profile retention; per-item two-decimal GUI progress; bounded GUI update/log retention.
 - **Merged in PR #25 (application 1.0.11):** `retry_failed()` routes download failures through the downloader, while conversion failures reuse an existing raw file and run conversion only. A missing or manifest-size-mismatched raw file falls back to CDN recovery using size-verifying `DownloadMode.SKIP`, so `SKIP_ANY` cannot accept stale non-empty data. Manual conversion retry enables the master conversion switch but respects per-type toggles. Failed and unprocessed records remain queued.
-- The current `main` application version is **1.0.12**. PR [#26](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/26) is merged at `abab7a02bcf5de65dce8151f894547b798d467e3`.
+- The current `main` application version is **1.0.13**. PR [#26](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/26) is merged at `abab7a02bcf5de65dce8151f894547b798d467e3`; PR [#27](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/27) is merged at `c4a0a9158a4152f59cffc445c138d66642236edb`.
 
 
 ---
@@ -652,6 +652,7 @@ Use this index to find the relevant historical discussion. Open the smallest rel
 | [#24](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/24) | Bounded parallel download reliability, failure persistence, AI onboarding and precise progress; application 1.0.10 |
 | [#25](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/25) | Stage-aware failed-task retry, size-verified CDN recovery, cross-platform regression tests and persistent roadmap; application 1.0.11 |
 | [#26](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/26) | Delta Update, translation corpus refresh, saved download/Delta recipes, beginner tooltips and CPU-aware conversion workers; application 1.0.12 (merged at `abab7a0`) |
+| [#27](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/27) | Complete hover guidance for Help menu commands; application 1.0.13 (merged at `c4a0a91`) |
 
 
 
@@ -851,6 +852,6 @@ User requirement: beginner hover guidance should cover every GUI function/button
 - Tk `Menu` command rows are not child widgets, so the recursive installer cannot discover them. This follow-up explicitly attaches the existing delayed tooltip helper to the Help menu and resolves the hovered command row by menu index.
 - Help menu commands now explain: Quick Guide, About, Support the Author, Project Repository, and Report an Issue.
 - A headless regression test verifies the menu-row lookup and tooltip text.
-- Application version target: **1.0.13**. Main remains **1.0.12** until PR #27 is merged.
+- **Completed and merged:** PR [#27](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/27), squash merge commit `c4a0a9158a4152f59cffc445c138d66642236edb`. Application version on `main`: **1.0.13**.
 - Files changed in this follow-up: `src/gui.py`, `tests/test_gui_settings_and_presets.py`, `src/__init__.py`, `README.md`, and this ledger.
-- CI must pass on Windows and Ubuntu before merging. After merge, the next useful tooltip audit is dynamic third-party dialogs and any future menus added to the application.
+- GitHub Actions run 815 passed on Windows and Ubuntu: compileall, UnityPy verification, GUI/assets imports, and 239 unit tests on each OS. The Help menu commands have hover explanations. Next tooltip audit: dynamic third-party dialogs and any future menus added to the application.
