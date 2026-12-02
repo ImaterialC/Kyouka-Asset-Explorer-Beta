@@ -1043,3 +1043,32 @@ The former GUI kept a large Activity/Log dock beneath the main notebook. Its tex
 - Tests now cover original-path root filtering, path normalization, wildcard behavior, fail-closed unknown paths, preset path restriction, all-target filter reset, and GUI filter-state validation. The actual CI result for the current head must be checked before considering this change verified.
 - Windows visual acceptance is required at normal, narrow, and maximized sizes. Confirm header alignment, compact Open Folder height, adaptive scrollbar show/hide, preset readability, and that Download Options are not clipped.
 - Application 1.0.19 exists on this PR branch only; `main` remains 1.0.17 until an explicit merge.
+
+## 30. Story deserializer rejects truncated positive argument payloads (PR #46 candidate; not merged)
+
+### Confirmed defect
+
+- In `src/story_deserializer.py::deserialize_story_raw()`, a positive argument length extending beyond the remaining input was handled by the same `break` used for a non-positive terminator.
+- The parser then appended the incomplete raw command and returned previously parsed commands without signalling data corruption. The Story extraction caller could therefore write a seemingly successful but incomplete JSON document rather than invoking its existing `.raw` preservation fallback.
+
+### Correction in this candidate
+
+- Keep the existing non-positive length termination behavior unchanged.
+- Raise a contextual `ValueError` when a positive argument length exceeds the remaining input, including command ID, byte offset, declared length, and remaining bytes.
+- Allow the existing `BundleFile._extract_text()` exception path to preserve the original payload in a `.raw` file and report a conversion failure.
+
+### Regression coverage
+
+- A synthetic PRINT command with a positive length exceeding the remaining bytes must raise from both `deserialize_story_raw()` and `deserialize_story()`.
+- A complete argument followed by the existing zero-length terminator still deserializes successfully.
+
+### Evidence boundary
+
+- This confirms the parser's handling of impossible positive lengths; it does not validate every command layout, speaker attribution, TAG semantics, or the correctness of parsed output against real game Story bytes.
+- No real supplied Story binary fixture has been verified by this candidate. Real-file compatibility must still be tested before changing any broader parser logic.
+
+### Validation boundary
+
+- Candidate branch: `fix/story-parser-truncated-arguments`; base: `main`.
+- Run exact-head Ubuntu and Windows CI. No application version bump, merge, or release is included.
+
