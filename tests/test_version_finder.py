@@ -56,16 +56,16 @@ class VersionFinderSessionTests(unittest.TestCase):
                     ):
                         self.assertIsNone(get_cached_version(PricoHost.JP))
                         with (
-                            patch("src.version_finder.find_version_fallback", return_value=123456),
-                            patch("src.version_finder.find_version", return_value=123456),
+                            patch("src.version_finder.find_version_fallback", return_value=10070000),
+                            patch("src.version_finder.find_version", return_value=10070000),
                         ):
                             version = get_latest_version(
                                 PricoHost.JP,
                                 on_log=lambda *_args: None,
                             )
-                    self.assertEqual(version, 123456)
+                    self.assertEqual(version, 10070000)
                     saved = json.loads(cache_path.read_text(encoding="utf-8"))
-                    self.assertEqual(saved[PricoHost.JP.value], 123456)
+                    self.assertEqual(saved[PricoHost.JP.value], 10070000)
 
     def test_parallel_probes_use_thread_local_sessions_and_close_them(self) -> None:
         created: list[_FakeSession] = []
