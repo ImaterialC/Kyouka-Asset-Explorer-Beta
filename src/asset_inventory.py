@@ -275,6 +275,14 @@ class AssetInventory:
                     "ALTER TABLE unity_object_texts_v4 RENAME TO unity_object_texts"
                 )
             connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_unity_objects_name "
+                "ON unity_objects(object_name COLLATE NOCASE)"
+            )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_unity_objects_type "
+                "ON unity_objects(object_type)"
+            )
+            connection.execute(
                 "CREATE INDEX IF NOT EXISTS idx_unity_objects_script "
                 "ON unity_objects(script_name COLLATE NOCASE)"
             )
