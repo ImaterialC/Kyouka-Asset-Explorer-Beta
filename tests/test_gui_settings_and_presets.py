@@ -14,6 +14,7 @@ from src.cli import PRESETS
 from src.gui import (
     KyoukaAssetExplorerApp,
     _preview_display_rows,
+    _delta_review_page_indices,
     describe_filter_scope,
 )
 from src.preset_resolver import PresetResolutionError
@@ -538,6 +539,60 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         app.preset_tree.selection_set.assert_called_once_with("2")
         app._on_preset_selected.assert_called_once()
         app._apply_selected_quick_preset.assert_called_once()
+
+    def test_delta_review_paginates_large_target_lists_without_truncating_counts(self) -> None:
+        targets = [
+            SimpleNamespace(
+                asset_name=f"asset_{index}.unity3d",
+                manifest_name="assetmanifest",
+                kind="asset_bundle",
+                cdn_path=f"a/asset_{index}.unity3d",
+                reason="added",
+                tags=(),
+                evidence=(),
+            )
+            for index in range(602)
+        ]
+
+        page, page_index, page_count, total = _delta_review_page_indices(
+            targets, page=1, page_size=250
+        )
+
+        self.assertEqual(page, list(range(250, 500)))
+        self.assertEqual(page_index, 1)
+        self.assertEqual(page_count, 3)
+        self.assertEqual(total, 602)
+
+    def test_delta_review_search_and_page_clamping_are_consistent(self) -> None:
+        targets = [
+            SimpleNamespace(
+                asset_name="voice_100101.awb",
+                manifest_name="soundmanifest",
+                kind="sound",
+                cdn_path="v/voice_100101.awb",
+                reason="added",
+                tags=("unit",),
+                evidence=("unit_id:100101",),
+            ),
+            SimpleNamespace(
+                asset_name="bgm_001.awb",
+                manifest_name="soundmanifest",
+                kind="sound",
+                cdn_path="b/bgm_001.awb",
+                reason="changed",
+                tags=(),
+                evidence=(),
+            ),
+        ]
+
+        page, page_index, page_count, total = _delta_review_page_indices(
+            targets, query="unit_id:100101", page=99, page_size=1
+        )
+
+        self.assertEqual(page, [0])
+        self.assertEqual(page_index, 0)
+        self.assertEqual(page_count, 1)
+        self.assertEqual(total, 1)
 
     def test_help_menu_commands_have_beginner_tooltips(self) -> None:
         app = object.__new__(KyoukaAssetExplorerApp)
