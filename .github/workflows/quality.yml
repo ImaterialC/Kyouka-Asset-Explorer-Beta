@@ -6,9 +6,11 @@ on:
       - main
       - "feature/**"
       - "fix/**"
+      - "audit/**"
   pull_request:
     branches:
       - main
+      - "fix/**"
   workflow_dispatch:
 
 jobs:

@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — AI Engineering Ledger
 
-**Ledger revision:** 1.0.20 (PR #39 release candidate; merged main remains 1.0.19 until this PR merges)  
+**Ledger revision:** 1.0.21 (PR #40 release candidate; includes PR #39 candidate 1.0.20; merged main is expected to be 1.0.20 after PR #39)  
 **Repository:** ImaterialC/Kyouka-Asset-Explorer-Beta  
 **Project type:** Python desktop + CLI application  
 **Primary data target:** Japanese Princess Connect! Re:Dive  
@@ -8,7 +8,7 @@
 
 This document is the detailed engineering reference for AI agents, maintainers, researchers, and developers who want to understand, reuse, extract, clone, or independently reimplement parts of Kyouka Asset Explorer. It records architecture, data relationships, APIs, tests, evidence rules, known behavior, and historical decisions. It is intentionally more detailed than README.md. Document ownership is split: start at AI_INDEX.md; user intent lives in PROJECT_BRIEF.md; concise feature state lives in IMPLEMENTATION_STATUS.md; current research evidence lives in RESEARCH_NOTES.md; and proposed work lives in ROADMAP.md. Do not duplicate those documents here.
 
-### Current engineering snapshot (main 1.0.19 — PR #38 merged; PR #39 is unreleased work)
+### Current engineering snapshot (main 1.0.20 after PR #39 — PR #40 release candidate 1.0.21)
 
 - Previous main application release: **1.0.13**, PR [#27](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/27), merged at `c4a0a9158a4152f59cffc445c138d66642236edb`.
 - Master DB category corpus export is implemented for Homescreen, Unit Skills, Guildhouse chirps, and Monster descriptions; see Section 10 and PR #23.
@@ -17,7 +17,7 @@ This document is the detailed engineering reference for AI agents, maintainers, 
 - Download and conversion are separate stages. Raw files remain on disk when conversion is unavailable or fails.
 - **Merged reliability baseline (PR #24):** bounded in-flight download futures; persistent download/conversion failure records; exact filter/profile retention; per-item two-decimal GUI progress; bounded GUI update/log retention.
 - **Merged in PR #25 (application 1.0.11):** `retry_failed()` routes download failures through the downloader, while conversion failures reuse an existing raw file and run conversion only. A missing or manifest-size-mismatched raw file falls back to CDN recovery using size-verifying `DownloadMode.SKIP`, so `SKIP_ANY` cannot accept stale non-empty data. Manual conversion retry enables the master conversion switch but respects per-type toggles. Failed and unprocessed records remain queued.
-- The current `main` application version is **1.0.19**, released by merged PR [#38](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/38). PR #38 is part of the shipped baseline; its UX work is not an unreleased branch-only change. PR #39 is still an open draft and must not be described as merged or released. The exact live version remains authoritative in `src/__init__.py`.
+- The merged baseline before this stack is **1.0.19**, released by PR [#38](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/38). PR #39 carries release candidate **1.0.20**; PR #40 is stacked on it and carries release candidate **1.0.21**. These are candidate versions until their respective PRs merge; do not describe either as already released. The exact live version remains authoritative in `src/__init__.py`.
 
 
 ---
@@ -115,7 +115,7 @@ Do not confuse these version values:
 - **Application version:** this release line uses 1.0.x. Every accepted merge increments the patch number by exactly one. The live version is recorded in this ledger preamble; TruthVersion is a separate game-content integer.
 - **TruthVersion:** the game's CDN content version, a separate integer used to select the correct manifest set and bundle identity. It may be auto-detected or pinned in settings.
 
-The TruthVersion cache is stored per host in versions.json. The JP finder probes the CDN and has a fallback JSON endpoint. The GUI uses the latest result when no explicit version is pinned.
+The TruthVersion cache is stored per host in versions.json. The JP finder probes the CDN and has a fallback JSON endpoint. The GUI uses the latest result when no explicit version is pinned. Cache reads accept only a JSON object of positive integer versions; malformed roots/entries are ignored, and updates are lock-protected and atomically replaced.
 
 ### Splash lifecycle
 
@@ -645,10 +645,10 @@ This makes a clone auditable and lets researchers re-evaluate claims when the DB
 
 ## 15. Versioning, contribution, and licensing
 
-- The application version follows 1.0.x for this development line. **Every merged PR increments the patch number by exactly one, including documentation-only and research-only PRs.** A PR that is closed without merging consumes no version number.
-- Calculate the next patch from the latest merged main version immediately before promoting a PR to its final merge candidate. Update `src/__init__.py`, the README version header, and this ledger preamble in the same PR. Do not reserve the same version on parallel PRs, do not skip numbers, and do not let an older branch overwrite a newer main version.
-- Merge PRs sequentially. After each merge, the next PR must be synchronized/rebased onto the updated main, its version incremented by exactly one, and its exact-head CI rerun. If merge order changes, recalculate the candidate version from live main instead of following stale planned numbers.
-- Example: main 1.0.19 → first merged PR 1.0.20 → next merged PR 1.0.21 → next merged PR 1.0.22. TruthVersion is independent from application version.
+- The application version follows 1.0.x for this development line. **Every merged PR increments the patch number by exactly one, including documentation-only and research-only PRs.** A PR closed without merging consumes no version number.
+- Calculate the next patch from the latest merged main version immediately before promoting a PR to its final merge candidate. Update `src/__init__.py`, the README version header, and this ledger preamble in the same PR. Never reserve the same version on parallel PRs, skip numbers, or let an older branch overwrite a newer main version.
+- Merge PRs sequentially. After each merge, synchronize/rebase the next PR onto updated main, calculate its next patch again, and rerun exact-head CI. If merge order changes, recalculate from live main instead of using stale planned numbers.
+- Example: main 1.0.19 → PR #39 merges as 1.0.20 → PR #40 merges as 1.0.21 → next merged PR becomes 1.0.22. TruthVersion is independent from application version.
 - TruthVersion is independent from application version.
 - Keep README short and human-readable; put detailed module maps, findings, and AI reuse notes here.
 - Add tests and update the ledger when capabilities or meaningful reverse-engineering facts change.
@@ -1081,7 +1081,59 @@ The former GUI kept a large Activity/Log dock beneath the main notebook. Its tex
 ### Validation boundary
 
 - The candidate contains regression tests for multi-root filtering, manifest root mapping, exact target root preservation, media-manifest raw-path retention, and bounded Delta review pagination/search. The Delta exact-target profile contract is covered at both the Dataminer API boundary and the GUI-to-Dataminer handoff; the Metadata API's omitted-profile default remains covered as `ALL`.
-- CI has not been confirmed for the exact latest candidate commit at the time this section was added.
+- GitHub Actions run [#46928412342](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46928412342) passed on Ubuntu and Windows for corrected PR #39 head `de3d3c80884b2e2c589ba504d2311d6950553db0` (Python 3.12, UnityPy import, compileall, GUI import, full unittest suite). Manual Windows GUI acceptance is still required.
 - Manual Windows GUI acceptance remains required for all three manifest types, exact target handoff, large-manifest paging/search, Delta review paging/selection/cancellation, and Help layout.
 - PR #39 is not merged. No application version change or release decision is included.
+
+## 28. Reliability, original-path, and output-containment audit (PR #40 candidate; stacked on PR #39)
+
+**Audit branch:** `audit/reliability-path-safety`  
+**Base branch:** `fix/manifest-delta-help-ux` (PR #39 candidate)  
+**Audit base commit:** `de3d3c80884b2e2c589ba504d2311d6950553db0` (corrected PR #39 head)  
+**Main baseline inspected:** `70476bd7304d1393ac38a40ee9f61de09aba31ac` (PR #38 merge)  
+**Application version:** remains 1.0.19; this audit does not bump it.
+
+### Confirmed defects corrected in this candidate
+
+1. **Delta audio/video source identity used the local storage path.** PR #39 preserves `SoundFile.raw_path` / `MovieFile.raw_path`, but `build_manifest_targets()` still read `_path` for sound/movie. That field contains the added local `awb/` or `usm/` directory. Delta identity and review labels could therefore expose a local storage path as if it were the original CDN path. The candidate now prefers `raw_path` for every manifest item and retains the prior `_path` fallback for older/synthetic objects. `local_path` remains unchanged for the download resolver.
+
+2. **Master DB update could replace a file while a cached read-only SQLite connection remained open.** The GUI update task called `ensure_latest()` before clearing the process-wide `Dataminer._mdb` cache. The success callback closed it only after the replacement attempt. This ordering is unsafe on Windows, where open handles can prevent atomic replacement. The candidate closes the shared database cache immediately before `ensure_latest()`; CLI and Delta update paths already reset that cache before their own update attempts.
+
+3. **Untrusted manifest/container paths were joined to the output root without containment validation.** CDN paths feed AssetBundle/SoundFile/MovieFile destinations, and Unity object `container` metadata feeds extracted output paths. A parent-traversal, absolute, drive-qualified, or symlink-escaping path could resolve outside the configured output folder. The candidate adds `src/path_safety.py` and applies it to all CDN-backed manifest file destinations and Unity container-derived object destinations. Explicit `from_local()` / local converter overrides remain intentionally unrestricted because the user selected those input files directly.
+
+4. **Default output and runtime state were not fully ignored by Git.** With the default output directory at the application root, downloaded CDN folders and persistent failure/preset/Delta state could appear as untracked repository files. The candidate ignores root `a/`, `v/`, `b/`, `s/`, `m/`, the failure/preset/Delta state files, and transient `.part` / `.tmp` artifacts. Translation exports are not blanket-ignored so a user may deliberately version their own outputs.
+
+5. **TruthVersion probes shared one HTTP session between worker threads.** `find_version()` mapped up to 30 concurrent probes across ten workers while each probe reused the same mutable `requests.Session`. The candidate now creates one session per worker thread and closes every created session after the pool exits.
+
+6. **Master DB update failure handler was unreachable.** `_start_master_db_update()` defined `_error()` but did not pass it to `_run_in_background()`. The candidate now connects `on_error=_error`; a failure-path regression test forces `ensure_latest()` to raise and verifies cache cleanup, status refresh, and error reporting.
+
+### Regression coverage added
+
+- Delta tests assert that sound/movie targets retain their original CDN path while their separate local path still contains the storage-only `awb/` or `usm/` segment.
+- Path safety tests cover safe relative paths, parent traversal, absolute POSIX paths, Windows drive paths, UNC paths, symlink escape where supported, all three CDN file classes, deliberate local-file overrides, and Unity container traversal.
+- GUI tests assert that the cached SQLite connection is closed before the updater's replacement stage and that a forced updater failure reaches the custom error handler and restores cache/status state.
+- A TruthVersion probe test asserts that multiple worker-local sessions are created for concurrent probes and all are closed.
+
+### Dead-script / compatibility audit
+
+No executable Python script in the inspected launch/runtime set was proven dead, so none was deleted:
+
+- `priconne_asset_extractor.py` is the primary dispatcher referenced by the README and launchers.
+- `kyouka_asset_explorer.py` is the branded wrapper used in the README/manual launch.
+- `pae_gui.py` is retained as a legacy GUI compatibility entry point documented in the architecture map.
+- `example.py` documents and exercises the legacy `Dataminer` API; `RuntimeSettings.for_legacy_api()` still supports that path.
+- `src/story_deserializer.py` is imported by `src/files/bundle_file.py` and handles storydata extraction.
+- `.github/scripts/build_gemini_index.py` is called by `.github/workflows/backup-to-gdrive.yml`.
+- `run_gui.bat`, `run_cli.bat`, and `run_gui.sh` are documented launcher entry points.
+
+The audit intentionally does not equate “not a direct entry point” with dead code. No production module was removed solely because it appears old or has no obvious direct launcher.
+
+### Remaining limitations and manual review
+
+- Output-path checks resolve existing symlinks and reject traversal before returning a destination. They are not a defence against a hostile local process racing to replace a directory with a symlink between validation and the later file write (TOCTOU).
+- Filename-only Inspect Manifest handoff still blocks duplicate basenames; selecting a full CDN path end-to-end is a separate feature, not silently introduced here.
+- Sound/movie raw download retry records continue to preserve the local storage path required by the existing retry constructor; do not replace that queue field with the remote CDN path without introducing a separate explicit local-path field and migration.
+- Startup status currently treats the presence of `master.db` as sufficient to enable Metadata controls. Full SQLite/schema validation is performed when the user runs the header database check/update; an invalid pre-existing file can therefore leave Metadata controls temporarily enabled until the first query fails. A future fix should validate in a background task and expose a distinct Checking/Invalid state without blocking Tk.
+- Run the exact PR #40 head CI on Ubuntu and Windows. Manual Windows validation remains necessary for asset/audio/movie Manifest handoff, nested Unity extraction destinations, Delta review, and Master DB replacement while Metadata has been used earlier in the session.
+- PR #40 is stacked on PR #39 and is not merged into main. No application version bump, release, or merge is included.
 
