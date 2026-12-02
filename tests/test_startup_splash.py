@@ -1,16 +1,23 @@
 from __future__ import annotations
 
+import subprocess
+import sys
 import threading
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import assets.splash as splash_mod
+from src import __version__
+from src.cli import _build_arg_parser
 from src.gui import (
     KyoukaAssetExplorerApp,
     SPLASH_STARTUP_TIMEOUT_SECONDS,
     _should_dismiss_startup_splash,
 )
-from src import __version__
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 class FakeValue:
@@ -22,6 +29,86 @@ class FakeValue:
 
     def set(self, value) -> None:
         self.value = value
+
+
+class _FakeTk:
+    def dooneevent(self, _flags: int) -> int:
+        return 0
+
+
+class _FakeToplevel:
+    def __init__(self, _parent) -> None:
+        self.tk = _FakeTk()
+        self.destroyed = False
+        self.geometry_value = ""
+
+    def overrideredirect(self, _flag: bool) -> None:
+        pass
+
+    def attributes(self, *_args) -> None:
+        pass
+
+    def winfo_screenwidth(self) -> int:
+        return 1920
+
+    def winfo_screenheight(self) -> int:
+        return 1080
+
+    def geometry(self, value: str) -> None:
+        self.geometry_value = value
+
+    def winfo_exists(self) -> bool:
+        return not self.destroyed
+
+    def update_idletasks(self) -> None:
+        pass
+
+    def destroy(self) -> None:
+        self.destroyed = True
+
+
+class _FakeCanvas:
+    def __init__(self, _master, **kwargs) -> None:
+        self.kwargs = kwargs
+        self.texts: list[tuple[tuple[float, float], dict]] = []
+        self.rectangles: list[tuple[tuple[float, float, float, float], dict]] = []
+        self.lines: list[tuple[tuple[float, float, float, float], dict]] = []
+        self.items: dict[int, dict] = {}
+        self._next_id = 1
+
+    def pack(self, **_kwargs) -> None:
+        pass
+
+    def create_image(self, *_args, **_kwargs) -> int:
+        item_id = self._next_id
+        self._next_id += 1
+        return item_id
+
+    def create_rectangle(self, x0, y0, x1, y1, **kwargs) -> int:
+        item_id = self._next_id
+        self._next_id += 1
+        self.rectangles.append(((x0, y0, x1, y1), kwargs))
+        self.items[item_id] = {"coords": (x0, y0, x1, y1), **kwargs}
+        return item_id
+
+    def create_line(self, x0, y0, x1, y1, **kwargs) -> int:
+        item_id = self._next_id
+        self._next_id += 1
+        self.lines.append(((x0, y0, x1, y1), kwargs))
+        return item_id
+
+    def create_text(self, x, y, **kwargs) -> int:
+        item_id = self._next_id
+        self._next_id += 1
+        self.texts.append(((x, y), kwargs))
+        self.items[item_id] = dict(kwargs)
+        return item_id
+
+    def itemconfigure(self, item_id: int, **kwargs) -> None:
+        self.items.setdefault(item_id, {}).update(kwargs)
+
+    def coords(self, item_id: int, *coords) -> None:
+        self.items.setdefault(item_id, {})["coords"] = coords
 
 
 class StartupSplashTests(unittest.TestCase):
@@ -77,6 +164,65 @@ class StartupSplashTests(unittest.TestCase):
 
     def test_pinned_application_version_is_displayed_by_splash_caller(self) -> None:
         self.assertRegex(__version__, r"^1\.0\.\d+$")
+        self.assertEqual(splash_mod._load_app_version(), __version__)
+
+    def test_splash_layout_matches_misora_compact_branding_and_creator_credit(self) -> None:
+        self.assertEqual(splash_mod.BAR_HEIGHT, 96)
+        with (
+            patch.object(splash_mod.tk, "Toplevel", _FakeToplevel),
+            patch.object(splash_mod.tk, "Canvas", _FakeCanvas),
+            patch.object(splash_mod.KyoukaSplashScreen, "_load_artwork", lambda self: None),
+        ):
+            splash = splash_mod.KyoukaSplashScreen(parent=object())
+            try:
+                canvas = splash._canvas
+                bar_coords, _bar_kw = canvas.rectangles[0]
+                self.assertEqual(bar_coords, (0, splash_mod.HEIGHT - 96, splash_mod.WIDTH, splash_mod.HEIGHT))
+
+                rendered_texts = [kw.get("text", "") for _pos, kw in canvas.texts]
+                joined = "\n".join(rendered_texts)
+                self.assertIn("PriconneRe:TL", joined)
+                self.assertIn("Kyouka: Asset Explorer", joined)
+                self.assertIn(f"Created by Cornelia · v{__version__}", joined)
+                self.assertNotIn("vunknown", joined)
+
+                splash.set_status("Checking TruthVersion...", 0.5)
+                self.assertEqual(
+                    canvas.items[splash._status_id]["text"],
+                    "Checking TruthVersion...",
+                )
+            finally:
+                splash.close()
+
+    def test_cli_arg_parser_reports_live_version_not_stale_hardcoded_string(self) -> None:
+        parser = _build_arg_parser()
+        self.assertIn(f"v{__version__}", parser.description or "")
+        self.assertIn("PriconneRe:TL", parser.description or "")
+        self.assertNotIn("1.0.7", parser.description or "")
+
+    def test_launchers_avoid_stale_versions_and_eager_unitypy_import_probes(self) -> None:
+        for name in ("run_gui.bat", "run_cli.bat", "run_gui.sh"):
+            content = (REPO_ROOT / name).read_text(encoding="utf-8")
+            with self.subTest(launcher=name):
+                self.assertNotIn("1.0.7", content)
+                self.assertIn("find_spec", content)
+                self.assertNotIn('import requests, UnityPy', content)
+
+    def test_startup_imports_do_not_eagerly_load_unitypy(self) -> None:
+        code = (
+            "import sys; "
+            "import src.config; "
+            "import src.asset_bundle; "
+            "assert 'UnityPy' not in sys.modules, 'UnityPy was imported eagerly at startup'"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", code],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr or proc.stdout)
 
 
 if __name__ == "__main__":
