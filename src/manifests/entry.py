@@ -45,9 +45,9 @@ def parse_manifest_entry(row: str) -> ManifestEntry | None:
         raise ValueError(f"Manifest row has an empty CDN pool token: {line!r}")
 
     content_md5 = content_md5.casefold()
-    if content_md5 and not _MD5_RE.fullmatch(content_md5):
+    if not _MD5_RE.fullmatch(content_md5):
         raise ValueError(
-            f"Manifest row for {raw_path!r} has an invalid content MD5: {content_md5!r}"
+            f"Manifest row for {raw_path!r} must contain a valid 32-character content MD5; got {content_md5!r}"
         )
 
     try:
