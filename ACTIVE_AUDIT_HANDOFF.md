@@ -1,15 +1,41 @@
 # Active Maintainer Audit — Recovery Handoff
 
-> **LATEST LIVE OVERRIDE — checked 2026-12-03 after PR #45 merge.** This block supersedes older status statements below.
+
+> **LATEST LIVE OVERRIDE — verified 2026-12-03 after PR #41 merge.**
 >
-> - `main` is `72837af0b7c8d8d2f160912ac7b8cb29a3a15597`, application version **1.0.22**. PR #39 merged as 1.0.20, PR #40 as 1.0.21, and PR #45 as 1.0.22 (merge commit `72837af0b7c8d8d2f160912ac7b8cb29a3a15597`).
-> - PR #56 (`fix/spine-animation-count-overflow`) is being synchronized onto current main. Its previous head `e7e2d1851cbdce7daf6bfc7aae7bc82b99c8a7f2` passed Ubuntu/Windows CI (296 tests each); the new synced head needs fresh CI. It hardens the target game's 0–255 animation count and malformed count varints.
-> - PR #56 remains Draft pending exact-head CI and a representative real CYSP extraction/opening of the generated .skel in the target runtime/viewer. No patch number is reserved while Draft; if it is the next merge while main remains 1.0.22, it will become 1.0.23.
-> - PR #55 remains Draft on main at head `a57a4b40f2e11d8fcc9343925dba68730c2763d5`; CI passed Ubuntu/Windows (313 tests each). Manual large AssetBundle profiling and Windows extraction/corrupt-object checks remain.
-> - PR #57 remains Draft on PR #55 at head `5e9c75ad3d66536adb0d73f61d7c18bcec4e67f7`; its combined code/test head `17d33eeeb24b426f8f5ffe5d6e7f6499df1ebffa` passed Ubuntu/Windows (318 tests each). Manual Windows GUI/CLI path acceptance remains.
-> - PR #49 remains Draft because arbitrary HTTPS redirects can still reach private/loopback destinations and no absolute transfer cap exists when size is undeclared.
-> - PR #41–#54 were mostly created against earlier main revisions; synchronize and run exact-head CI before promoting any.
-> - Per-merged-PR patch rule remains: next merge increments from 1.0.22 to 1.0.23, recalculated immediately before the merge.
+> - `main` is `823df3dd3caf36de920c3f6744131c1e2632a982`, application version **1.0.23**. PR #39/#40/#45/#41 merged sequentially as 1.0.20/1.0.21/1.0.22/1.0.23.
+> - PR #56 (`fix/spine-animation-count-overflow`) is being synchronized directly to current main. It retains PR #45's instance-scoped base cache plus checked animation-count encoding and malformed CYSP varint validation. Fresh exact-head CI is mandatory.
+> - PR #56 remains Draft: no representative real game CYSP file has been used to verify successful extraction and the generated .skel in the target viewer/runtime.
+> - PR #55 is synchronized to main at head `24eaf8bcaf889e465a41f4589d2c1514bfe1675a`; exact-head push and pull_request Ubuntu/Windows CI passed 318 tests per platform. Manual large AssetBundle profiling and Windows extraction/corrupted-object checks remain.
+> - PR #57 is synchronized onto PR #55 at head `fe1927697c4922977ffc514b88d9d4bf4fa2abb4`; exact-head CI is currently running. It retains lazy reads and adds Windows path component validation; manual Windows GUI/CLI acceptance remains.
+> - Main is 1.0.23. The next merged PR must bump to **1.0.24** if main remains unchanged. Do not reserve versions while Draft.
+> - PR #49 remains Draft because arbitrary HTTPS redirects can still reach private/loopback destinations and no absolute size cap exists when size is undeclared.
+
+
+
+> **LATEST LIVE OVERRIDE — checked 2026-12-03.**
+>
+> - `main` is `72837af0b7c8d8d2f160912ac7b8cb29a3a15597`, application version **1.0.22**. PR #39/#40/#45 merged sequentially as 1.0.20/1.0.21/1.0.22.
+> - PR #41 (`fix/preset-cdn-path-persistence`) is synchronized to current main with merge commit `5021c875de2ca78577ec9b1e47fbe18f066f6fde`, and now carries app version candidate **1.0.23**. The code includes a GUI save→JSON reload→apply regression test. Previous code/test head `d1cf9dd` passed 314 tests on Ubuntu and Windows; rerun exact-head CI after the version/docs update before merging.
+> - PR #55 head `5bd2593ecf4b976919cd41c404f7f7b29f07c644` is 20 ahead/0 behind main, and exact-head push CI passed Ubuntu/Windows. Manual large AssetBundle profiling and Windows extraction/corruption checks remain.
+> - PR #57 is synchronized onto PR #55 head `5bd2593ecf4b976919cd41c404f7f7b29f07c644`; current head is `310b51e83659409db3033383131f6842cea3a3c1` and CI is being checked. It preserves #55 lazy reads and adds Windows output-path component validation.
+> - PR #56 head `6631b367dfba2e0aa061e4d3371392e2e7113984` is based on main, CI passed Ubuntu/Windows, but real game CYSP and generated .skel acceptance remain.
+> - Main is 1.0.22. Next merge must use 1.0.23 if main remains unchanged; do not reserve a version while Draft.
+> - PR #49 remains Draft because arbitrary HTTPS redirects can still reach private/loopback destinations and no hard transfer cap exists when size is undeclared.
+
+
+> **LATEST LIVE OVERRIDE — checked 2026-12-03 after PR #39/#40 merge.** This block supersedes older status statements below.
+>
+> - `main` is `12cc07023ebc8867fabcbff8516402825ede9b0e`, application version **1.0.21**.
+> - PR #39 merged as 1.0.20 at `6dbc298acee77b8fc0b3b03d3ca80d512ac05fc4`; PR #40 merged as 1.0.21 at `12cc07023ebc8867fabcbff8516402825ede9b0e`.
+> - PR #45 (`fix/spine-base-cache-scope`) is synchronized to current main as release candidate **1.0.22**, head `9eef593f168384cb81232de54dd1f617cfb74d1e`. Compare is 2 ahead / 0 behind. Exact-head push and pull_request CI passed Ubuntu/Windows (310 tests each; run #46961983302).
+> - PR #56 remains stacked on PR #45's prior head `94c0f637` and must be synchronized after #45 merges. Its CYSP count/varint guard passed 296 tests on Ubuntu and Windows on its previous exact head, but a real game CYSP set and generated .skel runtime/viewer validation remain required.
+> - PR #55 is synchronized to main at head `a57a4b40f2e11d8fcc9343925dba68730c2763d5`; push and pull_request CI both passed Ubuntu/Windows (313 tests each). Keep Draft until large real AssetBundle profiling and manual Windows extraction/corrupted-object checks.
+> - PR #57 is synchronized onto PR #55 at head `5e9c75ad3d66536adb0d73f61d7c18bcec4e67f7`; its combined code/test head `17d33eeeb24b426f8f5ffe5d6e7f6499df1ebffa` passed Ubuntu and Windows (318 tests each). A docs-only follow-up head is being revalidated. Manual Windows GUI/CLI path checks remain required.
+> - PR #49 remains Draft: it blocks HTTPS downgrade and declared-size overruns, but still allows redirects to private/loopback HTTPS destinations and has no absolute cap where no positive size is declared.
+> - PR #41–#54 were mostly created on the old main baseline; synchronize and retest each before promotion. Do not assume old CI validates a merge candidate.
+> - Per-PR patch policy remains active: next merge is 1.0.22 only while main remains 1.0.21. Recalculate immediately before merge.
+
 
 > **LIVE OVERRIDE — checked 2026-12-03 after PR #39 merge. This section supersedes older status statements below.** Re-query GitHub before any later merge because branch heads and CI can move.
 
@@ -37,14 +63,6 @@
 **Repository:** `ImaterialC/Kyouka-Asset-Explorer-Beta`  
 **Scope:** Independent verification of Gemini, Grox, Perplexity, and Qwen reports plus GPT's PRs; corrective implementation and recovery handoff across PRs #39–#57.  
 **Authority:** Current source, tests, GitHub PR heads, and exact-head CI. This document is a navigation and continuation record, not a substitute for source inspection.
-
-## PR #56 synchronization details
-
-- Old PR #56 head: `e7e2d1851cbdce7daf6bfc7aae7bc82b99c8a7f2`; old base was PR #45 branch `94c0f637e3f7bc833d7cef969176cde4534d9405`.
-- New base is current main `72837af0b7c8d8d2f160912ac7b8cb29a3a15597` after PR #45 merged. The synchronized tree preserves the per-instance default-base cache fix and reapplies PR #56's checked count/varint parsing.
-- `src/__init__.py` remains 1.0.22 and README is updated to reflect PR #45 as merged. No PR #56 patch version is reserved while it remains Draft.
-- After the sync commit, retarget PR #56 to main, compare for 0 behind, and require fresh exact-head Ubuntu/Windows CI before considering merge.
-- Manual acceptance still requires a real game CYSP sample and opening the generated .skel in the target viewer/runtime.
 
 ## 1. Mandatory restart instructions
 
