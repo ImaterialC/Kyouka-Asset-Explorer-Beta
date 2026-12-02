@@ -27,6 +27,7 @@
 | "How do I run/use the app?" | `README.md` | `AGENTS.md` for development rules |
 | "How do I diagnose a local Unity sample?" | `README.md` → Parser Validation Lab CLI flags | `IMPLEMENTATION_STATUS.md`, `LEDGER.md` Section 23, `src/parser_lab.py`, and `tests/test_parser_lab.py`; CDB is currently unsupported |
 | "How do I start an AI session in a client without repository instructions?" | `AI_BOOTSTRAP.md` | Follow its prompt; do not paste the whole ledger |
+| "How do I continue the active maintainer audit or recover interrupted implementation work?" | `ACTIVE_AUDIT_HANDOFF.md` | Recheck the live PR heads and CI; the handoff is a recovery map, not proof that pending work is complete |
 
 ## Document ownership and authority
 
