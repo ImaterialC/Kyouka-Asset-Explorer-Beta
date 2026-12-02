@@ -49,6 +49,8 @@ class ManifestEntryTests(unittest.TestCase):
     def test_rejects_invalid_content_md5_and_size(self) -> None:
         with self.assertRaisesRegex(ValueError, "invalid content MD5"):
             parse_manifest_entry("a/file,not-md5,0123456789abcdef,1,10,")
+        with self.assertRaisesRegex(ValueError, "valid 32-character content MD5"):
+            parse_manifest_entry("a/file,,0123456789abcdef,1,10,")
         with self.assertRaisesRegex(ValueError, "invalid size"):
             parse_manifest_entry(f"a/file,{'c' * 32},0123456789abcdef,1,NaN,")
 
