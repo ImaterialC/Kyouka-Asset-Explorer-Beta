@@ -5,7 +5,7 @@
 ## Current live repository and PR snapshot
 
 - `main` is still `70476bd7304d1393ac38a40ee9f61de09aba31ac` (PR #38 merge), and `src/__init__.py` reports **1.0.19**.
-- No PR #39–#56 is merged. All are currently open Drafts.
+- No PR #39–#57 is merged. All are currently open Drafts.
 - PR #39: `fix/manifest-delta-help-ux`, head `e9155e4b02c66d374ec4f62b155bf9e5f9ea7a83`, base `main`; candidate version **1.0.20**.
 - PR #40: `audit/reliability-path-safety`, head `8c49083b31ae1d270cf98d3f64895bbbbb4d80ed`, base PR #39 head `e9155e4b02c66d374ec4f62b155bf9e5f9ea7a83`; candidate version **1.0.21**.
 - PR #41–#54 are parallel branches still based on the current main SHA `70476bd7304d1393ac38a40ee9f61de09aba31ac`. Their live heads are:
@@ -23,7 +23,8 @@
   - #52 `fb4fe30e314d73ef4c2113fba6095468fbd9264d`
   - #53 `6741974d0ea80956fff8507e2024b492b58de585`
   - #54 `bf1dfba82bc961ab239039edd7e46e231b45ef96`
-- PR #55: `fix/lazy-unity-object-metadata`, base PR #40 head `8c49083b31ae1d270cf98d3f64895bbbbb4d80ed`; Draft, no version reserved. The code correction for its lazy-path safety test is commit `0e3ea6633212f8b3f9e1b57ca84baef6aa88b3cc`. Re-query its live head before any promotion; it inherits PR #40's candidate source version.
+- PR #55: `fix/lazy-unity-object-metadata`, base PR #40 head `8c49083b31ae1d270cf98d3f64895bbbbb4d80ed`; Draft, no version reserved. The lazy-path safety test correction is commit `0e3ea6633212f8b3f9e1b57ca84baef6aa88b3cc`; the code/test state subsequently passed Ubuntu and Windows CI. Re-query live head before promotion; it inherits PR #40's candidate source version.
+- PR #57: `fix/windows-output-path-safety`, base PR #55 branch head `0fd940f7fb5dcd16bbc28ae8d58604a5a11cc695`; Draft, no version reserved. It rejects Windows-invalid and reserved-device path components in the shared output resolver.
 
 ### PR #55 CI failure and correction
 
@@ -33,26 +34,23 @@
 - The `0e3ea663` path-test correction is included in the branch. Push workflow [#46952381588](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46952381588) for code/test state `97c8c8c` passed on Ubuntu and Windows, with 313 tests on each platform. Later handoff-only updates do not alter production/test code; re-query the live branch before promotion.
 - Still required before merge: profile a representative large game AssetBundle, verify UnityPy container-index/peek-name behavior across supported versions (retain fallback), and manually confirm extraction paths and corrupted-object handling.
 
-### PR #56 — Reject CYSP animation count overflow
-
-- PR: https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/56
-- Branch: `fix/spine-animation-count-overflow`, current head `cade8e51d886c8903bf550bbc37423beb410b63e`.
-- Base: PR #45 branch `fix/spine-base-cache-scope`, current base head `94c0f637e3f7bc833d7cef969176cde4534d9405`; this is a three-commit stack and is Draft/unmerged.
-- Evidence: the [Princess Connect CYSP-to-Skel Q&A, Section 05](https://github.com/IZH318/Priconne_cysp_To_skel/blob/main/Priconne%20cysp%20To%20skel%20QNA.md) documents a one-byte animation allocation range of 0–255 and warns that combined groups above 255 fail, while acknowledging that the exact >255 runtime behavior was not fully characterized.
-- The code previously masked the total with `& 0xFF`, silently wrapping 256 to 0. The PR replaces that with a shared checked encoder at both base and final combined-count write sites.
-- Tests cover base 255/256 and combined base+class+unit 255/256. They are synthetic layout fixtures; no real game CYSP sample was available.
-- No exact-head Actions workflow run has surfaced yet. The quality workflow's pull_request trigger is scoped to base branch `main`; because #56 is intentionally stacked on #45, wait until #45 is merged/retarget #56 to main before relying on pull_request CI. Check push Actions as well.
-- Before merge, validate a real CYSP set and open the generated .skel with the target game/runtime. Do not replace this game-specific field with a generic Spine varint without sample evidence.
-
 ### PR #56 — Harden CYSP animation count parsing and bounds
 
 - PR: https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/56
-- Branch `fix/spine-animation-count-overflow`, verified head `e7e2d1851cbdce7daf6bfc7aae7bc82b99c8a7f2`; base PR #45 branch `fix/spine-base-cache-scope`, base head `94c0f637e3f7bc833d7cef969176cde4534d9405`. Draft, mergeable, and three commits ahead of its base at last compare.
+- Branch `fix/spine-animation-count-overflow`, head `e7e2d1851cbdce7daf6bfc7aae7bc82b99c8a7f2`; base PR #45 branch `fix/spine-base-cache-scope`, head `94c0f637e3f7bc833d7cef969176cde4534d9405`. Draft, mergeable, and stacked.
 - Evidence: the [Princess Connect CYSP-to-Skel Q&A, Section 05](https://github.com/IZH318/Priconne_cysp_To_skel/blob/main/Priconne%20cysp%20To%20skel%20QNA.md) documents a one-byte 0–255 animation allocation limit and warns that groups above 255 fail, while noting that exact behavior beyond the boundary was not fully characterized.
-- Both former `& 0xFF` write sites are replaced with checked encoding. The count reader now rejects truncated varints, a continuation bit on byte five, 32-bit overflow, and decoded negative counts; malformed file-level errors identify the .cysp filename.
-- Nine new test methods/coverage paths in `tests/test_cysp2skel.py` cover 255/256 base and combined counts plus malformed headers. These are synthetic fixtures, not actual client assets.
-- Exact-head push workflow [#46953141505](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46953141505) for `e7e2d185` passed on Ubuntu and Windows; each job ran 296 tests. The PR remains stacked on #45, so keep it Draft until #45 merges, the branch is synchronized to `main`, and CI is rerun on the resulting merge candidate.
-- Manual acceptance still requires a representative real CYSP set and opening the generated .skel in the target viewer/runtime. No patch version is reserved while Draft.
+- Both former `& 0xFF` write sites are replaced with checked encoding. The count reader rejects truncated varints, a continuation bit on byte five, 32-bit overflow, and decoded negative counts; malformed file-level errors identify the .cysp filename.
+- Tests cover base and combined counts at 255/256, malformed/truncated/overlong varints, negative counts, and source-file diagnostics.
+- Exact-head push workflow [#46953141505](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46953141505) passed on Ubuntu and Windows; each job ran 296 tests. Keep Draft until #45 is merged, the branch is synchronized to main, CI reruns, and generated output from a real game CYSP set opens in the target viewer/runtime.
+
+### PR #57 — Reject Windows-invalid output path components
+
+- PR: https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/57
+- Branch `fix/windows-output-path-safety`, current code/test head before this handoff update `717bdc7b366fcd24c1441f7147e66ec3ed2d8103`; base PR #55 branch `fix/lazy-unity-object-metadata`, head `0fd940f7fb5dcd16bbc28ae8d58604a5a11cc695`. Draft; mergeability needs rechecking after the handoff commit.
+- The shared resolver previously checked containment but did not reject Win32 reserved device basenames, ADS colons, invalid filename characters/control characters, or trailing dot/space components. It also stripped the entire input path, potentially changing a distinct raw name instead of rejecting it.
+- The candidate validates every path component; rejects reserved device stems (including COM/LPT 1–9 and superscript ¹/²/³ plus CONIN$/CONOUT$), trailing ASCII space/period, Windows-invalid characters, and ADS syntax; and preserves safe names without rewriting.
+- Tests cover reserved names in file and directory positions, extensions/superscript variants, invalid characters/control chars, ADS, trailing dot/space, and safe near-matches/hidden files. Existing containment and local-override tests remain.
+- The branch is intentionally stacked on PR #55. No exact-head Actions run has been checked yet for this candidate; the push workflow should validate it on Ubuntu and Windows. Keep Draft until exact-head CI and representative GUI/CLI checks pass.
 
 ### Patch-version policy
 
@@ -64,7 +62,7 @@
 
 **Last updated:** 2026-12-03  
 **Repository:** `ImaterialC/Kyouka-Asset-Explorer-Beta`  
-**Scope:** Independent verification of Gemini, Grox, Perplexity, and Qwen reports plus GPT's PRs; corrective implementation and recovery handoff across PRs #39–#56.  
+**Scope:** Independent verification of Gemini, Grox, Perplexity, and Qwen reports plus GPT's PRs; corrective implementation and recovery handoff across PRs #39–#57.  
 **Authority:** Current source, tests, GitHub PR heads, and exact-head CI. This document is a navigation and continuation record, not a substitute for source inspection.
 
 ## 1. Mandatory restart instructions
