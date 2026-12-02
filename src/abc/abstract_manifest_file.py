@@ -57,6 +57,7 @@ class AbstractManifestFile(
                 self.url,
                 self.path,
                 expected_size=self.size,
+                expected_md5=str(getattr(self, "content_md5", "") or ""),
                 mode=mode,
                 quiet=quiet,
             )
