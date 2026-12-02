@@ -507,7 +507,7 @@ Regression coverage: `tests/test_translation_export_formats.py` checks CSV/TSV r
 - **src/cysp2skel.py** builds a Spine skeleton buffer/file using CYSP data and Master DB Unit mappings/dependencies.
 - **src/glossary.py** explains Cygames asset prefixes/codenames and decodes common Story ID / Unit ID conventions.
 - **src/files/bundle_file.py** represents supported objects inside a Unity bundle and handles story/TextAsset/image extraction.
-- **src/files/sound_file.py** and **src/files/movie_file.py** wrap raw audio/video targets and optional conversion.
+- **src/files/sound_file.py** and **src/files/movie_file.py** wrap raw audio/video targets and optional conversion. AWB subsongs must retain distinct WAV outputs: vgmstream's `name;1`, `name;2`, ... map to `name.wav`, `name_1.wav`, ...; stripping the semicolon suffix from every track silently overwrites audio.
 - Optional converter binaries are external dependencies and must be detected/configured, not assumed to exist.
 
 ---
