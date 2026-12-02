@@ -181,6 +181,29 @@ Relevant source files:
 
 If code from LibConeshell is reused, preserve its MIT copyright/license notice. Do not assume the current CDB's VFS header is V2 or V3 until the actual first bytes and layout are inspected.
 
+### Recent JP client/tool implementation cross-check — commit 2026-11-29
+
+A recent public project, [`cc004/PCRCalculator`](https://github.com/cc004/PCRCalculator), has latest inspected commit [`8dfb8221512fc6a6101b57940ffa2905c134962b`](https://github.com/cc004/PCRCalculator/commit/8dfb8221512fc6a6101b57940ffa2905c134962b), committed 2026-11-29.
+
+Two distinct source observations are relevant:
+
+1. Its JP `Assets/Scrips/AssetManager.cs` builds the JP manifest URL under `/Jpn/AssetBundles/Windows/`, resolves `a/masterdata_master_0003.cdb`, constructs `ConeshellV3.FromTally(Guid.Empty, tally)`, then calls `DecryptVfs(encrypted)`. Its pool download pattern is `/dl/pool/{class}/{hash-prefix}/{hash}`.
+2. Its decompiled `Assets/Scrips/Elements/MasterDataManager.cs` defines `CDB_ASSET_NAME = "a/masterdata_master_0003.cdb"` and shows the original game path calling `OpenCustomVFS("manifest/master.mdb", ... LoadFileToBytes(CDB_ASSET_NAME))`.
+
+The first is concrete evidence that a JP client-side tool recently used a Coneshell V3 reader to decrypt the `masterdata_master_0003.cdb` resource. The second ties the same resource name to the game's Master Database VFS path. This strongly supports the CDB → Master DB path for file `0003`.
+
+**Version boundary:** the inspected commit is dated 2026-11-29, shortly before this research snapshot, and its AssetManager accepts a manifest version dynamically. However, its source references `masterdata_master_0003.cdb` only; it contains no `masterdata_master_0004.cdb` handling. It does not by itself prove what the newly listed 10071800 `0004` file contains or how the client consumes it.
+
+**Integrity caveat:** the PCRCalculator repository has a custom `MZQ Noncommercial and Source-Sharing License 1.0`, not MIT. Treat it as a research reference only. Do not copy its source, hard-coded tally material, or decompiled client code into Kyouka without a separate license review. The inspected shared VFS decoder has its RSA signature-verification block commented out, while AES-GCM authentication is still performed. A reader which skips/does not enforce the publisher signature is not proof that the game will accept a rebuilt file.
+
+Relevant source links:
+- [JP AssetManager.cs](https://github.com/cc004/PCRCalculator/blob/8dfb8221512fc6a6101b57940ffa2905c134962b/Assets/Scrips/AssetManager.cs)
+- [Decompiled MasterDataManager.cs](https://github.com/cc004/PCRCalculator/blob/8dfb8221512fc6a6101b57940ffa2905c134962b/Assets/Scrips/Elements/MasterDataManager.cs)
+- [ConeshellV3.cs](https://github.com/cc004/PCRCalculator/blob/8dfb8221512fc6a6101b57940ffa2905c134962b/Assets/Scrips/ConeshellV3.cs)
+- [Repository license](https://github.com/cc004/PCRCalculator/blob/8dfb8221512fc6a6101b57940ffa2905c134962b/LICENSE)
+
+A separate `AssetManagerCN.cs` in the same repository loads a `.unity3d` TextAsset master database. That is a different CN path and must not be confused with the JP `.cdb` path in `AssetManager.cs`.
+
 ### What the current evidence suggests
 
 There is now a strong, testable hypothesis that the runtime source for Homescreen, Guildhouse, Skill, and Monster text is the database delivered through the current Master Data CDB manifest, rather than one separate `.unity3d` file per text family:
@@ -189,16 +212,18 @@ There is now a strong, testable hypothesis that the runtime source for Homescree
 - The active JP manifest contains `masterdata_master_0003.cdb` and `masterdata_master_0004.cdb`.
 - Historical community documentation and code show that JP Master Data was downloaded as CDB and extracted to standard SQLite.
 
-This is **strong indirect support**, not yet proof that the exact current 10071800 CDB payloads contain the exact supplied sample rows. The supplied `master(2).db` has `PRAGMA user_version=0` and `application_id=0`, and no embedded TruthVersion marker was found during the sample inspection. Its exact release/version correspondence is therefore unverified.
+This is now **strong support for the CDB → Master DB route**, especially for `masterdata_master_0003.cdb`: a recent JP implementation invokes the Coneshell V3 VFS reader on that resource and decompiled game code routes the same file to `manifest/master.mdb`. It is still not direct verification of the exact 10071800 binary bytes or of the newly listed `0004` resource.
+
+The supplied `master(2).db` has `PRAGMA user_version=0` and `application_id=0`, and no embedded TruthVersion marker was found during the sample inspection. Its exact release/version correspondence remains unverified.
 
 ### Direct binary access status
 
 A direct retrieval of current CDB files was attempted using the manifest's download hashes and the historical JP CDB URL pattern. The runtime's DNS lookup for the CDN failed (`Temporary failure in name resolution`), while web retrieval of the binary endpoint returned an internal fetch error. Therefore:
-- current `0003/0004` CDB bytes: not acquired;
-- current CDB magic/header and Coneshell VFS version: not inspected;
-- current SQLite payload: not extracted;
-- exact table/row correspondence against `master(2).db`: not verified;
-- current CDB rebuild/edit path: not verified.
+- current 10071800 `0003/0004` CDB bytes: not acquired in this execution environment;
+- a late-November 2026 JP community implementation uses Coneshell V3 to decrypt `0003`, but its resulting DB contents have not been re-run against the 10071800 binary here;
+- current `0004` handling: not found in the inspected recent JP code;
+- current SQLite payload and exact table/row correspondence against `master(2).db`: not verified;
+- any valid current CDB writer/repack/signature-generation path: not found or verified.
 
 Do not report this as a 404, an invalid CDB, or proof that the files are inaccessible to the user's own machine/network.
 
