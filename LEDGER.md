@@ -1070,3 +1070,31 @@ The former GUI kept a large Activity/Log dock beneath the main notebook. Its tex
 - Run exact-head Ubuntu and Windows CI before merge. Manual extraction against real Spine assets remains a separate acceptance requirement.
 - No application version bump, merge, or release is included.
 
+## 30. Guard one-byte CYSP animation allocation counts (PR #56 candidate; not merged)
+
+### Evidence and failure mode
+
+- The Princess Connect-specific `.cysp` to `.skel` tool documentation describes this animation allocation field as one byte with a maximum value of 255, and warns that groups containing more than 255 animations fail. Its author explicitly notes that behavior above 255 was not fully characterized; this is game/tool-specific evidence, not a claim about every Spine binary format.
+- `Cysp2Skel._get_base()` and `get_skeleton_buffer()` previously wrote `count & 0xFF`. That silently converted 256 to 0, 257 to 1, etc., generating a structurally misleading output instead of reporting that the selected group exceeded the documented byte-sized allocation limit.
+- Do not replace this game-specific field with a generic Spine varint based on the standard Spine binary specification. The target game's CYSP-to-Skel layout and its runtime compatibility need direct sample validation.
+
+### Correction in this candidate
+
+- Centralize encoding of the game-specific one-byte animation count.
+- Accept the complete unsigned byte range, 0 through 255, including exactly 255.
+- Reject negative values and values above 255 with a contextual `ValueError` directing the user to reduce/split the selected CYSP group.
+- Apply the same check both when building the base skeleton and when adding class/unit animations.
+
+### Regression coverage
+
+- Base animation count 255 is preserved exactly.
+- Base animation count 256 is rejected rather than wrapped to 0.
+- Combined base + class + unit count 255 is preserved exactly.
+- Combined count 256 is rejected before returning a misleading skeleton buffer.
+
+### Validation boundary
+
+- Candidate branch: `fix/spine-animation-count-overflow`; stacked on PR #45 branch `fix/spine-base-cache-scope`.
+- Synthetic fixture tests cover byte-boundary behavior. No representative real game CYSP set was available to prove how often the boundary occurs or validate generated output with the target Spine consumer.
+- Exact-head Ubuntu and Windows CI plus manual extraction/opening of a representative generated .skel remain mandatory. No patch number is reserved while the PR is Draft.
+
