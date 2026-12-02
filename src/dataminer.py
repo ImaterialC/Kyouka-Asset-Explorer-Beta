@@ -1691,7 +1691,7 @@ class Dataminer:
             for record in group:
                 kind = str(record.get("kind", "") or "")
                 raw_path = str(record.get("raw_path", "") or "")
-                hash_ = str(record.get("hash", "") or "")
+                hash_ = str(record.get("cdn_pool_token") or record.get("hash", "") or "")
                 content_md5 = str(record.get("content_md5", "") or "")
                 try:
                     size = max(0, int(record.get("size", 0) or 0))
@@ -1785,7 +1785,7 @@ class Dataminer:
                     )
                     continue
 
-                hash_ = str(record.get("hash", "") or "")
+                hash_ = str(record.get("cdn_pool_token") or record.get("hash", "") or "")
                 content_md5 = str(record.get("content_md5", "") or "")
                 try:
                     size = max(0, int(record.get("size", 0) or 0))
@@ -1828,7 +1828,7 @@ class Dataminer:
                 for record in missing_targets:
                     kind = str(record.get("kind", "") or "")
                     raw_path = str(record.get("raw_path") or record.get("local_path") or "")
-                    hash_ = str(record.get("hash", "") or "")
+                    hash_ = str(record.get("cdn_pool_token") or record.get("hash", "") or "")
                     content_md5 = str(record.get("content_md5", "") or "")
                     try:
                         size = max(0, int(record.get("size", 0) or 0))
