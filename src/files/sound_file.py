@@ -26,8 +26,9 @@ class SoundFile(AbstractManifestFile, Extractable):
         *,
         base_dir: Path | None = None,
         local_path: Path | None = None,
+        content_md5: str = "",
     ) -> None:
-        super().__init__(path, hash_, AssetType.SOUND, size)
+        super().__init__(path, hash_, AssetType.SOUND, size, content_md5=content_md5)
         self._base_dir: Path = base_dir if base_dir is not None else Path(".")
         self._local_override: Path | None = local_path
 
