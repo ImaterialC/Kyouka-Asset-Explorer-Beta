@@ -579,10 +579,13 @@ class StoryDeserializerTests(unittest.TestCase):
             story[0]["print"]["text"], "こんにちは{player_name}！"
         )
 
-    def test_empty_and_truncated_story_data_do_not_crash(self) -> None:
+    def test_empty_story_is_accepted_but_truncated_argument_is_rejected(self) -> None:
         self.assertEqual(deserialize_story_raw(b""), [])
-        self.assertEqual(deserialize_story_raw(b"\x00\x06\x00\x00\x00\xff"), [])
-
+        with self.assertRaisesRegex(
+            ValueError,
+            r"Truncated Story command 6 argument.*declared 255 byte\\(s\\), only 0 remain",
+        ):
+            deserialize_story_raw(b"\\x00\\x06\\x00\\x00\\x00\\xff")
 
 if __name__ == "__main__":
     unittest.main()
