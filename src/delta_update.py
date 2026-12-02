@@ -472,8 +472,6 @@ def export_changed_master_translation_entries(
     finally:
         connection.close()
 
-    if not entries:
-        return 0, None
     output_path = Path(destination)
     existing_entries: list[dict[str, Any]] = []
     try:
@@ -492,13 +490,14 @@ def export_changed_master_translation_entries(
     new_entries = 0
     for item in entries:
         entry_id = str(item["entry_id"])
-        if entry_id not in merged:
+        old_item = merged.get(entry_id)
+        if old_item is None or old_item != item:
             merged[entry_id] = item
             new_entries += 1
     all_entries = list(merged.values())
-    output_path.parent.mkdir(parents=True, exist_ok=True)
     temporary = output_path.with_name(output_path.name + ".tmp")
     try:
+        output_path.parent.mkdir(parents=True, exist_ok=True)
         temporary.write_text(
             json.dumps(
                 {
@@ -514,6 +513,8 @@ def export_changed_master_translation_entries(
             encoding="utf-8",
         )
         temporary.replace(output_path)
+    except OSError:
+        return 0, None
     finally:
         temporary.unlink(missing_ok=True)
     return new_entries, output_path
@@ -1022,6 +1023,7 @@ __all__ = [
     "diff_master_record_snapshots",
     "discover_cached_manifest_versions",
     "export_changed_master_translation_entries",
+    "resolve_master_translation_records",
     "prepare_delta_plan",
     "resolve_delta_targets",
 ]
