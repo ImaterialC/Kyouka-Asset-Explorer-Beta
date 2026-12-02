@@ -57,6 +57,8 @@ def available_cpu_count() -> int:
             import ctypes
 
             kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            get_process = kernel32.GetCurrentProcess
+            get_process.restype = ctypes.c_void_p
             get_mask = kernel32.GetProcessAffinityMask
             get_mask.argtypes = [
                 ctypes.c_void_p,
@@ -67,7 +69,7 @@ def available_cpu_count() -> int:
             process_mask = ctypes.c_size_t()
             system_mask = ctypes.c_size_t()
             if get_mask(
-                kernel32.GetCurrentProcess(),
+                get_process(),
                 ctypes.byref(process_mask),
                 ctypes.byref(system_mask),
             ):
@@ -309,9 +311,14 @@ class RuntimeSettings:
             valid = cls.__dataclass_fields__.keys()
             filtered = {k: v for k, v in raw.items() if k in valid}
             if "worker_policy_version" not in raw:
-                # One-time upgrade: replace the old hard-coded two-process default
-                # with the CPU-aware default. Newer saved user choices are preserved.
-                filtered["max_convert_workers"] = default_conversion_workers()
+                # Upgrade the previous hard-coded default of two processes, but keep
+                # a user-selected value from older config files intact.
+                try:
+                    old_worker_value = int(raw.get("max_convert_workers", 2))
+                except (TypeError, ValueError):
+                    old_worker_value = 2
+                if old_worker_value == 2:
+                    filtered["max_convert_workers"] = default_conversion_workers()
                 filtered["worker_policy_version"] = 1
             settings = cls(**filtered)
             settings.max_workers = max(1, min(MAX_DOWNLOAD_WORKERS, int(settings.max_workers)))
