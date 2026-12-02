@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — AI Engineering Ledger
 
-**Ledger revision:** 1.0.19 (PR #38 merged; PR #39 and #40 are unreleased work based on main 1.0.19)  
+**Ledger revision:** 1.0.21 (PR #40 release candidate; includes PR #39 candidate 1.0.20; merged main is expected to be 1.0.20 after PR #39)  
 **Repository:** ImaterialC/Kyouka-Asset-Explorer-Beta  
 **Project type:** Python desktop + CLI application  
 **Primary data target:** Japanese Princess Connect! Re:Dive  
@@ -8,7 +8,7 @@
 
 This document is the detailed engineering reference for AI agents, maintainers, researchers, and developers who want to understand, reuse, extract, clone, or independently reimplement parts of Kyouka Asset Explorer. It records architecture, data relationships, APIs, tests, evidence rules, known behavior, and historical decisions. It is intentionally more detailed than README.md. Document ownership is split: start at AI_INDEX.md; user intent lives in PROJECT_BRIEF.md; concise feature state lives in IMPLEMENTATION_STATUS.md; current research evidence lives in RESEARCH_NOTES.md; and proposed work lives in ROADMAP.md. Do not duplicate those documents here.
 
-### Current engineering snapshot (main 1.0.19 — PR #38 merged; PR #39 and #40 are unreleased work)
+### Current engineering snapshot (main 1.0.20 after PR #39 — PR #40 release candidate 1.0.21)
 
 - Previous main application release: **1.0.13**, PR [#27](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/27), merged at `c4a0a9158a4152f59cffc445c138d66642236edb`.
 - Master DB category corpus export is implemented for Homescreen, Unit Skills, Guildhouse chirps, and Monster descriptions; see Section 10 and PR #23.
@@ -17,7 +17,7 @@ This document is the detailed engineering reference for AI agents, maintainers, 
 - Download and conversion are separate stages. Raw files remain on disk when conversion is unavailable or fails.
 - **Merged reliability baseline (PR #24):** bounded in-flight download futures; persistent download/conversion failure records; exact filter/profile retention; per-item two-decimal GUI progress; bounded GUI update/log retention.
 - **Merged in PR #25 (application 1.0.11):** `retry_failed()` routes download failures through the downloader, while conversion failures reuse an existing raw file and run conversion only. A missing or manifest-size-mismatched raw file falls back to CDN recovery using size-verifying `DownloadMode.SKIP`, so `SKIP_ANY` cannot accept stale non-empty data. Manual conversion retry enables the master conversion switch but respects per-type toggles. Failed and unprocessed records remain queued.
-- The current `main` application version is **1.0.19**, released by merged PR [#38](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/38). PR #38 is part of the shipped baseline; its UX work is not an unreleased branch-only change. PR #39 and PR #40 are still open drafts and must not be described as merged or released. The exact live version remains authoritative in `src/__init__.py`.
+- The merged baseline before this stack is **1.0.19**, released by PR [#38](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/38). PR #39 carries release candidate **1.0.20**; PR #40 is stacked on it and carries release candidate **1.0.21**. These are candidate versions until their respective PRs merge; do not describe either as already released. The exact live version remains authoritative in `src/__init__.py`.
 
 
 ---
@@ -645,8 +645,10 @@ This makes a clone auditable and lets researchers re-evaluate claims when the DB
 
 ## 15. Versioning, contribution, and licensing
 
-- The application version follows 1.0.x for this development line. Every accepted merge that changes shipped application behavior increments the patch number by exactly one; documentation-only or research-only maintenance does not create an application release. See this ledger preamble for the live version; do not mirror it into other documents.
-- Update src/__init__.py and README.md in the same PR.
+- The application version follows 1.0.x for this development line. **Every merged PR increments the patch number by exactly one, including documentation-only and research-only PRs.** A PR closed without merging consumes no version number.
+- Calculate the next patch from the latest merged main version immediately before promoting a PR to its final merge candidate. Update `src/__init__.py`, the README version header, and this ledger preamble in the same PR. Never reserve the same version on parallel PRs, skip numbers, or let an older branch overwrite a newer main version.
+- Merge PRs sequentially. After each merge, synchronize/rebase the next PR onto updated main, calculate its next patch again, and rerun exact-head CI. If merge order changes, recalculate from live main instead of using stale planned numbers.
+- Example: main 1.0.19 → PR #39 merges as 1.0.20 → PR #40 merges as 1.0.21 → next merged PR becomes 1.0.22. TruthVersion is independent from application version.
 - TruthVersion is independent from application version.
 - Keep README short and human-readable; put detailed module maps, findings, and AI reuse notes here.
 - Add tests and update the ledger when capabilities or meaningful reverse-engineering facts change.
