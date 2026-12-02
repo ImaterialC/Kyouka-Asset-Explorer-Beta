@@ -1,77 +1,49 @@
 # Active Maintainer Audit — Recovery Handoff
 
-> **LIVE OVERRIDE — checked 2026-12-03.** This block is the authoritative current snapshot. Older per-PR SHA/CI notes below are historical; re-query GitHub before relying on them.
+> **LATEST LIVE OVERRIDE — checked 2026-12-03 after PR #40 merge. This supersedes every older branch/base/version statement below.**
+>
+> - `main` is `12cc07023ebc8867fabcbff8516402825ede9b0e`, application version **1.0.21**.
+> - PR #39 merged at `6dbc298acee77b8fc0b3b03d3ca80d512ac05fc4` as version **1.0.20**.
+> - PR #40 merged at `12cc07023ebc8867fabcbff8516402825ede9b0e` as version **1.0.21**. Both were merged sequentially with merge commits; the dependency history is preserved.
+> - The next PR that merges must increment to **1.0.22**. Do not reserve that number on parallel Draft branches; calculate the live next patch again when a PR becomes a final merge candidate.
+> - PR #55 (`fix/lazy-unity-object-metadata`) has been retargeted to `main` at the above SHA. The branch is being synchronized by taking the current main versions of README/LEDGER/handoff and then reapplying its lazy-read code/test documentation; do not assume its merge state until GitHub confirms clean.
+> - PR #55 code/test implementation remains the lazy Unity payload-read change described below. Exact code/test state `97c8c8c` passed Ubuntu and Windows (313 tests each); the synchronized head needs fresh CI. Manual large AssetBundle profiling and Windows extraction checks remain mandatory.
+> - PR #57 (`fix/windows-output-path-safety`) is being synchronized onto PR #55's latest head `a57a4b40f2e11d8fcc9343925dba68730c2763d5`. The combined branch must preserve #55 lazy payload reads and add #57's Windows component/fallback-name validation. Exact-head CI must be rerun after this sync.
+> - PR #56 remains stacked on PR #45. PR #49 is an independent old-main branch and remains Draft because HTTPS redirects can still reach private/loopback destinations and responses without declared size have no absolute cap.
+> - PR #41–#54 were created from the old main SHA `70476bd7304d1393ac38a40ee9f61de09aba31ac` unless noted; each must be compared/synchronized against current main before being promoted. Do not assume no-conflict solely from old CI.
+> - The two former blocking review comments on PR #39 and #40 were rechecked and answered. Their required code fixes and tests were present before merge.
 
-## Current live repository and PR snapshot
 
-- `main` is still `70476bd7304d1393ac38a40ee9f61de09aba31ac` (PR #38 merge), and `src/__init__.py` reports **1.0.19**.
-- No PR #39–#57 is merged. All are currently open Drafts.
-- PR #39: `fix/manifest-delta-help-ux`, head `e9155e4b02c66d374ec4f62b155bf9e5f9ea7a83`, base `main`; candidate version **1.0.20**.
-- PR #40: `audit/reliability-path-safety`, head `8c49083b31ae1d270cf98d3f64895bbbbb4d80ed`, base PR #39 head `e9155e4b02c66d374ec4f62b155bf9e5f9ea7a83`; candidate version **1.0.21**.
-- PR #41–#54 are parallel branches still based on the current main SHA `70476bd7304d1393ac38a40ee9f61de09aba31ac`. Their live heads are:
-  - #41 `12dfe261f9c3b2f8bb198e9540f62aa02ebde317`
-  - #42 `d42e6b22478054091747319f177687f4a7c764bb`
-  - #43 `565c6ff38221ae965ddd512c5f6d13c66c86385f`
-  - #44 `b97a88600c4eb70d3183077a6d5cda78cf87d40f`
-  - #45 `94c0f637e3f7bc833d7cef969176cde4534d9405`
-  - #46 `5502b9e06d780637f3e777718c129d02d5ef920b`
-  - #47 `a2912deec3b5460f40c5700a8ff6bb43754299a0`
-  - #48 `c2c7ec27b5d418446ba9f1c14688ab9012373efb`
-  - #49 `6f32318e6c53347ceea9a5b122b615820b3b7f2f`
-  - #50 `674aba47a9fe66759268f0d72e632e7dbd7773f0`
-  - #51 `2814666fe8c3e44deaa6f0bc7c00edde2cb3300c`
-  - #52 `fb4fe30e314d73ef4c2113fba6095468fbd9264d`
-  - #53 `6741974d0ea80956fff8507e2024b492b58de585`
-  - #54 `bf1dfba82bc961ab239039edd7e46e231b45ef96`
-- PR #55: `fix/lazy-unity-object-metadata`, base PR #40 head `8c49083b31ae1d270cf98d3f64895bbbbb4d80ed`; Draft, no version reserved. The lazy-path safety test correction is commit `0e3ea6633212f8b3f9e1b57ca84baef6aa88b3cc`; the code/test state subsequently passed Ubuntu and Windows CI. Re-query live head before promotion; it inherits PR #40's candidate source version.
-- PR #57: `fix/windows-output-path-safety`, base PR #55 branch head `0fd940f7fb5dcd16bbc28ae8d58604a5a11cc695`; Draft, no version reserved. It rejects Windows-invalid and reserved-device path components both in the shared resolver and for Unity object fallback filenames without container metadata.
+## PR #57 synchronization plan and current candidate
 
-### PR #55 CI failure and correction
+- Latest PR #55 base before this sync: `a57a4b40f2e11d8fcc9343925dba68730c2763d5` (already contains main 1.0.21 and passed both CI workflows).
+- PR #57 previous head: `e626b579855ddc029c5bf7077176e36f005d69b4`, base was PR #55's pre-sync head `0fd940f7fb5dcd16bbc28ae8d58604a5a11cc695`.
+- The combined tree uses PR #55's current README/LEDGER/handoff and lazy-read code, then reapplies PR #57's cross-platform path resolver, Unity no-container fallback-name validation, and regression tests.
+- In particular, `src/files/bundle_file.py` retains PR #55's lazy read implementation and adds only the PR #57 fallback-name validation. `tests/test_path_safety.py` retains the PR #55 lazy container-path assertion and adds all PR #57 Windows filename cases.
+- No application version is bumped on this draft. The next merged PR remains 1.0.22, subject to recalculation immediately before merge.
+- Fresh Ubuntu + Windows CI is mandatory for the synchronized branch. GUI/CLI Windows testing of expected rejections and accepted common CDN/Unity names remains mandatory. Keep Draft until that and manual review are complete.
 
-- CI on the prior PR #55 head `378a048239b53fd6b5a1e704ea6a8c300573a670` failed on both Ubuntu and Windows. Compile, GUI import, and UnityPy setup passed; 312/313 tests passed.
-- The only failure was `test_unity_container_path_cannot_escape_output_root` at `tests/test_path_safety.py:90`: it expected `BundleFile(...)` construction to raise. That expectation was obsolete after PR #55 made construction lazy. The safety check is intentionally performed when `BundleFile.path` is requested, before extraction creates/writes the destination.
-- Corrected the test to instantiate the lazy wrapper and assert that reading `bundle_file.path` raises `ValueError`. Commit: `0e3ea6633212f8b3f9e1b57ca84baef6aa88b3cc`.
-- The `0e3ea663` path-test correction is included in the branch. Push workflow [#46952381588](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46952381588) for code/test state `97c8c8c` passed on Ubuntu and Windows, with 313 tests on each platform. Later handoff-only updates do not alter production/test code; re-query the live branch before promotion.
-- Still required before merge: profile a representative large game AssetBundle, verify UnityPy container-index/peek-name behavior across supported versions (retain fallback), and manually confirm extraction paths and corrupted-object handling.
 
-### PR #56 — Harden CYSP animation count parsing and bounds
+> **LIVE OVERRIDE — checked 2026-12-03 after PR #39 merge. This section supersedes older status statements below.** Re-query GitHub before any later merge because branch heads and CI can move.
 
-- PR: https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/56
-- Branch `fix/spine-animation-count-overflow`, head `e7e2d1851cbdce7daf6bfc7aae7bc82b99c8a7f2`; base PR #45 branch `fix/spine-base-cache-scope`, head `94c0f637e3f7bc833d7cef969176cde4534d9405`. Draft, mergeable, and stacked.
-- Evidence: the [Princess Connect CYSP-to-Skel Q&A, Section 05](https://github.com/IZH318/Priconne_cysp_To_skel/blob/main/Priconne%20cysp%20To%20skel%20QNA.md) documents a one-byte 0–255 animation allocation limit and warns that groups above 255 fail, while noting that exact behavior beyond the boundary was not fully characterized.
-- Both former `& 0xFF` write sites are replaced with checked encoding. The count reader rejects truncated varints, a continuation bit on byte five, 32-bit overflow, and decoded negative counts; malformed file-level errors identify the .cysp filename.
-- Tests cover base and combined counts at 255/256, malformed/truncated/overlong varints, negative counts, and source-file diagnostics.
-- Exact-head push workflow [#46953141505](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46953141505) passed on Ubuntu and Windows; each job ran 296 tests. Keep Draft until #45 is merged, the branch is synchronized to main, CI reruns, and generated output from a real game CYSP set opens in the target viewer/runtime.
+## Current main and merge queue
 
-### PR #57 — Reject Windows-invalid output path components
+- PR #39 was safely merged with a merge commit (not squash): [merge commit `6dbc298acee77b8fc0b3b03d3ca80d512ac05fc4`](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/commit/6dbc298acee77b8fc0b3b03d3ca80d512ac05fc4). `main` now reports application version **1.0.20**.
+- PR #40 is now retargeted directly to `main` at base `6dbc298acee77b8fc0b3b03d3ca80d512ac05fc4`; head `audit/reliability-path-safety` remains `8c49083b31ae1d270cf98d3f64895bbbbb4d80ed`. The branch is one merge commit behind main (because the merge commit introduced by #39 was not on the PR40 branch), 37 commits ahead, and GitHub reports `mergeable=true`, `mergeable_state=clean`. Do not interpret that one-commit graph divergence as a file conflict.
+- PR #40 candidate version is **1.0.21** in `src/__init__.py`, README and LEDGER. Its patch-number policy is consistent: PR #39 merged as 1.0.20; next merged PR must be 1.0.21.
+- PR #39 owner comment about Delta profile defects was rechecked against the merged head: valid `TEXT_AND_STORY` enum is used; explicit profile is carried through `Dataminer.download_cdn_assets()`; regression tests cover the GUI Delta handoff and pipeline profile.
+- PR #40 owner comment about the Master DB failure handler was rechecked: `_run_in_background(..., on_error=_error, ...)` is now wired, with a test forcing `ensure_latest()` failure and verifying cleanup/status/error handling.
+- PR #39 exact-head Actions run [#46950042191](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46950042191) passed Ubuntu and Windows (298 tests per platform). PR #40 exact-head push runs [#46950137709](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46950137709) and [#46950133225](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46950133225) passed Ubuntu and Windows (309 tests per platform). The PR40 pull_request run [#46949217587](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46949217587) also passed both platforms before the base was retargeted.
+- PR #40 remains Draft until the post-retarget PR validation is confirmed. No PR #40 merge has happened yet.
 
-- PR: https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/57
-- Branch `fix/windows-output-path-safety`, validated code/test head `1931635e68a8f7ea082d27817c1ba840450bab32` (later branch commits only update this handoff); base PR #55 branch `fix/lazy-unity-object-metadata`, head `0fd940f7fb5dcd16bbc28ae8d58604a5a11cc695`. Draft and mergeable at last check.
-- The shared path resolver now validates every Windows path component and rejects reserved device names (including extensions and superscript COM/LPT variants), trailing ASCII dot/space, invalid Windows filename/control characters, and ADS colons. It no longer strips the entire path string.
-- A follow-up code review found that `BundleFile.path` had a no-container fallback which bypassed the shared resolver. This PR also adds `validate_output_path_component()` and checks the fallback filename without changing its established parent path; explicitly selected local inputs remain unaffected.
-- Tests cover unsafe/safe components plus both branches of Unity output naming: a no-container `CON` asset is rejected and an ordinary name retains its expected output path.
-- Exact code/test head [#1931635](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/commit/1931635e68a8f7ea082d27817c1ba840450bab32) passed push and pull_request workflow [#46954803879](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46954803879) on Ubuntu and Windows; both platforms ran 318 tests, including the fallback-name tests. Subsequent commits in this branch only record the already-passing CI result in LEDGER/handoff; no production code or tests changed.
-- Keep Draft until exact-head CI and representative GUI/CLI checks pass. PR #57 is stacked on #55 and must be synchronized after #55 merges. No patch version is reserved.
+## Other branch synchronization after main advanced
 
-### PR #49 — HTTPS redirect policy and declared-size Master DB streaming
-
-- PR: https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/49
-- Branch `fix/master-db-https-redirects`, latest head `6f32318e6c53347ceea9a5b122b615820b3b7f2f`, base `main`; Draft and mergeable at last check. The code change is commit `cd0b3ff498db310cea7ec9b99af2226db04bf8a0`, regression tests are `3cd9efd84e78ce1cbfdc0a58090e252dc8b45776`, and final branch commit `6f32318e` adds only `LEDGER.md` documentation.
-- HTTPS policy: validates direct and redirect URLs as HTTPS with a hostname and no URL userinfo; rejects HTTPS→HTTP downgrade while preserving cross-host HTTPS redirects for signed provider/CDN URLs.
-- Streaming size correction: `download_and_install()` previously wrote all response bytes, then compared the total to Content-Length. It now calculates the cumulative size before each write and aborts if the next chunk would exceed the declared size. Expected size comes from HEAD metadata when present, otherwise GET Content-Length. The existing end-of-stream short-download check remains.
-- Regression test covers both HEAD-declared and GET-only Content-Length. It verifies the original valid local master.db remains byte-for-byte unchanged, and no temporary download or backup file is left after an overrun.
-- Exact code/test push workflow [#46956343048](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46956343048) passed Ubuntu and Windows, 290 tests per OS. Latest head `6f32318e` is one docs-only commit after the tested code/test head; compare confirmed only `LEDGER.md` changed after `3cd9efd`.
-- Residual size risk: when neither HEAD nor GET supplies a positive declared size, the stream still has no absolute cap. Do not set an arbitrary cap; first establish a realistic legitimate database size envelope from actual provider snapshots.
-- Residual SSRF: HTTPS downgrade is blocked, but any HTTPS hostname/port is accepted, including loopback/private destinations and hostnames resolving internally. The updater sends only User-Agent (no auth/cookie credentials), so this is conditional blind SSRF/reachability if the selected custom provider or default provider redirect is malicious/compromised. User-selected private custom endpoints may be intentional.
-- Do not add a string hostname/IP blacklist: DNS rebinding can change the address between validation and connection. A complete fix requires per-hop destination validation and connecting to the exact vetted IP while preserving TLS SNI/hostname/certificate validation. See OWASP SSRF guidance: https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html
-- No SSRF destination-pinning change is included in PR #49. Keep Draft until the merge candidate is synchronized/retested, manual GUI/provider acceptance is completed, and the policy for custom private endpoints is explicit. No patch version reserved.
-
-### Patch-version policy
-
-- Every merged PR increments the patch component by exactly one (`1.0.x`), including docs/research-only PRs.
-- Calculate the next patch from live `main` immediately before promoting the next PR to a final merge candidate; never reserve patch numbers on parallel Drafts.
-- Update `src/__init__.py`, the README version header, and the `LEDGER.md` preamble together in that PR. Merge candidates sequentially and synchronize/retest the next branch after each merge.
-- With main still at 1.0.19, #39's candidate is 1.0.20 and the currently stacked #40 candidate is 1.0.21. Recalculate if the merge order or main changes.
+- PR #41–#54 were still based on the old main SHA `70476bd7304d1393ac38a40ee9f61de09aba31ac` at this snapshot. Their branches are not automatically rebased by merging PR #39. Before merging any of them, compare against the new live main, retarget/synchronize carefully, and rerun CI on the merge candidate.
+- PR #49 (`fix/master-db-https-redirects`) is independent but still needs its SSRF policy decision: HTTPS downgrade is blocked and declared-size overrun is rejected, but arbitrary HTTPS redirect destinations (including private/loopback) remain allowed; responses with no positive size declaration have no absolute cap. Keep Draft.
+- PR #55 (`fix/lazy-unity-object-metadata`) remains stacked on PR #40's branch. It passed Ubuntu/Windows CI at code/test state `97c8c8c` (313 tests per platform); a later handoff-only commit is present. It still needs a representative large AssetBundle profile and manual extraction/corrupted-object checks.
+- PR #56 (`fix/spine-animation-count-overflow`) remains stacked on PR #45. Its code/test head `e7e2d1851cbdce7daf6bfc7aae7bc82b99c8a7f2` passed Ubuntu/Windows push CI (296 tests per platform). Real game CYSP and generated .skel acceptance remain outstanding.
+- PR #57 (`fix/windows-output-path-safety`) remains stacked on PR #55. Code/test head `1931635e68a8f7ea082d27817c1ba840450bab32` passed Ubuntu/Windows CI (318 tests per platform); subsequent commits only update ledger/handoff. Manual GUI/CLI path acceptance remains outstanding.
+- None of PR #40–#57 has merged as of this snapshot. Do not assign new patch numbers to parallel Draft branches; calculate next version from live main when each branch is promoted.
 
 
 **Last updated:** 2026-12-03  
@@ -328,8 +300,8 @@ The prior audit published maintainer comments on PR #39 and #40. Those were issu
 
 | PR | Current head | State | Exact-head CI status |
 |---|---|---|---|
-| #39 | e9155e4b02c66d374ec4f62b155bf9e5f9ea7a83 | Draft/open | Version 1.0.20 candidate; no exact-head CI run surfaced after the version/policy commits |
-| #40 | 8c49083b31ae1d270cf98d3f64895bbbbb4d80ed | Draft/open, stacked on #39 | Version 1.0.21 candidate; no exact-head CI run surfaced after version-cache, documentation, and stack-sync commits |
+| #39 | 96f91babfcaebf1e86e7c5faaa00c0f521cf8cca | Draft/open | Earlier code head de3d3c8 passed Ubuntu + Windows; latest documentation commits have no new exact-head run |
+| #40 | Live PR branch head (see GitHub) | Draft/open, stacked on #39 | Earlier code head d31fcfd passed Ubuntu + Windows; version-cache, documentation, and stack-sync commits need fresh exact-head CI |
 | #41 | 12dfe261f9c3b2f8bb198e9540f62aa02ebde317 | Draft/open | Passed Ubuntu + Windows |
 | #42 | d42e6b22478054091747319f177687f4a7c764bb | Draft/open | Earlier head a4869d6 passed Ubuntu + Windows; provenance and corrupt-queue commits need fresh CI |
 | #43 | 565c6ff38221ae965ddd512c5f6d13c66c86385f | Draft/open | Passed Ubuntu + Windows |
@@ -344,7 +316,6 @@ The prior audit published maintainer comments on PR #39 and #40. Those were issu
 | #52 | fb4fe30e314d73ef4c2113fba6095468fbd9264d | Draft/open | No exact-head workflow run surfaced |
 | #53 | 6741974d0ea80956fff8507e2024b492b58de585 | Draft/open | No exact-head workflow run surfaced |
 | #54 | bf1dfba82bc961ab239039edd7e46e231b45ef96 | Draft/open | No exact-head workflow run surfaced |
-| #55 | 367aa042705e537f332074a0c8de01f042c9f23d | Draft/open, stacked on #40 | No exact-head workflow run surfaced; requires new real-bundle profiling |
 
 Treat earlier successful runs as evidence only for the exact commit they tested. They do not validate later commits.
 
@@ -418,28 +389,17 @@ Treat earlier successful runs as evidence only for the exact commit they tested.
 - Regression tests cover duplicate Path ID 0 objects with separate Japanese text, v1 migration, and v3 migration preserving existing Japanese text rows.
 - Current head bf1dfba needs exact-head Ubuntu + Windows CI and a real multi-SerializedFile AssetBundle check.
 
-#### PR #55 — Defer Unity object payload reads
-- Branch: fix/lazy-unity-object-metadata (stacked on PR #40 head 8c49083).
-- Removes constructor-time `self.name` / `self.path` evaluation that forced `obj.read()` for every supported Unity object.
-- Uses optional UnityPy `ObjectReader.peek_name()` for metadata lookup without full payload parsing. Objects/UnityPy versions without a usable peek node retain a lazy full-read fallback.
-- Captures container metadata separately and only parses full image/TextAsset payloads after extraction selects the object.
-- Defers unreadable-object warnings until selection, then logs and skips the object without leaving an empty output directory.
-- Regression tests cover wrapper creation, peek-only name/path lookup, the no-peek fallback, payload read exactly on demand, and unreadable-object skip behavior.
-- Upstream API evidence: UnityPy README documents deferred object parsing and recommends `peek_name()`; see the source links in PR #55.
-- No patch number is reserved while parallel PRs #41–#54 remain open. Calculate the next patch from live main immediately before #55 becomes the merge candidate.
-- Current head 367aa04 has no exact-head CI run surfaced; profile a representative large game AssetBundle before merge.
-
 ### Findings verified but not yet fixed or fully closed
 
 1. **AssetInventory object identity collision:** implementation is addressed by PR #54 schema v4 per-bundle ordinals. It remains unverified until exact-head CI and a real multi-SerializedFile AssetBundle test pass; do not merge on synthetic tests alone.
-2. **BundleFile eager object reads:** implementation is addressed by PR #55 through UnityPy `peek_name()` and deferred payload reads. It remains unverified until exact-head CI and real large-bundle profiling pass; verify fallback behavior on the project's minimum supported UnityPy version.
+2. **BundleFile eager object reads:** constructor initialization resolves both name and path through data, which calls obj.read(). AssetBundle loading constructs wrappers for many objects, so filtering can still force eager payload reads and retain data in memory. Profile on a large real bundle before refactoring.
 3. **Spine animation count encoding:** merged count is written with a single byte (count & 0xFF). Counts above the format's one-byte range may corrupt the output; verify the actual CYSP/Spine encoding and real counts before changing the serializer.
 4. **Spine malformed varints:** truncated input can bubble low-level unpack errors; improve contextual validation after establishing fixtures.
 5. **Config type validation:** PR #47 now covers non-object JSON roots and malformed string, boolean, integer, and pinned-version fields in addition to image_format. Fresh CI is required; review remaining direct API settings paths for any unvalidated fields.
 6. **PR #44 residual size risk:** a response with no positive declared size still has no absolute cap. Do not choose a cap without measuring legitimate large bundle/DB sizes.
 7. **PR #45 residual cache risk:** same-instance files changed in place are not revalidated automatically; concurrent access to one instance's shared readers also needs review.
 8. **PR #46 residual Story semantics:** positive truncated lengths are rejected, but zero-argument command semantics, speaker/TAG grouping, and real game Story fixtures remain unverified.
-9. **PR #49 residual redirect SSRF:** HTTPS-to-HTTP downgrade and URL credentials are blocked, but the redirect handler allows any HTTPS hostname/port, including loopback/private literals and names that resolve to internal addresses. Both HEAD inspection and later GET download follow these redirects. The app sends no authorization/cookie credentials, and the custom provider URL is user-selected, so exploitability depends on a compromised/hostile selected endpoint or default-provider redirect. This remains a conditional blind-SSRF risk. Do not add a hostname/IP string blacklist alone: DNS rebinding can change the address between validation and connect. A complete fix must validate every redirect destination and make the transport connect to the exact vetted IP while preserving TLS SNI/hostname validation; see the OWASP SSRF guidance linked in the detailed section below.
+9. **PR #49 residual redirect policy:** HTTPS-to-HTTP downgrade is blocked, but HTTPS redirects to loopback/private IPs are still allowed. Assess threat model and DNS-rebinding behavior before adding host/IP restrictions.
 10. **Version probe offline UX:** PR #40 now avoids caching an unverified built-in default when both fallback and CDN probes fail, but it still returns that default for the current run. The UI should clearly mark this as an unverified/degraded version rather than presenting it as a confirmed latest TruthVersion.
 12. **Local converter output layout:** AssetBundle.from_local() uses the source file's parent as base directory while container paths may include transformed CDN prefixes. Verify whether this duplicates output subdirectories against the intended UI contract before changing it.
 13. **Windows reserved path components:** path containment is improved, but Windows device names (CON, NUL, AUX, COM1...) and trailing-dot/space behavior need explicit tests.
@@ -455,8 +415,8 @@ Treat earlier successful runs as evidence only for the exact commit they tested.
 ### Integration and merge gates
 
 - PR #40 is stacked on PR #39 and has been synchronized with PR #39 head 96f91babfcaebf1e86e7c5faaa00c0f521cf8cca (ahead 22, behind 0 at the time of verification). After #39 merges, retarget #40 to main and recheck the diff; any new #39 commit requires another sync.
-- PR #41–#49 were independently based on the old main commit. Some overlap in files/tests (notably #40/#42/#51 dataminer, #39/#43 GUI, #39/#40/#52 SoundFile, #40/#47/#55 BundleFile, #40/#53 Delta updater, #44/#49 DB updater, #51/#54 asset-inventory tests). Rebase and rerun tests after each integration; do not assume they can be merged in any order without conflicts.
+- PR #41–#49 were independently based on the old main commit. Some overlap in files/tests (notably #40/#42/#51 dataminer, #39/#43 GUI, #39/#40/#52 SoundFile, #40/#47 BundleFile, #40/#53 Delta updater, #44/#49 DB updater, #51/#54 asset-inventory tests). Rebase and rerun tests after each integration; do not assume they can be merged in any order without conflicts.
 - PR #41 and #43 both append a similarly numbered LEDGER section from the same base. Resolve/renumber the ledger during integration rather than accepting duplicate section numbers.
-- No PR #39–#55 has been merged by this audit.
+- No PR #39–#54 has been merged by this audit.
 - Before merging any behavior-changing PR: exact-head Ubuntu + Windows CI, required manual Windows acceptance, branch synchronization, ledger consistency, and the next patch-version increment are all required.
 - Do not close or merge another AI's PR as duplicate until its fix is compared against the current candidate and the original issue is demonstrably covered.
