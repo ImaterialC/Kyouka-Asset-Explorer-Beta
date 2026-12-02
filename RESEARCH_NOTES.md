@@ -132,6 +132,30 @@ Source manifest files:
 - [`+manifest_icon2.txt`](https://github.com/esterTion/redive_master_db_diff/blob/3253b6b85f1cbccc61602fba174b51f1c05b7c3f/%2Bmanifest_icon2.txt)
 - [`+manifest_storydata2.txt`](https://github.com/esterTion/redive_master_db_diff/blob/3253b6b85f1cbccc61602fba174b51f1c05b7c3f/%2Bmanifest_storydata2.txt)
 
+### Direct target-table evidence in the JP TruthVersion 10071800 SQL snapshot
+
+The full recursive Git tree for commit `3253b6b85f1cbccc61602fba174b51f1c05b7c3f` contains **2,024 hashed `v1_<hash>.sql` table exports** alongside the manifests (2,083 total files; tree SHA `1cd51f752df73b153cdd2864fcc35f738a32572e`; GitHub reports the recursive tree as not truncated). This count replaces the earlier partial root-directory listing count.
+
+I inspected five specific SQL table exports from that commit. Each has a `CREATE TABLE` statement followed by `INSERT INTO` records. For these five exports, the number of INSERT rows matches the corresponding table row count in the supplied `master(2).db`, and at least one complete source record—including Japanese text and identifiers—matches exactly.
+
+| User-facing text family | Semantic table inferred from schema/record matching | 10071800 SQL export | INSERT rows / columns | Exact matching sample evidence |
+| :--- | :--- | :--- | :---: | :--- |
+| Homescreen | `unit_comments` | [`v1_2d3c802...`](https://github.com/esterTion/redive_master_db_diff/blob/3253b6b85f1cbccc61602fba174b51f1c05b7c3f/v1_2d3c80210d1a2d394afce49dd350281d0753b0a4275637e20abf6c34b27b5fff.sql) | 4,659 / 16 | `unit_id=100101`, `id=1001001`, and the Japanese Homescreen line beginning `みんなが笑顔でいてくれたら` |
+| Guildhouse | `room_unit_comments` | [`v1_4277ab7...`](https://github.com/esterTion/redive_master_db_diff/blob/3253b6b85f1cbccc61602fba174b51f1c05b7c3f/v1_4277ab78772940d1077ab778228c21e6ad649b0d02b869eaed13ba88cdadc5db.sql) | 9,373 / 9 | `unit_id=100101`, `id=1`, and the Japanese chirp beginning `ここに困ってる人は` |
+| Unit Skill definition | `skill_data` | [`v1_252418e...`](https://github.com/esterTion/redive_master_db_diff/blob/3253b6b85f1cbccc61602fba174b51f1c05b7c3f/v1_252418e9934d816798f32c28d29587a68f9b34003ccbaca9494d252b1669fe51.sql) | 8,192 / 48 | `skill_id=1001001`, `ヒヨリラッシュ`, and its Japanese skill description |
+| Unit Skill action | `skill_action` | [`v1_24a9312...`](https://github.com/esterTion/redive_master_db_diff/blob/3253b6b85f1cbccc61602fba174b51f1c05b7c3f/v1_24a9312c7e971f8f6f2875ac8905a3947de09f104a05003207d9dc5514fe941b.sql) | 24,925 / 21 | `action_id=100100101`, `物理ダメージ+{0}`, and `敵単体に{0}の物理ダメージ` |
+| Monster description | `unit_enemy_data` | [`v1_6765820...`](https://github.com/esterTion/redive_master_db_diff/blob/3253b6b85f1cbccc61602fba174b51f1c05b7c3f/v1_6765820aa815dae20c20c2c16a97cf9b6cd77574e674348ff3d246385b82b63e.sql) | 2,482 / 13 | `unit_id=200100`, `ウキキー`, and the complete monster comment |
+
+The obfuscated SQL filenames do not expose semantic table names. The five semantic identities above were inferred by matching row count, column count/order, typed identifiers, and exact full source rows against the supplied deobfuscated DB. They were not guessed from a filename nor taken from the old `redive/nameMap.json`.
+
+That old `nameMap.json` in `esterTion/unity-texture-toolkit` was last updated in commit `b6ac05dd58de3d43b32a80b556f95867d544e01e` on 2024-02-20; its hash names do not directly map to these 10071800 SQL filenames. Do not apply the 2024 map as if it were the current schema map.
+
+**What this establishes:** the published JP 10071800 dataset includes Master Data table exports with direct matching Homescreen, Guildhouse, Skill definition/action, and Monster text records. This is dataset-level evidence beyond the older supplied DB sample. It strongly supports that the texts are represented in Master Data rather than requiring four separate category-specific Unity AssetBundles.
+
+**What it does not establish:** the exact raw 10071800 `masterdata_master_0003.cdb` binary was not acquired/decrypted in this environment. The same repository commit publishes the current CDB manifest and SQL exports; recent JP tool/game-source research ties `0003` to `manifest/master.mdb`. However, direct reproduction of the exact CDB → SQLite → SQL-export chain was not performed here. Matching table counts and selected complete records does not prove that every row/table is identical.
+
+The supplied sample's `enemy_comment_override` table (261 rows) has not yet been mapped to a separate 10071800 SQL export. The core Monster description table `unit_enemy_data` is directly matched.
+
 ### Manifest hash semantics and Kyouka integrity gap
 
 The JP manifest rows have two distinct hash-like values. This is not merely naming preference:
@@ -217,17 +241,19 @@ Relevant source links:
 
 A separate `AssetManagerCN.cs` in the same repository loads a `.unity3d` TextAsset master database. That is a different CN path and must not be confused with the JP `.cdb` path in `AssetManager.cs`.
 
-### What the current evidence suggests
+### What the current evidence establishes
 
-There is now a strong, testable hypothesis that the runtime source for Homescreen, Guildhouse, Skill, and Monster text is the database delivered through the current Master Data CDB manifest, rather than one separate `.unity3d` file per text family:
+The user's original uncertainty is now substantially resolved **at the current JP SQL-dataset level**:
 
-- The supplied deobfuscated SQLite sample contains all four source families (`unit_comments`, `room_unit_comments`, `skill_data`/`skill_action`, and `unit_enemy_data`/`enemy_comment_override`).
-- The active JP manifest contains `masterdata_master_0003.cdb` and `masterdata_master_0004.cdb`.
-- Historical community documentation and code show that JP Master Data was downloaded as CDB and extracted to standard SQLite.
+- Homescreen `unit_comments`, Guildhouse `room_unit_comments`, Skill `skill_data`/`skill_action`, and Monster `unit_enemy_data` each have direct complete-record matches in the SQL table exports published alongside the JP TruthVersion `10071800` manifest.
+- For each inspected export, its INSERT row count matches the corresponding supplied `master(2).db` table count, and a specific record with identifiers and Japanese text matches exactly. See the preceding evidence table and source links.
+- The same 10071800 repository commit lists Master Data CDB files. A recent JP implementation decrypts `masterdata_master_0003.cdb` with Coneshell V3, and decompiled JP game code routes that same resource name to `manifest/master.mdb`.
 
-This is now **strong support for the CDB → Master DB route**, especially for `masterdata_master_0003.cdb`: a recent JP implementation invokes the Coneshell V3 VFS reader on that resource and decompiled game code routes the same file to `manifest/master.mdb`. It is still not direct verification of the exact 10071800 binary bytes or of the newly listed `0004` resource.
+The strongest current conclusion is: **these texts are represented as Master Data database records in the JP 10071800 dataset. The likely replacement target is the Master Data/CDB path, not four separate category-specific `.unity3d` bundles.**
 
-The supplied `master(2).db` has `PRAGMA user_version=0` and `application_id=0`, and no embedded TruthVersion marker was found during the sample inspection. Its exact release/version correspondence remains unverified.
+The raw 10071800 CDB binary has not been acquired/decrypted in this runtime, so exact byte provenance from `masterdata_master_0003.cdb` to the SQL exports has not been independently reproduced. The supplied `master(2).db` has `PRAGMA user_version=0` and `application_id=0`, with no embedded TruthVersion marker. Matching selected rows and counts do not prove full-table equality or that the supplied DB sample is exactly release 10071800.
+
+**Asset swapping is still not solved.** A reader/decryption path is evidenced for `0003`, but a safe CDB writer/repack path, publisher-signature/certificate handling, companion `.sig` behavior, and game acceptance of modified output remain unverified.
 
 ### Direct binary access status
 
@@ -235,7 +261,8 @@ A direct retrieval of current CDB files was attempted using the manifest's downl
 - current 10071800 `0003/0004` CDB bytes: not acquired in this execution environment;
 - a late-November 2026 JP community implementation uses Coneshell V3 to decrypt `0003`, but its resulting DB contents have not been re-run against the 10071800 binary here;
 - current `0004` handling: not found in the inspected recent JP code;
-- current SQLite payload and exact table/row correspondence against `master(2).db`: not verified;
+- raw CDB payload: not acquired/decrypted here; the five 10071800 SQL table exports are direct dataset-level evidence, but byte provenance from the current CDB has not been independently reproduced;
+- full-table equality of the SQL exports and `master(2).db`: not exhaustively compared;
 - any valid current CDB writer/repack/signature-generation path: not found or verified.
 
 Do not report this as a 404, an invalid CDB, or proof that the files are inaccessible to the user's own machine/network.
@@ -256,11 +283,11 @@ Do not fill these gaps using numeric guesses or generic Unity assumptions.
 
 ## 9. Recommended next experiments
 
-1. **Manifest enumeration is complete for the research snapshot:** TruthVersion 10071800 and the current master-data, const-text, Unit, Room, Icon, and Story candidate records are recorded in Section 6. Re-resolve the live TruthVersion before repeating the experiment.
-2. Acquire the two exact current Master Data CDB files from a network environment that can reach the JP CDN. Verify downloaded sizes against 30,409,188 and 112,844,800 bytes; record SHA-256 in addition to manifest hash. Do not acquire entire manifest families.
+1. **Dataset-level text presence is confirmed:** Section 6 contains exact record matches for Homescreen, Guildhouse, Skill definition/action, and Monster in the 10071800 SQL snapshot. Re-resolve the live TruthVersion before repeating the experiment.
+2. Acquire the exact current Master Data CDB files from a network environment that can reach the JP CDN. Verify downloaded sizes against 30,409,188 and 112,844,800 bytes; record SHA-256 in addition to manifest hash. Do not acquire entire manifest families.
 3. Inspect the CDB header/magic and identify which VFS version applies. Test the candidate V2/V3 decryptor with real CDB input only after checking its required device/version keys and certificate inputs. Do not assume the filename suffix `0004` is a Coneshell version.
 4. Determine what the 256-byte `.sig` companion represents by inspecting the real CDB format/source protocol; do not discard or regenerate it speculatively.
-5. Extract the current CDB payload to a SQLite file (or document the exact failure stage). Run SQLite integrity/schema checks and compare the four target table families with the supplied deobfuscated DB or a current DB release.
+5. Extract the current CDB payload to a SQLite file (or document the exact failure stage). Run SQLite integrity/schema checks and compare the target tables with the five 10071800 SQL exports and the supplied deobfuscated DB. Verify the direct CDB → SQLite → SQL-export chain rather than inferring it only from the co-located files.
 6. Test `consttext_consttext.unity3d` as a separate Unity candidate. Open it with UnityPy, enumerate object types, extract TextAssets/TypeTrees, and search exact Japanese source fingerprints.
 7. For Unit/Room/Icon bundles, inspect a small, user-scoped sample set and record exact object/field evidence; filename names alone remain candidates.
 8. Keep story bundle parsing separate: the supplied `1236001.unity3d` is size-matched to the story manifest entry, but object-level extraction remains unverified.
