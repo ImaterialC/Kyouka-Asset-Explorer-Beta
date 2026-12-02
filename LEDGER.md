@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — AI Engineering Ledger
 
-**Ledger revision:** 1.0.19 (UX branch based on application 1.0.17)  
+**Ledger revision:** 1.0.22 (PR #39 and PR #40 merged; PR #45 release candidate; current main 1.0.21)  
 **Repository:** ImaterialC/Kyouka-Asset-Explorer-Beta  
 **Project type:** Python desktop + CLI application  
 **Primary data target:** Japanese Princess Connect! Re:Dive  
@@ -8,7 +8,7 @@
 
 This document is the detailed engineering reference for AI agents, maintainers, researchers, and developers who want to understand, reuse, extract, clone, or independently reimplement parts of Kyouka Asset Explorer. It records architecture, data relationships, APIs, tests, evidence rules, known behavior, and historical decisions. It is intentionally more detailed than README.md. Document ownership is split: start at AI_INDEX.md; user intent lives in PROJECT_BRIEF.md; concise feature state lives in IMPLEMENTATION_STATUS.md; current research evidence lives in RESEARCH_NOTES.md; and proposed work lives in ROADMAP.md. Do not duplicate those documents here.
 
-### Current engineering snapshot (main 1.0.17 — PR #33–#36 merged; PR #38 contains unreleased UX work)
+### Current engineering snapshot (main 1.0.22 after PR #39, PR #40, and PR #45)
 
 - Previous main application release: **1.0.13**, PR [#27](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/27), merged at `c4a0a9158a4152f59cffc445c138d66642236edb`.
 - Master DB category corpus export is implemented for Homescreen, Unit Skills, Guildhouse chirps, and Monster descriptions; see Section 10 and PR #23.
@@ -17,7 +17,7 @@ This document is the detailed engineering reference for AI agents, maintainers, 
 - Download and conversion are separate stages. Raw files remain on disk when conversion is unavailable or fails.
 - **Merged reliability baseline (PR #24):** bounded in-flight download futures; persistent download/conversion failure records; exact filter/profile retention; per-item two-decimal GUI progress; bounded GUI update/log retention.
 - **Merged in PR #25 (application 1.0.11):** `retry_failed()` routes download failures through the downloader, while conversion failures reuse an existing raw file and run conversion only. A missing or manifest-size-mismatched raw file falls back to CDN recovery using size-verifying `DownloadMode.SKIP`, so `SKIP_ANY` cannot accept stale non-empty data. Manual conversion retry enables the master conversion switch but respects per-type toggles. Failed and unprocessed records remain queued.
-- The current `main` application version is **1.0.17**, released by PR [#35](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/35) (merge commit `deeed697ebac86f86a3eb664e3d057f4e1233367`). PR #33 added AssetBundle content-MD5 verification; PR #34 consolidated documentation continuity; PR #35 added the initial read-only Parser Validation Lab. The exact PR #35 head `9c5e56d48f4ab8785d1fa58d2830c075cf66c669` passed Windows and Ubuntu CI with 272 tests per platform. The exact post-merge `main` commit `deeed697ebac86f86a3eb664e3d057f4e1233367` also passed run [46860019039](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46860019039) with 272 tests on Windows and 272 on Ubuntu. Real-file Parser Lab compatibility remains unverified until tested with an actual supplied game sample.
+- The merged baseline after PR [#38](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/38) was **1.0.19**. PR [#39](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/39) merged as **1.0.20** at `6dbc298acee77b8fc0b3b03d3ca80d512ac05fc4`; PR [#40](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/40) merged as **1.0.21** at `12cc07023ebc8867fabcbff8516402825ede9b0e`; and PR [#45](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/45) merged as **1.0.22** at `72837af0b7c8d8d2f160912ac7b8cb29a3a15597`. Current `main` is 1.0.22; every subsequently merged PR increments the patch by exactly one.
 
 
 ---
@@ -115,7 +115,7 @@ Do not confuse these version values:
 - **Application version:** this release line uses 1.0.x. Every accepted merge increments the patch number by exactly one. The live version is recorded in this ledger preamble; TruthVersion is a separate game-content integer.
 - **TruthVersion:** the game's CDN content version, a separate integer used to select the correct manifest set and bundle identity. It may be auto-detected or pinned in settings.
 
-The TruthVersion cache is stored per host in versions.json. The JP finder probes the CDN and has a fallback JSON endpoint. The GUI uses the latest result when no explicit version is pinned.
+The TruthVersion cache is stored per host in versions.json. The JP finder probes the CDN and has a fallback JSON endpoint. The GUI uses the latest result when no explicit version is pinned. Cache reads accept only a JSON object of positive integer versions; malformed roots/entries are ignored, and updates are lock-protected and atomically replaced.
 
 ### Splash lifecycle
 
@@ -645,8 +645,10 @@ This makes a clone auditable and lets researchers re-evaluate claims when the DB
 
 ## 15. Versioning, contribution, and licensing
 
-- The application version follows 1.0.x for this development line. Every accepted merge that changes shipped application behavior increments the patch number by exactly one; documentation-only or research-only maintenance does not create an application release. See this ledger preamble for the live version; do not mirror it into other documents.
-- Update src/__init__.py and README.md in the same PR.
+- The application version follows 1.0.x for this development line. **Every merged PR increments the patch number by exactly one, including documentation-only and research-only PRs.** A PR closed without merging consumes no version number.
+- Calculate the next patch from the latest merged main version immediately before promoting a PR to its final merge candidate. Update `src/__init__.py`, the README version header, and this ledger preamble in the same PR. Never reserve the same version on parallel PRs, skip numbers, or let an older branch overwrite a newer main version.
+- Merge PRs sequentially. After each merge, synchronize/rebase the next PR onto updated main, calculate its next patch again, and rerun exact-head CI. If merge order changes, recalculate from live main instead of using stale planned numbers.
+- Example: main 1.0.19 → PR #39 merges as 1.0.20 → PR #40 merges as 1.0.21 → next merged PR becomes 1.0.22. TruthVersion is independent from application version.
 - TruthVersion is independent from application version.
 - Keep README short and human-readable; put detailed module maps, findings, and AI reuse notes here.
 - Add tests and update the ledger when capabilities or meaningful reverse-engineering facts change.
@@ -1014,7 +1016,7 @@ The former GUI kept a large Activity/Log dock beneath the main notebook. Its tex
 
 ---
 
-## 26. CDN root filtering, adaptive Download panel, and header compaction (application 1.0.19 — PR #38 branch)
+## 26. CDN root filtering, adaptive Download panel, and header compaction (application 1.0.19 — PR #38 merged to main on 2026-12-02)
 
 ### CDN path selection and preset semantics
 
@@ -1042,62 +1044,153 @@ The former GUI kept a large Activity/Log dock beneath the main notebook. Its tex
 
 - Tests now cover original-path root filtering, path normalization, wildcard behavior, fail-closed unknown paths, preset path restriction, all-target filter reset, and GUI filter-state validation. The actual CI result for the current head must be checked before considering this change verified.
 - Windows visual acceptance is required at normal, narrow, and maximized sizes. Confirm header alignment, compact Open Folder height, adaptive scrollbar show/hide, preset readability, and that Download Options are not clipped.
-- Application 1.0.19 exists on this PR branch only; `main` remains 1.0.17 until an explicit merge.
+- PR #38 was merged into main at commit 70476bd on 2026-12-02. Main now reports application 1.0.19. This section records the merged implementation; do not reuse the earlier pre-merge status statement.
 
-## 29. Spine default-base cache scoping (PR #45 candidate; not merged)
+## 27. Manifest handoff, Delta target review, and beginner Help follow-up (PR #39 candidate; not merged)
 
-### Confirmed defect
+**Candidate branch:** `fix/manifest-delta-help-ux`  
+**Base:** main after PR #38 merge, commit `70476bd`  
+**Candidate head:** see the current head SHA on PR #39; the branch is updated as review refinements are added.
 
-- `Cysp2Skel._default_base` and its animation counters were class-level values.
-- The buffer is built from `self._cysp_dir/000000_*.cysp`, but the cache had no directory identity. A new `Cysp2Skel` instance for a different output directory could receive the old instance's base bytes and animation offsets.
-- `Dataminer.reset_database_cache()` reset the class-level unit metadata cache but did not reset the default-base cache.
+### Manifest original-path handoff
 
-### Correction in this candidate
+- AssetBundle entries expose their manifest path through `AssetBundle.raw_path`. Sound and movie manifests previously inserted local `awb/` and `usm/` subfolders without retaining their original manifest path.
+- The candidate adds `raw_path` to SoundFile and MovieFile and passes the raw manifest field from SoundManifest/MovieManifest.
+- Manifest-level Send to Download maps asset manifests to `a/`, movie manifests to `m/`, and soundmanifest to the union `v/|b/|s/`.
+- Inspect Manifest displays Original CDN Path separately from Local Output Path. Double-click passes the entry's original path into exact-target filter creation.
+- The candidate extends CDN-root filtering to accept an explicit union of roots. The union is still a bounded set; it does not turn a sound manifest into wildcard-all.
+- Filename-only ambiguity remains blocked. This candidate does not yet introduce arbitrary full-path target matching for duplicate basenames.
 
-- Move the default-base buffer and its two counters to instance slots.
-- Reuse/rewind the buffer within the same `Cysp2Skel` instance.
-- Build an independent base buffer for another output-directory instance.
-- Keep `_unit_class_data` unchanged: it is still explicitly reset when the active Master DB cache is reset.
+### Delta Review
 
-### Regression coverage
+- The current main implementation scans and compares snapshots, then presents a summary confirmation before downloading the entire selected scope.
+- The candidate adds a separate review window with the actual target name, type, original CDN path, change reason, size, and candidate evidence.
+- The Delta download handoff explicitly requests the `text_story` (`BundleContentProfile.TEXT_AND_STORY`) profile. `Dataminer.download_cdn_assets()` now accepts an optional content profile; omitting it preserves the historical Metadata behavior of `ALL`, while explicit Delta callers can retain the translation-oriented profile. The per-run profile is applied to a copied `RuntimeSettings` object and does not mutate saved user settings.
+- Rows can be individually included/excluded, with Select All Targets / Select No Targets helpers and a recalculated byte estimate.
+- The candidate Delta Review renders at most 250 Treeview rows per page. Search filters across filenames, manifest names, original paths, change reason, and candidate evidence; total counts and selected bytes remain based on the full result set.
+- Inspect Manifest uses the same bounded paging/search approach, searching both filenames and original CDN paths while retaining exact entry indexes for double-click handoff.
+- Only approved rows are passed to the download stage. Unselected targets remain pending because Delta resolution receives only the approved subset. The existing download-success guard remains authoritative.
+- Cancelling the review does not resolve CDN targets.
+- Changed Master DB translation JSON is still exported during scan, before the CDN download decision. The candidate explicitly discloses this side effect in the review notes; cancelling a CDN download does not undo an already-written translation export.
 
-- Two instances with different output directories receive distinct default-base byte buffers and animation counters.
-- Repeated access on one instance rewinds and reuses its own buffer without rebuilding.
+### Beginner Help
+
+- The candidate replaces the long paragraph guide with short task recipes for Story/Dialogue, Story/Bond CG, Character 3-star/6-star art discovery, Delta, and Manifest inspection.
+- The Help text does not claim that the general still preset covers every character/rarity; users are told to inspect actual Unit manifest paths and filenames.
 
 ### Validation boundary
 
-- Candidate branch: `fix/spine-base-cache-scope`; base: `main`.
-- Run exact-head Ubuntu and Windows CI before merge. Manual extraction against real Spine assets remains a separate acceptance requirement.
-- No application version bump, merge, or release is included.
+- The candidate contains regression tests for multi-root filtering, manifest root mapping, exact target root preservation, media-manifest raw-path retention, and bounded Delta review pagination/search. The Delta exact-target profile contract is covered at both the Dataminer API boundary and the GUI-to-Dataminer handoff; the Metadata API's omitted-profile default remains covered as `ALL`.
+- GitHub Actions run [#46928412342](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46928412342) passed on Ubuntu and Windows for corrected PR #39 head `de3d3c80884b2e2c589ba504d2311d6950553db0` (Python 3.12, UnityPy import, compileall, GUI import, full unittest suite). Manual Windows GUI acceptance is still required.
+- Manual Windows GUI acceptance remains required for all three manifest types, exact target handoff, large-manifest paging/search, Delta review paging/selection/cancellation, and Help layout.
+- PR #39 is not merged. No application version change or release decision is included.
 
-## 30. Guard one-byte CYSP animation allocation counts (PR #56 candidate; not merged)
+## 28. Reliability, original-path, and output-containment audit (PR #40 candidate; stacked on PR #39)
+
+**Audit branch:** `audit/reliability-path-safety`  
+**Base branch:** `fix/manifest-delta-help-ux` (PR #39 candidate)  
+**Audit base commit:** `de3d3c80884b2e2c589ba504d2311d6950553db0` (corrected PR #39 head)  
+**Main baseline inspected:** `70476bd7304d1393ac38a40ee9f61de09aba31ac` (PR #38 merge)  
+**Application version:** remains 1.0.19; this audit does not bump it.
+
+### Confirmed defects corrected in this candidate
+
+1. **Delta audio/video source identity used the local storage path.** PR #39 preserves `SoundFile.raw_path` / `MovieFile.raw_path`, but `build_manifest_targets()` still read `_path` for sound/movie. That field contains the added local `awb/` or `usm/` directory. Delta identity and review labels could therefore expose a local storage path as if it were the original CDN path. The candidate now prefers `raw_path` for every manifest item and retains the prior `_path` fallback for older/synthetic objects. `local_path` remains unchanged for the download resolver.
+
+2. **Master DB update could replace a file while a cached read-only SQLite connection remained open.** The GUI update task called `ensure_latest()` before clearing the process-wide `Dataminer._mdb` cache. The success callback closed it only after the replacement attempt. This ordering is unsafe on Windows, where open handles can prevent atomic replacement. The candidate closes the shared database cache immediately before `ensure_latest()`; CLI and Delta update paths already reset that cache before their own update attempts.
+
+3. **Untrusted manifest/container paths were joined to the output root without containment validation.** CDN paths feed AssetBundle/SoundFile/MovieFile destinations, and Unity object `container` metadata feeds extracted output paths. A parent-traversal, absolute, drive-qualified, or symlink-escaping path could resolve outside the configured output folder. The candidate adds `src/path_safety.py` and applies it to all CDN-backed manifest file destinations and Unity container-derived object destinations. Explicit `from_local()` / local converter overrides remain intentionally unrestricted because the user selected those input files directly.
+
+4. **Default output and runtime state were not fully ignored by Git.** With the default output directory at the application root, downloaded CDN folders and persistent failure/preset/Delta state could appear as untracked repository files. The candidate ignores root `a/`, `v/`, `b/`, `s/`, `m/`, the failure/preset/Delta state files, and transient `.part` / `.tmp` artifacts. Translation exports are not blanket-ignored so a user may deliberately version their own outputs.
+
+5. **TruthVersion probes shared one HTTP session between worker threads.** `find_version()` mapped up to 30 concurrent probes across ten workers while each probe reused the same mutable `requests.Session`. The candidate now creates one session per worker thread and closes every created session after the pool exits.
+
+6. **Master DB update failure handler was unreachable.** `_start_master_db_update()` defined `_error()` but did not pass it to `_run_in_background()`. The candidate now connects `on_error=_error`; a failure-path regression test forces `ensure_latest()` to raise and verifies cache cleanup, status refresh, and error reporting.
+
+### Regression coverage added
+
+- Delta tests assert that sound/movie targets retain their original CDN path while their separate local path still contains the storage-only `awb/` or `usm/` segment.
+- Path safety tests cover safe relative paths, parent traversal, absolute POSIX paths, Windows drive paths, UNC paths, symlink escape where supported, all three CDN file classes, deliberate local-file overrides, and Unity container traversal.
+- GUI tests assert that the cached SQLite connection is closed before the updater's replacement stage and that a forced updater failure reaches the custom error handler and restores cache/status state.
+- A TruthVersion probe test asserts that multiple worker-local sessions are created for concurrent probes and all are closed.
+
+### Dead-script / compatibility audit
+
+No executable Python script in the inspected launch/runtime set was proven dead, so none was deleted:
+
+- `priconne_asset_extractor.py` is the primary dispatcher referenced by the README and launchers.
+- `kyouka_asset_explorer.py` is the branded wrapper used in the README/manual launch.
+- `pae_gui.py` is retained as a legacy GUI compatibility entry point documented in the architecture map.
+- `example.py` documents and exercises the legacy `Dataminer` API; `RuntimeSettings.for_legacy_api()` still supports that path.
+- `src/story_deserializer.py` is imported by `src/files/bundle_file.py` and handles storydata extraction.
+- `.github/scripts/build_gemini_index.py` is called by `.github/workflows/backup-to-gdrive.yml`.
+- `run_gui.bat`, `run_cli.bat`, and `run_gui.sh` are documented launcher entry points.
+
+The audit intentionally does not equate “not a direct entry point” with dead code. No production module was removed solely because it appears old or has no obvious direct launcher.
+
+### Remaining limitations and manual review
+
+- Output-path checks resolve existing symlinks and reject traversal before returning a destination. They are not a defence against a hostile local process racing to replace a directory with a symlink between validation and the later file write (TOCTOU).
+- Filename-only Inspect Manifest handoff still blocks duplicate basenames; selecting a full CDN path end-to-end is a separate feature, not silently introduced here.
+- Sound/movie raw download retry records continue to preserve the local storage path required by the existing retry constructor; do not replace that queue field with the remote CDN path without introducing a separate explicit local-path field and migration.
+- Startup status currently treats the presence of `master.db` as sufficient to enable Metadata controls. Full SQLite/schema validation is performed when the user runs the header database check/update; an invalid pre-existing file can therefore leave Metadata controls temporarily enabled until the first query fails. A future fix should validate in a background task and expose a distinct Checking/Invalid state without blocking Tk.
+- Run the exact PR #40 head CI on Ubuntu and Windows. Manual Windows validation remains necessary for asset/audio/movie Manifest handoff, nested Unity extraction destinations, Delta review, and Master DB replacement while Metadata has been used earlier in the session.
+- PR #40 is stacked on PR #39 and is not merged into main. No application version bump, release, or merge is included.
+
+## 29. Spine default-base cache scoping (PR #45 release candidate 1.0.22; not merged)
+
+### Confirmed defect
+
+- `Cysp2Skel._default_base`, `_default_base_animation_count`, and `_default_animation_count_index` were class-level attributes.
+- The cached buffer is built from `self._cysp_dir/000000_*.cysp`, but the class-level cache had no output-directory identity. Creating a converter for a second output folder could reuse the first folder's bytes and animation offsets.
+- Resetting the active Master DB cache also did not clear this default-base cache; that could leave stale animation bytes after a context switch.
+
+### Correction in this candidate
+
+- Move the default-base buffer and its two animation counters into `Cysp2Skel.__slots__` and initialize them per instance.
+- Reuse and rewind the buffer for repeated calls on the same converter instance.
+- Build a distinct default base and counter state for a different output directory.
+- Keep `_unit_class_data` class-scoped: it is explicitly cleared by `Dataminer.reset_database_cache()` and does not depend on the CYSP output directory.
+
+### Regression coverage
+
+- Two converter instances backed by different output directories receive separate buffers and animation offsets.
+- Repeated access through one instance rewinds and reuses that instance's buffer, without rebuilding it.
+
+### Validation boundary
+
+- Original candidate head `94c0f637e3f7bc833d7cef969176cde4534d9405` passed exact-head push workflows #46951844906 and #46932345796 on Ubuntu and Windows.
+- Synchronized PR45 head `9eef593f168384cb81232de54dd1f617cfb74d1e` passed exact-head push and pull_request CI on Ubuntu and Windows; pull_request run [#46961983302](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46961983302) ran 310 tests per platform, including the new cache-scope regression.
+- Synthetic tests prove cache isolation, but a representative real game Spine/CYSP extraction should still be checked manually before release.
+- Candidate version is **1.0.22** because main is currently 1.0.21. Do not merge another PR first without recalculating.
+
+## 30. Harden CYSP animation count parsing and bounds (PR #56; not merged)
 
 ### Evidence and failure mode
 
 - The [Princess Connect-specific `.cysp` to `.skel` tool Q&A, Section 05](https://github.com/IZH318/Priconne_cysp_To_skel/blob/main/Priconne%20cysp%20To%20skel%20QNA.md) describes this animation allocation field as one byte with a maximum value of 255, and warns that groups containing more than 255 animations fail. Its author explicitly notes that behavior above 255 was not fully characterized; this is game/tool-specific evidence, not a claim about every Spine binary format.
-- `Cysp2Skel._get_base()` and `get_skeleton_buffer()` previously wrote `count & 0xFF`. That silently converted 256 to 0, 257 to 1, etc., generating a structurally misleading output instead of reporting that the selected group exceeded the documented byte-sized allocation limit.
-- The CYSP header reader also previously leaked low-level `struct.error` on truncated varints and did not explicitly reject a continuation bit on byte five. Malformed headers could therefore produce unhelpful diagnostics or be partially accepted.
-- Do not replace this game-specific allocation field with a generic Spine varint based on the standard Spine binary specification. The target game's CYSP-to-Skel layout and its runtime compatibility need direct sample validation.
+- `Cysp2Skel._get_base()` and `get_skeleton_buffer()` previously wrote `count & 0xFF`. That silently converted 256 to 0, 257 to 1, etc., producing a structurally misleading skeleton.
+- The CYSP header reader also previously leaked low-level struct errors for truncated varints and did not explicitly reject a continuation bit on byte five.
+- Do not replace this game's one-byte allocation field with a generic Spine varint without direct target-format evidence.
 
 ### Correction in this candidate
 
-- Centralize encoding of the game-specific one-byte animation count.
-- Accept the complete unsigned byte range, 0 through 255, including exactly 255.
-- Reject negative values and values above 255 with a contextual `ValueError` directing the user to reduce/split the selected CYSP group.
-- Apply the same check both when building the base skeleton and when adding class/unit animations.
-- Convert truncated varint reads, an unterminated five-byte varint, and values outside the supported 32-bit encoding into explicit `ValueError` diagnostics. Wrap malformed count errors with the source `.cysp` filename.
+- Replace both `count & 0xFF` writes with a shared checked one-byte encoder.
+- Preserve valid counts 0 through 255; reject negative and greater-than-255 totals with contextual `ValueError`.
+- Reject truncated CYSP count varints, a continuation bit on byte five, 32-bit overflow, and negative decoded counts before using the value to calculate file offsets.
+- Include the source `.cysp` filename in malformed header errors.
 
 ### Regression coverage
 
-- Base animation count 255 is preserved exactly.
-- Base animation count 256 is rejected rather than wrapped to 0.
-- Combined base + class + unit count 255 is preserved exactly.
-- Combined count 256 is rejected before returning a misleading skeleton buffer.
-- Truncated varint inputs, missing continuation bytes, a fifth-byte continuation bit, 32-bit overflow, and negative decoded counts are rejected; the file-level test asserts the source filename is included.
+- Base count 255 is written exactly and 256 is rejected.
+- Combined base + class + unit count 255 is written exactly and 256 is rejected.
+- Truncated varints, a sixth-byte continuation, 32-bit overflow, and negative decoded counts are rejected.
+- A file-level regression asserts malformed-count errors identify the source filename.
 
 ### Validation boundary
 
-- Candidate branch: `fix/spine-animation-count-overflow`; stacked on PR #45 branch `fix/spine-base-cache-scope`.
-- Synthetic fixture tests cover byte-boundary behavior. No representative real game CYSP set was available to prove how often the boundary occurs or validate generated output with the target Spine consumer.
-- Exact-head Ubuntu and Windows CI plus manual extraction/opening of a representative generated .skel remain mandatory. No patch number is reserved while the PR is Draft.
+- This PR is now being synchronized directly onto `main` after PR #45 merged as 1.0.22; it is no longer meant to depend on the deleted/merged PR #45 branch.
+- Previous pre-sync code/test head `e7e2d1851cbdce7daf6bfc7aae6a8c300cfb4a0` passed Ubuntu and Windows CI with 296 tests per platform. The synchronized head requires new exact-head CI.
+- Synthetic fixtures cover malformed headers and the byte boundary, but representative real game CYSP assets and opening the resulting `.skel` in the target viewer/runtime remain required.
+- No patch number is reserved while Draft. Current main is 1.0.22; if promoted next, candidate version will be 1.0.23, recalculated from live main before promotion.
 

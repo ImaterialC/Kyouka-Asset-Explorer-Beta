@@ -10,7 +10,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Iterable, Mapping
 
-from .files.file_container import compile_filter, filter_files_by_cdn_path
+from .files.file_container import cdn_root_from_path, compile_filter, filter_files_by_cdn_path
 
 
 class PresetResolutionError(ValueError):
@@ -46,6 +46,29 @@ class PresetResolutionError(ValueError):
                 "files currently listed in those manifest(s)."
             )
         super().__init__(message)
+
+
+def manifest_cdn_path_filter(manifests: Iterable[Any]) -> str:
+    """Return the exact CDN root set represented by selected manifest objects."""
+    roots: set[str] = set()
+    for manifest in manifests:
+        name = str(getattr(manifest, "name", "") or "").strip().casefold()
+        kind = type(manifest).__name__
+        if kind == "Manifest" or name.endswith("assetmanifest"):
+            roots.add("a/")
+        elif kind == "SoundManifest" or name == "soundmanifest":
+            roots.update(("v/", "b/", "s/"))
+        elif kind == "MovieManifest" or name == "movie2manifest":
+            roots.add("m/")
+        else:
+            raise ValueError(
+                f"Cannot safely determine the CDN root for manifest '{name or kind}'. "
+                "Inspect its manifest type before sending it to Download."
+            )
+    if not roots:
+        raise ValueError("No supported CDN roots were found for the selected manifests.")
+    order = ("a/", "v/", "b/", "s/", "m/")
+    return "|".join(root for root in order if root in roots)
 
 
 @dataclass(frozen=True)
@@ -137,11 +160,14 @@ class ExactTargetFilters:
     assetbundle_filter: str
     file_filter: str
     requires_all_bundle_content: bool = False
+    cdn_path_filter: str = "*"
 
 
 def build_exact_target_filters(
     manifest_name: str,
     target_name: str,
+    *,
+    raw_cdn_path: str | None = None,
 ) -> ExactTargetFilters:
     """Build a safe, exact target filter for one inspected manifest entry.
 
@@ -163,12 +189,27 @@ def build_exact_target_filters(
     suffix = target.replace("\\", "/").rsplit("/", 1)[-1].rsplit(".", 1)
     extension = f".{suffix[-1].casefold()}" if len(suffix) == 2 else ""
 
+    cdn_root = cdn_root_from_path(raw_cdn_path) if raw_cdn_path else ""
+    if not cdn_root:
+        manifest_key = manifest.casefold()
+        if manifest_key == "soundmanifest":
+            cdn_root_filter = "v/|b/|s/"
+        elif manifest_key == "movie2manifest":
+            cdn_root_filter = "m/"
+        elif manifest_key.endswith("assetmanifest") or manifest_key == "assetmanifest":
+            cdn_root_filter = "a/"
+        else:
+            cdn_root_filter = "*"
+    else:
+        cdn_root_filter = cdn_root
+
     if extension == ".unity3d":
         return ExactTargetFilters(
             manifest_filter=manifest_filter,
             assetbundle_filter=f"^(?:{escaped_target})$",
             file_filter="",
             requires_all_bundle_content=True,
+            cdn_path_filter=cdn_root_filter,
         )
     if extension in {".awb", ".acb", ".usm"}:
         return ExactTargetFilters(
@@ -176,6 +217,7 @@ def build_exact_target_filters(
             assetbundle_filter="",
             file_filter=f"^(?:{escaped_target})$",
             requires_all_bundle_content=False,
+            cdn_path_filter=cdn_root_filter,
         )
     raise ValueError(
         f"Unsupported manifest target type for '{target}'. "
@@ -188,5 +230,6 @@ __all__ = [
     "PresetResolution",
     "PresetResolutionError",
     "build_exact_target_filters",
+    "manifest_cdn_path_filter",
     "resolve_preset_targets",
 ]
