@@ -962,7 +962,7 @@ The former GUI kept a large Activity/Log dock beneath the main notebook. Its tex
 - While a background task is active, state-changing buttons, inputs, and options are disabled to prevent overlapping jobs or changes to a run's captured settings. Main/nested tab navigation and read-only result selection remain available.
 - Cancel and Save Log remain available throughout a task. Clear Log is disabled while busy so streamed diagnostic output cannot be erased accidentally. Previous log entries remain visible; no pre-task log acknowledgement or separate note is required.
 - When the task completes or fails, the saved widget states are restored, including controls that were already disabled or readonly before the task.
-- Direct callbacks reachable from read-only Treeview selection/double-click events are guarded as well, so they cannot mutate presets, filters, or metadata queues during an active task.
+- Direct callbacks reachable from read-only Treeview selection/double-click events are guarded as well, so they cannot mutate presets, filters, or metadata queues during an active task. Since preset rows remain selectable for reference, their dependent Delta/Apply controls are recalculated after the task unlocks.
 - Footer progress labels are clipped to a compact width while preserving the end of long target paths; the completion status is concise and the detailed per-stage counts remain in the Log summary.
 - All specialised tooltips use a 90 ms hover delay.
 

@@ -6244,6 +6244,14 @@ class KyoukaAssetExplorerApp:
             self._busy_widget_states = []
 
         self.btn_cancel.configure(state="normal" if busy else "disabled")
+        if not busy and hasattr(self, "preset_tree"):
+            try:
+                # Preset rows remain selectable during a task. Recompute the
+                # dependent Apply/Delta controls after restoring their states.
+                if self.preset_tree.selection():
+                    self._on_preset_selected()
+            except (tk.TclError, AttributeError, IndexError, ValueError):
+                pass
 
     def _run_in_background(
         self,
