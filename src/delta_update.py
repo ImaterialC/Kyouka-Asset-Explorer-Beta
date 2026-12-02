@@ -17,6 +17,7 @@ from .translation_export import extract_translation_entries
 
 STATE_FILENAME = ".kyouka_delta_state.json"
 MAX_MASTER_ROWS_PER_TABLE = 250_000
+MAX_RECENT_MASTER_CHANGES = 5_000
 _STATE_LOCK = threading.RLock()
 
 UNIT_RECORD_FIELDS: dict[str, tuple[str, ...]] = {
@@ -652,6 +653,9 @@ def prepare_delta_plan(
         old_pending_master = state.get("pending_master_records", [])
         if not isinstance(old_pending_master, list):
             old_pending_master = []
+        old_recent_master = state.get("recent_master_changes", [])
+        if not isinstance(old_recent_master, list):
+            old_recent_master = []
 
         is_first_baseline = not bool(state)
         if is_first_baseline and baseline_targets is not None:
@@ -717,14 +721,34 @@ def prepare_delta_plan(
             tracked_master[(record.table, record.row_key)] = record
         active_master_changes = list(tracked_master.values())
 
+        recent_master: dict[tuple[str, str], ChangedMasterRecord] = {}
+        for raw_record in old_recent_master:
+            if not isinstance(raw_record, Mapping):
+                continue
+            table = str(raw_record.get("table", "") or "")
+            row_key = str(raw_record.get("row_key", "") or "")
+            raw_ids = raw_record.get("identifiers", {})
+            if table and row_key and isinstance(raw_ids, Mapping):
+                recent_master[(table, row_key)] = ChangedMasterRecord(
+                    table=table,
+                    row_key=row_key,
+                    identifiers={str(k): str(v) for k, v in raw_ids.items()},
+                )
+        for record in changed_master:
+            recent_master[(record.table, record.row_key)] = record
+        recent_master_values = list(recent_master.values())[-MAX_RECENT_MASTER_CHANGES:]
+
         raw_changes = [
             *manifest_diff.added,
             *manifest_diff.changed,
         ]
-        tagged_changes = classify_manifest_targets(raw_changes, active_master_changes)
+        # Apply recent typed Master DB IDs only to CDN additions/hash changes.
+        # This catches resources arriving in a later TruthVersion without re-adding
+        # every old bundle that happened to carry the same numeric token.
+        tagged_changes = classify_manifest_targets(raw_changes, recent_master_values)
 
-        # Master DB additions may point to an unchanged CDN entry that the local
-        # user has not downloaded yet. Include these as explicit candidates too.
+        # Current and not-yet-matched DB changes may discover existing CDN entries
+        # that the user has not downloaded yet.
         db_candidates = classify_manifest_targets(current_list, active_master_changes)
         candidate_keys = {
             target.identity
@@ -826,8 +850,16 @@ def prepare_delta_plan(
             "schema_version": 1,
             "truth_version": int(current_truth_version),
             "manifest_targets": [item.to_dict() for item in current_list],
-            "master_records": current_master,
+            "master_records": current_master if current_master else old_master,
             "pending_master_records": pending_master_out,
+            "recent_master_changes": [
+                {
+                    "table": record.table,
+                    "row_key": record.row_key,
+                    "identifiers": dict(record.identifiers),
+                }
+                for record in recent_master_values
+            ],
             "pending_targets": [item.to_dict() for item in pending_targets],
         }
         _save_state(path, state_out)
