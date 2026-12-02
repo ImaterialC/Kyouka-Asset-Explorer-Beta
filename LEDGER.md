@@ -859,29 +859,9 @@ User requirement: beginner hover guidance should cover every GUI function/button
 
 ## 20. Context-document ownership and continuity
 
-Use `AI_INDEX.md` as the single context entry point. It routes an AI agent to the smallest relevant source of project knowledge.
-
-- `PROJECT_BRIEF.md` owns the user's intent, asset-swap priority, target content families, and scope boundaries.
-- `IMPLEMENTATION_STATUS.md` owns the concise implemented/partial/not-implemented matrix and source/test pointers.
-- `RESEARCH_NOTES.md` owns supplied-sample hashes, DB counts, DB/CDN/Unity observations, historical manifest leads, evidence labels, and unresolved questions.
-- `ROADMAP.md` owns current priorities, dependencies, and exit criteria.
-- `LEDGER.md` owns detailed technical architecture, module/API relationships, implementation behavior, test coverage, known limitations, and merged milestone history.
-- `AGENTS.md` owns mandatory development and documentation rules.
-
-Do not copy the full research notebook into the implementation ledger or duplicate user goals as if they were shipped capabilities. Update the document that owns the changed information, and update this ledger when the engineering map or implementation reality changes.
-
+Navigation, ownership, authority, and task-routing rules are defined once in `AI_INDEX.md`. The documentation update contract lives in `AGENTS.md`. Do not restate either table here.
 
 ---
+## 21. Master Data CDB research
 
-## 21. Current JP Master Data CDB research snapshot (TruthVersion 10071800)
-
-This is a research hand-off, not a newly implemented application capability. Detailed evidence and links are maintained in `RESEARCH_NOTES.md` Sections 6–7.
-
-- The active JP TruthVersion endpoint reported `10071800` on 2026-12-02. The corresponding `esterTion/redive_master_db_diff` commit `3253b6b85f1cbccc61602fba174b51f1c05b7c3f` lists both `masterdata_master_0003.cdb` (30,409,188 bytes) and `masterdata_master_0004.cdb` (112,844,800 bytes), plus a 256-byte `.sig` companion. Their current binary payloads have not been downloaded or parsed.
-- Historical CDB research describes CDB as encrypted/compressed SQLite loaded through a custom VFS. The old `MightyZanark/PriconneUtils` workflow downloads a CDB and invokes `Coneshell_call.exe -cdb` to extract a `.db`. This is historical evidence and not current-version validation.
-- A recent JP implementation in `cc004/PCRCalculator` (commit `8dfb822`, 2026-11-29) uses `ConeshellV3.FromTally(...)` and `DecryptVfs()` for `a/masterdata_master_0003.cdb`. Its decompiled `MasterDataManager` uses the same path in `OpenCustomVFS("manifest/master.mdb", ...)`. This strengthens the `0003` → Master DB route. The source repository has a custom noncommercial/source-sharing license, so it is a research reference only.
-- The inspected PCRCalculator source does not reference `masterdata_master_0004.cdb`; current 10071800 handling of `0004` remains unknown. Do not infer that `0004` is a Coneshell V4 file from its filename.
-- The inspected MIT `LukeFZ/LibConeshell` source contains VFS decryption paths in V2 and V3. Its V4 source handles request/response protocol messages, not VFS CDB decryption. No `EncryptVfs()` writer was found in the inspected sources. Its unit tests do not validate current CDB files.
-- The supplied `master(2).db` sample includes the four target text families but has SQLite `user_version=0` and `application_id=0`; its exact TruthVersion correspondence is unknown.
-- The current CDN download attempt failed because this runtime could not resolve the CDN host. Do not describe the file as missing, corrupt, or invalid.
-- Kyouka currently has no generic CDB decrypt/edit/repack implementation. Manifest presence and historic reader evidence do not establish a game-safe replacement workflow.
+Active research state, manifest snapshots, hashes, CDB reader evidence, unresolved questions, and next experiments live in `RESEARCH_NOTES.md` §6–9 and the task list in `ROADMAP.md` Priority 0. Nothing in this section is an implemented Kyouka capability. Do not duplicate mutable snapshot facts (TruthVersion, sizes, SHAs, commit references) in this ledger.

@@ -1,8 +1,7 @@
 # AI Context Index — Kyouka Asset Explorer
 
-**Current application version:** 1.0.14  
 **Repository:** [ImaterialC/Kyouka-Asset-Explorer-Beta](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta)  
-**Last reviewed baseline:** `main` at `42a0b1f66a0a2716f2a911e4c7a76959e2c331da`  
+**Live version / CI / head:** see the `LEDGER.md` preamble (authoritative source: `src/__init__.py`).  
 **Purpose:** One small entry point that routes an AI agent to the right project context without loading every document or relying on chat history.
 
 ## Start here — do not guess the project context
@@ -19,14 +18,14 @@
 
 | Agent task / question | Read first | Then inspect |
 | :--- | :--- | :--- |
-| "What is this project trying to achieve?" | [`PROJECT_BRIEF.md`](PROJECT_BRIEF.md) | Relevant section of `RESEARCH_NOTES.md` |
-| "What actually exists in the current program?" | [`IMPLEMENTATION_STATUS.md`](IMPLEMENTATION_STATUS.md) | Relevant `LEDGER.md` section, source file, and tests |
-| "What did we discover about DB/CDN/Unity data?" | [`RESEARCH_NOTES.md`](RESEARCH_NOTES.md) | Source links, sample hashes, and exact code/tests cited there |
-| "What should be done next?" | [`ROADMAP.md`](ROADMAP.md) | Relevant research entry and implementation status |
+| "What is this project trying to achieve?" | `PROJECT_BRIEF.md` | Relevant section of `RESEARCH_NOTES.md` |
+| "What actually exists in the current program?" | `IMPLEMENTATION_STATUS.md` | Relevant `LEDGER.md` section, source file, and tests |
+| "What did we discover about DB/CDN/Unity data?" | `RESEARCH_NOTES.md` | Source links, sample hashes, and exact code/tests cited there |
+| "What should be done next?" | `ROADMAP.md` | Relevant research entry and implementation status |
 | "How does this module/function work?" | `LEDGER.md` Section 4 module map | Narrow source range and tests |
 | "Why was this behavior chosen / what regressed before?" | `LEDGER.md` Section 16 PR index | Only the relevant PR discussion/patch |
-| "How do I run/use the app?" | [`README.md`](README.md) | `AGENTS.md` for development rules |
-| "How do I start an AI session in a client without repository instructions?" | [`AI_BOOTSTRAP.md`](AI_BOOTSTRAP.md) | Follow its prompt; do not paste the whole ledger |
+| "How do I run/use the app?" | `README.md` | `AGENTS.md` for development rules |
+| "How do I start an AI session in a client without repository instructions?" | `AI_BOOTSTRAP.md` | Follow its prompt; do not paste the whole ledger |
 
 ## Document ownership and authority
 
@@ -34,7 +33,7 @@ Each document has one job. Do not copy the same long explanation into several fi
 
 | File | Owns | Does not own |
 | :--- | :--- | :--- |
-| `AGENTS.md` | Mandatory agent behavior, engineering rules, validation and PR discipline | Product roadmap detail or reverse-engineering notebook |
+| `AGENTS.md` | Mandatory agent behavior, engineering rules, documentation update contract, validation and PR discipline | Product roadmap detail or reverse-engineering notebook |
 | `AI_INDEX.md` | Navigation, reading order, authority rules, task routing | Full technical descriptions |
 | `PROJECT_BRIEF.md` | User intent, priorities, intended workflow, scope boundaries | Claims that a feature is implemented |
 | `IMPLEMENTATION_STATUS.md` | Concise implemented / partial / absent feature matrix with code/test pointers | Full API detail or speculative research |
@@ -59,16 +58,14 @@ Each document has one job. Do not copy the same long explanation into several fi
 - Master DB Japanese text and text serialized inside a Unity AssetBundle are separate sources. A DB row is not proof that a corresponding `.unity3d` file contains that text.
 - Homescreen, Guildhouse, skill, and monster text are present in Master DB tables in the supplied snapshot. Some CDN matches are supporting voices/icons/visual assets, not the text itself.
 - A filename/ID hit is a candidate, not content proof. Even an exact text hit does not automatically prove semantic ownership.
-- JP AssetBundle manifest field 2 is the full content MD5; field 3 is the CDN pool path token. Kyouka currently discards field 2 and checks expected size only, so do not treat a matching pool token or file size as full byte-integrity verification. See `IMPLEMENTATION_STATUS.md` and `RESEARCH_NOTES.md` Section 6.
 - Unity object content can only be scanned after a local bundle is available. Current manifest lookup is filename-oriented; it is not a remote content search across every CDN bundle.
 - Do not download all manifests/bundles implicitly. Preview a bounded target set and size before broad downloads.
-- JP TruthVersion `10071800` currently lists `masterdata_master_0003.cdb` (30,409,188 bytes) and `masterdata_master_0004.cdb` (112,844,800 bytes), plus a 256-byte `.sig` companion. This confirms current manifest entries, not parsed contents.
-- A JP implementation committed 2026-11-29 uses Coneshell V3 to decrypt `masterdata_master_0003.cdb`; decompiled game code routes the same file into `manifest/master.mdb`. Current 10071800 binary bytes and `masterdata_master_0004.cdb` are still unverified. Do not claim CDB editing/repacking works.
 - The current `consttext_consttext.unity3d`, Unit serif bundles, skill icon bundles, Room bundles, and story bundles are manifest candidates only until their actual contents are inspected.
 - The supplied `1236001.unity3d` sample has been decompressed to a SerializedFile header, but **UnityPy object-level extraction and Japanese text extraction from that exact file are not verified**.
-- The supplied `master(2).db` sample contains all four text families, but has no embedded TruthVersion marker in its SQLite pragmas. Do not assume it is the exact DB represented by 10071800.
+- The supplied `master(2).db` sample contains all four text families, but has no embedded TruthVersion marker in its SQLite pragmas. Do not assume it is the exact DB represented by the active TruthVersion.
 - Kyouka and `Misora-Editor` are separate repositories. Do not import Misora behavior, assumptions, or code into Kyouka without an explicit integration task.
 - The 8-process conversion ceiling is an application safety cap, not an eight-core hardware limit. See Ledger Section 18.6 and `IMPLEMENTATION_STATUS.md`.
+- Active TruthVersion snapshot, CDB research, sample hashes, and parser stage evidence live in `RESEARCH_NOTES.md` — do not duplicate them here.
 
 ## Evidence/status vocabulary
 
@@ -87,14 +84,8 @@ For parser work, report stages independently: container opened → block decompr
 
 ## When updating project knowledge
 
-- Change `IMPLEMENTATION_STATUS.md` when a feature becomes implemented, partial, or absent.
-- Change `RESEARCH_NOTES.md` when a sample is examined, a mapping gains/loses evidence, or a hypothesis is tested. Record sample hash, TruthVersion, tool/version, and exact stage reached.
-- Change `ROADMAP.md` when priorities, dependencies, or exit criteria change.
-- Change `LEDGER.md` when architecture, APIs, schemas, code behavior, tests, limitations, or merged milestones change.
-- Change `PROJECT_BRIEF.md` only when the user's actual priorities or scope change.
-- Update this index only when document ownership, navigation, or major project context changes.
-- Keep README concise and human-readable. Never put the full research notebook in README.
+Update rules are defined once in `AGENTS.md` → **Documentation update contract**. Do not restate them here.
 
-## Immediate continuation point
+## Where to continue next
 
-Start with [`ROADMAP.md`](ROADMAP.md) Priority 0 and [`RESEARCH_NOTES.md`](RESEARCH_NOTES.md) Sections 6–9. Manifest enumeration for TruthVersion 10071800 is recorded; the immediate experiment is to acquire and identify the two current Master Data CDB binaries, extract SQLite if compatible, and compare its four target table families. The current execution environment failed to resolve the CDN host, so repeat binary acquisition from a network-enabled environment. Do not implement a generic asset-swap editor until the exact current source and a format-specific writer are proven.
+Current priorities and exit criteria live in `ROADMAP.md`; research detail lives in `RESEARCH_NOTES.md`. Do not implement a generic asset-swap editor until the exact current source and a format-specific writer are proven.

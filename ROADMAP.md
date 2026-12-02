@@ -1,3 +1,7 @@
+# Kyouka Asset Explorer — Roadmap
+
+Proposed work only; nothing here is an implementation claim.
+
 ## Priority 0 — Establish the actual runtime source of target text
 
 **Current research status:** JP TruthVersion `10071800` has been resolved and its Master Data, const-text, Unit, Room, Icon, and Story manifest candidates have been enumerated. A JP client/tool implementation committed on 2026-11-29 uses Coneshell V3 decryption for `masterdata_master_0003.cdb`, and decompiled game code routes that resource name to `manifest/master.mdb`. This is strong evidence for the `0003` → Master DB path. However, the exact 10071800 CDB binaries have not been acquired or parsed in this environment; `0004` handling is unknown; the supplied `master(2).db` has no embedded TruthVersion marker; and no CDB writer/signature-generation path is proven. Whether the four target text families are present in the exact current runtime payload and can be replaced is not yet conclusively answered.

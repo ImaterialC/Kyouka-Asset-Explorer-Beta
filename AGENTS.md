@@ -41,12 +41,22 @@ These rules apply to every AI assistant or coding agent modifying this repositor
 
 - Run the relevant tests first, then the full test suite and compilation/import checks where practical.
 - Do not claim tests passed unless the exact code revision was tested.
-- Update `IMPLEMENTATION_STATUS.md` when implemented capability/status changes.
-- Update `RESEARCH_NOTES.md` when evidence, sample findings, or unresolved questions change.
-- Update `ROADMAP.md` when priorities/dependencies/exit criteria change.
-- Update `LEDGER.md` whenever architecture, behavior, APIs, findings, limitations, or meaningful tests change.
-- Update `PROJECT_BRIEF.md` only when the user's actual intent or priority changes.
 - Keep `README.md` concise and human-readable; do not move the full engineering ledger into it.
 - Update `src/__init__.py` and `README.md` together when the application version changes. Follow the 1.0.x patch-version policy in Ledger Section 15.
 - Open a focused PR with a clear scope and validation report. Verify CI for the exact PR head and then verify post-merge main CI.
 - Do not merge a PR while required CI is failing or still running.
+
+### Documentation update contract (single home — other files point here, never restate it)
+
+| Trigger | Home file | What not to do |
+| :--- | :--- | :--- |
+| Capability / status change (implemented / partial / absent) | `IMPLEMENTATION_STATUS.md` row + code/test pointers | Do not restate the full matrix in `AI_INDEX.md` or `README.md`. |
+| New evidence / sample finding / tested hypothesis | `RESEARCH_NOTES.md` (sample hash, TruthVersion, tool version, exact parser stage reached) | Do not copy mutable sample facts into `LEDGER.md` or `IMPLEMENTATION_STATUS.md`. |
+| Priority / dependency / exit-criteria change | `ROADMAP.md` | Do not mark roadmap items as implemented in other files. |
+| Architecture / API / schema / behavior / test / limitation change | relevant `LEDGER.md` section | — |
+| Merged milestone | one row in `LEDGER.md` Section 16 | Do not append milestone narrative to `LEDGER.md`; the PR description owns it. |
+| User intent / priority / scope change | `PROJECT_BRIEF.md` | Do not treat intent as an implementation fact. |
+| Application version bump | `src/__init__.py` + `README.md` header + `LEDGER.md` preamble in the **same PR** | No other file may hard-code the live version. |
+| Navigation / ownership / conflict-resolution change | `AI_INDEX.md` | Do not restate ownership tables elsewhere. |
+
+When in doubt, read the ownership table in `AI_INDEX.md` and put the fact where its "Owns" column says.
