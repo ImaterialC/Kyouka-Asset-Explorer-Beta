@@ -5228,7 +5228,10 @@ class KyoukaAssetExplorerApp:
             self._start_delta_update()
         elif kind == "custom":
             self._apply_saved_preset(preset)
-            self._start_preview(confirm_download=True)
+            if preset.get("preset_kind") == "delta":
+                self._start_delta_update()
+            else:
+                self._start_preview(confirm_download=True)
         else:
             self._apply_selected_quick_preset(download_after_apply=True)
 
