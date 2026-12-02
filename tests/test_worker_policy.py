@@ -17,13 +17,17 @@ class WorkerPolicyTests(unittest.TestCase):
                 json.dumps({"max_workers": 4, "max_convert_workers": 2}),
                 encoding="utf-8",
             )
-            with patch("src.config.default_conversion_workers", return_value=5):
+            with patch("src.config.default_conversion_workers", return_value=5), patch(
+                "src.config.available_cpu_count", return_value=8
+            ):
                 settings = RuntimeSettings.load(path)
             self.assertEqual(settings.max_convert_workers, 5)
             self.assertEqual(settings.worker_policy_version, 1)
 
             settings.save(path)
-            with patch("src.config.default_conversion_workers", return_value=7):
+            with patch("src.config.default_conversion_workers", return_value=7), patch(
+                "src.config.available_cpu_count", return_value=8
+            ):
                 reloaded = RuntimeSettings.load(path)
             self.assertEqual(reloaded.max_convert_workers, 5)
             self.assertEqual(reloaded.worker_policy_version, 1)
