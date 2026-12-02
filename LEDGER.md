@@ -1079,7 +1079,59 @@ The former GUI kept a large Activity/Log dock beneath the main notebook. Its tex
 ### Validation boundary
 
 - The candidate contains regression tests for multi-root filtering, manifest root mapping, exact target root preservation, media-manifest raw-path retention, and bounded Delta review pagination/search. The Delta exact-target profile contract is covered at both the Dataminer API boundary and the GUI-to-Dataminer handoff; the Metadata API's omitted-profile default remains covered as `ALL`.
-- CI has not been confirmed for the exact latest candidate commit at the time this section was added.
+- GitHub Actions run [#46928412342](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46928412342) passed on Ubuntu and Windows for corrected PR #39 head `de3d3c80884b2e2c589ba504d2311d6950553db0` (Python 3.12, UnityPy import, compileall, GUI import, full unittest suite). Manual Windows GUI acceptance is still required.
 - Manual Windows GUI acceptance remains required for all three manifest types, exact target handoff, large-manifest paging/search, Delta review paging/selection/cancellation, and Help layout.
 - PR #39 is not merged. No application version change or release decision is included.
+
+## 28. Reliability, original-path, and output-containment audit (PR #40 candidate; stacked on PR #39)
+
+**Audit branch:** `audit/reliability-path-safety`  
+**Base branch:** `fix/manifest-delta-help-ux` (PR #39 candidate)  
+**Audit base commit:** `de3d3c80884b2e2c589ba504d2311d6950553db0` (corrected PR #39 head)  
+**Main baseline inspected:** `70476bd7304d1393ac38a40ee9f61de09aba31ac` (PR #38 merge)  
+**Application version:** remains 1.0.19; this audit does not bump it.
+
+### Confirmed defects corrected in this candidate
+
+1. **Delta audio/video source identity used the local storage path.** PR #39 preserves `SoundFile.raw_path` / `MovieFile.raw_path`, but `build_manifest_targets()` still read `_path` for sound/movie. That field contains the added local `awb/` or `usm/` directory. Delta identity and review labels could therefore expose a local storage path as if it were the original CDN path. The candidate now prefers `raw_path` for every manifest item and retains the prior `_path` fallback for older/synthetic objects. `local_path` remains unchanged for the download resolver.
+
+2. **Master DB update could replace a file while a cached read-only SQLite connection remained open.** The GUI update task called `ensure_latest()` before clearing the process-wide `Dataminer._mdb` cache. The success callback closed it only after the replacement attempt. This ordering is unsafe on Windows, where open handles can prevent atomic replacement. The candidate closes the shared database cache immediately before `ensure_latest()`; CLI and Delta update paths already reset that cache before their own update attempts.
+
+3. **Untrusted manifest/container paths were joined to the output root without containment validation.** CDN paths feed AssetBundle/SoundFile/MovieFile destinations, and Unity object `container` metadata feeds extracted output paths. A parent-traversal, absolute, drive-qualified, or symlink-escaping path could resolve outside the configured output folder. The candidate adds `src/path_safety.py` and applies it to all CDN-backed manifest file destinations and Unity container-derived object destinations. Explicit `from_local()` / local converter overrides remain intentionally unrestricted because the user selected those input files directly.
+
+4. **Default output and runtime state were not fully ignored by Git.** With the default output directory at the application root, downloaded CDN folders and persistent failure/preset/Delta state could appear as untracked repository files. The candidate ignores root `a/`, `v/`, `b/`, `s/`, `m/`, the failure/preset/Delta state files, and transient `.part` / `.tmp` artifacts. Translation exports are not blanket-ignored so a user may deliberately version their own outputs.
+
+5. **TruthVersion probes shared one HTTP session between worker threads.** `find_version()` mapped up to 30 concurrent probes across ten workers while each probe reused the same mutable `requests.Session`. The candidate now creates one session per worker thread and closes every created session after the pool exits.
+
+6. **Master DB update failure handler was unreachable.** `_start_master_db_update()` defined `_error()` but did not pass it to `_run_in_background()`. The candidate now connects `on_error=_error`; a failure-path regression test forces `ensure_latest()` to raise and verifies cache cleanup, status refresh, and error reporting.
+
+### Regression coverage added
+
+- Delta tests assert that sound/movie targets retain their original CDN path while their separate local path still contains the storage-only `awb/` or `usm/` segment.
+- Path safety tests cover safe relative paths, parent traversal, absolute POSIX paths, Windows drive paths, UNC paths, symlink escape where supported, all three CDN file classes, deliberate local-file overrides, and Unity container traversal.
+- GUI tests assert that the cached SQLite connection is closed before the updater's replacement stage and that a forced updater failure reaches the custom error handler and restores cache/status state.
+- A TruthVersion probe test asserts that multiple worker-local sessions are created for concurrent probes and all are closed.
+
+### Dead-script / compatibility audit
+
+No executable Python script in the inspected launch/runtime set was proven dead, so none was deleted:
+
+- `priconne_asset_extractor.py` is the primary dispatcher referenced by the README and launchers.
+- `kyouka_asset_explorer.py` is the branded wrapper used in the README/manual launch.
+- `pae_gui.py` is retained as a legacy GUI compatibility entry point documented in the architecture map.
+- `example.py` documents and exercises the legacy `Dataminer` API; `RuntimeSettings.for_legacy_api()` still supports that path.
+- `src/story_deserializer.py` is imported by `src/files/bundle_file.py` and handles storydata extraction.
+- `.github/scripts/build_gemini_index.py` is called by `.github/workflows/backup-to-gdrive.yml`.
+- `run_gui.bat`, `run_cli.bat`, and `run_gui.sh` are documented launcher entry points.
+
+The audit intentionally does not equate “not a direct entry point” with dead code. No production module was removed solely because it appears old or has no obvious direct launcher.
+
+### Remaining limitations and manual review
+
+- Output-path checks resolve existing symlinks and reject traversal before returning a destination. They are not a defence against a hostile local process racing to replace a directory with a symlink between validation and the later file write (TOCTOU).
+- Filename-only Inspect Manifest handoff still blocks duplicate basenames; selecting a full CDN path end-to-end is a separate feature, not silently introduced here.
+- Sound/movie raw download retry records continue to preserve the local storage path required by the existing retry constructor; do not replace that queue field with the remote CDN path without introducing a separate explicit local-path field and migration.
+- Startup status currently treats the presence of `master.db` as sufficient to enable Metadata controls. Full SQLite/schema validation is performed when the user runs the header database check/update; an invalid pre-existing file can therefore leave Metadata controls temporarily enabled until the first query fails. A future fix should validate in a background task and expose a distinct Checking/Invalid state without blocking Tk.
+- Run the exact PR #40 head CI on Ubuntu and Windows. Manual Windows validation remains necessary for asset/audio/movie Manifest handoff, nested Unity extraction destinations, Delta review, and Master DB replacement while Metadata has been used earlier in the session.
+- PR #40 is stacked on PR #39 and is not merged into main. No application version bump, release, or merge is included.
 

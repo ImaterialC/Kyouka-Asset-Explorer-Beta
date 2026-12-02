@@ -21,11 +21,14 @@ A new AI agent must:
 - PR #39: [Fix manifest CDN handoff, add Delta review, and simplify Help](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/39)
   - Head branch: `fix/manifest-delta-help-ux`
   - Audited starting head: `3d34b5987a5149510ebb7ab8530d83117ffbb638`
+  - Corrective commit: `de3d3c80884b2e2c589ba504d2311d6950553db0`
+  - Exact-head Actions run [#46928412342](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46928412342): Ubuntu and Windows passed.
   - Base: `main`
   - State at inspection: open, Draft, not merged.
 - PR #40: [Audit and harden path handling, Delta identities, and DB refresh](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/40)
   - Head branch: `audit/reliability-path-safety`
-  - Audited head: `9e27c156520dae00356c97ef3c6b709e5840d8c4`
+  - Audited pre-rebase head: `9e27c156520dae00356c97ef3c6b709e5840d8c4`
+  - Rebase target: corrected PR #39 head `de3d3c80884b2e2c589ba504d2311d6950553db0`.
   - Base: `fix/manifest-delta-help-ux` (PR #39 branch)
   - State at inspection: open, Draft, not merged.
 
@@ -48,7 +51,7 @@ The intended compatible contract is:
 - The effective profile is applied to a copy of RuntimeSettings; do not mutate the saved settings object.
 - Unknown profile values fail before network access.
 
-The corrective change is intended to be on the existing PR #39 head branch, not a branch from main: the Delta Review implementation does not exist on main yet.
+The corrective change was committed to the existing PR #39 head branch at `de3d3c80884b2e2c589ba504d2311d6950553db0`; Delta Review does not exist on main. Exact-head Ubuntu and Windows CI passed. Manual Windows GUI acceptance remains outstanding.
 
 ### Required regression tests
 
@@ -61,20 +64,21 @@ The corrective change is intended to be on the existing PR #39 head branch, not 
 
 ### Validation state
 
-The exact starting PR #39 head had successful GitHub Actions jobs on Ubuntu and Windows (Python 3.12, UnityPy import, compileall, GUI import, full unittest discovery). Those checks did not cover the Delta confirmation-to-download path, which is why the additional tests are required.
+The corrected PR #39 head `de3d3c80884b2e2c589ba504d2311d6950553db0` passed GitHub Actions run #46928412342 on Ubuntu and Windows (Python 3.12, UnityPy import, compileall, GUI import, and full unittest discovery). The added Dataminer API and GUI-handoff tests are included in that exact tested commit.
 
-**Do not call the corrective implementation validated until the newly updated exact PR #39 head has successful Ubuntu and Windows CI.** Do not claim tests passed based only on the prior head.
+**Automated validation is green.** Manual Windows GUI acceptance is still required before merge.
 
 ## 4. PR #40 — independent blocking finding
 
-In `src/gui.py::_start_master_db_update()`, a custom `_error(exc)` handler is defined, but the existing call to `_run_in_background()` omitted `on_error=_error`. The handler therefore never ran. Required correction:
+In the audited head, `_start_master_db_update()` defined a custom `_error(exc)` handler but omitted `on_error=_error` in its `_run_in_background()` call. This prevented failure/cancel cleanup and status refresh.
 
-- Connect `on_error=_error`.
-- Add a failure-path test that forces `DatabaseUpdater.ensure_latest()` to fail and checks that the handler restores the Master DB state and clears the cached Dataminer reference.
-- Trigger and inspect exact-head Ubuntu and Windows CI. At the previous audited SHA `9e27c156520dae00356c97ef3c6b709e5840d8c4`, no workflow run or combined commit status was found.
+The rebased PR #40 correction now:
+- Keeps the PR #40 cache reset before `ensure_latest()` so Windows can replace `master.db`.
+- Connects `on_error=_error` to the worker.
+- Adds a failure-path test which forces `ensure_latest()` to fail and asserts the custom handler is called, the cached Dataminer is cleared, database status is refreshed, and an error dialog is shown.
 
-The PR #40 path-safety helper and thread-local VersionFinder sessions were judged directionally correct. Preserve their current tests. Re-check that new PR #39 commits are properly included in PR #40's effective base/merge comparison before accepting the stack.
-
+The branch has been rebased as a two-parent merge on corrected PR #39 head `de3d3c80884b2e2c589ba504d2311d6950553db0`. Verify the live PR base/head after this commit. **Exact-head Ubuntu and Windows CI are still required; this handoff makes no claim that they have passed.** Manual Windows checks must include success and failure paths after Metadata has opened the database.
+ 
 ## 5. Other verified findings to schedule after #39/#40
 
 These are separate backlog items; they are not fixed merely by merging the current stack.
@@ -113,7 +117,7 @@ The prior audit published maintainer comments on PR #39 and #40. Those were issu
    - `python -m compileall -q src assets pae_gui.py priconne_asset_extractor.py kyouka_asset_explorer.py`.
 3. Check GitHub Actions for the exact latest PR #39 SHA on Ubuntu and Windows. Read failed job logs; do not infer success from a previous commit.
 4. Update PR #39 description with the new explicit-profile API contract and added tests. Keep Draft until manual GUI acceptance and exact-head CI are complete.
-5. Once #39 is green, fix PR #40's `on_error` omission and add the failure-path test on `audit/reliability-path-safety`; then run exact-head CI on both OSes.
+5. PR #40 rebase now connects `on_error=_error` and contains a forced-failure regression test. Verify its live stacked compare and exact-head Ubuntu/Windows CI.
 6. Inspect the stacked PR compare after the base branch advances. Confirm PR #40 contains only its own reliability changes beyond the updated PR #39 base.
 7. Continue with the independent high-priority backlog in Section 5 as separate focused changes/PRs.
 8. Do not merge, release, delete branches, or bump the application version without a new evidence-based gate. No version bump is appropriate for these unreleased bug fixes unless project policy explicitly requires a release commit.
