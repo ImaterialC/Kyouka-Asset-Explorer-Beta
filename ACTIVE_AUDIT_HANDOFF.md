@@ -158,6 +158,17 @@ The branch was rebased as a two-parent merge on corrected PR #39 head `de3d3c808
 - Exact-head CI run [#46932779184](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46932779184) passed Ubuntu and Windows.
 - Manual UI/CLI conversion using PNG/WebP/JPG remains required.
 
+### PR #48 — Mitigate spreadsheet formula injection in translation CSV/TSV
+
+- PR: https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/48
+- Branch: `fix/translation-csv-formula-injection`
+- Exact head: `d2a5f274749f887432a10212e8b627136cb048b7`; base `main`; Draft/open/unmerged.
+- Confirmed issue: translation CSV/TSV writer sent user-controlled strings directly to `csv.DictWriter`. CSV quoting does not prevent spreadsheet programs from interpreting formula-like cell values.
+- Fix: prefix string cells with an apostrophe when leading whitespace/control bytes are followed by `=`, `+`, `-`, or `@`. Preserve numeric values, normal Japanese text, caller-owned source dictionaries, and JSON translation files.
+- Tests: formula-like strings and leading whitespace/control variants in CSV/TSV; numeric and normal Japanese values unchanged.
+- Exact-head CI run [#46933211092](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46933211092) was running on Ubuntu and Windows when this handoff was updated.
+- Residual: the apostrophe prefix is a spreadsheet-import mitigation, not a proof of identical behavior in every spreadsheet program/version. Test opening/importing in the spreadsheets actually used by the workflow.
+
 ### Ordering and merge policy
 
 - PR #39 and #40 remain a stacked pair; PR #41–#47 are separate PRs based on `main`.
@@ -172,7 +183,7 @@ The following issues are not fixed merely by merging PR #39–#47.
 
 | Priority | Finding | Current status / next action |
 |---|---|---|
-| Medium | Delta translation export aborts when one queued record's table is absent | Still open. `export_changed_master_translation_entries()` returns failure immediately for a missing table. Decide per-record skip vs fatal consistency, add explicit reporting and tests using mixed existing/missing tables. |
+| Medium | Delta translation export with a missing table | Current behavior is fail-closed, not a confirmed data-loss bug: exporter returns `(0, None)` before replacing the output, and GUI does not resolve pending rows when the path is `None`. Keep this behavior unless selective per-record resolution is designed. Add a regression test proving the existing file and all pending rows remain intact when one table is absent. |
 | Medium | Master DB updater redirect/size trust boundary | Partially addressed: PR #44 rejects bytes over a positive declared size. Still review HTTPS-to-HTTP redirects, cross-host redirects, private IPs, DNS rebinding, HEAD/GET metadata disagreement, and no-size responses. Reproduce before claiming SSRF/downgrade exploitability. |
 | Medium | CSV/TSV formula injection | Still open. Review user-controlled Japanese/English/context output fields for spreadsheet formula prefixes; establish and test a safe export policy without corrupting raw JSON exports. |
 | Medium | Same-directory Spine cache file changes | PR #45 fixes cross-instance/output-directory cache reuse. It does not detect replacement of base files inside the same output directory while the same instance stays alive. Decide whether file signatures or explicit invalidation are needed. |
@@ -198,10 +209,12 @@ The prior audit published maintainer comments on PR #39 and #40. Those were issu
 5. PR #41–#45 and #47 each have passing exact-head CI on Ubuntu and Windows, as recorded above. Keep all Draft pending relevant manual acceptance; do not merge merely because checks are green.
 6. PR #46's first run failed because the test fixture was over-escaped. The corrected head is `5502b9e06d780637f3e777718c129d02d5ef920b`; confirm Windows completes successfully, then update the PR body and this handoff with the exact result.
 7. Run actual game-sample acceptance for Story parsing and Spine extraction before claiming those formats are comprehensively validated.
-8. Continue only from the remaining backlog in Section 6. Treat the unconfirmed items as hypotheses until a focused reproduction exists.
-9. Do not merge, release, delete branches, or bump the application version without a new evidence-based gate. No version bump is appropriate for these unreleased fixes.
+8. PR #46 exact-head run [#46932910171](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46932910171) passed Ubuntu and Windows on `5502b9e06d780637f3e777718c129d02d5ef920b`. PR #48 exact-head run [#46933211092](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46933211092) is in progress; do not call it validated until both OS jobs pass.
+9. Continue only from the remaining backlog in Section 6. Treat the unconfirmed items as hypotheses until a focused reproduction exists.
+10. Do not merge, release, delete branches, or bump the application version without a new evidence-based gate. No version bump is appropriate for these unreleased fixes.
 
 ## 9. User-facing working languages
 
 - Discussion and audit explanations to the user: Bahasa Indonesia.
 - Code, GitHub PR text, engineering documentation, and handoff instructions: English.
+
