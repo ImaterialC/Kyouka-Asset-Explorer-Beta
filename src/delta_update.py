@@ -37,6 +37,38 @@ EVENT_RECORD_FIELDS: dict[str, tuple[str, ...]] = {
     "seven_story_data": ("story_id",),
 }
 
+# Broader translation coverage from the curated MetadataCatalog categories.
+# Tables in this map contribute changed Master DB translation rows. Only the
+# narrower UNIT_RECORD_FIELDS / EVENT_RECORD_FIELDS maps may assign CDN scope tags.
+MASTER_TRANSLATION_FIELDS: dict[str, tuple[str, ...]] = {
+    **UNIT_RECORD_FIELDS,
+    **EVENT_RECORD_FIELDS,
+    "skill_data": ("skill_id",),
+    "skill_action": ("action_id",),
+    "unit_enemy_data": ("unit_id", "prefab_id"),
+    "enemy_comment_override": ("enemy_id",),
+    "dear_story_detail": ("story_id",),
+    "tower_story_detail": ("story_id",),
+    "caravan_navi_comment": ("comment_id",),
+    "event_navi_comment": ("comment_id",),
+    "seven_navi_comment": ("comment_id",),
+    "navi_comment": ("comment_id",),
+    "bsm_navi_comment": ("comment_id",),
+    "empress_sfc_navi_comment": ("comment_id",),
+    "kmk_navi_comment": ("comment_id",),
+    "mre_navi_comment": ("comment_id",),
+    "nbb_navi_comment": ("comment_id",),
+    "obtent_navi_comment": ("comment_id",),
+    "pkb_navi_comment": ("comment_id",),
+    "sd_navi_comment": ("comment_id",),
+    "sfc_navi_comment": ("comment_id",),
+    "ttk_navi_comment": ("comment_id",),
+    "login_bonus_message_data": ("id",),
+    "hatsune_diary_script": ("id",),
+    "voice_group": ("id",),
+    "voice_group_chara": ("id",),
+}
+
 
 def _safe_int(value: Any, default: int = 0) -> int:
     try:
@@ -279,7 +311,7 @@ def build_master_record_snapshot(database_path: Path | str) -> dict[str, dict[st
                 "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
             )
         }
-        selected_tables = {**UNIT_RECORD_FIELDS, **EVENT_RECORD_FIELDS}
+        selected_tables = MASTER_TRANSLATION_FIELDS
         for table, id_columns in selected_tables.items():
             if table not in tables:
                 continue
@@ -313,7 +345,8 @@ def build_master_record_snapshot(database_path: Path | str) -> dict[str, dict[st
                 else:
                     row_key = f"row:{digest}:{index}"
                 identifiers: dict[str, str] = {}
-                for column in id_columns:
+                identity_columns = tuple(id_columns) or tuple(primary_columns)
+                for column in identity_columns:
                     value = values.get(column)
                     text = str(value).strip() if value is not None else ""
                     if text and text not in {"0", "-1"}:
@@ -347,7 +380,7 @@ def diff_master_record_snapshots(
             if old is not None and str(old.get("hash", "")) == str(item.get("hash", "")):
                 continue
             identifiers = item.get("identifiers", {})
-            if isinstance(identifiers, Mapping) and identifiers:
+            if isinstance(identifiers, Mapping):
                 changed.append(
                     ChangedMasterRecord(
                         table=table,
@@ -761,7 +794,8 @@ def prepare_delta_plan(
                 )
         for record in changed_master:
             pending_translation_map[(record.table, record.row_key)] = record
-        pending_translation_items = list(pending_translation_map.values())[-MAX_RECENT_MASTER_CHANGES:]
+        # Translation rows are essential user work, so retain this queue without
+        # applying the smaller bound used for CDN identifier lookups.
 
         # Retain typed DB changes that have not matched any manifest path yet.
         # Otherwise the state snapshot would advance and those new IDs would be
@@ -773,14 +807,16 @@ def prepare_delta_plan(
             table = str(raw_record.get("table", "") or "")
             row_key = str(raw_record.get("row_key", "") or "")
             raw_ids = raw_record.get("identifiers", {})
-            if table and row_key and isinstance(raw_ids, Mapping):
-                tracked_master[(table, row_key)] = ChangedMasterRecord(
-                    table=table,
-                    row_key=row_key,
-                    identifiers={str(k): str(v) for k, v in raw_ids.items()},
-                )
+            if table in UNIT_RECORD_FIELDS or table in EVENT_RECORD_FIELDS:
+                if row_key and isinstance(raw_ids, Mapping) and raw_ids:
+                    tracked_master[(table, row_key)] = ChangedMasterRecord(
+                        table=table,
+                        row_key=row_key,
+                        identifiers={str(k): str(v) for k, v in raw_ids.items()},
+                    )
         for record in changed_master:
-            tracked_master[(record.table, record.row_key)] = record
+            if (record.table in UNIT_RECORD_FIELDS or record.table in EVENT_RECORD_FIELDS) and record.identifiers:
+                tracked_master[(record.table, record.row_key)] = record
         active_master_changes = list(tracked_master.values())
 
         recent_master: dict[tuple[str, str], ChangedMasterRecord] = {}
@@ -790,14 +826,16 @@ def prepare_delta_plan(
             table = str(raw_record.get("table", "") or "")
             row_key = str(raw_record.get("row_key", "") or "")
             raw_ids = raw_record.get("identifiers", {})
-            if table and row_key and isinstance(raw_ids, Mapping):
-                recent_master[(table, row_key)] = ChangedMasterRecord(
-                    table=table,
-                    row_key=row_key,
-                    identifiers={str(k): str(v) for k, v in raw_ids.items()},
-                )
+            if table in UNIT_RECORD_FIELDS or table in EVENT_RECORD_FIELDS:
+                if row_key and isinstance(raw_ids, Mapping) and raw_ids:
+                    recent_master[(table, row_key)] = ChangedMasterRecord(
+                        table=table,
+                        row_key=row_key,
+                        identifiers={str(k): str(v) for k, v in raw_ids.items()},
+                    )
         for record in changed_master:
-            recent_master[(record.table, record.row_key)] = record
+            if (record.table in UNIT_RECORD_FIELDS or record.table in EVENT_RECORD_FIELDS) and record.identifiers:
+                recent_master[(record.table, record.row_key)] = record
         recent_master_values = list(recent_master.values())[-MAX_RECENT_MASTER_CHANGES:]
 
         raw_changes = [
