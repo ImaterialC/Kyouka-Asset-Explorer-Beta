@@ -505,28 +505,30 @@ def classify_manifest_targets(
 ) -> list[ManifestTarget]:
     """Attach Unit/Event candidate tags using changed, typed Master DB identifiers.
 
-    A numeric token in a CDN filename/path is candidate evidence only. It is not
-    proof that the target semantically belongs to that Unit or Event.
+    Candidate lookup is token-based and bounded by the number of numeric tokens in
+    each manifest name/path, rather than scanning every changed DB identifier for
+    every manifest target. Numeric filename/path tokens remain candidate evidence
+    only; they are not proof of semantic ownership.
     """
     identifiers = _scope_ids(changed_records)
-    compiled: dict[str, list[tuple[re.Pattern[str], str, str]]] = {}
+    identifier_lookup: dict[str, list[tuple[str, str]]] = {}
     for scope, values in identifiers.items():
-        compiled[scope] = [
-            (re.compile(rf"(?<![0-9]){re.escape(value)}(?![0-9])"), value, evidence)
-            for value, evidence in values
-        ]
+        for value, evidence in values:
+            identifier_lookup.setdefault(value, []).append((scope, evidence))
+
     results: list[ManifestTarget] = []
     for target in targets:
         search_text = f"{target.asset_name} {target.cdn_path} {target.local_path}"
         tags = set(target.tags)
         evidence = list(target.evidence)
-        for scope, patterns in compiled.items():
-            for pattern, value, note in patterns:
-                if pattern.search(search_text):
-                    tags.add(scope)
-                    candidate_note = f"{note}; numeric-token filename/path match only (candidate)"
-                    if candidate_note not in evidence:
-                        evidence.append(candidate_note)
+        for token in re.findall(r"(?<![0-9])[0-9]+(?![0-9])", search_text):
+            for scope, note in identifier_lookup.get(token, ()):
+                tags.add(scope)
+                candidate_note = (
+                    f"{note}; numeric-token filename/path match only (candidate)"
+                )
+                if candidate_note not in evidence:
+                    evidence.append(candidate_note)
         results.append(
             ManifestTarget(
                 manifest_name=target.manifest_name,
