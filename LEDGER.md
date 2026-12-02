@@ -910,3 +910,23 @@ The old `esterTion/unity-texture-toolkit/redive/nameMap.json` was last updated 2
 The supplied sample's `enemy_comment_override` table has not yet been mapped to a separate 10071800 SQL export. The core Monster description table `unit_enemy_data` is confirmed.
 
 Still **not implemented** in Kyouka: CDB decryption, database record editing, CDB re-encryption/repacking, publisher-signature generation/validation, and game acceptance testing.
+
+
+---
+
+## 23. Coneshell CDB command-line reader source inspection
+
+Inspected `esterTion/unity-texture-toolkit/redive/Coneshell_call/main.cpp` at repository commit `138aa6a9bda38a98dc247942cfb4ab1d4026619f` (blob `cfa3a0588976d2cd12565aa1aefff1f89beb5374`).
+
+- The wrapper loads an external `coneshell.dll` and obtains function pointers for `Pack`, `Unpack`, `DecompressUnpacked`, `OpenCustomVFS`, `InitializeContext`, and related helpers.
+- Its implemented CLI is only `-cdb <input> <output>`.
+- For a CDB tagged version 3, it performs a pre-key/header transformation and changes the VFS input tag to version 2; version 2 goes through directly; other tags are rejected.
+- It invokes `OpenCustomVFS(cdbBytes, cdbSize, "master.mdb")`, reads the plaintext DB size from the returned VFS object at offset `0x58`, reads the payload at offset `0x1000`, and writes it to the output file.
+- The code returns immediately after writing the plaintext MDB. A later SQLite-backup block is unreachable in the `-cdb` path.
+- The `Pack` function pointer is declared but not called by the CDB path. There is no reverse VFS writer, CDB serialization, or signature generation in the inspected wrapper. This is therefore an extraction utility, not an asset-swap/repack implementation.
+- The wrapper repository is MIT-licensed, but the external DLL is identified in the source comments as Cygames code. The MIT license does not grant rights to redistribute that DLL. Do not bundle the DLL or the `coneshell_cdb_ver2.7z` / `coneshell_cdb_ver3.7z` archives into Kyouka without separate permission/license review.
+- This independently corroborates a V2/V3 CDB reader for JP Master Data. It does not verify the actual 10071800 binary in this environment and does not cover `masterdata_master_0004.cdb` or the `.sig` companion.
+
+Source: [`Coneshell_call/main.cpp`](https://github.com/esterTion/unity-texture-toolkit/blob/138aa6a9bda38a98dc247942cfb4ab1d4026619f/redive/Coneshell_call/main.cpp), [repository LICENSE](https://github.com/esterTion/unity-texture-toolkit/blob/138aa6a9bda38a98dc247942cfb4ab1d4026619f/LICENSE).
+
+**Status:** reader path evidenced; exact current CDB binary not yet tested; writer/repack/signature path not demonstrated; game acceptance not tested.
