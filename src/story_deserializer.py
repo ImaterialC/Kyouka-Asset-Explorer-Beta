@@ -153,8 +153,13 @@ def deserialize_story_raw(bytes_: bytes) -> list[tuple[CommandId, list[str]]]:
         while fs + 4 <= total_len:
             length = int(unpack(">l", bytes_[fs : fs + 4])[0])
             fs += 4
-            if length <= 0 or fs + length > total_len:
+            if length <= 0:
                 break
+            if fs + length > total_len:
+                raise ValueError(
+                    f"Truncated Story command {index} argument at byte offset {fs}: "
+                    f"declared {length} byte(s), only {total_len - fs} remain."
+                )
             array = bytes_[fs : fs + length]
             fs += length
             args.append(array)
