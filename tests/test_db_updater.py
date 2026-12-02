@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from urllib.error import URLError
 from urllib.request import Request
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 @contextmanager
 def _sqlite_connection(path: Path):
@@ -262,8 +262,8 @@ class DatabaseUpdaterTests(unittest.TestCase):
 
     def test_master_db_dns_pins_validated_ip_and_keeps_tls_hostname(self) -> None:
         handler = _PinnedHTTPSHandler()
-        fake_socket = object()
-        wrapped_socket = object()
+        fake_socket = Mock()
+        wrapped_socket = Mock()
         captured: dict[str, object] = {}
 
         public_result = (
