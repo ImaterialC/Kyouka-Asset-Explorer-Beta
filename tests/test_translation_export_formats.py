@@ -126,6 +126,26 @@ class TranslationTableExportTests(unittest.TestCase):
         self.assertEqual(json.loads(row["context_json"]), original["context"])
         self.assertEqual(entry, original)
 
+    def test_every_scalar_export_column_is_sanitized_and_source_is_unchanged(self) -> None:
+        entry = {
+            field: "=1+1"
+            for field in TRANSLATION_TABLE_FIELDS
+            if field != "context_json"
+        }
+        entry["context"] = {"formula_note": "=1+1"}
+        original = json.loads(json.dumps(entry, ensure_ascii=False))
+        stream = io.StringIO(newline="")
+
+        write_translation_entries_table([entry], stream)
+
+        row = next(csv.DictReader(io.StringIO(stream.getvalue(), newline="")))
+        for field in TRANSLATION_TABLE_FIELDS:
+            if field == "context_json":
+                self.assertEqual(json.loads(row[field]), entry["context"])
+            else:
+                self.assertEqual(row[field], "'=1+1")
+        self.assertEqual(entry, original)
+
     def test_csv_quoting_prevents_formula_cell_breakout(self) -> None:
         dangerous_values = (
             '=1+1";=1+1',
