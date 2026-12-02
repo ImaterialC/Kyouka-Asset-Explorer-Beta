@@ -17,6 +17,7 @@ MAX_PRESET_NAME_LENGTH = 60
 MAX_FILTER_LENGTH = 512
 _PRESET_LOCK = threading.RLock()
 _FILTER_KEYS = ("manifest_filter", "assetbundle_filter", "file_filter", "except_filter")
+_CDN_PATH_FILTERS = frozenset({"*", "a/", "v/", "b/", "s/", "v/|b/|s/", "m/"})
 _BOOLEAN_KEYS = (
     "literal",
     "skip_unindexed_content_bundles",
@@ -61,6 +62,9 @@ def _normalize_preset(raw: Any) -> dict[str, Any] | None:
         "preset_kind": str(raw.get("preset_kind", "download") or "download"),
         "delta_scope": str(raw.get("delta_scope", "all") or "all"),
         "delta_include_media": bool(raw.get("delta_include_media", False)),
+        # Older saved recipes predate CDN Path persistence and must retain the
+        # historical all-roots behavior rather than silently narrowing scope.
+        "cdn_path_filter": str(raw.get("cdn_path_filter", "*") or "*").strip().casefold().replace("\\\\", "/"),
         "manifest_filter": str(raw.get("manifest_filter", "") or ""),
         "assetbundle_filter": str(raw.get("assetbundle_filter", "") or ""),
         "file_filter": str(raw.get("file_filter", "") or ""),
@@ -80,6 +84,8 @@ def _normalize_preset(raw: Any) -> dict[str, Any] | None:
     }
     if result["download_mode"] not in {mode.value for mode in DownloadMode}:
         result["download_mode"] = DownloadMode.SKIP.value
+    if result["cdn_path_filter"] not in _CDN_PATH_FILTERS:
+        return None
     if result["preset_kind"] not in {"download", "delta"}:
         result["preset_kind"] = "download"
     if result["delta_scope"] not in {"all", "event", "unit"}:

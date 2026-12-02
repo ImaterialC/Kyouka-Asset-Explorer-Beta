@@ -1043,3 +1043,26 @@ The former GUI kept a large Activity/Log dock beneath the main notebook. Its tex
 - Tests now cover original-path root filtering, path normalization, wildcard behavior, fail-closed unknown paths, preset path restriction, all-target filter reset, and GUI filter-state validation. The actual CI result for the current head must be checked before considering this change verified.
 - Windows visual acceptance is required at normal, narrow, and maximized sizes. Confirm header alignment, compact Open Folder height, adaptive scrollbar show/hide, preset readability, and that Download Options are not clipped.
 - Application 1.0.19 exists on this PR branch only; `main` remains 1.0.17 until an explicit merge.
+
+## 27. Saved preset CDN Path persistence correction (PR #41 candidate; not merged)
+
+### Confirmed defect
+
+- The GUI's `_save_current_preset()` already wrote `cdn_path_filter` into each saved recipe.
+- `src/preset_store.py::_normalize_preset()` rebuilt every loaded recipe from a fixed field list but omitted `cdn_path_filter`.
+- `_apply_saved_preset()` defaulted a missing value to `*`, so a preset saved for a narrow root (for example `a/`) silently reopened with all CDN roots.
+- This could broaden a user's intended download scope even though the displayed manifest/file filters might still narrow the actual target set.
+
+### Correction in the candidate
+
+- Persist and normalize the canonical CDN Path value in the preset store.
+- Accept only values exposed by the current Download selector: `*`, each individual root, and the combined audio roots `v/|b/|s/`. Invalid values are rejected rather than silently widened to `*`.
+- Legacy preset files without the new field load as `*`, preserving the historical pre-CDN-filter behavior. New presets retain their selected filter.
+- Tests cover single-root persistence, combined audio-root persistence, legacy fallback, and rejection of an unsupported root.
+
+### Validation boundary
+
+- Candidate branch: `fix/preset-cdn-path-persistence`; base is `main`.
+- Run exact-head Ubuntu and Windows CI before merge. No application version bump, release, or merge is included.
+- The PR #39/#40 stack remains separate and still requires manual Windows GUI acceptance.
+

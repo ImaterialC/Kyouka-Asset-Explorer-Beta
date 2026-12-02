@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -14,6 +15,7 @@ class UserPresetStoreTests(unittest.TestCase):
             saved = save_user_preset(
                 "My Story Translation",
                 {
+                    "cdn_path_filter": "a/",
                     "manifest_filter": "story|hatsune",
                     "assetbundle_filter": "storydata",
                     "file_filter": "",
@@ -36,11 +38,42 @@ class UserPresetStoreTests(unittest.TestCase):
             loaded = load_user_presets(path)
             self.assertEqual(len(loaded), 1)
             self.assertEqual(loaded[0]["id"], saved["id"])
+            self.assertEqual(loaded[0]["cdn_path_filter"], "a/")
             self.assertEqual(loaded[0]["manifest_filter"], "story|hatsune")
             self.assertEqual(loaded[0]["except_filter"], "test,old")
             self.assertTrue(loaded[0]["enable_convert"])
             self.assertFalse(loaded[0]["convert_images"])
             self.assertTrue(loaded[0]["convert_storydata"])
+
+    def test_saved_audio_preset_preserves_combined_sound_roots(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "presets.json"
+            saved = save_user_preset(
+                "Complete audio",
+                {"cdn_path_filter": "v/|b/|s/"},
+                path,
+            )
+            loaded = load_user_presets(path)
+            self.assertEqual(saved["cdn_path_filter"], "v/|b/|s/")
+            self.assertEqual(loaded[0]["cdn_path_filter"], "v/|b/|s/")
+
+    def test_legacy_preset_without_cdn_path_defaults_to_all_roots(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "presets.json"
+            path.write_text(
+                json.dumps([{"id": "legacy", "name": "Legacy recipe", "manifest_filter": "story"}]),
+                encoding="utf-8",
+            )
+            loaded = load_user_presets(path)
+            self.assertEqual(len(loaded), 1)
+            self.assertEqual(loaded[0]["cdn_path_filter"], "*")
+
+    def test_invalid_cdn_path_is_rejected_instead_of_widened_to_all(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "presets.json"
+            with self.assertRaisesRegex(ValueError, "invalid filters"):
+                save_user_preset("Invalid CDN root", {"cdn_path_filter": "unknown/"}, path)
+            self.assertEqual(load_user_presets(path), [])
 
     def test_saved_delta_recipe_preserves_scope_and_media_choice(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
