@@ -4,7 +4,7 @@
 > **LATEST LIVE OVERRIDE — checked 2026-12-03.**
 >
 > - `main` is `72837af0b7c8d8d2f160912ac7b8cb29a3a15597`, application version **1.0.22**. PR #39/#40/#45 merged sequentially as 1.0.20/1.0.21/1.0.22.
-> - PR #41 (`fix/preset-cdn-path-persistence`) is synchronized to current main with merge commit `5021c875de2ca78577ec9b1e47fbe18f066f6fde`. It changes only preset storage/normalization and related tests. Exact-head CI is pending. Manual save/reopen check is still required.
+> - PR #41 (`fix/preset-cdn-path-persistence`) is synchronized to current main with merge commit `5021c875de2ca78577ec9b1e47fbe18f066f6fde`, and now carries app version candidate **1.0.23**. The code includes a GUI save→JSON reload→apply regression test. Previous code/test head `d1cf9dd` passed 314 tests on Ubuntu and Windows; rerun exact-head CI after the version/docs update before merging.
 > - PR #55 head `5bd2593ecf4b976919cd41c404f7f7b29f07c644` is 20 ahead/0 behind main, and exact-head push CI passed Ubuntu/Windows. Manual large AssetBundle profiling and Windows extraction/corruption checks remain.
 > - PR #57 is synchronized onto PR #55 head `5bd2593ecf4b976919cd41c404f7f7b29f07c644`; current head is `310b51e83659409db3033383131f6842cea3a3c1` and CI is being checked. It preserves #55 lazy reads and adds Windows output-path component validation.
 > - PR #56 head `6631b367dfba2e0aa061e4d3371392e2e7113984` is based on main, CI passed Ubuntu/Windows, but real game CYSP and generated .skel acceptance remain.
