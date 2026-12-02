@@ -478,6 +478,9 @@ class KyoukaAssetExplorerApp:
         self._dm: Dataminer | None = None
         self._dm_lock = threading.Lock()
         self._ui_queue: queue.Queue[tuple[str, Any]] = queue.Queue(maxsize=5000)
+        # Completion, failure, and version events are control signals; unlike
+        # progress/log updates, they must never be evicted by queue backpressure.
+        self._ui_control_queue: queue.SimpleQueue[tuple[str, Any]] = queue.SimpleQueue()
         self._dropped_ui_events = 0
         self._cancel_event = threading.Event()
         self._worker_thread: threading.Thread | None = None
@@ -6888,8 +6891,12 @@ class KyoukaAssetExplorerApp:
         self._worker_thread.start()
 
     def _queue_ui_event(self, kind: str, payload: Any) -> None:
-        """Queue UI updates without allowing an unbounded worker-to-GUI backlog."""
+        """Queue UI activity with bounded loss, while preserving control signals."""
         event = (kind, payload)
+        if kind in {"done", "error", "version"}:
+            self._ui_control_queue.put(event)
+            return
+
         for _ in range(4):
             try:
                 self._ui_queue.put_nowait(event)
@@ -6903,75 +6910,115 @@ class KyoukaAssetExplorerApp:
         # A producer racing the UI thread should not block a download/converter.
         self._dropped_ui_events += 1
 
+    def _handle_ui_event(self, kind: str, payload: Any) -> None:
+        """Apply one queued UI event on the Tk thread."""
+        if kind == "log":
+            lvl, msg = payload
+            self._append_log(lvl, msg)
+        elif kind == "stage":
+            self.stage_var.set(str(payload))
+        elif kind == "progress":
+            stg, done, tot, item, summ = payload
+            if tot > 0:
+                self.progress_bar.stop()
+                self.progress_bar.configure(mode="determinate", maximum=tot, value=done)
+                pct = (done / tot) * 100.0
+                self.progress_pct_var.set(f"{pct:.2f}% ({done:,}/{tot:,})")
+                stage_label = str(stg or "").strip()
+                if len(stage_label) > 28:
+                    stage_label = stage_label[:27] + "…"
+                item_label = str(item or "").strip()
+                if len(item_label) > 44:
+                    # Preserve the filename/path tail, where the useful target name lives.
+                    item_label = "…" + item_label[-43:]
+                status_text = (
+                    f"{stage_label}: {item_label} — {pct:.2f}%"
+                    if item_label else f"{stage_label} — {pct:.2f}%"
+                )
+                if len(status_text) > 84:
+                    status_text = status_text[:83] + "…"
+                self.stage_var.set(status_text)
+            self.stats_var.set(
+                f"DL: {summ.downloaded}  |  SKIP: {summ.skipped}  |  "
+                f"FAIL DL: {summ.failed_downloads}  |  CONV: {summ.converted}  |  "
+                f"FAIL CONV: {summ.failed_converts}"
+            )
+        elif kind == "version":
+            self.version_var.set(str(payload))
+        elif kind == "done":
+            self.progress_bar.stop()
+            self.progress_bar.configure(mode="determinate")
+            self._set_busy(False)
+            cb, res = payload
+            if cb is not None:
+                cb(res)
+        elif kind == "error":
+            self.progress_bar.stop()
+            self.progress_bar.configure(mode="determinate")
+            self._set_busy(False)
+            cb, exc = payload
+            self._append_log("error", f"[ERROR] {exc}")
+            self.stage_var.set("An error occurred.")
+            if cb is not None:
+                cb(exc)
+            else:
+                messagebox.showerror("Error", str(exc))
+
     def _drain_queue(self) -> None:
         try:
+            # Activity events are bounded and may discard stale updates. Drain them
+            # first so the reliable completion/error event is applied last and wins.
             for _ in range(80):
-                kind, payload = self._ui_queue.get_nowait()
-                if kind == "log":
-                    lvl, msg = payload
-                    self._append_log(lvl, msg)
-                elif kind == "stage":
-                    self.stage_var.set(str(payload))
-                elif kind == "progress":
-                    stg, done, tot, item, summ = payload
-                    if tot > 0:
-                        self.progress_bar.stop()
-                        self.progress_bar.configure(mode="determinate", maximum=tot, value=done)
-                        pct = (done / tot) * 100.0
-                        self.progress_pct_var.set(f"{pct:.2f}% ({done:,}/{tot:,})")
-                        stage_label = str(stg or "").strip()
-                        if len(stage_label) > 28:
-                            stage_label = stage_label[:27] + "…"
-                        item_label = str(item or "").strip()
-                        if len(item_label) > 44:
-                            # Preserve the filename/path tail, where the useful target name lives.
-                            item_label = "…" + item_label[-43:]
-                        status_text = (
-                            f"{stage_label}: {item_label} — {pct:.2f}%"
-                            if item_label else f"{stage_label} — {pct:.2f}%"
+                try:
+                    kind, payload = self._ui_queue.get_nowait()
+                except queue.Empty:
+                    break
+                try:
+                    self._handle_ui_event(kind, payload)
+                except Exception as exc:
+                    try:
+                        self._append_log(
+                            "error",
+                            f"[GUI] Failed to apply {kind!r} UI event: "
+                            f"{type(exc).__name__}: {exc}",
                         )
-                        if len(status_text) > 84:
-                            status_text = status_text[:83] + "…"
-                        self.stage_var.set(status_text)
-                    self.stats_var.set(
-                        f"DL: {summ.downloaded}  |  SKIP: {summ.skipped}  |  "
-                        f"FAIL DL: {summ.failed_downloads}  |  CONV: {summ.converted}  |  "
-                        f"FAIL CONV: {summ.failed_converts}"
-                    )
-                elif kind == "version":
-                    self.version_var.set(str(payload))
-                elif kind == "done":
-                    self.progress_bar.stop()
-                    self.progress_bar.configure(mode="determinate")
-                    self._set_busy(False)
-                    cb, res = payload
-                    if cb is not None:
-                        cb(res)
-                elif kind == "error":
-                    self.progress_bar.stop()
-                    self.progress_bar.configure(mode="determinate")
-                    self._set_busy(False)
-                    cb, exc = payload
-                    self._append_log("error", f"[ERROR] {exc}")
-                    self.stage_var.set("An error occurred.")
-                    if cb is not None:
-                        cb(exc)
-                    else:
-                        messagebox.showerror("Error", str(exc))
-        except queue.Empty:
-            pass
-        if self._dropped_ui_events and self._ui_queue.empty():
-            dropped = self._dropped_ui_events
-            self._dropped_ui_events = 0
-            self._append_log(
-                "warn",
-                f"[GUI] {dropped:,} stale UI update(s) were discarded to keep the activity queue bounded.",
-            )
-        try:
-            self.root.after(60, self._drain_queue)
-        except tk.TclError:
-            # The main window may be closed while a worker is responding to cancellation.
-            return
+                    except Exception:
+                        # A failing/destroyed log widget must not stop queue polling.
+                        pass
+
+            # A separate, normally tiny queue protects done/error/version signals
+            # from being evicted when high-volume activity updates fill the UI queue.
+            for _ in range(20):
+                try:
+                    kind, payload = self._ui_control_queue.get_nowait()
+                except queue.Empty:
+                    break
+                try:
+                    self._handle_ui_event(kind, payload)
+                except Exception as exc:
+                    try:
+                        self._append_log(
+                            "error",
+                            f"[GUI] Failed to apply control event {kind!r}: "
+                            f"{type(exc).__name__}: {exc}",
+                        )
+                    except Exception:
+                        pass
+
+            if self._dropped_ui_events and self._ui_queue.empty():
+                dropped = self._dropped_ui_events
+                self._dropped_ui_events = 0
+                self._append_log(
+                    "warn",
+                    f"[GUI] {dropped:,} stale UI update(s) were discarded to keep the activity queue bounded.",
+                )
+        finally:
+            # Always keep the Tk poll alive, even if one event callback fails.
+            try:
+                self.root.after(60, self._drain_queue)
+            except tk.TclError:
+                # The main window may be closed while a worker is responding to cancellation.
+                return
 
     def _get_dataminer(
         self,

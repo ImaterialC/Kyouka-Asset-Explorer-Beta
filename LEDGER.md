@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — AI Engineering Ledger
 
-**Ledger revision:** 1.0.33 (PR #39/#40/#45/#41/#44/#58/#59/#60/#61/#62/#63/#64/#65 merged; PR #66 AWB subsong preservation candidate; current main 1.0.32)  
+**Ledger revision:** 1.0.34 (PR #39/#40/#45/#41/#44/#58/#59/#60/#61/#62/#63/#64/#65/#66 merged; PR #67 GUI control queue candidate; current main 1.0.33)  
 **Repository:** ImaterialC/Kyouka-Asset-Explorer-Beta  
 **Project type:** Python desktop + CLI application  
 **Primary data target:** Japanese Princess Connect! Re:Dive  
@@ -700,6 +700,7 @@ Use this index to find the relevant historical discussion. Open the smallest rel
 | [#63](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/63) | Application 1.0.30: validate failed-task record size fields while preserving malformed queue files and legacy numeric-string sizes; merged at `9b03b1b` |
 | [#64](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/64) | Application 1.0.31: persist Unity object/text re-indexes when existing bundle rows use an older text-scanner version; merged at `efb2fca` |
 | [#65](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/65) | Application 1.0.32: preserve raw CDN path separately from local output path in Metadata ↔ Unity evidence; merged at `4ae32fa` |
+| [#66](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/66) | Application 1.0.33: preserve distinct vgmstream AWB subsong WAV outputs, reject destination collisions, and detect later numbered outputs in Skip mode; merged at `6e418c3` |
 
 
 
@@ -1371,33 +1372,45 @@ The audit intentionally does not equate “not a direct entry point” with dead
 - Final PR #65 head c74478afc807023dc57c2e2745385b1e378f861a; push run 46986899058 and pull_request run 46987069269 passed compile and full unit tests on Ubuntu and Windows.
 - PR #65 merged at 4ae32fa817ed1a4a97c58714c398aca763a346fc as application version 1.0.32.
 
-## 39. Preserve distinct AWB subsong WAV outputs (PR #66; application 1.0.33 candidate)
+## 39. Preserve distinct AWB subsong WAV outputs (PR #66 merged in application 1.0.33)
+
+- vgmstream emits multiple AWB subsongs as voice;1.wav, voice;2.wav, voice;3.wav, etc. The previous converter stripped the suffix from every track, so every output targeted voice.wav and later tracks silently overwrote earlier audio.
+- Skip mode previously checked only base and _1 outputs, missing partial higher tracks such as voice_2.wav.
+- Track 1 now maps to voice.wav, track 2 to voice_1.wav, track 3 to voice_2.wav, and so on. Only an ASCII numeric suffix >= 1 is treated as a subsong.
+- All destination paths are planned before moving outputs. Duplicate/case-insensitive destinations are rejected before any rename, preventing a partial rename batch and silent overwrite.
+- Non-overwrite mode detects any semicolon, numbered, or base output before invoking vgmstream. Explicit overwrite remains required to replace existing tracks.
+- Removed a duplicate identical non-empty-output filter.
+- Regression tests simulate three subsongs with distinct payloads, a direct-output/subsong target collision, a later-numbered partial output in Skip mode, and preservation of the raw AWB file.
+- Tests simulate vgmstream output; no real game multi-subsong AWB was available for acceptance in this audit.
+- Final PR #66 head 70305c39c964fe7dd6716cadb23692b18380cf96; push run 46988593922 and pull_request run 46988718982 passed compile and full unit tests on Ubuntu and Windows.
+- PR #66 merged at 6e418c36947a4747b0f2c531020600cbe291761f as application version 1.0.33.
+
+## 40. Reliable GUI control-event delivery and resilient Tk polling (PR #67; application 1.0.34 candidate)
 
 ### Confirmed defect
 
-- vgmstream emits multiple AWB subsongs using filenames such as voice;1.wav, voice;2.wav, and voice;3.wav.
-- The previous converter removed the semicolon suffix from every output, so all tracks targeted voice.wav. Later tracks silently overwrote earlier tracks, leaving incomplete converted audio while the raw AWB remained.
-- Skip mode checked only the base output and _1.wav, so a partially existing later subsong such as voice_2.wav could be missed and overwritten by a later non-overwrite run.
-- The prior source also filtered non-empty output files twice with identical code; the second filter had no effect.
+- The GUI used one bounded activity queue (maxsize 5000) for log/stage/progress updates and control signals such as done, error, and version.
+- When the activity queue filled, a producer discarded its oldest event without regard to kind. A completion or error event could be lost while unrelated activity updates were still arriving.
+- The Tk _drain_queue() loop scheduled its next root.after() only after processing. An exception raised by a UI event callback could escape before that line, stopping all future polling for the GUI session.
 
 ### Candidate correction
 
-- Map vgmstream track 1 to voice.wav, track 2 to voice_1.wav, track 3 to voice_2.wav, and so on.
-- Parse only an ASCII numeric semicolon suffix of 1 or greater; leave non-subsong filenames unchanged.
-- Plan all source-to-target renames before moving files. If two generated files map to the same destination, raise before renaming any track.
-- In non-overwrite mode, detect any candidate output (semicolon output, numbered WAV, or base WAV) before invoking vgmstream. Explicit overwrite remains required to replace existing tracks.
-- Remove the duplicate non-empty output filter.
+- Keep high-volume log/stage/progress events in the bounded activity queue, where stale activity can be dropped.
+- Route done/error/version through a separate queue.SimpleQueue so control events cannot be evicted by activity backpressure.
+- Drain activity first and control events last so completion/error state wins over stale progress.
+- Extract event handling into _handle_ui_event(), catch errors per event, and put root.after(60, _drain_queue) in finally so polling is restored even when a callback or widget fails.
+- Drain a bounded batch per poll (80 activity, 20 control); remaining control events remain queued for the next cycle.
 
 ### Regression coverage
 
-- Mock vgmstream outputs three distinct voice;N.wav files with different byte contents and verify they survive as voice.wav, voice_1.wav, and voice_2.wav.
-- Simulate a direct voice.wav plus voice;1.wav collision; conversion must raise before renaming or overwriting either file.
-- Verify non-overwrite mode skips when only a later track output such as voice_2.wav exists.
-- Verify the raw .awb source remains unchanged.
-- Tests simulate vgmstream filenames and payloads; no real game AWB multi-subsong file was available for this audit.
+- A saturated activity queue cannot prevent a done control event from being enqueued.
+- A final done callback is applied after stale activity and wins the final stage state.
+- A callback exception is contained, logged, and still schedules the next Tk poll.
+- These tests are headless unit tests; manual Windows GUI tests for actual success, failure, and cancellation interactions remain outstanding.
 
 ### Validation boundary
 
-- Fresh branch fix/awb-subsong-output-collisions is based on main 4ae32fa817ed1a4a97c58714c398aca763a346fc (application 1.0.32).
-- Candidate application version is 1.0.33. Exact-head Ubuntu and Windows push + pull_request workflows must pass after code, tests, version, and documentation updates.
-- Original PR #52 targets stale main 70476bd... and must be closed as superseded after fresh-main PR #66 is opened.
+- Fresh branch fix/gui-control-event-queue-current-main is based on current main 6e418c36947a4747b0f2c531020600cbe291761f (application 1.0.33).
+- Candidate application version is 1.0.34. Exact-head Ubuntu and Windows push + pull_request CI must pass after source, test, version, and documentation updates.
+- Original PR #43 targets stale main 70476bd... and must be closed as superseded after fresh-main PR #67 is opened.
+- Do not claim visual Windows GUI acceptance from the headless test suite.
