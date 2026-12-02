@@ -13,6 +13,7 @@ from src.asset_inventory import AssetInventory, UnityObjectRecord, UnityTextFiel
 def _sqlite_connection(path: Path):
     """Commit test writes and always release the SQLite file handle (Windows-safe)."""
     connection = sqlite3.connect(path)
+    connection.row_factory = sqlite3.Row
     try:
         with connection:
             yield connection
@@ -206,7 +207,7 @@ class AssetInventoryTests(unittest.TestCase):
                 "old_label",
             )
             with _sqlite_connection(path) as upgraded:
-                self.assertEqual(upgraded.execute("PRAGMA user_version").fetchone()[0], 3)
+                self.assertEqual(upgraded.execute("PRAGMA user_version").fetchone()[0], 4)
                 columns = {
                     row[1] for row in upgraded.execute("PRAGMA table_info(unity_objects)")
                 }
@@ -216,6 +217,7 @@ class AssetInventoryTests(unittest.TestCase):
             self.assertIn("script_name", columns)
             self.assertIn("script_namespace", columns)
             self.assertIn("script_assembly", columns)
+            self.assertIn("object_index", columns)
             self.assertIn("text_scan_version", bundle_columns)
 
             # Legacy v1 data is preserved, but it is explicitly marked for a
@@ -258,6 +260,245 @@ class AssetInventoryTests(unittest.TestCase):
                 )
             )
             self.assertEqual(inventory.stats().japanese_text_count, 1)
+
+    def test_v3_inventory_migration_preserves_existing_japanese_text_rows(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "legacy_v3_inventory.sqlite3"
+            connection = sqlite3.connect(path)
+            try:
+                connection.executescript(
+                    """
+                    CREATE TABLE bundles (
+                        bundle_id INTEGER PRIMARY KEY,
+                        truth_version INTEGER NOT NULL DEFAULT 0,
+                        manifest_name TEXT NOT NULL DEFAULT '',
+                        raw_path TEXT NOT NULL,
+                        original_name TEXT NOT NULL,
+                        content_hash TEXT NOT NULL DEFAULT '',
+                        expected_size INTEGER NOT NULL DEFAULT 0,
+                        local_path TEXT NOT NULL,
+                        indexed_at TEXT NOT NULL,
+                        text_scan_version INTEGER NOT NULL DEFAULT 1,
+                        UNIQUE (truth_version, manifest_name, raw_path, content_hash)
+                    );
+                    CREATE TABLE unity_objects (
+                        object_id INTEGER PRIMARY KEY,
+                        bundle_id INTEGER NOT NULL REFERENCES bundles(bundle_id) ON DELETE CASCADE,
+                        path_id INTEGER NOT NULL,
+                        object_type TEXT NOT NULL,
+                        object_name TEXT NOT NULL DEFAULT '',
+                        container TEXT NOT NULL DEFAULT '',
+                        name_error TEXT NOT NULL DEFAULT '',
+                        script_name TEXT NOT NULL DEFAULT '',
+                        script_namespace TEXT NOT NULL DEFAULT '',
+                        script_assembly TEXT NOT NULL DEFAULT '',
+                        UNIQUE (bundle_id, path_id, object_type)
+                    );
+                    CREATE TABLE unity_object_texts (
+                        text_id INTEGER PRIMARY KEY,
+                        object_id INTEGER NOT NULL REFERENCES unity_objects(object_id) ON DELETE CASCADE,
+                        field_path TEXT NOT NULL,
+                        source_text TEXT NOT NULL,
+                        UNIQUE (object_id, field_path, source_text)
+                    );
+                    INSERT INTO bundles VALUES
+                        (1, 100, 'assetmanifest', 'a/legacy.unity3d',
+                         'legacy.unity3d', 'legacy-hash', 500,
+                         'C:/assets/legacy.unity3d', '2026-01-01T00:00:00+00:00', 1);
+                    INSERT INTO unity_objects VALUES
+                        (1, 1, 77, 'TextAsset', 'legacy_text', 'assets/legacy_text', '',
+                         '', '', '');
+                    INSERT INTO unity_object_texts VALUES
+                        (1, 1, 'm_Script', '古い文章');
+                    PRAGMA user_version = 3;
+                    """
+                )
+                connection.commit()
+            finally:
+                connection.close()
+
+            inventory = AssetInventory(path)
+
+            self.assertEqual(inventory.stats().object_count, 1)
+            self.assertEqual(inventory.stats().japanese_text_count, 1)
+            with _sqlite_connection(path) as upgraded:
+                object_row = upgraded.execute(
+                    "SELECT object_index, path_id, object_name FROM unity_objects"
+                ).fetchone()
+                text_row = upgraded.execute(
+                    """
+                    SELECT objects.object_name, texts.field_path, texts.source_text
+                    FROM unity_object_texts AS texts
+                    JOIN unity_objects AS objects USING (object_id)
+                    """
+                ).fetchone()
+                foreign_key_errors = upgraded.execute("PRAGMA foreign_key_check").fetchall()
+            self.assertEqual(
+                (object_row["object_index"], object_row["path_id"], object_row["object_name"]),
+                (0, 77, "legacy_text"),
+            )
+            self.assertEqual(
+                (text_row["object_name"], text_row["field_path"], text_row["source_text"]),
+                ("legacy_text", "m_Script", "古い文章"),
+            )
+            self.assertEqual(foreign_key_errors, [])
+
+    def test_v3_migration_rolls_back_temporary_schema_on_copy_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "legacy_v3_with_orphan_text.sqlite3"
+            connection = sqlite3.connect(path)
+            try:
+                # Foreign keys are deliberately left OFF while building this legacy
+                # database, reproducing a damaged pre-v4 inventory.
+                connection.executescript(
+                    """
+                    CREATE TABLE bundles (
+                        bundle_id INTEGER PRIMARY KEY,
+                        truth_version INTEGER NOT NULL DEFAULT 0,
+                        manifest_name TEXT NOT NULL DEFAULT '',
+                        raw_path TEXT NOT NULL,
+                        original_name TEXT NOT NULL,
+                        content_hash TEXT NOT NULL DEFAULT '',
+                        expected_size INTEGER NOT NULL DEFAULT 0,
+                        local_path TEXT NOT NULL,
+                        indexed_at TEXT NOT NULL,
+                        text_scan_version INTEGER NOT NULL DEFAULT 1,
+                        UNIQUE (truth_version, manifest_name, raw_path, content_hash)
+                    );
+                    CREATE TABLE unity_objects (
+                        object_id INTEGER PRIMARY KEY,
+                        bundle_id INTEGER NOT NULL REFERENCES bundles(bundle_id) ON DELETE CASCADE,
+                        path_id INTEGER NOT NULL,
+                        object_type TEXT NOT NULL,
+                        object_name TEXT NOT NULL DEFAULT '',
+                        container TEXT NOT NULL DEFAULT '',
+                        name_error TEXT NOT NULL DEFAULT '',
+                        script_name TEXT NOT NULL DEFAULT '',
+                        script_namespace TEXT NOT NULL DEFAULT '',
+                        script_assembly TEXT NOT NULL DEFAULT '',
+                        UNIQUE (bundle_id, path_id, object_type)
+                    );
+                    CREATE TABLE unity_object_texts (
+                        text_id INTEGER PRIMARY KEY,
+                        object_id INTEGER NOT NULL REFERENCES unity_objects(object_id) ON DELETE CASCADE,
+                        field_path TEXT NOT NULL,
+                        source_text TEXT NOT NULL,
+                        UNIQUE (object_id, field_path, source_text)
+                    );
+                    INSERT INTO bundles VALUES
+                        (1, 100, 'assetmanifest', 'a/legacy.unity3d',
+                         'legacy.unity3d', 'legacy-hash', 500,
+                         'C:/assets/legacy.unity3d', '2026-01-01T00:00:00+00:00', 1);
+                    INSERT INTO unity_objects VALUES
+                        (1, 1, 77, 'TextAsset', 'legacy_text', 'assets/legacy_text', '',
+                         '', '', '');
+                    INSERT INTO unity_object_texts VALUES
+                        (1, 1, 'm_Script', '古い文章');
+                    INSERT INTO unity_object_texts VALUES
+                        (2, 999, 'm_Script', '孤立した文章');
+                    PRAGMA user_version = 3;
+                    """
+                )
+                connection.commit()
+            finally:
+                connection.close()
+
+            with self.assertRaises(sqlite3.IntegrityError):
+                AssetInventory(path)
+
+            # Failed copying must roll back the new tables and preserve the
+            # original v3 tables/data so a later repair/retry can succeed.
+            with _sqlite_connection(path) as after_failure:
+                user_version = after_failure.execute("PRAGMA user_version").fetchone()[0]
+                tables = {
+                    row["name"]
+                    for row in after_failure.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table'"
+                    )
+                }
+                object_columns = {
+                    row["name"]
+                    for row in after_failure.execute("PRAGMA table_info(unity_objects)")
+                }
+                self.assertEqual(
+                    after_failure.execute("SELECT COUNT(*) FROM unity_objects").fetchone()[0],
+                    1,
+                )
+                self.assertEqual(
+                    after_failure.execute("SELECT COUNT(*) FROM unity_object_texts").fetchone()[0],
+                    2,
+                )
+            self.assertEqual(user_version, 3)
+            self.assertIn("unity_objects", tables)
+            self.assertIn("unity_object_texts", tables)
+            self.assertNotIn("unity_objects_v4", tables)
+            self.assertNotIn("unity_object_texts_v4", tables)
+            self.assertNotIn("object_index", object_columns)
+
+            # Repair the orphan legacy text row, then prove the same file can
+            # complete migration cleanly and retain the valid original text.
+            with _sqlite_connection(path) as repair:
+                repair.execute("DELETE FROM unity_object_texts WHERE text_id = 2")
+
+            upgraded = AssetInventory(path)
+            self.assertEqual(upgraded.stats().object_count, 1)
+            self.assertEqual(upgraded.stats().japanese_text_count, 1)
+            with _sqlite_connection(path) as migrated:
+                self.assertEqual(migrated.execute("PRAGMA user_version").fetchone()[0], 4)
+                foreign_key_errors = migrated.execute("PRAGMA foreign_key_check").fetchall()
+            self.assertEqual(foreign_key_errors, [])
+
+    def test_duplicate_path_ids_and_object_types_are_indexed_as_distinct_objects(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            inventory = AssetInventory(root / "inventory.sqlite3")
+            inventory.index_bundle(
+                truth_version=100,
+                manifest_name="assetmanifest",
+                raw_path="a/duplicate_path_ids.unity3d",
+                original_name="duplicate_path_ids.unity3d",
+                content_hash="duplicate-hash",
+                expected_size=100,
+                local_path=root / "duplicate_path_ids.unity3d",
+                objects=[
+                    UnityObjectRecord(
+                        0,
+                        "TextAsset",
+                        "first_object",
+                        japanese_texts=(UnityTextField("m_Script", "最初の文章"),),
+                    ),
+                    UnityObjectRecord(
+                        0,
+                        "TextAsset",
+                        "second_object",
+                        japanese_texts=(UnityTextField("m_Script", "二番目の文章"),),
+                    ),
+                ],
+            )
+
+            self.assertEqual(inventory.stats().object_count, 2)
+            with _sqlite_connection(inventory.path) as connection:
+                objects = connection.execute(
+                    "SELECT object_index, path_id, object_name FROM unity_objects "
+                    "ORDER BY object_index"
+                ).fetchall()
+                texts = connection.execute(
+                    """
+                    SELECT objects.object_name, texts.source_text
+                    FROM unity_object_texts AS texts
+                    JOIN unity_objects AS objects USING (object_id)
+                    ORDER BY objects.object_index
+                    """
+                ).fetchall()
+
+            self.assertEqual(
+                [(row["object_index"], row["path_id"], row["object_name"]) for row in objects],
+                [(0, 0, "first_object"), (1, 0, "second_object")],
+            )
+            self.assertEqual(
+                [(row["object_name"], row["source_text"]) for row in texts],
+                [("first_object", "最初の文章"), ("second_object", "二番目の文章")],
+            )
 
     def test_reindexing_replaces_stale_object_rows_atomically(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
