@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — AI Engineering Ledger
 
-**Ledger revision:** 1.0.18 (UX branch based on application 1.0.17)  
+**Ledger revision:** 1.0.19 (UX branch based on application 1.0.17)  
 **Repository:** ImaterialC/Kyouka-Asset-Explorer-Beta  
 **Project type:** Python desktop + CLI application  
 **Primary data target:** Japanese Princess Connect! Re:Dive  
@@ -8,7 +8,7 @@
 
 This document is the detailed engineering reference for AI agents, maintainers, researchers, and developers who want to understand, reuse, extract, clone, or independently reimplement parts of Kyouka Asset Explorer. It records architecture, data relationships, APIs, tests, evidence rules, known behavior, and historical decisions. It is intentionally more detailed than README.md. Document ownership is split: start at AI_INDEX.md; user intent lives in PROJECT_BRIEF.md; concise feature state lives in IMPLEMENTATION_STATUS.md; current research evidence lives in RESEARCH_NOTES.md; and proposed work lives in ROADMAP.md. Do not duplicate those documents here.
 
-### Current engineering snapshot (main 1.0.17 — PR #33–#36 merged; compact UX update in progress)
+### Current engineering snapshot (main 1.0.17 — PR #33–#36 merged; PR #38 contains unreleased UX work)
 
 - Previous main application release: **1.0.13**, PR [#27](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/27), merged at `c4a0a9158a4152f59cffc445c138d66642236edb`.
 - Master DB category corpus export is implemented for Homescreen, Unit Skills, Guildhouse chirps, and Monster descriptions; see Section 10 and PR #23.
@@ -1011,3 +1011,35 @@ The former GUI kept a large Activity/Log dock beneath the main notebook. Its tex
 - GUI tests cover double-click applying filters rather than auto-downloading, main-level Preview navigation, and Metadata unavailable/available control states.
 - Updater tests cover the default Robo Ninon provider, direct HTTPS custom providers, rejection of empty/non-HTTPS URLs, and provider switching that triggers an update check.
 - CI on Windows and Ubuntu remains mandatory. Manual Windows checks must inspect the compact header row, Settings provider layout, narrow window sizes, and tooltip placement before merge.
+
+---
+
+## 26. CDN root filtering, adaptive Download panel, and header compaction (application 1.0.19 — PR #38 branch)
+
+### CDN path selection and preset semantics
+
+- The former Quick Preset CDN Path column was reference text only. It is now a real pre-download filter over each manifest entry's original CDN path.
+- Current known roots are `a/` (Unity AssetBundles), `v/` (character voice), `b/` (background music), `s/` (sound effects), and `m/` (video). The Target Filters dropdown offers those roots and puts `* — All CDN Paths` last.
+- Path selection is applied consistently in live preset verification, GUI Preview, GUI Start Download, and CLI preset preview/download. AssetBundle entries use their original `raw_path`; audio/video entries use their original manifest `_path`. Local output paths are never used to infer a remote root.
+- The final built-in `*` row now resets CDN Path to wildcard, Manifest, AssetBundle, File, and Except filters to empty, and Bundle Content to All with strict cache-only disabled. Download mode and conversion checkboxes remain configured as before. The row never starts a download; users still review Preview and explicitly start.
+- CDN Path is included in GUI and Dataminer preview request keys, preventing a preview for one root from being reused for another. Entries without original remote path metadata fail closed for a specific root, but remain included under `*`.
+
+### Layout and interaction refinement
+
+- TruthVersion returns to the upper-right header next to a compact Open Folder action. Double-clicking TruthVersion still performs manual refresh; the separate Detect button remains removed.
+- Open Folder uses a compact button style and no longer takes a slot from the progress footer.
+- The progress percentage label is narrowed from 19 to 8 characters; the bar receives the freed horizontal width and sits closer to Cancel. The footer no longer contains the Output button.
+- Main notebook tab padding and Download workspace/group padding are modestly reduced. The right Target Filters / Exclude / Bundle Content / Download Options column is hosted in a canvas with a vertical scrollbar that appears only when requested filter height exceeds the viewport.
+- The preset list's CDN column is narrowed to recover space for category names. Windows visual review is still necessary to decide whether this trade-off remains readable at minimum width.
+
+### Future folder-tree research target
+
+- A separate CDN folder tree should be lazy-loaded from the active TruthVersion's manifest entries, with discovered path segments and counts. Selecting a folder should hand its exact prefix to the Download CDN Path control and use Preview to resolve concrete targets. It must not download every bundle merely to render the tree.
+- A separate Master DB tree should inspect the validated SQLite schema read-only, lazily exposing tables, columns, verified relationships, and bounded table previews. Do not hardcode provider-specific table assumptions into the UI.
+- The two trees may share navigation, expand/collapse, search, count display, and selection conventions, but their data models remain separate: CDN = live manifest/path graph; Master DB = SQLite schema/relationship graph. Both are proposed research work, not implemented features.
+
+### Validation and release boundary
+
+- Tests now cover original-path root filtering, path normalization, wildcard behavior, fail-closed unknown paths, preset path restriction, all-target filter reset, and GUI filter-state validation. The actual CI result for the current head must be checked before considering this change verified.
+- Windows visual acceptance is required at normal, narrow, and maximized sizes. Confirm header alignment, compact Open Folder height, adaptive scrollbar show/hide, preset readability, and that Download Options are not clipped.
+- Application 1.0.19 exists on this PR branch only; `main` remains 1.0.17 until an explicit merge.

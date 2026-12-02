@@ -103,6 +103,8 @@ After a format-specific writer is proven:
 - Benchmark Delta Update with realistic DB/manifests and synthetic 1k/10k/100k target sets. Examine peak memory, scan duration, pending target behavior, and partial success.
 - Test multi-process parsing at 1/2/4/8 workers on representative real bundles before considering a higher cap.
 - Audit tooltip coverage for dynamically created dialogs and future menus.
+- Prototype two separate lazy-loaded folder trees: the CDN tree from active TruthVersion manifest paths, and the Master DB tree from the validated SQLite schema and verified relationships. Both should expose counts and bounded detail previews and hand off to existing Download/Metadata workflows without automatically downloading assets or scanning whole tables.
+- Benchmark tree population, expansion latency, memory, and usability on realistic large manifests/databases. Keep the compact filter-based workflow as a direct fallback.
 - Avoid a large GUI rewrite before the data-source and parser model is proven.
 
 ## Explicitly do not do yet
