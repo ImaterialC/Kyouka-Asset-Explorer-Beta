@@ -262,7 +262,7 @@ The prior audit published maintainer comments on PR #39 and #40. Those were issu
 | #44 | b97a88600c4eb70d3183077a6d5cda78cf87d40f | Draft/open | Passed Ubuntu + Windows |
 | #45 | 94c0f637e3f7bc833d7cef969176cde4534d9405 | Draft/open | Passed Ubuntu + Windows |
 | #46 | 5502b9e06d780637f3e777718c129d02d5ef920b | Draft/open | Passed Ubuntu + Windows |
-| #47 | fee8db34b8479438ebf697b56ea1e5b3b04c5115 | Draft/open | Earlier head 5b7c63d passed Ubuntu + Windows; malformed-config hardening commits need fresh CI |
+| #47 | a2912deec3b5460f40c5700a8ff6bb43754299a0 | Draft/open | Earlier head 5b7c63d passed Ubuntu + Windows; malformed-config hardening commits need fresh CI |
 | #48 | c2c7ec27b5d418446ba9f1c14688ab9012373efb | Draft/open | Passed Ubuntu + Windows |
 | #49 | e7840b97ef471e37371075b2f1cc59cc513abedf | Draft/open | Passed Ubuntu + Windows |
 | #50 | 674aba47a9fe66759268f0d72e632e7dbd7773f0 | Draft/open | No exact-head workflow run surfaced |
@@ -322,7 +322,7 @@ Treat earlier successful runs as evidence only for the exact commit they tested.
 - In addition to image-format normalization, malformed config JSON roots and individual field types are now sanitized independently.
 - Invalid string paths, boolean flags, integer worker/time settings, and pinned versions fall back per field instead of crashing startup or discarding unrelated valid preferences.
 - Direct output/tool path resolvers tolerate non-string values.
-- Current head fee8db3 needs fresh exact-head Ubuntu and Windows CI; the earlier successful run was for the pre-hardening head.
+- Current head a2912de needs fresh exact-head Ubuntu and Windows CI; the earlier successful run was for the pre-hardening head.
 
 ### Findings verified but not yet fixed or fully closed
 
