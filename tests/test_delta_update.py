@@ -8,6 +8,7 @@ from pathlib import Path
 from src.delta_update import (
     ChangedMasterRecord,
     ManifestTarget,
+    build_manifest_targets,
     build_master_record_snapshot,
     classify_manifest_targets,
     diff_manifest_targets,
@@ -42,6 +43,45 @@ def target(
 
 
 class ManifestDeltaTests(unittest.TestCase):
+    def test_delta_targets_use_original_sound_and_movie_cdn_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+
+            class SoundManifest:
+                name = "soundmanifest"
+                _base_dir = root
+                files = [
+                    type("SoundFileEntry", (), {
+                        "name": "voice_100101.awb",
+                        "hash": "voice-token",
+                        "size": 123,
+                        "path": root / "v" / "awb" / "voice_100101.awb",
+                        "_path": Path("v/awb/voice_100101.awb"),
+                        "raw_path": "v/voice_100101.awb",
+                    })()
+                ]
+
+            class MovieManifest:
+                name = "movie2manifest"
+                _base_dir = root
+                files = [
+                    type("MovieFileEntry", (), {
+                        "name": "ub_1001001.usm",
+                        "hash": "movie-token",
+                        "size": 456,
+                        "path": root / "m" / "usm" / "ub_1001001.usm",
+                        "_path": Path("m/usm/ub_1001001.usm"),
+                        "raw_path": "m/ub_1001001.usm",
+                    })()
+                ]
+
+            targets = build_manifest_targets([SoundManifest(), MovieManifest()])
+            by_kind = {item.kind: item for item in targets}
+            self.assertEqual(by_kind["sound"].cdn_path, "v/voice_100101.awb")
+            self.assertEqual(by_kind["sound"].local_path, "v/awb/voice_100101.awb")
+            self.assertEqual(by_kind["movie"].cdn_path, "m/ub_1001001.usm")
+            self.assertEqual(by_kind["movie"].local_path, "m/usm/ub_1001001.usm")
+
     def test_delta_uses_manifest_path_identity_and_hash_size_not_name_only(self) -> None:
         old = [
             target("unit_100.unity3d", path="a/unit_100.unity3d", content_hash="old", size=100),
