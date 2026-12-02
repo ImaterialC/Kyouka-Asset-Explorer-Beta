@@ -1,0 +1,271 @@
+# Kyouka Asset Explorer — Reverse-Engineering Research Notes
+
+**Purpose:** Preserve research outcomes and uncertainty so a new AI agent does not repeat earlier work or turn an unverified lead into a product claim.  
+**Reviewed repository baseline:** `main` at `42a0b1f66a0a2716f2a911e4c7a76959e2c331da`  
+**Current application version:** 1.0.14
+
+> This file is a research notebook, not an implementation specification. Re-check current TruthVersion manifests and source files before acting on historical observations.
+
+## 1. Research question and user target
+
+The user wants an asset-swap-oriented pipeline for Japanese Princess Connect! Re:Dive text, with XUnityAutoTranslate search/replace as a secondary method. The key unresolved question is not merely "which DB row has the string?" It is:
+
+**Which exact file/object/data record is consumed by the game for this text, and can that source be safely edited and rebuilt?**
+
+The main target families are Homescreen dialogue, Unit Skills/action text, Guildhouse chirps, Monster descriptions, and story text.
+
+## 2. Master DB source map — observed in supplied snapshot
+
+Supplied read-only sample:
+- File: `master(2).db`
+- Size: 52,756,480 bytes
+- SHA-256: `63e814c87a842bfd940687f965fc962f0a018e867113c8a410978d039f3c288e`
+- The counts below describe this exact snapshot only. Always inspect the active DB schema and re-count before relying on them.
+
+| Content | Table(s) / relation | Snapshot observation |
+| :--- | :--- | :--- |
+| Unit roster | `unit_data` | 465 rows |
+| Homescreen | `unit_comments` | 4,659 rows; all 4,659 `description` values contain Japanese |
+| Guildhouse | `room_unit_comments` | 9,373 rows; 9,372 `description` values contain Japanese |
+| Skill slot mapping | `unit_skill_data` | 2,782 rows |
+| Skill level replacements | `unit_skill_data_rf` | 72 rows |
+| Skill metadata | `skill_data` | 8,192 rows; 7,668 Japanese-bearing cells across `name`, `description`, `name_jp`, `description_jp` |
+| Skill action text | `skill_action` | 24,925 rows; 13,365 Japanese-bearing cells across `level_up_disp`, `description` |
+| Monster descriptions | `unit_enemy_data` | 2,482 rows; 4,665 Japanese-bearing cells across `unit_name`, `comment` |
+| Monster overrides | `enemy_comment_override` | 261 rows; all 261 `comment` values contain Japanese |
+| Supporting source tables | `unit_profile`, `unit_background`, `story_detail`, `still` | 362, 356, 3,051, and 2,905 rows respectively |
+
+Skill/action relationship audit in this same DB snapshot:
+- 24,837 distinct non-zero action IDs were referenced from the skill/action relationships inspected.
+- 24,813 referenced IDs had a matching `skill_action.action_id`.
+- 24 IDs across 28 reference cells were unresolved in this snapshot.
+- Do not guess those missing relationships or associate rows by nearby/numerically similar IDs.
+
+The Master DB is an excellent original-string and relationship source. This does **not** prove those same text values are present in any particular CDN AssetBundle.
+
+## 3. Known data-to-resource observations
+
+The user's older repository `ImaterialC/PriconneAssetExtractor` documents a community resource map in its [README section "Community Q&A & Resource Mapping Reference"](https://github.com/ImaterialC/PriconneAssetExtractor/blob/main/README.md#community-qa--resource-mapping-reference). Treat it as a useful prior observation, not a guarantee for the current TruthVersion.
+
+| Data family | Documented association | What it means / does not mean |
+| :--- | :--- | :--- |
+| Homescreen `unit_comments` | `soundmanifest`: `v/vo_cmn_<unit_id>.acb/.awb` | Supporting voice resources; the dialogue text itself is in Master DB in the documented map. |
+| Guildhouse `room_unit_comments` | `soundmanifest`: `v/vo_room_<unit_id>.acb/.awb` | Supporting chirp voice; not proof that the text is in the audio bundle. |
+| Unit Skills `skill_data` | `icon2_assetmanifest`: `a/icon_skill_<icon_type>.unity3d` | Skill icon association, not the skill description text itself. |
+| Stories | `storydata2_assetmanifest`: `storydata_<story_id>.unity3d`; voice family `vo_adv_<story_id>` | Story scripts have a direct bundle family in that repository's documented map; verify the current manifest and actual internal objects. |
+| Monster descriptions | No direct text-specific CDN mapping was documented | Do not invent a monster text bundle mapping from Unit/enemy/prefab number matches. |
+
+Current Kyouka code is consistent with the important Homescreen/Guildhouse warning: `src/metadata_asset_links.py` explicitly says those dialogue strings are stored in Master DB and creates `vo_cmn_<unit_id>` / `vo_room_<unit_id>` queries scoped to sound manifests. Tests: `tests/test_metadata_asset_links.py`.
+
+## 4. What current Kyouka lookup does — and does not do
+
+### Implemented discovery path
+
+- `src/metadata_asset_links.py` builds typed candidate queries from selected Master DB rows. Examples include Unit IDs, prefab IDs, skill IDs, action IDs, story IDs, and the known Homescreen/Guildhouse voice filename conventions.
+- `iter_manifest_asset_matches()` queries manifest entries by their names through the manifest's `get_files(...)` interface. It does not read remote Unity object payloads from CDN manifests.
+- The query role and explanatory evidence are retained so a filename hit is not relabeled as a proven semantic relationship.
+- Once an AssetBundle is local, `src/dataminer.py` and `src/asset_bundle.py` can inspect supported Unity objects, build a content profile, and index readable text/object metadata in `src/asset_inventory.py`.
+- `src/metadata_unity_links.py` compares DB Japanese strings against this **already indexed local Unity inventory** using exact string equality, and can report typed identifier-token matches separately.
+
+### Consequence
+
+There is no manifest-wide remote search that opens every CDN bundle and searches its serialized contents before download. For an unknown text family, the current workflow is candidate filename search → safe preview/download → local parser/inspection → index → exact text/ID cross-check. A content profile cannot reduce the number of `.unity3d` files sent over the network before the bundle is downloaded.
+
+### Evidence cautions
+
+- Filename match: candidate only.
+- Typed numeric token inside object/container name: stronger object observation, but not semantic ownership.
+- Exact Japanese string in a local Unity object: direct text occurrence, but shared strings or duplicated sources are possible.
+- DB schema relationship: establishes a relation between DB rows, not necessarily between that DB row and a CDN bundle.
+- Combined evidence must retain exact manifest/path/hash identity and still must not overclaim semantic ownership.
+
+See `LEDGER.md` Sections 6, 8, and 9.
+
+## 5. Supplied Unity sample — low-level container result only
+
+Sample:
+- File: `1236001.unity3d`
+- Size: 19,623 bytes
+- SHA-256: `25904609e52a037e1306dc36154223b9466950827c4f9cbaa1853b19fe1ae05c`
+
+Verified at low level:
+- UnityFS format version 8; player version `5.x.x`; engine version `0.0.0`; flags `0x243`.
+- Info block LZ4HC: 65 compressed bytes → 91 decompressed bytes.
+- One data block: 19,495 compressed bytes → 68,660 decompressed bytes.
+- One CAB node: `CAB-0e2fbe1a9c86c0f832c572ee77946e2e`.
+- Block data starts at offset 128 after the block-info alignment.
+- SerializedFile header version 22; 4 serialized types; metadata size 4,941 bytes; data offset 4,992.
+- Internal strings include `storydata_1236001.bytes`, `lipsync_1236001.asset`, and lip-sync record IDs `1236001000`–`1236001093`.
+
+**Not verified:** UnityPy object enumeration, TextAsset payload extraction, decoded Japanese story text, edit/rebuild, or game acceptance of a modified output.
+
+The local inspection environment was Python 3.13 without UnityPy installed; network/DNS prevented installing UnityPy there. The repository's CI installs UnityPy, but CI import/synthetic tests do not parse this specific sample. `src/config.py` currently sets `UnityPy.config.FALLBACK_UNITY_VERSION = "6000.0.58f2"`; test the real sample with the application's configured parser and record the exact UnityPy version and first failing stage. The sample reports engine version `0.0.0`, so fallback handling matters.
+
+The observed offset alignment is consistent with the modern UnityFS block-info padding interpretation. There is no evidence here that the file is encrypted. Do not describe it as encrypted or fully parsed.
+
+## 6. Current JP CDN manifest snapshot — TruthVersion 10071800
+
+**Snapshot date:** 2026-12-02  
+**TruthVersion source:** [redive.estertion.win/last_version_jp.json](https://redive.estertion.win/last_version_jp.json)  
+**Manifest repository:** [esterTion/redive_master_db_diff](https://github.com/esterTion/redive_master_db_diff)  
+**Manifest snapshot commit:** [`3253b6b85f1cbccc61602fba174b51f1c05b7c3f`](https://github.com/esterTion/redive_master_db_diff/commit/3253b6b85f1cbccc61602fba174b51f1c05b7c3f)  
+**Version file blob:** `7100d6ad8c01dd1084377fc4062fceb3e33182e7` (`!TruthVersion.txt` contains `10071800`).
+
+The manifest files in that commit contain these entries:
+
+| Manifest | Path | Content MD5 (field 2) | CDN pool token (field 3) | Expected size | Observation |
+| :--- | :--- | :--- | :--- | ---: | :--- |
+| `masterdata_assetmanifest` | `a/masterdata_master_0003.cdb` | `70030f0182609d42e5ed6981a2003c7c` | `09a0933e0a0055cd` | 30,409,188 bytes | Current JP Master Data CDB candidate |
+| `masterdata_assetmanifest` | `a/masterdata_master_0004.cdb` | `cb9938046b2f08303502fe1a3f177168` | `857a740bd1113507` | 112,844,800 bytes | Second current JP Master Data CDB candidate |
+| `masterdata_assetmanifest` | `a/masterdata_master_0004.cdb.sig` | `3b049863334904e9cc6bfe7998eb768b` | `30abb23d2457dca9` | 256 bytes | Companion `.sig` entry; exact role is not verified |
+| `consttext2_assetmanifest` | `a/consttext_consttext.unity3d` | `b4677e46e708872ed9f22d3033289fd8` | `eb262277b5d1cfc7` | 197,638 bytes | Current Unity bundle candidate; internal content not inspected |
+| `unit2_assetmanifest` | `a/unit_chara_serif_100101.unity3d` | `961f33bb4792b88c1a08f6508d292e66` | `c39b0efedb5e9f7f` | 12,749 bytes | Unit/serif-named candidate; payload not inspected |
+| `icon2_assetmanifest` | `a/icon_icon_skill_1001.unity3d` | `4aedc6fc74466977ef53ce20084c3e3e` | `6219ec695245275b` | 8,626 bytes | Skill icon candidate, not proof of skill description text |
+| `room2_assetmanifest` | `room_emotion_icon_*`, `room_mixspine_*`, room Spine/animation families | See source manifest | See source manifest | Varies | Visual/animation-named candidates; payload not inspected |
+| `storydata2_assetmanifest` | `a/storydata_1236001.unity3d` | `a618791b52d4ba9667bf4ac168b24e2b` | `27a21112a1a97372` | 19,623 bytes | Exact expected-size match for supplied `1236001.unity3d` sample |
+
+Source manifest files:
+- [`+manifest_masterdata.txt`](https://github.com/esterTion/redive_master_db_diff/blob/3253b6b85f1cbccc61602fba174b51f1c05b7c3f/%2Bmanifest_masterdata.txt)
+- [`+manifest_consttext2.txt`](https://github.com/esterTion/redive_master_db_diff/blob/3253b6b85f1cbccc61602fba174b51f1c05b7c3f/%2Bmanifest_consttext2.txt)
+- [`+manifest_unit2.txt`](https://github.com/esterTion/redive_master_db_diff/blob/3253b6b85f1cbccc61602fba174b51f1c05b7c3f/%2Bmanifest_unit2.txt)
+- [`+manifest_room2.txt`](https://github.com/esterTion/redive_master_db_diff/blob/3253b6b85f1cbccc61602fba174b51f1c05b7c3f/%2Bmanifest_room2.txt)
+- [`+manifest_icon2.txt`](https://github.com/esterTion/redive_master_db_diff/blob/3253b6b85f1cbccc61602fba174b51f1c05b7c3f/%2Bmanifest_icon2.txt)
+- [`+manifest_storydata2.txt`](https://github.com/esterTion/redive_master_db_diff/blob/3253b6b85f1cbccc61602fba174b51f1c05b7c3f/%2Bmanifest_storydata2.txt)
+
+### Manifest hash semantics and Kyouka integrity gap
+
+The JP manifest rows have two distinct hash-like values. This is not merely naming preference:
+
+- Field 2 is the full 32-hex MD5 used to validate downloaded bytes.
+- Field 3 is the CDN pool path token used to construct `/dl/pool/AssetBundles/{token-prefix}/{token}`; it is 16 hex characters in this snapshot and is not interchangeable with the content MD5.
+
+This interpretation is directly confirmed by the independent [`esterTion/unity-texture-toolkit` JP updater](https://github.com/esterTion/unity-texture-toolkit/blob/138aa6a9bda38a98dc247942cfb4ab1d4026619f/redive/main.php): it selects the `masterdata_master_0003.cdb` row, uses field 2 as the expected MD5, field 3 as the pool path token, downloads from `/dl/pool/AssetBundles/<prefix>/<token>`, and rejects the result unless both the exact byte size and `md5(downloadedBytes)` match. It then invokes `Coneshell_call.exe -cdb master.cdb master.mdb`, opens `redive.db` with PDO SQLite, enumerates `sqlite_master`, and exports table SQL/data. That is a documented JP data-mining pipeline for `0003`; it does not establish `0004` handling or current binary success in this session.
+
+Kyouka's current parser, `src/manifests/manifest.py`, unpacks `path, _old_hash, new_hash, _, size` but discards `_old_hash`, retaining only the field-3 pool token in `AssetBundle.hash`. `src/asset_bundle.py` uses that token to build the pool URL. `RobustDownloader` verifies expected size but does not verify the field-2 MD5. Therefore a same-size payload with incorrect bytes could pass the current download-size check. In the current Unity inventory/evidence flow, do not automatically describe `AssetBundle.hash` as the actual content MD5: it is the CDN pool token. The actual content MD5 must be retained and verified separately.
+
+This is a separate implementation gap from CDB decryption. Before using Kyouka to acquire a research sample, independently compute the downloaded file's MD5 and compare it to field 2, as well as checking its expected size. A future reliability change should preserve both values with distinct names and verify the content MD5 during download/indexing.
+
+### Interpretation
+
+- The two `.cdb` files are **confirmed current manifest entries** for TruthVersion 10071800. This is stronger than the previous 10071600 historical lead.
+- The older 10071700 manifest snapshot listed only `masterdata_master_0003.cdb`; the 10071800 snapshot lists both `0003` and `0004`, plus a 256-byte `.sig` companion. This is an observed manifest-layout difference; it does not prove the second file is a partition, an update delta, or a signature until the binary/header relationship is inspected.
+- Do not assume the `_0004` filename suffix means Coneshell V4. It is a resource filename suffix, not a verified protocol version.
+- `unit_chara_serif_100101`, skill icon, and Room entries are candidate/supporting resource names only. Their contents have not been inspected.
+- The story manifest entry has the same expected size as the supplied sample; this confirms a manifest identity/size match, not successful object parsing.
+- Kyouka's own manifest parser reads the manifest's path/hash/size fields and creates AssetBundle metadata from them. It still does not inspect remote objects before download.
+
+**Critical limitation:** The current `masterdata_master_0003.cdb`, `masterdata_master_0004.cdb`, and const-text bundle binaries were **not acquired** in this research run. Direct CDN fetch attempts failed because the runtime could not resolve the CDN host; web access returned an internal fetch error. This is an environment/access failure, not evidence that the manifest entries are missing or invalid. No current CDB header, payload, or decoded table inventory has been inspected.
+
+## 7. CDB / Coneshell format research — historical protocol evidence, not current-file validation
+
+### What is supported by community documentation
+
+The 2018 reverse-engineering article by esterTion describes Priconne's `.cdb` as a "crypted database": Cygames applies custom encryption and compression, then exposes the result through SQLite's VFS; after extraction, the payload is a standard SQLite3 database. The article also links a Brotli-compressed deobfuscated JP database and the JP TruthVersion endpoint:
+
+- [esterTion — Priconne R 1.6, CDB, network encryption and coneshell.dll](https://estertion.win/2018/08/%E3%83%97%E3%83%AA%E3%82%B3%E3%83%8DR-1-6-%E4%B8%8E-cdb%E3%80%81%E9%80%9A%E4%BF%A1%E5%8A%A0%E5%AF%86-%E4%B8%8E-coneshell-dll/)
+- The "crypted database" expansion is the author's interpretation, not an official Cygames format specification.
+
+A separate historical implementation, [`MightyZanark/PriconneUtils`](https://github.com/MightyZanark/PriconneUtils/blob/master/scripts/DBCheck.py), downloads a Master Data manifest hash, writes `master.cdb`, then runs:
+```text
+Coneshell_call.exe -cdb master.cdb "database/master.db"
+```
+Its checked-in config uses TruthVersion 10054800. This demonstrates a historical CDB-to-SQLite extraction workflow; it does **not** prove compatibility with the current 10071800 CDB files.
+
+### Open-source Coneshell implementation inspected
+
+[LukeFZ/LibConeshell](https://github.com/LukeFZ/LibConeshell) is MIT-licensed and documents:
+- Coneshell V2: magic `C0DE0002`;
+- Coneshell V3: magic `C0DE0003`;
+- Coneshell V4: no message magic, with LZ4 compression in the message protocol.
+
+More precise source inspection is necessary to avoid overclaiming:
+
+- `ConeshellV2.cs` contains a `DecryptVfs()` implementation for VFS header magic `0x02007ADA`, with AES-GCM decryption, LZ4 decompression, and signature verification support.
+- `ConeshellV3.cs` overrides `DecryptVfs()` for VFS header magic `0x03007ADA`, including a preprocessing step before the shared decryption routine. Its implementation accepts a VFS certificate for signature verification.
+- `ConeshellV4.cs` implements request/response message encryption and decryption. It does **not** expose `DecryptVfs()` or `EncryptVfs()` in the inspected source. Therefore the README's V4 support must not be interpreted as proof of V4 CDB/VFS support.
+- No `EncryptVfs()` writer was found in the inspected V2/V3/V4 source. This library therefore gives us a possible **reader/decryptor lead**, not a demonstrated modified-CDB writer.
+- The checked-in V2/V3/V4 unit tests exercise message request/response round trips. They do not demonstrate decrypting or rebuilding either current CDB file.
+
+Relevant source files:
+- [`ConeshellV2.cs`](https://github.com/LukeFZ/LibConeshell/blob/master/LibConeshell/ConeshellV2.cs)
+- [`ConeshellV3.cs`](https://github.com/LukeFZ/LibConeshell/blob/master/LibConeshell/ConeshellV3.cs)
+- [`ConeshellV4.cs`](https://github.com/LukeFZ/LibConeshell/blob/master/LibConeshell/ConeshellV4.cs)
+- [`ConeshellV2Tests.cs`](https://github.com/LukeFZ/LibConeshell/blob/master/LibConeshell.Test/ConeshellV2Tests.cs), [`ConeshellV3Tests.cs`](https://github.com/LukeFZ/LibConeshell/blob/master/LibConeshell.Test/ConeshellV3Tests.cs), and [`ConeshellV4Tests.cs`](https://github.com/LukeFZ/LibConeshell/blob/master/LibConeshell.Test/ConeshellV4Tests.cs).
+
+If code from LibConeshell is reused, preserve its MIT copyright/license notice. Do not assume the current CDB's VFS header is V2 or V3 until the actual first bytes and layout are inspected.
+
+### Recent JP client/tool implementation cross-check — commit 2026-11-29
+
+A recent public project, [`cc004/PCRCalculator`](https://github.com/cc004/PCRCalculator), has latest inspected commit [`8dfb8221512fc6a6101b57940ffa2905c134962b`](https://github.com/cc004/PCRCalculator/commit/8dfb8221512fc6a6101b57940ffa2905c134962b), committed 2026-11-29.
+
+Two distinct source observations are relevant:
+
+1. Its JP `Assets/Scrips/AssetManager.cs` builds the JP manifest URL under `/Jpn/AssetBundles/Windows/`, resolves `a/masterdata_master_0003.cdb`, constructs `ConeshellV3.FromTally(Guid.Empty, tally)`, then calls `DecryptVfs(encrypted)`. Its pool download pattern is `/dl/pool/{class}/{hash-prefix}/{hash}`.
+2. Its decompiled `Assets/Scrips/Elements/MasterDataManager.cs` defines `CDB_ASSET_NAME = "a/masterdata_master_0003.cdb"` and shows the original game path calling `OpenCustomVFS("manifest/master.mdb", ... LoadFileToBytes(CDB_ASSET_NAME))`.
+
+The first is concrete evidence that a JP client-side tool recently used a Coneshell V3 reader to decrypt the `masterdata_master_0003.cdb` resource. The second ties the same resource name to the game's Master Database VFS path. This strongly supports the CDB → Master DB path for file `0003`.
+
+**Version boundary:** the inspected commit is dated 2026-11-29, shortly before this research snapshot, and its AssetManager accepts a manifest version dynamically. However, its source references `masterdata_master_0003.cdb` only; it contains no `masterdata_master_0004.cdb` handling. It does not by itself prove what the newly listed 10071800 `0004` file contains or how the client consumes it.
+
+**Integrity caveat:** the PCRCalculator repository has a custom `MZQ Noncommercial and Source-Sharing License 1.0`, not MIT. Treat it as a research reference only. Do not copy its source, hard-coded tally material, or decompiled client code into Kyouka without a separate license review. The inspected shared VFS decoder has its RSA signature-verification block commented out, while AES-GCM authentication is still performed. A reader which skips/does not enforce the publisher signature is not proof that the game will accept a rebuilt file.
+
+Relevant source links:
+- [JP AssetManager.cs](https://github.com/cc004/PCRCalculator/blob/8dfb8221512fc6a6101b57940ffa2905c134962b/Assets/Scrips/AssetManager.cs)
+- [Decompiled MasterDataManager.cs](https://github.com/cc004/PCRCalculator/blob/8dfb8221512fc6a6101b57940ffa2905c134962b/Assets/Scrips/Elements/MasterDataManager.cs)
+- [ConeshellV3.cs](https://github.com/cc004/PCRCalculator/blob/8dfb8221512fc6a6101b57940ffa2905c134962b/Assets/Scrips/ConeshellV3.cs)
+- [Repository license](https://github.com/cc004/PCRCalculator/blob/8dfb8221512fc6a6101b57940ffa2905c134962b/LICENSE)
+
+A separate `AssetManagerCN.cs` in the same repository loads a `.unity3d` TextAsset master database. That is a different CN path and must not be confused with the JP `.cdb` path in `AssetManager.cs`.
+
+### What the current evidence suggests
+
+There is now a strong, testable hypothesis that the runtime source for Homescreen, Guildhouse, Skill, and Monster text is the database delivered through the current Master Data CDB manifest, rather than one separate `.unity3d` file per text family:
+
+- The supplied deobfuscated SQLite sample contains all four source families (`unit_comments`, `room_unit_comments`, `skill_data`/`skill_action`, and `unit_enemy_data`/`enemy_comment_override`).
+- The active JP manifest contains `masterdata_master_0003.cdb` and `masterdata_master_0004.cdb`.
+- Historical community documentation and code show that JP Master Data was downloaded as CDB and extracted to standard SQLite.
+
+This is now **strong support for the CDB → Master DB route**, especially for `masterdata_master_0003.cdb`: a recent JP implementation invokes the Coneshell V3 VFS reader on that resource and decompiled game code routes the same file to `manifest/master.mdb`. It is still not direct verification of the exact 10071800 binary bytes or of the newly listed `0004` resource.
+
+The supplied `master(2).db` has `PRAGMA user_version=0` and `application_id=0`, and no embedded TruthVersion marker was found during the sample inspection. Its exact release/version correspondence remains unverified.
+
+### Direct binary access status
+
+A direct retrieval of current CDB files was attempted using the manifest's download hashes and the historical JP CDB URL pattern. The runtime's DNS lookup for the CDN failed (`Temporary failure in name resolution`), while web retrieval of the binary endpoint returned an internal fetch error. Therefore:
+- current 10071800 `0003/0004` CDB bytes: not acquired in this execution environment;
+- a late-November 2026 JP community implementation uses Coneshell V3 to decrypt `0003`, but its resulting DB contents have not been re-run against the 10071800 binary here;
+- current `0004` handling: not found in the inspected recent JP code;
+- current SQLite payload and exact table/row correspondence against `master(2).db`: not verified;
+- any valid current CDB writer/repack/signature-generation path: not found or verified.
+
+Do not report this as a 404, an invalid CDB, or proof that the files are inaccessible to the user's own machine/network.
+
+## 8. What is not yet known
+
+- Whether current TruthVersion 10071800 `masterdata_master_0003.cdb` and `masterdata_master_0004.cdb` can be decrypted with the VFS version implemented in existing community code.
+- Whether the two current CDB entries represent separate database portions, one base plus one supplemental file, or another arrangement; the manifest alone does not establish this.
+- Whether the 256-byte `masterdata_master_0004.cdb.sig` file is used for CDB validation/signature and how it relates to the two CDB resources.
+- Whether the current extracted SQLite tables/rows exactly match the supplied `master(2).db` sample or a current deobfuscated database dump.
+- Whether any target text is duplicated in `consttext_consttext.unity3d`, Unit/Room/Skill visual bundles, or other current assets.
+- Whether the supplied `1236001.unity3d` is parseable at UnityPy object level with the configured fallback and current UnityPy version.
+- Which object types/TypeTrees are required to edit the target data without losing unknown fields.
+- Whether a current CDB can be safely re-encrypted/repacked after one controlled record edit.
+- Whether a valid rebuilt file is accepted by the game.
+
+Do not fill these gaps using numeric guesses or generic Unity assumptions.
+
+## 9. Recommended next experiments
+
+1. **Manifest enumeration is complete for the research snapshot:** TruthVersion 10071800 and the current master-data, const-text, Unit, Room, Icon, and Story candidate records are recorded in Section 6. Re-resolve the live TruthVersion before repeating the experiment.
+2. Acquire the two exact current Master Data CDB files from a network environment that can reach the JP CDN. Verify downloaded sizes against 30,409,188 and 112,844,800 bytes; record SHA-256 in addition to manifest hash. Do not acquire entire manifest families.
+3. Inspect the CDB header/magic and identify which VFS version applies. Test the candidate V2/V3 decryptor with real CDB input only after checking its required device/version keys and certificate inputs. Do not assume the filename suffix `0004` is a Coneshell version.
+4. Determine what the 256-byte `.sig` companion represents by inspecting the real CDB format/source protocol; do not discard or regenerate it speculatively.
+5. Extract the current CDB payload to a SQLite file (or document the exact failure stage). Run SQLite integrity/schema checks and compare the four target table families with the supplied deobfuscated DB or a current DB release.
+6. Test `consttext_consttext.unity3d` as a separate Unity candidate. Open it with UnityPy, enumerate object types, extract TextAssets/TypeTrees, and search exact Japanese source fingerprints.
+7. For Unit/Room/Icon bundles, inspect a small, user-scoped sample set and record exact object/field evidence; filename names alone remain candidates.
+8. Keep story bundle parsing separate: the supplied `1236001.unity3d` is size-matched to the story manifest entry, but object-level extraction remains unverified.
+9. Before designing any editor, prove a reader → one-record edit → writer/repack round trip for the actual format. Preserve unrelated records/bytes, verify output independently, and test game/runtime acceptance separately.
+
+## 10. Sample data handling
+
+The sample files were provided for analysis and should remain external test inputs unless redistribution permission is confirmed. Keep hashes and compact diagnostic reports in the repository; do not commit proprietary game files or raw extracted game assets. A synthetic fixture may be committed if it is independently created and has a clear licence/provenance.

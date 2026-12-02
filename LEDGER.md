@@ -6,7 +6,7 @@
 **Primary data target:** Japanese Princess Connect! Re:Dive  
 **Source license:** MIT (see LICENSE). Game assets and third-party tools have separate ownership and licensing terms.
 
-This document is the technical reference for AI agents, maintainers, researchers, and developers who want to understand, reuse, extract, clone, or independently reimplement parts of Kyouka Asset Explorer. It records the current architecture, data relationships, evidence rules, reverse-engineering observations, and known limitations. It is intentionally more detailed than README.md.
+This document is the detailed engineering reference for AI agents, maintainers, researchers, and developers who want to understand, reuse, extract, clone, or independently reimplement parts of Kyouka Asset Explorer. It records architecture, data relationships, APIs, tests, evidence rules, known behavior, and historical decisions. It is intentionally more detailed than README.md. Document ownership is split: start at AI_INDEX.md; user intent lives in PROJECT_BRIEF.md; concise feature state lives in IMPLEMENTATION_STATUS.md; current research evidence lives in RESEARCH_NOTES.md; and proposed work lives in ROADMAP.md. Do not duplicate those documents here.
 
 ### Current engineering snapshot (1.0.14 — PR #28 merged)
 
@@ -53,14 +53,17 @@ The application helps users discover/download selected resources, inspect local 
 
 ### Mandatory reading protocol — token-efficient, not optional
 
-For any engineering task, first read `AGENTS.md` and the quick orientation in this section. Then read the relevant headings in this ledger and only the source/tests that implement the requested behavior. The ledger itself must be consulted before development, but **do not dump or reread all of it by default**.
+Start at `AGENTS.md` and `AI_INDEX.md`. The index routes each task to the relevant brief, status, research, roadmap, and ledger section. The ledger itself must be consulted before development, but **do not dump or reread all of it by default**.
 
-- First-time repository orientation: read `README.md`, Sections 1–2 of this ledger, and the relevant module map in Section 4.
-- Focused bug/feature work: read only the relevant ledger subsection(s), source files, and tests.
-- Milestone/history questions: use the PR map in Section 16, then inspect the one or few relevant PR(s). PRs are the authoritative detailed milestone records; this ledger is the compact map. **Never fetch/read all closed PRs as a routine preflight.**
-- Before editing: inspect the current branch and current source; do not assume the code matches an earlier chat or a stale summary.
-- **Cross-session continuity:** when starting a new chat or agent session, treat this ledger as the project's persistent engineering memory. Read the current-state/roadmap section below, confirm the live branch and PR state, and continue from the next incomplete item. Do not rely on chat history alone or assume a previous session's proposed work was merged.
-- After every accepted code change: update affected ledger facts/test coverage, version/README where required, and the PR map only when a new milestone is merged.
+- First-time repository orientation: read `AI_INDEX.md`; then read only the relevant document(s). Use `README.md` for the human product summary.
+- Focused bug/feature work: use `IMPLEMENTATION_STATUS.md` to locate the capability, then read only the relevant ledger subsection(s), source files, and tests.
+- Project intent/scope: use `PROJECT_BRIEF.md`; it records user goals, not implementation facts.
+- Reverse-engineering: use `RESEARCH_NOTES.md` and preserve its evidence labels. Re-check historical leads against the active TruthVersion.
+- Planning: use `ROADMAP.md`; planned work is not shipped behavior.
+- Milestone/history questions: use the PR map in Section 16, then inspect only the relevant PR(s). **Never fetch/read all closed PRs as a routine preflight.**
+- Before editing: inspect the current branch, current source, and relevant tests; do not assume code matches an earlier chat or stale summary.
+- Cross-session continuity comes from the repository documents and live Git state, not chat history.
+- After every accepted change: update the document that owns the changed information, plus this ledger when architecture, behavior, tests, or historical milestones change.
 
 ### Recommended reading order when starting from zero
 
@@ -132,7 +135,7 @@ Settings persist in kyouka_config.json. Legacy config names and older working-di
 
 Do not confuse these version values:
 
-- **Application version:** this development line uses 1.0.x. Every accepted merge increments x by exactly one. Current application version on `main` is 1.0.11.
+- **Application version:** this release line uses 1.0.x. Every accepted merge increments x by exactly one. Current application version on `main` is 1.0.14.
 - **TruthVersion:** the game's CDN content version, a separate integer used to select the correct manifest set and bundle identity. It may be auto-detected or pinned in settings.
 
 The TruthVersion cache is stored per host in versions.json. The JP finder probes the CDN and has a fallback JSON endpoint. The GUI uses the latest result when no explicit version is pinned.
@@ -195,7 +198,16 @@ Manifest classes:
 - **src/manifests/sound_manifest.py** — audio targets.
 - **src/manifests/movie_manifest.py** — video targets.
 
-Each target should retain its original manifest-relative path, original filename, hash, expected size, kind, and active TruthVersion where available.
+Each target should retain its original manifest-relative path, original filename, **content MD5**, **CDN pool path token**, expected size, kind, and active TruthVersion where available. These hash-like values must not be conflated.
+
+For JP AssetBundle manifest rows in the currently inspected five/six-column format:
+- Field 2 (`old_hash` in `src/manifests/manifest.py`) is the full 32-hex content MD5.
+- Field 3 (`new_hash`) is the CDN pool path token used in `/pool/AssetBundles/{token[:2]}/{token}`; this is not the full content MD5.
+- The independent `esterTion/unity-texture-toolkit` updater verifies both expected byte size and field-2 MD5 after fetching via field 3.
+
+**Current Kyouka limitation:** `src/manifests/manifest.py` currently discards `_old_hash` and constructs `AssetBundle` with only `new_hash`. `AssetBundle.hash` therefore carries the pool token. `RobustDownloader` validates expected size but not the manifest content MD5. The Unity inventory's `content_hash` value is populated from `bundle.hash` and therefore currently stores this pool token, not a cryptographically verified content digest. Treat it as a CDN identity token unless a future code change adds a separate content-MD5 field and validation.
+
+Do not report a downloaded bundle as byte-integrity verified solely because its size matches. For research samples, independently calculate the actual file MD5 and compare it with field 2 from the same manifest snapshot.
 
 ### Filters: do not conflate their scope
 
@@ -238,6 +250,7 @@ Do not strip the prefix from the stored basename. Older files using historical n
 - connect/read timeouts;
 - streaming to a per-thread .part file;
 - expected-size validation when manifest size is available;
+- **Current integrity limitation:** the downloader does not validate the asset manifest's separate full content MD5. For JP AssetBundle entries, the `AssetBundle.hash` used as download URL/cache identity is the pool token (manifest field 3), while manifest field 2's full MD5 is currently discarded by `src/manifests/manifest.py`. See Section 5 manifest semantics above and `RESEARCH_NOTES.md` Section 6.
 - atomic os.replace after successful transfer;
 - cancellation checks during retries and streamed chunks;
 - skip, skip-any, and redownload policies.
@@ -385,7 +398,7 @@ No static Unit ID catalogue should be introduced. Master DB changes invalidate a
 Current schema version: 3. Current Unity text scanner version: 1.
 
 Logical tables:
-- **bundles** — TruthVersion, manifest name, raw CDN path, original filename, content hash, expected size, local path, index timestamp, text-scan version.
+- **bundles** — TruthVersion, manifest name, raw CDN path, original filename, a field currently named `content_hash` (in the current AssetBundle path this receives the CDN pool token, not a verified full content MD5), expected size, local path, index timestamp, text-scan version.
 - **unity_objects** — bundle foreign key, Unity Path ID, object type/name, container path, name-read error, MonoScript class/namespace/assembly.
 - **unity_object_texts** — object foreign key, serialized field path, exact Japanese source string.
 
@@ -708,73 +721,29 @@ This section is the hand-off point for a fresh AI session. Update it whenever a 
 
 **Validation completed:** regression tests cover existing raw files under `redownload`, failed conversion retention, missing raw-file fallback, mismatched-size recovery even under `skip_any`, disabled per-type conversion retention, and paired download/conversion tasks. CI passed for the exact PR head `d9e5c9c`: Ubuntu ran 205 tests with no failures; Windows ran 205 tests with no failures and one platform-specific skip. UnityPy verification, Python compileall, and GUI/assets imports also passed on both systems. The PR was squash-merged into `main` at `2cee9f86fea881d9299a3d4f76f6f60f096149d1`. The development environment could not run the suite locally, so local test execution is not claimed.
 
-### Next milestones (recommended order)
+### Current continuation point
 
-#### R1 — Target Discovery and truthful preset UX (partially implemented on the 1.0.12 development branch)
+The user's priority has since been clarified: the next major investigation is to establish the actual runtime storage source for Homescreen, Unit Skill, Guildhouse, and Monster text, then prove a format-specific edit/rebuild path. The earlier roadmap bullets below are superseded by the more focused and testable priorities in the root `ROADMAP.md`.
 
-User feedback recorded in earlier project discussions: the Quick Preset experience was misleading and forced users back to manual filters or manifest browsing. Do not claim this was solved merely because preset patterns are checked against manifests.
+- **Priority 0 — Source discovery and Parser Validation Lab:** re-check current TruthVersion candidates; validate supplied and newly selected real samples at each parser stage; search exact DB strings in locally inspected objects; investigate historical master-data/const-text leads without assuming they are current.
+- **Priority 1 — Format-specific edit/rebuild proof:** only after a target source is identified, demonstrate one-field replacement and preservation of unrelated records/objects.
+- **Priority 2 — Asset-swap workflow:** build UI and safe replacement orchestration only around a proven reader/writer.
+- **Priority 3 — Measured reliability/performance:** validate presets, Delta performance, worker counts, parser resource release, and dynamic tooltip coverage on representative real workloads.
 
-Recommended workflow:
+The current status and exit criteria are maintained in `ROADMAP.md`; the findings and sample provenance are maintained in `RESEARCH_NOTES.md`. Do not continue from stale assumptions that PR #26 is still an unmerged development branch, or that a generic asset editor already exists.
 
-1. Discover candidate targets by content/category intent.
-2. Validate every candidate against the current live manifest and current TruthVersion.
-3. Preview exact matched manifest names and targets, file counts, extensions/types, estimated total bytes when available, and why each target matched.
-4. Let the user include/exclude individual manifest targets before download.
-5. Download only the explicitly reviewed target set; do not silently expand a broad preset.
-6. Allow saving a reviewed selection as a user-defined preset.
+### Remaining implementation follow-ups
 
-Measure whether the existing manifest/preview model can support this cleanly before redesigning the GUI. Keep AssetBundle filters (before download) distinct from Unity object File Filters (after download).
-
-#### R2 — Parser Validation Lab
-
-A real sample's container format has been identified in prior research, but object-level parsing of that exact sample has not been proven. See the Unity sample limitation in Section 12. CI imports and synthetic tests are not real-file parser evidence.
-
-Build a diagnostic report that records, at minimum:
-
-- container signature, UnityFS/format version, compression and load result;
-- serialized object count and type distribution;
-- TextAsset names, payload sizes, decode result, encoding, and extracted fields;
-- MonoBehaviour/ScriptableObject script metadata and TypeTree availability;
-- texture/sprite dimensions and formats where readable;
-- Spine/CYSP metadata and dependency observations where available;
-- explicit per-object outcomes such as parsed, partially parsed, TypeTree unavailable, unsupported, corrupt, or unsupported encoding.
-
-Use user-supplied or otherwise legitimately available real samples. Do not commit proprietary game assets unless redistribution is authorized. Record sample hashes and exact parser/software versions so results can be reproduced. Never label a container as fully parsed just because UnityPy opened it.
-
-#### R3 — Version-aware Master DB and CDN intelligence
-
-Research independently versioned change reports:
-
-- Master DB: table/column/schema changes, inserted/removed/changed records, Japanese text changes, and relationship changes such as Unit/skill/action mappings.
-- CDN: TruthVersion manifest additions/removals/changes, paths, hashes, sizes, and category movement.
-- Evidence graph: connect DB records → CDN manifest candidates → local Unity objects only with explicit provenance and evidence levels.
-
-Numeric ID equality, filename similarity, or generic text coincidence is not sufficient semantic proof. Keep observed, schema-derived, text-derived, token-derived, and hypothetical relationships distinct.
-
-#### R4 — Performance, reliability, and code-health audit
-
-- Stress-test synthetic target sets at 10/50/100/1,000+ items, measuring memory, bounded pending futures, throughput, cancellation latency, partial-file cleanup, retries, and collisions.
-- Benchmark `AssetInventory` substring search with realistic data and `EXPLAIN QUERY PLAN` before introducing FTS5 or changing indexes. A conventional index does not normally accelerate a leading-wildcard `%term%` search.
-- Audit parser recursion, result sizes, inventory write batching, and repeated object loading.
-- Add a reproducible static-analysis/lint baseline (for example, Ruff) before enforcing it.
-- Inspect unused/dead scripts, unreachable branches, duplicated logic, stale presets, and impractical workflows. Confirm usage/references before deleting compatibility entry points.
-- Split `src/gui.py` only incrementally around demonstrated responsibilities; avoid a large speculative GUI rewrite.
-
-### Do not do
-
-- Do not add broad feature piles before the current workflow is reliable and understandable.
-- Do not make semantic DB/CDN/Unity claims from numeric-ID coincidence.
-- Do not claim real parser compatibility without successful real-file evidence.
-- Do not increase concurrency or replace SQLite search strategies without measurement.
-- Do not delete scripts solely because a quick text search shows no references; account for CLI entry points, compatibility use, user workflows, and external invocation.
-
-
+- Quick Target Presets have validation/preview code, but their end-to-end usefulness should still be manually reviewed with the live TruthVersion and the user's actual target categories.
+- Delta Update has synthetic/CI coverage, but large live Master DB/manifest performance and per-target partial-success behavior still need measurement.
+- Parser Validation Lab and generic format-specific editing/repacking are not implemented.
+- The 8-process conversion ceiling remains an application safety cap until representative throughput/memory/UI/cancellation benchmarks justify a change.
 
 ---
 
-## 18. Delta Update, reusable presets, beginner tooltips, and CPU-aware workers (1.0.12 development)
+## 18. Delta Update, reusable presets, beginner tooltips, and CPU-aware workers (application 1.0.12; PR #26 merged)
 
-This section records the work completed on branch `feature/delta-presets-tooling`. It is the continuation point for a fresh AI session. **Do not claim this milestone is merged or released until its PR and Windows/Ubuntu CI have passed.** The current `main` baseline remains application 1.0.11 / PR #25; the branch targets application 1.0.12.
+This section records the implementation and final validation of the former `feature/delta-presets-tooling` milestone. It is historical implementation documentation, not an active development-branch hand-off. PR #26 is merged; see Section 18.8 for the exact merge/CI record and Section 17 / ROADMAP.md for current follow-up priorities.
 
 ### 18.1 User requirements captured
 
@@ -836,7 +805,7 @@ New module: `src/preset_store.py`.
 - Notebook tab tooltips explain each workspace and nested Download section.
 - Delta, saved Delta recipes, saved download recipes, and built-in quick presets have distinct preset-row explanations.
 - F1 / Help → Quick Guide provides the longer workflow guide.
-- Continue auditing menus and dynamically created dialogs. The current recursive widget installer only sees child widgets; Tk Menu command entries are not child widgets and need a separate hover/help strategy if the requirement is interpreted to include every menu command.
+- Tk Menu command rows are not child widgets and were not covered by the initial recursive installer. PR #27 later added Help-menu command hover guidance; see Section 19. Continue to audit newly added menus and dynamically created dialogs rather than assuming future controls are automatically covered.
 
 ### 18.6 Multi-core worker policy
 
@@ -867,8 +836,8 @@ New module: `src/preset_store.py`.
 - Final GitHub Actions run 806 passed on Ubuntu and Windows for that exact head: compileall, UnityPy verification, GUI/assets import, and 238 unit tests on each OS. No test failures. No local test run is claimed.
 - Earlier CI attempts found and corrected an indentation error, stale GUI handlers/test assumptions, a translation entry identity that changed with source text, failure to preserve translator-entered text, and a Windows-only CPU-affinity test assumption. The final CI is green after those fixes.
 - The 2,002-row regression test confirms unresolved Master DB IDs are not silently truncated. Recent matched-ID history remains bounded at 5,000; the full current Master DB ID catalogue is also used to classify new/changed CDN targets.
-- Remaining follow-up: real-game large Master DB/manifest performance benchmarks, manual GUI workflow validation on Windows, tooltip coverage for Tk menu commands/dynamically created controls, and per-target partial-success handling so a mixed batch does not repeat already successful downloads unnecessarily.
-- Next milestone should be a measured Delta performance/reliability pass, not another broad feature expansion. Do not assume the synthetic CI tests prove real CDN-to-DB semantic ownership or full parser compatibility.
+- Follow-up items recorded at the time of PR #26: real-game large Master DB/manifest performance benchmarks, manual GUI workflow validation on Windows, dynamic-control tooltip coverage, and per-target partial-success handling. PR #27 subsequently covered the Help-menu command rows; see Section 19. Re-check the current source and live workflow before treating any item as open.
+- The measured Delta performance/reliability pass was the next recommendation at the time of the 1.0.12 milestone. This is historical context, not the current project priority. Current priorities and exit criteria are maintained in the root `ROADMAP.md`; synthetic CI tests still do not prove real CDN-to-DB semantic ownership or full parser compatibility.
 
 
 ---
@@ -884,3 +853,35 @@ User requirement: beginner hover guidance should cover every GUI function/button
 - **Completed and merged:** PR [#27](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/27), squash merge commit `c4a0a9158a4152f59cffc445c138d66642236edb`. Application version on `main`: **1.0.13**.
 - Files changed in this follow-up: `src/gui.py`, `tests/test_gui_settings_and_presets.py`, `src/__init__.py`, `README.md`, and this ledger.
 - GitHub Actions run 815 passed on Windows and Ubuntu: compileall, UnityPy verification, GUI/assets imports, and 239 unit tests on each OS. The Help menu commands have hover explanations. Next tooltip audit: dynamic third-party dialogs and any future menus added to the application.
+
+
+---
+
+## 20. Context-document ownership and continuity
+
+Use `AI_INDEX.md` as the single context entry point. It routes an AI agent to the smallest relevant source of project knowledge.
+
+- `PROJECT_BRIEF.md` owns the user's intent, asset-swap priority, target content families, and scope boundaries.
+- `IMPLEMENTATION_STATUS.md` owns the concise implemented/partial/not-implemented matrix and source/test pointers.
+- `RESEARCH_NOTES.md` owns supplied-sample hashes, DB counts, DB/CDN/Unity observations, historical manifest leads, evidence labels, and unresolved questions.
+- `ROADMAP.md` owns current priorities, dependencies, and exit criteria.
+- `LEDGER.md` owns detailed technical architecture, module/API relationships, implementation behavior, test coverage, known limitations, and merged milestone history.
+- `AGENTS.md` owns mandatory development and documentation rules.
+
+Do not copy the full research notebook into the implementation ledger or duplicate user goals as if they were shipped capabilities. Update the document that owns the changed information, and update this ledger when the engineering map or implementation reality changes.
+
+
+---
+
+## 21. Current JP Master Data CDB research snapshot (TruthVersion 10071800)
+
+This is a research hand-off, not a newly implemented application capability. Detailed evidence and links are maintained in `RESEARCH_NOTES.md` Sections 6–7.
+
+- The active JP TruthVersion endpoint reported `10071800` on 2026-12-02. The corresponding `esterTion/redive_master_db_diff` commit `3253b6b85f1cbccc61602fba174b51f1c05b7c3f` lists both `masterdata_master_0003.cdb` (30,409,188 bytes) and `masterdata_master_0004.cdb` (112,844,800 bytes), plus a 256-byte `.sig` companion. Their current binary payloads have not been downloaded or parsed.
+- Historical CDB research describes CDB as encrypted/compressed SQLite loaded through a custom VFS. The old `MightyZanark/PriconneUtils` workflow downloads a CDB and invokes `Coneshell_call.exe -cdb` to extract a `.db`. This is historical evidence and not current-version validation.
+- A recent JP implementation in `cc004/PCRCalculator` (commit `8dfb822`, 2026-11-29) uses `ConeshellV3.FromTally(...)` and `DecryptVfs()` for `a/masterdata_master_0003.cdb`. Its decompiled `MasterDataManager` uses the same path in `OpenCustomVFS("manifest/master.mdb", ...)`. This strengthens the `0003` → Master DB route. The source repository has a custom noncommercial/source-sharing license, so it is a research reference only.
+- The inspected PCRCalculator source does not reference `masterdata_master_0004.cdb`; current 10071800 handling of `0004` remains unknown. Do not infer that `0004` is a Coneshell V4 file from its filename.
+- The inspected MIT `LukeFZ/LibConeshell` source contains VFS decryption paths in V2 and V3. Its V4 source handles request/response protocol messages, not VFS CDB decryption. No `EncryptVfs()` writer was found in the inspected sources. Its unit tests do not validate current CDB files.
+- The supplied `master(2).db` sample includes the four target text families but has SQLite `user_version=0` and `application_id=0`; its exact TruthVersion correspondence is unknown.
+- The current CDN download attempt failed because this runtime could not resolve the CDN host. Do not describe the file as missing, corrupt, or invalid.
+- Kyouka currently has no generic CDB decrypt/edit/repack implementation. Manifest presence and historic reader evidence do not establish a game-safe replacement workflow.
