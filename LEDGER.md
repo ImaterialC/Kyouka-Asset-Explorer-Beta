@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — AI Engineering Ledger
 
-**Ledger revision:** 1.0.36 (PR #39/#40/#45/#41/#44/#58/#59/#60/#61/#62/#63/#64/#65/#66/#67/#68 merged; PR #69 translation CSV/TSV formula-hardening candidate; current main 1.0.35)  
+**Ledger revision:** 1.0.37 (PR #39/#40/#45/#41/#44/#58/#59/#60/#61/#62/#63/#64/#65/#66/#67/#68/#69 merged; PR #70 lazy Unity payload candidate; current main 1.0.36)  
 **Repository:** ImaterialC/Kyouka-Asset-Explorer-Beta  
 **Project type:** Python desktop + CLI application  
 **Primary data target:** Japanese Princess Connect! Re:Dive  
@@ -8,7 +8,7 @@
 
 This document is the detailed engineering reference for AI agents, maintainers, researchers, and developers who want to understand, reuse, extract, clone, or independently reimplement parts of Kyouka Asset Explorer. It records architecture, data relationships, APIs, tests, evidence rules, known behavior, and historical decisions. It is intentionally more detailed than README.md. Document ownership is split: start at AI_INDEX.md; user intent lives in PROJECT_BRIEF.md; concise feature state lives in IMPLEMENTATION_STATUS.md; current research evidence lives in RESEARCH_NOTES.md; and proposed work lives in ROADMAP.md. Do not duplicate those documents here.
 
-### Current engineering snapshot (main 1.0.35 after PR #39/#40/#45/#41/#44/#58/#59/#60/#61/#62/#63/#64/#65/#66/#67/#68)
+### Current engineering snapshot (main 1.0.36 after PR #39/#40/#45/#41/#44/#58/#59/#60/#61/#62/#63/#64/#65/#66/#67/#68/#69)
 
 - Previous main application release: **1.0.13**, PR [#27](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/27), merged at `c4a0a9158a4152f59cffc445c138d66642236edb`.
 - Master DB category corpus export is implemented for Homescreen, Unit Skills, Guildhouse chirps, and Monster descriptions; see Section 10 and PR #23.
@@ -705,6 +705,7 @@ Use this index to find the relevant historical discussion. Open the smallest rel
 | [#66](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/66) | Application 1.0.33: preserve distinct vgmstream AWB subsong WAV outputs, reject destination collisions, and detect later numbered outputs in Skip mode; merged at `6e418c3` |
 | [#67](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/67) | Application 1.0.34: protect done/error/version GUI control events from activity-queue backpressure and keep Tk polling alive after callback errors; merged at `c6a3006` |
 | [#68](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/68) | Application 1.0.35: validate each Master DB HTTPS redirect destination, reject non-public DNS results, and pin TCP connections to the validated IP while preserving TLS hostname verification; merged at `0652d2e` |
+| [#69](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/69) | Application 1.0.36: harden translation CSV/TSV export against ASCII/full-width formula markers and leading control prefixes across scalar columns; preserve numeric values, JSON context, and caller data; merged at `57db125` |
 
 
 
@@ -1414,33 +1415,69 @@ The audit intentionally does not equate “not a direct entry point” with dead
 - PR #67 merged at c6a30067e95bb0f86e03750ae7461317ebe07c7f as application 1.0.34.
 - Tests are headless. Manual Windows GUI success/failure/cancel acceptance remains outstanding; no visual acceptance is claimed.
 
-## 41. Spreadsheet formula-injection hardening for translation CSV/TSV (PR #69 candidate; application 1.0.36)
+## 41. Spreadsheet formula-injection hardening for translation CSV/TSV (PR #69 merged in application 1.0.36)
 
 ### Confirmed defect
 
 - The GUI category-corpus export writes CSV and TSV through `write_translation_entries_table()` in `src/translation_export.py`.
-- CSV quoting correctly handles commas, tabs, quotes, and embedded newlines, but quoting alone does not stop spreadsheet programs from interpreting a cell as a formula.
-- Before this candidate, user-controlled source text, translation, title, field path, and other scalar fields were written without neutralizing formula-like prefixes.
+- CSV quoting handles commas, tabs, quotes, and embedded newlines, but does not stop spreadsheet applications interpreting formula-like cells.
+- Before the fix, user-controlled source text, translation, title, field path, and other scalar output fields were written without neutralizing dangerous prefixes.
 
-### Candidate correction
+### Merged correction
 
-- Apply a string-cell prefix sanitizer to every scalar export column (except `context_json`, whose serialized JSON cell begins with a JSON delimiter and remains intact).
-- Recognize ASCII `=`, `+`, `-`, `@`, full-width `＝`, `＋`, `－`, `＠`, and leading TAB/CR/LF/NUL/control/whitespace/BOM combinations.
-- Prefix dangerous strings with an apostrophe for spreadsheet-oriented CSV/TSV export only.
-- Preserve numeric Python values, normal Japanese text, nested JSON context, and caller-owned source dictionaries. The JSON export path remains unchanged.
-- Continue using `csv.DictWriter` so separators, quotes, and embedded newlines remain properly quoted.
+- Sanitize every scalar CSV/TSV field, not only source_text.
+- Recognize ASCII formula markers `=`, `+`, `-`, `@`, full-width `＝`, `＋`, `－`, `＠`, and leading TAB/CR/LF/NUL/control/whitespace/BOM prefixes.
+- Prefix dangerous strings with an apostrophe in spreadsheet-oriented CSV/TSV only.
+- Preserve numeric Python values, ordinary Japanese text, nested `context_json`, and caller-owned dictionaries. JSON output remains unchanged.
+- Keep `csv.DictWriter` quoting so embedded commas, tabs, quotes, and newlines remain inside one well-formed cell.
 
 ### Regression coverage
 
-- ASCII and full-width formula markers are checked after spaces, tabs, CR/LF, and BOM.
-- Leading TAB/CR/LF/NUL values are checked even without a following formula marker.
-- Every scalar translation export column is sanitized; `context_json` is not mutated and still round-trips as JSON.
-- Negative numeric values remain numeric text without an added apostrophe; caller-owned entry dictionaries remain unchanged.
-- Comma and TSV quote/separator breakout payloads remain a single well-formed cell and do not create an extra spreadsheet column.
+- ASCII and full-width formula markers after spaces, tabs, CR/LF, and BOM.
+- Leading TAB/CR/LF/NUL without a following formula marker.
+- Every scalar translation export field sanitized; context_json remains valid JSON.
+- Negative numeric values stay unprefixed; caller-owned source dictionaries remain unchanged.
+- CSV and TSV quote/separator breakout strings do not create extra columns.
 
 ### Validation and limitations
 
-- Fresh branch `fix/translation-csv-formula-injection-current-main` is based on main `0652d2ed8ee40b7b0ea80b28c8ef1e3727d991ea` (application 1.0.35).
-- Candidate version is 1.0.36. Exact-head Ubuntu and Windows push + pull_request CI must pass after source, tests, README, Ledger, handoff, and Implementation Status updates.
-- Apostrophe-prefix is a common mitigation, not a universal guarantee. OWASP notes spreadsheet behavior varies and Excel may remove escape characters when a CSV is saved and reopened. Manual Excel/LibreOffice open and save/reopen checks remain recommended.
+- Exact-head push run 46995580979 and pull_request run 46995780727 passed compile, GUI/assets import, and full unit tests on Ubuntu and Windows.
+- PR #69 merged at 57db12563d105b95157465bf40fd6e24006f56bb as application 1.0.36.
+- Apostrophe-prefix is a common mitigation, not a universal guarantee. Excel may remove escape characters during save/reopen; manual Excel/LibreOffice open/save/reopen acceptance remains recommended.
 - References: OWASP WSTG CSV Injection (WSTG-INJT-20) and OWASP CSV Injection guidance.
+
+## 42. Defer Unity AssetBundle payload reads until extraction (PR #70 candidate; application 1.0.37)
+
+### Confirmed performance defect
+
+- `BundleFile.__init__()` eagerly cached `self.name`, `self.path`, and `self.size`.
+- Name resolution for TextAsset called `self.data`, which invoked UnityPy `ObjectReader.read()` and materialized the complete serialized object payload.
+- Path resolution also called `self.data` to populate the Unity container path.
+- As a result, wrapper creation could parse supported TextAsset/image payloads before the content-profile, filename, output-exists, or extraction decision selected the object. Large mixed AssetBundles could pay parse/memory cost for objects that are never extracted.
+- The current metadata-inventory scanner in `AssetBundle.inspect_bundle_details()` remains a separate, intentionally eager metadata/text scan path; PR #70 targets the extraction `BundleFile` path only.
+
+### Candidate correction
+
+- Remove constructor-time name/path/size caching. The File protocol only requires lazy `name` and `path` properties.
+- Capture UnityPy `obj.container` metadata independently, without reading the full payload.
+- Use optional `ObjectReader.peek_name()` to resolve `m_Name` without parsing the object when available.
+- Retain a lazy full-read fallback if `peek_name` is absent, returns no name, or raises, preserving compatibility with older UnityPy objects/formats.
+- Invoke `obj.read()` only when extraction processing needs the payload.
+- If a selected object fails to read, record the exception, log a warning, and skip it before creating an output directory.
+- Because filename/path resolution is now lazy, malicious container path validation occurs when `BundleFile.path` is requested rather than during wrapper construction; the existing path-containment guard remains in place.
+
+### Regression coverage
+
+- BundleFile name/path can use peek_name and container metadata without full payload read.
+- Missing and failing peek_name use the compatible lazy full-read fallback.
+- AssetBundle.files wrapper creation does not parse image object payloads.
+- An existing output file is skipped without reading the corresponding object payload.
+- A corrupted object is warned and skipped only when selected, without leaving an empty output directory.
+- An untrusted Unity container is rejected when its path is resolved.
+
+### Validation boundary
+
+- Fresh branch `fix/lazy-unity-object-metadata-current-main` is based on main `57db12563d105b95157465bf40fd6e24006f56bb` (application 1.0.36).
+- Candidate version is 1.0.37. Exact-head Ubuntu/Windows push and pull_request CI must pass after source, tests, README, Ledger, handoff, and Implementation Status updates.
+- No representative large live game bundle has been profiled in this environment. Do not claim a measured performance improvement until that acceptance test is performed.
+- Synthetic tests establish the read lifecycle, not compatibility with every supported UnityPy version or real game bundle. Manual Windows extraction/corrupt-object and large-bundle profiling remain recommended.
