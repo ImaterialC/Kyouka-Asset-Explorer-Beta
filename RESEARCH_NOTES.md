@@ -321,3 +321,46 @@ Do not fill these gaps using numeric guesses or generic Unity assumptions.
 ## 10. Sample data handling
 
 The sample files were provided for analysis and should remain external test inputs unless redistribution permission is confirmed. Keep hashes and compact diagnostic reports in the repository; do not commit proprietary game files or raw extracted game assets. A synthetic fixture may be committed if it is independently created and has a clear licence/provenance.
+
+---
+
+## 11. Public `redive_jp.db` mirror — historical listing lead and current index check
+
+**Evidence label:** Historical-lead / current directory metadata observed; database contents unverified.
+
+The public reference is the mutable URL:
+
+- Database: [https://redive.estertion.win/db/redive_jp.db](https://redive.estertion.win/db/redive_jp.db)
+- Compressed variant: [https://redive.estertion.win/db/redive_jp.db.br](https://redive.estertion.win/db/redive_jp.db.br)
+- Directory index: [https://redive.estertion.win/db/](https://redive.estertion.win/db/)
+- JP version endpoint: [https://redive.estertion.win/last_version_jp.json](https://redive.estertion.win/last_version_jp.json)
+- Resource/API listing: [https://redive.estertion.win/api.htm](https://redive.estertion.win/api.htm)
+
+### Date and version reconciliation
+
+- The earlier listing snapshot reported by the 28 October 2026 lead showed `redive_jp.db` at **28-Oct-2026 01:30**, size **55,107,584 bytes**. This is a historical directory observation, not a retained immutable database artifact.
+- The directory index was re-opened on 2 December 2026. It now reports both `redive_jp.db` and `redive_jp.db.br` last modified **20-Nov-2026 11:01**. Their currently listed sizes are **55,889,920 bytes** and **9,336,556 bytes**, respectively.
+- The JP API endpoint currently returns `TruthVersion=10071800`, `hash=70030f0182609d42e5ed6981a2003c7c`, and `PrefabVer=10046900`.
+- The mirror's modification timestamp is not a TruthVersion. The API endpoint and directory listing are separate metadata sources; their co-existence does not prove that the mutable SQLite file is byte-for-byte derived from `masterdata_master_0003.cdb` or from the 10071800 SQL export repository.
+
+### What this establishes
+
+- The October 28 lead was relevant: the same public JP DB filename existed with a listing timestamp and size at that time.
+- The direct URL now points to a later-listed file from 20 November. Do not treat the October 28 size/date as the current file identity.
+- The public API exposes the current JP TruthVersion separately from the DB link. This gives a useful comparison lead for a controlled schema/data audit.
+
+### What remains unverified
+
+- The current `redive_jp.db` and `.br` bytes were not downloaded or hashed in this research run.
+- No SQLite header, `PRAGMA user_version`, `application_id`, schema inventory, row counts, or target records from the current mirror have been inspected here.
+- No immutable archive URL or 28 October byte-for-byte snapshot was established.
+- No direct provenance chain from this mirror to the 10071800 CDB resource or the hashed SQL exports has been reproduced.
+
+### Next controlled experiment
+
+1. Retrieve the current DB and compressed variant from a network environment that can reach `redive.estertion.win`; keep the files outside the repository unless redistribution rights are confirmed.
+2. Record retrieval UTC time, actual size, SHA-256, and (for `.br`) decompression tool/version and decompressed SHA-256.
+3. Inspect SQLite `quick_check`, `user_version`, `application_id`, schema/table inventory, and selected exact records in read-only mode.
+4. Compare target tables against the supplied `master(2).db` and the 10071800 SQL exports by exact schema and row values. Report table-by-table matches and differences; do not infer complete equality from a few rows.
+5. Keep the result labelled as a public mirror comparison until the DB-to-CDB provenance is independently demonstrated.
+
