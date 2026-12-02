@@ -387,7 +387,7 @@ def diff_master_record_snapshots(
     previous: Mapping[str, Mapping[str, Mapping[str, Any]]],
     current: Mapping[str, Mapping[str, Mapping[str, Any]]],
 ) -> list[ChangedMasterRecord]:
-    """Return new/changed records from explicitly linked Unit and Event source tables."""
+    """Return every changed row in the curated Master DB translation snapshot."""
     changed: list[ChangedMasterRecord] = []
     for table, current_rows in current.items():
         if table == "__snapshot_meta__":
@@ -461,6 +461,15 @@ def export_changed_master_translation_entries(
                         f'SELECT * FROM "{quoted_table}" WHERE {clauses} LIMIT 1',
                         tuple(key_values),
                     ).fetchone()
+            elif record.row_key.startswith("rowid:"):
+                try:
+                    row_id = int(record.row_key.split(":", 1)[1])
+                except (TypeError, ValueError):
+                    return 0, None
+                row = connection.execute(
+                    f'SELECT * FROM "{quoted_table}" WHERE rowid = ? LIMIT 1',
+                    (row_id,),
+                ).fetchone()
             elif record.row_key.startswith("row:"):
                 expected_hash = record.row_key.split(":", 2)[1]
                 cursor = connection.execute(f'SELECT * FROM "{quoted_table}" LIMIT ?', (MAX_MASTER_ROWS_PER_TABLE,))
@@ -482,8 +491,16 @@ def export_changed_master_translation_entries(
                         break
 
             if row is None:
-                # Keep this source row pending rather than acknowledging a changed
-                # record that could not be resolved in the current Master DB snapshot.
+                # A row that disappeared from the current table no longer needs
+                # translation. For legacy hash/index identities, a changed version
+                # is separately queued under its current rowid identity.
+                if not primary_columns and (
+                    record.row_key.startswith("row:")
+                    or record.row_key.startswith("rowid:")
+                ):
+                    continue
+                if primary_columns:
+                    continue
                 return 0, None
             values = {
                 name: row[index]
