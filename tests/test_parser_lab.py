@@ -290,6 +290,7 @@ class ParserLabTests(unittest.TestCase):
             self.assertEqual(report.unparsed_script_objects, 1)
             self.assertEqual(report.japanese_text_field_count, 0)
             self.assertEqual(report.first_failed_stage, "")
+            self.assertEqual(report.first_blocked_stage, "object_payload_read")
 
     def test_invalid_utf8_textasset_payload_is_reported_as_partial(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
