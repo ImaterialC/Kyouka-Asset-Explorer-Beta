@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — AI Engineering Ledger
 
-**Ledger revision:** 1.0.22 (PR #39, PR #40, and PR #45 merged; current main 1.0.22)  
+**Ledger revision:** 1.0.23 (PR #39/#40/#45 merged; PR #41 release candidate; current main 1.0.22)  
 **Repository:** ImaterialC/Kyouka-Asset-Explorer-Beta  
 **Project type:** Python desktop + CLI application  
 **Primary data target:** Japanese Princess Connect! Re:Dive  
@@ -8,7 +8,7 @@
 
 This document is the detailed engineering reference for AI agents, maintainers, researchers, and developers who want to understand, reuse, extract, clone, or independently reimplement parts of Kyouka Asset Explorer. It records architecture, data relationships, APIs, tests, evidence rules, known behavior, and historical decisions. It is intentionally more detailed than README.md. Document ownership is split: start at AI_INDEX.md; user intent lives in PROJECT_BRIEF.md; concise feature state lives in IMPLEMENTATION_STATUS.md; current research evidence lives in RESEARCH_NOTES.md; and proposed work lives in ROADMAP.md. Do not duplicate those documents here.
 
-### Current engineering snapshot (main 1.0.22 after PR #39, PR #40, and PR #45)
+### Current engineering snapshot (main 1.0.22 after PR #39/#40/#45 — PR #41 release candidate 1.0.23)
 
 - Previous main application release: **1.0.13**, PR [#27](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/27), merged at `c4a0a9158a4152f59cffc445c138d66642236edb`.
 - Master DB category corpus export is implemented for Homescreen, Unit Skills, Guildhouse chirps, and Monster descriptions; see Section 10 and PR #23.
@@ -1191,4 +1191,4 @@ The audit intentionally does not equate “not a direct entry point” with dead
 - The branch is synchronized with main `72837af0b7c8d8d2f160912ac7b8cb29a3a15597`; this sync retains only the intended `preset_store.py` and `test_preset_store.py` changes plus this ledger/history update.
 - Exact-head Ubuntu and Windows CI must pass after the final documentation update.
 - Manual GUI acceptance should save a preset using a non-default CDN Path, close/reopen the preset, and verify the selected root is restored; also confirm a legacy preset opens as All CDN Paths.
-- No patch version is reserved while Draft. Current main is 1.0.22; next merge is 1.0.23 if main remains unchanged, recalculated immediately before merge.
+- This candidate carries application version **1.0.23** because current main is 1.0.22. Recalculate from live main immediately before merging; do not merge another PR first.
