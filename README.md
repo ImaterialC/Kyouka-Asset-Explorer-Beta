@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer
 
-**Version 1.0.12** · A Windows/Linux/macOS desktop and command-line toolkit for discovering, downloading, inspecting, extracting, and converting Princess Connect! Re:Dive assets.
+**Version 1.0.13** · A Windows/Linux/macOS desktop and command-line toolkit for discovering, downloading, inspecting, extracting, and converting Princess Connect! Re:Dive assets.
 
 Kyouka connects live CDN manifests, a deobfuscated Master DB, and local Unity AssetBundle inspection in one workflow. Its goal is to make game assets and their source metadata easier to find, understand, archive, translate, and reverse-engineer.
 
@@ -82,7 +82,7 @@ AI agents must read `AGENTS.md` and the relevant parts of `LEDGER.md` before dev
 
 The GitHub Actions quality workflow runs on Windows and Ubuntu with Python 3.12. It installs dependencies, verifies UnityPy, compiles the application, imports the GUI/assets, and runs the unit-test suite.
 
-Project versions follow 1.0.x. Every accepted merge increments the patch number by one. Current development target: 1.0.12 (Delta Update, reusable Delta/download recipes, CPU-aware worker defaults, and GUI beginner tooltips). The game CDN TruthVersion is a separate value and must not be confused with the application's semantic version.
+Project versions follow 1.0.x. Every accepted merge increments the patch number by one. Current development target: 1.0.13 (adds hover explanations to Help menu commands on top of the Delta Update, reusable recipes, CPU-aware workers, and GUI beginner tooltips in 1.0.12). The game CDN TruthVersion is a separate value and must not be confused with the application's semantic version.
 
 ## License
 

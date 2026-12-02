@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — AI Engineering Ledger
 
-**Ledger revision:** 1.0.12  
+**Ledger revision:** 1.0.13  
 **Repository:** ImaterialC/Kyouka-Asset-Explorer-Beta  
 **Project type:** Python desktop + CLI application  
 **Primary data target:** Japanese Princess Connect! Re:Dive  
@@ -839,3 +839,18 @@ New module: `src/preset_store.py`.
 - The 2,002-row regression test confirms unresolved Master DB IDs are not silently truncated. Recent matched-ID history remains bounded at 5,000; the full current Master DB ID catalogue is also used to classify new/changed CDN targets.
 - Remaining follow-up: real-game large Master DB/manifest performance benchmarks, manual GUI workflow validation on Windows, tooltip coverage for Tk menu commands/dynamically created controls, and per-target partial-success handling so a mixed batch does not repeat already successful downloads unnecessarily.
 - Next milestone should be a measured Delta performance/reliability pass, not another broad feature expansion. Do not assume the synthetic CI tests prove real CDN-to-DB semantic ownership or full parser compatibility.
+
+
+---
+
+## 19. Complete Help-menu tooltip coverage (1.0.13 follow-up)
+
+User requirement: beginner hover guidance should cover every GUI function/button, not only the main tab controls.
+
+- The 1.0.12 recursive tooltip installer covers buttons, checkboxes, radio buttons, entries, spinboxes, comboboxes, tree views, notebooks, scrollbars, listboxes, text widgets, and clickable labels. Dynamically created windows schedule the installer after construction.
+- Tk `Menu` command rows are not child widgets, so the recursive installer cannot discover them. This follow-up explicitly attaches the existing delayed tooltip helper to the Help menu and resolves the hovered command row by menu index.
+- Help menu commands now explain: Quick Guide, About, Support the Author, Project Repository, and Report an Issue.
+- A headless regression test verifies the menu-row lookup and tooltip text.
+- Application version target: **1.0.13**. Main remains **1.0.12** until PR #27 is merged.
+- Files changed in this follow-up: `src/gui.py`, `tests/test_gui_settings_and_presets.py`, `src/__init__.py`, `README.md`, and this ledger.
+- CI must pass on Windows and Ubuntu before merging. After merge, the next useful tooltip audit is dynamic third-party dialogs and any future menus added to the application.
