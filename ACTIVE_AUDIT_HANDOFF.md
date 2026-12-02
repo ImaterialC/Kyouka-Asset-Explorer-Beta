@@ -46,11 +46,11 @@
 ### PR #57 — Reject Windows-invalid output path components
 
 - PR: https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/57
-- Branch `fix/windows-output-path-safety`, current code/test/ledger head `e976bda099bce153404705f4609503c792fb5f9a`; base PR #55 branch `fix/lazy-unity-object-metadata`, head `0fd940f7fb5dcd16bbc28ae8d58604a5a11cc695`. Draft and mergeable at last check.
+- Branch `fix/windows-output-path-safety`, validated code/test head `1931635e68a8f7ea082d27817c1ba840450bab32` (later branch commits only update this handoff); base PR #55 branch `fix/lazy-unity-object-metadata`, head `0fd940f7fb5dcd16bbc28ae8d58604a5a11cc695`. Draft and mergeable at last check.
 - The shared path resolver now validates every Windows path component and rejects reserved device names (including extensions and superscript COM/LPT variants), trailing ASCII dot/space, invalid Windows filename/control characters, and ADS colons. It no longer strips the entire path string.
 - A follow-up code review found that `BundleFile.path` had a no-container fallback which bypassed the shared resolver. This PR also adds `validate_output_path_component()` and checks the fallback filename without changing its established parent path; explicitly selected local inputs remain unaffected.
 - Tests cover unsafe/safe components plus both branches of Unity output naming: a no-container `CON` asset is rejected and an ordinary name retains its expected output path.
-- CI for the previous pre-fallback code/test state (head `717bdc7`) had started as run [#46954378931](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46954378931); that run does **not** validate the later fallback change. Exact-head CI for `e976bda` must pass Ubuntu and Windows before considering the code validated.
+- Exact code/test head [#1931635](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/commit/1931635e68a8f7ea082d27817c1ba840450bab32) passed push and pull_request workflow [#46954803879](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46954803879) on Ubuntu and Windows; both platforms ran 318 tests, including the fallback-name tests. Subsequent commits in this branch only record the already-passing CI result in LEDGER/handoff; no production code or tests changed.
 - Keep Draft until exact-head CI and representative GUI/CLI checks pass. PR #57 is stacked on #55 and must be synchronized after #55 merges. No patch version is reserved.
 
 ### Patch-version policy
