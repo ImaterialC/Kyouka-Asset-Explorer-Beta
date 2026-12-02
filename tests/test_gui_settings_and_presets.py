@@ -302,6 +302,10 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
             captured = []
             app._run_in_background = lambda task, **_kwargs: captured.append(task)
 
+            callbacks = DatamineCallbacks(
+                on_log=lambda *_args: None,
+                on_stage=lambda *_args: None,
+            )
             with (
                 patch("src.gui.DatabaseUpdater.for_settings", return_value=updater),
                 patch(
@@ -310,13 +314,9 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
                 ),
             ):
                 KyoukaAssetExplorerApp._start_master_db_update(app)
+                self.assertEqual(len(captured), 1)
+                captured[0](callbacks, threading.Event())
 
-            self.assertEqual(len(captured), 1)
-            callbacks = DatamineCallbacks(
-                on_log=lambda *_args: None,
-                on_stage=lambda *_args: None,
-            )
-            captured[0](callbacks, threading.Event())
             self.assertEqual(events, ["reset_database_cache", "ensure_latest"])
 
     def test_master_db_status_reports_bundled_snapshot_when_active_file_is_missing(self) -> None:
