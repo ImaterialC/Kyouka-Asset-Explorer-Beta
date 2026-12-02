@@ -12,7 +12,7 @@ from .translation_export import build_translation_entry, contains_japanese_text
 
 
 INVENTORY_FILENAME = ".kyouka_asset_inventory.sqlite3"
-INVENTORY_SCHEMA_VERSION = 3
+INVENTORY_SCHEMA_VERSION = 4
 UNITY_TEXT_SCAN_VERSION = 1
 
 
@@ -93,6 +93,8 @@ class AssetInventory:
                     raw_path TEXT NOT NULL,
                     original_name TEXT NOT NULL,
                     content_hash TEXT NOT NULL DEFAULT '',
+                    content_md5 TEXT NOT NULL DEFAULT '',
+                    cdn_pool_token TEXT NOT NULL DEFAULT '',
                     expected_size INTEGER NOT NULL DEFAULT 0,
                     local_path TEXT NOT NULL,
                     indexed_at TEXT NOT NULL,
@@ -145,6 +147,23 @@ class AssetInventory:
                 connection.execute(
                     "ALTER TABLE bundles ADD COLUMN text_scan_version "
                     "INTEGER NOT NULL DEFAULT 0"
+                )
+
+            if "content_md5" not in bundle_columns:
+                connection.execute(
+                    "ALTER TABLE bundles ADD COLUMN content_md5 "
+                    "TEXT NOT NULL DEFAULT ''"
+                )
+            if "cdn_pool_token" not in bundle_columns:
+                connection.execute(
+                    "ALTER TABLE bundles ADD COLUMN cdn_pool_token "
+                    "TEXT NOT NULL DEFAULT ''"
+                )
+                # Prior Kyouka versions stored the CDN pool token in content_hash.
+                # Preserve that identity explicitly while leaving the unknown MD5 blank.
+                connection.execute(
+                    "UPDATE bundles SET cdn_pool_token = content_hash "
+                    "WHERE cdn_pool_token = '' AND content_hash <> ''"
                 )
 
             object_columns = {
@@ -279,6 +298,8 @@ class AssetInventory:
         content_hash: str,
         expected_size: int,
         local_path: Path | str,
+        content_md5: str = "",
+        cdn_pool_token: str = "",
         objects: Iterable[UnityObjectRecord | dict[str, object]],
     ) -> int:
         """Atomically replace one bundle's object rows and return object count."""
@@ -302,13 +323,15 @@ class AssetInventory:
                 """
                 INSERT INTO bundles (
                     truth_version, manifest_name, raw_path, original_name,
-                    content_hash, expected_size, local_path, indexed_at,
-                    text_scan_version
+                    content_hash, content_md5, cdn_pool_token, expected_size,
+                    local_path, indexed_at, text_scan_version
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (truth_version, manifest_name, raw_path, content_hash)
                 DO UPDATE SET
                     original_name = excluded.original_name,
+                    content_md5 = excluded.content_md5,
+                    cdn_pool_token = excluded.cdn_pool_token,
                     expected_size = excluded.expected_size,
                     local_path = excluded.local_path,
                     indexed_at = excluded.indexed_at,
@@ -320,6 +343,8 @@ class AssetInventory:
                     normalized_raw_path,
                     normalized_name,
                     normalized_hash,
+                    str(content_md5 or "").strip().casefold(),
+                    str(cdn_pool_token or "").strip().casefold() or normalized_hash,
                     size,
                     normalized_local,
                     timestamp,
@@ -471,6 +496,8 @@ class AssetInventory:
                 b.raw_path,
                 b.original_name,
                 b.content_hash,
+                b.content_md5,
+                b.cdn_pool_token,
                 b.expected_size,
                 b.local_path,
                 b.indexed_at,
@@ -525,7 +552,8 @@ class AssetInventory:
         sql = """
             SELECT
                 b.truth_version, b.manifest_name, b.raw_path, b.original_name,
-                b.content_hash, b.expected_size, b.local_path, b.indexed_at,
+                b.content_hash, b.content_md5, b.cdn_pool_token,
+                b.expected_size, b.local_path, b.indexed_at,
                 o.path_id, o.object_type, o.object_name, o.container, o.name_error,
                 o.script_name, o.script_namespace, o.script_assembly,
                 (
@@ -602,7 +630,8 @@ class AssetInventory:
                     o.path_id, o.object_type, o.object_name, o.container,
                     o.script_name, o.script_namespace, o.script_assembly,
                     b.truth_version, b.manifest_name, b.raw_path, b.original_name,
-                    b.content_hash, b.expected_size, b.local_path, b.indexed_at
+                    b.content_hash, b.content_md5, b.cdn_pool_token,
+                    b.expected_size, b.local_path, b.indexed_at
                 FROM unity_object_texts AS t
                 JOIN unity_objects AS o ON o.object_id = t.object_id
                 JOIN bundles AS b ON b.bundle_id = o.bundle_id
@@ -628,7 +657,11 @@ class AssetInventory:
                         "manifest_name": values["manifest_name"],
                         "cdn_path": values["raw_path"],
                         "bundle_name": values["original_name"],
+                        # bundle_hash is retained for backwards compatibility; the
+                        # explicit fields below distinguish URL identity from checksum.
                         "bundle_hash": values["content_hash"],
+                        "bundle_cdn_pool_token": values["cdn_pool_token"],
+                        "bundle_content_md5": values["content_md5"],
                         "bundle_size": values["expected_size"],
                         "local_path": values["local_path"],
                         "path_id": values["path_id"],
