@@ -1014,7 +1014,7 @@ The former GUI kept a large Activity/Log dock beneath the main notebook. Its tex
 
 ---
 
-## 26. CDN root filtering, adaptive Download panel, and header compaction (application 1.0.19 — PR #38 branch)
+## 26. CDN root filtering, adaptive Download panel, and header compaction (application 1.0.19 — PR #38 merged to main on 2026-12-02)
 
 ### CDN path selection and preset semantics
 
@@ -1042,4 +1042,41 @@ The former GUI kept a large Activity/Log dock beneath the main notebook. Its tex
 
 - Tests now cover original-path root filtering, path normalization, wildcard behavior, fail-closed unknown paths, preset path restriction, all-target filter reset, and GUI filter-state validation. The actual CI result for the current head must be checked before considering this change verified.
 - Windows visual acceptance is required at normal, narrow, and maximized sizes. Confirm header alignment, compact Open Folder height, adaptive scrollbar show/hide, preset readability, and that Download Options are not clipped.
-- Application 1.0.19 exists on this PR branch only; `main` remains 1.0.17 until an explicit merge.
+- PR #38 was merged into main at commit 70476bd on 2026-12-02. Main now reports application 1.0.19. This section records the merged implementation; do not reuse the earlier pre-merge status statement.
+
+## 27. Manifest handoff, Delta target review, and beginner Help follow-up (PR #39 candidate; not merged)
+
+**Candidate branch:** `fix/manifest-delta-help-ux`  
+**Base:** main after PR #38 merge, commit `70476bd`  
+**Candidate commit:** `852a502` (first implementation pass; later test/documentation commits may supersede it)
+
+### Manifest original-path handoff
+
+- AssetBundle entries expose their manifest path through `AssetBundle.raw_path`. Sound and movie manifests previously inserted local `awb/` and `usm/` subfolders without retaining their original manifest path.
+- The candidate adds `raw_path` to SoundFile and MovieFile and passes the raw manifest field from SoundManifest/MovieManifest.
+- Manifest-level Send to Download maps asset manifests to `a/`, movie manifests to `m/`, and soundmanifest to the union `v/|b/|s/`.
+- Inspect Manifest displays Original CDN Path separately from Local Output Path. Double-click passes the entry's original path into exact-target filter creation.
+- The candidate extends CDN-root filtering to accept an explicit union of roots. The union is still a bounded set; it does not turn a sound manifest into wildcard-all.
+- Filename-only ambiguity remains blocked. This candidate does not yet introduce arbitrary full-path target matching for duplicate basenames.
+
+### Delta Review
+
+- The current main implementation scans and compares snapshots, then presents a summary confirmation before downloading the entire selected scope.
+- The candidate adds a separate review window with the actual target name, type, original CDN path, change reason, size, and candidate evidence.
+- Rows can be individually included/excluded, with Select All/Select None helpers and a recalculated byte estimate.
+- Only approved rows are passed to the download stage. Unselected targets remain pending because Delta resolution receives only the approved subset. The existing download-success guard remains authoritative.
+- Cancelling the review does not resolve CDN targets.
+- Changed Master DB translation JSON is still exported during scan, before the CDN download decision. The candidate explicitly discloses this side effect in the review notes; cancelling a CDN download does not undo an already-written translation export.
+
+### Beginner Help
+
+- The candidate replaces the long paragraph guide with short task recipes for Story/Dialogue, Story/Bond CG, Character 3-star/6-star art discovery, Delta, and Manifest inspection.
+- The Help text does not claim that the general still preset covers every character/rarity; users are told to inspect actual Unit manifest paths and filenames.
+
+### Validation boundary
+
+- The candidate contains initial regression tests for multi-root filtering, manifest root mapping, exact target root preservation, and media-manifest raw-path retention.
+- CI has not been confirmed for the exact latest candidate commit at the time this section was added.
+- Manual Windows GUI acceptance remains required for all three manifest types, exact target handoff, Delta review selection/cancellation, and Help layout.
+- PR #39 is not merged. No application version change or release decision is included.
+
