@@ -98,9 +98,14 @@ def _resolve_public_addresses(host: str, port: int) -> tuple[str, ...]:
     unique: list[str] = []
     for address in resolved:
         if isinstance(address, ipaddress.IPv6Address):
-            if address.scope_id:
+            if (
+                address.scope_id
+                or address.sixtofour is not None
+                or address.teredo is not None
+                or any(address in prefix for prefix in _NAT64_PREFIXES)
+            ):
                 raise DatabaseUpdateError(
-                    f"Master DB host {normalized_host!r} resolved to a scoped IPv6 address."
+                    f"Master DB host {normalized_host!r} resolved to a scoped or translated IPv6 address."
                 )
             if address.ipv4_mapped is not None:
                 address = address.ipv4_mapped
@@ -223,6 +228,10 @@ USER_AGENT = "KyoukaAssetExplorer/1.1 (+https://github.com/ImaterialC/Kyouka-Ass
 MIN_EXPECTED_TABLES = 50
 _BUNDLED_DATABASE_PATTERN = re.compile(
     r"^PriconneMasterDatabase_(\d{8})\.db$", re.IGNORECASE
+)
+_NAT64_PREFIXES = (
+    ipaddress.IPv6Network("64:ff9b::/96"),
+    ipaddress.IPv6Network("64:ff9b:1::/48"),
 )
 
 
