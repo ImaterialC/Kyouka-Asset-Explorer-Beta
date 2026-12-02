@@ -279,7 +279,7 @@ class RuntimeSettings:
 
     def resolve_output_dir(self) -> Path:
         """Resolve relative output paths against the application directory, not CWD."""
-        raw = (self.output_dir or ".").strip()
+        raw = self.output_dir.strip() if isinstance(self.output_dir, str) else "."
         target = Path(raw or ".").expanduser()
         if not target.is_absolute():
             target = APP_ROOT / target
@@ -287,7 +287,7 @@ class RuntimeSettings:
 
     def resolve_vgmstream_path(self) -> Path | None:
         candidates: list[Path] = []
-        if self.vgmstream_path.strip():
+        if isinstance(self.vgmstream_path, str) and self.vgmstream_path.strip():
             candidates.append(Path(self.vgmstream_path.strip()).expanduser())
         candidates.append(Config.vgmstream_path)
         for exe_name in ("vgmstream-cli", "vgmstream-cli.exe"):
@@ -301,7 +301,7 @@ class RuntimeSettings:
 
     def resolve_usmtoolkit_path(self) -> Path | None:
         candidates: list[Path] = []
-        if self.usmtoolkit_path.strip():
+        if isinstance(self.usmtoolkit_path, str) and self.usmtoolkit_path.strip():
             candidates.append(Path(self.usmtoolkit_path.strip()).expanduser())
         candidates.append(Config.usmtoolkit_path)
         for exe_name in ("UsmToolkit", "UsmToolkit.exe"):
@@ -345,9 +345,77 @@ class RuntimeSettings:
         if source is None:
             return cls()
         try:
-            raw: dict[str, Any] = json.loads(source.read_text(encoding="utf-8"))
+            raw_data = json.loads(source.read_text(encoding="utf-8"))
+            if not isinstance(raw_data, dict):
+                return cls()
+            raw: dict[str, Any] = raw_data
             valid = cls.__dataclass_fields__.keys()
             filtered = {k: v for k, v in raw.items() if k in valid}
+            defaults = cls()
+
+            # JSON is untrusted input. Sanitize fields independently so one bad
+            # value cannot crash startup or reset unrelated valid preferences.
+            string_fields = (
+                "download_mode",
+                "asset_content_profile",
+                "image_format",
+                "output_dir",
+                "vgmstream_path",
+                "usmtoolkit_path",
+                "master_db_source",
+                "master_db_custom_url",
+            )
+            for name in string_fields:
+                if not isinstance(filtered.get(name, getattr(defaults, name)), str):
+                    filtered[name] = getattr(defaults, name)
+
+            boolean_fields = (
+                "enable_convert",
+                "convert_images",
+                "convert_text",
+                "convert_storydata",
+                "convert_spine",
+                "skip_unindexed_content_bundles",
+                "convert_audio",
+                "convert_video",
+            )
+            for name in boolean_fields:
+                if not isinstance(filtered.get(name, getattr(defaults, name)), bool):
+                    filtered[name] = getattr(defaults, name)
+
+            integer_fields = (
+                "max_workers",
+                "max_convert_workers",
+                "worker_policy_version",
+                "connect_timeout",
+                "read_timeout",
+                "max_retries",
+                "converter_timeout",
+            )
+            for name in integer_fields:
+                value = filtered.get(name, getattr(defaults, name))
+                if isinstance(value, bool):
+                    filtered[name] = getattr(defaults, name)
+                elif isinstance(value, int):
+                    filtered[name] = value
+                elif isinstance(value, str) and value.strip().lstrip("+-").isdigit():
+                    filtered[name] = int(value)
+                else:
+                    filtered[name] = getattr(defaults, name)
+
+            version_value = filtered.get("version", defaults.version)
+            if version_value is None:
+                filtered["version"] = None
+            elif isinstance(version_value, bool):
+                filtered["version"] = None
+            elif isinstance(version_value, int):
+                filtered["version"] = version_value if version_value > 0 else None
+            elif isinstance(version_value, str) and version_value.strip().isdigit():
+                parsed_version = int(version_value)
+                filtered["version"] = parsed_version if parsed_version > 0 else None
+            else:
+                filtered["version"] = None
+
             if "worker_policy_version" not in raw:
                 # Upgrade the previous hard-coded default of two processes, but keep
                 # a user-selected value from older config files intact.
@@ -358,6 +426,8 @@ class RuntimeSettings:
                 if old_worker_value == 2:
                     filtered["max_convert_workers"] = default_conversion_workers()
                 filtered["worker_policy_version"] = 1
+            if filtered.get("download_mode") not in {mode.value for mode in DownloadMode}:
+                filtered["download_mode"] = defaults.download_mode
             settings = cls(**filtered)
             settings.max_workers = max(1, min(MAX_DOWNLOAD_WORKERS, int(settings.max_workers)))
             settings.max_convert_workers = max(
