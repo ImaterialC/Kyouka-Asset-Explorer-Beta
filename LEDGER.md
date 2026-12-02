@@ -8,15 +8,15 @@
 
 This document is the technical reference for AI agents, maintainers, researchers, and developers who want to understand, reuse, extract, clone, or independently reimplement parts of Kyouka Asset Explorer. It records the current architecture, data relationships, evidence rules, reverse-engineering observations, and known limitations. It is intentionally more detailed than README.md.
 
-### Current engineering snapshot (1.0.12 candidate — PR pending)
+### Current engineering snapshot (1.0.12 — PR #26 merged)
 
-- Previous merged baseline: application **1.0.11**, merge commit `2cee9f8`, PR [#25](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/25).
+- Previous merged baseline: application **1.0.11**, merge commit `2cee9f8`, PR [#25](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/25); current release: application **1.0.12**, merge commit `abab7a0`, PR [#26](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/26).
 - Master DB category corpus export is implemented for Homescreen, Unit Skills, Guildhouse chirps, and Monster descriptions; see Section 10 and PR #23.
 - The network downloader uses per-thread HTTP sessions, explicit cancellable retries, temporary partial files, and expected-size verification.
 - Download and conversion are separate stages. Raw files remain on disk when conversion is unavailable or fails.
 - **Merged reliability baseline (PR #24):** bounded in-flight download futures; persistent download/conversion failure records; exact filter/profile retention; per-item two-decimal GUI progress; bounded GUI update/log retention.
 - **Merged in PR #25 (application 1.0.11):** `retry_failed()` routes download failures through the downloader, while conversion failures reuse an existing raw file and run conversion only. A missing or manifest-size-mismatched raw file falls back to CDN recovery using size-verifying `DownloadMode.SKIP`, so `SKIP_ANY` cannot accept stale non-empty data. Manual conversion retry enables the master conversion switch but respects per-type toggles. Failed and unprocessed records remain queued.
-- The current `main` application version remains **1.0.11** until the Delta/preset milestone is reviewed and merged. The development branch targets **1.0.12**.
+- The current `main` application version is **1.0.12**. PR [#26](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/26) is merged at `abab7a02bcf5de65dce8151f894547b798d467e3`.
 
 
 ---
@@ -651,7 +651,7 @@ Use this index to find the relevant historical discussion. Open the smallest rel
 | [#23](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/23) | Category-scoped Master DB corpus export; application 1.0.9 |
 | [#24](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/24) | Bounded parallel download reliability, failure persistence, AI onboarding and precise progress; application 1.0.10 |
 | [#25](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/25) | Stage-aware failed-task retry, size-verified CDN recovery, cross-platform regression tests and persistent roadmap; application 1.0.11 |
-| [#26](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/26) | Delta Update, translation corpus refresh, saved download/Delta recipes, beginner tooltips and CPU-aware conversion workers; application 1.0.12 candidate (open PR) |
+| [#26](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/26) | Delta Update, translation corpus refresh, saved download/Delta recipes, beginner tooltips and CPU-aware conversion workers; application 1.0.12 (merged at `abab7a0`) |
 
 
 
@@ -829,12 +829,13 @@ New module: `src/preset_store.py`.
 - Added: `tests/test_worker_policy.py`
 - Changed: `src/gui.py`, `src/config.py`, `src/dataminer.py`, `tests/test_download_reliability.py`, `src/__init__.py`, `README.md`, and this ledger.
 
-### 18.8 Development status / hand-off
+### 18.8 Completion status / hand-off
 
-- Development branch: `feature/delta-presets-tooling`.
-- Target application version: **1.0.12**.
-- Latest verified branch base comparison at the start of continuation: branch was 74 commits ahead of `main` and 0 behind; further commits have been added since that check, so re-run compare before opening the PR.
-- A previous GUI write received HTTP 409 because its blob SHA had become stale. The file was fetched again and subsequent updates used the fresh SHA. No changes were lost.
-- GitHub Actions run 804 passed on Ubuntu and Windows for exact head `2c1f21a37db924786114b08293ead6443326bc06`: compileall, UnityPy verification, GUI/assets import, and 238 unit tests on each OS. Windows reported no failing tests (one platform-specific skip is expected in the suite). The added 2,002-row regression test confirms unmatched Master DB identifiers are not silently truncated. No local test run is claimed.
-- Next steps: inspect the complete diff; add/fix regression tests for state transitions and partial batch outcomes; check every dynamic GUI dialog and menu help path; confirm version/readme/ledger consistency; open PR; wait for both CI jobs; inspect failures/logs and fix before merge.
-- Do not mark this milestone completed or merged until the exact head SHA passes CI and the PR is merged.
+- **Completed and merged:** PR [#26](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/26), squash merge commit `abab7a02bcf5de65dce8151f894547b798d467e3`.
+- Application version on `main`: **1.0.12** (`src/__init__.py` and README agree).
+- Final exact PR head: `4470f2db4fc3d5e632c8a6d7b6527706b1c49607`.
+- Final GitHub Actions run 806 passed on Ubuntu and Windows for that exact head: compileall, UnityPy verification, GUI/assets import, and 238 unit tests on each OS. No test failures. No local test run is claimed.
+- Earlier CI attempts found and corrected an indentation error, stale GUI handlers/test assumptions, a translation entry identity that changed with source text, failure to preserve translator-entered text, and a Windows-only CPU-affinity test assumption. The final CI is green after those fixes.
+- The 2,002-row regression test confirms unresolved Master DB IDs are not silently truncated. Recent matched-ID history remains bounded at 5,000; the full current Master DB ID catalogue is also used to classify new/changed CDN targets.
+- Remaining follow-up: real-game large Master DB/manifest performance benchmarks, manual GUI workflow validation on Windows, tooltip coverage for Tk menu commands/dynamically created controls, and per-target partial-success handling so a mixed batch does not repeat already successful downloads unnecessarily.
+- Next milestone should be a measured Delta performance/reliability pass, not another broad feature expansion. Do not assume the synthetic CI tests prove real CDN-to-DB semantic ownership or full parser compatibility.
