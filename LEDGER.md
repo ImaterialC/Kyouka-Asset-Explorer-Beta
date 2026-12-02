@@ -506,7 +506,7 @@ Regression coverage: `tests/test_translation_export_formats.py` checks CSV/TSV r
 - **src/story_deserializer.py** defines command IDs and decodes the binary story command stream into text-bearing command records. Unsupported/malformed payloads should be handled conservatively; preserve raw data where possible.
 - **src/cysp2skel.py** builds a Spine skeleton buffer/file using CYSP data and Master DB Unit mappings/dependencies.
 - **src/glossary.py** explains Cygames asset prefixes/codenames and decodes common Story ID / Unit ID conventions.
-- **src/files/bundle_file.py** represents supported objects inside a Unity bundle and handles story/TextAsset/image extraction.
+- **src/files/bundle_file.py** represents supported objects inside a Unity bundle and handles story/TextAsset/image extraction. UnityPy ObjectReader `peek_name()` is used when available to resolve `m_Name` without parsing the full payload; older UnityPy/object types fall back to a lazy full read. The constructor and container-path lookup must not eagerly call `obj.read()` for every supported object. Full payload reads occur only after a target is selected for extraction; unreadable selected objects are logged and skipped, matching the previous behavior.
 - **src/files/sound_file.py** and **src/files/movie_file.py** wrap raw audio/video targets and optional conversion.
 - Optional converter binaries are external dependencies and must be detected/configured, not assumed to exist.
 
