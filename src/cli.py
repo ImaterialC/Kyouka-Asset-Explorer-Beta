@@ -796,6 +796,7 @@ def _print_cli_help() -> None:
     print("  python kyouka_asset_explorer.py --validate-sample path/to/sample.unity3d")
     print("  Add --expected-size N --expected-md5 HEX to check manifest integrity.")
     print("  Add --report-json report.json to save the staged diagnostic.")
+    print("  Use --max-objects N and --max-text-samples N to adjust bounded report detail.")
     print("  CDB files are identified but remain unsupported until a reader is implemented.")
     print()
     print("Use the --help option for command-line arguments.")
@@ -897,6 +898,11 @@ def main(argv: list[str] | None = None) -> None:
         parser.error("--report-json requires --validate-sample")
     if (args.expected_size is not None or args.expected_md5) and not args.validate_sample:
         parser.error("--expected-size and --expected-md5 require --validate-sample")
+    if (
+        not args.validate_sample
+        and (args.max_objects != 100_000 or args.max_text_samples != 20)
+    ):
+        parser.error("--max-objects and --max-text-samples require --validate-sample")
 
     settings = RuntimeSettings.load()
 
