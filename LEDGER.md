@@ -1048,7 +1048,7 @@ The former GUI kept a large Activity/Log dock beneath the main notebook. Its tex
 
 **Candidate branch:** `fix/manifest-delta-help-ux`  
 **Base:** main after PR #38 merge, commit `70476bd`  
-**Candidate commit:** `852a502` (first implementation pass; later test/documentation commits may supersede it)
+**Candidate commit before this paging refinement:** `d2a3ee3`; see the current PR #39 head for the latest validated candidate.
 
 ### Manifest original-path handoff
 
@@ -1063,7 +1063,8 @@ The former GUI kept a large Activity/Log dock beneath the main notebook. Its tex
 
 - The current main implementation scans and compares snapshots, then presents a summary confirmation before downloading the entire selected scope.
 - The candidate adds a separate review window with the actual target name, type, original CDN path, change reason, size, and candidate evidence.
-- Rows can be individually included/excluded, with Select All/Select None helpers and a recalculated byte estimate.
+- Rows can be individually included/excluded, with Select All Targets / Select No Targets helpers and a recalculated byte estimate.
+- The candidate renders at most 250 Treeview rows per page. Search filters across filenames, manifest names, original paths, change reason, and candidate evidence; total counts and selected bytes remain based on the full result set.
 - Only approved rows are passed to the download stage. Unselected targets remain pending because Delta resolution receives only the approved subset. The existing download-success guard remains authoritative.
 - Cancelling the review does not resolve CDN targets.
 - Changed Master DB translation JSON is still exported during scan, before the CDN download decision. The candidate explicitly discloses this side effect in the review notes; cancelling a CDN download does not undo an already-written translation export.
@@ -1075,7 +1076,7 @@ The former GUI kept a large Activity/Log dock beneath the main notebook. Its tex
 
 ### Validation boundary
 
-- The candidate contains initial regression tests for multi-root filtering, manifest root mapping, exact target root preservation, and media-manifest raw-path retention.
+- The candidate contains regression tests for multi-root filtering, manifest root mapping, exact target root preservation, media-manifest raw-path retention, and bounded Delta review pagination/search.
 - CI has not been confirmed for the exact latest candidate commit at the time this section was added.
 - Manual Windows GUI acceptance remains required for all three manifest types, exact target handoff, Delta review selection/cancellation, and Help layout.
 - PR #39 is not merged. No application version change or release decision is included.

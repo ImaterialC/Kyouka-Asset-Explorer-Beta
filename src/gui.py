@@ -419,6 +419,46 @@ def _open_folder_in_os(folder: Path) -> None:
         subprocess.Popen(["xdg-open", str(target)])
 
 
+DELTA_REVIEW_PAGE_SIZE = 250
+
+
+def _delta_review_page_indices(
+    targets: list[Any],
+    query: str = "",
+    page: int = 0,
+    page_size: int = DELTA_REVIEW_PAGE_SIZE,
+) -> tuple[list[int], int, int, int]:
+    """Return bounded visible row indices while retaining complete target selection."""
+    size = max(1, min(int(page_size), 1000))
+    needle = str(query or "").strip().casefold()
+    matches: list[int] = []
+    for index, target in enumerate(targets):
+        if needle:
+            searchable = " ".join(
+                str(value)
+                for value in (
+                    getattr(target, "asset_name", ""),
+                    getattr(target, "manifest_name", ""),
+                    getattr(target, "kind", ""),
+                    getattr(target, "cdn_path", ""),
+                    getattr(target, "reason", ""),
+                    *getattr(target, "tags", ()),
+                    *getattr(target, "evidence", ()),
+                )
+            ).casefold()
+            if needle not in searchable:
+                continue
+        matches.append(index)
+
+    match_count = len(matches)
+    page_count = (match_count + size - 1) // size
+    if not match_count:
+        return [], 0, 0, 0
+    current_page = max(0, min(int(page), page_count - 1))
+    start = current_page * size
+    return matches[start:start + size], current_page, page_count, match_count
+
+
 class KyoukaAssetExplorerApp:
     """Main Tkinter desktop application for Kyouka Asset Explorer Beta."""
 
@@ -6206,7 +6246,7 @@ class KyoukaAssetExplorerApp:
         targets: list[ManifestTarget],
         notes: str,
     ) -> None:
-        """Let users inspect and choose Delta targets before any CDN download starts."""
+        """Review all Delta targets with a bounded, searchable, selectable table."""
         if not targets:
             return
 
@@ -6218,7 +6258,7 @@ class KyoukaAssetExplorerApp:
         win.configure(bg=COLORS["bg"])
         win.transient(self.root)
         win.columnconfigure(0, weight=1)
-        win.rowconfigure(2, weight=1)
+        win.rowconfigure(3, weight=1)
 
         header = ttk.Frame(win, style="Card.TFrame", padding=10)
         header.grid(row=0, column=0, sticky="ew", padx=10, pady=(10, 6))
@@ -6243,12 +6283,36 @@ class KyoukaAssetExplorerApp:
             wraplength=1160,
         ).pack(fill="x", anchor="w")
 
+        filter_frame = ttk.Frame(win, style="Card.TFrame", padding=(8, 6))
+        filter_frame.grid(row=2, column=0, sticky="ew", padx=10, pady=(0, 4))
+        filter_frame.columnconfigure(1, weight=1)
+        ttk.Label(filter_frame, text="Search targets:", style="Card.TLabel").grid(
+            row=0, column=0, sticky="w", padx=(0, 8)
+        )
+        search_var = tk.StringVar()
+        search_entry = ttk.Entry(filter_frame, textvariable=search_var)
+        search_entry.grid(row=0, column=1, sticky="ew")
+        page_info_var = tk.StringVar(value="")
+        ttk.Label(
+            filter_frame, textvariable=page_info_var, style="Muted.TLabel"
+        ).grid(row=0, column=2, sticky="e", padx=(10, 8))
+        previous_page_button = ttk.Button(
+            filter_frame, text="Previous", state="disabled"
+        )
+        previous_page_button.grid(row=0, column=3, padx=(0, 4))
+        next_page_button = ttk.Button(
+            filter_frame, text="Next", state="disabled"
+        )
+        next_page_button.grid(row=0, column=4)
+
         table_frame = ttk.Frame(win, style="Card.TFrame", padding=8)
-        table_frame.grid(row=2, column=0, sticky="nsew", padx=10, pady=4)
+        table_frame.grid(row=3, column=0, sticky="nsew", padx=10, pady=4)
         table_frame.columnconfigure(0, weight=1)
         table_frame.rowconfigure(0, weight=1)
         columns = ("include", "kind", "name", "cdn_path", "change", "size", "evidence")
-        tree = ttk.Treeview(table_frame, columns=columns, show="headings", selectmode="browse")
+        tree = ttk.Treeview(
+            table_frame, columns=columns, show="headings", selectmode="browse"
+        )
         headers = (
             ("include", "Download", 78, False),
             ("kind", "Type", 105, False),
@@ -6275,17 +6339,7 @@ class KyoukaAssetExplorerApp:
         x_scroll.grid(row=1, column=0, sticky="ew")
 
         selected_indexes = set(range(len(targets)))
-        for index, target in enumerate(targets):
-            evidence = " · ".join(
-                str(value) for value in (*target.tags, *target.evidence) if str(value).strip()
-            ) or "—"
-            tree.insert(
-                "", "end", iid=str(index),
-                values=(
-                    "✓", target.kind, target.asset_name, target.cdn_path,
-                    target.reason or "pending", _format_bytes(target.size), evidence,
-                ),
-            )
+        page_state = {"page": 0}
 
         def update_selection_summary() -> None:
             count = len(selected_indexes)
@@ -6298,15 +6352,67 @@ class KyoukaAssetExplorerApp:
                 state="normal" if count else "disabled",
             )
 
+        def render_page() -> None:
+            indices, current_page, page_count, match_count = _delta_review_page_indices(
+                targets,
+                search_var.get(),
+                page_state["page"],
+                DELTA_REVIEW_PAGE_SIZE,
+            )
+            page_state["page"] = current_page
+            tree.delete(*tree.get_children())
+            for index in indices:
+                target = targets[index]
+                evidence = " · ".join(
+                    str(value)
+                    for value in (*target.tags, *target.evidence)
+                    if str(value).strip()
+                ) or "—"
+                tree.insert(
+                    "",
+                    "end",
+                    iid=str(index),
+                    values=(
+                        "✓" if index in selected_indexes else "—",
+                        target.kind,
+                        target.asset_name,
+                        target.cdn_path,
+                        target.reason or "pending",
+                        _format_bytes(target.size),
+                        evidence,
+                    ),
+                )
+            if match_count:
+                first = current_page * DELTA_REVIEW_PAGE_SIZE + 1
+                last = first + len(indices) - 1
+                page_info_var.set(
+                    f"Showing {first:,}–{last:,} of {match_count:,} match(es) · "
+                    f"Page {current_page + 1}/{page_count}"
+                )
+            else:
+                page_info_var.set("No matching targets")
+            previous_page_button.configure(
+                state="normal" if current_page > 0 else "disabled"
+            )
+            next_page_button.configure(
+                state="normal" if current_page + 1 < page_count else "disabled"
+            )
+            update_selection_summary()
+
+        def change_page(offset: int) -> None:
+            page_state["page"] += offset
+            render_page()
+
+        def on_search_changed(*_: Any) -> None:
+            page_state["page"] = 0
+            render_page()
+
         def set_all(selected: bool) -> None:
+            # These commands apply to the complete Delta result, not only the visible page.
             selected_indexes.clear()
             if selected:
                 selected_indexes.update(range(len(targets)))
-            for index in range(len(targets)):
-                current = list(tree.item(str(index), "values"))
-                current[0] = "✓" if selected else "—"
-                tree.item(str(index), values=current)
-            update_selection_summary()
+            render_page()
 
         def toggle_row(event: Any) -> str | None:
             row = tree.identify_row(event.y)
@@ -6315,28 +6421,39 @@ class KyoukaAssetExplorerApp:
             index = int(row)
             if index in selected_indexes:
                 selected_indexes.remove(index)
-                mark = "—"
             else:
                 selected_indexes.add(index)
-                mark = "✓"
             current = list(tree.item(row, "values"))
-            current[0] = mark
+            current[0] = "✓" if index in selected_indexes else "—"
             tree.item(row, values=current)
             update_selection_summary()
             return "break"
 
+        previous_page_button.configure(command=lambda: change_page(-1))
+        next_page_button.configure(command=lambda: change_page(1))
+        search_var.trace_add("write", on_search_changed)
         tree.bind("<Button-1>", toggle_row)
 
         footer = ttk.Frame(win, style="Card.TFrame", padding=10)
-        footer.grid(row=3, column=0, sticky="ew", padx=10, pady=(6, 10))
+        footer.grid(row=4, column=0, sticky="ew", padx=10, pady=(6, 10))
         footer.columnconfigure(0, weight=1)
         tools = ttk.Frame(footer, style="Card.TFrame")
         tools.grid(row=0, column=0, sticky="w")
-        ttk.Button(tools, text="Select All", command=lambda: set_all(True)).pack(side="left", padx=(0, 6))
-        ttk.Button(tools, text="Select None", command=lambda: set_all(False)).pack(side="left")
+        ttk.Button(
+            tools,
+            text="Select All Targets",
+            command=lambda: set_all(True),
+        ).pack(side="left", padx=(0, 6))
+        ttk.Button(
+            tools,
+            text="Select No Targets",
+            command=lambda: set_all(False),
+        ).pack(side="left")
         actions = ttk.Frame(footer, style="Card.TFrame")
         actions.grid(row=0, column=1, sticky="e")
-        ttk.Button(actions, text="Cancel", command=win.destroy).pack(side="left", padx=(0, 6))
+        ttk.Button(actions, text="Cancel", command=win.destroy).pack(
+            side="left", padx=(0, 6)
+        )
         download_button = ttk.Button(
             actions,
             text="Download Selected",
@@ -6364,7 +6481,9 @@ class KyoukaAssetExplorerApp:
                 f"TruthVersion: {plan.current_truth_version}\n\n"
                 "Only the selected CDN targets will be downloaded. Unselected targets remain pending."
             )
-            if not messagebox.askyesno("Confirm Delta Download", summary, parent=win):
+            if not messagebox.askyesno(
+                "Confirm Delta Download", summary, parent=win
+            ):
                 return
             win.destroy()
             self._append_log(
@@ -6373,7 +6492,8 @@ class KyoukaAssetExplorerApp:
             )
             self._download_delta_selection(plan, selected_targets, callbacks=None)
 
-        update_selection_summary()
+        render_page()
+        search_entry.focus_set()
         win.bind("<Escape>", lambda _event: win.destroy())
         win.update_idletasks()
         x = max(0, self.root.winfo_rootx() + (self.root.winfo_width() - win.winfo_width()) // 2)
