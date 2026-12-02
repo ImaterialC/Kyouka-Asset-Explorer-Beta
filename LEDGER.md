@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — AI Engineering Ledger
 
-**Ledger revision:** 1.0.13  
+**Ledger revision:** 1.0.14  
 **Repository:** ImaterialC/Kyouka-Asset-Explorer-Beta  
 **Project type:** Python desktop + CLI application  
 **Primary data target:** Japanese Princess Connect! Re:Dive  
@@ -8,10 +8,11 @@
 
 This document is the technical reference for AI agents, maintainers, researchers, and developers who want to understand, reuse, extract, clone, or independently reimplement parts of Kyouka Asset Explorer. It records the current architecture, data relationships, evidence rules, reverse-engineering observations, and known limitations. It is intentionally more detailed than README.md.
 
-### Current engineering snapshot (1.0.13 — PR #27 merged)
+### Current engineering snapshot (1.0.14 candidate — spreadsheet corpus export)
 
 - Previous merged baseline: application **1.0.11**, merge commit `2cee9f8`, PR [#25](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/25); current release: application **1.0.12**, merge commit `abab7a0`, PR [#26](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/26).
 - Master DB category corpus export is implemented for Homescreen, Unit Skills, Guildhouse chirps, and Monster descriptions; see Section 10 and PR #23.
+- The 1.0.14 candidate adds spreadsheet-friendly CSV/TSV output for the complete selected category corpus while retaining JSON and the existing DB relationship/provenance fields.
 - The network downloader uses per-thread HTTP sessions, explicit cancellable retries, temporary partial files, and expected-size verification.
 - Download and conversion are separate stages. Raw files remain on disk when conversion is unavailable or fails.
 - **Merged reliability baseline (PR #24):** bounded in-flight download futures; persistent download/conversion failure records; exact filter/profile retention; per-item two-decimal GUI progress; bounded GUI update/log retention.
@@ -487,6 +488,20 @@ Master DB export and Unity export are independent:
 - Export All Japanese Text / Export Translation Entries operate on Master DB rows.
 - Export Indexed Unity Text operates on the local Unity inventory.
 - Cross-reference JSON records observations; it is not a translation merge.
+
+---
+
+### Spreadsheet output formats (1.0.14 candidate)
+
+The GUI's **Export Category Corpus** action supports three output formats:
+
+- **CSV** (UTF-8 with BOM) for spreadsheet applications that expect a UTF-8 signature when opening Japanese text.
+- **TSV** (UTF-8 with BOM) when tabs are preferable as field separators.
+- **JSON** remains available as the structured interchange format.
+
+CSV/TSV columns retain the stable `entry_id`, source/target language, source table, record key, record title, field path, exact Japanese `source_text`, and blank `translation`. Nested DB relationship context is preserved in `context_json` as compact Unicode JSON rather than discarded or expanded into ambiguous columns. The table writer consumes an iterable and does not materialize the full corpus.
+
+Regression coverage: `tests/test_translation_export_formats.py` checks CSV/TSV round trips, Japanese text, embedded delimiters/newlines, context preservation, streaming counts, and rejected delimiters. Application version: **1.0.14 candidate**; update README and `src/__init__.py` in the same change.
 
 ---
 
