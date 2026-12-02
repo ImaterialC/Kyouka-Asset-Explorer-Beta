@@ -1084,7 +1084,7 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
             apply_app.settings = RuntimeSettings()
             apply_app.asset_content_profile_options = {}
             apply_app.asset_content_profile_var = FakeValue("All supported")
-            apply_app._set_cdn_path_filter_value = Mock()
+            apply_app.cdn_path_display_var = FakeValue("* — All CDN Paths")
             apply_app.manifest_filter_var = FakeValue("")
             apply_app.bundle_filter_var = FakeValue("")
             apply_app.file_filter_var = FakeValue("")
@@ -1115,7 +1115,11 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
 
             KyoukaAssetExplorerApp._apply_saved_preset(apply_app, loaded[0])
 
-            apply_app._set_cdn_path_filter_value.assert_called_once_with("a/")
+            self.assertEqual(
+                apply_app.cdn_path_display_var.get(),
+                "a/ — Unity AssetBundles",
+            )
+            self.assertEqual(KyoukaAssetExplorerApp._cdn_path_filter_value(apply_app), "a/")
 
 
 if __name__ == "__main__":
