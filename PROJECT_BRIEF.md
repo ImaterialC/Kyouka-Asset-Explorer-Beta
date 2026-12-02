@@ -1,8 +1,6 @@
 # Kyouka Asset Explorer — Project Brief and User Intent
 
 **Status:** Project intent / product direction. This file describes what the user wants, not what is already implemented.  
-**Current application version:** 1.0.16 candidate (PR #33; pending CI/review)
-
 ## 1. Project identity
 
 Kyouka Asset Explorer is an independent datamining and asset-research tool for Princess Connect! Re:Dive. Its present foundation connects three independently sourced domains:
