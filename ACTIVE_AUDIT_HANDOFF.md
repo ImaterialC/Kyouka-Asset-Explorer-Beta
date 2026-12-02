@@ -350,7 +350,7 @@ Treat earlier successful runs as evidence only for the exact commit they tested.
 ### Integration and merge gates
 
 - PR #40 is stacked on PR #39 and has been synchronized with PR #39 head 96f91babfcaebf1e86e7c5faaa00c0f521cf8cca (ahead 22, behind 0 at the time of verification). After #39 merges, retarget #40 to main and recheck the diff; any new #39 commit requires another sync.
-- PR #41–#49 were independently based on the old main commit. Some overlap in files/tests (notably #40/#42 dataminer, #39/#43 GUI, #40/#47 BundleFile, #44/#49 DB updater). Rebase and rerun tests after each integration; do not assume they can be merged in any order without conflicts.
+- PR #41–#49 were independently based on the old main commit. Some overlap in files/tests (notably #40/#42/#51 dataminer, #39/#43 GUI, #39/#40/#52 SoundFile, #40/#47 BundleFile, #40/#53 Delta updater, #44/#49 DB updater). Rebase and rerun tests after each integration; do not assume they can be merged in any order without conflicts.
 - PR #41 and #43 both append a similarly numbered LEDGER section from the same base. Resolve/renumber the ledger during integration rather than accepting duplicate section numbers.
 - No PR #39–#53 has been merged by this audit.
 - Before merging any behavior-changing PR: exact-head Ubuntu + Windows CI, required manual Windows acceptance, branch synchronization, ledger consistency, and the next patch-version increment are all required.
