@@ -1048,7 +1048,7 @@ The former GUI kept a large Activity/Log dock beneath the main notebook. Its tex
 
 **Candidate branch:** `fix/manifest-delta-help-ux`  
 **Base:** main after PR #38 merge, commit `70476bd`  
-**Candidate commit before this paging refinement:** `d2a3ee3`; see the current PR #39 head for the latest validated candidate.
+**Latest candidate head at this documentation revision:** `122081d`; see PR #39 for the current branch state and CI status.
 
 ### Manifest original-path handoff
 

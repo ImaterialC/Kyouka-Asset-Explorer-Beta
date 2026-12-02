@@ -6339,13 +6339,13 @@ class KyoukaAssetExplorerApp:
         x_scroll.grid(row=1, column=0, sticky="ew")
 
         selected_indexes = set(range(len(targets)))
+        selected_total_bytes = sum(target.size for target in targets)
         page_state = {"page": 0}
 
         def update_selection_summary() -> None:
             count = len(selected_indexes)
-            total_bytes = sum(targets[index].size for index in selected_indexes)
             selection_var.set(
-                f"Selected {count:,} / {len(targets):,} · Estimated download {_format_bytes(total_bytes)}"
+                f"Selected {count:,} / {len(targets):,} · Estimated download {_format_bytes(selected_total_bytes)}"
             )
             download_button.configure(
                 text=f"Download Selected ({count:,})",
@@ -6360,7 +6360,9 @@ class KyoukaAssetExplorerApp:
                 DELTA_REVIEW_PAGE_SIZE,
             )
             page_state["page"] = current_page
-            tree.delete(*tree.get_children())
+            existing_rows = tree.get_children()
+            if existing_rows:
+                tree.delete(*existing_rows)
             for index in indices:
                 target = targets[index]
                 evidence = " · ".join(
@@ -6408,10 +6410,14 @@ class KyoukaAssetExplorerApp:
             render_page()
 
         def set_all(selected: bool) -> None:
+            nonlocal selected_total_bytes
             # These commands apply to the complete Delta result, not only the visible page.
             selected_indexes.clear()
             if selected:
                 selected_indexes.update(range(len(targets)))
+                selected_total_bytes = sum(target.size for target in targets)
+            else:
+                selected_total_bytes = 0
             render_page()
 
         def toggle_row(event: Any) -> str | None:
@@ -6419,10 +6425,13 @@ class KyoukaAssetExplorerApp:
             if not row or tree.identify_column(event.x) != "#1":
                 return None
             index = int(row)
+            nonlocal selected_total_bytes
             if index in selected_indexes:
                 selected_indexes.remove(index)
+                selected_total_bytes -= targets[index].size
             else:
                 selected_indexes.add(index)
+                selected_total_bytes += targets[index].size
             current = list(tree.item(row, "values"))
             current[0] = "✓" if index in selected_indexes else "—"
             tree.item(row, values=current)
