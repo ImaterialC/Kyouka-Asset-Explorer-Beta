@@ -130,6 +130,15 @@ class ManifestDeltaTests(unittest.TestCase):
             self.assertEqual(new_count, 0)
             self.assertEqual(payload["new_entries_this_scan"], 0)
             self.assertEqual(payload["entry_count"], 4)
+            unit_entry = next(
+                entry for entry in payload["entries"]
+                if entry["source_text"] == "新しいユニット"
+            )
+            unit_entry["translation"] = "Existing translator work"
+            destination.write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
 
             changed_again_db = root / "changed_again.db"
             create(
@@ -147,12 +156,19 @@ class ManifestDeltaTests(unittest.TestCase):
                 changed_again_db, next_changes, destination
             )
             updated_payload = json.loads(destination.read_text(encoding="utf-8"))
-            self.assertEqual(updated_count, 4)
+            self.assertEqual(updated_count, 3)
             updated_texts = {entry["source_text"] for entry in updated_payload["entries"]}
             self.assertEqual(
                 updated_texts,
                 {"更新されたユニット", "新イベント", "更新されたスキル", "更新されたアクション"},
             )
+            refreshed_unit = next(
+                entry for entry in updated_payload["entries"]
+                if entry["source_text"] == "更新されたユニット"
+            )
+            self.assertEqual(refreshed_unit["translation"], "Existing translator work")
+            self.assertEqual(refreshed_unit["previous_source_text"], "新しいユニット")
+            self.assertTrue(refreshed_unit["translation_review_required"])
 
     def test_rows_without_declared_primary_keys_keep_stable_rowid_delta_identity(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
