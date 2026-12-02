@@ -42,7 +42,15 @@ class SettingsMigrationTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            loaded = config_module.RuntimeSettings.load(path=path)
+            with (
+                patch("src.config.available_cpu_count", return_value=8),
+                patch.object(config_module.Config, "vgmstream_path", Path(temp_dir) / "missing-vgmstream"),
+                patch.object(config_module.Config, "usmtoolkit_path", Path(temp_dir) / "missing-usmtoolkit"),
+                patch("src.config.shutil.which", return_value=None),
+            ):
+                loaded = config_module.RuntimeSettings.load(path=path)
+                self.assertIsNone(loaded.resolve_vgmstream_path())
+                self.assertIsNone(loaded.resolve_usmtoolkit_path())
 
             self.assertEqual(loaded.output_dir, ".")
             self.assertEqual(loaded.vgmstream_path, "")
@@ -55,8 +63,6 @@ class SettingsMigrationTests(unittest.TestCase):
             self.assertFalse(loaded.convert_text)
             self.assertEqual(loaded.max_convert_workers, 3)
             self.assertTrue(loaded.resolve_output_dir().is_absolute())
-            self.assertIsNone(loaded.resolve_vgmstream_path())
-            self.assertIsNone(loaded.resolve_usmtoolkit_path())
 
     def test_relative_output_path_is_anchored_to_application_root(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
