@@ -66,9 +66,11 @@ from .preset_store import (
 )
 from .db_updater import (
     DatabaseUpdateCancelledError,
+    DatabaseUpdateError,
     DatabaseUpdater,
     MASTER_DB_PATH,
     bundled_database_candidates,
+    master_db_source_details,
 )
 from .metadata_asset_links import MetadataAssetMatch, build_metadata_search_plan
 from .metadata_unity_links import build_unity_inspection_target
@@ -1250,60 +1252,106 @@ class KyoukaAssetExplorerApp:
         self.root.columnconfigure(0, weight=1)
         self.root.rowconfigure(1, weight=1)
         self.root.rowconfigure(2, weight=0)
+        self.version_var = tk.StringVar(value="-")
+        self.master_db_status_var = tk.StringVar(value="Checking local Master DB state...")
 
-        # Header Bar
-        header = ttk.Frame(self.root, style="Card.TFrame", padding=(14, 10))
+        header = ttk.Frame(self.root, style="Card.TFrame", padding=(14, 8))
         header.grid(row=0, column=0, sticky="ew")
         header.columnconfigure(1, weight=1)
-
         title_box = ttk.Frame(header, style="Card.TFrame")
         title_box.grid(row=0, column=0, sticky="w")
-        ttk.Label(
-            title_box,
-            text="Kyouka Asset Explorer Beta",
-            style="Title.TLabel",
-        ).pack(anchor="w")
+        ttk.Label(title_box, text="Kyouka Asset Explorer Beta", style="Title.TLabel").pack(anchor="w")
         ttk.Label(
             title_box,
             text="Explore, download, extract, and convert Princess Connect! Re:Dive assets",
             style="Muted.TLabel",
         ).pack(anchor="w")
+        version_row = ttk.Frame(title_box, style="Card.TFrame")
+        version_row.pack(anchor="w", pady=(4, 0))
+        ttk.Label(version_row, text="TruthVersion:", style="Muted.TLabel").pack(side="left")
+        self.version_info_label = ttk.Label(
+            version_row, textvariable=self.version_var, style="Section.TLabel", cursor="hand2"
+        )
+        self.version_info_label.pack(side="left", padx=(5, 0))
+        self.version_info_label.bind(
+            "<Double-Button-1>",
+            lambda _event: self._start_version_detection(silent_if_cached=False),
+        )
+        HoverTooltip(
+            self.version_info_label,
+            lambda _event: (
+                "TruthVersion identifies the current game data/CDN release used to resolve manifests. "
+                "It is separate from the Kyouka application version shown in the window title. "
+                "The app checks the latest TruthVersion during launch; double-click this value to check again."
+            ),
+            delay_ms=90,
+        )
 
-        # Compact tool-status badges remain in the header.
         right_box = ttk.Frame(header, style="Card.TFrame")
         right_box.grid(row=0, column=2, sticky="e")
         badge_row = ttk.Frame(right_box, style="Card.TFrame")
         badge_row.pack(anchor="e")
+        self.master_db_info_label = tk.Label(
+            badge_row, text="Master DB: Checking… ⓘ", padx=8, pady=2,
+            font=("Segoe UI", 8, "bold"), cursor="hand2",
+            bg="#E8EAF7", fg=COLORS["accent"],
+        )
+        self.master_db_info_label.pack(side="left", padx=3)
+        self.master_db_info_label.bind(
+            "<Button-1>", lambda _event: self._start_master_db_update()
+        )
+        self._master_db_tooltip = HoverTooltip(
+            self.master_db_info_label,
+            lambda _event: self.master_db_status_var.get(),
+            delay_ms=90,
+        )
         self.badge_unity = tk.Label(
             badge_row, text="UnityPy", padx=8, pady=2, font=("Segoe UI", 8, "bold")
         )
         self.badge_unity.pack(side="left", padx=3)
         self.badge_vgm = tk.Label(
-            badge_row, text="vgmstream", padx=8, pady=2, font=("Segoe UI", 8, "bold")
+            badge_row, text="Audio codec", padx=8, pady=2, font=("Segoe UI", 8, "bold")
         )
         self.badge_vgm.pack(side="left", padx=3)
         self.badge_vgm.configure(cursor="hand2")
-        self.badge_vgm.bind(
-            "<Button-1>", lambda _event: self._open_vgmstream_repository()
-        )
+        self.badge_vgm.bind("<Button-1>", lambda _event: self._open_vgmstream_repository())
         self.badge_usm = tk.Label(
-            badge_row, text="UsmToolkit", padx=8, pady=2, font=("Segoe UI", 8, "bold")
+            badge_row, text="Video codec", padx=8, pady=2, font=("Segoe UI", 8, "bold")
         )
         self.badge_usm.pack(side="left", padx=3)
         self.badge_usm.configure(cursor="hand2")
-        self.badge_usm.bind(
-            "<Button-1>", lambda _event: self._open_usmtoolkit_repository()
+        self.badge_usm.bind("<Button-1>", lambda _event: self._open_usmtoolkit_repository())
+        HoverTooltip(
+            self.badge_unity,
+            lambda _event: (
+                "UnityPy reads and inspects Unity AssetBundle (.unity3d) containers. It is required for "
+                "Unity object parsing and extraction; raw downloads do not require it."
+            ),
+            delay_ms=90,
+        )
+        HoverTooltip(
+            self.badge_vgm,
+            lambda _event: (
+                "Audio conversion backend: vgmstream / vgmstream-cli. It decodes supported game audio such as "
+                ".awb files. Click this indicator to open the upstream project."
+            ),
+            delay_ms=90,
+        )
+        HoverTooltip(
+            self.badge_usm,
+            lambda _event: (
+                "Video conversion backend: UsmToolkit. It processes supported .usm game video containers. "
+                "Click this indicator to open the upstream project."
+            ),
+            delay_ms=90,
         )
 
-        # The workspace expands; the activity footer keeps a fixed natural height.
-        self.version_var = tk.StringVar(value="-")
         workspace = ttk.Frame(self.root)
         workspace.grid(row=1, column=0, sticky="nsew", padx=10, pady=(8, 6))
         workspace.columnconfigure(0, weight=1)
         workspace.rowconfigure(0, weight=1)
         self.notebook = ttk.Notebook(workspace, style="Main.TNotebook")
         self.notebook.grid(row=0, column=0, sticky="nsew")
-
         self._build_tab_download()
         self._build_tab_manifests()
         self._build_tab_local_converter()
@@ -1314,7 +1362,6 @@ class KyoukaAssetExplorerApp:
         self._build_tab_metadata()
         self._build_tab_log()
 
-        # TruthVersion and task progress are pinned below the notebook.
         footer = ttk.Frame(self.root, style="Card.TFrame", padding=(10, 6))
         footer.grid(row=2, column=0, sticky="ew", padx=10, pady=(0, 8))
         footer.columnconfigure(0, weight=1)
@@ -1329,46 +1376,26 @@ class KyoukaAssetExplorerApp:
         ttk.Label(status_row, textvariable=self.stats_var, style="Muted.TLabel").grid(
             row=0, column=1, sticky="e", padx=(10, 0)
         )
-
         progress_row = ttk.Frame(footer, style="Card.TFrame")
         progress_row.grid(row=1, column=0, sticky="ew", pady=(5, 0))
-        progress_row.columnconfigure(4, weight=1)
-        ttk.Label(progress_row, text="TruthVersion:", style="Muted.TLabel").grid(
-            row=0, column=0, sticky="w", padx=(0, 4)
-        )
-        ttk.Label(
-            progress_row, textvariable=self.version_var, style="Section.TLabel"
-        ).grid(row=0, column=1, sticky="w", padx=(0, 8))
-        self.btn_detect_ver = ttk.Button(
-            progress_row,
-            text="Detect",
-            command=lambda: self._start_version_detection(silent_if_cached=False),
-        )
-        self.btn_detect_ver.grid(row=0, column=2, padx=(0, 4))
+        progress_row.columnconfigure(1, weight=1)
         self.btn_open_output_folder = ttk.Button(
             progress_row, text="Output", command=self._open_output_folder
         )
-        self.btn_open_output_folder.grid(row=0, column=3, padx=(0, 10))
-        self.progress_bar = ttk.Progressbar(
-            progress_row, mode="determinate", maximum=100
-        )
-        self.progress_bar.grid(row=0, column=4, sticky="ew", padx=(0, 8))
+        self.btn_open_output_folder.grid(row=0, column=0, padx=(0, 10))
+        self.progress_bar = ttk.Progressbar(progress_row, mode="determinate", maximum=100)
+        self.progress_bar.grid(row=0, column=1, sticky="ew", padx=(0, 8))
         self.progress_pct_var = tk.StringVar(value="0.00%")
         ttk.Label(
-            progress_row,
-            textvariable=self.progress_pct_var,
-            style="Card.TLabel",
-            width=19,
-            anchor="e",
-        ).grid(row=0, column=5, padx=(0, 8))
+            progress_row, textvariable=self.progress_pct_var,
+            style="Card.TLabel", width=19, anchor="e",
+        ).grid(row=0, column=2, padx=(0, 8))
         self.btn_cancel = ttk.Button(
-            progress_row,
-            text="Cancel",
-            style="Danger.TButton",
-            command=self._request_cancel,
-            state="disabled",
+            progress_row, text="Cancel", style="Danger.TButton",
+            command=self._request_cancel, state="disabled",
         )
-        self.btn_cancel.grid(row=0, column=6)
+        self.btn_cancel.grid(row=0, column=3)
+
 
     def _build_tab_log(self) -> None:
         """Create a dedicated activity workspace without reducing other tabs."""
@@ -1436,23 +1463,15 @@ class KyoukaAssetExplorerApp:
         """Build a compact download workspace with persistent primary actions."""
         tab = ttk.Frame(self.notebook, padding=10)
         self.notebook.add(tab, text="Download")
+        self.download_tab = tab
         tab.columnconfigure(0, weight=1)
         tab.rowconfigure(0, weight=1)
-
-        # The nested notebook keeps advanced controls from pushing the run
-        # buttons below the visible area on shorter screens.
-        sections = ttk.Notebook(tab, style="Section.TNotebook")
-        sections.grid(row=0, column=0, sticky="nsew")
-        self.download_sections = sections
-
-        targets_tab = ttk.Frame(sections, padding=8)
-        content_tab = ttk.Frame(sections, padding=8)
-        options_tab = ttk.Frame(sections, padding=8)
-        preview_tab = ttk.Frame(sections, padding=8)
-        sections.add(targets_tab, text="1. Targets & Filters")
-        sections.add(content_tab, text="2. Bundle Content")
-        sections.add(options_tab, text="3. Download Options")
-        sections.add(preview_tab, text="4. Preview")
+        targets_tab = ttk.Frame(tab, padding=8)
+        targets_tab.grid(row=0, column=0, sticky="nsew")
+        self.targets_tab = targets_tab
+        preview_tab = ttk.Frame(self.notebook, padding=10)
+        self.notebook.add(preview_tab, text="Preview")
+        self.preview_tab = preview_tab
 
         # --------------------------------------------------------------
         # 1. Targets & Filters
@@ -1503,43 +1522,26 @@ class KyoukaAssetExplorerApp:
             )
         )
         preset_actions = ttk.Frame(left)
-        preset_actions.grid(row=1, column=0, columnspan=2, sticky="ew")
-        preset_actions.columnconfigure(0, weight=1)
-        preset_actions.columnconfigure(1, weight=1)
-        self.btn_apply_preset = ttk.Button(
-            preset_actions,
-            text="Apply Filters",
-            command=self._apply_selected_quick_preset,
-        )
-        self.btn_apply_preset.grid(row=0, column=0, sticky="ew", padx=(0, 4))
-        self.btn_download_preset = ttk.Button(
-            preset_actions,
-            text="Run Preset",
-            style="Primary.TButton",
-            command=self._download_selected_preset,
-        )
-        self.btn_download_preset.grid(row=0, column=1, sticky="ew", padx=(4, 0))
-
-        saved_actions = ttk.Frame(left)
-        saved_actions.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(5, 0))
-        saved_actions.columnconfigure(0, weight=1)
-        saved_actions.columnconfigure(1, weight=1)
+        preset_actions.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(5, 0))
+        for column in range(3):
+            preset_actions.columnconfigure(column, weight=1)
         self.btn_save_preset = ttk.Button(
-            saved_actions,
-            text="Save Current as Preset...",
-            command=self._save_current_preset,
+            preset_actions, text="Save Preset…", command=self._save_current_preset
         )
         self.btn_save_preset.grid(row=0, column=0, sticky="ew", padx=(0, 4))
         self.btn_delete_preset = ttk.Button(
-            saved_actions,
-            text="Delete Saved Preset",
-            command=self._delete_selected_preset,
+            preset_actions, text="Delete Preset", command=self._delete_selected_preset,
             state="disabled",
         )
-        self.btn_delete_preset.grid(row=0, column=1, sticky="ew", padx=(4, 0))
+        self.btn_delete_preset.grid(row=0, column=1, sticky="ew", padx=4)
+        self.btn_run_delta = ttk.Button(
+            preset_actions, text="Run Delta Update", style="Primary.TButton",
+            command=self._start_delta_update, state="disabled",
+        )
+        self.btn_run_delta.grid(row=0, column=2, sticky="ew", padx=(4, 0))
 
         delta_options = ttk.LabelFrame(left, text="Delta Update Scope", padding=(7, 5))
-        delta_options.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(7, 0))
+        delta_options.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(6, 0))
         delta_options.columnconfigure(1, weight=1)
         ttk.Label(delta_options, text="Scope:", style="Card.TLabel").grid(
             row=0, column=0, sticky="w", padx=(0, 6)
@@ -1584,10 +1586,9 @@ class KyoukaAssetExplorerApp:
         right = ttk.Frame(targets_tab)
         right.grid(row=0, column=1, sticky="nsew")
         right.columnconfigure(0, weight=1)
-        right.rowconfigure(0, weight=1)
 
-        filter_box = ttk.LabelFrame(right, text="Target Filters", padding=10)
-        filter_box.grid(row=0, column=0, sticky="nsew")
+        filter_box = ttk.LabelFrame(right, text="Target Filters", padding=8)
+        filter_box.grid(row=0, column=0, sticky="ew")
         filter_box.columnconfigure(1, weight=1)
 
         self.manifest_filter_var = tk.StringVar(value="story")
@@ -1597,6 +1598,28 @@ class KyoukaAssetExplorerApp:
         self.literal_search_var = tk.BooleanVar(value=False)
         self.filter_scope_var = tk.StringVar(
             value=describe_filter_scope(self.manifest_filter_var.get())
+        )
+        filter_header = ttk.Frame(filter_box, style="Card.TFrame")
+        filter_header.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 3))
+        filter_header.columnconfigure(1, weight=1)
+        self.regex_check = ttk.Checkbutton(
+            filter_header, text="RegEx", variable=self.literal_search_var,
+            onvalue=False, offvalue=True, command=self._on_manual_filter_edit,
+        )
+        self.regex_check.grid(row=0, column=0, sticky="w")
+        self.filter_status_label = tk.Label(
+            filter_header, text="Valid filter", bg=COLORS["surface"],
+            fg=COLORS["success"], font=("Segoe UI", 9, "bold"),
+        )
+        self.filter_status_label.grid(row=0, column=1, sticky="e")
+        HoverTooltip(
+            self.regex_check,
+            lambda _event: (
+                "Checked by default: Manifest Filter, AssetBundle Filter, and File Filter use regular expressions "
+                "(for example ^story, voice_.*, or a|b). Uncheck RegEx to treat those three fields as literal text. "
+                "Except is always a comma-separated, case-insensitive filename exclusion; it is not regex."
+            ),
+            delay_ms=90,
         )
 
         filter_help = {
@@ -1621,9 +1644,9 @@ class KyoukaAssetExplorerApp:
         )
         for r_idx, (label, var, attr_name) in enumerate(filter_entries):
             filter_label = ttk.Label(filter_box, text=label, style="Section.TLabel")
-            filter_label.grid(row=r_idx, column=0, sticky="w", pady=4, padx=(0, 8))
+            filter_label.grid(row=r_idx + 1, column=0, sticky="w", pady=3, padx=(0, 8))
             entry = ttk.Entry(filter_box, textvariable=var)
-            entry.grid(row=r_idx, column=1, sticky="ew", pady=4)
+            entry.grid(row=r_idx + 1, column=1, sticky="ew", pady=3)
             setattr(self, attr_name, entry)
             HoverTooltip(filter_label, lambda _event, value=filter_help[label]: value, delay_ms=90)
             HoverTooltip(entry, lambda _event, value=filter_help[label]: value, delay_ms=90)
@@ -1658,33 +1681,13 @@ class KyoukaAssetExplorerApp:
             "write", lambda *_: self._validate_filters_live()
         )
 
-        opt_row = ttk.Frame(right, style="Card.TFrame")
-        opt_row.grid(row=2, column=0, sticky="ew", pady=(7, 0))
-        ttk.Checkbutton(
-            opt_row,
-            text="Literal Search (no regex required)",
-            variable=self.literal_search_var,
-            command=self._on_manual_filter_edit,
-        ).pack(side="left")
-        self.filter_status_label = tk.Label(
-            opt_row,
-            text="Valid filter",
-            bg=COLORS["surface"],
-            fg=COLORS["success"],
-            font=("Segoe UI", 9, "bold"),
-        )
-        self.filter_status_label.pack(side="right")
-
         # --------------------------------------------------------------
-        # 2. Bundle Content
+        # Bundle Content filter (inspected after a .unity3d download).
         # --------------------------------------------------------------
-        content_tab.columnconfigure(0, weight=1)
         content_box = ttk.LabelFrame(
-            content_tab,
-            text="Filter by the contents inside .unity3d bundles",
-            padding=14,
+            right, text="Filter by Bundle Content", padding=8
         )
-        content_box.grid(row=0, column=0, sticky="new", padx=8, pady=8)
+        content_box.grid(row=2, column=0, sticky="ew", pady=(6, 0))
         content_box.columnconfigure(1, weight=1)
 
         self.asset_content_profile_var = tk.StringVar()
@@ -1710,11 +1713,10 @@ class KyoukaAssetExplorerApp:
         HoverTooltip(
             self.asset_content_profile_combo,
             lambda _event: (
-                "Select which content classes inside each Unity AssetBundle should be inspected/extracted. "
-                ".unity3d is a container, not a content category; a mixed bundle is still downloaded as one "
-                "file. When conversion is enabled, only supported matching objects are extracted. Unknown "
-                "bundles may need a first download and scan before the local index can exclude known non-matches. "
-                "Unparsed MonoBehaviour/ScriptableObject objects are retained safely but are not extracted yet."
+                "This is a post-download content-selection step, not a filename filter. A .unity3d file is a "
+                "container, so the bundle must be downloaded before its objects can be inspected. When conversion "
+                "is enabled, only supported matching objects are extracted. An unindexed bundle may need one initial "
+                "download and scan before the local content index can recognise it."
             ),
             delay_ms=90,
         )
@@ -1732,15 +1734,21 @@ class KyoukaAssetExplorerApp:
         self.skip_unindexed_content_check.grid(
             row=1, column=0, columnspan=2, sticky="w", pady=(8, 2)
         )
+        HoverTooltip(
+            self.skip_unindexed_content_check,
+            lambda _event: (
+                "Only consider bundles already present in the local content index. This can skip unindexed "
+                "bundles before download, but may miss genuinely new targets until you perform a normal scan. "
+                "Without this strict option, content filtering inspects a bundle after it has been downloaded."
+            ),
+            delay_ms=90,
+        )
 
         # --------------------------------------------------------------
-        # 3. Download Options
+        # Download Options
         # --------------------------------------------------------------
-        options_tab.columnconfigure(0, weight=1)
-        run_box = ttk.LabelFrame(
-            options_tab, text="File Handling & Quick Conversion", padding=14
-        )
-        run_box.grid(row=0, column=0, sticky="new", padx=8, pady=8)
+        run_box = ttk.LabelFrame(right, text="Download Options", padding=8)
+        run_box.grid(row=3, column=0, sticky="ew", pady=(6, 0))
         run_box.columnconfigure(1, weight=1)
 
         ttk.Label(
@@ -1778,7 +1786,7 @@ class KyoukaAssetExplorerApp:
             command=self._on_quick_conv_toggled,
         )
         self.quick_enable_conv_check.grid(
-            row=1, column=0, columnspan=2, sticky="w", pady=(8, 4)
+            row=1, column=0, columnspan=2, sticky="w", pady=(5, 3)
         )
         HoverTooltip(
             self.quick_enable_conv_check,
@@ -4713,11 +4721,8 @@ class KyoukaAssetExplorerApp:
             existing.add(identity)
             added += 1
         self._refresh_metadata_queue_controls()
-        if hasattr(self, "notebook"):
-            self.notebook.select(0)
-            sections = getattr(self, "download_sections", None)
-            if sections is not None:
-                sections.select(0)
+        if hasattr(self, "notebook") and hasattr(self, "download_tab"):
+            self.notebook.select(self.download_tab)
         if added:
             total = len(queue_items)
             self.stage_var.set(
@@ -5211,10 +5216,8 @@ class KyoukaAssetExplorerApp:
         webbrowser.open_new_tab("https://roboninon.win/")
 
     def _show_download_targets_tab(self) -> None:
-        """Return to the Download workspace's Targets & Filters subtab."""
-        self.notebook.select(0)
-        if hasattr(self, "download_sections"):
-            self.download_sections.select(0)
+        """Return to the single Download workspace."""
+        self.notebook.select(self.download_tab)
 
     def _on_manual_filter_edit(self) -> None:
         """Invalidate preset verification when a user edits filters manually."""
@@ -6490,7 +6493,7 @@ class KyoukaAssetExplorerApp:
         preview_ui_key = self._current_preview_key(mf, bf, ff, literal, except_filter)
         preview_settings = self._settings_for_current_target()
 
-        self.download_sections.select(3)
+        self.notebook.select(self.preview_tab)
         self._preview_render_generation = getattr(self, "_preview_render_generation", 0) + 1
         self._last_preview = None
         self._last_preview_key = None
