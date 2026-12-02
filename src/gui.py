@@ -3032,11 +3032,13 @@ class KyoukaAssetExplorerApp:
             if notice is not None:
                 notice.grid_remove()
         else:
-            self.metadata_db_notice_var.set(
-                "Master DB is not installed. Metadata search, database exports, and DB-to-Unity linking are disabled. "
-                "Click the Master DB indicator in the header to check the selected source and install a validated copy. "
-                "CDN downloads, manifests, and local Unity tools remain available."
-            )
+            notice_var = getattr(self, "metadata_db_notice_var", None)
+            if notice_var is not None:
+                notice_var.set(
+                    "Master DB is not installed. Metadata search, database exports, and DB-to-Unity linking are disabled. "
+                    "Click the Master DB indicator in the header to check the selected source and install a validated copy. "
+                    "CDN downloads, manifests, and local Unity tools remain available."
+                )
             if notice is not None:
                 notice.grid()
         for widget in getattr(self, "_metadata_db_controls", []):
@@ -3058,7 +3060,7 @@ class KyoukaAssetExplorerApp:
                 state="readonly" if available and unit_values else "disabled",
                 values=unit_values if available else (),
             )
-            if not available:
+            if not available and hasattr(self, "metadata_unit_var"):
                 self.metadata_unit_var.set("")
         if not available:
             if hasattr(self, "metadata_count_var"):

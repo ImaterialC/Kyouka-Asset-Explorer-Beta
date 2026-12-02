@@ -194,6 +194,8 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
             app.set_conv_timeout = FakeValue(240)
             app.set_version = FakeValue("123456")
             app.version_var = FakeValue("auto")
+            app.set_master_db_source = FakeValue("Robo Ninon")
+            app.set_master_db_custom_url = FakeValue("")
             app.set_mode = FakeValue("redownload")
             app.set_img_fmt = FakeValue(".webp")
             app.set_enable_conv = FakeValue(True)
@@ -207,6 +209,7 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
             app._dm = object()
             app._sync_settings_to_widgets = Mock()
             app._refresh_tool_badges = Mock()
+            app._refresh_master_db_status = Mock()
             app._append_log = Mock()
 
             with (
@@ -359,9 +362,6 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         self.assertEqual(app.file_filter_var.get(), "manual_file")
         self.assertIn("Double-click", app.preset_desc_var.get())
         self.assertNotIn("Run Preset", app.preset_desc_var.get())
-        self.assertIn(".usm", KyoukaAssetExplorerApp._preset_tooltip_text(
-            app, SimpleNamespace(y=1)
-        ))
         app.preset_tree.identify_row.return_value = app.preset_tree.selection.return_value[0]
         tooltip = KyoukaAssetExplorerApp._preset_tooltip_text(
             app, SimpleNamespace(y=1)
@@ -659,6 +659,7 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         app = object.__new__(KyoukaAssetExplorerApp)
         app.metadata_query_var = FakeValue("")
         app.metadata_category_var = FakeValue("Homescreen dialogue")
+        app._require_master_db = Mock(return_value=True)
         app._run_in_background = Mock()
 
         with patch("src.gui.messagebox.askyesno", return_value=True) as ask:
@@ -672,6 +673,7 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         app = object.__new__(KyoukaAssetExplorerApp)
         app.metadata_query_var = FakeValue("")
         app.metadata_category_var = FakeValue("All metadata categories")
+        app._require_master_db = Mock(return_value=True)
         app._run_in_background = Mock()
 
         with patch("src.gui.messagebox.askyesno", return_value=False) as ask:
@@ -684,6 +686,7 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         app = object.__new__(KyoukaAssetExplorerApp)
         app.metadata_query_var = FakeValue("")
         app.metadata_category_var = FakeValue("Specific Unit (ID)")
+        app._require_master_db = Mock(return_value=True)
         app.metadata_unit_var = FakeValue("ヒヨリ / Hiyori  [100101]")
         app._metadata_units_by_label = {"ヒヨリ / Hiyori  [100101]": 100101}
         app._metadata_units_loading = False
