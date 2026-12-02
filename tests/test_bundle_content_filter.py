@@ -96,6 +96,60 @@ class BundleFileLazyReadTests(unittest.TestCase):
             self.assertEqual(obj.read_calls, 1)
             self.assertEqual(file.script, b"story bytes")
 
+    def test_peek_name_failure_uses_lazy_read_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            bundle_path = root / "a" / "assetbundle" / "mixed.unity3d"
+            bundle_path.parent.mkdir(parents=True)
+            bundle_path.write_bytes(b"bundle")
+            obj = FakeUnityObject(
+                "TextAsset",
+                "fallback_labels",
+                script=b"labels",
+                path_id=203,
+            )
+
+            def broken_peek_name():
+                obj.peek_name_calls += 1
+                raise ValueError("peek node unavailable")
+
+            obj.peek_name = broken_peek_name
+            file = BundleFile(FakeParentBundle(bundle_path), obj)
+
+            self.assertEqual(file.name, "fallback_labels.txt")
+            self.assertEqual(obj.peek_name_calls, 1)
+            self.assertEqual(obj.read_calls, 1)
+
+    def test_assetbundle_wrapper_creation_does_not_parse_every_object(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            bundle_path = root / "a" / "assetbundle" / "mixed.unity3d"
+            bundle_path.parent.mkdir(parents=True)
+            bundle_path.write_bytes(b"fake Unity bundle")
+            obj = FakeUnityObject(
+                "Texture2D",
+                "large_background",
+                path_id=304,
+            )
+            env = FakeUnityEnvironment([obj])
+            bundle = AssetBundle.from_local(bundle_path)
+
+            with patch(
+                "src.asset_bundle.UnityPy",
+                SimpleNamespace(load=lambda _path: env),
+            ):
+                files = bundle.files
+
+            self.assertEqual(len(files), 1)
+            self.assertEqual(obj.read_calls, 0)
+            self.assertEqual(files[0].name, "large_background.png")
+            self.assertEqual(obj.read_calls, 0)
+
+            files[0].process_data()
+
+            self.assertEqual(obj.read_calls, 1)
+            self.assertIsNotNone(files[0].image)
+
     def test_legacy_object_without_peek_name_uses_lazy_read_fallback(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
