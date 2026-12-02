@@ -29,7 +29,7 @@ UNIT_RECORD_FIELDS: dict[str, tuple[str, ...]] = {
     "unit_skill_data": ("unit_id",),
     "unit_skill_data_rf": ("unit_id",),
     "unit_background": ("unit_id", "bg_id"),
-    "story_detail": ("requirement_id",),
+    "story_detail": ("requirement_id", "story_id"),
     "still": ("unit_id", "unit_id_1"),
 }
 EVENT_RECORD_FIELDS: dict[str, tuple[str, ...]] = {
@@ -908,9 +908,13 @@ def prepare_delta_plan(
         # its Master DB row did not change in this version. Use the current typed
         # ID catalogue for this classification pass; DB-changing records remain a
         # separate source of candidates for unchanged CDN bundles below.
-        candidate_index: dict[tuple[str, str], ChangedMasterRecord] = dict(current_index_by_key)
-        for record in recent_master_values:
-            candidate_index[(record.table, record.row_key)] = record
+        candidate_index: dict[tuple[str, str], ChangedMasterRecord] = {
+            (record.table, record.row_key): record
+            for record in recent_master_values
+        }
+        # The current DB row is authoritative if its typed IDs changed since the
+        # historical record was first observed.
+        candidate_index.update(current_index_by_key)
         tagged_changes = classify_manifest_targets(raw_changes, candidate_index.values())
 
         # Current and not-yet-matched DB changes may discover existing CDN entries
