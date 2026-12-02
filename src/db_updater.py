@@ -165,8 +165,10 @@ class _PinnedHTTPSHandler(HTTPSHandler):
         return self.do_open(
             connection_class,
             request,
-            context=self._context,
-            check_hostname=self._check_hostname,
+            context=getattr(self, "_context", None),
+            # Older urllib versions may not expose this optional handler field.
+            # Leaving it unset preserves HTTPSConnection's secure default context.
+            check_hostname=getattr(self, "_check_hostname", None),
         )
 
 
