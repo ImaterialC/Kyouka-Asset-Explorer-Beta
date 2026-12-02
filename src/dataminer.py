@@ -158,14 +158,16 @@ _FAILED_TASKS_LOCK = threading.RLock()
 
 def _failed_record_identity(
     record: dict[str, Any],
-) -> tuple[str, str, str, str, str, str, bool, str]:
-    """Stable identity includes source, stage, and the exact conversion scope."""
+) -> tuple[str, str, str, str, str, str, str, str, bool, str]:
+    """Stable identity includes source, stage, scope, and AssetBundle provenance."""
     target = str(record.get("local_path") or record.get("raw_path") or "")
     return (
         str(record.get("source", "cdn") or "cdn").casefold(),
         str(record.get("kind", "") or "").casefold(),
         target.replace("\\", "/").casefold(),
         str(record.get("hash", "") or "").casefold(),
+        str(record.get("manifest_name", "") or "").casefold(),
+        str(record.get("truth_version", "") or ""),
         str(record.get("failure_stage", "download") or "download").casefold(),
         str(record.get("file_filter", "") or ""),
         bool(record.get("literal", False)),
@@ -204,6 +206,8 @@ def _failed_record_for_target(
         "raw_path": raw_path,
         "hash": item.hash,
         "content_md5": item.content_md5 if isinstance(item, AssetBundle) else "",
+        "manifest_name": item.manifest_name if isinstance(item, AssetBundle) else "",
+        "truth_version": item.truth_version if isinstance(item, AssetBundle) else None,
         "size": item.size,
         "name": item.name,
         "file_filter": file_filter,
@@ -1722,6 +1726,8 @@ class Dataminer:
                         hash_,
                         size,
                         base_dir=base_dir,
+                        manifest_name=str(record.get("manifest_name", "") or ""),
+                        truth_version=record.get("truth_version"),
                         content_md5=str(record.get("content_md5", "") or ""),
                     ))
                 elif kind == "sound":
@@ -1865,6 +1871,8 @@ class Dataminer:
                             hash_,
                             size,
                             base_dir=base_dir,
+                            manifest_name=str(record.get("manifest_name", "") or ""),
+                            truth_version=record.get("truth_version"),
                             content_md5=str(record.get("content_md5", "") or ""),
                         ))
                     elif kind == "sound":
@@ -3006,6 +3014,8 @@ class Dataminer:
                     "raw_path": raw_path,
                     "hash": obj.hash,
                     "content_md5": obj.content_md5 if isinstance(obj, AssetBundle) else "",
+                    "manifest_name": obj.manifest_name if isinstance(obj, AssetBundle) else "",
+                    "truth_version": obj.truth_version if isinstance(obj, AssetBundle) else None,
                     "size": obj.size,
                     "name": obj.name,
                     "file_filter": file_filter,
