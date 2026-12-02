@@ -22,7 +22,7 @@ import webbrowser
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 from typing import Any, Callable
 
 from . import __version__, version_finder
@@ -34,7 +34,10 @@ from .config import (
     Config,
     DownloadMode,
     HAS_UNITYPY,
+    MAX_CONVERSION_WORKERS,
+    MAX_DOWNLOAD_WORKERS,
     RuntimeSettings,
+    available_cpu_count,
     SETTINGS_PATH,
 )
 from .dataminer import (
@@ -42,6 +45,24 @@ from .dataminer import (
     DataminePreview,
     Dataminer,
     DatamineSummary,
+)
+from .delta_update import (
+    ManifestTarget,
+    build_manifest_targets,
+    discover_cached_manifest_versions,
+    export_changed_master_translation_entries,
+    prepare_delta_plan,
+    resolve_delta_targets,
+    resolve_master_translation_records,
+)
+from .downloader import RobustDownloader
+from .manifests.asset_manifest import AssetManifest
+from .manifests.sound_manifest import SoundManifest
+from .manifests.movie_manifest import MovieManifest
+from .preset_store import (
+    delete_user_preset,
+    load_user_presets,
+    save_user_preset,
 )
 from .db_updater import (
     DatabaseUpdateCancelledError,
@@ -97,6 +118,81 @@ def describe_filter_scope(manifest_filter: str) -> str:
     )
 
 
+
+DELTA_PRESET = {
+    "id": "builtin-delta-update",
+    "preset_type": "delta",
+    "label": "Delta Update — New / Changed Content",
+    "name": "Delta Update",
+    "manifest_filter": "__DELTA__",
+    "assetbundle_filter": "",
+    "file_filter": "",
+    "except_filter": "",
+    "literal": False,
+    "cdn": "Δ",
+    "desc": (
+        "Compare the saved CDN manifest snapshot and Master DB records with the current "
+        "TruthVersion. Finds additions and hash/size changes, then links changed Unit/Event "
+        "records to possible CDN bundles using typed IDs. The first run creates a baseline "
+        "when no previous manifest snapshot is available."
+    ),
+}
+
+
+def _load_cached_manifest_snapshot(
+    truth_version: int,
+    output_dir: Path,
+    *,
+    on_log: Callable[[str, str], None] | None = None,
+    cancel_event: threading.Event | None = None,
+) -> list[ManifestTarget] | None:
+    """Load a complete older manifest snapshot only from already-cached manifest files."""
+    version_dir = output_dir / "manifests" / str(int(truth_version))
+    required = (
+        version_dir / "manifest_assetmanifest",
+        version_dir / "soundmanifest",
+        version_dir / "movie2manifest",
+    )
+    if not all(path.is_file() for path in required):
+        return None
+
+    settings = RuntimeSettings(output_dir=str(output_dir), version=int(truth_version))
+    downloader = RobustDownloader(settings, cancel_event=cancel_event, on_log=on_log)
+    try:
+        asset_root = AssetManifest(
+            int(truth_version), downloader=downloader, base_dir=output_dir
+        )
+        asset_root.bind_downloader(downloader, DownloadMode.SKIP, base_dir=output_dir)
+        asset_manifests = asset_root.files
+        if not asset_manifests or any(not item.path.is_file() for item in asset_manifests):
+            return None
+        for item in asset_manifests:
+            item.bind_downloader(downloader, DownloadMode.SKIP, base_dir=output_dir)
+
+        sound_manifest = SoundManifest(
+            int(truth_version), downloader=downloader, base_dir=output_dir
+        )
+        movie_manifest = MovieManifest(
+            int(truth_version), downloader=downloader, base_dir=output_dir
+        )
+        sound_manifest.bind_downloader(downloader, DownloadMode.SKIP, base_dir=output_dir)
+        movie_manifest.bind_downloader(downloader, DownloadMode.SKIP, base_dir=output_dir)
+        if not sound_manifest.path.is_file() or not movie_manifest.path.is_file():
+            return None
+        manifests = [*asset_manifests, sound_manifest, movie_manifest]
+        return build_manifest_targets(manifests)
+    except Exception as exc:
+        if on_log is not None:
+            on_log(
+                "warn",
+                f"Could not use cached TruthVersion {truth_version} as a complete Delta baseline: "
+                f"{type(exc).__name__}: {exc}",
+            )
+        return None
+    finally:
+        downloader.close()
+
+
 COLORS = {
     "bg": "#F6F3FB",
     "surface": "#FFFFFF",
@@ -131,6 +227,7 @@ class HoverTooltip:
     ) -> None:
         self.widget = widget
         self.text_provider = text_provider
+        setattr(widget, "_kyouka_tooltip_attached", True)
         self.delay_ms = max(50, int(delay_ms))
         self._after_id: str | None = None
         self._pending_text = ""
@@ -270,6 +367,10 @@ class KyoukaAssetExplorerApp:
         self.root.configure(bg=COLORS["bg"])
 
         self.settings: RuntimeSettings = RuntimeSettings.load()
+        self._user_presets = load_user_presets()
+        self._preset_entries: list[dict[str, Any]] = []
+        self._preset_status_by_index: dict[int, str] = {}
+        self._refresh_preset_entries()
         self._dm: Dataminer | None = None
         self._dm_lock = threading.Lock()
         self._ui_queue: queue.Queue[tuple[str, Any]] = queue.Queue(maxsize=5000)
@@ -295,6 +396,7 @@ class KyoukaAssetExplorerApp:
         self._build_menubar()
         self._setup_style()
         self._build_layout()
+        self._install_control_tooltips()
         self._sync_settings_to_widgets()
         self._refresh_tool_badges()
         self._refresh_master_db_status()
@@ -331,6 +433,252 @@ class KyoukaAssetExplorerApp:
                 "info",
                 "Kyouka Asset Explorer is ready. Choose a download preset or browse CDN manifests.",
             )
+
+
+    def _refresh_preset_entries(self) -> None:
+        """Build one ordered list: Delta first, built-ins next, saved recipes last."""
+        self._user_presets = load_user_presets()
+        builtins = [
+            {**preset, "preset_type": "builtin"}
+            for preset in PRESETS
+        ]
+        saved = [
+            {
+                **preset,
+                "cdn": "SAVED",
+                "preset_type": "custom",
+                "desc": (
+                    f"{preset.get('desc', '')}\n"
+                    "This is a saved user recipe. It restores filters, download mode, "
+                    "content profile, and conversion choices."
+                ),
+            }
+            for preset in self._user_presets
+        ]
+        self._preset_entries = [dict(DELTA_PRESET), *builtins, *saved]
+        if not hasattr(self, "preset_tree"):
+            return
+        selected_id = self.preset_tree.selection()
+        selected_entry = None
+        if selected_id:
+            try:
+                selected_entry = self._preset_entries[int(selected_id[0])].get("id")
+            except (IndexError, ValueError):
+                selected_entry = None
+        children = self.preset_tree.get_children()
+        if children:
+            self.preset_tree.delete(*children)
+        for index, preset in enumerate(self._preset_entries):
+            self.preset_tree.insert(
+                "",
+                "end",
+                iid=str(index),
+                values=(preset.get("cdn", "custom"), preset.get("label", preset.get("name", "Preset"))),
+            )
+        self._preset_status_by_index = {}
+        if selected_entry:
+            for index, preset in enumerate(self._preset_entries):
+                if preset.get("id") == selected_entry:
+                    self.preset_tree.selection_set(str(index))
+                    break
+
+    @staticmethod
+    def _tooltip_widget_text(widget: tk.Widget) -> str:
+        """Build a beginner-friendly fallback explanation for any interactive widget."""
+        context: list[str] = []
+        parent = widget.master
+        while parent is not None:
+            try:
+                if isinstance(parent, (ttk.LabelFrame, tk.LabelFrame)):
+                    label = str(parent.cget("text") or "").strip()
+                    if label:
+                        context.append(label)
+                parent = parent.master
+            except (tk.TclError, AttributeError):
+                break
+        section = " → ".join(reversed(context[-2:]))
+        try:
+            label = str(widget.cget("text") or "").strip()
+        except (tk.TclError, AttributeError):
+            label = ""
+        try:
+            kind = str(widget.winfo_class() or "Control")
+        except tk.TclError:
+            kind = "Control"
+
+        common = {
+            "Detect Version": "Check the CDN for the latest game TruthVersion. This is separate from the Kyouka application version.",
+            "Open Output Folder": "Open the folder where downloaded raw assets and converted output are stored.",
+            "Preview Targets": "Check the exact files and estimated download size before starting. The preview does not download game assets.",
+            "Start Download": "Download the targets selected by the current filters. Preview first when you are unsure what the filters match.",
+            "Load Manifests": "Load the CDN manifest index for the active TruthVersion so you can browse available asset categories.",
+            "Force Refresh": "Discard the in-memory manifest list and fetch the current manifest index again.",
+            "Inspect Manifest": "Open the selected CDN manifest and inspect its individual downloadable entries.",
+            "Download Selected Manifests": "Download the selected manifest targets. Review the selection first because a manifest can contain many files.",
+            "Add Files...": "Add one or more existing .unity3d, .awb, or .usm files for offline conversion.",
+            "Add Folder...": "Add a folder of supported raw assets for offline conversion. The files are not downloaded from the CDN.",
+            "Clear List": "Remove the selected local conversion queue. This does not delete source files.",
+            "Run Local Conversion": "Convert the supported raw files already on disk using the enabled conversion options.",
+            "Decode": "Explain a Unit ID, Story ID, or asset filename using the project's known identifier conventions.",
+            "Reload List": "Reload the persisted failed download/conversion tasks from the application state file.",
+            "Retry All Failed": "Retry queued failures through their recorded stage. Existing validated raw files are reused for conversion retries.",
+            "Clear Failed List": "Remove all saved failure records. This does not delete raw downloads or converted files.",
+            "Build .skel": "Build a Spine skeleton file from the selected Unit's available CYSP dependencies.",
+            "Download Dependencies": "Download the required Spine CYSP resources for the selected Unit before building its skeleton.",
+            "Check / Download Latest": "Validate the local Master DB, compare its published version, and download only when it is missing or outdated.",
+            "Save Settings to kyouka_config.json": "Validate and save the current output folder, worker limits, converter paths, and conversion choices.",
+            "Reset to Defaults": "Restore the default application settings and save them. This does not delete downloaded assets.",
+            "Search Metadata": "Search the validated local Master DB by ID or text. Leave the query blank to browse the first records in the selected category.",
+            "Audit Tables": "Check required Master DB tables and lookup columns.",
+            "All DB Tables": "Browse the tables and columns discovered in the local Master DB.",
+            "Find Comment Fields": "Discover candidate comment/text columns, including fields outside the curated categories.",
+            "Export Search Results (JSON)": "Save the currently displayed Master DB records and full source fields to JSON.",
+            "Export Translation Entries": "Create translation-ready entries from the currently displayed database results, retaining source table, record key, field path, and context.",
+            "Export All Japanese Text": "Export Japanese-bearing source cells discovered across the Master DB. This may be a large file.",
+            "Export Category Corpus": "Stream all Japanese-bearing cells from the chosen metadata category, without limiting the export to the visible search results.",
+            "Export Unity Text": "Export Japanese text fields indexed from local Unity bundles. This is separate from the Master DB translation corpus.",
+            "Find Related CDN Assets": "Search current CDN manifests for candidates linked to the selected Master DB record. Matches are evidence to inspect, not guaranteed semantic ownership.",
+            "Cross-reference Unity": "Compare the selected database record with the local Unity object inventory while preserving evidence strength and source provenance.",
+            "Clear Log": "Clear the visible Activity Log. This does not change downloads or failure records.",
+            "Save Log...": "Save the visible Activity Log to a text file for troubleshooting or sharing.",
+            "Cancel": "Request safe cancellation. Active downloads/processes finish or stop at their next safe boundary and temporary partial files are cleaned up.",
+
+            "Close": "Close this information window. No downloaded files or saved settings are changed.",
+            "Project Repository": "Open the Kyouka Asset Explorer source repository, including releases, documentation, issues, and development history.",
+            "Support the Author": "Open the project's support page. This is optional and does not affect application features.",
+            "Robo Ninon Site ↗": "Open the external Robo Ninon Master DB source page to review the database release information.",
+            "Download Metadata (0)": "Download the exact selected CDN resources discovered from the current Master DB search. The number in the label is the current selection count.",
+            "Clear": "Remove the selected entries from the metadata download queue. This does not delete files already downloaded.",
+            "Send to Download Tab (Edit Filters)": "Copy the selected manifest/target into the Download tab so you can review or adjust its filters before downloading.",
+            "Download & Inspect Selected Bundle": "Download the selected exact AssetBundle if needed, then inspect its serialized Unity objects and metadata. This is a one-bundle investigation action.",
+            "Export Evidence Report (JSON)": "Save the current DB/CDN/Unity relationship findings as JSON, including evidence labels and provenance. Candidate matches are not guaranteed semantic links.",
+            "Download Selected CDN Files": "Download only the exact CDN entries selected in this results view. The application revalidates the manifest, path, hash, and size before starting.",
+            "Add Selected to Download Queue": "Add the selected exact CDN entries to the Download tab's metadata queue. You can review the combined selection before downloading.",
+            "Use as Download Target": "Transfer the selected exact CDN entry into the Download tab as a target so you can preview and process it there.",
+            "Copy Local Bundle Path": "Copy the local filesystem path of the selected Unity bundle to the clipboard.",
+            "Browse...": "Open a file/folder picker for the setting shown beside this button. The chosen path is saved only after you press Save Settings.",
+            "Apply Filters": "Resolve a built-in shortcut or restore a saved recipe into the filter fields without starting a download. Use this when you want to adjust the selection first.",
+            "Download Now": "For a built-in shortcut, verify live manifests, preview exact targets and size, then ask before downloading. For Delta Update, compare CDN/Master DB versions, apply the selected All/Event/Unit scope, export changed Japanese Master DB rows, and confirm the one-click download.",
+            "Save Current as Preset...": "Record the current Manifest/AssetBundle/File filters, exclusions, literal mode, content profile, existing-file handling, and per-type conversion options as a reusable user preset.",
+            "Delete Saved Preset": "Delete only the selected user-saved recipe. Built-in shortcuts and Delta Update cannot be deleted.",
+            "Include audio/video raw files too": "Include new or changed .awb/.usm manifest files in Delta downloads. These are downloaded raw; the translation-focused Delta workflow does not convert them.",
+            "Parallel Conversion / Parse Processes": "Choose how many separate Python processes may parse Unity bundles or convert files at once. More processes can improve multi-core throughput but consume more RAM. The effective count is capped by available CPUs and a hard application limit of 8.",
+            "Parallel Download Threads": "Choose how many network download threads run concurrently. This is I/O concurrency, not CPU-core usage; the application ceiling is 12 threads.",
+        }
+        if label.startswith("Download Metadata ("):
+            return (
+                "Download the exact selected CDN resources discovered from the current Master DB search. "
+                "The number in the label is the current selection count; the action revalidates each manifest target."
+            )
+        if label.startswith("Step 1:"):
+            return "Download the selected Unit's Spine CYSP dependencies from the current CDN. This prepares source assets for the skeleton builder."
+        if label.startswith("Step 2:"):
+            return "Build a Spine .skel file from the downloaded or existing CYSP dependency set for the selected Unit."
+        if label in common:
+            return common[label]
+        if isinstance(widget, (ttk.Checkbutton, ttk.Radiobutton, tk.Checkbutton, tk.Radiobutton)):
+            action = f"Turn on or off: {label or 'this option'}."
+        elif isinstance(widget, (ttk.Entry, tk.Entry, ttk.Spinbox, tk.Spinbox, ttk.Combobox)):
+            action = f"Enter or choose {label or 'a value'}."
+        elif isinstance(widget, (ttk.Button, tk.Button)):
+            action = f"Run the '{label or 'selected'}' action."
+        elif isinstance(widget, (ttk.Treeview,)):
+            action = "Select one or more rows to inspect, prepare, or act on them using the buttons below."
+        elif isinstance(widget, (ttk.Scale, tk.Scale)):
+            action = f"Adjust {label or 'this setting'}."
+        else:
+            action = f"Use this {kind.lower()} control."
+        if section:
+            return f"{section}\n{action}"
+        return action
+
+
+    def _notebook_tooltip_text(self, notebook: ttk.Notebook, event: Any) -> str:
+        """Explain workspace and nested tabs when the user hovers over a tab label."""
+        try:
+            index = notebook.index(f"@{event.x},{event.y}")
+            tab_id = notebook.tabs()[index]
+            tab_name = str(notebook.tab(tab_id, "text") or "").strip()
+        except (tk.TclError, IndexError, ValueError):
+            return ""
+        descriptions = {
+            "Download": "Main download workspace: select Delta/Quick Presets, edit filters, choose content types and download settings, preview the exact matched files, and start a download.",
+            "Manifests": "Browse the CDN manifest index for the active TruthVersion. Load or refresh manifest lists, inspect individual entries, and send exact targets to Download.",
+            "Converter": "Convert existing .unity3d, .awb, and .usm files from disk without downloading them from the CDN.",
+            "Glossary": "Decode common asset paths, Story IDs, Unit IDs, and project naming conventions. Use this when a filename or identifier is unfamiliar.",
+            "Failed": "Review saved download and conversion failures. Retry routes each task through its failed stage and keeps unresolved work in the list.",
+            "Spine": "Download the CYSP dependencies for a Unit and build its Spine .skel skeleton file.",
+            "Settings": "Configure output folders, external conversion tools, network timeouts, download threads, CPU parsing/conversion processes, and conversion options.",
+            "Metadata": "Search and browse the local Master DB, inspect Unit/skill/Event records, find related CDN/Unity evidence, and export Japanese translation data.",
+            "1. Targets & Filters": "Choose a Quick Target Preset or saved recipe, set manifest/bundle/file filters and exclusions, and select a reviewed target set. Delta Update is the first preset.",
+            "2. Bundle Content": "Choose which Unity object/content categories should be inspected or extracted after a bundle is downloaded. This is different from the pre-download AssetBundle Filter.",
+            "3. Download Options": "Set download behavior, worker counts for this run, and conversion options. Download threads are for network I/O; parse processes use CPU cores and RAM.",
+            "4. Preview": "Review the exact resolved manifest targets, counts, exclusions, and estimated byte size before starting a broad download.",
+        }
+        if tab_name in descriptions:
+            return descriptions[tab_name]
+        lowered = tab_name.casefold()
+        if "cdn filename" in lowered:
+            return "Exact CDN manifest matches for the selected metadata IDs. Select entries to download, queue, or use as a specific Download target."
+        if "unity" in lowered or "object" in lowered:
+            return "Local Unity object search results. Inspect Path IDs, object types, names, script metadata, and Japanese text without assuming a semantic DB link."
+        return f"Open the '{tab_name}' workspace/view. Hover its controls for action-specific instructions."
+
+    def _install_control_tooltips(self, container: tk.Misc | None = None) -> None:
+        """Attach a tooltip to every interactive control unless a precise one exists."""
+        widget_types = (
+            ttk.Button,
+            ttk.Checkbutton,
+            ttk.Radiobutton,
+            ttk.Entry,
+            ttk.Spinbox,
+            ttk.Combobox,
+            ttk.Treeview,
+            ttk.Scrollbar,
+            ttk.Scale,
+            ttk.Notebook,
+            ttk.Label,
+            tk.Label,
+            tk.Button,
+            tk.Checkbutton,
+            tk.Radiobutton,
+            tk.Entry,
+            tk.Spinbox,
+            tk.Scale,
+            tk.Listbox,
+            tk.Text,
+        )
+        root_widget = container or self.root
+        try:
+            stack = list(root_widget.winfo_children())
+        except tk.TclError:
+            return
+        while stack:
+            widget = stack.pop()
+            try:
+                stack.extend(widget.winfo_children())
+            except tk.TclError:
+                pass
+            if not isinstance(widget, widget_types):
+                continue
+            if getattr(widget, "_kyouka_tooltip_attached", False):
+                continue
+            try:
+                if isinstance(widget, ttk.Notebook):
+                    HoverTooltip(
+                        widget,
+                        lambda event, target=widget: self._notebook_tooltip_text(target, event),
+                        delay_ms=180,
+                    )
+                    continue
+                if isinstance(widget, (ttk.Label, tk.Label)):
+                    cursor = str(widget.cget("cursor") or "").casefold()
+                    if cursor not in {"hand2", "hand"}:
+                        continue
+                description = self._tooltip_widget_text(widget)
+                HoverTooltip(widget, lambda _event, value=description: value, delay_ms=180)
+            except (tk.TclError, AttributeError):
+                continue
 
     def _build_menubar(self) -> None:
         menubar = tk.Menu(self.root)
@@ -374,6 +722,7 @@ class KyoukaAssetExplorerApp:
     def _show_help(self) -> None:
         """Show a clean, scrollable guide without a selectable text overlay."""
         win = tk.Toplevel(self.root)
+        win.after_idle(lambda window=win: self._install_control_tooltips(window))
         win.title("Kyouka Asset Explorer Beta — Quick Guide")
         win.geometry("740x620")
         win.minsize(560, 440)
@@ -419,16 +768,25 @@ class KyoukaAssetExplorerApp:
             (
                 "1. Download & Presets",
                 "The Download workspace is divided into Targets & Filters, Bundle Content, Download Options, and Preview. "
-                "Preview Targets and Start Download remain pinned at the bottom of the tab. "
-                "Choose a Quick Target Preset and click Verify & Apply. The app reads the active TruthVersion manifests and applies exact manifest names only when matching downloadable files are found. "
-                "If a preset has no matching targets, its filters are not applied; use the Manifest Browser or Custom Filters instead. "
+                "Delta Update is the first Quick Target Preset. For normal shortcuts, double-click or click Download Now: "
+                "the app verifies live manifests, previews the exact matching files and estimated size, then asks before downloading. "
+                "Apply Filters only prepares a shortcut so you can edit it first. "
+                "Save Current as Preset records your own filters, exclusions, literal/regex choice, content profile, download mode, and conversion options. "
                 "CDN Path in the preset list is reference information, not a download filter. "
                 "You can also edit Manifest Filter, AssetBundle Filter, and File Filter manually. "
-                "Use Preview Targets first to estimate the number of matching files and total download size. "
-                "Review the preview before starting broad downloads. Except is a separate pre-download exclusion for comma-separated filename keywords.",
+                "Except is a separate pre-download exclusion for comma-separated filename keywords.",
             ),
             (
-                "2. CDN Manifest Browser",
+                "2. Delta Update — New / Changed Content",
+                "Delta Update compares saved CDN manifest snapshots by manifest/path identity, hash, and expected size; it does not decide that a file is new just because its filename looks unfamiliar. "
+                "It also compares selected Unit/Event Master DB records with the previous local database snapshot. "
+                "Choose All new / changed, Event-linked only, or Unit-linked only. A first run without an older manifest snapshot creates a baseline, so it cannot claim a CDN delta until a later TruthVersion is compared. "
+                "Changed Master DB Japanese cells are exported separately to the output folder under translation/master_db_delta_<TruthVersion>.json. "
+                "Unit/Event CDN links derived from numeric filename/path tokens are candidate evidence, not semantic proof. Use All new / changed when you do not want to miss unlinked new CDN targets. "
+                "By default the one-click workflow downloads translation-oriented Unity bundles and extracts text/story data. Audio/video raw files are optional.",
+            ),
+            (
+                "3. CDN Manifest Browser",
                 "Load the latest manifest list and inspect its actual files. In the Inspect Manifest window, "
                 "double-click a filename-unique .unity3d, .awb, or .usm entry to prepare the matching filter "
                 "in the Download tab. Duplicate displayed filenames are blocked because a filename filter "
@@ -440,22 +798,22 @@ class KyoukaAssetExplorerApp:
                 "local assets without downloading them again.",
             ),
             (
-                "4. Glossary & ID Decoder",
+                "5. Glossary & ID Decoder",
                 "Search CDN folder prefixes and Cygames codenames, or decode asset paths, 7-digit Story IDs, "
                 "and 6-digit Unit IDs.",
             ),
             (
-                "5. Failed Downloads",
+                "6. Failed Downloads",
                 "Review failed_tasks.json and retry files recorded by the previous download session. "
                 "The raw partial files are cleaned up when a download is cancelled.",
             ),
             (
-                "6. Spine .skel Builder",
+                "7. Spine .skel Builder",
                 "Enter a 6-digit Unit ID, download the required shared and unit-specific Spine dependencies, "
                 "then assemble the .skel file.",
             ),
             (
-                "7. Master DB Metadata",
+                "8. Master DB Metadata",
                 "The canonical master.db is stored locally; this repository also contains a versioned database "
                 "snapshot that can be adopted offline. Check the status indicator and use Check / Download Latest "
                 "to validate the local file, recover a missing/corrupt one from a valid snapshot, and compare "
@@ -466,10 +824,22 @@ class KyoukaAssetExplorerApp:
                 "blocked when a displayed name is duplicated. Preview before downloading.",
             ),
             (
-                "8. Settings",
+                "9. Settings",
                 "Choose the output directory, existing-file policy, conversion formats, download threads, "
                 "and independent conversion/parse processes, "
                 "timeouts, retry limit, TruthVersion, and optional external converter paths.",
+            ),
+            (
+                "Multi-core Processing",
+                "Download Threads are network I/O workers (hard cap 12). Conversion / Parse Processes are separate Python worker processes for CPU-heavy Unity parsing and conversion. "
+                "The default is calculated from CPUs available to the process, and each job is additionally limited by available CPUs and number of targets. "
+                "The application currently has a hard safety ceiling of 8 conversion/parse processes. This is an application memory/reliability limit, not a claim that your computer has only eight cores. "
+                "More processes can increase RAM use significantly. Use the process ID regression test and measured workloads before raising the cap.",
+            ),
+            (
+                "Beginner Tooltips",
+                "Hover the mouse over buttons, checkboxes, text fields, selectors, tables, and other interactive controls to see a short explanation. "
+                "The tooltips describe what the control does and what it affects. Press F1 or open Help → Quick Guide for the longer workflow overview.",
             ),
             (
                 "Optional conversion tools",
@@ -545,6 +915,7 @@ class KyoukaAssetExplorerApp:
     def _show_about(self) -> None:
         """Show application identity, credits, and the two primary actions."""
         win = tk.Toplevel(self.root)
+        win.after_idle(lambda window=win: self._install_control_tooltips(window))
         win.title("About Kyouka Asset Explorer")
         win.geometry("560x390")
         win.minsize(500, 360)
@@ -1004,7 +1375,7 @@ class KyoukaAssetExplorerApp:
         targets_tab.rowconfigure(0, weight=1)
 
         left = ttk.LabelFrame(
-            targets_tab, text="Quick Target Presets (verify before use)", padding=8
+            targets_tab, text="Quick Target Presets — instant shortcuts", padding=8
         )
         left.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
         left.columnconfigure(0, weight=1)
@@ -1027,31 +1398,93 @@ class KyoukaAssetExplorerApp:
         self.preset_tree.grid(row=0, column=0, sticky="nsew")
         p_scroll.grid(row=0, column=1, sticky="ns")
 
-        for idx, preset in enumerate(PRESETS):
+        for idx, preset in enumerate(self._preset_entries):
             self.preset_tree.insert(
-                "", "end", iid=str(idx), values=(preset["cdn"], preset["label"])
+                "", "end", iid=str(idx),
+                values=(preset.get("cdn", "CUSTOM"), preset.get("label", "Saved preset")),
             )
         self.preset_tree.bind("<<TreeviewSelect>>", self._on_preset_selected)
         self.preset_tree.bind("<Double-1>", self._on_preset_double_click)
-        self._preset_status_by_index: dict[int, str] = {}
         self._preset_tooltip = HoverTooltip(
             self.preset_tree, self._preset_tooltip_text, delay_ms=110
         )
 
         self.preset_desc_var = tk.StringVar(
             value=(
-                "Choose a target preset, then click Verify & Apply. "
-                "The app checks the active TruthVersion and applies only exact manifests "
-                "that contain matching downloadable files."
+                "Delta Update is first: compare current CDN and Master DB changes. "
+                "Other presets are one-click shortcuts; saved presets remember your own recipe."
             )
         )
-        self.btn_apply_preset = ttk.Button(
+        ttk.Label(
             left,
-            text="Verify & Apply Preset",
-            style="Primary.TButton",
+            textvariable=self.preset_desc_var,
+            style="Muted.TLabel",
+            wraplength=470,
+            justify="left",
+        ).grid(row=1, column=0, columnspan=2, sticky="ew", pady=(7, 6))
+
+        preset_actions = ttk.Frame(left)
+        preset_actions.grid(row=2, column=0, columnspan=2, sticky="ew")
+        preset_actions.columnconfigure(0, weight=1)
+        preset_actions.columnconfigure(1, weight=1)
+        self.btn_apply_preset = ttk.Button(
+            preset_actions,
+            text="Apply Filters",
             command=self._apply_selected_quick_preset,
         )
-        self.btn_apply_preset.grid(row=1, column=0, columnspan=2, sticky="ew")
+        self.btn_apply_preset.grid(row=0, column=0, sticky="ew", padx=(0, 4))
+        self.btn_download_preset = ttk.Button(
+            preset_actions,
+            text="Download Now",
+            style="Primary.TButton",
+            command=self._download_selected_preset,
+        )
+        self.btn_download_preset.grid(row=0, column=1, sticky="ew", padx=(4, 0))
+
+        saved_actions = ttk.Frame(left)
+        saved_actions.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(5, 0))
+        saved_actions.columnconfigure(0, weight=1)
+        saved_actions.columnconfigure(1, weight=1)
+        self.btn_save_preset = ttk.Button(
+            saved_actions,
+            text="Save Current as Preset...",
+            command=self._save_current_preset,
+        )
+        self.btn_save_preset.grid(row=0, column=0, sticky="ew", padx=(0, 4))
+        self.btn_delete_preset = ttk.Button(
+            saved_actions,
+            text="Delete Saved Preset",
+            command=self._delete_selected_preset,
+            state="disabled",
+        )
+        self.btn_delete_preset.grid(row=0, column=1, sticky="ew", padx=(4, 0))
+
+        delta_options = ttk.LabelFrame(left, text="Delta Update Scope", padding=(7, 5))
+        delta_options.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(7, 0))
+        delta_options.columnconfigure(1, weight=1)
+        ttk.Label(delta_options, text="Include:", style="Card.TLabel").grid(
+            row=0, column=0, sticky="w", padx=(0, 6)
+        )
+        self.delta_scope_var = tk.StringVar(value="All new / changed")
+        self.delta_scope_combo = ttk.Combobox(
+            delta_options,
+            textvariable=self.delta_scope_var,
+            state="readonly",
+            values=("All new / changed", "Event-linked only", "Unit-linked only"),
+            width=23,
+        )
+        self.delta_scope_combo.grid(row=0, column=1, sticky="ew")
+        self.delta_include_media_var = tk.BooleanVar(value=False)
+        self.delta_include_media_check = ttk.Checkbutton(
+            delta_options,
+            text="Include audio/video raw files too",
+            variable=self.delta_include_media_var,
+        )
+        self.delta_include_media_check.grid(
+            row=1, column=0, columnspan=2, sticky="w", pady=(4, 0)
+        )
+        self.preset_tree.selection_set("0")
+        self._on_preset_selected()
 
         right = ttk.Frame(targets_tab)
         right.grid(row=0, column=1, sticky="nsew")
@@ -1803,8 +2236,8 @@ class KyoukaAssetExplorerApp:
         self.set_output_dir = tk.StringVar()
         self.set_vgm_path = tk.StringVar()
         self.set_usm_path = tk.StringVar()
-        self.set_workers = tk.IntVar(value=4)
-        self.set_convert_workers = tk.IntVar(value=2)
+        self.set_workers = tk.IntVar(value=self.settings.max_workers)
+        self.set_convert_workers = tk.IntVar(value=self.settings.max_convert_workers)
         self.set_conn_timeout = tk.IntVar(value=15)
         self.set_read_timeout = tk.IntVar(value=45)
         self.set_retries = tk.IntVar(value=4)
@@ -1823,9 +2256,10 @@ class KyoukaAssetExplorerApp:
         ttk.Entry(left, textvariable=self.set_usm_path).grid(row=2, column=1, sticky="ew", padx=6)
         ttk.Button(left, text="Browse...", command=lambda: self._browse_exe(self.set_usm_path, "UsmToolkit")).grid(row=2, column=2)
 
+        effective_process_limit = min(MAX_CONVERSION_WORKERS, available_cpu_count())
         spin_rows = [
-            ("Parallel Download Threads (1-12):", self.set_workers, 1, 12),
-            ("Parallel Conversion / Parse Processes (1-8):", self.set_convert_workers, 1, 8),
+            ("Parallel Download Threads (1-12):", self.set_workers, 1, MAX_DOWNLOAD_WORKERS),
+            (f"Parallel Conversion / Parse Processes (1-{effective_process_limit}; hard cap 8):", self.set_convert_workers, 1, effective_process_limit),
             ("Connect Timeout (seconds):", self.set_conn_timeout, 3, 120),
             ("Read Timeout (seconds):", self.set_read_timeout, 5, 300),
             ("Maximum Auto-Retries:", self.set_retries, 0, 10),
@@ -3160,6 +3594,7 @@ class KyoukaAssetExplorerApp:
 
         entity_label = str(report.get("entity_label", "Selected metadata record"))
         win = tk.Toplevel(self.root)
+        win.after_idle(lambda window=win: self._install_control_tooltips(window))
         win.title(f"DB ↔ Unity Evidence — {entity_label}")
         win.geometry("1280x760")
         win.minsize(960, 560)
@@ -3760,6 +4195,7 @@ class KyoukaAssetExplorerApp:
             object_tab_label = f"Indexed Unity objects ({object_count})"
 
         win = tk.Toplevel(self.root)
+        win.after_idle(lambda window=win: self._install_control_tooltips(window))
         win.title(f"Resource References — {plan.entity_label}")
         win.geometry("1220x680")
         win.minsize(900, 520)
@@ -4283,6 +4719,7 @@ class KyoukaAssetExplorerApp:
 
     def _show_metadata_audit(self, audit: MetadataAudit) -> None:
         win = tk.Toplevel(self.root)
+        win.after_idle(lambda window=win: self._install_control_tooltips(window))
         win.title("Master DB — Expected Metadata Coverage")
         win.geometry("940x560")
         win.minsize(760, 420)
@@ -4360,6 +4797,7 @@ class KyoukaAssetExplorerApp:
 
     def _show_metadata_inventory(self, tables: list[dict[str, Any]]) -> None:
         win = tk.Toplevel(self.root)
+        win.after_idle(lambda window=win: self._install_control_tooltips(window))
         win.title(f"Master DB — All Tables ({len(tables):,})")
         win.geometry("820x580")
         win.minsize(680, 440)
@@ -4437,6 +4875,7 @@ class KyoukaAssetExplorerApp:
         self, fields: list[dict[str, Any]]
     ) -> None:
         win = tk.Toplevel(self.root)
+        win.after_idle(lambda window=win: self._install_control_tooltips(window))
         win.title(f"Master DB — Discovered Comment/Text Fields ({len(fields):,})")
         win.geometry("900x580")
         win.minsize(720, 440)
@@ -4548,8 +4987,11 @@ class KyoukaAssetExplorerApp:
                 output_dir=str(output_path),
                 vgmstream_path=self.set_vgm_path.get().strip(),
                 usmtoolkit_path=self.set_usm_path.get().strip(),
-                max_workers=max(1, min(12, int(self.set_workers.get()))),
-                max_convert_workers=max(1, min(8, int(self.set_convert_workers.get()))),
+                max_workers=max(1, min(MAX_DOWNLOAD_WORKERS, int(self.set_workers.get()))),
+                max_convert_workers=max(
+                    1,
+                    min(MAX_CONVERSION_WORKERS, available_cpu_count(), int(self.set_convert_workers.get())),
+                ),
                 connect_timeout=max(3, int(self.set_conn_timeout.get())),
                 read_timeout=max(5, int(self.set_read_timeout.get())),
                 max_retries=max(0, min(10, int(self.set_retries.get()))),
@@ -4635,6 +5077,33 @@ class KyoukaAssetExplorerApp:
         """Open Robo Ninon's main site, beyond the database endpoint integrated here."""
         webbrowser.open_new_tab("https://roboninon.win/")
 
+    def _show_download_targets_tab(self) -> None:
+        """Return to the Download workspace's Targets & Filters subtab."""
+        self.notebook.select(0)
+        if hasattr(self, "download_sections"):
+            self.download_sections.select(0)
+
+    def _on_manual_filter_edit(self) -> None:
+        """Invalidate preset verification when a user edits filters manually."""
+        if hasattr(self, "_validate_filters_live"):
+            self._validate_filters_live()
+        if getattr(self, "_applying_preset", False):
+            return
+        selection = self.preset_tree.selection() if hasattr(self, "preset_tree") else ()
+        if selection:
+            index = int(selection[0])
+            self.preset_tree.selection_remove(*selection)
+            statuses = getattr(self, "_preset_status_by_index", None)
+            if isinstance(statuses, dict) and index in statuses:
+                statuses[index] = f"{statuses[index]} · Manual filters modified"
+        if hasattr(self, "preset_desc_var"):
+            self.preset_desc_var.set(
+                "Manual filters are active. Preset verification no longer describes these edited values."
+            )
+        if hasattr(self, "_last_preview"):
+            self._last_preview = None
+            self._last_preview_key = None
+
     def _update_filter_scope_hint(self) -> None:
         """Refresh the File Filter explanation when the manifest scope changes."""
         if hasattr(self, "filter_scope_var"):
@@ -4643,91 +5112,128 @@ class KyoukaAssetExplorerApp:
             )
 
     def _preset_tooltip_text(self, event: Any) -> str:
+        """Explain the actual selected Delta, built-in shortcut, or saved recipe."""
         row = self.preset_tree.identify_row(event.y)
         if not row:
             return ""
+        entries = getattr(self, "_preset_entries", PRESETS)
         try:
-            preset = PRESETS[int(row)]
+            preset = entries[int(row)]
         except (IndexError, ValueError):
             return ""
+        kind = preset.get("preset_type", "builtin")
+        if kind == "delta":
+            return (
+                "DELTA UPDATE · Compare the current CDN manifest snapshot and validated Master DB "
+                "against saved baselines. Added/hash-or-size-changed CDN targets and changed DB "
+                "translation rows are queued separately. Choose All, Event-linked, or Unit-linked; "
+                "optional audio/video raw files can be included. The first run may only establish "
+                "a baseline if no previous snapshot exists. Numeric path/ID matches are candidates, "
+                "not proof of ownership. Double-click or choose Download Now to scan, review, and confirm."
+            )
+        if kind == "custom":
+            recipe_kind = preset.get("preset_kind", "download")
+            if recipe_kind == "delta":
+                return (
+                    f"SAVED DELTA RECIPE · {preset['name']}\n"
+                    f"Scope: {preset.get('delta_scope', 'all')} · "
+                    f"Include audio/video: {bool(preset.get('delta_include_media', False))}\n\n"
+                    "Download Now restores this Delta scope and compares the current CDN/Master DB "
+                    "snapshots. Unselected Event/Unit candidates remain queued."
+                )
+            return (
+                f"SAVED DOWNLOAD RECIPE · {preset['name']}\n\n"
+                f"{preset.get('desc', '')}\n\n"
+                "Download Now restores the recorded filters, exclusions, content profile, "
+                "existing-file mode, and conversion choices, then previews exact targets for confirmation."
+            )
         status = getattr(self, "_preset_status_by_index", {}).get(
             int(row), "Not checked in this session."
         )
         return (
-            f"{preset['label']}\n"
-            f"CDN path (reference only): {preset['cdn']}\n\n"
-            f"{preset['desc']}\n\n"
+            f"{preset.get('label', 'Quick Target Preset')}\n"
+            f"CDN path (reference only): {preset.get('cdn', '')}\n\n"
+            f"{preset.get('desc', '')}\n\n"
             f"Verification status: {status}\n\n"
-            "Double-click or choose Verify & Apply to check the current TruthVersion. "
-            "Filters change only after live matching files are confirmed."
+            "Download Now verifies the current TruthVersion, previews exact manifest targets and "
+            "estimated size, then asks before downloading. Apply Filters prepares the selection for editing."
         )
 
     def _on_preset_double_click(self, event: Any) -> str | None:
-        """Double-click a preset to run the same live verification as the Apply button."""
+        """Double-click a preset to execute the instant, preview-confirmed path."""
         row = self.preset_tree.identify_row(event.y)
         if not row:
             return None
         self.preset_tree.selection_set(row)
         self._on_preset_selected()
-        self._apply_selected_quick_preset()
+        self._download_selected_preset()
         return "break"
 
     def _on_preset_selected(self, _event: Any = None) -> None:
-        """Show a compact status line; the full explanation is available on hover."""
+        """Show the selected recipe and enable only actions relevant to its type."""
         selection = self.preset_tree.selection()
         if not selection:
             return
-        preset = PRESETS[int(selection[0])]
-        if preset["manifest_filter"] == "__CUSTOM__":
-            self.preset_desc_var.set(
-                "Custom Filters is a manual-entry shortcut. Set the three filter fields "
-                "yourself; no automatic manifest matching is possible."
-            )
-            return
-        self.preset_desc_var.set(
-            f"Selected: {preset['label']} · Double-click or click Verify & Apply. "
-            "Hover for the full explanation."
+        index = int(selection[0])
+        entries = getattr(self, "_preset_entries", PRESETS)
+        preset = entries[index]
+        kind = preset.get("preset_type", "builtin")
+        is_delta_recipe = kind == "delta" or (
+            kind == "custom" and preset.get("preset_kind") == "delta"
         )
-
-    def _on_manual_filter_edit(self) -> None:
-        """Clear a stale preset highlight when its target filters are edited manually."""
-        self._validate_filters_live()
-        if getattr(self, "_applying_preset", False):
-            return
-        if getattr(self, "_exact_target_requires_all_content", False):
-            self._exact_target_requires_all_content = False
-            self._last_preview = None
-            self._last_preview_key = None
-            self._update_download_action_summary()
-        if not hasattr(self, "preset_tree"):
-            return
-        selected = self.preset_tree.selection()
-        if selected:
-            for item in selected:
-                try:
-                    preset_index = int(item)
-                except ValueError:
-                    continue
-                status_by_index = getattr(self, "_preset_status_by_index", None)
-                if status_by_index is not None:
-                    status_by_index[preset_index] = (
-                        "Manual filters modified after the last preset verification."
-                    )
-            self.preset_tree.selection_remove(*selected)
-            self.preset_desc_var.set(
-                "Manual filters are active. The preset selection was cleared because "
-                "the target filters were edited. Select and verify a preset to replace them."
+        if hasattr(self, "btn_delete_preset"):
+            self.btn_delete_preset.configure(
+                state="normal" if kind == "custom" else "disabled"
             )
+        if kind == "delta":
+            self.preset_desc_var.set(
+                "DELTA UPDATE · Compare actual CDN manifest content (added/hash/size changes) "
+                "and Master DB record changes. Select All, Event-linked or Unit-linked scope below, "
+                "then Download Now. The first run may create a baseline."
+            )
+            if hasattr(self, "btn_apply_preset"):
+                self.btn_apply_preset.configure(state="disabled")
+            if hasattr(self, "delta_scope_combo"):
+                self.delta_scope_combo.configure(state="readonly")
+            if hasattr(self, "delta_include_media_check"):
+                self.delta_include_media_check.configure(state="normal")
+        elif kind == "custom" and is_delta_recipe:
+            self.preset_desc_var.set(
+                f"SAVED DELTA RECIPE · {preset['name']} · Restores All/Event/Unit scope and media inclusion. "
+                "Download Now compares the current CDN and Master DB snapshots."
+            )
+            if hasattr(self, "btn_apply_preset"):
+                self.btn_apply_preset.configure(state="disabled")
+            if hasattr(self, "delta_scope_combo"):
+                self.delta_scope_combo.configure(state="readonly")
+            if hasattr(self, "delta_include_media_check"):
+                self.delta_include_media_check.configure(state="normal")
+        elif kind == "custom":
+            self.preset_desc_var.set(
+                f"SAVED RECIPE · {preset['name']} · Double-click or Download Now restores "
+                "the saved filters, exclusions, content profile, download mode and conversion options."
+            )
+            if hasattr(self, "btn_apply_preset"):
+                self.btn_apply_preset.configure(state="normal")
+            if hasattr(self, "delta_scope_combo"):
+                self.delta_scope_combo.configure(state="disabled")
+            if hasattr(self, "delta_include_media_check"):
+                self.delta_include_media_check.configure(state="disabled")
+        else:
+            self.preset_desc_var.set(
+                f"QUICK SHORTCUT · {preset['label']} · {preset.get('desc', '')} "
+                "Download Now verifies live matches, previews exact targets and asks before downloading. "
+                "Apply Filters prepares it for editing. Hover for details."
+            )
+            if hasattr(self, "btn_apply_preset"):
+                self.btn_apply_preset.configure(state="normal")
+            if hasattr(self, "delta_scope_combo"):
+                self.delta_scope_combo.configure(state="disabled")
+            if hasattr(self, "delta_include_media_check"):
+                self.delta_include_media_check.configure(state="disabled")
 
-    def _show_download_targets_tab(self) -> None:
-        """Navigate to the visible tab containing the active Download filters."""
-        self.notebook.select(0)
-        sections = getattr(self, "download_sections", None)
-        if sections is not None:
-            sections.select(0)
-
-    def _apply_selected_quick_preset(self) -> None:
-        """Resolve a selected shortcut against real files in the active CDN manifests."""
+    def _apply_selected_quick_preset(self, *, download_after_apply: bool = False) -> None:
+        """Resolve a built-in shortcut against live CDN manifests before applying filters."""
         selection = self.preset_tree.selection()
         if not selection:
             messagebox.showinfo(
@@ -4736,8 +5242,19 @@ class KyoukaAssetExplorerApp:
             )
             return
 
-        preset = dict(PRESETS[int(selection[0])])
-        if preset["manifest_filter"] == "__CUSTOM__":
+        preset_index = int(selection[0])
+        preset = dict(self._preset_entries[preset_index])
+        preset_type = preset.get("preset_type", "builtin")
+        if preset_type == "delta":
+            self.preset_desc_var.set(
+                "Delta Update compares version snapshots and cannot be represented as fixed filename filters. "
+                "Choose Download Now to run Delta Update."
+            )
+            return
+        if preset_type == "custom":
+            self._apply_saved_preset(preset)
+            return
+        if preset.get("manifest_filter") == "__CUSTOM__":
             self.preset_desc_var.set(
                 "Custom Filters selected. Enter Manifest Filter, AssetBundle Filter, "
                 "and File Filter manually; then use Preview Targets."
@@ -4745,7 +5262,7 @@ class KyoukaAssetExplorerApp:
             self._show_download_targets_tab()
             return
 
-        preset_index = int(selection[0])
+
         self._preset_status_by_index[preset_index] = (
             f"Checking TruthVersion {self.version_var.get()}..."
         )
@@ -4817,6 +5334,8 @@ class KyoukaAssetExplorerApp:
                 f"{len(resolution.manifest_names)} exact manifest(s) and "
                 f"{targets:,} matching target(s).",
             )
+            if download_after_apply:
+                self._start_preview(confirm_download=True)
 
         def _error(exc: Exception) -> None:
             self._preset_status_by_index[preset_index] = (
@@ -4838,6 +5357,554 @@ class KyoukaAssetExplorerApp:
             )
 
         self._run_in_background(_task, on_done=_done, on_error=_error)
+
+
+    def _download_selected_preset(self) -> None:
+        """Run a saved/built-in shortcut through verification, preview, and confirmation."""
+        selection = self.preset_tree.selection()
+        if not selection:
+            messagebox.showinfo("Select a Preset", "Select Delta Update or a Quick Target Preset first.")
+            return
+        entries = getattr(self, "_preset_entries", PRESETS)
+        preset = entries[int(selection[0])]
+        kind = preset.get("preset_type", "builtin")
+        if kind == "delta":
+            self._start_delta_update()
+        elif kind == "custom":
+            self._apply_saved_preset(preset)
+            if preset.get("preset_kind") == "delta":
+                self._start_delta_update()
+            else:
+                self._start_preview(confirm_download=True)
+        else:
+            self._apply_selected_quick_preset(download_after_apply=True)
+
+    def _apply_saved_preset(self, preset: dict[str, Any]) -> None:
+        """Restore all user-recorded filters and download/conversion decisions."""
+        self._applying_preset = True
+        try:
+            self.manifest_filter_var.set(str(preset.get("manifest_filter", "") or ""))
+            self.bundle_filter_var.set(str(preset.get("assetbundle_filter", "") or ""))
+            self.file_filter_var.set(str(preset.get("file_filter", "") or ""))
+            self.except_filter_var.set(str(preset.get("except_filter", "") or ""))
+            self.literal_search_var.set(bool(preset.get("literal", False)))
+            profile = str(preset.get("asset_content_profile", BundleContentProfile.ALL.value))
+            if profile not in BundleContentProfile.choices():
+                profile = BundleContentProfile.ALL.value
+            self.asset_content_profile_var.set(BundleContentProfile.label(profile))
+            self.skip_unindexed_content_var.set(
+                bool(preset.get("skip_unindexed_content_bundles", False))
+            )
+            self.delta_scope_var.set({
+                "all": "All new / changed",
+                "event": "Event-linked only",
+                "unit": "Unit-linked only",
+            }.get(str(preset.get("delta_scope", "all")), "All new / changed"))
+            self.delta_include_media_var.set(bool(preset.get("delta_include_media", False)))
+            for mode_label in self.quick_mode_combo.cget("values"):
+                if str(mode_label).split(" ", 1)[0] == str(preset.get("download_mode", "skip")):
+                    self.quick_mode_combo.set(mode_label)
+                    break
+            self.quick_enable_conv_var.set(bool(preset.get("enable_convert", False)))
+            self.quick_conv_img.set(bool(preset.get("convert_images", True)))
+            self.quick_conv_text.set(bool(preset.get("convert_text", True)))
+            self.quick_conv_story.set(bool(preset.get("convert_storydata", True)))
+            self.quick_conv_spine.set(bool(preset.get("convert_spine", False)))
+            self.quick_conv_audio.set(bool(preset.get("convert_audio", False)))
+            self.quick_conv_video.set(bool(preset.get("convert_video", False)))
+            self._exact_target_requires_all_content = False
+        finally:
+            self._applying_preset = False
+
+        self._on_asset_content_profile_changed()
+        self._on_quick_mode_changed()
+        self._on_quick_conv_toggled()
+        self._validate_filters_live()
+        self._last_preview = None
+        self._last_preview_key = None
+        self._update_download_action_summary()
+        self._show_download_targets_tab()
+        self.preset_desc_var.set(
+            f"SAVED RECIPE APPLIED · {preset['name']} · The recorded filters and handling/conversion choices are active."
+        )
+        self.stage_var.set(f"Saved preset '{preset['name']}' applied. Preview or choose Download Now.")
+        self._append_log("success", f"Restored saved user preset: {preset['name']}.")
+
+    def _save_current_preset(self) -> None:
+        """Save the complete current download recipe, not just its visible filter strings."""
+        name = simpledialog.askstring(
+            "Save Download Preset",
+            "Name this download recipe (for example: Event text translation):",
+            parent=self.root,
+        )
+        if name is None:
+            return
+        profile = self.asset_content_profile_options.get(
+            self.asset_content_profile_var.get(),
+            self.settings.asset_content_profile,
+        )
+        recipe = {
+            "manifest_filter": self.manifest_filter_var.get().strip(),
+            "assetbundle_filter": self.bundle_filter_var.get().strip(),
+            "file_filter": self.file_filter_var.get().strip(),
+            "except_filter": self.except_filter_var.get().strip(),
+            "literal": bool(self.literal_search_var.get()),
+            "asset_content_profile": profile,
+            "skip_unindexed_content_bundles": bool(self.skip_unindexed_content_var.get()),
+            "download_mode": self.quick_mode_combo.get().split(" ", 1)[0].strip() or self.settings.mode.value,
+            "enable_convert": bool(self.quick_enable_conv_var.get()),
+            "convert_images": bool(self.quick_conv_img.get()),
+            "convert_text": bool(self.quick_conv_text.get()),
+            "convert_storydata": bool(self.quick_conv_story.get()),
+            "convert_spine": bool(self.quick_conv_spine.get()),
+            "convert_audio": bool(self.quick_conv_audio.get()),
+            "convert_video": bool(self.quick_conv_video.get()),
+            "preset_kind": (
+                "delta"
+                if self.preset_tree.selection()
+                and (
+                    self._preset_entries[int(self.preset_tree.selection()[0])].get("preset_type") == "delta"
+                    or self._preset_entries[int(self.preset_tree.selection()[0])].get("preset_kind") == "delta"
+                )
+                else "download"
+            ),
+            "delta_scope": {
+                "All new / changed": "all",
+                "Event-linked only": "event",
+                "Unit-linked only": "unit",
+            }.get(self.delta_scope_var.get(), "all"),
+            "delta_include_media": bool(self.delta_include_media_var.get()),
+            "desc": "User-recorded recipe for filters, content selection, existing-file handling, and conversion.",
+        }
+        try:
+            saved = save_user_preset(name, recipe)
+        except (OSError, TypeError, ValueError) as exc:
+            messagebox.showerror("Unable to Save Preset", str(exc))
+            return
+        self._refresh_preset_entries()
+        for index, item in enumerate(self._preset_entries):
+            if item.get("id") == saved["id"]:
+                self.preset_tree.selection_set(str(index))
+                self.preset_tree.see(str(index))
+                break
+        self._on_preset_selected()
+        self._append_log("success", f"Saved user preset '{saved['name']}'.")
+        messagebox.showinfo(
+            "Preset Saved",
+            f"'{saved['name']}' was saved with its filters, content profile, download mode, and conversion choices.",
+        )
+
+    def _delete_selected_preset(self) -> None:
+        selection = self.preset_tree.selection()
+        if not selection:
+            return
+        preset = self._preset_entries[int(selection[0])]
+        if preset.get("preset_type") != "custom":
+            messagebox.showinfo(
+                "Built-in Preset",
+                "Built-in shortcuts and Delta Update cannot be deleted. Only user-saved recipes can be removed.",
+            )
+            return
+        if not messagebox.askyesno(
+            "Delete Saved Preset",
+            f"Delete the saved recipe '{preset['name']}'?",
+            parent=self.root,
+        ):
+            return
+        try:
+            deleted = delete_user_preset(str(preset["id"]))
+        except OSError as exc:
+            messagebox.showerror("Unable to Delete Preset", str(exc))
+            return
+        if deleted:
+            self._refresh_preset_entries()
+            self.btn_delete_preset.configure(state="disabled")
+            self.preset_desc_var.set("Saved preset deleted. Your active Download filters were not changed.")
+            self._append_log("info", f"Deleted saved user preset '{preset['name']}'.")
+        else:
+            messagebox.showwarning("Preset Not Found", "The saved recipe no longer exists.")
+
+    @staticmethod
+    def _merge_download_summaries(
+        first: DatamineSummary,
+        second: DatamineSummary,
+    ) -> DatamineSummary:
+        for name in (
+            "total_targets",
+            "downloaded",
+            "skipped",
+            "failed_downloads",
+            "converted",
+            "skipped_convert",
+            "failed_converts",
+            "excluded_targets",
+            "content_filtered_bundles",
+            "content_indexed_bundles",
+            "content_scan_failures",
+            "unknown_content_skipped",
+            "asset_inventory_indexed_bundles",
+            "asset_inventory_indexed_objects",
+            "asset_inventory_failures",
+        ):
+            setattr(first, name, int(getattr(first, name)) + int(getattr(second, name)))
+        first.errors.extend(second.errors)
+        first.cancelled = first.cancelled or second.cancelled
+        return first
+
+    def _start_delta_update(self) -> None:
+        """Compare CDN/Master DB state, present typed candidate scope, and download in one flow."""
+        try:
+            requested_scope = self.delta_scope_var.get()
+            scope = {
+                "All new / changed": "all",
+                "Event-linked only": "event",
+                "Unit-linked only": "unit",
+            }[requested_scope]
+        except (KeyError, AttributeError):
+            scope = "all"
+        include_media = bool(self.delta_include_media_var.get())
+        output_dir = self.settings.resolve_output_dir()
+
+        self.preset_desc_var.set(
+            f"Scanning current CDN TruthVersion {self.version_var.get()} and comparing its manifest entries and Master DB records..."
+        )
+        self.stage_var.set("Delta Update: comparing CDN and Master DB snapshots...")
+
+        def _task(
+            callbacks: DatamineCallbacks,
+            cancel: threading.Event,
+        ) -> tuple[Any, list[ManifestTarget], dict[str, Any]]:
+            master_db: Path | None = None
+            previous_db: Path | None = None
+            callbacks.on_stage("Checking and updating the latest validated Master DB...")
+            try:
+                Dataminer.reset_database_cache()
+                master_db = DatabaseUpdater(MASTER_DB_PATH).ensure_latest(
+                    on_log=callbacks.on_log,
+                    legacy_candidates=(
+                        output_dir / "master.db",
+                        Path.cwd() / "master.db",
+                        *bundled_database_candidates(),
+                    ),
+                    cancel_event=cancel,
+                )
+                Dataminer.reset_database_cache()
+                previous_db = master_db.with_name(master_db.name + ".bak")
+                callbacks.on_log(
+                    "success",
+                    f"[DELTA] Master DB is ready: {master_db.name}. "
+                    "The updater's previous validated snapshot will be used as the comparison baseline when available.",
+                )
+            except DatabaseUpdateCancelledError:
+                Dataminer.reset_database_cache()
+                raise
+            except Exception as exc:
+                Dataminer.reset_database_cache()
+                validation = DatabaseUpdater.validate_database_file(MASTER_DB_PATH)
+                if validation.valid:
+                    master_db = MASTER_DB_PATH
+                    previous_db = master_db.with_name(master_db.name + ".bak")
+                    callbacks.on_log(
+                        "warn",
+                        "[DELTA] Could not check/update the Master DB source; "
+                        f"using the validated local database instead: {type(exc).__name__}: {exc}",
+                    )
+                else:
+                    master_db = None
+                    previous_db = None
+                    callbacks.on_log(
+                        "warn",
+                        "[DELTA] No validated Master DB is available. This run will compare CDN manifests only: "
+                        f"{type(exc).__name__}: {exc}",
+                    )
+
+            if cancel.is_set():
+                raise RuntimeError("Delta Update cancelled.")
+            dm = self._get_dataminer(callbacks, cancel)
+            callbacks.on_stage(f"Loading current TruthVersion {dm.version} CDN manifests...")
+            manifest_downloader = RobustDownloader(
+                self.settings, cancel_event=cancel, on_log=callbacks.on_log
+            )
+            try:
+                current_manifests = dm.get_manifests(
+                    "",
+                    downloader=manifest_downloader,
+                    mode=DownloadMode.SKIP,
+                    base_dir=output_dir,
+                )
+                if cancel.is_set():
+                    raise RuntimeError("Delta Update cancelled.")
+                current_targets = build_manifest_targets(current_manifests)
+            finally:
+                manifest_downloader.close()
+
+            baseline_targets = None
+            baseline_version = None
+            state_path = output_dir / ".kyouka_delta_state.json"
+            state_exists = state_path.is_file()
+            cached_versions = (
+                discover_cached_manifest_versions(output_dir, dm.version)
+                if not state_exists
+                else []
+            )
+            for candidate_version in cached_versions:
+                if cancel.is_set():
+                    raise RuntimeError("Delta Update cancelled.")
+                callbacks.on_stage(
+                    f"Checking cached previous manifest snapshot {candidate_version}..."
+                )
+                candidate = _load_cached_manifest_snapshot(
+                    candidate_version,
+                    output_dir,
+                    on_log=callbacks.on_log,
+                    cancel_event=cancel,
+                )
+                if candidate is not None:
+                    baseline_targets = candidate
+                    baseline_version = candidate_version
+                    break
+
+            if cancel.is_set():
+                raise RuntimeError("Delta Update cancelled.")
+            callbacks.on_stage("Comparing CDN path/hash/size and changed Master DB records...")
+            plan = prepare_delta_plan(
+                output_dir=output_dir,
+                current_truth_version=dm.version,
+                current_targets=current_targets,
+                master_db_path=master_db if master_db is not None and master_db.is_file() else None,
+                previous_master_db_path=previous_db if previous_db is not None and previous_db.is_file() else None,
+                baseline_truth_version=baseline_version,
+                baseline_targets=baseline_targets,
+            )
+            selected = plan.select(scope, include_media=include_media)
+            db_translation_path = None
+            db_translation_entries = 0
+            db_translation_pending = len(plan.pending_master_translation_items)
+            if (
+                plan.master_snapshot_available
+                and master_db is not None
+                and master_db.is_file()
+                and plan.pending_master_translation_items
+            ):
+                db_translation_entries, db_translation_path = export_changed_master_translation_entries(
+                    master_db,
+                    plan.pending_master_translation_items,
+                    output_dir / "translation" / f"master_db_delta_{dm.version}.json",
+                )
+                if db_translation_path is not None:
+                    try:
+                        resolved_db_rows = resolve_master_translation_records(
+                            plan,
+                            plan.pending_master_translation_items,
+                            successful=True,
+                        )
+                        db_translation_pending = max(0, db_translation_pending - resolved_db_rows)
+                        callbacks.on_log(
+                            "success",
+                            f"[DELTA] Master DB translation export saved; resolved {resolved_db_rows:,} pending row(s).",
+                        )
+                    except OSError as exc:
+                        callbacks.on_log(
+                            "warn",
+                            "[DELTA] Translation JSON was saved but the pending-row state could not "
+                            f"be updated: {type(exc).__name__}: {exc}. Rows will be checked again.",
+                        )
+                else:
+                    callbacks.on_log(
+                        "warn",
+                        "[DELTA] Could not save the Master DB translation export. "
+                        "Changed DB rows remain in the persistent Delta queue.",
+                    )
+            totals = {
+                "scope": scope,
+                "include_media": include_media,
+                "scope_label": requested_scope,
+                "estimated_bytes": sum(item.size for item in selected),
+                "current_target_count": len(current_targets),
+                "baseline_available": baseline_targets is not None,
+                "master_snapshot_available": plan.master_snapshot_available,
+                "cached_versions": cached_versions,
+                "db_translation_entries": db_translation_entries,
+                "db_translation_pending": db_translation_pending,
+                "db_translation_path": str(db_translation_path) if db_translation_path else "",
+            }
+            return plan, selected, totals
+
+        def _done(result: tuple[Any, list[ManifestTarget], dict[str, Any]]) -> None:
+            plan, selected, totals = result
+            estimated = _format_bytes(totals["estimated_bytes"])
+            breakdown = (
+                f"Added: {plan.added_count:,}\n"
+                f"Changed hash/size: {plan.changed_count:,}\n"
+                f"Changed/new Master DB records: {plan.changed_master_records:,}\n"
+                f"Pending Unit candidates: {plan.unit_candidate_count:,}\n"
+                f"Pending Event candidates: {plan.event_candidate_count:,}\n"
+                f"Targets selected ({totals['scope_label']}): {len(selected):,}\n"
+                f"Estimated download: {estimated}"
+            )
+            db_translation_note = (
+                f"\nMaster DB translation entries added or updated: {totals['db_translation_entries']:,}"
+                + (f"\nTranslation export: {totals['db_translation_path']}" if totals["db_translation_path"] else "")
+                + (
+                    f"\nWARNING: {totals['db_translation_pending']:,} changed Master DB row(s) remain queued; "
+                    "the export file could not be confirmed as saved."
+                    if totals["db_translation_pending"]
+                    else ""
+                )
+            )
+            master_coverage_note = (
+                "\n\nWARNING: Master DB snapshot is incomplete for table(s): "
+                + ", ".join(plan.master_snapshot_truncated_tables)
+                + f". Only the first {250_000:,} rows per table were scanned. "
+                "Changes outside that sample may not appear in this Delta result."
+                if plan.master_snapshot_truncated_tables
+                else ""
+            )
+            if not totals["master_snapshot_available"]:
+                master_coverage_note += (
+                    "\n\nMaster DB is unavailable or could not be inspected. "
+                    "This run can compare CDN manifests only; no Master DB row delta or "
+                    "Master DB translation export was produced."
+                )
+            if plan.baseline_initialized and not totals["baseline_available"]:
+                baseline_note = (
+                    "\n\nNo complete previous CDN manifest snapshot was available. "
+                    "The current snapshot has been saved as a baseline; CDN additions/changes "
+                    "cannot be proven until a later TruthVersion is compared. A previous Master DB "
+                    "backup, when available, can still contribute typed Unit/Event candidates."
+                )
+            else:
+                baseline_note = (
+                    f"\n\nCDN baseline: TruthVersion {plan.baseline_truth_version or 'saved local state'}."
+                )
+            if plan.master_baseline_initialized:
+                master_baseline_note = (
+                    "\nNo previous Master DB snapshot/backup was available. The current Master DB "
+                    "has been saved as a baseline; database-row changes can be detected after the next Master DB update."
+                )
+            else:
+                master_baseline_note = ""
+            baseline_note += master_baseline_note
+            evidence_note = (
+                "\n\nUnit/Event tags are candidates derived from changed typed Master DB IDs "
+                "found as exact numeric tokens in CDN path/name fields. They are not semantic proof; "
+                "targets without sufficient linkage remain available in All new / changed."
+            )
+            self.preset_desc_var.set(
+                f"DELTA READY · {len(selected):,} selected target(s) · {estimated}. "
+                "Review the breakdown and confirm to download."
+            )
+            self.stage_var.set(
+                f"Delta Update ready: {len(selected):,} target(s), estimated {estimated}."
+            )
+            self._append_log(
+                "info",
+                f"[DELTA] TruthVersion {plan.current_truth_version}; "
+                f"added={plan.added_count}, changed={plan.changed_count}, "
+                f"Master DB changed records={plan.changed_master_records}, "
+                f"DB translation entries={totals['db_translation_entries']}, selected={len(selected)}.",
+            )
+            if not selected:
+                messagebox.showinfo(
+                    "Delta Update",
+                    breakdown + db_translation_note + master_coverage_note + baseline_note
+                    + "\n\nNo targets match the selected scope. Unselected Event/Unit candidates remain pending in the delta state.",
+                    parent=self.root,
+                )
+                return
+            if not messagebox.askyesno(
+                "Confirm Delta Update",
+                breakdown
+                + db_translation_note
+                + master_coverage_note
+                + baseline_note
+                + evidence_note
+                + "\n\nDownload these targets now?",
+                parent=self.root,
+            ):
+                self._append_log(
+                    "info",
+                    "[DELTA] Download was not started. Pending targets remain recorded for the next run.",
+                )
+                return
+            self._download_delta_selection(plan, selected, callbacks=None)
+
+        self._run_in_background(_task, on_done=_done)
+
+    def _download_delta_selection(
+        self,
+        plan: Any,
+        selected: list[ManifestTarget],
+        *,
+        callbacks: DatamineCallbacks | None = None,
+    ) -> None:
+        """Download new/changed CDN targets authoritatively and reuse unchanged Master DB candidates."""
+        if not selected:
+            return
+        run_settings = replace(
+            self.settings,
+            enable_convert=True,
+            asset_content_profile=BundleContentProfile.TEXT_STORY.value,
+            skip_unindexed_content_bundles=False,
+            convert_images=False,
+            convert_text=True,
+            convert_storydata=True,
+            convert_spine=False,
+            convert_audio=False,
+            convert_video=False,
+        )
+        refresh_targets = [
+            item for item in selected if item.reason in {"added", "changed"}
+        ]
+        other = [
+            item for item in selected if item.reason not in {"added", "changed"}
+        ]
+
+        def _task(cb: DatamineCallbacks, cancel: threading.Event) -> DatamineSummary:
+            dm = self._get_dataminer(cb, cancel)
+            aggregate = DatamineSummary()
+            if other and not cancel.is_set():
+                other_settings = replace(run_settings, download_mode=DownloadMode.SKIP.value)
+                part = dm.download_cdn_assets(
+                    [item.to_metadata_match() for item in other],
+                    settings=other_settings,
+                    callbacks=cb,
+                    cancel_event=cancel,
+                )
+                self._merge_download_summaries(aggregate, part)
+            if refresh_targets and not cancel.is_set():
+                changed_settings = replace(
+                    run_settings,
+                    download_mode=DownloadMode.REDOWNLOAD.value,
+                )
+                part = dm.download_cdn_assets(
+                    [item.to_metadata_match() for item in refresh_targets],
+                    settings=changed_settings,
+                    callbacks=cb,
+                    cancel_event=cancel,
+                )
+                self._merge_download_summaries(aggregate, part)
+            if (
+                not cancel.is_set()
+                and not aggregate.cancelled
+                and aggregate.failed_downloads == 0
+                and aggregate.failed_converts == 0
+                and aggregate.content_scan_failures == 0
+                and aggregate.asset_inventory_failures == 0
+            ):
+                removed = resolve_delta_targets(plan, selected, successful=True)
+                cb.on_log(
+                    "success",
+                    f"[DELTA] Download stage completed; resolved {removed:,} queued Delta target(s).",
+                )
+            else:
+                cb.on_log(
+                    "warn",
+                    "[DELTA] One or more downloads did not complete. Pending targets were retained.",
+                )
+            return aggregate
+
+        self._run_in_background(_task, on_done=self._on_pipeline_finished)
 
     def _handle_preset_no_match(
         self,
@@ -5221,7 +6288,7 @@ class KyoukaAssetExplorerApp:
 
         _insert_batch()
 
-    def _start_preview(self) -> None:
+    def _start_preview(self, *, confirm_download: bool = False) -> None:
         if not self._validate_filters_live():
             messagebox.showwarning("Invalid Filter", self.filter_status_label.cget("text"))
             return
@@ -5275,6 +6342,27 @@ class KyoukaAssetExplorerApp:
                 "info",
                 f"Preview: {preview.total_files} matching files, {preview.excluded_targets} excluded, estimated size {_format_bytes(preview.total_bytes)}.",
             )
+            if confirm_download:
+                if preview.total_files <= 0:
+                    messagebox.showinfo(
+                        "No Download Targets",
+                        "The selected preset matched no downloadable files for the current TruthVersion. Nothing was downloaded.",
+                        parent=self.root,
+                    )
+                elif messagebox.askyesno(
+                    "Confirm Quick Download",
+                    f"Verified targets: {preview.total_files:,}\\n"
+                    f"AssetBundles: {len(preview.bundles):,}\\n"
+                    f"Audio: {len(preview.sounds):,}\\n"
+                    f"Video: {len(preview.movies):,}\\n"
+                    f"Excluded: {preview.excluded_targets:,}\\n"
+                    f"Estimated download: {_format_bytes(preview.total_bytes)}\\n\\n"
+                    "Start downloading these verified targets now?",
+                    parent=self.root,
+                ):
+                    self._start_download()
+                else:
+                    self.stage_var.set("Quick download cancelled. Preview remains available.")
 
         def _error(exc: Exception) -> None:
             self.preview_summary_var.set(
@@ -5412,6 +6500,7 @@ class KyoukaAssetExplorerApp:
         def _done(files: list[Any]) -> None:
             self.stage_var.set(f"Contents of {manifest.name}: {len(files)} files.")
             win = tk.Toplevel(self.root)
+            win.after_idle(lambda window=win: self._install_control_tooltips(window))
             win.title(f"Manifest Contents: {manifest.name} ({len(files)} files)")
             win.geometry("1000x520")
             win.minsize(780, 420)

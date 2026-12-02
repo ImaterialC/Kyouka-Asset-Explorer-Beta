@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 import tempfile
@@ -10,10 +11,21 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from src.asset_bundle import AssetBundle
-from src.config import RuntimeSettings
-from src.dataminer import DatamineCallbacks, DatamineSummary, Dataminer
+from src.config import Config, RuntimeSettings, available_cpu_count
+from src.dataminer import (
+    DatamineCallbacks,
+    DatamineSummary,
+    Dataminer,
+    _conversion_worker_count,
+    _iter_worker_results,
+)
 from src.files.movie_file import MovieFile
 from src.files.sound_file import SoundFile
+
+
+def _worker_process_id(payload: int) -> tuple[int, int]:
+    time.sleep(0.18)
+    return os.getpid(), payload
 
 
 class _FakeDownloader:
@@ -29,6 +41,36 @@ class _FakeDownloader:
 
 
 class DownloadParallelismTests(unittest.TestCase):
+    def test_process_pool_uses_multiple_worker_processes_when_enabled(self) -> None:
+        if available_cpu_count() < 2:
+            self.skipTest("This runner exposes only one CPU to the process.")
+        original = Config.disable_multiprocessing
+        try:
+            Config.disable_multiprocessing = False
+            results = list(
+                _iter_worker_results(
+                    _worker_process_id,
+                    list(range(8)),
+                    max_workers=min(4, available_cpu_count()),
+                )
+            )
+        finally:
+            Config.disable_multiprocessing = original
+
+        process_ids = {result[0] for _index, result, error in results if error is None}
+        self.assertEqual(len(results), 8)
+        self.assertGreaterEqual(len(process_ids), 2)
+
+    def test_conversion_worker_count_respects_cpu_affinity_and_task_count(self) -> None:
+        settings = RuntimeSettings(max_convert_workers=8)
+        with patch("src.dataminer.available_cpu_count", return_value=4):
+            self.assertEqual(_conversion_worker_count(settings, 20), 4)
+            self.assertEqual(_conversion_worker_count(settings, 2), 2)
+
+    def test_conversion_worker_count_respects_global_multiprocessing_disable(self) -> None:
+        settings = RuntimeSettings(max_convert_workers=8)
+        with patch.object(Config, "disable_multiprocessing", True):
+            self.assertEqual(_conversion_worker_count(settings, 20), 1)
     def test_pipeline_runs_multiple_downloads_at_the_same_time(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)

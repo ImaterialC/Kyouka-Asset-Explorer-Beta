@@ -102,9 +102,10 @@ def build_translation_entry(
     context: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Create a stable, translation-ready entry with source provenance."""
-    identity = "|".join(
-        (source_table, record_key, field_path, source_text)
-    )
+    # Identity follows the source location, not its mutable text. When a
+    # source string changes, the existing translation entry can then be updated
+    # in place while preserving translator work and recording the previous text.
+    identity = "|".join((source_table, record_key, field_path))
     entry_id = hashlib.sha256(identity.encode("utf-8")).hexdigest()
     return {
         "entry_id": entry_id,
