@@ -956,7 +956,7 @@ def prepare_delta_plan(
             }
             for key, record in tracked_master.items()
             if set(record.identifiers) - matched_master_ids.get(key, set())
-        ][-2000:]
+        ]
 
         pending: dict[tuple[str, str, str], ManifestTarget] = {}
         for item in state.get("pending_targets", []):
