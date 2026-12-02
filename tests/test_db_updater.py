@@ -388,6 +388,54 @@ class DatabaseUpdaterTests(unittest.TestCase):
             self.assertEqual(metadata["size_bytes"], len(database_bytes))
             self.assertTrue(metadata["sha256"])
 
+    def test_master_db_download_aborts_before_writing_past_declared_size(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source_path = root / "source.db"
+            create_full_master_db(source_path)
+            database_bytes = source_path.read_bytes()
+            destination = root / "app" / "master.db"
+            destination.parent.mkdir(parents=True)
+            create_full_master_db(destination)
+            original_bytes = destination.read_bytes()
+
+            cases = (
+                ("HEAD size", 32, len(database_bytes)),
+                ("GET Content-Length", 0, 32),
+            )
+            for label, remote_size, response_size in cases:
+                with self.subTest(declared_size_from=label):
+                    headers = {
+                        "Content-Disposition": (
+                            'attachment; filename="PriconneMasterDatabase_10071800.db"'
+                        ),
+                        "Content-Length": str(response_size),
+                    }
+                    updater = DatabaseUpdater(destination)
+                    response = FakeResponse(headers, database_bytes)
+                    remote = RemoteDatabaseInfo(
+                        url=updater.remote_url,
+                        filename="PriconneMasterDatabase_10071800.db",
+                        version="10071800",
+                        size_bytes=remote_size,
+                    )
+
+                    with patch(
+                        "src.db_updater._open_https_url",
+                        return_value=response,
+                    ):
+                        with self.assertRaisesRegex(
+                            DatabaseUpdateError,
+                            "exceeded declared size",
+                        ):
+                            updater.download_and_install(remote=remote)
+
+                    self.assertEqual(destination.read_bytes(), original_bytes)
+                    self.assertFalse(
+                        destination.with_name("master.db.downloading").exists()
+                    )
+                    self.assertFalse(destination.with_name("master.db.bak").exists())
+
     def test_cancelled_master_database_download_removes_partial_file(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
