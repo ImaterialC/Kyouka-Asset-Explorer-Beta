@@ -23,7 +23,7 @@
   - #52 `fb4fe30e314d73ef4c2113fba6095468fbd9264d`
   - #53 `6741974d0ea80956fff8507e2024b492b58de585`
   - #54 `bf1dfba82bc961ab239039edd7e46e231b45ef96`
-- PR #55: `fix/lazy-unity-object-metadata`, head `fff4acd7c0c19fb1d23c003b5ae4c3699115edd9`, base PR #40 head `8c49083b31ae1d270cf98d3f64895bbbbb4d80ed`; Draft, no version reserved. It inherits PR #40's candidate source version; do not add another patch number until #55 is selected as the next merge candidate.
+- PR #55: `fix/lazy-unity-object-metadata`, base PR #40 head `8c49083b31ae1d270cf98d3f64895bbbbb4d80ed`; Draft, no version reserved. The code correction for its lazy-path safety test is commit `0e3ea6633212f8b3f9e1b57ca84baef6aa88b3cc`. Re-query its live head before any promotion; it inherits PR #40's candidate source version.
 
 ### PR #55 CI failure and correction
 
@@ -43,6 +43,16 @@
 - Tests cover base 255/256 and combined base+class+unit 255/256. They are synthetic layout fixtures; no real game CYSP sample was available.
 - No exact-head Actions workflow run has surfaced yet. The quality workflow's pull_request trigger is scoped to base branch `main`; because #56 is intentionally stacked on #45, wait until #45 is merged/retarget #56 to main before relying on pull_request CI. Check push Actions as well.
 - Before merge, validate a real CYSP set and open the generated .skel with the target game/runtime. Do not replace this game-specific field with a generic Spine varint without sample evidence.
+
+### PR #56 — Harden CYSP animation count parsing and bounds
+
+- PR: https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/56
+- Branch `fix/spine-animation-count-overflow`, verified head `e7e2d1851cbdce7daf6bfc7aae7bc82b99c8a7f2`; base PR #45 branch `fix/spine-base-cache-scope`, base head `94c0f637e3f7bc833d7cef969176cde4534d9405`. Draft, mergeable, and three commits ahead of its base at last compare.
+- Evidence: the [Princess Connect CYSP-to-Skel Q&A, Section 05](https://github.com/IZH318/Priconne_cysp_To_skel/blob/main/Priconne%20cysp%20To%20skel%20QNA.md) documents a one-byte 0–255 animation allocation limit and warns that groups above 255 fail, while noting that exact behavior beyond the boundary was not fully characterized.
+- Both former `& 0xFF` write sites are replaced with checked encoding. The count reader now rejects truncated varints, a continuation bit on byte five, 32-bit overflow, and decoded negative counts; malformed file-level errors identify the .cysp filename.
+- Nine new test methods/coverage paths in `tests/test_cysp2skel.py` cover 255/256 base and combined counts plus malformed headers. These are synthetic fixtures, not actual client assets.
+- No exact-head Actions run has surfaced for `e7e2d185`. The quality workflow's pull_request trigger is scoped to base `main`; #56 is intentionally stacked on #45. Check again after PR #45 is merged and #56 is synchronized to main. The push query was empty at last inspection as well.
+- Manual acceptance still requires a representative real CYSP set and opening the generated .skel in the target viewer/runtime. No patch version is reserved while Draft.
 
 ### Patch-version policy
 
