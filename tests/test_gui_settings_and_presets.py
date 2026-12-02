@@ -1122,5 +1122,41 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
             self.assertEqual(KyoukaAssetExplorerApp._cdn_path_filter_value(apply_app), "a/")
 
 
+    def test_failed_queue_refresh_reports_recovery_error_without_crashing(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app.failed_tree = Mock()
+        app.failed_tree.get_children.return_value = ("old-row",)
+        app.failed_count_var = FakeValue("")
+        app._append_log = Mock()
+        error = RuntimeError("Failed-task queue is unreadable; refusing to overwrite")
+
+        with patch("src.gui.Dataminer.load_failed_records", side_effect=error):
+            KyoukaAssetExplorerApp._refresh_failed_table(app)
+
+        app.failed_tree.delete.assert_called_once_with("old-row")
+        app.failed_tree.insert.assert_not_called()
+        self.assertIn("recovery", app.failed_count_var.get().casefold())
+        app._append_log.assert_called_once()
+        self.assertEqual(app._append_log.call_args.args[0], "error")
+
+    def test_retry_button_reports_corrupt_queue_and_does_not_start_worker(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app._append_log = Mock()
+        app._run_in_background = Mock()
+        error = RuntimeError("Failed-task queue is unreadable; refusing to overwrite")
+
+        with (
+            patch("src.gui.Dataminer.load_failed_records", side_effect=error),
+            patch("src.gui.messagebox.showerror") as showerror,
+            patch("src.gui.messagebox.showinfo") as showinfo,
+        ):
+            KyoukaAssetExplorerApp._start_retry_failed(app)
+
+        showerror.assert_called_once()
+        showinfo.assert_not_called()
+        app._append_log.assert_called_once()
+        app._run_in_background.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
