@@ -1054,7 +1054,7 @@ The former GUI kept a large Activity/Log dock beneath the main notebook. Its tex
 - Windows visual acceptance is required at normal, narrow, and maximized sizes. Confirm header alignment, compact Open Folder height, adaptive scrollbar show/hide, preset readability, and that Download Options are not clipped.
 - PR #38 was merged into main at commit 70476bd on 2026-12-02. Main now reports application 1.0.19. This section records the merged implementation; do not reuse the earlier pre-merge status statement.
 
-## 27. Manifest handoff, Delta target review, and beginner Help follow-up (PR #39 candidate; not merged)
+## 27. Manifest handoff, Delta target review, and beginner Help follow-up (PR #39 merged in 1.0.20)
 
 **Candidate branch:** `fix/manifest-delta-help-ux`  
 **Base:** main after PR #38 merge, commit `70476bd`  
@@ -1093,7 +1093,7 @@ The former GUI kept a large Activity/Log dock beneath the main notebook. Its tex
 - Manual Windows GUI acceptance remains required for all three manifest types, exact target handoff, large-manifest paging/search, Delta review paging/selection/cancellation, and Help layout.
 - Merge status: PR #39 merged as application version **1.0.20** at `6dbc298acee77b8fc0b3b03d3ca80d512ac05fc4`. Its manifest handoff, Delta review, and Help changes are part of current main.
 
-## 28. Reliability, original-path, and output-containment audit (PR #40 candidate; stacked on PR #39)
+## 28. Reliability, original-path, and output-containment audit (PR #40 merged in 1.0.21)
 
 **Audit branch:** `audit/reliability-path-safety`  
 **Base branch:** `fix/manifest-delta-help-ux` (PR #39 candidate)  
