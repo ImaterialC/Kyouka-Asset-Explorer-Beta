@@ -150,6 +150,7 @@ class DeltaPlan:
     changed_master_items: list[ChangedMasterRecord] = field(default_factory=list)
     master_snapshot_truncated_tables: list[str] = field(default_factory=list)
     master_baseline_initialized: bool = False
+    master_snapshot_available: bool = False
     pending_targets: list[ManifestTarget] = field(default_factory=list)
     unit_candidate_count: int = 0
     event_candidate_count: int = 0
@@ -487,8 +488,12 @@ def export_changed_master_translation_entries(
         for item in existing_entries
         if item.get("entry_id")
     }
+    new_entries = 0
     for item in entries:
-        merged.setdefault(str(item["entry_id"]), item)
+        entry_id = str(item["entry_id"])
+        if entry_id not in merged:
+            merged[entry_id] = item
+            new_entries += 1
     all_entries = list(merged.values())
     output_path.parent.mkdir(parents=True, exist_ok=True)
     temporary = output_path.with_name(output_path.name + ".tmp")
@@ -498,7 +503,7 @@ def export_changed_master_translation_entries(
                 {
                     "schema_version": 1,
                     "source": "Master DB delta",
-                    "new_entries_this_scan": len(entries),
+                    "new_entries_this_scan": new_entries,
                     "entry_count": len(all_entries),
                     "entries": all_entries,
                 },
@@ -510,7 +515,7 @@ def export_changed_master_translation_entries(
         temporary.replace(output_path)
     finally:
         temporary.unlink(missing_ok=True)
-    return len(entries), output_path
+    return new_entries, output_path
 
 
 def _scope_ids(records: Iterable[ChangedMasterRecord]) -> dict[str, list[tuple[str, str]]]:
@@ -879,6 +884,9 @@ def prepare_delta_plan(
         changed_master_items=changed_master,
         master_snapshot_truncated_tables=truncated_tables,
         master_baseline_initialized=master_baseline_initialized,
+        master_snapshot_available=any(
+            table != "__snapshot_meta__" for table in current_master
+        ),
         pending_targets=pending_targets,
         unit_candidate_count=sum("unit" in item.tags for item in pending_targets),
         event_candidate_count=sum("event" in item.tags for item in pending_targets),
