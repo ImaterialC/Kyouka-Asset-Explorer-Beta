@@ -44,3 +44,19 @@ kyouka_config.json
 *.downloading-shm
 *.downloading-wal
 assets/Untitled-1.psd
+
+# Runtime CDN downloads (the default output folder is the application root)
+/a/
+/v/
+/b/
+/s/
+/m/
+
+# Per-user task queues and Delta / preset state
+/failed_tasks.json
+/user_presets.json
+/.kyouka_delta_state.json
+
+# Incomplete download / atomic-write artifacts
+*.part
+*.tmp

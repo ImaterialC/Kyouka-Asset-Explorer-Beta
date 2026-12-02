@@ -3,11 +3,15 @@ from __future__ import annotations
 import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from threading import Lock, get_ident, local
 from typing import Callable
 
 import requests
 
 from .config import ManifestType, PricoHost, runtime_state_path
+
+
+_VERSION_CACHE_LOCK = Lock()
 
 
 def _probe_url(session: requests.Session, url: str, timeout: float = 8.0) -> bool:
@@ -36,8 +40,23 @@ def find_version(
     test_multiplier = 10
     version = default_version
 
-    with requests.Session() as session:
-        session.headers.update({"User-Agent": "PAE-VersionFinder/2.1"})
+    # requests.Session is mutable and is not shared between concurrent workers.
+    # Reuse one session per worker thread instead of racing over a single session.
+    thread_state = local()
+    sessions: list[requests.Session] = []
+    sessions_lock = Lock()
+
+    def _probe(url: str) -> bool:
+        session = getattr(thread_state, "session", None)
+        if session is None:
+            session = requests.Session()
+            session.headers.update({"User-Agent": "PAE-VersionFinder/2.1"})
+            thread_state.session = session
+            with sessions_lock:
+                sessions.append(session)
+        return _probe_url(session, url, timeout)
+
+    try:
         with ThreadPoolExecutor(max_workers=10) as pool:
             for _ in range(max_rounds):
                 if cancel_event is not None and cancel_event.is_set():
@@ -46,12 +65,13 @@ def find_version(
                     f"https://{host.value}/{ManifestType.ASSET.value % (version + (i + 1) * test_multiplier, 'manifest_assetmanifest')}"
                     for i in range(max_test_amount)
                 ]
-                results = list(
-                    pool.map(lambda u: _probe_url(session, u, timeout), urls)
-                )
+                results = list(pool.map(_probe, urls))
                 if not any(results):
                     return version
                 version += (max_test_amount - results[::-1].index(True)) * test_multiplier
+    finally:
+        for session in sessions:
+            session.close()
 
     return version
 
@@ -69,16 +89,34 @@ def find_version_fallback(host: PricoHost, *, timeout: float = 12.0) -> int:
     raise RuntimeError(f"Could not find version for unsupported host: {host.name}")
 
 
+def _load_version_cache(path) -> dict[str, int]:
+    """Load only positive integer TruthVersion values from a JSON object."""
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, TypeError, ValueError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+
+    versions: dict[str, int] = {}
+    for key, value in raw.items():
+        if isinstance(value, bool):
+            continue
+        try:
+            parsed = int(value)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if parsed > 0:
+            versions[str(key)] = parsed
+    return versions
+
+
 def get_cached_version(host: PricoHost) -> int | None:
     path = runtime_state_path("versions.json")
     if not path.exists():
         return None
-    try:
-        versions = json.loads(path.read_text(encoding="utf-8"))
-        val = versions.get(host.value)
-        return int(val) if val is not None else None
-    except (OSError, json.JSONDecodeError, ValueError, TypeError):
-        return None
+    with _VERSION_CACHE_LOCK:
+        return _load_version_cache(path).get(host.value)
 
 
 def get_latest_version(
@@ -95,23 +133,22 @@ def get_latest_version(
 
     _log("info", "Detecting the latest TruthVersion from the CDN...")
     default_version = 10068510
-    versions: dict[str, int] = {}
     path = runtime_state_path("versions.json")
-    cached_version: int | None = None
-    if path.exists():
-        try:
-            versions = json.loads(path.read_text(encoding="utf-8"))
-            if host.value in versions:
-                cached_version = int(versions[host.value])
-                default_version = cached_version
-        except (OSError, json.JSONDecodeError, ValueError):
-            versions = {}
+    with _VERSION_CACHE_LOCK:
+        versions = _load_version_cache(path)
+    cached_version = versions.get(host.value)
+    if cached_version is not None:
+        default_version = cached_version
 
+    # Only persist a value if it came from an authoritative fallback endpoint,
+    # a previously verified cache entry, or a successful CDN manifest probe.
+    cache_verified = cached_version is not None
     version: int | None = None
     try:
         fallback_ver = find_version_fallback(host)
-        if fallback_ver > default_version:
+        if fallback_ver >= default_version:
             default_version = fallback_ver
+            cache_verified = True
         version = fallback_ver
     except Exception:
         pass
@@ -120,6 +157,8 @@ def get_latest_version(
         probed = find_version(host, default_version, cancel_event=cancel_event)
         if version is None or probed >= version:
             version = probed
+        if probed > default_version:
+            cache_verified = True
     except Exception as exc:
         if version is None:
             if cached_version is not None:
@@ -132,10 +171,26 @@ def get_latest_version(
             version = find_version_fallback(host)
 
     assert version is not None
-    versions[host.value] = version
-    try:
-        path.write_text(json.dumps(versions, indent=2), encoding="utf-8")
-    except OSError:
-        pass
+    if not cache_verified:
+        _log(
+            "warn",
+            f"Unable to verify a newer TruthVersion for {host.value}; using built-in default {version} without caching it.",
+        )
+        return version
+    # Merge under the lock so concurrent host probes do not discard each
+    # other's cache entries, and replace atomically so interruption cannot
+    # leave a partially written versions.json.
+    with _VERSION_CACHE_LOCK:
+        versions = _load_version_cache(path)
+        versions[host.value] = version
+        temporary = path.with_name(f".{path.name}.{get_ident()}.tmp")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temporary.write_text(json.dumps(versions, indent=2), encoding="utf-8")
+            temporary.replace(path)
+        except OSError:
+            pass
+        finally:
+            temporary.unlink(missing_ok=True)
     _log("success", f"Active TruthVersion: {version}")
     return version
