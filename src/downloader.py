@@ -29,7 +29,9 @@ class RobustDownloader:
     - Explicit (connect, read) socket timeouts on every request.
     - Automatic exponential backoff retries on transient HTTP/network errors.
     - Streaming writes to a temporary `.part` file followed by atomic `os.replace`.
-    - Exact size verification against manifest size when known.
+    - Exact size and optional full MD5 verification against manifest metadata.
+    - Normal skip mode verifies cached AssetBundle MD5 values when available;
+      skip-any deliberately prioritizes speed and bypasses cached-file checks.
     - Configurable skip vs. redownload policies.
     - Thread-safe cancellation via shared `cancel_event` or `cancel()`.
     """
