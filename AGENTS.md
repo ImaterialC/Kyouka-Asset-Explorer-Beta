@@ -42,7 +42,7 @@ These rules apply to every AI assistant or coding agent modifying this repositor
 - Run the relevant tests first, then the full test suite and compilation/import checks where practical.
 - Do not claim tests passed unless the exact code revision was tested.
 - Keep `README.md` concise and human-readable; do not move the full engineering ledger into it.
-- Update `src/__init__.py` and `README.md` together when the application version changes. Follow the 1.0.x patch-version policy in Ledger Section 15.
+- **Every merged PR increments the 1.0.x patch version by exactly one, including docs-only PRs.** A closed/unmerged PR consumes no number. Before final merge, calculate the next patch from live main; update `src/__init__.py`, the README version header, and the `LEDGER.md` preamble in that same PR. Merge sequentially, synchronize the next branch onto updated main, and rerun exact-head CI. Never assign the same patch number to parallel PRs or let a stale branch lower the version. See Ledger Section 15.
 - Open a focused PR with a clear scope and validation report. Verify CI for the exact PR head and then verify post-merge main CI.
 - Do not merge a PR while required CI is failing or still running.
 

@@ -9,10 +9,6 @@ from .mdb import MDB
 
 
 class Cysp2Skel:
-    _default_base: BufferedReader | None = None
-    _default_base_animation_count: int = 0
-    _default_animation_count_index: int = 0
-
     _unit_class_data: dict[str, dict[str, str]] | None = None
 
     __slots__ = (
@@ -21,6 +17,9 @@ class Cysp2Skel:
         "_current_base",
         "_current_base_animation_count",
         "_current_animation_count_index",
+        "_default_base",
+        "_default_base_animation_count",
+        "_default_animation_count_index",
         "last_error",
     )
 
@@ -30,6 +29,9 @@ class Cysp2Skel:
         self._current_base: BufferedReader | None = None
         self._current_base_animation_count: int = 0
         self._current_animation_count_index: int = 0
+        self._default_base: BufferedReader | None = None
+        self._default_base_animation_count: int = 0
+        self._default_animation_count_index: int = 0
         self.last_error: str = ""
 
     def _get_base(self, str_id: str) -> RawIOBase:
@@ -78,19 +80,17 @@ class Cysp2Skel:
         return cast(RawIOBase, base)
 
     def get_default_base(self) -> BufferedReader:
-        if Cysp2Skel._default_base is not None:
-            Cysp2Skel._default_base.seek(0)
-            self._current_base_animation_count = Cysp2Skel._default_base_animation_count
-            self._current_animation_count_index = (
-                Cysp2Skel._default_animation_count_index
-            )
-            return Cysp2Skel._default_base
+        """Return the default base cached for this output directory instance."""
+        if self._default_base is not None:
+            self._default_base.seek(0)
+            self._current_base_animation_count = self._default_base_animation_count
+            self._current_animation_count_index = self._default_animation_count_index
+            return self._default_base
 
-        Cysp2Skel._default_base = BufferedReader(self._get_base("000000"))
-        Cysp2Skel._default_base_animation_count = self._current_base_animation_count
-        Cysp2Skel._default_animation_count_index = self._current_animation_count_index
-
-        return Cysp2Skel._default_base
+        self._default_base = BufferedReader(self._get_base("000000"))
+        self._default_base_animation_count = self._current_base_animation_count
+        self._default_animation_count_index = self._current_animation_count_index
+        return self._default_base
 
     def get_unit_data(self) -> dict[str, dict[str, str]]:
         unit_data = self.mdb.fetchall(

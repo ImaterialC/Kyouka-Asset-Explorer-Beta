@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer
 
-**Version 1.0.19 (UX branch; PR #38)** · A Windows/Linux/macOS desktop and command-line toolkit for discovering, downloading, inspecting, extracting, and converting Princess Connect! Re:Dive assets.
+**Version 1.0.22 (PR #45 release candidate)** · A Windows/Linux/macOS desktop and command-line toolkit for discovering, downloading, inspecting, extracting, and converting Princess Connect! Re:Dive assets.
 
 Kyouka connects live CDN manifests, a deobfuscated Master DB, and local Unity AssetBundle inspection in one workflow. Its goal is to make game assets and their source metadata easier to find, understand, archive, translate, and reverse-engineer.
 
@@ -56,13 +56,13 @@ The MD5 argument is the full manifest content digest (field 2), not the CDN pool
 
 | Filter | Purpose |
 | :--- | :--- |
-| CDN Path | Selects the original CDN root: a/ Unity AssetBundles, v/ character voices, b/ background music, s/ sound effects, or m/ videos. The final * option includes every root. |
+| CDN Path | Selects the original CDN root: a/ Unity AssetBundles, v/ character voices, b/ background music, s/ sound effects, or m/ videos. The GUI also offers a combined audio selection (v/ + b/ + s/) for the complete soundmanifest. The final * option includes every root. |
 | Manifest Filter | Chooses which CDN manifest indexes are searched. |
 | AssetBundle Filter | Chooses .unity3d bundles before download. |
 | File Filter | For Unity bundles, filters objects after the bundle is downloaded. For sound/movie manifests, filters .awb/.usm files before download. |
 | Except | Skips downloadable filenames containing any listed term. |
 
-CDN Path is a pre-download filter over each entry's original manifest path, not its local output folder. Use * to include every CDN root; the matching filters remain independent.
+CDN Path is a pre-download filter over each entry's original manifest path, not its local output folder. Manifest → Download chooses the appropriate root set automatically; Inspect Manifest shows the original CDN path separately from the local output path. Use * to include every CDN root; the matching filters remain independent. The Delta Review and Inspect Manifest tables search and paginate large result sets rather than rendering every row at once.
 
 The distinction matters: a .unity3d file is only a container. Its extension does not reveal whether it contains dialogue, labels, textures, or Spine data.
 
@@ -72,7 +72,7 @@ Downloaded AssetBundles retain the original CDN filename. A CDN path such as a/s
 
 ## Master DB and translation data
 
-The local Master DB is validated before it is activated. The updater checks SQLite integrity, expected schema coverage, and core metadata requirements before replacing the active database. A failed or incomplete update must not silently replace a working database.
+The local Master DB is validated before it is activated. The updater checks SQLite integrity, expected schema coverage, and core metadata requirements before replacing the active database. Cached read-only handles are closed before the update so the database can be atomically replaced on Windows. A failed or incomplete update must not silently replace a working database.
 
 Important source families include:
 - Homescreen dialogue: unit_comments.
