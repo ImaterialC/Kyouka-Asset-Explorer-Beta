@@ -885,3 +885,28 @@ This is a research hand-off, not a newly implemented application capability. Det
 - The supplied `master(2).db` sample includes the four target text families but has SQLite `user_version=0` and `application_id=0`; its exact TruthVersion correspondence is unknown.
 - The current CDN download attempt failed because this runtime could not resolve the CDN host. Do not describe the file as missing, corrupt, or invalid.
 - Kyouka currently has no generic CDB decrypt/edit/repack implementation. Manifest presence and historic reader evidence do not establish a game-safe replacement workflow.
+
+
+---
+
+## 22. Direct JP TruthVersion 10071800 target-table content matches
+
+The repository `esterTion/redive_master_db_diff` commit `3253b6b85f1cbccc61602fba174b51f1c05b7c3f` is labelled TruthVersion `10071800` and contains 947 hashed per-table SQL exports alongside the current manifest snapshots. Five table exports were inspected; each contains a `CREATE TABLE` statement plus `INSERT INTO` records. Their insert counts match the corresponding sample `master(2).db` row counts, and sampled complete records match exactly:
+
+| Semantic table (identified by record/schema match) | SQL export | Insert rows | Columns | Exact matching sample |
+| :--- | :--- | ---: | ---: | :--- |
+| `unit_comments` | [`v1_2d3c802...`](https://github.com/esterTion/redive_master_db_diff/blob/3253b6b85f1cbccc61602fba174b51f1c05b7c3f/v1_2d3c80210d1a2d394afce49dd350281d0753b0a4275637e20abf6c34b27b5fff.sql) | 4,659 | 16 | `unit_id=100101`, `id=1001001`, Homescreen text |
+| `room_unit_comments` | [`v1_4277ab7...`](https://github.com/esterTion/redive_master_db_diff/blob/3253b6b85f1cbccc61602fba174b51f1c05b7c3f/v1_4277ab78772940d1077ab778228c21e6ad649b0d02b869eaed13ba88cdadc5db.sql) | 9,373 | 9 | `unit_id=100101`, `id=1`, Guildhouse chirp |
+| `skill_data` | [`v1_252418e...`](https://github.com/esterTion/redive_master_db_diff/blob/3253b6b85f1cbccc61602fba174b51f1c05b7c3f/v1_252418e9934d816798f32c28d29587a68f9b34003ccbaca9494d252b1669fe51.sql) | 8,192 | 48 | `skill_id=1001001`, `ヒヨリラッシュ`, Japanese skill description |
+| `skill_action` | [`v1_24a9312...`](https://github.com/esterTion/redive_master_db_diff/blob/3253b6b85f1cbccc61602fba174b51f1c05b7c3f/v1_24a9312c7e971f8f6f2875ac8905a3947de09f104a05003207d9dc5514fe941b.sql) | 24,925 | 21 | `action_id=100100101`, `物理ダメージ+{0}`, Japanese action description |
+| `unit_enemy_data` | [`v1_6765820...`](https://github.com/esterTion/redive_master_db_diff/blob/3253b6b85f1cbccc61602fba174b51f1c05b7c3f/v1_6765820aa815dae20c20c2c16a97cf9b6cd77574e674348ff3d246385b82b63e.sql) | 2,482 | 13 | `unit_id=200100`, `ウキキー`, full monster comment |
+
+This gives direct dataset-level evidence that Homescreen, Guildhouse, Skill definition/action, and Monster text are represented in the 10071800 JP Master Data SQL snapshot. This strongly supports the conclusion that these target texts belong to Master Data rather than four category-specific Unity bundles.
+
+**Do not overstate the binary chain:** the exact 10071800 `masterdata_master_0003.cdb` bytes were not acquired/decrypted in this environment. The same repository commit publishes the current CDB manifest and these SQL exports; recent JP client/tool source ties `0003` to `manifest/master.mdb`. Direct reproduction of the exact CDB → SQLite → SQL dump path remains pending. Matching table counts and selected records does not prove all rows or all databases are identical.
+
+The old `esterTion/unity-texture-toolkit/redive/nameMap.json` was last updated 2024-02-20 and its hashed identifiers do not map directly to these 10071800 SQL filenames. The five semantic mappings above were made by column layout, row count, typed IDs, and exact content matches against the supplied deobfuscated DB, not by applying the stale 2024 name map.
+
+The supplied sample's `enemy_comment_override` table has not yet been mapped to a separate 10071800 SQL export. The core Monster description table `unit_enemy_data` is confirmed.
+
+Still **not implemented** in Kyouka: CDB decryption, database record editing, CDB re-encryption/repacking, publisher-signature generation/validation, and game acceptance testing.
