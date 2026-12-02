@@ -680,6 +680,18 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         metavar="PATH",
         help="Optional JSON report destination for --validate-sample",
     )
+    parser.add_argument(
+        "--max-objects",
+        type=int,
+        default=100_000,
+        help="Maximum Unity objects to inspect (default: 100000; capped at 1000000)",
+    )
+    parser.add_argument(
+        "--max-text-samples",
+        type=int,
+        default=20,
+        help="Maximum Japanese text samples to include in the JSON report (default: 20; capped at 100)",
+    )
     return parser
 
 
@@ -696,6 +708,8 @@ def _run_noninteractive(args: argparse.Namespace, settings: RuntimeSettings) -> 
                 args.validate_sample,
                 expected_size=args.expected_size,
                 expected_md5=args.expected_md5 or "",
+                max_objects=args.max_objects,
+                max_text_samples=args.max_text_samples,
             )
             print(format_parser_lab_summary(report))
             if args.report_json:
@@ -875,6 +889,10 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     if args.expected_size is not None and args.expected_size < 0:
         parser.error("--expected-size cannot be negative")
+    if args.max_objects < 1:
+        parser.error("--max-objects must be at least 1")
+    if args.max_text_samples < 0:
+        parser.error("--max-text-samples cannot be negative")
     if args.report_json and not args.validate_sample:
         parser.error("--report-json requires --validate-sample")
     if (args.expected_size is not None or args.expected_md5) and not args.validate_sample:
