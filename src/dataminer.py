@@ -28,6 +28,7 @@ from .downloader import DownloadCancelledError, RobustDownloader
 from .files import MovieFile, SoundFile
 from .files.file_container import (
     compile_filter,
+    filter_files_by_cdn_path,
     exclude_files_by_terms,
     parse_exclude_terms,
 )
