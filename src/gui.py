@@ -5202,9 +5202,12 @@ class KyoukaAssetExplorerApp:
                 f"SAVED DELTA RECIPE · {preset['name']} · Restores All/Event/Unit scope and media inclusion. "
                 "Download Now compares the current CDN and Master DB snapshots."
             )
-            self.btn_apply_preset.configure(state="disabled")
-            self.delta_scope_combo.configure(state="readonly")
-            self.delta_include_media_check.configure(state="normal")
+            if hasattr(self, "btn_apply_preset"):
+                self.btn_apply_preset.configure(state="disabled")
+            if hasattr(self, "delta_scope_combo"):
+                self.delta_scope_combo.configure(state="readonly")
+            if hasattr(self, "delta_include_media_check"):
+                self.delta_include_media_check.configure(state="normal")
         elif kind == "custom":
             self.preset_desc_var.set(
                 f"SAVED RECIPE · {preset['name']} · Double-click or Download Now restores "
@@ -5222,9 +5225,12 @@ class KyoukaAssetExplorerApp:
                 "Download Now verifies live matches, previews exact targets and asks before downloading. "
                 "Apply Filters prepares it for editing. Hover for details."
             )
-            self.btn_apply_preset.configure(state="normal")
-            self.delta_scope_combo.configure(state="disabled")
-            self.delta_include_media_check.configure(state="disabled")
+            if hasattr(self, "btn_apply_preset"):
+                self.btn_apply_preset.configure(state="normal")
+            if hasattr(self, "delta_scope_combo"):
+                self.delta_scope_combo.configure(state="disabled")
+            if hasattr(self, "delta_include_media_check"):
+                self.delta_include_media_check.configure(state="disabled")
 
     def _apply_selected_quick_preset(self, *, download_after_apply: bool = False) -> None:
         """Resolve a built-in shortcut against live CDN manifests before applying filters."""
