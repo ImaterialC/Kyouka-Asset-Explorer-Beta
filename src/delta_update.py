@@ -563,8 +563,23 @@ def export_changed_master_translation_entries(
     for item in entries:
         entry_id = str(item["entry_id"])
         old_item = merged.get(entry_id)
-        if old_item is None or old_item != item:
+        if old_item is None:
             merged[entry_id] = item
+            new_entries += 1
+            continue
+        if old_item != item:
+            refreshed = {**old_item, **item}
+            old_source = old_item.get("source_text")
+            new_source = item.get("source_text")
+            # Translator-owned fields are not part of the current exporter schema.
+            # Preserve them when source metadata is refreshed.
+            for key, value in old_item.items():
+                if key not in item and key not in {"previous_source_text", "translation_review_required"}:
+                    refreshed[key] = value
+            if old_source != new_source:
+                refreshed["previous_source_text"] = old_source
+                refreshed["translation_review_required"] = True
+            merged[entry_id] = refreshed
             new_entries += 1
     all_entries = list(merged.values())
     temporary = output_path.with_name(output_path.name + ".tmp")
