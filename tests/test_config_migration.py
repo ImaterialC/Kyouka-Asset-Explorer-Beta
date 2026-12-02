@@ -12,6 +12,52 @@ import src.config as config_module
 
 
 class SettingsMigrationTests(unittest.TestCase):
+    def test_non_object_config_root_falls_back_without_crashing(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "kyouka_config.json"
+            for payload in ("[]", "null", "true", '"settings"'):
+                with self.subTest(payload=payload):
+                    path.write_text(payload, encoding="utf-8")
+                    loaded = config_module.RuntimeSettings.load(path=path)
+                    self.assertEqual(loaded, config_module.RuntimeSettings())
+
+    def test_invalid_config_field_types_are_sanitized_individually(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "kyouka_config.json"
+            path.write_text(
+                json.dumps(
+                    {
+                        "output_dir": 5,
+                        "vgmstream_path": [],
+                        "usmtoolkit_path": {},
+                        "enable_convert": "false",
+                        "convert_audio": 1,
+                        "max_workers": [],
+                        "version": [],
+                        "master_db_source": [],
+                        "convert_text": False,
+                        "max_convert_workers": 3,
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            loaded = config_module.RuntimeSettings.load(path=path)
+
+            self.assertEqual(loaded.output_dir, ".")
+            self.assertEqual(loaded.vgmstream_path, "")
+            self.assertEqual(loaded.usmtoolkit_path, "")
+            self.assertFalse(loaded.enable_convert)
+            self.assertFalse(loaded.convert_audio)
+            self.assertEqual(loaded.max_workers, config_module.RuntimeSettings().max_workers)
+            self.assertIsNone(loaded.version)
+            self.assertEqual(loaded.master_db_source, "robo_ninon")
+            self.assertFalse(loaded.convert_text)
+            self.assertEqual(loaded.max_convert_workers, 3)
+            self.assertTrue(loaded.resolve_output_dir().is_absolute())
+            self.assertIsNone(loaded.resolve_vgmstream_path())
+            self.assertIsNone(loaded.resolve_usmtoolkit_path())
+
     def test_relative_output_path_is_anchored_to_application_root(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             app_root = Path(temp_dir)
