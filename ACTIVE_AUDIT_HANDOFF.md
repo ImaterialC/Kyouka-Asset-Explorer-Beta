@@ -1,5 +1,27 @@
 # Active Maintainer Audit — Recovery Handoff
 
+> **LIVE OVERRIDE — checked 2026-12-03 after PR #39 merge. This section supersedes older status statements below.** Re-query GitHub before any later merge because branch heads and CI can move.
+
+## Current main and merge queue
+
+- PR #39 was safely merged with a merge commit (not squash): [merge commit `6dbc298acee77b8fc0b3b03d3ca80d512ac05fc4`](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/commit/6dbc298acee77b8fc0b3b03d3ca80d512ac05fc4). `main` now reports application version **1.0.20**.
+- PR #40 is now retargeted directly to `main` at base `6dbc298acee77b8fc0b3b03d3ca80d512ac05fc4`; head `audit/reliability-path-safety` remains `8c49083b31ae1d270cf98d3f64895bbbbb4d80ed`. The branch is one merge commit behind main (because the merge commit introduced by #39 was not on the PR40 branch), 37 commits ahead, and GitHub reports `mergeable=true`, `mergeable_state=clean`. Do not interpret that one-commit graph divergence as a file conflict.
+- PR #40 candidate version is **1.0.21** in `src/__init__.py`, README and LEDGER. Its patch-number policy is consistent: PR #39 merged as 1.0.20; next merged PR must be 1.0.21.
+- PR #39 owner comment about Delta profile defects was rechecked against the merged head: valid `TEXT_AND_STORY` enum is used; explicit profile is carried through `Dataminer.download_cdn_assets()`; regression tests cover the GUI Delta handoff and pipeline profile.
+- PR #40 owner comment about the Master DB failure handler was rechecked: `_run_in_background(..., on_error=_error, ...)` is now wired, with a test forcing `ensure_latest()` failure and verifying cleanup/status/error handling.
+- PR #39 exact-head Actions run [#46950042191](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46950042191) passed Ubuntu and Windows (298 tests per platform). PR #40 exact-head push runs [#46950137709](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46950137709) and [#46950133225](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46950133225) passed Ubuntu and Windows (309 tests per platform). The PR40 pull_request run [#46949217587](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46949217587) also passed both platforms before the base was retargeted.
+- PR #40 remains Draft until the post-retarget PR validation is confirmed. No PR #40 merge has happened yet.
+
+## Other branch synchronization after main advanced
+
+- PR #41–#54 were still based on the old main SHA `70476bd7304d1393ac38a40ee9f61de09aba31ac` at this snapshot. Their branches are not automatically rebased by merging PR #39. Before merging any of them, compare against the new live main, retarget/synchronize carefully, and rerun CI on the merge candidate.
+- PR #49 (`fix/master-db-https-redirects`) is independent but still needs its SSRF policy decision: HTTPS downgrade is blocked and declared-size overrun is rejected, but arbitrary HTTPS redirect destinations (including private/loopback) remain allowed; responses with no positive size declaration have no absolute cap. Keep Draft.
+- PR #55 (`fix/lazy-unity-object-metadata`) remains stacked on PR #40's branch. It passed Ubuntu/Windows CI at code/test state `97c8c8c` (313 tests per platform); a later handoff-only commit is present. It still needs a representative large AssetBundle profile and manual extraction/corrupted-object checks.
+- PR #56 (`fix/spine-animation-count-overflow`) remains stacked on PR #45. Its code/test head `e7e2d1851cbdce7daf6bfc7aae7bc82b99c8a7f2` passed Ubuntu/Windows push CI (296 tests per platform). Real game CYSP and generated .skel acceptance remain outstanding.
+- PR #57 (`fix/windows-output-path-safety`) remains stacked on PR #55. Code/test head `1931635e68a8f7ea082d27817c1ba840450bab32` passed Ubuntu/Windows CI (318 tests per platform); subsequent commits only update ledger/handoff. Manual GUI/CLI path acceptance remains outstanding.
+- None of PR #40–#57 has merged as of this snapshot. Do not assign new patch numbers to parallel Draft branches; calculate next version from live main when each branch is promoted.
+
+
 **Last updated:** 2026-12-03  
 **Repository:** `ImaterialC/Kyouka-Asset-Explorer-Beta`  
 **Scope:** Independent verification of Gemini, Grox, Perplexity, and Qwen reports plus GPT's PRs; corrective implementation and recovery handoff across PRs #39–#53.  
