@@ -653,7 +653,7 @@ class Dataminer:
             )
 
             results: dict[
-                tuple[str, str, str, str, str], MetadataAssetMatch
+                tuple[str, str, str, str, str, str], MetadataAssetMatch
             ] = {}
             # Preserve a fair share for each DB-linked identifier. A broad Unit ID
             # must not consume the whole display limit before prefab/bg/still IDs
@@ -712,6 +712,7 @@ class Dataminer:
                             match.kind,
                             match.path,
                             match.hash,
+                            match.raw_path,
                         )
                         existing = results.get(key)
                         if existing is None:
