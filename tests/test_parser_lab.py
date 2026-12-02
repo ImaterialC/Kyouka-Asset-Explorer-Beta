@@ -128,6 +128,7 @@ class ParserLabTests(unittest.TestCase):
                     "manifest_integrity",
                     "format_dispatch",
                     "unitypy_load",
+                    "serialized_file_open",
                     "object_enumeration",
                     "object_payload_read",
                     "text_decode_extraction",
