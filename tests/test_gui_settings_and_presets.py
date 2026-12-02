@@ -205,7 +205,7 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         self.assertEqual(app.manifest_filter_var.get(), "manual_manifest")
         self.assertEqual(app.bundle_filter_var.get(), "manual_bundle")
         self.assertEqual(app.file_filter_var.get(), "manual_file")
-        self.assertIn("Verify & Apply", app.preset_desc_var.get())
+        self.assertIn("Download Now", app.preset_desc_var.get())
         self.assertIn(".usm", app.preset_desc_var.get())
         self.assertIn("Hover", app.preset_desc_var.get())
         app.preset_tree.identify_row.return_value = app.preset_tree.selection.return_value[0]
@@ -318,7 +318,7 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         app.preset_tree = Mock()
         app.preset_tree.identify_row.return_value = "2"
         app._on_preset_selected = Mock()
-        app._apply_selected_quick_preset = Mock()
+        app._download_selected_preset = Mock()
 
         result = KyoukaAssetExplorerApp._on_preset_double_click(
             app, SimpleNamespace(y=12)
@@ -327,7 +327,7 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         self.assertEqual(result, "break")
         app.preset_tree.selection_set.assert_called_once_with("2")
         app._on_preset_selected.assert_called_once()
-        app._apply_selected_quick_preset.assert_called_once()
+        app._download_selected_preset.assert_called_once()
 
     def test_preview_display_rows_include_every_real_target(self) -> None:
         bundles = [
