@@ -215,7 +215,7 @@ def extract_translation_entries(
 
 # Spreadsheet formula markers are dangerous only when they begin a text cell.
 # Numeric values remain numeric; raw JSON translation data is never modified.
-_SPREADSHEET_FORMULA_PREFIX_RE = re.compile(r"^[\\s\\x00-\\x20]*[=+\\-@]")
+_SPREADSHEET_FORMULA_PREFIX_RE = re.compile(r"^[\s\x00-\x20]*[=+\-@]")
 
 
 def _spreadsheet_safe_cell(value: Any) -> Any:
