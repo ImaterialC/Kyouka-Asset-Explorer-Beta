@@ -5,7 +5,7 @@
 ## Current live repository and PR snapshot
 
 - `main` is still `70476bd7304d1393ac38a40ee9f61de09aba31ac` (PR #38 merge), and `src/__init__.py` reports **1.0.19**.
-- No PR #39–#55 is merged. All are currently open Drafts.
+- No PR #39–#56 is merged. All are currently open Drafts.
 - PR #39: `fix/manifest-delta-help-ux`, head `e9155e4b02c66d374ec4f62b155bf9e5f9ea7a83`, base `main`; candidate version **1.0.20**.
 - PR #40: `audit/reliability-path-safety`, head `8c49083b31ae1d270cf98d3f64895bbbbb4d80ed`, base PR #39 head `e9155e4b02c66d374ec4f62b155bf9e5f9ea7a83`; candidate version **1.0.21**.
 - PR #41–#54 are parallel branches still based on the current main SHA `70476bd7304d1393ac38a40ee9f61de09aba31ac`. Their live heads are:
@@ -23,15 +23,26 @@
   - #52 `fb4fe30e314d73ef4c2113fba6095468fbd9264d`
   - #53 `6741974d0ea80956fff8507e2024b492b58de585`
   - #54 `bf1dfba82bc961ab239039edd7e46e231b45ef96`
-- PR #55: `fix/lazy-unity-object-metadata`, head `0e3ea6633212f8b3f9e1b57ca84baef6aa88b3cc`, base PR #40 head `8c49083b31ae1d270cf98d3f64895bbbbb4d80ed`; Draft, no version reserved. It inherits PR #40's candidate source version; do not add another patch number until #55 is selected as the next merge candidate.
+- PR #55: `fix/lazy-unity-object-metadata`, head `fff4acd7c0c19fb1d23c003b5ae4c3699115edd9`, base PR #40 head `8c49083b31ae1d270cf98d3f64895bbbbb4d80ed`; Draft, no version reserved. It inherits PR #40's candidate source version; do not add another patch number until #55 is selected as the next merge candidate.
 
 ### PR #55 CI failure and correction
 
 - CI on the prior PR #55 head `378a048239b53fd6b5a1e704ea6a8c300573a670` failed on both Ubuntu and Windows. Compile, GUI import, and UnityPy setup passed; 312/313 tests passed.
 - The only failure was `test_unity_container_path_cannot_escape_output_root` at `tests/test_path_safety.py:90`: it expected `BundleFile(...)` construction to raise. That expectation was obsolete after PR #55 made construction lazy. The safety check is intentionally performed when `BundleFile.path` is requested, before extraction creates/writes the destination.
 - Corrected the test to instantiate the lazy wrapper and assert that reading `bundle_file.path` raises `ValueError`. Commit: `0e3ea6633212f8b3f9e1b57ca84baef6aa88b3cc`.
-- Exact-head Actions for `0e3ea663` had not appeared at the time of this snapshot. Check again; do not call PR #55 green until both platforms pass on this exact SHA.
+- The `0e3ea663` path-test correction is included in the current head, followed by handoff commit `fff4acd7`. No exact-head Ubuntu/Windows Actions run has been surfaced for the current head; do not call PR #55 green until both platforms pass.
 - Still required before merge: profile a representative large game AssetBundle, verify UnityPy container-index/peek-name behavior across supported versions (retain fallback), and manually confirm extraction paths and corrupted-object handling.
+
+### PR #56 — Reject CYSP animation count overflow
+
+- PR: https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/56
+- Branch: `fix/spine-animation-count-overflow`, current head `cade8e51d886c8903bf550bbc37423beb410b63e`.
+- Base: PR #45 branch `fix/spine-base-cache-scope`, current base head `94c0f637e3f7bc833d7cef969176cde4534d9405`; this is a three-commit stack and is Draft/unmerged.
+- Evidence: the [Princess Connect CYSP-to-Skel Q&A, Section 05](https://github.com/IZH318/Priconne_cysp_To_skel/blob/main/Priconne%20cysp%20To%20skel%20QNA.md) documents a one-byte animation allocation range of 0–255 and warns that combined groups above 255 fail, while acknowledging that the exact >255 runtime behavior was not fully characterized.
+- The code previously masked the total with `& 0xFF`, silently wrapping 256 to 0. The PR replaces that with a shared checked encoder at both base and final combined-count write sites.
+- Tests cover base 255/256 and combined base+class+unit 255/256. They are synthetic layout fixtures; no real game CYSP sample was available.
+- No exact-head Actions workflow run has surfaced yet. The quality workflow's pull_request trigger is scoped to base branch `main`; because #56 is intentionally stacked on #45, wait until #45 is merged/retarget #56 to main before relying on pull_request CI. Check push Actions as well.
+- Before merge, validate a real CYSP set and open the generated .skel with the target game/runtime. Do not replace this game-specific field with a generic Spine varint without sample evidence.
 
 ### Patch-version policy
 
@@ -43,7 +54,7 @@
 
 **Last updated:** 2026-12-03  
 **Repository:** `ImaterialC/Kyouka-Asset-Explorer-Beta`  
-**Scope:** Independent verification of Gemini, Grox, Perplexity, and Qwen reports plus GPT's PRs; corrective implementation and recovery handoff across PRs #39–#53.  
+**Scope:** Independent verification of Gemini, Grox, Perplexity, and Qwen reports plus GPT's PRs; corrective implementation and recovery handoff across PRs #39–#56.  
 **Authority:** Current source, tests, GitHub PR heads, and exact-head CI. This document is a navigation and continuation record, not a substitute for source inspection.
 
 ## 1. Mandatory restart instructions
