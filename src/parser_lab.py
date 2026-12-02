@@ -116,7 +116,7 @@ def _add_stage(
     )
     if status == "failed" and not report.first_failed_stage:
         report.first_failed_stage = name
-    if status in {"failed", "unsupported"} and not report.first_blocked_stage:
+    if status in {"partial", "failed", "unsupported"} and not report.first_blocked_stage:
         report.first_blocked_stage = name
 
 
@@ -247,6 +247,12 @@ def _inspect_unity_bundle(
         )
 
     object_count = 0
+    objects = None
+    obj = None
+    data = None
+    raw_payload = None
+    serialized_tree = None
+    fields: tuple[Any, ...] = ()
     read_errors: list[str] = []
     read_failure_count = 0
     iterator_error: str = ""
@@ -389,7 +395,14 @@ def _inspect_unity_bundle(
             except Exception as exc:
                 iterator_error = _bounded_error(exc)
     finally:
-        # Release the UnityPy environment and its object graph before returning.
+        # Break iterator/object references as well as the environment reference so
+        # UnityPy does not keep the SerializedFile graph alive through local values.
+        objects = None
+        obj = None
+        data = None
+        raw_payload = None
+        serialized_tree = None
+        fields = ()
         del env
 
     report.object_count = object_count
@@ -671,6 +684,9 @@ def format_parser_lab_summary(report: ParserLabReport) -> str:
     lines = [
         "Kyouka Parser Validation Lab",
         f"Sample: {report.input_name}",
+        f"Application / UnityPy: {report.application_version} / {report.unitypy_version or 'not loaded'}",
+        f"Python / OS: {report.python_version} / {report.operating_system}",
+        f"Inspected UTC: {report.inspected_at_utc}",
         f"Bytes: {report.byte_size if report.byte_size is not None else 'unavailable'}",
         f"MD5: {report.actual_md5 or 'unavailable'}",
         f"SHA-256: {report.sha256 or 'unavailable'}",
