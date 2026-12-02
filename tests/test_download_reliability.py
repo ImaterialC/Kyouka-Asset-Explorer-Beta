@@ -133,6 +133,85 @@ class DownloadParallelismTests(unittest.TestCase):
 
 
 class FailedTaskQueueTests(unittest.TestCase):
+    def test_assetbundle_failure_records_preserve_manifest_and_truth_version(self) -> None:
+        bundle = AssetBundle(
+            "a/storydata_1001001.unity3d",
+            "pool-token",
+            4096,
+            manifest_name="storydata2_assetmanifest",
+            truth_version=779,
+            content_md5="a" * 32,
+        )
+        failed_records: list[dict[str, object]] = []
+        Dataminer._handle_download_result(
+            done=1,
+            total=1,
+            kind="asset_bundle",
+            obj=bundle,
+            status="failed",
+            msg="network failure",
+            file_filter="storydata",
+            literal=True,
+            summary=DatamineSummary(),
+            ready_targets=[],
+            failed_records=failed_records,
+            callbacks=None,
+            content_profile="text_and_story",
+        )
+        self.assertEqual(failed_records[0]["manifest_name"], "storydata2_assetmanifest")
+        self.assertEqual(failed_records[0]["truth_version"], 779)
+        self.assertEqual(failed_records[0]["content_md5"], "a" * 32)
+
+        conversion_record = _failed_record_for_target(
+            "asset_bundle",
+            bundle,
+            failure_stage="conversion",
+            error="conversion failure",
+            file_filter="",
+            literal=False,
+            content_profile="all",
+        )
+        self.assertEqual(conversion_record["manifest_name"], "storydata2_assetmanifest")
+        self.assertEqual(conversion_record["truth_version"], 779)
+
+    def test_assetbundle_retry_restores_manifest_identity_and_truth_version(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            failed_path = root / "failed_tasks.json"
+            record = {
+                "source": "cdn",
+                "failure_stage": "download",
+                "kind": "asset_bundle",
+                "raw_path": "a/storydata_1001001.unity3d",
+                "hash": "pool-token",
+                "content_md5": "a" * 32,
+                "manifest_name": "storydata2_assetmanifest",
+                "truth_version": 779,
+                "size": 4096,
+                "name": "storydata_1001001.unity3d",
+                "file_filter": "storydata",
+                "literal": True,
+                "asset_content_profile": "all",
+                "error": "network failure",
+            }
+            failed_path.write_text(json.dumps([record]), encoding="utf-8")
+            settings = RuntimeSettings(output_dir=str(root), enable_convert=False)
+            with (
+                patch("src.dataminer.runtime_state_path", return_value=failed_path),
+                patch.object(
+                    Dataminer,
+                    "_run_pipeline",
+                    return_value=DatamineSummary(downloaded=1),
+                ) as pipeline,
+            ):
+                Dataminer(version=900, settings=settings).retry_failed()
+
+            pipeline.assert_called_once()
+            retried_bundle = pipeline.call_args.kwargs["bundles"][0]
+            self.assertEqual(retried_bundle.manifest_name, "storydata2_assetmanifest")
+            self.assertEqual(retried_bundle.truth_version, 779)
+            self.assertEqual(retried_bundle.content_md5, "a" * 32)
+
     def test_assetbundle_download_failure_persists_content_md5_and_reuses_it_on_retry(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
