@@ -1,8 +1,6 @@
 # Kyouka Asset Explorer — Implementation Status
 
-**Status snapshot:** application 1.0.16 candidate (PR #33 branch; CI validation pending)  
-**Reviewed repository baseline:** `main` at `097443192b772bac97b3330f98c3ae1a692961af`  
-**Application version source:** `src/__init__.py`  
+**Status snapshot:** capability matrix for the current repository state  
 **Rule:** This file is a concise status index. Verify the cited source and tests before changing or making a stronger claim.
 
 ## 1. Capability matrix
@@ -12,7 +10,7 @@
 | CDN TruthVersion and manifest discovery | **Implemented** | Detect/pin a TruthVersion and load asset, sound, and movie manifests. | `src/version_finder.py`, `src/manifests/`; see Ledger Sections 3 and 5. |
 | Safe raw downloads | **Implemented** | Bounded parallel downloads, thread-local sessions, retry/cancel, expected-size checks, AssetBundle content-MD5 verification, temporary files, atomic replacement. | `src/downloader.py`, `src/abc/abstract_manifest_file.py`; Ledger Section 5; `tests/test_manifest_integrity.py`. |
 | Download vs conversion failure recovery | **Implemented** | Distinct persistent failure stages and stage-aware retry; raw downloads are retained if conversion fails. | `src/dataminer.py`; Ledger Section 5; `tests/test_download_reliability.py`. |
-| Asset manifest content-MD5 verification | **Implemented on PR #33 branch; CI pending** | Field 2 is retained as `AssetBundle.content_md5`; field 3 remains the CDN pool URL token in `AssetBundle.hash`. Downloads verify both size and MD5, and normal Skip rechecks cached bytes before reuse. Skip Any remains an explicit integrity bypass for existing non-empty files. | `src/manifests/manifest.py`, `src/asset_bundle.py`, `src/abc/abstract_manifest_file.py`, `src/downloader.py`; `tests/test_manifest_integrity.py`. Keep the pool token and byte-level digest distinct. |
+| Asset manifest content-MD5 verification | **Implemented** | Field 2 is retained as `AssetBundle.content_md5`; field 3 remains the CDN pool URL token in `AssetBundle.hash`. Downloads verify both size and MD5, and normal Skip rechecks cached bytes before reuse. Skip Any remains an explicit integrity bypass for existing non-empty files. | `src/manifests/manifest.py`, `src/asset_bundle.py`, `src/abc/abstract_manifest_file.py`, `src/downloader.py`; `tests/test_manifest_integrity.py`. Keep the pool token and byte-level digest distinct. |
 | Built-in Quick Target Presets | **Implemented; workflow acceptance still needs manual review** | Presets validate against live manifest matches and preview exact targets before confirmation. | `src/preset_resolver.py`, `src/cli.py`, `src/gui.py`; Ledger Section 18; PR #26. |
 | Delta Update | **Implemented; real-world completeness remains bounded** | Compares manifest identity/hash/size changes and curated Master DB row changes; scope filters, pending queues, translation delta export, review/confirmation. | `src/delta_update.py`; Ledger Section 18; PR #26. Respect the per-table row cap and baseline caveats. |
 | User-saved download/Delta recipes | **Implemented** | Saves and replays bounded download filter options or Delta scope/media choices. | `src/preset_store.py`; `tests/test_preset_store.py`; Ledger Section 18. |
