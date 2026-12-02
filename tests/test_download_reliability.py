@@ -19,6 +19,7 @@ from src.dataminer import (
     _conversion_worker_count,
     _iter_worker_results,
     _failed_record_for_target,
+    _failed_record_identity,
 )
 from src.files.movie_file import MovieFile
 from src.files.sound_file import SoundFile
@@ -358,6 +359,34 @@ class FailedTaskQueueTests(unittest.TestCase):
             content_profile="all",
         )
         self.assertEqual(record["content_md5"], expected_md5)
+
+    def test_failed_record_identity_keeps_manifest_truth_version_distinct(self) -> None:
+        base = {
+            "source": "cdn",
+            "failure_stage": "download",
+            "kind": "asset_bundle",
+            "raw_path": "a/storydata_1001001.unity3d",
+            "hash": "same-pool-token",
+            "file_filter": "storydata",
+            "literal": True,
+            "asset_content_profile": "text_and_story",
+        }
+        original = {
+            **base,
+            "manifest_name": "storydata2_assetmanifest",
+            "truth_version": 779,
+        }
+        other_manifest = {
+            **original,
+            "manifest_name": "storydata3_assetmanifest",
+        }
+        other_version = {
+            **original,
+            "truth_version": 780,
+        }
+
+        self.assertNotEqual(_failed_record_identity(original), _failed_record_identity(other_manifest))
+        self.assertNotEqual(_failed_record_identity(original), _failed_record_identity(other_version))
 
     def test_unrelated_run_does_not_erase_existing_failures(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
