@@ -324,7 +324,14 @@ class DeltaQueueTests(unittest.TestCase):
                 any("candidate" in evidence for item in selected for evidence in item.evidence)
             )
             saved_state = json.loads(state_path.read_text(encoding="utf-8"))
-            self.assertEqual(saved_state["pending_master_records"], [])
+            pending_unit_rows = [
+                item for item in saved_state["pending_master_records"]
+                if item["table"] == "unit_data"
+            ]
+            # prefab_id=2000 matched the first CDN target, while unit_id=200
+            # remains available to discover later resources using that ID.
+            self.assertEqual(pending_unit_rows[0]["identifiers"], {"unit_id": "200"})
+            self.assertTrue(saved_state["recent_master_changes"])
 
     def test_pending_changed_target_keeps_redownload_reason_and_evidence(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
