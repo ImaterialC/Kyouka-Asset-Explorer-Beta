@@ -527,6 +527,35 @@ def export_changed_master_translation_entries(
     return new_entries, output_path
 
 
+def _master_index_records(
+    snapshot: Mapping[str, Mapping[str, Mapping[str, Any]]],
+    *,
+    excluded_tables: Iterable[str] = (),
+) -> list[ChangedMasterRecord]:
+    """Build a typed ID index from the current Master DB snapshot for new CDN targets."""
+    excluded = set(excluded_tables)
+    result: list[ChangedMasterRecord] = []
+    for table, rows in snapshot.items():
+        if table == "__snapshot_meta__" or table in excluded or not isinstance(rows, Mapping):
+            continue
+        if table not in UNIT_RECORD_FIELDS and table not in EVENT_RECORD_FIELDS:
+            continue
+        for row_key, item in rows.items():
+            if not isinstance(item, Mapping):
+                continue
+            identifiers = item.get("identifiers", {})
+            if not isinstance(identifiers, Mapping) or not identifiers:
+                continue
+            result.append(
+                ChangedMasterRecord(
+                    table=table,
+                    row_key=str(row_key),
+                    identifiers={str(k): str(v) for k, v in identifiers.items()},
+                )
+            )
+    return result
+
+
 def _scope_ids(records: Iterable[ChangedMasterRecord]) -> dict[str, list[tuple[str, str]]]:
     result: dict[str, list[tuple[str, str]]] = {"unit": [], "event": []}
     for record in records:
@@ -783,7 +812,22 @@ def prepare_delta_plan(
         # Apply recent typed Master DB IDs only to CDN additions/hash changes.
         # This catches resources arriving in a later TruthVersion without re-adding
         # every old bundle that happened to carry the same numeric token.
-        tagged_changes = classify_manifest_targets(raw_changes, recent_master_values)
+        current_master_index = _master_index_records(
+            safe_current_master,
+            excluded_tables=truncated_tables,
+        )
+        current_index_by_key = {
+            (record.table, record.row_key): record
+            for record in current_master_index
+        }
+        # New/changed CDN targets can belong to an existing Unit/Event even when
+        # its Master DB row did not change in this version. Use the current typed
+        # ID catalogue for this classification pass; DB-changing records remain a
+        # separate source of candidates for unchanged CDN bundles below.
+        candidate_index: dict[tuple[str, str], ChangedMasterRecord] = dict(current_index_by_key)
+        for record in recent_master_values:
+            candidate_index[(record.table, record.row_key)] = record
+        tagged_changes = classify_manifest_targets(raw_changes, candidate_index.values())
 
         # Current and not-yet-matched DB changes may discover existing CDN entries
         # that the user has not downloaded yet.
