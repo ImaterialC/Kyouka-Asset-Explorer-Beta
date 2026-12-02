@@ -10,7 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from src.cli import _build_arg_parser, _run_noninteractive
+from src.cli import _build_arg_parser, _run_noninteractive, main
 from src.config import RuntimeSettings
 from src.parser_lab import (
     format_parser_lab_summary,
@@ -135,6 +135,34 @@ class ParserLabTests(unittest.TestCase):
                 ],
             )
             self.assertTrue(all(stage.status == "passed" for stage in report.stages))
+
+    def test_cli_validation_does_not_load_or_write_application_settings(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            sample = Path(temp_dir) / "masterdata.cdb"
+            sample.write_bytes(b"synthetic CDB bytes")
+            report_path = Path(temp_dir) / "report.json"
+
+            with (
+                patch(
+                    "src.cli.RuntimeSettings.load",
+                    side_effect=AssertionError("Parser Lab must not load settings"),
+                ) as load_settings,
+                patch("src.cli.sys.exit") as exit_mock,
+                redirect_stdout(io.StringIO()),
+            ):
+                main(
+                    [
+                        "--validate-sample",
+                        str(sample),
+                        "--report-json",
+                        str(report_path),
+                    ]
+                )
+
+            load_settings.assert_not_called()
+            exit_mock.assert_called_once_with(3)
+            self.assertTrue(report_path.is_file())
+            self.assertEqual(sample.read_bytes(), b"synthetic CDB bytes")
 
     def test_cli_runs_lab_and_saves_json_for_unsupported_cdb(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
