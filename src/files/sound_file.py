@@ -9,6 +9,7 @@ from ..abc import AbstractManifestFile
 from ..config import AssetType, Config, RuntimeSettings
 from ..downloader import RobustDownloader
 from ..protocols import Extractable
+from ..path_safety import resolve_output_path
 
 
 def _subprocess_creationflags() -> int:
@@ -48,7 +49,7 @@ class SoundFile(AbstractManifestFile, Extractable):
     def path(self) -> Path:
         if self._local_override is not None:
             return self._local_override
-        return self._base_dir / self._path
+        return resolve_output_path(self._base_dir, self._path)
 
     def convert(
         self,

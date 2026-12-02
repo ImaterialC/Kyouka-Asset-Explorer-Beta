@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from threading import Lock, local
 from typing import Callable
 
 import requests
@@ -36,8 +37,23 @@ def find_version(
     test_multiplier = 10
     version = default_version
 
-    with requests.Session() as session:
-        session.headers.update({"User-Agent": "PAE-VersionFinder/2.1"})
+    # requests.Session is mutable and is not shared between concurrent workers.
+    # Reuse one session per worker thread instead of racing over a single session.
+    thread_state = local()
+    sessions: list[requests.Session] = []
+    sessions_lock = Lock()
+
+    def _probe(url: str) -> bool:
+        session = getattr(thread_state, "session", None)
+        if session is None:
+            session = requests.Session()
+            session.headers.update({"User-Agent": "PAE-VersionFinder/2.1"})
+            thread_state.session = session
+            with sessions_lock:
+                sessions.append(session)
+        return _probe_url(session, url, timeout)
+
+    try:
         with ThreadPoolExecutor(max_workers=10) as pool:
             for _ in range(max_rounds):
                 if cancel_event is not None and cancel_event.is_set():
@@ -46,12 +62,13 @@ def find_version(
                     f"https://{host.value}/{ManifestType.ASSET.value % (version + (i + 1) * test_multiplier, 'manifest_assetmanifest')}"
                     for i in range(max_test_amount)
                 ]
-                results = list(
-                    pool.map(lambda u: _probe_url(session, u, timeout), urls)
-                )
+                results = list(pool.map(_probe, urls))
                 if not any(results):
                     return version
                 version += (max_test_amount - results[::-1].index(True)) * test_multiplier
+    finally:
+        for session in sessions:
+            session.close()
 
     return version
 

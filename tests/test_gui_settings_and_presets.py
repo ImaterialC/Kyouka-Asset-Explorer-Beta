@@ -280,6 +280,47 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         self.assertEqual(app.settings.asset_content_profile, "text_story")
         self.assertTrue(app.settings.skip_unindexed_content_bundles)
 
+    def test_master_db_update_closes_cached_connection_before_replacing_database(self) -> None:
+        from src.dataminer import DatamineCallbacks
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            database_path = root / "master.db"
+            database_path.write_bytes(b"validated database placeholder")
+            events: list[str] = []
+            updater = Mock()
+            updater.source_name = "Test provider"
+            updater.ensure_latest.side_effect = lambda **_kwargs: (
+                events.append("ensure_latest") or database_path
+            )
+            updater.validate_database_file.return_value = SimpleNamespace(
+                valid=True, table_count=50, message="ok"
+            )
+            updater.get_local_metadata.return_value = {"version": "test"}
+            app = object.__new__(KyoukaAssetExplorerApp)
+            app._busy = False
+            app.settings = RuntimeSettings(output_dir=str(root))
+            app._set_master_db_status = Mock()
+            captured = []
+            app._run_in_background = lambda task, **_kwargs: captured.append(task)
+
+            callbacks = DatamineCallbacks(
+                on_log=lambda *_args: None,
+                on_stage=lambda *_args: None,
+            )
+            with (
+                patch("src.gui.DatabaseUpdater.for_settings", return_value=updater),
+                patch(
+                    "src.gui.Dataminer.reset_database_cache",
+                    side_effect=lambda: events.append("reset_database_cache"),
+                ),
+            ):
+                KyoukaAssetExplorerApp._start_master_db_update(app)
+                self.assertEqual(len(captured), 1)
+                captured[0](callbacks, threading.Event())
+
+            self.assertEqual(events, ["reset_database_cache", "ensure_latest"])
+
     def test_master_db_status_reports_bundled_snapshot_when_active_file_is_missing(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
@@ -938,6 +979,59 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         self.assertEqual(kwargs["settings"].download_mode, "redownload")
         self.assertEqual(captured["on_done"], app._on_pipeline_finished)
         self.assertTrue(captured["show_log"])
+
+    def test_master_db_update_routes_failure_through_custom_error_handler(self) -> None:
+        from src.dataminer import DatamineCallbacks
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            updater = Mock()
+            updater.source_name = "Test provider"
+            updater.ensure_latest.side_effect = RuntimeError("forced update failure")
+
+            app = object.__new__(KyoukaAssetExplorerApp)
+            app._busy = False
+            app.settings = RuntimeSettings(output_dir=str(root))
+            app._set_master_db_status = Mock()
+            app._refresh_master_db_status = Mock()
+            app._dm_lock = threading.Lock()
+            app._dm = object()
+            app._cancel_event = threading.Event()
+            captured = {}
+
+            callbacks = DatamineCallbacks(
+                on_log=lambda *_args: None,
+                on_stage=lambda *_args: None,
+            )
+
+            def run_task(task, **kwargs):
+                captured.update(kwargs)
+                try:
+                    task(callbacks, app._cancel_event)
+                except Exception as exc:
+                    handler = kwargs.get("on_error")
+                    if handler is None:
+                        raise
+                    handler(exc)
+
+            app._run_in_background = run_task
+
+            with (
+                patch("src.gui.DatabaseUpdater.for_settings", return_value=updater),
+                patch("src.gui.Dataminer.reset_database_cache") as reset_cache,
+                patch("src.gui.messagebox.showerror") as show_error,
+            ):
+                KyoukaAssetExplorerApp._start_master_db_update(app)
+
+            self.assertTrue(callable(captured.get("on_error")))
+            updater.ensure_latest.assert_called_once()
+            self.assertIsNone(app._dm)
+            app._refresh_master_db_status.assert_called_once()
+            self.assertEqual(reset_cache.call_count, 2)
+            show_error.assert_called_once_with(
+                "Master DB Check / Download Failed",
+                "forced update failure",
+            )
 
 if __name__ == "__main__":
     unittest.main()
