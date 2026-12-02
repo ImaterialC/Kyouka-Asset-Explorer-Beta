@@ -118,6 +118,60 @@ class BundleFileLazyReadTests(unittest.TestCase):
             self.assertEqual(obj.read_calls, 1)
 
 
+    def test_assetbundle_wrapper_creation_does_not_parse_every_object(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            bundle_path = Path(temp_dir) / "a" / "assetbundle" / "mixed.unity3d"
+            bundle_path.parent.mkdir(parents=True)
+            bundle_path.write_bytes(b"fake Unity bundle")
+            obj = FakeUnityObject(
+                "Texture2D",
+                "large_background",
+                path_id=303,
+            )
+            env = FakeUnityEnvironment([obj])
+            bundle = AssetBundle.from_local(bundle_path)
+
+            with patch(
+                "src.asset_bundle.UnityPy",
+                SimpleNamespace(load=lambda _path: env),
+            ):
+                files = bundle.files
+
+            self.assertEqual(len(files), 1)
+            self.assertEqual(obj.read_calls, 0)
+            self.assertEqual(files[0].name, "large_background.png")
+            self.assertEqual(obj.read_calls, 0)
+
+            files[0].process_data()
+
+            self.assertEqual(obj.read_calls, 1)
+            self.assertIsNotNone(files[0].image)
+
+    def test_unreadable_selected_object_is_logged_and_skipped_lazily(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            bundle_path = root / "a" / "assetbundle" / "broken.unity3d"
+            bundle_path.parent.mkdir(parents=True)
+            bundle_path.write_bytes(b"fake Unity bundle")
+
+            class BrokenObject(FakeUnityObject):
+                def read(self, check_read=True):
+                    self.read_calls += 1
+                    raise ValueError("broken serialized payload")
+
+            obj = BrokenObject("Texture2D", "broken_texture", path_id=404)
+            messages: list[tuple[str, str]] = []
+            file = BundleFile(FakeParentBundle(bundle_path), obj)
+
+            result = file.extract(on_log=lambda level, message: messages.append((level, message)))
+
+            self.assertEqual(result, "skipped")
+            self.assertEqual(obj.read_calls, 1)
+            self.assertEqual(len(messages), 1)
+            self.assertEqual(messages[0][0], "warn")
+            self.assertIn("broken serialized payload", messages[0][1])
+            self.assertFalse((bundle_path.parent / "broken_texture.png").exists())
+
 class BundleContentIndexTests(unittest.TestCase):
     def test_content_profiles_match_only_the_requested_object_families(self) -> None:
         summary = BundleContentSummary(
