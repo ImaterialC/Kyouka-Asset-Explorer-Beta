@@ -237,7 +237,8 @@ A direct retrieval of current CDB files was attempted using the manifest's downl
 - current 10071800 `0003/0004` CDB bytes: not acquired in this execution environment;
 - a late-November 2026 JP community implementation uses Coneshell V3 to decrypt `0003`, but its resulting DB contents have not been re-run against the 10071800 binary here;
 - current `0004` handling: not found in the inspected recent JP code;
-- current SQLite payload and exact table/row correspondence against `master(2).db`: not verified;
+- exact current CDB → SQLite → published SQL-export byte provenance: not independently reproduced; five 10071800 SQL exports do have matching row counts and selected exact records against `master(2).db`;
+- full-table equality between all five 10071800 SQL exports and `master(2).db`: not exhaustively compared;
 - any valid current CDB writer/repack/signature-generation path: not found or verified.
 
 Do not report this as a 404, an invalid CDB, or proof that the files are inaccessible to the user's own machine/network.
