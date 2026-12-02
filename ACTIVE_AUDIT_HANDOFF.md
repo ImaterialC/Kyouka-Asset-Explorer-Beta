@@ -269,6 +269,7 @@ The prior audit published maintainer comments on PR #39 and #40. Those were issu
 | #51 | 2814666fe8c3e44deaa6f0bc7c00edde2cb3300c | Draft/open | No exact-head workflow run surfaced |
 | #52 | fb4fe30e314d73ef4c2113fba6095468fbd9264d | Draft/open | No exact-head workflow run surfaced |
 | #53 | 6741974d0ea80956fff8507e2024b492b58de585 | Draft/open | No exact-head workflow run surfaced |
+| #54 | bf1dfba82bc961ab239039edd7e46e231b45ef96 | Draft/open | No exact-head workflow run surfaced |
 
 Treat earlier successful runs as evidence only for the exact commit they tested. They do not validate later commits.
 
@@ -325,9 +326,17 @@ Treat earlier successful runs as evidence only for the exact commit they tested.
 - Direct output/tool path resolvers tolerate non-string values.
 - Current head a2912de needs fresh exact-head Ubuntu and Windows CI; the earlier successful run was for the pre-hardening head.
 
+#### PR #54 — Unity inventory object ordinals
+- Branch: fix/unity-inventory-object-ordinal
+- Replaces the schema v3 uniqueness assumption (bundle_id + path_id + object_type) with schema v4 identity (bundle_id + object_index).
+- Path ID and type remain metadata; the original UnityPy object order provides a per-bundle ordinal, and Japanese text rows are attached by that ordinal.
+- v1–v3 migration rebuilds object/text tables while preserving object IDs, text IDs, rows, and foreign keys; search indexes are recreated.
+- Regression tests cover duplicate Path ID 0 objects with separate Japanese text, v1 migration, and v3 migration preserving existing Japanese text rows.
+- Current head bf1dfba needs exact-head Ubuntu + Windows CI and a real multi-SerializedFile AssetBundle check.
+
 ### Findings verified but not yet fixed or fully closed
 
-1. **AssetInventory object identity collision:** schema uniqueness is (bundle_id, path_id, object_type). Multiple serialized files inside one AssetBundle can have the same Path ID; fallback Path ID 0 can also collide. A collision can abort the indexing transaction. Need a real multi-SerializedFile fixture and a schema-safe identity design before changing the schema.
+1. **AssetInventory object identity collision:** implementation is addressed by PR #54 schema v4 per-bundle ordinals. It remains unverified until exact-head CI and a real multi-SerializedFile AssetBundle test pass; do not merge on synthetic tests alone.
 2. **BundleFile eager object reads:** constructor initialization resolves both name and path through data, which calls obj.read(). AssetBundle loading constructs wrappers for many objects, so filtering can still force eager payload reads and retain data in memory. Profile on a large real bundle before refactoring.
 3. **Spine animation count encoding:** merged count is written with a single byte (count & 0xFF). Counts above the format's one-byte range may corrupt the output; verify the actual CYSP/Spine encoding and real counts before changing the serializer.
 4. **Spine malformed varints:** truncated input can bubble low-level unpack errors; improve contextual validation after establishing fixtures.
@@ -351,8 +360,8 @@ Treat earlier successful runs as evidence only for the exact commit they tested.
 ### Integration and merge gates
 
 - PR #40 is stacked on PR #39 and has been synchronized with PR #39 head 96f91babfcaebf1e86e7c5faaa00c0f521cf8cca (ahead 22, behind 0 at the time of verification). After #39 merges, retarget #40 to main and recheck the diff; any new #39 commit requires another sync.
-- PR #41–#49 were independently based on the old main commit. Some overlap in files/tests (notably #40/#42/#51 dataminer, #39/#43 GUI, #39/#40/#52 SoundFile, #40/#47 BundleFile, #40/#53 Delta updater, #44/#49 DB updater). Rebase and rerun tests after each integration; do not assume they can be merged in any order without conflicts.
+- PR #41–#49 were independently based on the old main commit. Some overlap in files/tests (notably #40/#42/#51 dataminer, #39/#43 GUI, #39/#40/#52 SoundFile, #40/#47 BundleFile, #40/#53 Delta updater, #44/#49 DB updater, #51/#54 asset-inventory tests). Rebase and rerun tests after each integration; do not assume they can be merged in any order without conflicts.
 - PR #41 and #43 both append a similarly numbered LEDGER section from the same base. Resolve/renumber the ledger during integration rather than accepting duplicate section numbers.
-- No PR #39–#53 has been merged by this audit.
+- No PR #39–#54 has been merged by this audit.
 - Before merging any behavior-changing PR: exact-head Ubuntu + Windows CI, required manual Windows acceptance, branch synchronization, ledger consistency, and the next patch-version increment are all required.
 - Do not close or merge another AI's PR as duplicate until its fix is compared against the current candidate and the original issue is demonstrably covered.
