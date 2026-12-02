@@ -6474,7 +6474,7 @@ class KyoukaAssetExplorerApp:
                 )
 
     def _validate_filters_live(self) -> bool:
-        mf, bf, ff, literal = self._effective_filters()
+        mf, bf, ff, literal, _cdn_path = self._effective_filters()
         try:
             compile_filter(mf, literal=literal)
             compile_filter(bf, literal=literal)
