@@ -61,12 +61,18 @@ class ParserLabTests(unittest.TestCase):
                 "0123456789abcdef0123456789abcdef",
                 "--report-json",
                 "report.json",
+                "--max-objects",
+                "250",
+                "--max-text-samples",
+                "7",
             ]
         )
         self.assertEqual(args.validate_sample, "samples/example.unity3d")
         self.assertEqual(args.expected_size, 1234)
         self.assertEqual(args.expected_md5, "0123456789abcdef0123456789abcdef")
         self.assertEqual(args.report_json, "report.json")
+        self.assertEqual(args.max_objects, 250)
+        self.assertEqual(args.max_text_samples, 7)
 
     def _sample(self, root: Path, name: str = "sample.unity3d") -> tuple[Path, bytes]:
         payload = b"synthetic unity sample bytes"
@@ -105,6 +111,7 @@ class ParserLabTests(unittest.TestCase):
             self.assertEqual(report.byte_size, len(payload))
             self.assertEqual(report.actual_md5, _md5(payload))
             self.assertEqual(report.sha256, hashlib.sha256(payload).hexdigest())
+            self.assertEqual(report.application_version, __import__("src").__version__)
             self.assertEqual(report.unitypy_version, "test-unitypy")
             self.assertEqual(report.serialized_file_count, 1)
             self.assertEqual(report.object_count, 1)
@@ -256,6 +263,77 @@ class ParserLabTests(unittest.TestCase):
             self.assertEqual(report.unparsed_script_objects, 1)
             self.assertEqual(report.japanese_text_field_count, 0)
             self.assertEqual(report.first_failed_stage, "")
+
+    def test_invalid_utf8_textasset_payload_is_reported_as_partial(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path, _payload = self._sample(Path(temp_dir))
+            invalid = FakeUnityObject(
+                "TextAsset",
+                "invalid_text",
+                script=b"invalid utf8: \\xff",
+                path_id=91,
+            )
+            unitypy, _env = self._fake_unity([invalid])
+
+            with patch("src.parser_lab._get_unitypy", return_value=unitypy):
+                report = run_parser_lab(path)
+
+            self.assertEqual(report.outcome, "partial")
+            self.assertEqual(report.text_decode_failures, 1)
+            extraction = next(
+                stage for stage in report.stages if stage.name == "text_decode_extraction"
+            )
+            self.assertEqual(extraction.status, "partial")
+            self.assertIn("could not be decoded", extraction.message)
+
+    def test_image_only_bundle_does_not_claim_text_payload_read_success(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path, _payload = self._sample(Path(temp_dir))
+            image = FakeUnityObject("Texture2D", "background", path_id=2)
+            unitypy, _env = self._fake_unity([image])
+
+            with patch("src.parser_lab._get_unitypy", return_value=unitypy):
+                report = run_parser_lab(path)
+
+            self.assertEqual(report.outcome, "partial")
+            payload = next(
+                stage for stage in report.stages if stage.name == "object_payload_read"
+            )
+            extraction = next(
+                stage for stage in report.stages if stage.name == "text_decode_extraction"
+            )
+            self.assertEqual(payload.status, "skipped")
+            self.assertEqual(extraction.status, "skipped")
+            self.assertEqual(report.object_type_counts, {"Texture2D": 1})
+
+    def test_object_enumeration_error_is_the_first_failed_stage(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path, _payload = self._sample(Path(temp_dir))
+
+            class BrokenEnvironment:
+                files = {"sample.assets": object()}
+                version = "2021.3.test"
+
+                @property
+                def objects(self):
+                    raise RuntimeError("synthetic object table failure")
+
+            unitypy = SimpleNamespace(
+                __version__="test-unitypy",
+                load=lambda _path: BrokenEnvironment(),
+            )
+            with patch("src.parser_lab._get_unitypy", return_value=unitypy):
+                report = run_parser_lab(path)
+
+            self.assertEqual(report.outcome, "failed")
+            self.assertEqual(report.first_failed_stage, "object_enumeration")
+            self.assertIn(
+                "synthetic object table failure",
+                next(
+                    stage for stage in report.stages
+                    if stage.name == "object_enumeration"
+                ).errors[0],
+            )
 
     def test_object_limit_produces_bounded_partial_scan(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
