@@ -103,40 +103,131 @@ The local inspection environment was Python 3.13 without UnityPy installed; netw
 
 The observed offset alignment is consistent with the modern UnityFS block-info padding interpretation. There is no evidence here that the file is encrypted. Do not describe it as encrypted or fully parsed.
 
-## 6. Historical manifest leads — NOT current confirmation
+## 6. Current JP CDN manifest snapshot — TruthVersion 10071800
 
-The older `PriconneAssetExtractor` manifest snapshot was version `10071600`. It recorded:
+**Snapshot date:** 2026-12-02  
+**TruthVersion source:** [redive.estertion.win/last_version_jp.json](https://redive.estertion.win/last_version_jp.json)  
+**Manifest repository:** [esterTion/redive_master_db_diff](https://github.com/esterTion/redive_master_db_diff)  
+**Manifest snapshot commit:** [`3253b6b85f1cbccc61602fba174b51f1c05b7c3f`](https://github.com/esterTion/redive_master_db_diff/commit/3253b6b85f1cbccc61602fba174b51f1c05b7c3f)  
+**Version file blob:** `7100d6ad8c01dd1084377fc4062fceb3e33182e7` (`!TruthVersion.txt` contains `10071800`).
 
-| Historical manifest candidate | Historical path | Historical size | Status |
-| :--- | :--- | ---: | :--- |
-| `masterdata_assetmanifest` | `a/masterdata_master_0003.cdb` | 14,944,321 bytes | Historical lead only; actual format/content not inspected here |
-| `consttext2_assetmanifest` | `a/consttext_consttext.unity3d` | 194,924 bytes | Historical lead only; actual contents not inspected here |
+The manifest files in that commit contain these entries:
 
-These entries may be useful candidates to re-check in a **current live TruthVersion**. They are not evidence that the files still exist, have the same hash/size, or contain the user's target strings. In particular, do not assume a `.cdb` file is a Unity AssetBundle. Identify its magic/header and format independently before selecting a parser.
+| Manifest | Path | Manifest hash used by downloader | Expected size | Observation |
+| :--- | :--- | :--- | ---: | :--- |
+| `masterdata_assetmanifest` | `a/masterdata_master_0003.cdb` | `09a0933e0a0055cd` | 30,409,188 bytes | Current CDN master-data CDB candidate |
+| `masterdata_assetmanifest` | `a/masterdata_master_0004.cdb` | `857a740bd1113507` | 112,844,800 bytes | Second current CDN master-data CDB candidate |
+| `masterdata_assetmanifest` | `a/masterdata_master_0004.cdb.sig` | `30abb23d2457dca9` | 256 bytes | Companion `.sig` entry; its exact role is not verified |
+| `consttext2_assetmanifest` | `a/consttext_consttext.unity3d` | `eb262277b5d1cfc7` | 197,638 bytes | Current Unity bundle candidate; internal content not inspected |
+| `unit2_assetmanifest` | `a/unit_chara_serif_100101.unity3d` and suffix variants `_01`–`_05` | See source manifest | 12,749–22,169 bytes per entry | Unit/serif-named candidates; payload not inspected |
+| `icon2_assetmanifest` | `a/icon_icon_skill_1001.unity3d` | `6219ec695245275b` | 8,626 bytes | Skill icon candidate, not proof of skill description text |
+| `room2_assetmanifest` | `room_emotion_icon_*`, `room_mixspine_*`, room Spine/animation families | See source manifest | Varies | Visual/animation-named candidates; payload not inspected |
+| `storydata2_assetmanifest` | `a/storydata_1236001.unity3d` | `27a21112a1a97372` | 19,623 bytes | Exact expected-size match for supplied `1236001.unity3d` sample |
 
-Other old-manifest families such as `unit2_assetmanifest`, `room2_assetmanifest`, `icon2_assetmanifest`, and `storydata2_assetmanifest` are contextual leads, not current target lists.
+Source manifest files:
+- [`+manifest_masterdata.txt`](https://github.com/esterTion/redive_master_db_diff/blob/3253b6b85f1cbccc61602fba174b51f1c05b7c3f/%2Bmanifest_masterdata.txt)
+- [`+manifest_consttext2.txt`](https://github.com/esterTion/redive_master_db_diff/blob/3253b6b85f1cbccc61602fba174b51f1c05b7c3f/%2Bmanifest_consttext2.txt)
+- [`+manifest_unit2.txt`](https://github.com/esterTion/redive_master_db_diff/blob/3253b6b85f1cbccc61602fba174b51f1c05b7c3f/%2Bmanifest_unit2.txt)
+- [`+manifest_room2.txt`](https://github.com/esterTion/redive_master_db_diff/blob/3253b6b85f1cbccc61602fba174b51f1c05b7c3f/%2Bmanifest_room2.txt)
+- [`+manifest_icon2.txt`](https://github.com/esterTion/redive_master_db_diff/blob/3253b6b85f1cbccc61602fba174b51f1c05b7c3f/%2Bmanifest_icon2.txt)
+- [`+manifest_storydata2.txt`](https://github.com/esterTion/redive_master_db_diff/blob/3253b6b85f1cbccc61602fba174b51f1c05b7c3f/%2Bmanifest_storydata2.txt)
 
-## 7. What is not yet known
+### Interpretation
 
-- Which current TruthVersion asset(s) contain the runtime copies of Homescreen, Guildhouse, Unit Skill, and Monster text, if any.
-- Whether those strings are stored in a shared master-data `.cdb`, a `.unity3d`, another packed file, or delivered/constructed through a different path.
-- Whether the historical `consttext_consttext.unity3d` contains any relevant strings in current builds.
+- The two `.cdb` files are **confirmed current manifest entries** for TruthVersion 10071800. This is stronger than the previous 10071600 historical lead.
+- The older 10071700 manifest snapshot listed only `masterdata_master_0003.cdb`; the 10071800 snapshot lists both `0003` and `0004`, plus a 256-byte `.sig` companion. This is an observed manifest-layout difference; it does not prove the second file is a partition, an update delta, or a signature until the binary/header relationship is inspected.
+- Do not assume the `_0004` filename suffix means Coneshell V4. It is a resource filename suffix, not a verified protocol version.
+- `unit_chara_serif_100101`, skill icon, and Room entries are candidate/supporting resource names only. Their contents have not been inspected.
+- The story manifest entry has the same expected size as the supplied sample; this confirms a manifest identity/size match, not successful object parsing.
+- Kyouka's own manifest parser reads the manifest's path/hash/size fields and creates AssetBundle metadata from them. It still does not inspect remote objects before download.
+
+**Critical limitation:** The current `masterdata_master_0003.cdb`, `masterdata_master_0004.cdb`, and const-text bundle binaries were **not acquired** in this research run. Direct CDN fetch attempts failed because the runtime could not resolve the CDN host; web access returned an internal fetch error. This is an environment/access failure, not evidence that the manifest entries are missing or invalid. No current CDB header, payload, or decoded table inventory has been inspected.
+
+## 7. CDB / Coneshell format research — historical protocol evidence, not current-file validation
+
+### What is supported by community documentation
+
+The 2018 reverse-engineering article by esterTion describes Priconne's `.cdb` as a "crypted database": Cygames applies custom encryption and compression, then exposes the result through SQLite's VFS; after extraction, the payload is a standard SQLite3 database. The article also links a Brotli-compressed deobfuscated JP database and the JP TruthVersion endpoint:
+
+- [esterTion — Priconne R 1.6, CDB, network encryption and coneshell.dll](https://estertion.win/2018/08/%E3%83%97%E3%83%AA%E3%82%B3%E3%83%8DR-1-6-%E4%B8%8E-cdb%E3%80%81%E9%80%9A%E4%BF%A1%E5%8A%A0%E5%AF%86-%E4%B8%8E-coneshell-dll/)
+- The "crypted database" expansion is the author's interpretation, not an official Cygames format specification.
+
+A separate historical implementation, [`MightyZanark/PriconneUtils`](https://github.com/MightyZanark/PriconneUtils/blob/master/scripts/DBCheck.py), downloads a Master Data manifest hash, writes `master.cdb`, then runs:
+```text
+Coneshell_call.exe -cdb master.cdb "database/master.db"
+```
+Its checked-in config uses TruthVersion 10054800. This demonstrates a historical CDB-to-SQLite extraction workflow; it does **not** prove compatibility with the current 10071800 CDB files.
+
+### Open-source Coneshell implementation inspected
+
+[LukeFZ/LibConeshell](https://github.com/LukeFZ/LibConeshell) is MIT-licensed and documents:
+- Coneshell V2: magic `C0DE0002`;
+- Coneshell V3: magic `C0DE0003`;
+- Coneshell V4: no message magic, with LZ4 compression in the message protocol.
+
+More precise source inspection is necessary to avoid overclaiming:
+
+- `ConeshellV2.cs` contains a `DecryptVfs()` implementation for VFS header magic `0x02007ADA`, with AES-GCM decryption, LZ4 decompression, and signature verification support.
+- `ConeshellV3.cs` overrides `DecryptVfs()` for VFS header magic `0x03007ADA`, including a preprocessing step before the shared decryption routine. Its implementation accepts a VFS certificate for signature verification.
+- `ConeshellV4.cs` implements request/response message encryption and decryption. It does **not** expose `DecryptVfs()` or `EncryptVfs()` in the inspected source. Therefore the README's V4 support must not be interpreted as proof of V4 CDB/VFS support.
+- No `EncryptVfs()` writer was found in the inspected V2/V3/V4 source. This library therefore gives us a possible **reader/decryptor lead**, not a demonstrated modified-CDB writer.
+- The checked-in V2/V3/V4 unit tests exercise message request/response round trips. They do not demonstrate decrypting or rebuilding either current CDB file.
+
+Relevant source files:
+- [`ConeshellV2.cs`](https://github.com/LukeFZ/LibConeshell/blob/master/LibConeshell/ConeshellV2.cs)
+- [`ConeshellV3.cs`](https://github.com/LukeFZ/LibConeshell/blob/master/LibConeshell/ConeshellV3.cs)
+- [`ConeshellV4.cs`](https://github.com/LukeFZ/LibConeshell/blob/master/LibConeshell/ConeshellV4.cs)
+- [`ConeshellV2Tests.cs`](https://github.com/LukeFZ/LibConeshell/blob/master/LibConeshell.Test/ConeshellV2Tests.cs), [`ConeshellV3Tests.cs`](https://github.com/LukeFZ/LibConeshell/blob/master/LibConeshell.Test/ConeshellV3Tests.cs), and [`ConeshellV4Tests.cs`](https://github.com/LukeFZ/LibConeshell/blob/master/LibConeshell.Test/ConeshellV4Tests.cs).
+
+If code from LibConeshell is reused, preserve its MIT copyright/license notice. Do not assume the current CDB's VFS header is V2 or V3 until the actual first bytes and layout are inspected.
+
+### What the current evidence suggests
+
+There is now a strong, testable hypothesis that the runtime source for Homescreen, Guildhouse, Skill, and Monster text is the database delivered through the current Master Data CDB manifest, rather than one separate `.unity3d` file per text family:
+
+- The supplied deobfuscated SQLite sample contains all four source families (`unit_comments`, `room_unit_comments`, `skill_data`/`skill_action`, and `unit_enemy_data`/`enemy_comment_override`).
+- The active JP manifest contains `masterdata_master_0003.cdb` and `masterdata_master_0004.cdb`.
+- Historical community documentation and code show that JP Master Data was downloaded as CDB and extracted to standard SQLite.
+
+This is **strong indirect support**, not yet proof that the exact current 10071800 CDB payloads contain the exact supplied sample rows. The supplied `master(2).db` has `PRAGMA user_version=0` and `application_id=0`, and no embedded TruthVersion marker was found during the sample inspection. Its exact release/version correspondence is therefore unverified.
+
+### Direct binary access status
+
+A direct retrieval of current CDB files was attempted using the manifest's download hashes and the historical JP CDB URL pattern. The runtime's DNS lookup for the CDN failed (`Temporary failure in name resolution`), while web retrieval of the binary endpoint returned an internal fetch error. Therefore:
+- current `0003/0004` CDB bytes: not acquired;
+- current CDB magic/header and Coneshell VFS version: not inspected;
+- current SQLite payload: not extracted;
+- exact table/row correspondence against `master(2).db`: not verified;
+- current CDB rebuild/edit path: not verified.
+
+Do not report this as a 404, an invalid CDB, or proof that the files are inaccessible to the user's own machine/network.
+
+## 8. What is not yet known
+
+- Whether current TruthVersion 10071800 `masterdata_master_0003.cdb` and `masterdata_master_0004.cdb` can be decrypted with the VFS version implemented in existing community code.
+- Whether the two current CDB entries represent separate database portions, one base plus one supplemental file, or another arrangement; the manifest alone does not establish this.
+- Whether the 256-byte `masterdata_master_0004.cdb.sig` file is used for CDB validation/signature and how it relates to the two CDB resources.
+- Whether the current extracted SQLite tables/rows exactly match the supplied `master(2).db` sample or a current deobfuscated database dump.
+- Whether any target text is duplicated in `consttext_consttext.unity3d`, Unit/Room/Skill visual bundles, or other current assets.
 - Whether the supplied `1236001.unity3d` is parseable at UnityPy object level with the configured fallback and current UnityPy version.
 - Which object types/TypeTrees are required to edit the target data without losing unknown fields.
+- Whether a current CDB can be safely re-encrypted/repacked after one controlled record edit.
 - Whether a valid rebuilt file is accepted by the game.
 
 Do not fill these gaps using numeric guesses or generic Unity assumptions.
 
-## 8. Recommended next experiments
+## 9. Recommended next experiments
 
-1. Resolve the current live TruthVersion; enumerate exact current manifest names, paths, hashes, and sizes for master-data, const-text, Unit, room, icon, and story families.
-2. Compare candidates against the historical paths above without assuming the old manifest is current.
-3. Acquire only a small, explicitly previewed sample set. Record the source TruthVersion, manifest, path, hash, expected size, and actual size.
-4. Build/run the Parser Validation Lab described in `ROADMAP.md`: record each stage from container open through object enumeration, TextAsset decode, TypeTree access, and content extraction.
-5. Use exact Japanese strings from the supplied DB as fingerprints against the **locally inspected** object contents. Record exact field path, Unity Path ID, object type, bundle hash, and the evidence class.
-6. If a target is found, determine whether it can be edited and rebuilt losslessly. Begin with the smallest payload and prove that all unrelated object bytes/records remain unchanged.
-7. Only then design a user-facing asset-swap operation for that specific format.
+1. **Manifest enumeration is complete for the research snapshot:** TruthVersion 10071800 and the current master-data, const-text, Unit, Room, Icon, and Story candidate records are recorded in Section 6. Re-resolve the live TruthVersion before repeating the experiment.
+2. Acquire the two exact current Master Data CDB files from a network environment that can reach the JP CDN. Verify downloaded sizes against 30,409,188 and 112,844,800 bytes; record SHA-256 in addition to manifest hash. Do not acquire entire manifest families.
+3. Inspect the CDB header/magic and identify which VFS version applies. Test the candidate V2/V3 decryptor with real CDB input only after checking its required device/version keys and certificate inputs. Do not assume the filename suffix `0004` is a Coneshell version.
+4. Determine what the 256-byte `.sig` companion represents by inspecting the real CDB format/source protocol; do not discard or regenerate it speculatively.
+5. Extract the current CDB payload to a SQLite file (or document the exact failure stage). Run SQLite integrity/schema checks and compare the four target table families with the supplied deobfuscated DB or a current DB release.
+6. Test `consttext_consttext.unity3d` as a separate Unity candidate. Open it with UnityPy, enumerate object types, extract TextAssets/TypeTrees, and search exact Japanese source fingerprints.
+7. For Unit/Room/Icon bundles, inspect a small, user-scoped sample set and record exact object/field evidence; filename names alone remain candidates.
+8. Keep story bundle parsing separate: the supplied `1236001.unity3d` is size-matched to the story manifest entry, but object-level extraction remains unverified.
+9. Before designing any editor, prove a reader → one-record edit → writer/repack round trip for the actual format. Preserve unrelated records/bytes, verify output independently, and test game/runtime acceptance separately.
 
-## 9. Sample data handling
+## 10. Sample data handling
 
 The sample files were provided for analysis and should remain external test inputs unless redistribution permission is confirmed. Keep hashes and compact diagnostic reports in the repository; do not commit proprietary game files or raw extracted game assets. A synthetic fixture may be committed if it is independently created and has a clear licence/provenance.
