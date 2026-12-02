@@ -661,10 +661,52 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "--explain",
         help="Explain an asset name, codename, Story ID, or Unit ID using the glossary, then exit",
     )
+    parser.add_argument(
+        "--validate-sample",
+        metavar="PATH",
+        help="Run the read-only Parser Validation Lab on one local sample file",
+    )
+    parser.add_argument(
+        "--expected-size",
+        type=int,
+        help="Optional manifest byte size for --validate-sample",
+    )
+    parser.add_argument(
+        "--expected-md5",
+        help="Optional 32-character manifest content MD5 (not the CDN pool token)",
+    )
+    parser.add_argument(
+        "--report-json",
+        metavar="PATH",
+        help="Optional JSON report destination for --validate-sample",
+    )
     return parser
 
 
 def _run_noninteractive(args: argparse.Namespace, settings: RuntimeSettings) -> int:
+    if args.validate_sample:
+        from .parser_lab import (
+            format_parser_lab_summary,
+            run_parser_lab,
+            save_parser_lab_report,
+        )
+
+        report = run_parser_lab(
+            args.validate_sample,
+            expected_size=args.expected_size,
+            expected_md5=args.expected_md5 or "",
+        )
+        print(format_parser_lab_summary(report))
+        if args.report_json:
+            saved = save_parser_lab_report(report, args.report_json)
+            print(f"JSON report: {saved}")
+        return {
+            "complete": 0,
+            "partial": 2,
+            "failed": 1,
+            "unsupported": 3,
+        }.get(report.outcome, 1)
+
     if args.explain:
         for line in explain_asset_name(args.explain):
             print(line)
@@ -731,6 +773,12 @@ def _print_cli_help() -> None:
     print("  UnityPy       - Unity AssetBundle extraction (.unity3d)")
     print("  vgmstream-cli - Audio conversion (.awb to .wav)")
     print("  UsmToolkit    - Video conversion (.usm to .mp4)")
+    print()
+    print("Parser Validation Lab:")
+    print("  python kyouka_asset_explorer.py --validate-sample path/to/sample.unity3d")
+    print("  Add --expected-size N --expected-md5 HEX to check manifest integrity.")
+    print("  Add --report-json report.json to save the staged diagnostic.")
+    print("  CDB files are identified but remain unsupported until a reader is implemented.")
     print()
     print("Use the --help option for command-line arguments.")
     print("============================================================")
@@ -821,10 +869,18 @@ def run_interactive() -> None:
 def main(argv: list[str] | None = None) -> None:
     parser = _build_arg_parser()
     args = parser.parse_args(argv)
+    if args.expected_size is not None and args.expected_size < 0:
+        parser.error("--expected-size cannot be negative")
+    if args.report_json and not args.validate_sample:
+        parser.error("--report-json requires --validate-sample")
+    if (args.expected_size is not None or args.expected_md5) and not args.validate_sample:
+        parser.error("--expected-size and --expected-md5 require --validate-sample")
+
     settings = RuntimeSettings.load()
 
     if (
-        args.explain
+        args.validate_sample
+        or args.explain
         or args.retry_failed
         or args.manifest is not None
         or args.content_profile is not None
