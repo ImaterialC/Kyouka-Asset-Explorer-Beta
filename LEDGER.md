@@ -198,7 +198,16 @@ Manifest classes:
 - **src/manifests/sound_manifest.py** — audio targets.
 - **src/manifests/movie_manifest.py** — video targets.
 
-Each target should retain its original manifest-relative path, original filename, hash, expected size, kind, and active TruthVersion where available.
+Each target should retain its original manifest-relative path, original filename, **content MD5**, **CDN pool path token**, expected size, kind, and active TruthVersion where available. These hash-like values must not be conflated.
+
+For JP AssetBundle manifest rows in the currently inspected five/six-column format:
+- Field 2 (`old_hash` in `src/manifests/manifest.py`) is the full 32-hex content MD5.
+- Field 3 (`new_hash`) is the CDN pool path token used in `/pool/AssetBundles/{token[:2]}/{token}`; this is not the full content MD5.
+- The independent `esterTion/unity-texture-toolkit` updater verifies both expected byte size and field-2 MD5 after fetching via field 3.
+
+**Current Kyouka limitation:** `src/manifests/manifest.py` currently discards `_old_hash` and constructs `AssetBundle` with only `new_hash`. `AssetBundle.hash` therefore carries the pool token. `RobustDownloader` validates expected size but not the manifest content MD5. The Unity inventory's `content_hash` value is populated from `bundle.hash` and therefore currently stores this pool token, not a cryptographically verified content digest. Treat it as a CDN identity token unless a future code change adds a separate content-MD5 field and validation.
+
+Do not report a downloaded bundle as byte-integrity verified solely because its size matches. For research samples, independently calculate the actual file MD5 and compare it with field 2 from the same manifest snapshot.
 
 ### Filters: do not conflate their scope
 
@@ -241,6 +250,7 @@ Do not strip the prefix from the stored basename. Older files using historical n
 - connect/read timeouts;
 - streaming to a per-thread .part file;
 - expected-size validation when manifest size is available;
+- **Current integrity limitation:** the downloader does not validate the asset manifest's separate full content MD5. For JP AssetBundle entries, the `AssetBundle.hash` used as download URL/cache identity is the pool token (manifest field 3), while manifest field 2's full MD5 is currently discarded by `src/manifests/manifest.py`. See Section 5 manifest semantics above and `RESEARCH_NOTES.md` Section 6.
 - atomic os.replace after successful transfer;
 - cancellation checks during retries and streamed chunks;
 - skip, skip-any, and redownload policies.
@@ -388,7 +398,7 @@ No static Unit ID catalogue should be introduced. Master DB changes invalidate a
 Current schema version: 3. Current Unity text scanner version: 1.
 
 Logical tables:
-- **bundles** — TruthVersion, manifest name, raw CDN path, original filename, content hash, expected size, local path, index timestamp, text-scan version.
+- **bundles** — TruthVersion, manifest name, raw CDN path, original filename, a field currently named `content_hash` (in the current AssetBundle path this receives the CDN pool token, not a verified full content MD5), expected size, local path, index timestamp, text-scan version.
 - **unity_objects** — bundle foreign key, Unity Path ID, object type/name, container path, name-read error, MonoScript class/namespace/assembly.
 - **unity_object_texts** — object foreign key, serialized field path, exact Japanese source string.
 
