@@ -59,6 +59,7 @@ Each document has one job. Do not copy the same long explanation into several fi
 - Master DB Japanese text and text serialized inside a Unity AssetBundle are separate sources. A DB row is not proof that a corresponding `.unity3d` file contains that text.
 - Homescreen, Guildhouse, skill, and monster text are present in Master DB tables in the supplied snapshot. Some CDN matches are supporting voices/icons/visual assets, not the text itself.
 - A filename/ID hit is a candidate, not content proof. Even an exact text hit does not automatically prove semantic ownership.
+- JP AssetBundle manifest field 2 is the full content MD5; field 3 is the CDN pool path token. Kyouka currently discards field 2 and checks expected size only, so do not treat a matching pool token or file size as full byte-integrity verification. See `IMPLEMENTATION_STATUS.md` and `RESEARCH_NOTES.md` Section 6.
 - Unity object content can only be scanned after a local bundle is available. Current manifest lookup is filename-oriented; it is not a remote content search across every CDN bundle.
 - Do not download all manifests/bundles implicitly. Preview a bounded target set and size before broad downloads.
 - JP TruthVersion `10071800` currently lists `masterdata_master_0003.cdb` (30,409,188 bytes) and `masterdata_master_0004.cdb` (112,844,800 bytes), plus a 256-byte `.sig` companion. This confirms current manifest entries, not parsed contents.
