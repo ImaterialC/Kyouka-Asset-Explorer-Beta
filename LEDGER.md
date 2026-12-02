@@ -1255,7 +1255,7 @@ The audit intentionally does not equate “not a direct entry point” with dead
 
 - PR #58 was based directly on main `6224f067f74227ba952c93f709be8661c37a0ed6` and merged with a merge commit at `e28c758523ba75bb9bd33108383c7de122734a28` as application version **1.0.25**.
 - Synthetic fixtures cover malformed sizes and ensure later valid rows remain discoverable. No real CDN manifest containing a malformed record was available for this audit; the valid row layout is unchanged.
-- The next merged PR must recalculate the patch from live main and use **1.0.26** if main remains at 1.0.25.
+- The next merged PR must recalculate the patch from live main and use **1.0.27** if main remains at 1.0.26.
 
 ## 33. AssetBundle retry provenance and failed-task queue preservation (PR #60; application 1.0.27 candidate)
 
