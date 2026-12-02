@@ -256,7 +256,7 @@ class RuntimeSettings:
     def mode(self) -> DownloadMode:
         try:
             return DownloadMode(self.download_mode)
-        except ValueError:
+        except (ValueError, TypeError):
             return DownloadMode.SKIP
 
     @property
