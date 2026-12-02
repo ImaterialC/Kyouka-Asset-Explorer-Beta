@@ -189,6 +189,65 @@ class DownloaderContentMd5Tests(unittest.TestCase):
                 downloader.close()
 
 
+class MalformedManifestRowTests(unittest.TestCase):
+    def _write_rows(self, manifest, rows: list[str]) -> None:
+        manifest.path.parent.mkdir(parents=True, exist_ok=True)
+        manifest.path.write_text("\\n".join(rows) + "\\n", encoding="utf-8")
+
+    def test_asset_manifest_skips_invalid_size_rows_and_keeps_valid_rows(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            manifest = Manifest(
+                "assetmanifest",
+                "manifest-token",
+                10071800,
+                ManifestType.ASSET,
+                base_dir=Path(temp_dir),
+            )
+            self._write_rows(
+                manifest,
+                [
+                    "a/bad.unity3d,md5,pool,0,not-a-number",
+                    "a/negative.unity3d,md5,pool,0,-1",
+                    "a/short.unity3d,md5",
+                    "a/good.unity3d,md5,pool,0,123",
+                ],
+            )
+            with patch.object(manifest, "download"):
+                bundles = manifest._read()
+            self.assertEqual([item.name for item in bundles], ["good.unity3d"])
+            self.assertEqual(bundles[0].size, 123)
+
+    def test_sound_and_movie_manifests_skip_invalid_size_rows(self) -> None:
+        from src.manifests.movie_manifest import MovieManifest
+        from src.manifests.sound_manifest import SoundManifest
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            sound = SoundManifest(10071800, base_dir=root)
+            self._write_rows(
+                sound,
+                [
+                    "v/bad.awb,old,new,0,NaN",
+                    "v/good.awb,old,new,0,456",
+                ],
+            )
+            movie = MovieManifest(10071800, base_dir=root)
+            self._write_rows(
+                movie,
+                [
+                    "m/bad.usm,old,new,0,",
+                    "m/good.usm,old,new,0,789",
+                ],
+            )
+            with patch.object(sound, "download"), patch.object(movie, "download"):
+                sounds = sound._read()
+                movies = movie._read()
+            self.assertEqual([item.name for item in sounds], ["good.awb"])
+            self.assertEqual(sounds[0].size, 456)
+            self.assertEqual([item.name for item in movies], ["good.usm"])
+            self.assertEqual(movies[0].size, 789)
+
+
 class ManifestContentMd5Tests(unittest.TestCase):
     def test_manifest_keeps_content_md5_separate_from_pool_url_token(self) -> None:
         payload = b"manifest fixture"
