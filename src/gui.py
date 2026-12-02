@@ -1915,7 +1915,7 @@ class KyoukaAssetExplorerApp:
         ]
         for index, checkbox in enumerate(self._quick_conv_checks):
             checkbox.grid(
-                row=index // 3, column=index % 3, sticky="w", padx=(0, 10), pady=2)
+                row=index // 3, column=index % 3, sticky="w", padx=(0, 10), pady=2
             )
 
 
