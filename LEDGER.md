@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — AI Engineering Ledger
 
-**Ledger revision:** 1.0.25 (PR #39/#40/#45/#41/#44 merged; PR #58 release candidate; current main 1.0.24)  
+**Ledger revision:** 1.0.26 (PR #39/#40/#45/#41/#44/#58 merged; PR #59 documentation continuity; current main 1.0.25)  
 **Repository:** ImaterialC/Kyouka-Asset-Explorer-Beta  
 **Project type:** Python desktop + CLI application  
 **Primary data target:** Japanese Princess Connect! Re:Dive  
@@ -8,7 +8,7 @@
 
 This document is the detailed engineering reference for AI agents, maintainers, researchers, and developers who want to understand, reuse, extract, clone, or independently reimplement parts of Kyouka Asset Explorer. It records architecture, data relationships, APIs, tests, evidence rules, known behavior, and historical decisions. It is intentionally more detailed than README.md. Document ownership is split: start at AI_INDEX.md; user intent lives in PROJECT_BRIEF.md; concise feature state lives in IMPLEMENTATION_STATUS.md; current research evidence lives in RESEARCH_NOTES.md; and proposed work lives in ROADMAP.md. Do not duplicate those documents here.
 
-### Current engineering snapshot (main 1.0.24 after PR #39/#40/#45/#41/#44)
+### Current engineering snapshot (main 1.0.25 after PR #39/#40/#45/#41/#44/#58)
 
 - Previous main application release: **1.0.13**, PR [#27](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/27), merged at `c4a0a9158a4152f59cffc445c138d66642236edb`.
 - Master DB category corpus export is implemented for Homescreen, Unit Skills, Guildhouse chirps, and Monster descriptions; see Section 10 and PR #23.
@@ -690,6 +690,7 @@ Use this index to find the relevant historical discussion. Open the smallest rel
 | [#45](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/45) | Application 1.0.22: scope Spine default-base cache per output directory; merged at `72837af` |
 | [#41](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/41) | Application 1.0.23: persist CDN Path filters in saved presets; merged at `823df3d` |
 | [#44](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/44) | Application 1.0.24: stop streamed downloads immediately when they exceed a positive declared size; merged at `6224f06` |
+| [#58](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/58) | Application 1.0.25: skip malformed CDN manifest rows without aborting discovery across AssetBundle, Sound, and Movie manifests; merged at `e28c758` |
 
 
 
@@ -1228,7 +1229,7 @@ The audit intentionally does not equate “not a direct entry point” with dead
 - Exact-head CI passed on Ubuntu and Windows. PR #44 merged at `6224f067f74227ba952c93f709be8661c37a0ed6` as application version **1.0.24**.
 - Residual limitation: without a positive trusted declared size, the current guards do not impose an absolute maximum download size.
 
-## 32. Resilient CDN manifest-row parsing (PR #58; application 1.0.25 candidate)
+## 32. Resilient CDN manifest-row parsing (PR #58 merged in application 1.0.25)
 
 ### Confirmed defect
 
@@ -1247,10 +1248,10 @@ The audit intentionally does not equate “not a direct entry point” with dead
 
 - Asset manifest: malformed numeric size, negative size, short row, and subsequent valid row.
 - Sound and Movie manifests: malformed size rows followed by valid entries.
-- Exact-head CI passed on Ubuntu and Windows for PR #58 head `a30e9d4fd7d176e5218f7acba87aab3b25bc39c0`, including compile and full unit tests in both push and pull_request workflows.
+- Exact-head CI passed on Ubuntu and Windows for final PR #58 head `fa0fc495c891e34c9ce5bc213c1cb682cc6004de`, including compile and full unit tests in both push and pull_request workflows. Post-merge Python quality checks also passed on main merge commit `e28c758523ba75bb9bd33108383c7de122734a28` (run `46976647679`).
 
 ### Validation boundary
 
-- PR #58 is a focused manifest robustness candidate based directly on main `6224f067f74227ba952c93f709be8661c37a0ed6`.
-- Synthetic fixtures cover the malformed-row behavior. No real CDN manifest containing a malformed record was available for this audit; the valid row layout is unchanged.
-- The candidate version is **1.0.25**. The version is reserved only if this PR is the next PR merged; the next candidate must recalculate from live main.
+- PR #58 was based directly on main `6224f067f74227ba952c93f709be8661c37a0ed6` and merged with a merge commit at `e28c758523ba75bb9bd33108383c7de122734a28` as application version **1.0.25**.
+- Synthetic fixtures cover malformed sizes and ensure later valid rows remain discoverable. No real CDN manifest containing a malformed record was available for this audit; the valid row layout is unchanged.
+- The next merged PR must recalculate the patch from live main and use **1.0.26** if main remains at 1.0.25.
