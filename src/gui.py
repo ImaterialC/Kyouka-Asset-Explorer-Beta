@@ -5398,7 +5398,7 @@ class KyoukaAssetExplorerApp:
             }[requested_scope]
         except (KeyError, AttributeError):
             scope = "all"
-        include_media = bool(getattr(self, "delta_include_media_var", tk.BooleanVar(value=False)).get())
+        include_media = bool(self.delta_include_media_var.get())
         output_dir = self.settings.resolve_output_dir()
         master_db = MASTER_DB_PATH
         previous_db = master_db.with_name(master_db.name + ".bak")
@@ -5539,8 +5539,7 @@ class KyoukaAssetExplorerApp:
             if not selected:
                 messagebox.showinfo(
                     "Delta Update",
-                    breakdown + baseline_note + "\n\nNo targets match the selected scope. "
-                    "Unselected Event/Unit candidates remain pending in the delta state.",
+                    breakdown + db_translation_note + baseline_note + "\n\nNo targets match the selected scope. "                    "Unselected Event/Unit candidates remain pending in the delta state.",
                     parent=self.root,
                 )
                 return
