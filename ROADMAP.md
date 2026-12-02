@@ -6,9 +6,10 @@
 
 1. Re-resolve the live TruthVersion before each new research snapshot. The current recorded snapshot is `10071800`; it is not a permanent constant.
 2. Acquire only the exact two Master Data CDB entries listed in `RESEARCH_NOTES.md` Section 6:
-   - `a/masterdata_master_0003.cdb`, expected 30,409,188 bytes, manifest hash token `09a0933e0a0055cd`.
-   - `a/masterdata_master_0004.cdb`, expected 112,844,800 bytes, manifest hash token `857a740bd1113507`.
-   Also preserve and inspect the 256-byte `masterdata_master_0004.cdb.sig` companion; do not infer its role from its extension.
+   - `a/masterdata_master_0003.cdb`, expected 30,409,188 bytes, content MD5 `70030f0182609d42e5ed6981a2003c7c`, pool token `09a0933e0a0055cd`.
+   - `a/masterdata_master_0004.cdb`, expected 112,844,800 bytes, content MD5 `cb9938046b2f08303502fe1a3f177168`, pool token `857a740bd1113507`.
+   Also preserve and inspect the 256-byte `masterdata_master_0004.cdb.sig` companion (content MD5 `3b049863334904e9cc6bfe7998eb768b`, pool token `30abb23d2457dca9`); do not infer its role from its extension.
+   **Important:** Kyouka currently stores the pool token but discards field-2 content MD5 and verifies expected size only. For this experiment, independently verify both actual byte size and full content MD5. Do not treat a size-only download as integrity-verified.
 3. The prior download attempt from this execution environment failed at DNS resolution. Repeat from a network environment with access to the JP CDN. A network error is not a file failure.
 4. For `0003`, test the recent JP V3 reader path documented in `RESEARCH_NOTES.md` using the exact current manifest bytes. The 2026-11-29 PCRCalculator source uses `ConeshellV3.FromTally(...).DecryptVfs()`; use this as evidence, not as code to copy (that repository has a custom noncommercial/source-sharing license).
 5. Inspect `0004` independently. The inspected recent JP implementation does not reference it, so do not assume it is another V3-decryptable master DB until its header and structure are checked. Never confuse filename suffix `0004` with Coneshell protocol V4.
@@ -26,10 +27,11 @@
 
 ### Exit criteria
 
-- Current CDB files are acquired with exact manifest identity and verified actual size and SHA-256.
+- Current CDB files are acquired with exact manifest identity, verified actual size, manifest content MD5, and an independently recorded SHA-256.
 - The current CDB header/version is identified and its payload is extracted, or a precise failure stage is recorded.
 - The extracted SQLite schema and target text rows are checked against the expected families.
 - The source relationship is labelled direct/current, inferred from historical protocol, or unresolved. No claim of current table correspondence without current binary/DB evidence.
+- AssetBundle download integrity records both the pool path token and full content MD5 separately; size-only verification is not accepted as a complete integrity check.
 - `0004` is independently classified; its relationship to `0003` and the 256-byte `.sig` companion is supported by binary or protocol evidence, not filename inference.
 - Reader and writer/repack are evaluated separately. A valid write path must account for CDB encryption, compression, authentication, publisher signature/certificate requirements, and any companion files. Skipping signature verification is not an acceptable game-compatibility result.
 - A read-only SQLite extraction is not asset-swap support. Priority 0 is complete only when the data source is confirmed and the requirements for a valid writer are known; a successful writer round trip remains Priority 1 work.
