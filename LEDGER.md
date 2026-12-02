@@ -242,6 +242,8 @@ A failed or interrupted download should not leave a partial destination file.
 
 ### Persistent failed-task queue
 
+An unreadable or non-list `failed_tasks.json` is a recovery error, not an empty queue. Preserve the original bytes and refuse to overwrite them until the user recovers or explicitly clears the file.
+
 `failed_tasks.json` is a retry queue, not a report for only the most recent run.
 
 - Entries distinguish `source` (CDN/local) and `failure_stage` (download/conversion).
