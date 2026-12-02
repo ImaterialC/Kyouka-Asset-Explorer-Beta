@@ -1,0 +1,411 @@
+# Active Maintainer Audit — Recovery Handoff
+
+> **LATEST LIVE OVERRIDE — checked 2026-12-03 after PR #39/#40 merge.** This block supersedes older status statements below.
+>
+> - `main` is `12cc07023ebc8867fabcbff8516402825ede9b0e`, application version **1.0.21**.
+> - PR #39 merged as 1.0.20 at `6dbc298acee77b8fc0b3b03d3ca80d512ac05fc4`; PR #40 merged as 1.0.21 at `12cc07023ebc8867fabcbff8516402825ede9b0e`.
+> - PR #45 (`fix/spine-base-cache-scope`) is being synchronized to current main as the next release candidate **1.0.22**. Its source delta is isolated to instance-scoped Spine base-buffer/counter cache; test and ledger updates are included. Exact-head CI after this sync is pending.
+> - PR #56 remains stacked on PR #45's prior head and must be synchronized after #45 is rebased/merged. Its CYSP count/varint guard passed 296 tests on Ubuntu and Windows on its previous exact head, but a real game CYSP set and generated .skel runtime/viewer validation remain required.
+> - PR #55 is synchronized to main at head `a57a4b40f2e11d8fcc9343925dba68730c2763d5`; push and pull_request CI both passed Ubuntu/Windows (313 tests each). Keep Draft until large real AssetBundle profiling and manual Windows extraction/corrupted-object checks.
+> - PR #57 is synchronized onto PR #55 at head `5e9c75ad3d66536adb0d73f61d7c18bcec4e67f7`; its combined code/test head `17d33eeeb24b426f8f5ffe5d6e7f6499df1ebffa` passed Ubuntu and Windows (318 tests each). A docs-only follow-up head is being revalidated. Manual Windows GUI/CLI path checks remain required.
+> - PR #49 remains Draft: it blocks HTTPS downgrade and declared-size overruns, but still allows redirects to private/loopback HTTPS destinations and has no absolute cap where no positive size is declared.
+> - PR #41–#54 were mostly created on the old main baseline; synchronize and retest each before promotion. Do not assume old CI validates a merge candidate.
+> - Per-PR patch policy remains active: next merge is 1.0.22 only while main remains 1.0.21. Recalculate immediately before merge.
+
+
+> **LIVE OVERRIDE — checked 2026-12-03 after PR #39 merge. This section supersedes older status statements below.** Re-query GitHub before any later merge because branch heads and CI can move.
+
+## Current main and merge queue
+
+- PR #39 was safely merged with a merge commit (not squash): [merge commit `6dbc298acee77b8fc0b3b03d3ca80d512ac05fc4`](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/commit/6dbc298acee77b8fc0b3b03d3ca80d512ac05fc4). `main` now reports application version **1.0.20**.
+- PR #40 is now retargeted directly to `main` at base `6dbc298acee77b8fc0b3b03d3ca80d512ac05fc4`; head `audit/reliability-path-safety` remains `8c49083b31ae1d270cf98d3f64895bbbbb4d80ed`. The branch is one merge commit behind main (because the merge commit introduced by #39 was not on the PR40 branch), 37 commits ahead, and GitHub reports `mergeable=true`, `mergeable_state=clean`. Do not interpret that one-commit graph divergence as a file conflict.
+- PR #40 candidate version is **1.0.21** in `src/__init__.py`, README and LEDGER. Its patch-number policy is consistent: PR #39 merged as 1.0.20; next merged PR must be 1.0.21.
+- PR #39 owner comment about Delta profile defects was rechecked against the merged head: valid `TEXT_AND_STORY` enum is used; explicit profile is carried through `Dataminer.download_cdn_assets()`; regression tests cover the GUI Delta handoff and pipeline profile.
+- PR #40 owner comment about the Master DB failure handler was rechecked: `_run_in_background(..., on_error=_error, ...)` is now wired, with a test forcing `ensure_latest()` failure and verifying cleanup/status/error handling.
+- PR #39 exact-head Actions run [#46950042191](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46950042191) passed Ubuntu and Windows (298 tests per platform). PR #40 exact-head push runs [#46950137709](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46950137709) and [#46950133225](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46950133225) passed Ubuntu and Windows (309 tests per platform). The PR40 pull_request run [#46949217587](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46949217587) also passed both platforms before the base was retargeted.
+- PR #40 remains Draft until the post-retarget PR validation is confirmed. No PR #40 merge has happened yet.
+
+## Other branch synchronization after main advanced
+
+- PR #41–#54 were still based on the old main SHA `70476bd7304d1393ac38a40ee9f61de09aba31ac` at this snapshot. Their branches are not automatically rebased by merging PR #39. Before merging any of them, compare against the new live main, retarget/synchronize carefully, and rerun CI on the merge candidate.
+- PR #49 (`fix/master-db-https-redirects`) is independent but still needs its SSRF policy decision: HTTPS downgrade is blocked and declared-size overrun is rejected, but arbitrary HTTPS redirect destinations (including private/loopback) remain allowed; responses with no positive size declaration have no absolute cap. Keep Draft.
+- PR #55 (`fix/lazy-unity-object-metadata`) remains stacked on PR #40's branch. It passed Ubuntu/Windows CI at code/test state `97c8c8c` (313 tests per platform); a later handoff-only commit is present. It still needs a representative large AssetBundle profile and manual extraction/corrupted-object checks.
+- PR #56 (`fix/spine-animation-count-overflow`) remains stacked on PR #45. Its code/test head `e7e2d1851cbdce7daf6bfc7aae7bc82b99c8a7f2` passed Ubuntu/Windows push CI (296 tests per platform). Real game CYSP and generated .skel acceptance remain outstanding.
+- PR #57 (`fix/windows-output-path-safety`) remains stacked on PR #55. Code/test head `1931635e68a8f7ea082d27817c1ba840450bab32` passed Ubuntu/Windows CI (318 tests per platform); subsequent commits only update ledger/handoff. Manual GUI/CLI path acceptance remains outstanding.
+- None of PR #40–#57 has merged as of this snapshot. Do not assign new patch numbers to parallel Draft branches; calculate next version from live main when each branch is promoted.
+
+
+**Last updated:** 2026-12-03  
+**Repository:** `ImaterialC/Kyouka-Asset-Explorer-Beta`  
+**Scope:** Independent verification of Gemini, Grox, Perplexity, and Qwen reports plus GPT's PRs; corrective implementation and recovery handoff across PRs #39–#57.  
+**Authority:** Current source, tests, GitHub PR heads, and exact-head CI. This document is a navigation and continuation record, not a substitute for source inspection.
+
+## 1. Mandatory restart instructions
+
+A new AI agent must:
+
+1. Read `AGENTS.md` and `AI_INDEX.md`.
+2. Read this file, then inspect the live PR #39–#49 metadata and head SHAs. Do not assume the SHAs below are still current.
+3. Read the relevant `LEDGER.md` sections: Section 27 (PR #39/Delta profile), Section 28 (PR #40 reliability), and Sections 29–33 (PR #41–#49 follow-up fixes). Check the actual headings if sections have been renumbered.
+4. Inspect the current code and tests named below. Do not rely on this conversation or earlier AI reports as evidence.
+5. Never merge a PR simply because its CI is green. Manual Windows acceptance remains an explicit gate.
+
+## 2. PR dependency and verified Git state at handoff
+
+- `main` base for PR #39: `70476bd7304d1393ac38a40ee9f61de09aba31ac` (PR #38 merge; application 1.0.19).
+- PR #39: [Fix manifest CDN handoff, add Delta review, and simplify Help](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/39)
+  - Head branch: `fix/manifest-delta-help-ux`
+  - Audited starting head: `3d34b5987a5149510ebb7ab8530d83117ffbb638`
+  - Corrective commit: `de3d3c80884b2e2c589ba504d2311d6950553db0`
+  - Exact-head Actions run [#46928412342](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46928412342): Ubuntu and Windows passed.
+  - Base: `main`
+  - State at inspection: open, Draft, not merged.
+- PR #40: [Audit and harden path handling, Delta identities, and DB refresh](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/40)
+  - Head branch: `audit/reliability-path-safety`
+  - Audited pre-rebase head: `9e27c156520dae00356c97ef3c6b709e5840d8c4`
+  - Rebase target: corrected PR #39 head `de3d3c80884b2e2c589ba504d2311d6950553db0`.
+  - Current rebased head: `cd6bdaf616faa1990f90bb2d31a42b43ddb7efeb`.
+  - Exact-head Actions run [#46929571659](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46929571659): Ubuntu and Windows both passed.
+  - Base: `fix/manifest-delta-help-ux` (PR #39 branch)
+  - State at inspection: open, Draft, not merged.
+
+**Review order is fixed: #39 first, then #40.** PR #40 is intentionally stacked on #39. Inspect the current live compare after each PR #39 update. Do not retarget or merge either PR without re-evaluating the stack.
+
+## 3. Corrective work recorded by this handoff
+
+### PR #39 — Delta exact-target content profile
+
+The audited starting code contained two connected defects:
+
+1. `src/gui.py::_download_delta_selection()` referenced `BundleContentProfile.TEXT_STORY`, but the actual enum is `BundleContentProfile.TEXT_AND_STORY = "text_story"`. Confirmed in `src/bundle_content_index.py`.
+2. After correcting that name, `Dataminer.download_cdn_assets()` still forced `BundleContentProfile.ALL` and passed `ALL` to `_run_pipeline()`. That silently discarded the Delta caller's translation-oriented profile.
+
+The intended compatible contract is:
+
+- A Metadata exact-target call that omits `content_profile` continues to use `ALL`, matching historical behavior for an explicit Metadata bundle selection.
+- A caller may pass a validated `BundleContentProfile` enum or a valid profile string.
+- Delta explicitly passes `BundleContentProfile.TEXT_AND_STORY` through both the unchanged-target and changed-target download legs.
+- The effective profile is applied to a copy of RuntimeSettings; do not mutate the saved settings object.
+- Unknown profile values fail before network access.
+
+The corrective change was committed to the existing PR #39 head branch at `de3d3c80884b2e2c589ba504d2311d6950553db0`; Delta Review does not exist on main. Exact-head Ubuntu and Windows CI passed. Manual Windows GUI acceptance remains outstanding.
+
+### Required regression tests
+
+- `tests/test_metadata_asset_links.py`
+  - Existing `test_download_api_routes_exact_objects_and_bypasses_unrelated_profile` must continue proving the omitted/default API profile is `ALL`.
+  - New API test proves explicit `TEXT_AND_STORY` reaches both `settings.asset_content_profile` and `_run_pipeline(content_profile=...)`.
+  - New invalid-profile test proves an unsupported profile is rejected before network access.
+- `tests/test_gui_settings_and_presets.py`
+  - New GUI handoff test executes the background task and asserts both Delta target paths hand the `text_story` profile to `Dataminer.download_cdn_assets()`.
+
+### Validation state
+
+The corrected PR #39 head `de3d3c80884b2e2c589ba504d2311d6950553db0` passed GitHub Actions run #46928412342 on Ubuntu and Windows (Python 3.12, UnityPy import, compileall, GUI import, and full unittest discovery). The added Dataminer API and GUI-handoff tests are included in that exact tested commit.
+
+**Automated validation is green.** Manual Windows GUI acceptance is still required before merge.
+
+## 4. PR #40 — reliability and path-safety audit, stacked on PR #39
+
+- PR: https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/40
+- Branch: `audit/reliability-path-safety`.
+- Base: `fix/manifest-delta-help-ux` (PR #39). This PR is intentionally stacked and must be reviewed after #39.
+- Audited pre-rebase head: `9e27c156520dae00356c97ef3c6b709e5840d8c4`.
+- Code/test merge commit: `cd6bdaf616faa1990f90bb2d31a42b43ddb7efeb`; first parent corrected PR #39 head `de3d3c80884b2e2c589ba504d2311d6950553db0`, second parent original PR #40 head.
+- Fixes retained: Sound/Movie Delta targets prefer original `raw_path`; Master DB cached readers are closed before Windows file replacement; `_start_master_db_update()` connects `on_error=_error`; path containment covers untrusted manifest/container paths; VersionFinder sessions are worker-local.
+- Failure-path test forces `DatabaseUpdater.ensure_latest()` to raise and verifies cleanup/status/error reporting.
+- Current live PR #40 head: `acf3f38b964853e6c5cae0ae356dda6b46c56213`.
+- Exact-head CI run [#46933879641](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46933879641) passed Ubuntu and Windows for that head, including documentation/handoff changes.
+- Manual Windows acceptance remains required: successful and failed Master DB updates after Metadata has opened the DB; asset/audio/movie Manifest handoff; nested Unity extraction destinations; and Delta review.
+
+## 5. Additional verified fixes opened after the PR #39 / #40 stack
+
+### PR #41 — Preserve CDN Path in saved presets
+
+- PR: https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/41
+- Branch: `fix/preset-cdn-path-persistence`
+- Current exact head at this handoff: `12dfe261f9c3b2f8bb198e9540f62aa02ebde317`
+- Base: `main`; PR remains Draft and unmerged.
+- Confirmed defect: GUI saved `cdn_path_filter`, but `preset_store._normalize_preset()` discarded it. Reloading therefore invoked GUI fallback `*`, potentially broadening a user's intended CDN root.
+- Fix: persist/normalize the field; accept only values exposed by the GUI (`*`, each supported root, and `v/|b/|s/`); legacy records without the field default to `*`; reject unsupported values instead of widening scope.
+- Tests: single-root, combined-audio, legacy compatibility, and invalid-root rejection.
+- Exact-head CI run [#46930163445](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46930163445) passed on Ubuntu and Windows.
+
+### PR #42 — Preserve AssetBundle MD5 across failed retries
+
+- PR: https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/42
+- Branch: `fix/assetbundle-retry-md5`
+- Current exact head at this handoff: `a4869d67556bde16102a1068dda46eb6ddd7a50f`
+- Base: `main`; PR remains Draft and unmerged.
+- Confirmed defect: AssetBundle byte-level `content_md5` was used for initial downloads but was omitted from failed-task records and lost when retry logic reconstructed AssetBundle instances. The CDN pool token in `hash` is a different value and must never be treated as the byte-level MD5.
+- Fix: retain `content_md5` in download/conversion failure records, and restore it through all AssetBundle retry constructors (failed download retry, conversion-only retry, and conversion fallback when the local raw file is absent/stale). Legacy records without the field remain compatible by using an empty digest.
+- Tests: download-failure persistence + retry, conversion-fallback persistence + retry, and conversion-failure record persistence.
+- Validation: initial exact head `b7671c9f6bd90fe9f20b71678f89b932a2a01ee3` failed two new tests because those tests called a fixture helper from another test class. This was a test-fixture defect, not a product-code failure. It was corrected in `a4869d67556bde16102a1068dda46eb6ddd7a50f` by writing the two JSON fixtures locally.
+- Exact-head run [#46931069227](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46931069227): Ubuntu and Windows both passed (Python 3.12, UnityPy import, compileall, GUI import, and all unit tests).
+
+### PR #43 — GUI control-event queue reliability
+
+- PR: https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/43
+- Branch: `fix/gui-control-event-queue`
+- Exact head: `565c6ff38221ae965ddd512c5f6d13c66c86385f`; base `main`; Draft/open/unmerged.
+- Confirmed issues: the bounded activity queue could evict `done`/`error`/`version` control messages; a callback exception could prevent the next Tk poll from being scheduled.
+- Fix: separate reliable control events into `queue.SimpleQueue`, keep bounded activity/log/progress events lossy, drain control last so completion/error state wins, isolate event exceptions, and reschedule polling in `finally`.
+- Tests: saturated activity queue cannot evict completion, completion overrides stale progress, callback exception does not stop polling.
+- Exact-head CI run [#46931679547](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46931679547) passed Ubuntu and Windows.
+
+### PR #44 — Declared-size streaming guards
+
+- PR: https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/44
+- Branch: `fix/streaming-download-size-guards`
+- Exact head: `b97a88600c4eb70d3183077a6d5cda78cf87d40f`; base `main`; Draft/open/unmerged.
+- Fix: check cumulative bytes before each file write in both the CDN downloader and Master DB updater; reject a chunk before writing if it would exceed a positive manifest/remote-declared size. Keep final exact-size checks, hash checks, atomic replacement, and temp cleanup.
+- Tests: CDN and DB responses that exceed declared size are stopped before the over-limit chunk is written; prior destinations and temporary-file cleanup are checked.
+- Exact-head CI run [#46932106572](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46932106572) passed Ubuntu and Windows.
+- Residual: no absolute cap is enforced when there is no positive trusted size. A configurable per-kind hard limit remains a policy choice; do not invent one without reviewing legitimate large Unity bundles and Master DB sizes.
+
+### PR #45 — Spine default-base cache scope
+
+- PR: https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/45
+- Branch: `fix/spine-base-cache-scope`
+- Exact head: `94c0f637e3f7bc833d7cef969176cde4534d9405`; base `main`; Draft/open/unmerged.
+- Fix: move default-base buffer and animation counters from class-level storage to instance slots, preventing a new `Cysp2Skel` output-directory instance from inheriting another instance's bytes/counters. Keep unit metadata class cache as-is; its DB invalidation contract remains separate.
+- Test: distinct output-directory instances get distinct default-base bytes and counters; repeat use within an instance rewinds/reuses its cached buffer.
+- Exact-head CI run [#46932345796](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46932345796) passed Ubuntu and Windows.
+- Residual: files changed inside the same output directory are not automatically revalidated while the same `Cysp2Skel` instance remains alive. Real Spine sample/extraction acceptance remains required.
+
+### PR #46 — Reject truncated positive Story argument lengths
+
+- PR: https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/46
+- Branch: `fix/story-parser-truncated-arguments`
+- Current exact head: `5502b9e06d780637f3e777718c129d02d5ef920b`; base `main`; Draft/open/unmerged.
+- Fix: preserve non-positive terminator behavior, but raise contextual `ValueError` when a positive command argument length exceeds the remaining buffer. This routes corrupt Story data through the existing `.raw` preservation/error path instead of allowing apparently successful partial JSON.
+- Tests: truncated positive PRINT argument raises from raw and high-level deserialization; valid argument plus zero-length terminator remains accepted. Existing test now asserts the malformed `00 06 00 00 00 FF` payload is rejected.
+- Previous failures were fixture mistakes: the first regression update over-escaped byte and regex literals, causing it to send ASCII `\\x00` instead of actual NUL bytes. Current head corrects both. Do not revert the intended strict malformed-length behavior.
+- Exact-head run [#46932910171](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46932910171): Ubuntu passed; Windows was still running when this handoff was updated. Do not call PR #46 validated until Windows passes.
+- Evidence boundary: only impossible positive lengths are covered; command layouts, speaker/TAG semantics, and real game Story binary compatibility remain unverified.
+
+### PR #47 — Unity image-format path validation
+
+- PR: https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/47
+- Branch: `fix/image-format-path-validation`
+- Exact head: `5b7c63dcc64d72b6ace6f6af9d7e8a14c1c48fa7`; base `main`; Draft/open/unmerged.
+- Confirmed issue: GUI had an allowlist, but CLI/config/API paths only added a leading dot. `BundleFile.name/path` appended the extension directly, so malformed values such as `.png/../../../outside` could add path components.
+- Fix: shared `normalize_image_format()` accepts only `.png`, `.webp`, and `.jpg`; used at config load/save, CLI, GUI Settings, and final `BundleFile.extention` boundary. Invalid legacy config falls back only that field to PNG, preserving other settings; save/direct invalid use fails closed.
+- Tests: malformed config preserves other settings, save rejects invalid format before write, supported/case-normalized values accepted and traversal/unsupported suffixes rejected.
+- Exact-head CI run [#46932779184](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46932779184) passed Ubuntu and Windows.
+- Manual UI/CLI conversion using PNG/WebP/JPG remains required.
+
+### PR #48 — Mitigate spreadsheet formula injection in translation CSV/TSV
+
+- PR: https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/48
+- Branch: `fix/translation-csv-formula-injection`
+- Exact head: `c2c7ec27b5d418446ba9f1c14688ab9012373efb`; base `main`; Draft/open/unmerged.
+- Confirmed issue: translation CSV/TSV writer sent user-controlled strings directly to `csv.DictWriter`. CSV quoting does not prevent spreadsheet programs from interpreting formula-like cell values.
+- Fix: prefix string cells with an apostrophe when leading whitespace/control bytes or a BOM are followed by `=`, `+`, `-`, or `@`. Preserve numeric values, normal Japanese text, caller-owned source dictionaries, and JSON translation files.
+- Tests: formula-like strings and leading whitespace/control/BOM variants in CSV/TSV; numeric and normal Japanese values unchanged.
+- Exact-head CI run [#46933395554](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46933395554) passed Ubuntu and Windows.
+- Residual: apostrophe-prefix is a spreadsheet-import mitigation, not a guarantee for every spreadsheet product/version. Test opening/importing in the spreadsheets actually used by the workflow.
+
+### PR #49 — Reject HTTPS downgrade redirects for Master DB downloads
+
+- PR: https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/49
+- Branch: `fix/master-db-https-redirects`
+- Exact head: `e7840b97ef471e37371075b2f1cc59cc513abedf`; base `main`; Draft/open/unmerged.
+- Confirmed defect: settings required an HTTPS initial URL, but the standard urllib redirect policy could follow a redirect to HTTP. Direct `DatabaseUpdater(remote_url=...)` construction also bypassed settings-level validation.
+- Fix: validate initial endpoints and redirect targets as HTTPS with host/no URL userinfo; use a redirect handler for both HEAD and GET which blocks non-HTTPS targets before following them, while still allowing cross-host HTTPS/CDN redirects.
+- Tests: downgrade rejected, cross-host HTTPS allowed, direct HTTP construction rejected.
+- Exact-head CI run [#46933678824](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46933678824) passed Ubuntu and Windows.
+- Residual: this does not prevent a user-configured HTTPS hostname from resolving to a private address or DNS rebinding. Do not claim general SSRF prevention; private-IP policy is a separate decision.
+
+
+- PR #39 and #40 remain a stacked pair; PR #41–#47 are separate PRs based on `main`.
+- All nine PRs #39–#47 are still Draft/open/unmerged at the latest verified status. Do not merge automatically because CI passes.
+- Manual Windows GUI acceptance is required for #39/#40 and #43; PNG/WebP/JPG manual conversion for #47; real Spine asset acceptance for #45; and real Story sample compatibility for #46.
+- PR #46 is the only current PR in this set with an incomplete exact-head CI result at this handoff: Ubuntu passed; Windows still running.
+- No PR in this audit has been merged yet. The user requires every merged PR to increment the 1.0.x patch version exactly once; see the sequential release-candidate policy below.
+
+### Ordering and merge policy
+
+- PR #39 and #40 remain a stacked pair; PR #41–#49 are separate PRs based on `main`.
+- All eleven PRs #39–#49 are Draft/open/unmerged. No PR in this work has been merged, and no release or version bump has been made.
+- Exact-head Ubuntu and Windows CI passes for all current PR heads #39–#49 as listed in this handoff.
+- Manual acceptance is still required: PR #39/#40 manifest, Delta, nested-path and Master DB GUI workflows; PR #41 saved-preset round-trip; PR #42 actual failed/corrupt AssetBundle retry; PR #43 GUI completion/error/cancel behavior; PR #45 real Spine assets; PR #46 real Story samples; PR #47 PNG/WebP/JPG GUI/CLI conversions; PR #48 import/open in target spreadsheet applications.
+- Never merge solely because CI is green. Keep PRs Draft until manual gates relevant to each change are satisfied.
+
+## 6. Remaining verified and unverified backlog
+
+The following issues are not fixed merely by merging PR #39–#47.
+
+| Priority | Finding | Current status / next action |
+|---|---|---|
+| Medium | Delta translation export with a missing table | Current behavior is fail-closed, not a confirmed data-loss bug: exporter returns `(0, None)` before replacing the output, and GUI does not resolve pending rows when the path is `None`. Keep this behavior unless selective per-record resolution is designed. Add a regression test proving the existing file and all pending rows remain intact when one table is absent. |
+| Medium | Master DB updater redirect/size trust boundary | PR #44 guards positive declared size and PR #49 blocks HTTPS-to-HTTP redirects, while allowing HTTPS CDN redirects. Still review private IPs/DNS rebinding, HEAD/GET metadata disagreement, and no-size responses. Reproduce before claiming general SSRF exploitability. |
+| Medium | CSV/TSV formula injection | Mitigation implemented in PR #48: string cells beginning with formula markers after whitespace/control/BOM are apostrophe-prefixed in CSV/TSV only; numeric values and JSON exports remain unchanged. Actual spreadsheet application compatibility still needs manual checks. |
+| Medium | Same-directory Spine cache file changes | PR #45 fixes cross-instance/output-directory cache reuse. It does not detect replacement of base files inside the same output directory while the same instance stays alive. Decide whether file signatures or explicit invalidation are needed. |
+| Low/Medium | Absolute size cap for unknown-size CDN/DB responses | PR #44 guards declared sizes only. Any hard cap must be type/source-configurable and evidence-based; inspect genuine Unity bundle and Master DB size distributions before selecting values. |
+
+Potential findings that are not yet confirmed: AWB multi-subsong overwrite collisions, SerializedFile path-ID collisions in Unity inventory, incorrect local-converter base paths, and SQLite cursor races through legacy raw-cursor consumers. Reproduce against focused fixtures/call-sites before opening fixes.
+
+## 7. External AI reports to cross-check (hypotheses, not authority)
+
+- [Gemini report](https://github.com/ImaterialC/Kyouka-Reference/blob/main/beta/1Gemini.md)
+- [Grok report](https://github.com/ImaterialC/Kyouka-Reference/blob/main/beta/1Grox.md)
+- [Perplexity report](https://github.com/ImaterialC/Kyouka-Reference/blob/main/beta/1Perplexity.md)
+- [Qwen report](https://github.com/ImaterialC/Kyouka-Reference/blob/main/beta/1Qwen.md)
+
+The prior audit published maintainer comments on PR #39 and #40. Those were issue-thread comments, not formal GitHub `REQUEST_CHANGES` reviews, because GitHub rejects requesting changes on the authenticated PR owner's own pull request.
+
+## 8. Exact continuation checklist
+
+1. Fetch the live PR #39–#49 metadata and current head SHAs. Do not assume the recorded hashes remain current.
+2. For any PR with incomplete/failed CI, inspect both job status and full unit-test logs before changing code. At this handoff all current heads #39–#49 have passing Ubuntu and Windows CI.
+3. PR #39 exact-head CI passed on Ubuntu and Windows; the explicit Delta content-profile contract is covered by API and GUI-handoff tests. Keep Draft pending manual Windows manifest/audio/movie handoff and Delta selection tests.
+4. PR #40 exact-head CI passed on current head `acf3f38b964853e6c5cae0ae356dda6b46c56213`; verify its base remains PR #39 and its diff remains limited to reliability changes. Manual Windows DB update success/failure after Metadata opened the DB is still required.
+5. PR #41–#49 each have passing exact-head CI on Ubuntu and Windows, as recorded above. Keep all Draft pending relevant manual acceptance; do not merge merely because checks are green.
+6. PR #46's first run failed because the test fixture was over-escaped. The corrected head `5502b9e06d780637f3e777718c129d02d5ef920b` passed exact-head CI on Ubuntu and Windows. The PR body and this handoff now record the corrected state.
+7. Run actual game-sample acceptance for Story parsing and Spine extraction before claiming those formats are comprehensively validated.
+8. PR #46 exact-head run [#46932910171](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46932910171) passed Ubuntu and Windows. PR #48 run [#46933395554](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46933395554) and PR #49 run [#46933678824](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46933678824) also passed Ubuntu and Windows.
+9. Continue only from the remaining backlog in Section 6. Treat the unconfirmed items as hypotheses until a focused reproduction exists.
+10. Do not merge without the evidence gates. Every merged PR, including documentation-only PRs, must increment the 1.0.x patch exactly once. Calculate the next patch from live main immediately before merge, bump `src/__init__.py`, README header and LEDGER preamble in that PR, then merge sequentially and rebase/synchronize the next PR.
+
+## 9. User-facing working languages
+
+- Discussion and audit explanations to the user: Bahasa Indonesia.
+- Code, GitHub PR text, engineering documentation, and handoff instructions: English.
+
+
+---
+
+## 8. Audit continuation — 2026-12-03 (authoritative current status)
+
+### Baseline and release policy
+
+- Live main is application **1.0.19**. PR #38 is merged; its UX work is part of the shipped baseline.
+- The old ledger preamble saying main is 1.0.17 / PR #38 unreleased was stale. PR #39 and PR #40 branches now correct their README/LEDGER baseline text.
+- Repository policy: every merged PR, including docs-only/research-only PRs, increments the patch version by exactly one. Unmerged/closed PRs consume no version number. PR #39 is candidate 1.0.20 and PR #40 (stacked on #39) is candidate 1.0.21. PR #41 onward receives the next available patch only when promoted after the previous merge; do not assign or reserve duplicate versions on parallel branches.
+- No PR has been merged as part of this continuation.
+
+### Current PR heads and validation
+
+| PR | Current head | State | Exact-head CI status |
+|---|---|---|---|
+| #39 | 96f91babfcaebf1e86e7c5faaa00c0f521cf8cca | Draft/open | Earlier code head de3d3c8 passed Ubuntu + Windows; latest documentation commits have no new exact-head run |
+| #40 | Live PR branch head (see GitHub) | Draft/open, stacked on #39 | Earlier code head d31fcfd passed Ubuntu + Windows; version-cache, documentation, and stack-sync commits need fresh exact-head CI |
+| #41 | 12dfe261f9c3b2f8bb198e9540f62aa02ebde317 | Draft/open | Passed Ubuntu + Windows |
+| #42 | d42e6b22478054091747319f177687f4a7c764bb | Draft/open | Earlier head a4869d6 passed Ubuntu + Windows; provenance and corrupt-queue commits need fresh CI |
+| #43 | 565c6ff38221ae965ddd512c5f6d13c66c86385f | Draft/open | Passed Ubuntu + Windows |
+| #44 | b97a88600c4eb70d3183077a6d5cda78cf87d40f | Draft/open | Passed Ubuntu + Windows |
+| #45 | 94c0f637e3f7bc833d7cef969176cde4534d9405 | Draft/open | Passed Ubuntu + Windows |
+| #46 | 5502b9e06d780637f3e777718c129d02d5ef920b | Draft/open | Passed Ubuntu + Windows |
+| #47 | a2912deec3b5460f40c5700a8ff6bb43754299a0 | Draft/open | Earlier head 5b7c63d passed Ubuntu + Windows; malformed-config hardening commits need fresh CI |
+| #48 | c2c7ec27b5d418446ba9f1c14688ab9012373efb | Draft/open | Passed Ubuntu + Windows |
+| #49 | e7840b97ef471e37371075b2f1cc59cc513abedf | Draft/open | Passed Ubuntu + Windows |
+| #50 | 674aba47a9fe66759268f0d72e632e7dbd7773f0 | Draft/open | No exact-head workflow run surfaced |
+| #51 | 2814666fe8c3e44deaa6f0bc7c00edde2cb3300c | Draft/open | No exact-head workflow run surfaced |
+| #52 | fb4fe30e314d73ef4c2113fba6095468fbd9264d | Draft/open | No exact-head workflow run surfaced |
+| #53 | 6741974d0ea80956fff8507e2024b492b58de585 | Draft/open | No exact-head workflow run surfaced |
+| #54 | bf1dfba82bc961ab239039edd7e46e231b45ef96 | Draft/open | No exact-head workflow run surfaced |
+
+Treat earlier successful runs as evidence only for the exact commit they tested. They do not validate later commits.
+
+### Sequential patch-version queue
+
+- Baseline main: 1.0.19.
+- PR #39: release candidate 1.0.20.
+- PR #40: release candidate 1.0.21, stacked on #39.
+- PR #41 onward: calculate from current main at promotion time; do not preassign.
+- Every PR must update `src/__init__.py`, README version header, and `LEDGER.md` preamble together. The merge order is the version order. A closed or rejected PR consumes no patch number.
+- CI must be rerun on the exact version-bumped head; pre-bump CI does not validate the release candidate.
+
+### Independent corrective PRs created during this audit
+
+#### PR #50 — Metadata CDN identity
+- Branch: audit/metadata-cdn-identity
+- Separates MetadataAssetMatch.path (local output-relative path used for exact download) from raw_path (original CDN identity used for cross-evidence matching).
+- Fixes the path-namespace mismatch that prevented real AssetBundle candidates from reaching combined / identifier_and_object_match evidence despite equal manifest and hash.
+- Regression test exercises the actual manifest-candidate iterator with distinct local/CDN paths, checks combined evidence, and checks selected-bundle target path preservation.
+- Manual cross-reference against a real indexed AssetBundle remains required.
+
+#### PR #51 — Persist stale Unity inventory re-index
+- Branch: audit/inventory-rescan-version
+- Preview and pipeline now persist a new index_bundle() transaction when an existing bundle's text scanner version is stale, not only when the bundle row is absent.
+- Regression test covers current/stale and present/missing inventory decision states.
+- Manual check with a database created by an older scanner remains required.
+
+#### PR #52 — Preserve AWB subsongs
+- Branch: fix/awb-subsong-output-collision
+- vgmstream output names voice;1.wav, voice;2.wav, ... now map to voice.wav, voice_1.wav, ... instead of all collapsing to voice.wav.
+- Removes a duplicated output-filter pass.
+- Regression test emits three distinct mock subsongs and checks all payloads survive.
+- Validate with a real multi-subsong AWB before merge.
+
+#### PR #53 — Preserve Delta state and tolerate retired tables
+- Branch: fix/delta-state-preservation
+- Corrupt/invalid/unsupported Delta state now fails closed instead of becoming an empty queue that is later overwritten.
+- Missing optional/retired Master DB tables are skipped per record so one absent table does not abort other valid translation exports.
+- Regression tests assert corrupt state remains byte-for-byte unchanged, valid rows still export when another table is absent, and a newly changed old key is retained in the bounded recent-master tail.
+- Review user-facing error handling before merge.
+
+### Additional corrections folded into existing PRs
+
+#### PR #40
+- Added validated versions.json loading: only a JSON object of positive integer versions is accepted; null/list roots and invalid values are ignored.
+- Added lock-protected merge and atomic replacement to avoid partial writes and cross-host lost updates.
+- Atomic temp-file naming uses the imported threading get_ident function (verified in the latest branch).
+- Added regression tests for malformed cache roots/values.
+- Prevented an unverified built-in default from being persisted when both the fallback endpoint and CDN probes fail.
+- Corrected README/LEDGER baseline to state PR #38 is merged and main is 1.0.19.
+- Current branch head is the live PR head; it needs fresh exact-head CI. The branch is now synchronized with the latest PR #39 head (compare: ahead 22, behind 0). After #39 merges, retarget #40 to main and recheck the diff.
+
+#### PR #42
+- Failed AssetBundle records now retain manifest_name and truth_version in addition to content_md5 and the CDN pool token.
+- Both download retry and conversion-fallback retry restore that provenance when rebuilding AssetBundle objects; retry identity includes manifest/version.
+- Corrupt or non-list failed_tasks.json now raises a recovery error rather than being treated as empty and overwritten.
+- Tests cover download-failure metadata, retry restoration, and byte-for-byte preservation of malformed queues.
+- Current head is d42e6b2; it needs fresh exact-head CI.
+
+#### PR #47
+- In addition to image-format normalization, malformed config JSON roots and individual field types are now sanitized independently.
+- Invalid string paths, boolean flags, integer worker/time settings, and pinned versions fall back per field instead of crashing startup or discarding unrelated valid preferences.
+- Direct output/tool path resolvers tolerate non-string values.
+- Current head a2912de needs fresh exact-head Ubuntu and Windows CI; the earlier successful run was for the pre-hardening head.
+
+#### PR #54 — Unity inventory object ordinals
+- Branch: fix/unity-inventory-object-ordinal
+- Replaces the schema v3 uniqueness assumption (bundle_id + path_id + object_type) with schema v4 identity (bundle_id + object_index).
+- Path ID and type remain metadata; the original UnityPy object order provides a per-bundle ordinal, and Japanese text rows are attached by that ordinal.
+- v1–v3 migration rebuilds object/text tables while preserving object IDs, text IDs, rows, and foreign keys; search indexes are recreated.
+- Regression tests cover duplicate Path ID 0 objects with separate Japanese text, v1 migration, and v3 migration preserving existing Japanese text rows.
+- Current head bf1dfba needs exact-head Ubuntu + Windows CI and a real multi-SerializedFile AssetBundle check.
+
+### Findings verified but not yet fixed or fully closed
+
+1. **AssetInventory object identity collision:** implementation is addressed by PR #54 schema v4 per-bundle ordinals. It remains unverified until exact-head CI and a real multi-SerializedFile AssetBundle test pass; do not merge on synthetic tests alone.
+2. **BundleFile eager object reads:** constructor initialization resolves both name and path through data, which calls obj.read(). AssetBundle loading constructs wrappers for many objects, so filtering can still force eager payload reads and retain data in memory. Profile on a large real bundle before refactoring.
+3. **Spine animation count encoding:** merged count is written with a single byte (count & 0xFF). Counts above the format's one-byte range may corrupt the output; verify the actual CYSP/Spine encoding and real counts before changing the serializer.
+4. **Spine malformed varints:** truncated input can bubble low-level unpack errors; improve contextual validation after establishing fixtures.
+5. **Config type validation:** PR #47 now covers non-object JSON roots and malformed string, boolean, integer, and pinned-version fields in addition to image_format. Fresh CI is required; review remaining direct API settings paths for any unvalidated fields.
+6. **PR #44 residual size risk:** a response with no positive declared size still has no absolute cap. Do not choose a cap without measuring legitimate large bundle/DB sizes.
+7. **PR #45 residual cache risk:** same-instance files changed in place are not revalidated automatically; concurrent access to one instance's shared readers also needs review.
+8. **PR #46 residual Story semantics:** positive truncated lengths are rejected, but zero-argument command semantics, speaker/TAG grouping, and real game Story fixtures remain unverified.
+9. **PR #49 residual redirect policy:** HTTPS-to-HTTP downgrade is blocked, but HTTPS redirects to loopback/private IPs are still allowed. Assess threat model and DNS-rebinding behavior before adding host/IP restrictions.
+10. **Version probe offline UX:** PR #40 now avoids caching an unverified built-in default when both fallback and CDN probes fail, but it still returns that default for the current run. The UI should clearly mark this as an unverified/degraded version rather than presenting it as a confirmed latest TruthVersion.
+12. **Local converter output layout:** AssetBundle.from_local() uses the source file's parent as base directory while container paths may include transformed CDN prefixes. Verify whether this duplicates output subdirectories against the intended UI contract before changing it.
+13. **Windows reserved path components:** path containment is improved, but Windows device names (CON, NUL, AUX, COM1...) and trailing-dot/space behavior need explicit tests.
+14. **GUI shutdown:** closing the window while conversion/process-pool work is active may exit before workers/subprocesses finish. Confirm child-process cleanup and data integrity on Windows.
+15. **Story parser command handling:** PR #46 addresses impossible positive lengths only. Do not assume zero-argument commands are valid or invalid without game-format evidence.
+
+### Findings to reject or downgrade
+
+- The claim that separate SQLite cursors necessarily cancel each other on a shared connection is not established by the current code: MDB creates independent cursors and serializes connection fetch operations. Do not label it a confirmed race without a reproducible test.
+- Do not implement blanket except BaseException around worker tasks. It would swallow KeyboardInterrupt / SystemExit; use structured cleanup and narrower exception handling.
+- Unused locals and duplicate code are cleanup findings, not equivalent in severity to data loss, path escape, or silent no-op behavior.
+
+### Integration and merge gates
+
+- PR #40 is stacked on PR #39 and has been synchronized with PR #39 head 96f91babfcaebf1e86e7c5faaa00c0f521cf8cca (ahead 22, behind 0 at the time of verification). After #39 merges, retarget #40 to main and recheck the diff; any new #39 commit requires another sync.
+- PR #41–#49 were independently based on the old main commit. Some overlap in files/tests (notably #40/#42/#51 dataminer, #39/#43 GUI, #39/#40/#52 SoundFile, #40/#47 BundleFile, #40/#53 Delta updater, #44/#49 DB updater, #51/#54 asset-inventory tests). Rebase and rerun tests after each integration; do not assume they can be merged in any order without conflicts.
+- PR #41 and #43 both append a similarly numbered LEDGER section from the same base. Resolve/renumber the ledger during integration rather than accepting duplicate section numbers.
+- No PR #39–#54 has been merged by this audit.
+- Before merging any behavior-changing PR: exact-head Ubuntu + Windows CI, required manual Windows acceptance, branch synchronization, ledger consistency, and the next patch-version increment are all required.
+- Do not close or merge another AI's PR as duplicate until its fix is compared against the current candidate and the original issue is demonstrably covered.
