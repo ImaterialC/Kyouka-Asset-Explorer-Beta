@@ -225,6 +225,14 @@ class AssetInventoryTests(unittest.TestCase):
             self.assertIn("script_namespace", columns)
             self.assertIn("script_assembly", columns)
             self.assertIn("text_scan_version", bundle_columns)
+            self.assertIn("content_md5", bundle_columns)
+            self.assertIn("cdn_pool_token", bundle_columns)
+            with _sqlite_connection(path) as upgraded:
+                legacy_identity = upgraded.execute(
+                    "SELECT content_hash, content_md5, cdn_pool_token "
+                    "FROM bundles WHERE bundle_id = 1"
+                ).fetchone()
+            self.assertEqual(legacy_identity, ("old-hash", "", "old-hash"))
 
             # Legacy v1 data is preserved, but it is explicitly marked for a
             # new text pass rather than considered complete after migration.
