@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — AI Engineering Ledger
 
-**Ledger revision:** 1.0.19 (PR #38 merged; PR #39 is unreleased work based on main 1.0.19)  
+**Ledger revision:** 1.0.20 (PR #39 release candidate; merged main remains 1.0.19 until this PR merges)  
 **Repository:** ImaterialC/Kyouka-Asset-Explorer-Beta  
 **Project type:** Python desktop + CLI application  
 **Primary data target:** Japanese Princess Connect! Re:Dive  
@@ -645,8 +645,10 @@ This makes a clone auditable and lets researchers re-evaluate claims when the DB
 
 ## 15. Versioning, contribution, and licensing
 
-- The application version follows 1.0.x for this development line. Every accepted merge that changes shipped application behavior increments the patch number by exactly one; documentation-only or research-only maintenance does not create an application release. See this ledger preamble for the live version; do not mirror it into other documents.
-- Update src/__init__.py and README.md in the same PR.
+- The application version follows 1.0.x for this development line. **Every merged PR increments the patch number by exactly one, including documentation-only and research-only PRs.** A PR that is closed without merging consumes no version number.
+- Calculate the next patch from the latest merged main version immediately before promoting a PR to its final merge candidate. Update `src/__init__.py`, the README version header, and this ledger preamble in the same PR. Do not reserve the same version on parallel PRs, do not skip numbers, and do not let an older branch overwrite a newer main version.
+- Merge PRs sequentially. After each merge, the next PR must be synchronized/rebased onto the updated main, its version incremented by exactly one, and its exact-head CI rerun. If merge order changes, recalculate the candidate version from live main instead of following stale planned numbers.
+- Example: main 1.0.19 → first merged PR 1.0.20 → next merged PR 1.0.21 → next merged PR 1.0.22. TruthVersion is independent from application version.
 - TruthVersion is independent from application version.
 - Keep README short and human-readable; put detailed module maps, findings, and AI reuse notes here.
 - Add tests and update the ledger when capabilities or meaningful reverse-engineering facts change.
