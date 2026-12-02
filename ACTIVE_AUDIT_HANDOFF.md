@@ -1,17 +1,16 @@
 # Active Maintainer Audit — Recovery Handoff
 
-> **LATEST LIVE OVERRIDE — checked 2026-12-03 after PR #40 merge. This supersedes every older branch/base/version statement below.**
+> **LATEST LIVE OVERRIDE — checked 2026-12-03 after PR #39/#40 merge.** This block supersedes older status statements below.
 >
 > - `main` is `12cc07023ebc8867fabcbff8516402825ede9b0e`, application version **1.0.21**.
-> - PR #39 merged at `6dbc298acee77b8fc0b3b03d3ca80d512ac05fc4` as version **1.0.20**.
-> - PR #40 merged at `12cc07023ebc8867fabcbff8516402825ede9b0e` as version **1.0.21**. Both were merged sequentially with merge commits; the dependency history is preserved.
-> - The next PR that merges must increment to **1.0.22**. Do not reserve that number on parallel Draft branches; calculate the live next patch again when a PR becomes a final merge candidate.
-> - PR #55 (`fix/lazy-unity-object-metadata`) has been retargeted to `main` at the above SHA. The branch is being synchronized by taking the current main versions of README/LEDGER/handoff and then reapplying its lazy-read code/test documentation; do not assume its merge state until GitHub confirms clean.
-> - PR #55 code/test implementation remains the lazy Unity payload-read change described below. Exact code/test state `97c8c8c` passed Ubuntu and Windows (313 tests each); the synchronized head needs fresh CI. Manual large AssetBundle profiling and Windows extraction checks remain mandatory.
-> - PR #57 (`fix/windows-output-path-safety`) is still based on the prior PR #55 head. After #55 synchronization completes, retarget #57 to the new #55 head and recheck mergeability/CI; do not merge it independently of its parent changes.
-> - PR #56 remains stacked on PR #45. PR #49 is an independent old-main branch and remains Draft because HTTPS redirects can still reach private/loopback destinations and responses without declared size have no absolute cap.
-> - PR #41–#54 were created from the old main SHA `70476bd7304d1393ac38a40ee9f61de09aba31ac` unless noted; each must be compared/synchronized against current main before being promoted. Do not assume no-conflict solely from old CI.
-> - The two former blocking review comments on PR #39 and #40 were rechecked and answered. Their required code fixes and tests were present before merge.
+> - PR #39 merged as 1.0.20 at `6dbc298acee77b8fc0b3b03d3ca80d512ac05fc4`; PR #40 merged as 1.0.21 at `12cc07023ebc8867fabcbff8516402825ede9b0e`.
+> - PR #45 (`fix/spine-base-cache-scope`) is synchronized to current main as release candidate **1.0.22**, head `9eef593f168384cb81232de54dd1f617cfb74d1e`. Compare is 2 ahead / 0 behind. Exact-head push and pull_request CI passed Ubuntu/Windows (310 tests each; run #46961983302).
+> - PR #56 remains stacked on PR #45's prior head `94c0f637` and must be synchronized after #45 merges. Its CYSP count/varint guard passed 296 tests on Ubuntu and Windows on its previous exact head, but a real game CYSP set and generated .skel runtime/viewer validation remain required.
+> - PR #55 is synchronized to main at head `a57a4b40f2e11d8fcc9343925dba68730c2763d5`; push and pull_request CI both passed Ubuntu/Windows (313 tests each). Keep Draft until large real AssetBundle profiling and manual Windows extraction/corrupted-object checks.
+> - PR #57 is synchronized onto PR #55 at head `5e9c75ad3d66536adb0d73f61d7c18bcec4e67f7`; its combined code/test head `17d33eeeb24b426f8f5ffe5d6e7f6499df1ebffa` passed Ubuntu and Windows (318 tests each). A docs-only follow-up head is being revalidated. Manual Windows GUI/CLI path checks remain required.
+> - PR #49 remains Draft: it blocks HTTPS downgrade and declared-size overruns, but still allows redirects to private/loopback HTTPS destinations and has no absolute cap where no positive size is declared.
+> - PR #41–#54 were mostly created on the old main baseline; synchronize and retest each before promotion. Do not assume old CI validates a merge candidate.
+> - Per-PR patch policy remains active: next merge is 1.0.22 only while main remains 1.0.21. Recalculate immediately before merge.
 
 
 > **LIVE OVERRIDE — checked 2026-12-03 after PR #39 merge. This section supersedes older status statements below.** Re-query GitHub before any later merge because branch heads and CI can move.
@@ -167,12 +166,12 @@ The corrected PR #39 head `de3d3c80884b2e2c589ba504d2311d6950553db0` passed GitH
 ### PR #45 — Spine default-base cache scope
 
 - PR: https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/45
-- Branch: `fix/spine-base-cache-scope`
-- Exact head: `94c0f637e3f7bc833d7cef969176cde4534d9405`; base `main`; Draft/open/unmerged.
+- Branch: `fix/spine-base-cache-scope`; synchronized head `9eef593f168384cb81232de54dd1f617cfb74d1e`; base `main` `12cc07023ebc8867fabcbff8516402825ede9b0e`; 2 commits ahead, 0 behind; Draft and mergeable.
+- Candidate version: **1.0.22** (current main remains 1.0.21). Version edits are included in `src/__init__.py`, README and LEDGER in this branch.
 - Fix: move default-base buffer and animation counters from class-level storage to instance slots, preventing a new `Cysp2Skel` output-directory instance from inheriting another instance's bytes/counters. Keep unit metadata class cache as-is; its DB invalidation contract remains separate.
 - Test: distinct output-directory instances get distinct default-base bytes and counters; repeat use within an instance rewinds/reuses its cached buffer.
-- Exact-head CI run [#46932345796](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46932345796) passed Ubuntu and Windows.
-- Residual: files changed inside the same output directory are not automatically revalidated while the same `Cysp2Skel` instance remains alive. Real Spine sample/extraction acceptance remains required.
+- Exact synchronized head push workflow [#46961974906](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46961974906) and pull_request workflow [#46961983302](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46961983302) passed Ubuntu and Windows (310 tests per platform).
+- Residual: files changed inside the same output directory are not automatically revalidated while the same `Cysp2Skel` instance remains alive. Real Spine sample/extraction acceptance remains recommended before release; no real game sample was available in this audit.
 
 ### PR #46 — Reject truncated positive Story argument lengths
 
