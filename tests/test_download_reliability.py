@@ -216,6 +216,44 @@ class FailedTaskQueueTests(unittest.TestCase):
         self.assertEqual(conversion_record["manifest_name"], "storydata2_assetmanifest")
         self.assertEqual(conversion_record["truth_version"], 779)
 
+    def test_failed_queue_with_invalid_size_is_preserved(self) -> None:
+        invalid_sizes = ("not-a-number", None, -1, 1.5, True)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            failed_path = Path(temp_dir) / "failed_tasks.json"
+            with patch("src.dataminer.runtime_state_path", return_value=failed_path):
+                for invalid_size in invalid_sizes:
+                    original = json.dumps(
+                        [
+                            {
+                                "kind": "asset_bundle",
+                                "raw_path": "a/storydata.unity3d",
+                                "hash": "pool-token",
+                                "size": invalid_size,
+                            }
+                        ]
+                    )
+                    failed_path.write_text(original, encoding="utf-8")
+                    with self.subTest(size=invalid_size):
+                        with self.assertRaisesRegex(RuntimeError, "size"):
+                            Dataminer.load_failed_records()
+                        with self.assertRaisesRegex(RuntimeError, "size"):
+                            Dataminer._save_failed_records([])
+                        self.assertEqual(
+                            failed_path.read_text(encoding="utf-8"),
+                            original,
+                        )
+
+    def test_failed_queue_accepts_legacy_numeric_string_size(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            failed_path = Path(temp_dir) / "failed_tasks.json"
+            failed_path.write_text(
+                json.dumps([{"kind": "asset_bundle", "size": "123"}]),
+                encoding="utf-8",
+            )
+            with patch("src.dataminer.runtime_state_path", return_value=failed_path):
+                records = Dataminer.load_failed_records()
+            self.assertEqual(records[0]["size"], "123")
+
     def test_assetbundle_retry_restores_manifest_identity_and_truth_version(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
