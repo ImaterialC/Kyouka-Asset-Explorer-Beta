@@ -154,6 +154,49 @@ class ManifestDeltaTests(unittest.TestCase):
                 {"更新されたユニット", "新イベント", "更新されたスキル", "更新されたアクション"},
             )
 
+    def test_rows_without_declared_primary_keys_keep_stable_rowid_delta_identity(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            old_db = root / "old.db"
+            new_db = root / "new.db"
+
+            def create(path: Path, japanese_text: str) -> None:
+                connection = sqlite3.connect(path)
+                try:
+                    connection.execute(
+                        "CREATE TABLE voice_group (group_name TEXT, comment TEXT)"
+                    )
+                    connection.execute(
+                        "INSERT INTO voice_group VALUES ('Group A', ?)",
+                        (japanese_text,),
+                    )
+                    connection.commit()
+                finally:
+                    connection.close()
+
+            create(old_db, "古いボイス")
+            create(new_db, "新しいボイス")
+            old_snapshot = build_master_record_snapshot(old_db)
+            new_snapshot = build_master_record_snapshot(new_db)
+            changed = diff_master_record_snapshots(old_snapshot, new_snapshot)
+            self.assertEqual(len(changed), 1)
+            self.assertEqual(changed[0].table, "voice_group")
+            self.assertEqual(changed[0].row_key, "rowid:1")
+
+            # Simulate the DB text changing again before the user exports. The
+            # stable SQLite rowid lets the pending record resolve to the latest row.
+            current_db = root / "current.db"
+            create(current_db, "更新されたボイス")
+            destination = root / "translation" / "voice_delta.json"
+            count, saved = export_changed_master_translation_entries(
+                current_db, changed, destination
+            )
+            self.assertEqual(count, 1)
+            self.assertEqual(saved, destination)
+            import json
+            payload = json.loads(destination.read_text(encoding="utf-8"))
+            self.assertEqual(payload["entries"][0]["source_text"], "更新されたボイス")
+
     def test_export_succeeds_with_zero_japanese_entries_and_missing_rows_stay_unresolved(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -273,7 +316,13 @@ class MasterDatabaseDeltaTests(unittest.TestCase):
                 ],
                 changed,
             )
-            self.assertTrue(all(not item.tags for item in result))
+            by_name = {item.asset_name: item for item in result}
+            self.assertNotIn("unit", by_name["skill_800.unity3d"].tags)
+            self.assertNotIn("unit", by_name["action_900.unity3d"].tags)
+            self.assertIn("event", by_name["event_comment_700.unity3d"].tags)
+            self.assertTrue(
+                any("candidate" in evidence for evidence in by_name["event_comment_700.unity3d"].evidence)
+            )
 
     def test_changed_record_ids_tag_only_exact_numeric_candidates(self) -> None:
         records = [
