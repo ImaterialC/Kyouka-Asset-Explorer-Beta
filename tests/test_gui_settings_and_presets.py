@@ -145,6 +145,28 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         self.assertIn("activity history", tooltip)
         self.assertIn("automatically", tooltip)
 
+    def test_busy_state_blocks_direct_queue_filter_preset_and_log_mutations(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app._busy = True
+
+        self.assertEqual(KyoukaAssetExplorerApp._queue_metadata_targets(app, []), 0)
+        self.assertFalse(
+            KyoukaAssetExplorerApp._apply_exact_download_target(
+                app, "assetmanifest", "sample.unity3d"
+            )
+        )
+        self.assertIsNone(KyoukaAssetExplorerApp._download_selected_preset(app))
+        self.assertIsNone(KyoukaAssetExplorerApp._apply_selected_quick_preset(app))
+        self.assertIsNone(KyoukaAssetExplorerApp._apply_saved_preset(app, {}))
+        self.assertIsNone(KyoukaAssetExplorerApp._send_manifest_to_download_tab(app))
+        self.assertIsNone(KyoukaAssetExplorerApp._clear_metadata_queue(app))
+        self.assertIsNone(KyoukaAssetExplorerApp._on_preset_selected(app))
+
+        app.log_text = Mock()
+        KyoukaAssetExplorerApp._clear_log(app)
+        app.log_text.configure.assert_not_called()
+        app.log_text.delete.assert_not_called()
+
     def test_save_settings_persists_and_applies_selected_output_directory(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
