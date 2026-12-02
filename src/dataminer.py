@@ -200,6 +200,7 @@ def _failed_record_for_target(
         "kind": kind,
         "raw_path": raw_path,
         "hash": item.hash,
+        "cdn_pool_token": item.cdn_pool_token,
         "content_md5": item.content_md5,
         "size": item.size,
         "name": item.name,
@@ -1785,6 +1786,7 @@ class Dataminer:
                     continue
 
                 hash_ = str(record.get("hash", "") or "")
+                content_md5 = str(record.get("content_md5", "") or "")
                 try:
                     size = max(0, int(record.get("size", 0) or 0))
                 except (TypeError, ValueError):
@@ -2976,6 +2978,7 @@ class Dataminer:
                     "kind": kind,
                     "raw_path": raw_path,
                     "hash": obj.hash,
+                    "cdn_pool_token": obj.cdn_pool_token,
                     "content_md5": obj.content_md5,
                     "size": obj.size,
                     "name": obj.name,
