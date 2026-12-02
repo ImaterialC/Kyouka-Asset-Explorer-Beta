@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — AI Engineering Ledger
 
-**Ledger revision:** 1.0.28 (PR #39/#40/#45/#41/#44/#58/#59/#60 merged; PR #61 inventory-migration candidate; current main 1.0.27)  
+**Ledger revision:** 1.0.29 (PR #39/#40/#45/#41/#44/#58/#59/#60/#61 merged; PR #62 Delta-state candidate; current main 1.0.28)  
 **Repository:** ImaterialC/Kyouka-Asset-Explorer-Beta  
 **Project type:** Python desktop + CLI application  
 **Primary data target:** Japanese Princess Connect! Re:Dive  
@@ -8,7 +8,7 @@
 
 This document is the detailed engineering reference for AI agents, maintainers, researchers, and developers who want to understand, reuse, extract, clone, or independently reimplement parts of Kyouka Asset Explorer. It records architecture, data relationships, APIs, tests, evidence rules, known behavior, and historical decisions. It is intentionally more detailed than README.md. Document ownership is split: start at AI_INDEX.md; user intent lives in PROJECT_BRIEF.md; concise feature state lives in IMPLEMENTATION_STATUS.md; current research evidence lives in RESEARCH_NOTES.md; and proposed work lives in ROADMAP.md. Do not duplicate those documents here.
 
-### Current engineering snapshot (main 1.0.27 after PR #39/#40/#45/#41/#44/#58/#59/#60)
+### Current engineering snapshot (main 1.0.28 after PR #39/#40/#45/#41/#44/#58/#59/#60/#61)
 
 - Previous main application release: **1.0.13**, PR [#27](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/27), merged at `c4a0a9158a4152f59cffc445c138d66642236edb`.
 - Master DB category corpus export is implemented for Homescreen, Unit Skills, Guildhouse chirps, and Monster descriptions; see Section 10 and PR #23.
@@ -693,6 +693,7 @@ Use this index to find the relevant historical discussion. Open the smallest rel
 | [#58](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/58) | Application 1.0.25: skip malformed CDN manifest rows without aborting discovery across AssetBundle, Sound, and Movie manifests; merged at `e28c758` |
 | [#59](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/59) | Documentation-only continuity update: consolidate active audit handoff, record PR #58, and align docs; application 1.0.26; merged at `915e2bc` |
 | [#60](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/60) | Application 1.0.27: preserve AssetBundle retry content MD5/manifest/TruthVersion, fail closed on malformed failed-task state, and surface queue recovery errors safely in GUI; merged at `61b7b97` |
+| [#61](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/61) | Application 1.0.28: use per-bundle Unity object ordinals, preserve object/text identity, and transact schema-v4 migration with rollback coverage; merged at `3f94122` |
 
 
 
@@ -1290,7 +1291,7 @@ The audit intentionally does not equate “not a direct entry point” with dead
 - Exact-head push run 46979053292 and pull_request run 46979061821 passed compile and full unit tests on Ubuntu and Windows.
 - PR #60 merged at 61b7b977da7f4931820f8a6f3a7bf49d1dd2396d as application version 1.0.27.
 
-## 34. Unity inventory object ordinal and atomic schema-v4 migration (PR #61; application 1.0.28 candidate)
+## 34. Unity inventory object ordinal and atomic schema-v4 migration (PR #61 merged in application 1.0.28)
 
 ### Confirmed schema defect
 
@@ -1299,25 +1300,54 @@ The audit intentionally does not equate “not a direct entry point” with dead
 - Legacy schema can therefore reject otherwise valid object rows or fail to represent every object. Fallback Path ID zero is particularly collision-prone.
 - Japanese text rows are attached through object_id and must remain associated with their original object after migration.
 
-### Candidate schema-v4 change
+### Merged schema-v4 correction
 
 - Retain path_id as descriptive metadata and introduce object_index as a per-bundle ordinal generated from UnityPy object enumeration.
 - Replace the old uniqueness key with UNIQUE(bundle_id, object_index).
 - Rebuild unity_objects and unity_object_texts while preserving object IDs, metadata, and Japanese text associations.
-- Use BEGIN IMMEDIATE before creating v4 replacement tables, copying rows, dropping old tables, and renaming new tables. This places the rebuild DDL and data operations in one SQLite transaction.
-- Test helper connections now use sqlite3.Row when migration assertions access columns by name.
+- Use BEGIN IMMEDIATE before creating v4 replacement tables, copying rows, dropping old tables, and renaming new tables. This places rebuild DDL and data operations in one SQLite transaction.
+- Test helper connections use sqlite3.Row when migration assertions access columns by name.
 
 ### Regression coverage
 
 - Existing v1 migration retains bundle/object data and requests a new text scan as required.
 - Existing v3 migration retains Japanese text, object provenance, and a clean foreign_key_check.
 - Duplicate Path ID values, including zero, can be indexed as distinct current-schema objects and retain separate text.
-- New rollback fixture creates a malformed legacy v3 database with an orphan text reference. Migration must fail, retain legacy tables/rows and user_version 3, leave no v4 tables, and succeed after the orphan is repaired.
-- The rollback fixture is synthetic; live game bundles are still desirable for confirming real-world duplicate Path ID cases.
+- Rollback fixture creates a malformed legacy v3 database with an orphan text reference. Migration fails, retains legacy tables/rows and user_version 3, leaves no v4 tables, and succeeds after the orphan is repaired.
+- The rollback fixture is synthetic; no real game AssetBundle demonstrating a duplicate Path ID was supplied during this audit.
+
+### Validation
+
+- Fresh-main PR #61 head: 4e3f94f840733befa77d4b06dd9f9372f1466d20; based on main 61b7b977da7f4931820f8a6f3a7bf49d1dd2396d, zero commits behind.
+- Exact-head push run 46980382121 and pull_request run 46980394529 passed compile and full unit tests on Ubuntu and Windows.
+- PR #61 merged at 3f941223c7a3fe95fa298910701163b3d07502e9 as application version 1.0.28.
+
+## 35. Delta state preservation, retired Master tables, and recency retention (PR #62; application 1.0.29 candidate)
+
+### Confirmed defects in main before this candidate
+
+- Delta state loading silently replaced unreadable JSON, non-object roots, unsupported schema versions, and malformed queue fields with an empty/default state. The next save could overwrite pending work.
+- A single changed translation record for a table no longer present in the current Master DB caused export to abort, blocking valid output for all other changed tables.
+- Re-observing an existing key in the insertion-ordered recent Master change map did not move it to the newest position, so repeated changes could still be evicted by retention truncation.
+
+### Candidate corrections
+
+- Missing state file remains a valid first-run condition; unreadable/corrupt/unsupported state now raises a descriptive RuntimeError and preserves the original file.
+- Validate the persisted schema-v1 queue fields before returning state: expected list/dict types and object entries only. Missing legacy fields remain compatible.
+- Skip records whose source table is absent from the current Master DB, while continuing exports from the remaining valid tables.
+- Move an existing recent Master key to the end of the ordered retention map before re-inserting its updated record.
+- Preserve the main-branch manifest path handoff introduced by PR #39; the change is reapplied onto current main, not copied from the stale PR #53 branch.
+
+### Regression coverage
+
+- Corrupt JSON, invalid root, unsupported schema version, wrong queue field types, and non-object list entries are refused rather than reset.
+- Original state bytes remain unchanged when the loader rejects malformed state.
+- A missing Master DB table does not prevent export of entries from other changed tables.
+- Re-observing an old key moves it to the retention tail.
 
 ### Validation boundary
 
-- Re-applied from old PR #54 onto current main 61b7b977da7f4931820f8a6f3a7bf49d1dd2396d; source/test files were compared against the old PR base and had not changed on main since then.
-- Candidate application version is 1.0.28. Exact-head Ubuntu and Windows push + pull_request CI must pass after all source, test, version, Ledger, and handoff updates.
-- Old PR #54 targets stale main 70476bd... and must be closed as superseded by this fresh-main candidate once PR #61 is opened.
-- Do not merge unless CI is green and the migration rollback test passes on both operating systems.
+- Fresh branch fix/delta-state-preservation-current-main is based on main 3f941223c7a3fe95fa298910701163b3d07502e9 (application 1.0.28).
+- Candidate application version is 1.0.29. Exact-head Ubuntu/Windows push and pull_request CI must pass after all source, test, version, and documentation commits.
+- Original PR #53 uses a stale base and must be closed as superseded after this current-main PR is opened.
+- Keep Draft until exact-head checks are green; do not merge if state validation breaks older valid schema-v1 files.
