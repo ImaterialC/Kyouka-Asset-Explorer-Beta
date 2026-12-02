@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — AI Engineering Ledger
 
-**Ledger revision:** 1.0.22 (PR #39, PR #40, and PR #45 merged; current main 1.0.22)  
+**Ledger revision:** 1.0.23 (PR #39/#40/#45/#41 merged; current main 1.0.23)  
 **Repository:** ImaterialC/Kyouka-Asset-Explorer-Beta  
 **Project type:** Python desktop + CLI application  
 **Primary data target:** Japanese Princess Connect! Re:Dive  
@@ -8,7 +8,7 @@
 
 This document is the detailed engineering reference for AI agents, maintainers, researchers, and developers who want to understand, reuse, extract, clone, or independently reimplement parts of Kyouka Asset Explorer. It records architecture, data relationships, APIs, tests, evidence rules, known behavior, and historical decisions. It is intentionally more detailed than README.md. Document ownership is split: start at AI_INDEX.md; user intent lives in PROJECT_BRIEF.md; concise feature state lives in IMPLEMENTATION_STATUS.md; current research evidence lives in RESEARCH_NOTES.md; and proposed work lives in ROADMAP.md. Do not duplicate those documents here.
 
-### Current engineering snapshot (main 1.0.22 after PR #39, PR #40, and PR #45)
+### Current engineering snapshot (main 1.0.23 after PR #39/#40/#45/#41)
 
 - Previous main application release: **1.0.13**, PR [#27](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/27), merged at `c4a0a9158a4152f59cffc445c138d66642236edb`.
 - Master DB category corpus export is implemented for Homescreen, Unit Skills, Guildhouse chirps, and Monster descriptions; see Section 10 and PR #23.
@@ -1163,7 +1163,37 @@ The audit intentionally does not equate “not a direct entry point” with dead
 - PR #45 merged at `72837af0b7c8d8d2f160912ac7b8cb29a3a15597` as application version **1.0.22**.
 - Synthetic tests prove cache isolation, but a representative real game Spine/CYSP extraction should still be checked manually.
 
-## 30. Defer Unity AssetBundle payload reads until extraction (PR #55 candidate; not merged)
+## 30. Preserve CDN Path in saved presets (PR #41 merged in 1.0.23)
+
+### Confirmed defect
+
+- The GUI save flow already included `cdn_path_filter` in each preset recipe.
+- `src/preset_store.py::_normalize_preset()` rebuilt persisted recipes from a fixed set of keys but omitted the CDN Path field.
+- Reopening a preset therefore lost the previously selected root; the GUI fallback of `*` could silently broaden a user's intended download scope.
+
+### Correction in this candidate
+
+- Persist and normalize `cdn_path_filter` alongside the existing preset filters and download options.
+- Accept only values exposed by the GUI selector: `*`, `a/`, `v/`, `b/`, `s/`, `v/|b/|s/`, and `m/`.
+- Legacy presets without the field default to `*`, preserving historical all-root behavior.
+- Invalid stored/supplied root values are rejected rather than silently widened to all paths.
+
+### Regression coverage
+
+- Single-root AssetBundle path persistence through save/reload.
+- Combined audio-root persistence for voice/music/effects.
+- Legacy preset without the field loads with `*`.
+- Invalid CDN root is rejected and is not persisted as an all-path preset.
+- The allowed values are checked against the current GUI `CDN_PATH_CHOICES` constant.
+
+### Validation boundary
+
+- PR #41 merged at `823df3dd3caf36de920c3f6744131c1e2632a982` as app version **1.0.23**. Its final head `59c901077affa04b78807f1c40f126d083535a9f` passed push and pull_request CI on Ubuntu and Windows (314 tests each).
+- Exact final-head push and pull_request CI passed on Ubuntu and Windows; both platforms executed 314 tests, including GUI round-trip coverage.
+- Manual GUI acceptance should save a preset using a non-default CDN Path, close/reopen the preset, and verify the selected root is restored; also confirm a legacy preset opens as All CDN Paths.
+- Main currently carries application version **1.0.23**. The next merged PR must increment to **1.0.24**, recalculated from live main immediately before merge.
+
+## 31. Defer Unity AssetBundle payload reads until extraction (PR #55 candidate; not merged)
 
 ### Confirmed performance defect
 
@@ -1184,4 +1214,4 @@ The audit intentionally does not equate “not a direct entry point” with dead
 - The pre-PR45 synchronized head `a57a4b40f2e11d8fcc9343925dba68730c2763d5` passed push and pull_request CI on Ubuntu and Windows (313 tests each; pull_request run [#46959884901](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46959884901)).
 - This branch has now been synchronized after PR #45 merged. Exact-head CI must be rerun against the current branch head.
 - Manual acceptance remains mandatory: profile a representative large game AssetBundle, validate UnityPy container-index/peek-name behavior across the supported UnityPy range, and extract selected TextAsset/image/corrupted objects on Windows.
-- No patch version is reserved while Draft. Current main is 1.0.22; the next merged PR must use 1.0.23, recalculated from live main immediately before merge.
+- No patch version is reserved while Draft. Current main is 1.0.23; the next merged PR must use 1.0.24 if main remains unchanged, recalculated immediately before merge.
