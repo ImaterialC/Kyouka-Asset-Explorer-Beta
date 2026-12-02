@@ -298,9 +298,9 @@ class AssetInventory:
         content_hash: str,
         expected_size: int,
         local_path: Path | str,
+        objects: Iterable[UnityObjectRecord | dict[str, object]],
         content_md5: str = "",
         cdn_pool_token: str = "",
-        objects: Iterable[UnityObjectRecord | dict[str, object]],
     ) -> int:
         """Atomically replace one bundle's object rows and return object count."""
         normalized_raw_path = str(raw_path or "").replace("\\", "/").strip()
