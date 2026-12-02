@@ -911,7 +911,11 @@ def prepare_delta_plan(
                     )
         for record in changed_master:
             if (record.table in UNIT_RECORD_FIELDS or record.table in EVENT_RECORD_FIELDS) and record.identifiers:
-                recent_master[(record.table, record.row_key)] = record
+                key = (record.table, record.row_key)
+                # Re-observation makes this key recent even if it already existed
+                # near the front of the insertion-ordered retention map.
+                recent_master.pop(key, None)
+                recent_master[key] = record
         recent_master_values = list(recent_master.values())[-MAX_RECENT_MASTER_CHANGES:]
 
         raw_changes = [
