@@ -58,6 +58,55 @@ class TranslationTableExportTests(unittest.TestCase):
         self.assertEqual(rows[0]["source_text"], entry["source_text"])
         self.assertEqual(json.loads(rows[0]["context_json"]), entry["context"])
 
+    def test_formula_like_text_cells_are_prefixed_for_csv_and_tsv(self) -> None:
+        dangerous_values = (
+            "=1+1",
+            "+SUM(A1:A2)",
+            "-2+3",
+            "@SUM(A1:A2)",
+            "  =HYPERLINK(\"https://example.invalid\",\"click\")",
+            "\t=cmd|'/C calc'!A0",
+            "\r\n=1+1",
+        )
+        for delimiter in (",", "\t"):
+            with self.subTest(delimiter=repr(delimiter)):
+                entries = []
+                for index, value in enumerate(dangerous_values):
+                    entry = self._entry()
+                    entry["entry_id"] = f"formula-{index}"
+                    entry["source_text"] = value
+                    entries.append(entry)
+                stream = io.StringIO(newline="")
+
+                count = write_translation_entries_table(entries, stream, delimiter=delimiter)
+
+                rows = list(
+                    csv.DictReader(
+                        io.StringIO(stream.getvalue(), newline=""),
+                        delimiter=delimiter,
+                    )
+                )
+                self.assertEqual(count, len(dangerous_values))
+                for original, row in zip(dangerous_values, rows):
+                    self.assertEqual(row["source_text"], "'" + original)
+                # The in-memory/JSON source object remains untouched.
+                self.assertEqual(
+                    [entry["source_text"] for entry in entries],
+                    list(dangerous_values),
+                )
+
+    def test_numeric_cells_remain_numeric_and_normal_japanese_text_is_unchanged(self) -> None:
+        entry = self._entry()
+        entry["record_title"] = "ヒヨリ"
+        entry["record_key"] = 12345
+        stream = io.StringIO(newline="")
+
+        write_translation_entries_table([entry], stream)
+        row = next(csv.DictReader(io.StringIO(stream.getvalue(), newline="")))
+
+        self.assertEqual(row["record_title"], "ヒヨリ")
+        self.assertEqual(row["record_key"], "12345")
+
     def test_writer_streams_entries_and_counts_them(self) -> None:
         stream = io.StringIO(newline="")
         entries = (self._entry() for _ in range(3))
