@@ -1,5 +1,17 @@
 # Active Maintainer Audit — Recovery Handoff
 
+
+> **LATEST LIVE OVERRIDE — verified 2026-12-03.**
+>
+> - `main` is `72837af0b7c8d8d2f160912ac7b8cb29a3a15597`, application version **1.0.22**. PR #39 merged as 1.0.20, PR #40 as 1.0.21, and PR #45 as 1.0.22.
+> - PR #55 branch `fix/lazy-unity-object-metadata` has been synchronized to main with merge commit `e00f04aa7161b9d7e846c3da996cf422f847826d`. It retains lazy-read code/tests and includes current main's Spine cache fix. Fresh exact-head CI is pending. Keep Draft until real large AssetBundle profiling and manual Windows extraction/corrupt-object checks pass.
+> - PR #57 is stacked on PR #55's former head and must be resynchronized onto `e00f04aa7161b9d7e846c3da996cf422f847826d`; retain its Windows path validation and PR #55 lazy-read tests, then rerun CI.
+> - PR #56 is based directly on main at `6631b367dfba2e0aa061e4d3371392e2e7113984`; push and pull_request CI passed Ubuntu/Windows. Keep Draft until a real game CYSP set is extracted and the generated .skel opens in the target viewer/runtime.
+> - Main is 1.0.22. The next merged PR must bump to **1.0.23**; no patch number is reserved while Draft. Recalculate immediately before merge.
+> - PR #49 remains Draft: it blocks HTTPS downgrade and declared-size overruns but still permits redirects to private/loopback HTTPS destinations and lacks an absolute transfer cap when size is undeclared.
+> - Recompare and retest all older parallel PRs after main advances; CI against old main does not validate the current merge candidate.
+
+
 > **LATEST LIVE OVERRIDE — checked 2026-12-03 after PR #39/#40 merge.** This block supersedes older status statements below.
 >
 > - `main` is `12cc07023ebc8867fabcbff8516402825ede9b0e`, application version **1.0.21**.
