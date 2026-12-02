@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — AI Engineering Ledger
 
-**Ledger revision:** 1.0.24 (PR #39/#40/#45/#41 merged; PR #44 release candidate; current main 1.0.23)  
+**Ledger revision:** 1.0.25 (PR #39/#40/#45/#41/#44 merged; PR #58 release candidate; current main 1.0.24)  
 **Repository:** ImaterialC/Kyouka-Asset-Explorer-Beta  
 **Project type:** Python desktop + CLI application  
 **Primary data target:** Japanese Princess Connect! Re:Dive  
@@ -8,7 +8,7 @@
 
 This document is the detailed engineering reference for AI agents, maintainers, researchers, and developers who want to understand, reuse, extract, clone, or independently reimplement parts of Kyouka Asset Explorer. It records architecture, data relationships, APIs, tests, evidence rules, known behavior, and historical decisions. It is intentionally more detailed than README.md. Document ownership is split: start at AI_INDEX.md; user intent lives in PROJECT_BRIEF.md; concise feature state lives in IMPLEMENTATION_STATUS.md; current research evidence lives in RESEARCH_NOTES.md; and proposed work lives in ROADMAP.md. Do not duplicate those documents here.
 
-### Current engineering snapshot (main 1.0.23 after PR #39/#40/#45/#41 — PR #44 release candidate 1.0.24)
+### Current engineering snapshot (main 1.0.24 after PR #39/#40/#45/#41/#44)
 
 - Previous main application release: **1.0.13**, PR [#27](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/27), merged at `c4a0a9158a4152f59cffc445c138d66642236edb`.
 - Master DB category corpus export is implemented for Homescreen, Unit Skills, Guildhouse chirps, and Monster descriptions; see Section 10 and PR #23.
@@ -685,6 +685,11 @@ Use this index to find the relevant historical discussion. Open the smallest rel
 | [#34](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/34) | Documentation-only continuity sync after 1.0.16: consolidate version/document ownership, record the `redive_jp.db` mirror lead, and specify Parser Validation Lab requirements; merged at `d1736fb`; no application version change |
 | [#35](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/35) | Application 1.0.17: initial read-only Parser Validation Lab CLI, manifest integrity gates, bounded UnityPy stages, JSON reports, and 20 regression tests; merged at `deeed69`; exact PR-head and post-merge Windows/Ubuntu CI each passed with 272 tests per platform |
 | [#36](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/36) | Documentation-only post-merge handoff sync: record PR #35 as merged, capture post-merge CI evidence, and document the `redive_jp.db` retrieval DNS blocker; merged at `026cf68`; no application version change |
+| [#39](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/39) | Application 1.0.20: manifest CDN handoff, Delta review, and Help workflow; merged at `6dbc298` |
+| [#40](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/40) | Application 1.0.21: output path containment, CDN path identity, Master DB refresh ordering, and per-thread version-probe sessions; merged at `12cc070` |
+| [#45](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/45) | Application 1.0.22: scope Spine default-base cache per output directory; merged at `72837af` |
+| [#41](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/41) | Application 1.0.23: persist CDN Path filters in saved presets; merged at `823df3d` |
+| [#44](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/44) | Application 1.0.24: stop streamed downloads immediately when they exceed a positive declared size; merged at `6224f06` |
 
 
 
@@ -1083,7 +1088,7 @@ The former GUI kept a large Activity/Log dock beneath the main notebook. Its tex
 - The candidate contains regression tests for multi-root filtering, manifest root mapping, exact target root preservation, media-manifest raw-path retention, and bounded Delta review pagination/search. The Delta exact-target profile contract is covered at both the Dataminer API boundary and the GUI-to-Dataminer handoff; the Metadata API's omitted-profile default remains covered as `ALL`.
 - GitHub Actions run [#46928412342](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46928412342) passed on Ubuntu and Windows for corrected PR #39 head `de3d3c80884b2e2c589ba504d2311d6950553db0` (Python 3.12, UnityPy import, compileall, GUI import, full unittest suite). Manual Windows GUI acceptance is still required.
 - Manual Windows GUI acceptance remains required for all three manifest types, exact target handoff, large-manifest paging/search, Delta review paging/selection/cancellation, and Help layout.
-- PR #39 is not merged. No application version change or release decision is included.
+- Merge status: PR #39 merged as application version **1.0.20** at `6dbc298acee77b8fc0b3b03d3ca80d512ac05fc4`. Its manifest handoff, Delta review, and Help changes are part of current main.
 
 ## 28. Reliability, original-path, and output-containment audit (PR #40 candidate; stacked on PR #39)
 
@@ -1135,7 +1140,7 @@ The audit intentionally does not equate “not a direct entry point” with dead
 - Sound/movie raw download retry records continue to preserve the local storage path required by the existing retry constructor; do not replace that queue field with the remote CDN path without introducing a separate explicit local-path field and migration.
 - Startup status currently treats the presence of `master.db` as sufficient to enable Metadata controls. Full SQLite/schema validation is performed when the user runs the header database check/update; an invalid pre-existing file can therefore leave Metadata controls temporarily enabled until the first query fails. A future fix should validate in a background task and expose a distinct Checking/Invalid state without blocking Tk.
 - Run the exact PR #40 head CI on Ubuntu and Windows. Manual Windows validation remains necessary for asset/audio/movie Manifest handoff, nested Unity extraction destinations, Delta review, and Master DB replacement while Metadata has been used earlier in the session.
-- PR #40 is stacked on PR #39 and is not merged into main. No application version bump, release, or merge is included.
+- Merge status: PR #40 merged as application version **1.0.21** at `12cc07023ebc8867fabcbff8516402825ede9b0e`. Its path safety, original CDN path identity, GUI DB-refresh error handling, and worker-local TruthVersion sessions are part of current main. The TOCTOU and startup-Master-DB-validation limitations above remain relevant.
 
 ## 29. Spine default-base cache scoping (PR #45 merged in 1.0.22)
 
@@ -1191,9 +1196,9 @@ The audit intentionally does not equate “not a direct entry point” with dead
 - PR #41 merged at `823df3dd3caf36de920c3f6744131c1e2632a982` as app version **1.0.23**. Its final head `59c901077affa04b78807f1c40f126d083535a9f` passed push and pull_request CI on Ubuntu and Windows (314 tests each).
 - Exact final-head push and pull_request CI passed on Ubuntu and Windows; both platforms executed 314 tests, including GUI round-trip coverage.
 - Manual GUI acceptance should save a preset using a non-default CDN Path, close/reopen the preset, and verify the selected root is restored; also confirm a legacy preset opens as All CDN Paths.
-- PR #44 is the next release candidate at **1.0.24**, based on current main 1.0.23. Recalculate immediately before merge.
+- PR #44 merged at `6224f067f74227ba952c93f709be8661c37a0ed6` as application version **1.0.24**. Declared-size streaming guards are active; no absolute cap is applied when a trusted positive size is unavailable.
 
-## 31. Streaming download declared-size guards (PR #44 candidate; not merged)
+## 31. Streaming download declared-size guards (PR #44 merged in 1.0.24)
 
 ### Confirmed defect
 
@@ -1219,6 +1224,33 @@ The audit intentionally does not equate “not a direct entry point” with dead
 
 ### Validation boundary
 
-- Candidate branch: `fix/streaming-download-size-guards`, synchronized directly onto main `823df3dd3caf36de920c3f6744131c1e2632a982`; source/test delta was reapplied to current `src/db_updater.py`, `src/downloader.py`, and their current test modules rather than replacing those files with old-base copies.
-- Candidate app version is **1.0.24** because current main is 1.0.23. Exact-head Ubuntu and Windows CI must pass before merge.
-- Keep Draft until fresh exact-head CI passes and the remaining no-declared-size limitation is accepted; no merge has happened.
+- Candidate branch `fix/streaming-download-size-guards` was synchronized directly onto main `823df3dd3caf36de920c3f6744131c1e2632a982`; source/test changes were reapplied to current downloader and DB updater modules.
+- Exact-head CI passed on Ubuntu and Windows. PR #44 merged at `6224f067f74227ba952c93f709be8661c37a0ed6` as application version **1.0.24**.
+- Residual limitation: without a positive trusted declared size, the current guards do not impose an absolute maximum download size.
+
+## 32. Resilient CDN manifest-row parsing (PR #58; application 1.0.25 candidate)
+
+### Confirmed defect
+
+- AssetBundle, Sound, and Movie manifest readers split each row into columns and called `int(size)` without validating the value.
+- A single row containing a non-numeric, blank, or negative size could raise and abort the entire manifest read, preventing later valid entries from being discovered.
+- The previous readers skipped rows with too few columns but did not consistently report why malformed records were ignored.
+
+### Correction in this candidate
+
+- Introduce one shared `parse_manifest_row()` helper in `src/manifests/abstract_manifest.py`.
+- Validate minimum column count, non-empty asset path, integer size, and non-negative size.
+- Log a contextual warning and skip only the malformed row; continue parsing later entries.
+- Preserve the existing column mapping, local AWB/USM storage layout, CDN raw paths, AssetBundle content-MD5, and separate CDN pool token.
+
+### Regression coverage
+
+- Asset manifest: malformed numeric size, negative size, short row, and subsequent valid row.
+- Sound and Movie manifests: malformed size rows followed by valid entries.
+- Exact-head CI passed on Ubuntu and Windows for PR #58 head `a30e9d4fd7d176e5218f7acba87aab3b25bc39c0`, including compile and full unit tests in both push and pull_request workflows.
+
+### Validation boundary
+
+- PR #58 is a focused manifest robustness candidate based directly on main `6224f067f74227ba952c93f709be8661c37a0ed6`.
+- Synthetic fixtures cover the malformed-row behavior. No real CDN manifest containing a malformed record was available for this audit; the valid row layout is unchanged.
+- The candidate version is **1.0.25**. The version is reserved only if this PR is the next PR merged; the next candidate must recalculate from live main.
