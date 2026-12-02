@@ -364,3 +364,27 @@ The public reference is the mutable URL:
 4. Compare target tables against the supplied `master(2).db` and the 10071800 SQL exports by exact schema and row values. Report table-by-table matches and differences; do not infer complete equality from a few rows.
 5. Keep the result labelled as a public mirror comparison until the DB-to-CDB provenance is independently demonstrated.
 
+## 12. Proposed UI discovery research — CDN and Master DB folder trees
+
+**Status: proposed next-update research only.** No hierarchical folder-tree browser is currently implemented. This note records the target and acceptance boundaries so a future AI agent does not mistake the idea for an existing feature.
+
+### CDN tree
+
+- Build the hierarchy from original path metadata in manifests for the active TruthVersion. AssetBundle records retain `raw_path`; audio/video entries retain their source manifest path. Do not build a CDN tree from local download directories, which use a separate category layout.
+- Discover actual path segments and counts from the loaded manifest index. The currently known roots are `a/`, `v/`, `b/`, `s/`, and `m/`, but do not hardcode these as the only possible future roots.
+- Lazy-load branches and show target/manifest counts at each node. Selecting a folder should copy its exact prefix into the Download CDN Path filter and require Preview before download.
+- Keep tree construction metadata-only: do not download all Unity bundles or inspect their inner Unity objects simply to populate a path tree. Explain that path counts and Bundle Content object counts describe different stages.
+
+### Master DB tree
+
+- Generate its hierarchy from the validated local SQLite schema, not from hardcoded provider-specific table names or an assumed third-party export list.
+- Discover tables, columns, indexes, foreign keys, and safe count metadata read-only. Use verified relationships when grouping; do not infer hierarchy only from similar table names.
+- Load table details and result samples on demand with bounded paging. Avoid materializing whole large tables in GUI memory.
+- Keep the configured provider independent: Robo Ninon and Custom URL databases should use the same schema-discovery path; optional/missing tables must be reported rather than silently hidden.
+
+### Shared UI and acceptance criteria
+
+- The trees may share expand/collapse, search, selection, count indicators, context-menu conventions, and keyboard navigation, but remain different backends: CDN = manifest path graph; Master DB = SQLite schema/relationship graph.
+- Tree selection must hand off to existing Download filters or Metadata search without starting a download/query unexpectedly.
+- Provide lazy-load placeholders, progress/cancel for remote manifest refresh, clear empty/error states when Master DB is absent or TruthVersion is not loaded, and a non-tree fallback.
+- Benchmark startup cost, expansion latency, memory, and readability at the minimum supported window size. Design for discovery without forcing a taller layout into every workflow.

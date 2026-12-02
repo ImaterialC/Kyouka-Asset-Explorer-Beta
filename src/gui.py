@@ -66,9 +66,11 @@ from .preset_store import (
 )
 from .db_updater import (
     DatabaseUpdateCancelledError,
+    DatabaseUpdateError,
     DatabaseUpdater,
     MASTER_DB_PATH,
     bundled_database_candidates,
+    master_db_source_details,
 )
 from .metadata_asset_links import MetadataAssetMatch, build_metadata_search_plan
 from .metadata_unity_links import build_unity_inspection_target
@@ -98,6 +100,18 @@ from .glossary import (
 )
 
 # Kyouka-inspired palette: lavender, ice blue, deep navy, and soft gold.
+CDN_PATH_CHOICES = (
+    ("a/ — Unity AssetBundles", "a/"),
+    ("v/ — Character Voice", "v/"),
+    ("b/ — Background Music", "b/"),
+    ("s/ — Sound Effects", "s/"),
+    ("m/ — Video", "m/"),
+    ("* — All CDN Paths", "*"),
+)
+CDN_PATH_LABEL_TO_VALUE = {label: value for label, value in CDN_PATH_CHOICES}
+CDN_PATH_VALUE_TO_LABEL = {value: label for label, value in CDN_PATH_CHOICES}
+
+
 def describe_filter_scope(manifest_filter: str) -> str:
     """Explain how File Filter behaves for the currently selected CDN manifest."""
     selected = (manifest_filter or "").casefold()
@@ -119,7 +133,6 @@ def describe_filter_scope(manifest_filter: str) -> str:
         "File Filter selects Unity object names INSIDE each downloaded bundle, so it only "
         "limits extraction and does not reduce the number of .unity3d downloads."
     )
-
 
 
 DELTA_PRESET = {
@@ -226,12 +239,12 @@ class HoverTooltip:
         widget: tk.Widget,
         text_provider: Callable[[Any], str],
         *,
-        delay_ms: int = 110,
+        delay_ms: int = 90,
     ) -> None:
         self.widget = widget
         self.text_provider = text_provider
         setattr(widget, "_kyouka_tooltip_attached", True)
-        self.delay_ms = max(50, int(delay_ms))
+        self.delay_ms = max(40, int(delay_ms))
         self._after_id: str | None = None
         self._pending_text = ""
         self._window: tk.Toplevel | None = None
@@ -268,6 +281,15 @@ class HoverTooltip:
         try:
             if not self.widget.winfo_exists():
                 return
+            top = self.widget.winfo_toplevel()
+            try:
+                top_width = max(1, int(top.winfo_width()))
+                top_height = max(1, int(top.winfo_height()))
+            except (tk.TclError, AttributeError, TypeError, ValueError):
+                top_width = int(self.widget.winfo_screenwidth())
+                top_height = int(self.widget.winfo_screenheight())
+            wraplength = max(180, min(440, top_width - 24))
+
             popup = tk.Toplevel(self.widget)
             popup.wm_overrideredirect(True)
             popup.attributes("-topmost", True)
@@ -277,7 +299,7 @@ class HoverTooltip:
                 text=content,
                 justify="left",
                 anchor="w",
-                wraplength=440,
+                wraplength=wraplength,
                 bg=COLORS["surface"],
                 fg=COLORS["text"],
                 padx=10,
@@ -288,11 +310,47 @@ class HoverTooltip:
             )
             label.pack()
             popup.update_idletasks()
-            x = self.widget.winfo_pointerx() + 14
-            y = self.widget.winfo_pointery() + 18
-            max_x = max(0, popup.winfo_screenwidth() - popup.winfo_width() - 8)
-            max_y = max(0, popup.winfo_screenheight() - popup.winfo_height() - 8)
-            popup.geometry(f"+{min(x, max_x)}+{min(y, max_y)}")
+
+            # Keep the popup inside its containing app/dialog window. Flip
+            # left/up when the pointer is near an edge, then clamp as a fallback.
+            window_left = int(top.winfo_rootx())
+            window_top = int(top.winfo_rooty())
+            window_right = window_left + top_width
+            window_bottom = window_top + top_height
+            popup_width = int(popup.winfo_width())
+            popup_height = int(popup.winfo_height())
+            pointer_x = int(self.widget.winfo_pointerx())
+            pointer_y = int(self.widget.winfo_pointery())
+
+            min_x = window_left + 8
+            max_x = window_right - popup_width - 8
+            min_y = window_top + 8
+            max_y = window_bottom - popup_height - 8
+            try:
+                screen_left = int(top.winfo_vrootx())
+                screen_top = int(top.winfo_vrooty())
+                screen_right = screen_left + int(top.winfo_vrootwidth())
+                screen_bottom = screen_top + int(top.winfo_vrootheight())
+                min_x = max(min_x, screen_left + 8)
+                max_x = min(max_x, screen_right - popup_width - 8)
+                min_y = max(min_y, screen_top + 8)
+                max_y = min(max_y, screen_bottom - popup_height - 8)
+            except (tk.TclError, AttributeError, TypeError, ValueError):
+                pass
+            if max_x < min_x:
+                max_x = min_x
+            if max_y < min_y:
+                max_y = min_y
+
+            x = pointer_x + 14
+            if x > max_x:
+                x = pointer_x - popup_width - 14
+            y = pointer_y + 18
+            if y > max_y:
+                y = pointer_y - popup_height - 18
+            x = min(max(x, min_x), max_x)
+            y = min(max(y, min_y), max_y)
+            popup.geometry(f"+{x}+{y}")
             self._window = popup
             self._visible_text = content
         except tk.TclError:
@@ -510,10 +568,12 @@ class KyoukaAssetExplorerApp:
             kind = "Control"
 
         common = {
+            "Detect": "Check the CDN for the latest game TruthVersion. This is separate from the Kyouka application version.",
+            "Output": "Open the folder where downloaded raw assets and converted output are stored.",
             "Detect Version": "Check the CDN for the latest game TruthVersion. This is separate from the Kyouka application version.",
             "Open Output Folder": "Open the folder where downloaded raw assets and converted output are stored.",
             "Preview Targets": "Check the exact files and estimated download size before starting. The preview does not download game assets.",
-            "Start Download": "Download the targets selected by the current filters. Preview first when you are unsure what the filters match.",
+            "Start Download": "Download the exact targets selected by the Manifest, AssetBundle, File, and Exclude filters currently shown. This is the manual-filter action; it does not resolve or apply a selected Quick Target Preset. Preview first when you are unsure what the current filters match.",
             "Load Manifests": "Load the CDN manifest index for the active TruthVersion so you can browse available asset categories.",
             "Force Refresh": "Discard the in-memory manifest list and fetch the current manifest index again.",
             "Inspect Manifest": "Open the selected CDN manifest and inspect its individual downloadable entries.",
@@ -542,8 +602,8 @@ class KyoukaAssetExplorerApp:
             "Export Unity Text": "Export Japanese text fields indexed from local Unity bundles. This is separate from the Master DB translation corpus.",
             "Find Related CDN Assets": "Search current CDN manifests for candidates linked to the selected Master DB record. Matches are evidence to inspect, not guaranteed semantic ownership.",
             "Cross-reference Unity": "Compare the selected database record with the local Unity object inventory while preserving evidence strength and source provenance.",
-            "Clear Log": "Clear the visible Activity Log. This does not change downloads or failure records.",
-            "Save Log...": "Save the visible Activity Log to a text file for troubleshooting or sharing.",
+            "Clear Log": "Clear the activity history shown in the Log tab. This does not change downloaded files or saved failure records.",
+            "Save Log...": "Save the complete visible activity history to a text file for troubleshooting or sharing.",
             "Cancel": "Request safe cancellation. Active downloads/processes finish or stop at their next safe boundary and temporary partial files are cleaned up.",
 
             "Close": "Close this information window. No downloaded files or saved settings are changed.",
@@ -560,11 +620,14 @@ class KyoukaAssetExplorerApp:
             "Use as Download Target": "Transfer the selected exact CDN entry into the Download tab as a target so you can preview and process it there.",
             "Copy Local Bundle Path": "Copy the local filesystem path of the selected Unity bundle to the clipboard.",
             "Browse...": "Open a file/folder picker for the setting shown beside this button. The chosen path is saved only after you press Save Settings.",
-            "Apply Filters": "Resolve a built-in shortcut or restore a saved recipe into the filter fields without starting a download. Use this when you want to adjust the selection first.",
-            "Download Now": "For a built-in shortcut, verify live manifests, preview exact targets and size, then ask before downloading. For Delta Update, compare CDN/Master DB versions, apply the selected All/Event/Unit scope, export changed Japanese Master DB rows, and confirm the one-click download.",
-            "Save Current as Preset...": "Record the current Manifest/AssetBundle/File filters, exclusions, literal mode, content profile, existing-file handling, and per-type conversion options as a reusable user preset.",
-            "Delete Saved Preset": "Delete only the selected user-saved recipe. Built-in shortcuts and Delta Update cannot be deleted.",
-            "Include audio/video raw files too": "Include new or changed .awb/.usm manifest files in Delta downloads. These are downloaded raw; the translation-focused Delta workflow does not convert them.",
+            "Double-click preset": "For an ordinary Quick Target Preset, double-click verifies the current TruthVersion against live manifests and applies the resolved filters only. A saved download recipe restores its filters and processing choices. Neither action opens Preview or starts a download; press Preview Targets and Start Download yourself. Delta recipes use the separate Run Delta Update action.",
+            "Run Delta Update": "Run the live Delta comparison, not a static filename preset. It checks the selected Master DB source and current CDN snapshot against saved baselines, applies the selected All/Event/Unit scope, optionally includes raw audio/video, exports changed Japanese DB rows, then presents the target breakdown for review and confirmation. This does not replace Start Download for manual filters.",
+            "Save Preset…": "Save the current Manifest/AssetBundle/File filters, exclusions, RegEx choice, content profile, existing-file mode, and conversion options as a reusable download recipe.",
+            "Delete Preset": "Delete the selected user-saved recipe. Built-in shortcuts and Delta Update cannot be deleted.",
+            "Include A/V": "Include new or changed audio (.awb) and video (.usm) manifest targets in Delta Update. They are downloaded as raw files only; this translation-focused Delta workflow does not convert them. This option is independent of the Unit/Event scope.",
+            "RegEx": "Checked by default: Manifest Filter, AssetBundle Filter, and File Filter use regular expressions. Uncheck RegEx to treat those three fields as literal text. Except is always a comma-separated, case-insensitive filename exclusion and is not regex.",
+            "Strict cache-only: skip bundles not indexed yet (may miss new content)": "Only consider AssetBundles already present in the local content index when applying the selected content profile. This is faster and avoids downloading unknown bundles, but can miss new content or targets that have not been indexed.",
+            "Enable conversion after download (disable to keep raw files only)": "After each raw download, run enabled local extraction/conversion steps for selected content types. Turning this off keeps verified originals without conversion; a conversion failure does not invalidate the raw download.",
             "Parallel Conversion / Parse Processes": "Choose how many separate Python processes may parse Unity bundles or convert files at once. More processes can improve multi-core throughput but consume more RAM. The effective count is capped by available CPUs and a hard application limit of 8.",
             "Parallel Download Threads": "Choose how many network download threads run concurrently. This is I/O concurrency, not CPU-core usage; the application ceiling is 12 threads.",
         }
@@ -605,18 +668,16 @@ class KyoukaAssetExplorerApp:
         except (tk.TclError, IndexError, ValueError):
             return ""
         descriptions = {
-            "Download": "Main download workspace: select Delta/Quick Presets, edit filters, choose content types and download settings, preview the exact matched files, and start a download.",
+            "Download": "One continuous target-selection workspace. Double-click an ordinary preset to verify/apply its filters only; edit Manifest, AssetBundle, and File filters, set filename exclusions, post-download bundle content, and download options. Use the separate Preview tab, then Start Download.",
             "Manifests": "Browse the CDN manifest index for the active TruthVersion. Load or refresh manifest lists, inspect individual entries, and send exact targets to Download.",
             "Converter": "Convert existing .unity3d, .awb, and .usm files from disk without downloading them from the CDN.",
             "Glossary": "Decode common asset paths, Story IDs, Unit IDs, and project naming conventions. Use this when a filename or identifier is unfamiliar.",
             "Failed": "Review saved download and conversion failures. Retry routes each task through its failed stage and keeps unresolved work in the list.",
             "Spine": "Download the CYSP dependencies for a Unit and build its Spine .skel skeleton file.",
             "Settings": "Configure output folders, external conversion tools, network timeouts, download threads, CPU parsing/conversion processes, and conversion options.",
-            "Metadata": "Search and browse the local Master DB, inspect Unit/skill/Event records, find related CDN/Unity evidence, and export Japanese translation data.",
-            "1. Targets & Filters": "Choose a Quick Target Preset or saved recipe, set manifest/bundle/file filters and exclusions, and select a reviewed target set. Delta Update is the first preset.",
-            "2. Bundle Content": "Choose which Unity object/content categories should be inspected or extracted after a bundle is downloaded. This is different from the pre-download AssetBundle Filter.",
-            "3. Download Options": "Set download behavior, worker counts for this run, and conversion options. Download threads are for network I/O; parse processes use CPU cores and RAM.",
-            "4. Preview": "Review the exact resolved manifest targets, counts, exclusions, and estimated byte size before starting a broad download.",
+            "Metadata": "Search and browse the external local Master DB, inspect Unit/skill/Event records, find related CDN/Unity evidence, and export Japanese translation data. When the database is missing, DB-dependent controls stay disabled until you click the Master DB header indicator to install a validated source.",
+            "Log": "View the session activity history, including download, parsing, conversion, retry, warning, and error messages. Download and parsing workflows open this tab automatically; logs remain available until cleared.",
+            "Preview": "Review the exact resolved manifest targets, counts, exclusions, and estimated byte size before starting a download. Preview is a main workspace tab beside Download.",
         }
         if tab_name in descriptions:
             return descriptions[tab_name]
@@ -671,7 +732,7 @@ class KyoukaAssetExplorerApp:
                     HoverTooltip(
                         widget,
                         lambda event, target=widget: self._notebook_tooltip_text(target, event),
-                        delay_ms=180,
+                        delay_ms=90,
                     )
                     continue
                 if isinstance(widget, (ttk.Label, tk.Label)):
@@ -679,7 +740,7 @@ class KyoukaAssetExplorerApp:
                     if cursor not in {"hand2", "hand"}:
                         continue
                 description = self._tooltip_widget_text(widget)
-                HoverTooltip(widget, lambda _event, value=description: value, delay_ms=180)
+                HoverTooltip(widget, lambda _event, value=description: value, delay_ms=90)
             except (tk.TclError, AttributeError):
                 continue
 
@@ -695,7 +756,7 @@ class KyoukaAssetExplorerApp:
         menubar.add_cascade(label="Help", menu=help_menu)
         self.help_menu = help_menu
         self._help_menu_tooltip = HoverTooltip(
-            help_menu, self._help_menu_tooltip_text, delay_ms=180
+            help_menu, self._help_menu_tooltip_text, delay_ms=90
         )
         self.root.configure(menu=menubar)
         self.root.bind("<F1>", lambda _event: self._show_help())
@@ -792,14 +853,12 @@ class KyoukaAssetExplorerApp:
         sections = (
             (
                 "1. Download & Presets",
-                "The Download workspace is divided into Targets & Filters, Bundle Content, Download Options, and Preview. "
-                "Delta Update is the first Quick Target Preset. For normal shortcuts, double-click or click Download Now: "
-                "the app verifies live manifests, previews the exact matching files and estimated size, then asks before downloading. "
-                "Apply Filters only prepares a shortcut so you can edit it first. "
-                "Save Current as Preset records your own filters, exclusions, literal/regex choice, content profile, download mode, and conversion options. "
-                "CDN Path in the preset list is reference information, not a download filter. "
-                "You can also edit Manifest Filter, AssetBundle Filter, and File Filter manually. "
-                "Except is a separate pre-download exclusion for comma-separated filename keywords.",
+                "The Download tab is one continuous workspace. Double-click an ordinary Quick Target Preset to verify its live manifest matches and apply the resolved filter values only; this does not preview or download. "
+                "A saved download recipe restores its saved filters and processing options by double-click as well. "
+                "Review the exact files in the main Preview tab, then press Start Download when ready. "
+                "Delta Update is different because it compares live CDN and Master DB snapshots rather than fixed filename filters: choose All, Event-linked, or Unit-linked scope and press Run Delta Update to review the changes and confirm. "
+                "Save Preset records the current filters, exclusions, RegEx choice, content profile, download mode, and conversion choices. "
+                "The CDN Path column is reference information, not a filter. RegEx is checked by default and applies to Manifest, AssetBundle, and File fields; Except is always a literal filename exclusion."
             ),
             (
                 "2. Delta Update — New / Changed Content",
@@ -808,7 +867,7 @@ class KyoukaAssetExplorerApp:
                 "Choose All new / changed, Event-linked only, or Unit-linked only. A first run without an older manifest snapshot creates a baseline, so it cannot claim a CDN delta until a later TruthVersion is compared. "
                 "Changed Master DB Japanese cells are exported separately to the output folder under translation/master_db_delta_<TruthVersion>.json. "
                 "Unit/Event CDN links derived from numeric filename/path tokens are candidate evidence, not semantic proof. Use All new / changed when you do not want to miss unlinked new CDN targets. "
-                "By default the one-click workflow downloads translation-oriented Unity bundles and extracts text/story data. Audio/video raw files are optional.",
+                "Use the Run Delta Update action to compare and review changed targets before confirming. The default scope is translation-oriented; optional audio/video files are included as raw downloads only.",
             ),
             (
                 "3. CDN Manifest Browser",
@@ -850,7 +909,7 @@ class KyoukaAssetExplorerApp:
             ),
             (
                 "9. Settings",
-                "Choose the output directory, existing-file policy, conversion formats, download threads, "
+                "Choose the output directory, Master DB provider (Robo Ninon or a direct Custom HTTPS URL), existing-file policy, conversion formats, download threads, "
                 "and independent conversion/parse processes, "
                 "timeouts, retry limit, TruthVersion, and optional external converter paths.",
             ),
@@ -1048,7 +1107,7 @@ class KyoukaAssetExplorerApp:
             tabmargins=(6, 4, 6, 0),
         )
         style.configure("Main.TNotebook", background=COLORS["bg"], borderwidth=0, tabmargins=(6, 4, 6, 0))
-        style.configure("Main.TNotebook.Tab", width=14, padding=(10, 7), font=base_font)
+        style.configure("Main.TNotebook.Tab", width=11, padding=(8, 4), font=base_font)
         style.map(
             "Main.TNotebook.Tab",
             background=[("selected", COLORS["surface"]), ("active", COLORS["surface_alt"])],
@@ -1056,7 +1115,7 @@ class KyoukaAssetExplorerApp:
             font=[("selected", bold_font), ("!selected", base_font)],
         )
         style.configure("Section.TNotebook", background=COLORS["bg"], borderwidth=0, tabmargins=(4, 3, 4, 0))
-        style.configure("Section.TNotebook.Tab", width=21, padding=(8, 6), font=base_font)
+        style.configure("Section.TNotebook.Tab", width=18, padding=(7, 4), font=base_font)
         style.map(
             "Section.TNotebook.Tab",
             background=[("selected", COLORS["surface"]), ("active", COLORS["surface_alt"])],
@@ -1067,7 +1126,7 @@ class KyoukaAssetExplorerApp:
             "TNotebook.Tab",
             background=COLORS["surface_alt"],
             foreground=COLORS["muted"],
-            padding=(12, 6),
+            padding=(7, 3),
             font=base_font,
             borderwidth=0,
         )
@@ -1075,7 +1134,7 @@ class KyoukaAssetExplorerApp:
             "TNotebook.Tab",
             background=[("selected", COLORS["surface"]), ("active", COLORS["surface_alt"])],
             foreground=[("selected", COLORS["accent"]), ("active", COLORS["text"])],
-            padding=[("selected", (18, 10)), ("!selected", (12, 6))],
+            padding=[("selected", (8, 4)), ("!selected", (7, 3))],
             font=[("selected", bold_font), ("!selected", base_font)],
         )
 
@@ -1083,7 +1142,7 @@ class KyoukaAssetExplorerApp:
             "TButton",
             background=COLORS["surface_alt"],
             foreground=COLORS["text"],
-            padding=(12, 6),
+            padding=(9, 4),
             borderwidth=0,
             font=bold_font,
         )
@@ -1092,12 +1151,18 @@ class KyoukaAssetExplorerApp:
             background=[("active", COLORS["border"]), ("disabled", COLORS["border"])],
             foreground=[("disabled", COLORS["muted"])],
         )
+        style.configure(
+            "Compact.TButton",
+            padding=(7, 2),
+            borderwidth=0,
+            font=("Segoe UI", 8, "bold"),
+        )
 
         style.configure(
             "Primary.TButton",
             background=COLORS["accent"],
             foreground="#ffffff",
-            padding=(14, 7),
+            padding=(10, 5),
             borderwidth=0,
             font=bold_font,
         )
@@ -1189,7 +1254,7 @@ class KyoukaAssetExplorerApp:
             troughcolor=COLORS["input_bg"],
             background=COLORS["accent"],
             bordercolor=COLORS["border"],
-            thickness=14,
+            thickness=12,
         )
 
     # ------------------------------------------------------------------
@@ -1198,80 +1263,121 @@ class KyoukaAssetExplorerApp:
     def _build_layout(self) -> None:
         self.root.columnconfigure(0, weight=1)
         self.root.rowconfigure(1, weight=1)
+        self.root.rowconfigure(2, weight=0)
+        self.version_var = tk.StringVar(value="-")
+        self.master_db_status_var = tk.StringVar(value="Checking local Master DB state...")
 
-        # Header Bar
-        header = ttk.Frame(self.root, style="Card.TFrame", padding=(14, 10))
+        header = ttk.Frame(self.root, style="Card.TFrame", padding=(12, 5))
         header.grid(row=0, column=0, sticky="ew")
         header.columnconfigure(1, weight=1)
-
         title_box = ttk.Frame(header, style="Card.TFrame")
         title_box.grid(row=0, column=0, sticky="w")
-        ttk.Label(
-            title_box,
-            text="Kyouka Asset Explorer Beta",
-            style="Title.TLabel",
-        ).pack(anchor="w")
+        ttk.Label(title_box, text="Kyouka Asset Explorer Beta", style="Title.TLabel").pack(anchor="w")
         ttk.Label(
             title_box,
             text="Explore, download, extract, and convert Princess Connect! Re:Dive assets",
             style="Muted.TLabel",
         ).pack(anchor="w")
-
-        # Tool status badges + version controls
         right_box = ttk.Frame(header, style="Card.TFrame")
         right_box.grid(row=0, column=2, sticky="e")
-
         badge_row = ttk.Frame(right_box, style="Card.TFrame")
         badge_row.pack(anchor="e")
+        self.master_db_info_label = tk.Label(
+            badge_row, text="Master DB: Checking… ⓘ", padx=8, pady=2,
+            font=("Segoe UI", 8, "bold"), cursor="hand2",
+            bg="#E8EAF7", fg=COLORS["accent"],
+        )
+        self.master_db_info_label.pack(side="left", padx=3)
+        self.master_db_info_label.bind(
+            "<Button-1>", lambda _event: self._start_master_db_update()
+        )
+        self._master_db_tooltip = HoverTooltip(
+            self.master_db_info_label,
+            lambda _event: self.master_db_status_var.get(),
+            delay_ms=90,
+        )
         self.badge_unity = tk.Label(
             badge_row, text="UnityPy", padx=8, pady=2, font=("Segoe UI", 8, "bold")
         )
         self.badge_unity.pack(side="left", padx=3)
         self.badge_vgm = tk.Label(
-            badge_row, text="vgmstream", padx=8, pady=2, font=("Segoe UI", 8, "bold")
+            badge_row, text="Audio codec", padx=8, pady=2, font=("Segoe UI", 8, "bold")
         )
         self.badge_vgm.pack(side="left", padx=3)
         self.badge_vgm.configure(cursor="hand2")
-        self.badge_vgm.bind(
-            "<Button-1>", lambda _event: self._open_vgmstream_repository()
-        )
+        self.badge_vgm.bind("<Button-1>", lambda _event: self._open_vgmstream_repository())
         self.badge_usm = tk.Label(
-            badge_row, text="UsmToolkit", padx=8, pady=2, font=("Segoe UI", 8, "bold")
+            badge_row, text="Video codec", padx=8, pady=2, font=("Segoe UI", 8, "bold")
         )
         self.badge_usm.pack(side="left", padx=3)
         self.badge_usm.configure(cursor="hand2")
-        self.badge_usm.bind(
-            "<Button-1>", lambda _event: self._open_usmtoolkit_repository()
+        self.badge_usm.bind("<Button-1>", lambda _event: self._open_usmtoolkit_repository())
+        HoverTooltip(
+            self.badge_unity,
+            lambda _event: (
+                "UnityPy reads and inspects Unity AssetBundle (.unity3d) containers. It is required for "
+                "Unity object parsing and extraction; raw downloads do not require it."
+            ),
+            delay_ms=90,
         )
+        HoverTooltip(
+            self.badge_vgm,
+            lambda _event: (
+                "Audio conversion backend: vgmstream / vgmstream-cli. It decodes supported game audio such as "
+                ".awb files. Click this indicator to open the upstream project."
+            ),
+            delay_ms=90,
+        )
+        HoverTooltip(
+            self.badge_usm,
+            lambda _event: (
+                "Video conversion backend: UsmToolkit. It processes supported .usm game video containers. "
+                "Click this indicator to open the upstream project."
+            ),
+            delay_ms=90,
+        ) 
 
-        ver_row = ttk.Frame(right_box, style="Card.TFrame")
-        ver_row.pack(anchor="e", pady=(6, 0))
-        ttk.Label(ver_row, text="TruthVersion:", style="Muted.TLabel").pack(side="left", padx=(0, 4))
-        self.version_var = tk.StringVar(value="-")
+        version_action_row = ttk.Frame(right_box, style="Card.TFrame")
+        version_action_row.pack(anchor="e", pady=(3, 0))
         ttk.Label(
-            ver_row,
-            textvariable=self.version_var,
-            style="Section.TLabel",
-        ).pack(side="left", padx=(0, 8))
-        self.btn_detect_ver = ttk.Button(
-            ver_row,
-            text="Detect Version",
-            command=lambda: self._start_version_detection(silent_if_cached=False),
+            version_action_row, text="TruthVersion:", style="Muted.TLabel"
+        ).pack(side="left")
+        self.version_info_label = ttk.Label(
+            version_action_row, textvariable=self.version_var,
+            style="Section.TLabel", cursor="hand2",
         )
-        self.btn_detect_ver.pack(side="left", padx=3)
-        ttk.Button(
-            ver_row,
-            text="Open Output Folder",
+        self.version_info_label.pack(side="left", padx=(5, 10))
+        self.version_info_label.bind(
+            "<Double-Button-1>",
+            lambda _event: self._start_version_detection(silent_if_cached=False),
+        )
+        HoverTooltip(
+            self.version_info_label,
+            lambda _event: (
+                "TruthVersion identifies the current game data/CDN release used to resolve manifests. "
+                "It is separate from the Kyouka application version shown in the window title. "
+                "The app checks the latest TruthVersion during launch; double-click this value to check again."
+            ),
+            delay_ms=90,
+        )
+        self.btn_open_output_folder = ttk.Button(
+            version_action_row, text="Open Folder", style="Compact.TButton",
             command=self._open_output_folder,
-        ).pack(side="left", padx=3)
+        )
+        self.btn_open_output_folder.pack(side="left")
+        HoverTooltip(
+            self.btn_open_output_folder,
+            lambda _event: "Open the selected output folder containing downloaded raw assets and converted files.",
+            delay_ms=90,
+        )
 
-        # Main Vertical Split: Notebook (top) + Activity/Log Dock (bottom)
-        paned = ttk.Panedwindow(self.root, orient="vertical")
-        paned.grid(row=1, column=0, sticky="nsew", padx=10, pady=(8, 10))
 
-        self.notebook = ttk.Notebook(paned, style="Main.TNotebook")
-        paned.add(self.notebook, weight=5)
-
+        workspace = ttk.Frame(self.root)
+        workspace.grid(row=1, column=0, sticky="nsew", padx=10, pady=(8, 6))
+        workspace.columnconfigure(0, weight=1)
+        workspace.rowconfigure(0, weight=1)
+        self.notebook = ttk.Notebook(workspace, style="Main.TNotebook")
+        self.notebook.grid(row=0, column=0, sticky="nsew")
         self._build_tab_download()
         self._build_tab_manifests()
         self._build_tab_local_converter()
@@ -1280,54 +1386,76 @@ class KyoukaAssetExplorerApp:
         self._build_tab_spine()
         self._build_tab_settings()
         self._build_tab_metadata()
+        self._build_tab_log()
 
-        # Bottom Activity & Log Dock
-        dock = ttk.Frame(paned, style="Card.TFrame", padding=10)
-        paned.add(dock, weight=1)
-        dock.columnconfigure(0, weight=1)
-        dock.rowconfigure(2, weight=1)
-
-        prog_top = ttk.Frame(dock, style="Card.TFrame")
-        prog_top.grid(row=0, column=0, sticky="ew")
-        prog_top.columnconfigure(0, weight=1)
-
+        footer = ttk.Frame(self.root, style="Card.TFrame", padding=(10, 4))
+        footer.grid(row=2, column=0, sticky="ew", padx=10, pady=(0, 8))
+        footer.columnconfigure(0, weight=1)
+        status_row = ttk.Frame(footer, style="Card.TFrame")
+        status_row.grid(row=0, column=0, sticky="ew")
+        status_row.columnconfigure(0, weight=1)
         self.stage_var = tk.StringVar(value="Ready.")
-        ttk.Label(prog_top, textvariable=self.stage_var, style="Section.TLabel").grid(
+        ttk.Label(status_row, textvariable=self.stage_var, style="Section.TLabel").grid(
             row=0, column=0, sticky="w"
         )
         self.stats_var = tk.StringVar(value="DL: 0  |  SKIP: 0  |  FAIL: 0  |  CONV: 0")
-        ttk.Label(prog_top, textvariable=self.stats_var, style="Muted.TLabel").grid(
+        ttk.Label(status_row, textvariable=self.stats_var, style="Muted.TLabel").grid(
             row=0, column=1, sticky="e", padx=(10, 0)
         )
-
-        prog_row = ttk.Frame(dock, style="Card.TFrame")
-        prog_row.grid(row=1, column=0, sticky="ew", pady=(6, 6))
-        prog_row.columnconfigure(0, weight=1)
-
-        self.progress_bar = ttk.Progressbar(
-            prog_row, mode="determinate", maximum=100
-        )
-        self.progress_bar.grid(row=0, column=0, sticky="ew", padx=(0, 8))
+        progress_row = ttk.Frame(footer, style="Card.TFrame")
+        progress_row.grid(row=1, column=0, sticky="ew", pady=(3, 0))
+        progress_row.columnconfigure(0, weight=1)
+        self.progress_bar = ttk.Progressbar(progress_row, mode="determinate", maximum=100)
+        self.progress_bar.grid(row=0, column=0, sticky="ew", padx=(0, 6))
         self.progress_pct_var = tk.StringVar(value="0.00%")
         ttk.Label(
-            prog_row, textvariable=self.progress_pct_var, style="Card.TLabel", width=22, anchor="e"
-        ).grid(row=0, column=1, padx=(0, 8))
-
+            progress_row, textvariable=self.progress_pct_var,
+            style="Card.TLabel", width=8, anchor="e",
+        ).grid(row=0, column=1, padx=(0, 6))
         self.btn_cancel = ttk.Button(
-            prog_row,
-            text="Cancel",
-            style="Danger.TButton",
-            command=self._request_cancel,
-            state="disabled",
+            progress_row, text="Cancel", style="Danger.TButton",
+            command=self._request_cancel, state="disabled",
         )
         self.btn_cancel.grid(row=0, column=2)
 
-        # Log viewer
-        log_frame = ttk.Frame(dock, style="Card.TFrame")
-        log_frame.grid(row=2, column=0, sticky="nsew")
+
+    def _build_tab_log(self) -> None:
+        """Create a dedicated activity workspace without reducing other tabs."""
+        self.log_tab = ttk.Frame(self.notebook, padding=8)
+        self.notebook.add(self.log_tab, text="Log")
+        self.log_tab.columnconfigure(0, weight=1)
+        self.log_tab.rowconfigure(1, weight=1)
+
+        toolbar = ttk.Frame(self.log_tab, style="Card.TFrame", padding=(6, 4))
+        toolbar.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        ttk.Label(toolbar, text="Session activity", style="Section.TLabel").pack(side="left")
+        tools = ttk.Frame(toolbar, style="Card.TFrame")
+        tools.pack(side="right")
+        self.btn_clear_log = ttk.Button(tools, text="⌫", width=3, command=self._clear_log)
+        self.btn_clear_log.pack(side="left", padx=(0, 4))
+        self.btn_save_log = ttk.Button(tools, text="⇩", width=3, command=self._save_log)
+        self.btn_save_log.pack(side="left")
+        HoverTooltip(
+            self.btn_clear_log,
+            lambda _event: (
+                "Clear the visible activity history. This does not delete downloaded files "
+                "or failure records. Clearing is disabled while a task is running so its live output cannot be lost."
+            ),
+            delay_ms=90,
+        )
+        HoverTooltip(
+            self.btn_save_log,
+            lambda _event: (
+                "Save the session activity history to a UTF-8 text file. This remains available "
+                "while downloads, parsing, or conversion are running."
+            ),
+            delay_ms=90,
+        )
+
+        log_frame = ttk.Frame(self.log_tab, style="Card.TFrame")
+        log_frame.grid(row=1, column=0, sticky="nsew")
         log_frame.columnconfigure(0, weight=1)
         log_frame.rowconfigure(0, weight=1)
-
         mono_font = ("Consolas", 9) if sys.platform == "win32" else ("Monospace", 9)
         self.log_text = tk.Text(
             log_frame,
@@ -1344,53 +1472,28 @@ class KyoukaAssetExplorerApp:
         self.log_text.configure(yscrollcommand=log_scroll.set)
         self.log_text.grid(row=0, column=0, sticky="nsew")
         log_scroll.grid(row=0, column=1, sticky="ns")
-
         self.log_text.tag_configure("info", foreground=COLORS["text"])
         self.log_text.tag_configure("success", foreground=COLORS["success"])
         self.log_text.tag_configure("skip", foreground=COLORS["muted"])
         self.log_text.tag_configure("warn", foreground=COLORS["gold"])
         self.log_text.tag_configure("error", foreground=COLORS["danger"])
 
-        log_btns = ttk.Frame(dock, style="Card.TFrame")
-        log_btns.grid(row=3, column=0, sticky="e", pady=(6, 0))
-        ttk.Button(log_btns, text="Clear Log", command=self._clear_log).pack(side="left", padx=4)
-        ttk.Button(log_btns, text="Save Log...", command=self._save_log).pack(side="left")
-
-        def _set_initial_split() -> None:
-            try:
-                height = paned.winfo_height()
-                if height > 0:
-                    desired = max(360, min(int(height * 0.72), height - 150))
-                    paned.sashpos(0, desired)
-            except tk.TclError:
-                pass
-
-        self.root.after_idle(_set_initial_split)
-
     # ------------------------------------------------------------------
     # Tab 1: Quick Download & Presets
     # ------------------------------------------------------------------
     def _build_tab_download(self) -> None:
         """Build a compact download workspace with persistent primary actions."""
-        tab = ttk.Frame(self.notebook, padding=10)
+        tab = ttk.Frame(self.notebook, padding=8)
         self.notebook.add(tab, text="Download")
+        self.download_tab = tab
         tab.columnconfigure(0, weight=1)
         tab.rowconfigure(0, weight=1)
-
-        # The nested notebook keeps advanced controls from pushing the run
-        # buttons below the visible area on shorter screens.
-        sections = ttk.Notebook(tab, style="Section.TNotebook")
-        sections.grid(row=0, column=0, sticky="nsew")
-        self.download_sections = sections
-
-        targets_tab = ttk.Frame(sections, padding=8)
-        content_tab = ttk.Frame(sections, padding=8)
-        options_tab = ttk.Frame(sections, padding=8)
-        preview_tab = ttk.Frame(sections, padding=8)
-        sections.add(targets_tab, text="1. Targets & Filters")
-        sections.add(content_tab, text="2. Bundle Content")
-        sections.add(options_tab, text="3. Download Options")
-        sections.add(preview_tab, text="4. Preview")
+        targets_tab = ttk.Frame(tab, padding=6)
+        targets_tab.grid(row=0, column=0, sticky="nsew")
+        self.targets_tab = targets_tab
+        preview_tab = ttk.Frame(self.notebook, padding=10)
+        self.notebook.add(preview_tab, text="Preview")
+        self.preview_tab = preview_tab
 
         # --------------------------------------------------------------
         # 1. Targets & Filters
@@ -1400,7 +1503,7 @@ class KyoukaAssetExplorerApp:
         targets_tab.rowconfigure(0, weight=1)
 
         left = ttk.LabelFrame(
-            targets_tab, text="Quick Target Presets — instant shortcuts", padding=8
+            targets_tab, text="Quick Target Presets — instant shortcuts", padding=6
         )
         left.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
         left.columnconfigure(0, weight=1)
@@ -1412,10 +1515,10 @@ class KyoukaAssetExplorerApp:
             show="headings",
             selectmode="browse",
         )
-        self.preset_tree.heading("cdn", text="CDN Path (reference)")
+        self.preset_tree.heading("cdn", text="CDN Path")
         self.preset_tree.heading("label", text="Target Category")
-        self.preset_tree.column("cdn", width=105, anchor="center", stretch=False)
-        self.preset_tree.column("label", width=285, anchor="w")
+        self.preset_tree.column("cdn", width=66, minwidth=58, anchor="center", stretch=False)
+        self.preset_tree.column("label", width=235, minwidth=155, anchor="w", stretch=True)
         p_scroll = ttk.Scrollbar(
             left, orient="vertical", command=self.preset_tree.yview
         )
@@ -1431,7 +1534,7 @@ class KyoukaAssetExplorerApp:
         self.preset_tree.bind("<<TreeviewSelect>>", self._on_preset_selected)
         self.preset_tree.bind("<Double-1>", self._on_preset_double_click)
         self._preset_tooltip = HoverTooltip(
-            self.preset_tree, self._preset_tooltip_text, delay_ms=110
+            self.preset_tree, self._preset_tooltip_text, delay_ms=90
         )
 
         self.preset_desc_var = tk.StringVar(
@@ -1440,54 +1543,29 @@ class KyoukaAssetExplorerApp:
                 "Other presets are one-click shortcuts; saved presets remember your own recipe."
             )
         )
-        ttk.Label(
-            left,
-            textvariable=self.preset_desc_var,
-            style="Muted.TLabel",
-            wraplength=470,
-            justify="left",
-        ).grid(row=1, column=0, columnspan=2, sticky="ew", pady=(7, 6))
-
         preset_actions = ttk.Frame(left)
-        preset_actions.grid(row=2, column=0, columnspan=2, sticky="ew")
-        preset_actions.columnconfigure(0, weight=1)
-        preset_actions.columnconfigure(1, weight=1)
-        self.btn_apply_preset = ttk.Button(
-            preset_actions,
-            text="Apply Filters",
-            command=self._apply_selected_quick_preset,
-        )
-        self.btn_apply_preset.grid(row=0, column=0, sticky="ew", padx=(0, 4))
-        self.btn_download_preset = ttk.Button(
-            preset_actions,
-            text="Download Now",
-            style="Primary.TButton",
-            command=self._download_selected_preset,
-        )
-        self.btn_download_preset.grid(row=0, column=1, sticky="ew", padx=(4, 0))
-
-        saved_actions = ttk.Frame(left)
-        saved_actions.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(5, 0))
-        saved_actions.columnconfigure(0, weight=1)
-        saved_actions.columnconfigure(1, weight=1)
+        preset_actions.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(5, 0))
+        for column in range(3):
+            preset_actions.columnconfigure(column, weight=1)
         self.btn_save_preset = ttk.Button(
-            saved_actions,
-            text="Save Current as Preset...",
-            command=self._save_current_preset,
+            preset_actions, text="Save Preset…", command=self._save_current_preset
         )
         self.btn_save_preset.grid(row=0, column=0, sticky="ew", padx=(0, 4))
         self.btn_delete_preset = ttk.Button(
-            saved_actions,
-            text="Delete Saved Preset",
-            command=self._delete_selected_preset,
+            preset_actions, text="Delete Preset", command=self._delete_selected_preset,
             state="disabled",
         )
-        self.btn_delete_preset.grid(row=0, column=1, sticky="ew", padx=(4, 0))
+        self.btn_delete_preset.grid(row=0, column=1, sticky="ew", padx=4)
+        self.btn_run_delta = ttk.Button(
+            preset_actions, text="Run Delta Update", style="Primary.TButton",
+            command=self._start_delta_update, state="disabled",
+        )
+        self.btn_run_delta.grid(row=0, column=2, sticky="ew", padx=(4, 0))
 
         delta_options = ttk.LabelFrame(left, text="Delta Update Scope", padding=(7, 5))
-        delta_options.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(7, 0))
+        delta_options.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(6, 0))
         delta_options.columnconfigure(1, weight=1)
-        ttk.Label(delta_options, text="Include:", style="Card.TLabel").grid(
+        ttk.Label(delta_options, text="Scope:", style="Card.TLabel").grid(
             row=0, column=0, sticky="w", padx=(0, 6)
         )
         self.delta_scope_var = tk.StringVar(value="All new / changed")
@@ -1496,28 +1574,73 @@ class KyoukaAssetExplorerApp:
             textvariable=self.delta_scope_var,
             state="readonly",
             values=("All new / changed", "Event-linked only", "Unit-linked only"),
-            width=23,
+            width=17,
         )
-        self.delta_scope_combo.grid(row=0, column=1, sticky="ew")
+        self.delta_scope_combo.grid(row=0, column=1, sticky="ew", padx=(0, 8))
         self.delta_include_media_var = tk.BooleanVar(value=False)
         self.delta_include_media_check = ttk.Checkbutton(
             delta_options,
-            text="Include audio/video raw files too",
+            text="Include A/V",
             variable=self.delta_include_media_var,
         )
-        self.delta_include_media_check.grid(
-            row=1, column=0, columnspan=2, sticky="w", pady=(4, 0)
+        self.delta_include_media_check.grid(row=0, column=2, sticky="w")
+        HoverTooltip(
+            self.delta_scope_combo,
+            lambda _event: (
+                "Choose which pending CDN additions/content changes and candidate links are included. "
+                "All new / changed keeps every change; Event-linked only or Unit-linked only narrows "
+                "the selected subset using typed Master DB identifiers. ID/path matches are candidates, "
+                "not proof that a target belongs to that Unit or Event. Unselected pending targets remain queued."
+            ),
+            delay_ms=90,
+        )
+        HoverTooltip(
+            self.delta_include_media_check,
+            lambda _event: (
+                "Also include new or changed audio (.awb) and video (.usm) manifest files in this Delta run. "
+                "They are downloaded as raw files only and are not converted by the translation-focused Delta workflow."
+            ),
+            delay_ms=90,
         )
         self.preset_tree.selection_set("0")
         self._on_preset_selected()
 
-        right = ttk.Frame(targets_tab)
-        right.grid(row=0, column=1, sticky="nsew")
-        right.columnconfigure(0, weight=1)
-        right.rowconfigure(0, weight=1)
+        right_host = ttk.Frame(targets_tab)
+        right_host.grid(row=0, column=1, sticky="nsew")
+        right_host.columnconfigure(0, weight=1)
+        right_host.rowconfigure(0, weight=1)
+        right_canvas = tk.Canvas(
+            right_host, background=COLORS["bg"], highlightthickness=0, borderwidth=0
+        )
+        right_canvas.grid(row=0, column=0, sticky="nsew")
+        right_scroll = ttk.Scrollbar(
+            right_host, orient="vertical", command=right_canvas.yview
+        )
+        right_canvas.configure(yscrollcommand=right_scroll.set)
+        right = ttk.Frame(right_canvas)
+        right_window = right_canvas.create_window((0, 0), window=right, anchor="nw")
 
-        filter_box = ttk.LabelFrame(right, text="Target Filters", padding=10)
-        filter_box.grid(row=0, column=0, sticky="nsew")
+        def _sync_right_filter_scroll(_event: Any = None) -> None:
+            right_canvas.configure(scrollregion=right_canvas.bbox("all"))
+            needs_scroll = right.winfo_reqheight() > right_canvas.winfo_height() + 2
+            if needs_scroll and not right_scroll.winfo_ismapped():
+                right_scroll.grid(row=0, column=1, sticky="ns")
+            elif not needs_scroll and right_scroll.winfo_ismapped():
+                right_scroll.grid_remove()
+
+        def _resize_right_filter_content(event: Any) -> None:
+            right_canvas.itemconfigure(right_window, width=max(1, event.width))
+            right_canvas.after_idle(_sync_right_filter_scroll)
+
+        right.bind("<Configure>", _sync_right_filter_scroll)
+        right_canvas.bind("<Configure>", _resize_right_filter_content)
+        self.download_filter_canvas = right_canvas
+        self.download_filter_scrollbar = right_scroll
+        right_canvas.after_idle(_sync_right_filter_scroll)
+        right.columnconfigure(0, weight=1)
+
+        filter_box = ttk.LabelFrame(right, text="Target Filters", padding=(6, 5))
+        filter_box.grid(row=0, column=0, sticky="ew")
         filter_box.columnconfigure(1, weight=1)
 
         self.manifest_filter_var = tk.StringVar(value="story")
@@ -1528,100 +1651,121 @@ class KyoukaAssetExplorerApp:
         self.filter_scope_var = tk.StringVar(
             value=describe_filter_scope(self.manifest_filter_var.get())
         )
+        filter_header = ttk.Frame(filter_box, style="Card.TFrame")
+        filter_header.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 1))
+        filter_header.columnconfigure(1, weight=1)
+        self.regex_check = ttk.Checkbutton(
+            filter_header, text="RegEx", variable=self.literal_search_var,
+            onvalue=False, offvalue=True, command=self._on_manual_filter_edit,
+        )
+        self.regex_check.grid(row=0, column=0, sticky="w")
+        self.filter_status_label = tk.Label(
+            filter_header, text="Valid filter", bg=COLORS["surface"],
+            fg=COLORS["success"], font=("Segoe UI", 9, "bold"),
+        )
+        self.filter_status_label.grid(row=0, column=1, sticky="e")
+        HoverTooltip(
+            self.regex_check,
+            lambda _event: (
+                "Checked by default: Manifest Filter, AssetBundle Filter, and File Filter use regular expressions "
+                "(for example ^story, voice_.*, or a|b). Uncheck RegEx to treat those three fields as literal text. "
+                "Except is always a comma-separated, case-insensitive filename exclusion; it is not regex."
+            ),
+            delay_ms=90,
+        )
 
-        rows = [
-            (
-                "Manifest Filter",
-                self.manifest_filter_var,
-                "Selects the CDN manifest list, such as movie2manifest or soundmanifest.",
+        self.cdn_path_display_var = tk.StringVar(
+            value=CDN_PATH_VALUE_TO_LABEL["a/"]
+        )
+        self.cdn_path_combo = ttk.Combobox(
+            filter_box,
+            textvariable=self.cdn_path_display_var,
+            state="readonly",
+            values=tuple(CDN_PATH_LABEL_TO_VALUE),
+        )
+        self.cdn_path_combo.grid(
+            row=1, column=0, columnspan=2, sticky="ew", pady=(1, 3)
+        )
+        self.cdn_path_combo.bind(
+            "<<ComboboxSelected>>",
+            lambda _event: self._on_manual_filter_edit(),
+        )
+        HoverTooltip(
+            self.cdn_path_combo,
+            lambda _event: (
+                "Restrict targets by their original CDN root folder: a/ Unity bundles, v/ character voices, "
+                "b/ background music, s/ sound effects, and m/ videos. The final * option includes every root. "
+                "This filter is applied before download and is separate from the manifest/filename filters."
             ),
-            (
-                "AssetBundle Filter",
-                self.bundle_filter_var,
-                "Selects .unity3d bundle filenames before download; asset manifests only.",
+            delay_ms=90,
+        )
+
+        filter_help = {
+            "Manifest Filter": (
+                "Filters CDN manifest names before entries are searched, for example assetmanifest, "
+                "soundmanifest, or movie2manifest. It does not filter filenames inside a manifest."
             ),
-            (
-                "File Filter",
-                self.file_filter_var,
-                "Matches media filenames or Unity object names, depending on manifest type.",
+            "AssetBundle Filter": (
+                "For AssetBundle manifests, matches .unity3d bundle filenames before download. "
+                "It is not a content-type filter: a .unity3d file is a container and may hold mixed objects."
             ),
-        ]
-        for r_idx, (label, var, hint) in enumerate(rows):
-            ttk.Label(
-                filter_box, text=label, style="Section.TLabel"
-            ).grid(row=r_idx, column=0, sticky="w", pady=5, padx=(0, 8))
-            ttk.Entry(
-                filter_box, textvariable=var
-            ).grid(row=r_idx, column=1, sticky="ew", pady=5)
-            ttk.Label(
-                filter_box,
-                text=hint,
-                style="Muted.TLabel",
-                wraplength=300,
-                justify="left",
-            ).grid(row=r_idx, column=2, sticky="w", padx=(8, 0))
+            "File Filter": (
+                "Matches downloadable .awb/.usm filenames before download. For Unity AssetBundles, "
+                "it matches indexed/inspected Unity object names after the bundle is local; it cannot "
+                "select a specific object without downloading its containing bundle."
+            ),
+        }
+        filter_entries = (
+            ("Manifest Filter", self.manifest_filter_var, "manifest_filter_entry"),
+            ("AssetBundle Filter", self.bundle_filter_var, "bundle_filter_entry"),
+            ("File Filter", self.file_filter_var, "file_filter_entry"),
+        )
+        for r_idx, (label, var, attr_name) in enumerate(filter_entries):
+            filter_label = ttk.Label(filter_box, text=label, style="Section.TLabel")
+            filter_label.grid(row=r_idx + 2, column=0, sticky="w", pady=2, padx=(0, 8))
+            entry = ttk.Entry(filter_box, textvariable=var)
+            entry.grid(row=r_idx + 2, column=1, sticky="ew", pady=2)
+            setattr(self, attr_name, entry)
+            HoverTooltip(filter_label, lambda _event, value=filter_help[label]: value, delay_ms=90)
+            HoverTooltip(entry, lambda _event, value=filter_help[label]: value, delay_ms=90)
             var.trace_add("write", lambda *_: self._on_manual_filter_edit())
 
         self.manifest_filter_var.trace_add(
             "write", lambda *_: self._update_filter_scope_hint()
         )
-        ttk.Label(
-            filter_box,
-            textvariable=self.filter_scope_var,
-            style="Muted.TLabel",
-            wraplength=620,
-            justify="left",
-        ).grid(row=3, column=0, columnspan=3, sticky="ew", pady=(7, 2))
-
         except_box = ttk.LabelFrame(
-            right, text="Exclude Download Targets", padding=(8, 6)
+            right, text="Exclude Download Targets", padding=(6, 4)
         )
-        except_box.grid(row=1, column=0, sticky="ew", pady=(8, 0))
+        except_box.grid(row=1, column=0, sticky="ew", pady=(4, 0))
         except_box.columnconfigure(1, weight=1)
         ttk.Label(
             except_box,
             text="Skip names containing:",
             style="Card.TLabel",
         ).grid(row=0, column=0, sticky="w", padx=(0, 8))
-        ttk.Entry(
+        self.except_filter_entry = ttk.Entry(
             except_box, textvariable=self.except_filter_var
-        ).grid(row=0, column=1, sticky="ew")
-        ttk.Label(
-            except_box,
-            text="Comma-separated keywords; case-insensitive.",
-            style="Muted.TLabel",
-        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        )
+        self.except_filter_entry.grid(row=0, column=1, sticky="ew")
+        HoverTooltip(
+            self.except_filter_entry,
+            lambda _event: (
+                "Exclude downloadable targets whose filename contains any of these comma-separated keywords. "
+                "Matching is case-insensitive. This is a filename exclusion, not a content/object-type filter."
+            ),
+            delay_ms=90,
+        )
         self.except_filter_var.trace_add(
             "write", lambda *_: self._validate_filters_live()
         )
 
-        opt_row = ttk.Frame(right, style="Card.TFrame")
-        opt_row.grid(row=2, column=0, sticky="ew", pady=(7, 0))
-        ttk.Checkbutton(
-            opt_row,
-            text="Literal Search (no regex required)",
-            variable=self.literal_search_var,
-            command=self._on_manual_filter_edit,
-        ).pack(side="left")
-        self.filter_status_label = tk.Label(
-            opt_row,
-            text="Valid filter",
-            bg=COLORS["surface"],
-            fg=COLORS["success"],
-            font=("Segoe UI", 9, "bold"),
-        )
-        self.filter_status_label.pack(side="right")
-
         # --------------------------------------------------------------
-        # 2. Bundle Content
+        # Bundle Content filter (inspected after a .unity3d download).
         # --------------------------------------------------------------
-        content_tab.columnconfigure(0, weight=1)
         content_box = ttk.LabelFrame(
-            content_tab,
-            text="Filter by the contents inside .unity3d bundles",
-            padding=14,
+            right, text="Filter by Bundle Content", padding=(6, 4)
         )
-        content_box.grid(row=0, column=0, sticky="new", padx=8, pady=8)
+        content_box.grid(row=2, column=0, sticky="ew", pady=(4, 0))
         content_box.columnconfigure(1, weight=1)
 
         self.asset_content_profile_var = tk.StringVar()
@@ -1644,6 +1788,16 @@ class KyoukaAssetExplorerApp:
         self.asset_content_profile_combo.grid(
             row=0, column=1, sticky="ew", padx=(0, 8), pady=4
         )
+        HoverTooltip(
+            self.asset_content_profile_combo,
+            lambda _event: (
+                "This is a post-download content-selection step, not a filename filter. A .unity3d file is a "
+                "container, so the bundle must be downloaded before its objects can be inspected. When conversion "
+                "is enabled, only supported matching objects are extracted. An unindexed bundle may need one initial "
+                "download and scan before the local content index can recognise it."
+            ),
+            delay_ms=90,
+        )
         self.asset_content_profile_combo.bind(
             "<<ComboboxSelected>>", self._on_asset_content_profile_changed
         )
@@ -1656,32 +1810,23 @@ class KyoukaAssetExplorerApp:
             command=self._on_asset_content_profile_changed,
         )
         self.skip_unindexed_content_check.grid(
-            row=1, column=0, columnspan=2, sticky="w", pady=(8, 2)
+            row=1, column=0, columnspan=2, sticky="w", pady=(4, 0)
         )
-        ttk.Label(
-            content_box,
-            text=(
-                "Important: .unity3d is a container format, not a content category. "
-                "This profile inspects/indexes the Unity objects inside a bundle to decide "
-                "whether the bundle matches. A mixed bundle is still downloaded as one file; "
-                "when conversion is enabled, only supported matching objects are extracted. "
-                "Unknown bundles may need a first download and scan before later runs can "
-                "exclude known non-matching bundles. Unparsed MonoBehaviour/ScriptableObject "
-                "objects are retained safely but are not extracted yet."
+        HoverTooltip(
+            self.skip_unindexed_content_check,
+            lambda _event: (
+                "Only consider bundles already present in the local content index. This can skip unindexed "
+                "bundles before download, but may miss genuinely new targets until you perform a normal scan. "
+                "Without this strict option, content filtering inspects a bundle after it has been downloaded."
             ),
-            style="Muted.TLabel",
-            wraplength=850,
-            justify="left",
-        ).grid(row=2, column=0, columnspan=2, sticky="ew", pady=(8, 2))
+            delay_ms=90,
+        )
 
         # --------------------------------------------------------------
-        # 3. Download Options
+        # Download Options
         # --------------------------------------------------------------
-        options_tab.columnconfigure(0, weight=1)
-        run_box = ttk.LabelFrame(
-            options_tab, text="File Handling & Quick Conversion", padding=14
-        )
-        run_box.grid(row=0, column=0, sticky="new", padx=8, pady=8)
+        run_box = ttk.LabelFrame(right, text="Download Options", padding=(6, 5))
+        run_box.grid(row=3, column=0, sticky="ew", pady=(4, 0))
         run_box.columnconfigure(1, weight=1)
 
         ttk.Label(
@@ -1701,14 +1846,35 @@ class KyoukaAssetExplorerApp:
         mode_combo.grid(row=0, column=1, sticky="ew")
         mode_combo.bind("<<ComboboxSelected>>", self._on_quick_mode_changed)
         self.quick_mode_combo = mode_combo
+        HoverTooltip(
+            mode_combo,
+            lambda _event: (
+                "Skip reuses an existing file only when the expected size (and AssetBundle content MD5) "
+                "matches. Skip Any reuses any non-empty existing file without verifying its contents. "
+                "Redownload fetches again and atomically replaces the destination only after the new file passes checks."
+            ),
+            delay_ms=90,
+        )
 
         self.quick_enable_conv_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(
+        self.quick_enable_conv_check = ttk.Checkbutton(
             run_box,
             text="Enable conversion after download (disable to keep raw files only)",
             variable=self.quick_enable_conv_var,
             command=self._on_quick_conv_toggled,
-        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(12, 6))
+        )
+        self.quick_enable_conv_check.grid(
+            row=1, column=0, columnspan=2, sticky="w", pady=(5, 3)
+        )
+        HoverTooltip(
+            self.quick_enable_conv_check,
+            lambda _event: (
+                "Run the enabled extractors/converters after a raw file downloads. Turn this off to keep "
+                "the original verified files only. Conversion failures are tracked separately and do not "
+                "discard a valid raw download."
+            ),
+            delay_ms=90,
+        )
 
         sub_conv = ttk.Frame(run_box, style="Card.TFrame")
         sub_conv.grid(row=2, column=0, columnspan=2, sticky="ew", padx=(18, 0))
@@ -1749,18 +1915,9 @@ class KyoukaAssetExplorerApp:
         ]
         for index, checkbox in enumerate(self._quick_conv_checks):
             checkbox.grid(
-                row=index // 3, column=index % 3, sticky="w", padx=(0, 14), pady=5
+                row=index // 3, column=index % 3, sticky="w", padx=(0, 10), pady=2
             )
-        ttk.Label(
-            run_box,
-            text=(
-                "Conversion choices apply after download. Disable conversion to keep the "
-                "original downloaded files only."
-            ),
-            style="Muted.TLabel",
-            wraplength=850,
-            justify="left",
-        ).grid(row=3, column=0, columnspan=2, sticky="w", pady=(10, 0))
+
 
         # --------------------------------------------------------------
         # 4. Preview
@@ -1819,7 +1976,7 @@ class KyoukaAssetExplorerApp:
                 "This table lists every target returned by the current preview. "
                 "No sample-only or first-N truncation is applied."
             ),
-            delay_ms=110,
+            delay_ms=90,
         )
 
         # Persistent action bar: these controls never move into a subtab.
@@ -2268,6 +2425,8 @@ class KyoukaAssetExplorerApp:
         self.set_retries = tk.IntVar(value=4)
         self.set_conv_timeout = tk.IntVar(value=180)
         self.set_version = tk.StringVar(value="auto")
+        self.set_master_db_source = tk.StringVar(value="Robo Ninon")
+        self.set_master_db_custom_url = tk.StringVar(value="")
 
         ttk.Label(left, text="Output Folder:", style="Card.TLabel").grid(row=0, column=0, sticky="w", pady=4)
         ttk.Entry(left, textvariable=self.set_output_dir).grid(row=0, column=1, sticky="ew", padx=6)
@@ -2300,6 +2459,48 @@ class KyoukaAssetExplorerApp:
             row=9, column=0, sticky="w", pady=4
         )
         ttk.Entry(left, textvariable=self.set_version, width=16).grid(row=9, column=1, sticky="w", padx=6)
+
+        db_source_box = ttk.LabelFrame(left, text="Master DB Source", padding=(8, 5))
+        db_source_box.grid(row=10, column=0, columnspan=3, sticky="ew", pady=(9, 0))
+        db_source_box.columnconfigure(1, weight=1)
+        ttk.Label(db_source_box, text="Provider:", style="Card.TLabel").grid(
+            row=0, column=0, sticky="w", padx=(0, 8), pady=3
+        )
+        self.master_db_source_combo = ttk.Combobox(
+            db_source_box, textvariable=self.set_master_db_source,
+            values=("Robo Ninon", "Custom URL"), state="readonly", width=18,
+        )
+        self.master_db_source_combo.grid(row=0, column=1, sticky="w", pady=3)
+        self.master_db_source_combo.bind(
+            "<<ComboboxSelected>>", self._on_master_db_source_changed
+        )
+        HoverTooltip(
+            self.master_db_source_combo,
+            lambda _event: (
+                "Choose which third-party provider supplies master.db. Robo Ninon is the built-in provider. "
+                "Custom URL accepts a direct HTTPS download endpoint; it should expose useful HEAD metadata "
+                "(a versioned filename, ETag, or Content-Length) and return a valid SQLite Master DB."
+            ),
+            delay_ms=90,
+        )
+        ttk.Label(db_source_box, text="Custom HTTPS URL:", style="Card.TLabel").grid(
+            row=1, column=0, sticky="w", padx=(0, 8), pady=3
+        )
+        self.master_db_custom_url_entry = ttk.Entry(
+            db_source_box, textvariable=self.set_master_db_custom_url
+        )
+        self.master_db_custom_url_entry.grid(
+            row=1, column=1, columnspan=2, sticky="ew", pady=3
+        )
+        HoverTooltip(
+            self.master_db_custom_url_entry,
+            lambda _event: (
+                "Enter a direct HTTPS URL that returns the database file itself, not a web page or repository landing page. "
+                "The updater checks HEAD headers before downloading, then validates SQLite integrity and required schema."
+            ),
+            delay_ms=90,
+        )
+        self._on_master_db_source_changed()
 
         # Right: Default Conversion & Save
         right = ttk.LabelFrame(tab, text="Default Conversion & Format", padding=10)
@@ -2371,6 +2572,11 @@ class KyoukaAssetExplorerApp:
         self.set_output_dir.set(str(s.resolve_output_dir()))
         self.set_vgm_path.set(s.vgmstream_path)
         self.set_usm_path.set(s.usmtoolkit_path)
+        self.set_master_db_source.set(
+            "Custom URL" if s.master_db_source == "custom" else "Robo Ninon"
+        )
+        self.set_master_db_custom_url.set(s.master_db_custom_url)
+        self._on_master_db_source_changed()
         self.set_workers.set(s.max_workers)
         self.set_convert_workers.set(s.max_convert_workers)
         self.set_conn_timeout.set(s.connect_timeout)
@@ -2421,6 +2627,7 @@ class KyoukaAssetExplorerApp:
         file_filter: str,
         literal: bool,
         except_filter: str,
+        cdn_path_filter: str = "*",
     ) -> tuple[Any, ...]:
         return (
             manifest_filter,
@@ -2428,6 +2635,7 @@ class KyoukaAssetExplorerApp:
             file_filter,
             literal,
             except_filter,
+            str(cdn_path_filter or "*").strip().casefold(),
             self.settings.asset_content_profile,
             self.settings.skip_unindexed_content_bundles,
             self._exact_target_requires_all_content,
@@ -2504,51 +2712,16 @@ class KyoukaAssetExplorerApp:
         intro.grid(row=0, column=0, sticky="ew")
         intro.columnconfigure(1, weight=1)
         intro.columnconfigure(3, weight=1)
-        db_source_bar = ttk.Frame(intro, style="Card.TFrame")
-        db_source_bar.grid(row=0, column=0, columnspan=5, sticky="ew", pady=(0, 6))
-        db_source_bar.columnconfigure(0, weight=1)
-        self.master_db_status_var = tk.StringVar(
-            value="Checking local Master DB state..."
+        self.metadata_db_notice_var = tk.StringVar(value="")
+        self.metadata_db_notice_label = ttk.Label(
+            intro,
+            textvariable=self.metadata_db_notice_var,
+            style="MutedBg.TLabel",
+            wraplength=980,
+            justify="left",
         )
-        self.master_db_info_label = ttk.Label(
-            db_source_bar,
-            text="Master DB: Checking… ⓘ",
-            style="Muted.TLabel",
-        )
-        self.master_db_info_label.grid(row=0, column=0, sticky="w", padx=(0, 8))
-        self._master_db_tooltip = HoverTooltip(
-            self.master_db_info_label,
-            lambda _event: self.master_db_status_var.get(),
-            delay_ms=110,
-        )
-        self.btn_master_db_update = ttk.Button(
-            db_source_bar,
-            text="Check / Download Latest",
-            command=self._start_master_db_update,
-        )
-        self.btn_master_db_update.grid(row=0, column=1, padx=(0, 6))
-        self._master_db_update_tooltip = HoverTooltip(
-            self.btn_master_db_update,
-            lambda _event: (
-                "Validate the local master.db, adopt a valid bundled versioned snapshot "
-                "if needed, compare it with Robo Ninon's published version, and download "
-                "only when the local database is missing or outdated."
-            ),
-            delay_ms=110,
-        )
-        self.btn_roboninon_site = ttk.Button(
-            db_source_bar,
-            text="Robo Ninon Site ↗",
-            command=self._open_roboninon_site,
-        )
-        self.btn_roboninon_site.grid(row=0, column=2)
-        self._robo_site_tooltip = HoverTooltip(
-            self.btn_roboninon_site,
-            lambda _event: (
-                "Open Robo Ninon's website for its other tools and resources. "
-                "The app uses its Master DB download endpoint."
-            ),
-            delay_ms=110,
+        self.metadata_db_notice_label.grid(
+            row=0, column=0, columnspan=5, sticky="ew", pady=(0, 6)
         )
 
         ttk.Label(intro, text="Category:", style="Card.TLabel").grid(
@@ -2573,7 +2746,7 @@ class KyoukaAssetExplorerApp:
                 "both event_story_detail and seven_story_data. Unit Skills follows "
                 "unit_skill_data → skill_data → skill_action."
             ),
-            delay_ms=110,
+            delay_ms=90,
         )
         self.metadata_category_combo.bind(
             "<<ComboboxSelected>>",
@@ -2612,7 +2785,7 @@ class KyoukaAssetExplorerApp:
                 "from unit_data after the database changes; each choice displays its "
                 "English/Japanese name and exact Unit ID."
             ),
-            delay_ms=110,
+            delay_ms=90,
         )
         self.metadata_unit_label.grid_remove()
         self.metadata_unit_combo.grid_remove()
@@ -2650,7 +2823,7 @@ class KyoukaAssetExplorerApp:
                 "Leave the query empty to browse the first 250 records in the selected category. "
                 "Choose Specific Unit (ID) to browse records linked to a Unit selected from the current unit_data table."
             ),
-            delay_ms=110,
+            delay_ms=90,
         )
 
         secondary_actions = ttk.Frame(intro, style="Card.TFrame")
@@ -2677,17 +2850,17 @@ class KyoukaAssetExplorerApp:
             HoverTooltip(
                 self.btn_metadata_audit,
                 lambda _event: "Check whether expected metadata tables and lookup columns exist.",
-                delay_ms=110,
+                delay_ms=90,
             ),
             HoverTooltip(
                 self.btn_metadata_inventory,
                 lambda _event: "Browse every SQLite table and its columns.",
-                delay_ms=110,
+                delay_ms=90,
             ),
             HoverTooltip(
                 self.btn_metadata_comment_fields,
                 lambda _event: "Discover candidate comment/text fields across all database tables.",
-                delay_ms=110,
+                delay_ms=90,
             ),
         )
 
@@ -2711,7 +2884,7 @@ class KyoukaAssetExplorerApp:
                 "Unit Skills only. Known formula patterns are calculated; unsupported "
                 "action types retain their original raw parameters."
             ),
-            delay_ms=110,
+            delay_ms=90,
         )
         skill_level_bar.grid_remove()
 
@@ -2744,7 +2917,7 @@ class KyoukaAssetExplorerApp:
                 "Search status and result count for the current Master DB query. "
                 "A new search replaces the currently displayed records."
             ),
-            delay_ms=110,
+            delay_ms=90,
         )
 
         self.metadata_tree = ttk.Treeview(
@@ -2782,7 +2955,7 @@ class KyoukaAssetExplorerApp:
         self._export_metadata_tooltip = HoverTooltip(
             self.btn_export_metadata,
             lambda _event: "Save the currently displayed database search records and their complete fields to JSON.",
-            delay_ms=110,
+            delay_ms=90,
         )
         self.btn_export_translation = ttk.Button(
             metadata_actions,
@@ -2796,7 +2969,7 @@ class KyoukaAssetExplorerApp:
                 "Flatten Japanese text from the current search results into translation entries. "
                 "Each entry keeps its source table, record key, field path, context, and an empty translation field."
             ),
-            delay_ms=110,
+            delay_ms=90,
         )
         self.btn_export_all_japanese = ttk.Button(
             metadata_actions,
@@ -2818,7 +2991,7 @@ class KyoukaAssetExplorerApp:
                 "Skill and monster override records include verified relationship context. "
                 "Unity text remains a separate corpus."
             ),
-            delay_ms=110,
+            delay_ms=90,
         )
         self._export_all_japanese_tooltip = HoverTooltip(
             self.btn_export_all_japanese,
@@ -2826,7 +2999,7 @@ class KyoukaAssetExplorerApp:
                 "Scan every textual column in master.db for Japanese content and export each value "
                 "with its table, record key, field, context, and empty translation field. This does not use the CDN."
             ),
-            delay_ms=110,
+            delay_ms=90,
         )
         self.btn_export_unity_text = ttk.Button(
             metadata_actions,
@@ -2840,7 +3013,7 @@ class KyoukaAssetExplorerApp:
                 "Export Japanese strings extracted from indexed Unity TextAssets and available "
                 "MonoBehaviour/ScriptableObject TypeTrees. Each entry keeps its exact bundle, Path ID, and field path."
             ),
-            delay_ms=110,
+            delay_ms=90,
         )
         self.btn_find_related_cdn = ttk.Button(
             metadata_actions,
@@ -2855,7 +3028,7 @@ class KyoukaAssetExplorerApp:
                 "Search the current TruthVersion CDN manifests for supporting files such as voices, "
                 "images, or bundles. Japanese database text is exported separately from master.db."
             ),
-            delay_ms=110,
+            delay_ms=90,
         )
 
         self.btn_cross_reference_unity = ttk.Button(
@@ -2871,7 +3044,7 @@ class KyoukaAssetExplorerApp:
                 "in the indexed local Unity inventory, then combine that evidence with DB-linked CDN "
                 "filename candidates. Identifier-only matches are never labelled as verified."
             ),
-            delay_ms=110,
+            delay_ms=90,
         )
 
         self.metadata_tree.bind(
@@ -2903,73 +3076,191 @@ class KyoukaAssetExplorerApp:
         self.metadata_detail_text.grid(row=0, column=0, sticky="nsew")
         detail_scroll.grid(row=0, column=1, sticky="ns")
 
+        self._metadata_db_controls = [
+            self.metadata_category_combo,
+            self.metadata_query_entry,
+            self.btn_metadata_search,
+            self.btn_metadata_audit,
+            self.btn_metadata_inventory,
+            self.btn_metadata_comment_fields,
+            self.metadata_skill_level_spinbox,
+            self.btn_export_metadata,
+            self.btn_export_translation,
+            self.btn_export_all_japanese,
+            self.btn_export_category_corpus,
+            self.btn_find_related_cdn,
+            self.btn_cross_reference_unity,
+        ]
         self._set_metadata_detail(
             "Select a matching database record to inspect its complete fields."
         )
 
     def _set_master_db_status(self, short_status: str, details: str) -> None:
-        """Keep a compact visible state and the complete explanation in its tooltip."""
+        """Display compact provider status in the header; full detail remains in its tooltip."""
         self.master_db_status_var.set(details)
-        if hasattr(self, "master_db_info_label"):
-            self.master_db_info_label.configure(
-                text=f"Master DB: {short_status} ⓘ"
+        label = getattr(self, "master_db_info_label", None)
+        if label is not None:
+            lowered = short_status.casefold()
+            if "ready" in lowered or "current" in lowered:
+                bg, fg = "#E3F2E9", COLORS["success"]
+            elif "checking" in lowered:
+                bg, fg = "#E8EAF7", COLORS["accent"]
+            else:
+                bg, fg = "#F7ECD3", COLORS["warn"]
+            label.configure(text=f"Master DB: {short_status} ⓘ", bg=bg, fg=fg)
+
+    def _set_metadata_availability(self, available: bool) -> None:
+        """Disable DB-dependent Metadata controls when the external database is missing."""
+        self._master_db_available = bool(available)
+        notice = getattr(self, "metadata_db_notice_label", None)
+        if available:
+            if notice is not None:
+                notice.grid_remove()
+        else:
+            notice_var = getattr(self, "metadata_db_notice_var", None)
+            if notice_var is not None:
+                notice_var.set(
+                    "Master DB is not installed. Metadata search, database exports, and DB-to-Unity linking are disabled. "
+                    "Click the Master DB indicator in the header to check the selected source and install a validated copy. "
+                    "CDN downloads, manifests, and local Unity tools remain available."
+                )
+            if notice is not None:
+                notice.grid()
+        for widget in getattr(self, "_metadata_db_controls", []):
+            try:
+                widget.configure(state="normal" if available else "disabled")
+            except (tk.TclError, AttributeError):
+                continue
+        if hasattr(self, "metadata_category_combo"):
+            self.metadata_category_combo.configure(
+                state="readonly" if available else "disabled"
             )
+        if hasattr(self, "metadata_query_entry"):
+            self.metadata_query_entry.configure(
+                state="normal" if available else "disabled"
+            )
+        if hasattr(self, "metadata_unit_combo"):
+            unit_values = tuple(getattr(self, "_metadata_units_by_label", {}).keys())
+            self.metadata_unit_combo.configure(
+                state="readonly" if available and unit_values else "disabled",
+                values=unit_values if available else (),
+            )
+            if not available and hasattr(self, "metadata_unit_var"):
+                self.metadata_unit_var.set("")
+        if not available:
+            if hasattr(self, "metadata_count_var"):
+                self.metadata_count_var.set(
+                    "Master DB missing · install a database source to browse metadata."
+                )
+            if hasattr(self, "metadata_detail_text"):
+                self._set_metadata_detail(
+                    "The external Master DB is not installed.\n\n"
+                    "Choose a provider in Settings, then click the Master DB indicator in the top header. "
+                    "The updater validates the SQLite database before making it active."
+                )
+
+    def _require_master_db(self) -> bool:
+        """Guard direct callbacks as well as disabling Metadata controls visibly."""
+        if MASTER_DB_PATH.is_file():
+            return True
+        self._set_metadata_availability(False)
+        messagebox.showinfo(
+            "Master DB Required",
+            "The external master.db is not installed. Choose its source in Settings, then click the Master DB indicator in the header.",
+            parent=self.root,
+        )
+        return False
 
     def _refresh_master_db_status(self) -> None:
-        """Report local Master DB presence separately from its remote version status."""
-        if not hasattr(self, "master_db_status_var"):
-            return
+        """Report local DB presence and the selected third-party provider."""
+        try:
+            source_name, source_url = master_db_source_details(self.settings)
+            source_error = ""
+        except DatabaseUpdateError as exc:
+            source_name, source_url, source_error = "Invalid source", "", str(exc)
+
         try:
             if not MASTER_DB_PATH.is_file():
                 snapshots = bundled_database_candidates()
                 if snapshots:
                     self._set_master_db_status(
-                        "Snapshot available",
-                        "Active master.db is missing. Repository snapshot "
-                        f"{snapshots[0].name} is available but not yet validated. "
-                        "Use Check / Download Latest to validate/adopt it and compare with Robo Ninon.",
+                        f"Snapshot found · {source_name}",
+                        "No active master.db exists. A legacy snapshot "
+                        f"{snapshots[0].name} was found but has not been adopted or validated. "
+                        f"Click this indicator to validate it and check {source_name}.",
+                    )
+                elif source_error:
+                    self._set_master_db_status(
+                        "Missing · invalid source",
+                        f"No active master.db is installed. {source_error} Choose a valid provider in Settings, "
+                        "then click this indicator to install a validated database.",
                     )
                 else:
                     self._set_master_db_status(
-                        "Missing",
-                        "No active master.db or bundled versioned snapshot was found. "
-                        "Use Check / Download Latest to retrieve a validated copy.",
+                        f"Missing · {source_name}",
+                        "No local master.db is installed. The repository does not bundle this third-party database. "
+                        f"Click this indicator to check {source_name} and download a validated copy. "
+                        "Choose another provider in Settings.",
                     )
+                self._set_metadata_availability(False)
                 return
-            metadata = DatabaseUpdater().get_local_metadata()
+
+            metadata = DatabaseUpdater(MASTER_DB_PATH).get_local_metadata()
             version = str(metadata.get("version") or "version not recorded")
             size_mb = MASTER_DB_PATH.stat().st_size / (1024 * 1024)
-            self._set_master_db_status(
-                f"Present · {version}",
-                f"Local master.db is present · recorded version {version} · "
-                f"{size_mb:.1f} MiB. Use Check / Download Latest to validate and compare it.",
+            local_source = str(metadata.get("source") or "source not recorded")
+            local_url = str(metadata.get("source_url") or "")
+            source_changed = bool(
+                local_url and source_url and local_url.rstrip("/") != source_url.rstrip("/")
             )
+            if source_error:
+                short = "Present · invalid source"
+                detail = (
+                    f"Local master.db is present · version {version} · {size_mb:.1f} MiB. "
+                    f"{source_error}"
+                )
+            elif source_changed:
+                short = f"Present · switch to {source_name}"
+                detail = (
+                    f"Local master.db is present · version {version} · {size_mb:.1f} MiB · "
+                    f"last source: {local_source}. The selected provider is {source_name}; "
+                    "click this indicator to compare/download from it."
+                )
+            else:
+                short = f"Present · {version}"
+                detail = (
+                    f"Local master.db is present · recorded version {version} · {size_mb:.1f} MiB · "
+                    f"selected provider: {source_name}. Click this indicator to validate and check for updates."
+                )
+            self._set_master_db_status(short, detail)
+            self._set_metadata_availability(True)
         except OSError as exc:
-            self._set_master_db_status(
-                "Check failed",
-                f"Unable to inspect local master.db: {exc}",
-            )
+            self._set_master_db_status("Check failed", f"Unable to inspect local master.db: {exc}")
+            self._set_metadata_availability(False)
 
     def _start_master_db_update(self) -> None:
-        """Validate local Master DB and install a newer Robo Ninon version when needed."""
+        """Validate local Master DB and check/download from the provider selected in Settings."""
         if self._busy:
             messagebox.showinfo(
                 "Task In Progress",
                 "Wait for the current task to finish before checking the Master DB.",
             )
             return
+        try:
+            updater = DatabaseUpdater.for_settings(self.settings)
+        except DatabaseUpdateError as exc:
+            self._set_master_db_status("Source invalid", str(exc))
+            messagebox.showerror("Invalid Master DB Source", str(exc), parent=self.root)
+            return
         self._set_master_db_status(
             "Checking…",
-            "Checking Robo Ninon version and validating the local master.db...",
+            f"Checking {updater.source_name} and validating local master.db...",
         )
 
-        def _task(
-            cb: DatamineCallbacks, cancel: threading.Event
-        ) -> tuple[dict[str, Any], Any, int]:
+        def _task(cb: DatamineCallbacks, cancel: threading.Event) -> tuple[dict[str, Any], Any, int]:
             if cancel.is_set():
                 raise RuntimeError("Master DB check cancelled.")
-            cb.on_stage("Checking Robo Ninon's Master DB endpoint and current version...")
-            updater = DatabaseUpdater()
+            cb.on_stage(f"Checking {updater.source_name} Master DB endpoint and current version...")
             path = updater.ensure_latest(
                 on_log=cb.on_log,
                 legacy_candidates=(
@@ -2987,11 +3278,13 @@ class KyoukaAssetExplorerApp:
         def _done(result: tuple[dict[str, Any], Any, int]) -> None:
             metadata, validation, size_bytes = result
             version = str(metadata.get("version") or "unknown")
+            source = str(metadata.get("source") or updater.source_name)
             self._set_master_db_status(
                 f"Ready · {version}",
-                f"Validated and ready · version {version} · "
+                f"Validated and ready · source: {source} · version {version} · "
                 f"{validation.table_count:,} tables · {size_bytes / (1024 * 1024):.1f} MiB",
             )
+            self._set_metadata_availability(True)
             Dataminer.reset_database_cache()
             with self._dm_lock:
                 self._dm = None
@@ -2999,8 +3292,6 @@ class KyoukaAssetExplorerApp:
                 self._metadata_units_cache_signature = None
                 self._metadata_units_request_generation += 1
                 if self.metadata_category_var.get() == "Specific Unit (ID)":
-                    # Keep the old label map until the new list is loaded so the
-                    # selected Unit ID can be restored when it still exists.
                     self._refresh_metadata_unit_choices(force=True)
                 else:
                     self._metadata_units = []
@@ -3008,7 +3299,7 @@ class KyoukaAssetExplorerApp:
             self.stage_var.set(f"Master DB validated and ready (version {version}).")
             self._append_log(
                 "success",
-                f"Master DB validated: version {version}, {validation.table_count:,} tables.",
+                f"Master DB validated from {source}: version {version}, {validation.table_count:,} tables.",
             )
 
         def _error(exc: Exception) -> None:
@@ -3022,9 +3313,12 @@ class KyoukaAssetExplorerApp:
                 return
             messagebox.showerror("Master DB Check / Download Failed", str(exc))
 
-        self._run_in_background(_task, on_done=_done, on_error=_error)
+        self._run_in_background(_task, on_done=_done, show_log=True)
+
 
     def _start_metadata_search(self) -> None:
+        if not self._require_master_db():
+            return
         query = self.metadata_query_var.get().strip()
         category = self.metadata_category_var.get()
         selected_unit_id: int | None = None
@@ -3244,6 +3538,8 @@ class KyoukaAssetExplorerApp:
         self._run_in_background(_task, on_done=_done, on_error=_error)
 
     def _export_metadata_results(self) -> None:
+        if not self._require_master_db():
+            return
         """Export the currently displayed master.db search results without CDN access."""
         if not self._metadata_results:
             messagebox.showinfo("No Metadata Results", "Run a metadata search first.")
@@ -3285,6 +3581,8 @@ class KyoukaAssetExplorerApp:
         self.stage_var.set(f"Exported {len(payload)} metadata record(s).")
 
     def _export_translation_entries(self) -> None:
+        if not self._require_master_db():
+            return
         """Export Japanese strings from the currently displayed metadata results."""
         if not self._metadata_results:
             messagebox.showinfo("No Metadata Results", "Run a metadata search first.")
@@ -3322,6 +3620,8 @@ class KyoukaAssetExplorerApp:
         self.stage_var.set(f"Exported {len(entries)} translation entries.")
 
     def _export_all_japanese_text(self) -> None:
+        if not self._require_master_db():
+            return
         """Export every Japanese-bearing text cell in the active master.db."""
         target = filedialog.asksaveasfilename(
             title="Export All Japanese Text from Master DB",
@@ -3391,6 +3691,8 @@ class KyoukaAssetExplorerApp:
         self._run_in_background(_task, on_done=_done, on_error=_error)
 
     def _export_metadata_category_corpus(self) -> None:
+        if not self._require_master_db():
+            return
         """Export the complete selected Master DB corpus as CSV, TSV, or JSON."""
         category = self.metadata_category_var.get().strip()
         if category == "Specific Unit (ID)":
@@ -3587,6 +3889,10 @@ class KyoukaAssetExplorerApp:
 
     def _on_metadata_record_double_click(self, event: Any = None) -> str | None:
         """Double-click a metadata row to inspect its DB-backed CDN relationships."""
+        if not self._require_master_db():
+            return "break"
+        if getattr(self, "_busy", False):
+            return "break"
         if event is not None:
             row = self.metadata_tree.identify_row(event.y)
             if not row:
@@ -3597,6 +3903,8 @@ class KyoukaAssetExplorerApp:
         return "break"
 
     def _start_metadata_unity_cross_reference(self) -> None:
+        if not self._require_master_db():
+            return
         """Compare the selected master.db row with indexed Unity text and CDN candidates."""
         selected = self.metadata_tree.selection()
         if not selected:
@@ -3634,6 +3942,7 @@ class KyoukaAssetExplorerApp:
         self._run_in_background(
             _task,
             on_done=lambda report: self._show_metadata_unity_cross_reference(report, result),
+            show_log=True,
         )
 
     def _show_metadata_unity_cross_reference(
@@ -3923,7 +4232,7 @@ class KyoukaAssetExplorerApp:
                 "with UnityPy, and refresh the DB ↔ Unity evidence report. Requires UnityPy; audio/video and "
                 "bundles already matched by exact Japanese text are not eligible."
             ),
-            delay_ms=110,
+            delay_ms=90,
         )
         ttk.Button(
             footer,
@@ -4099,6 +4408,7 @@ class KyoukaAssetExplorerApp:
                 _task,
                 on_done=_done,
                 on_error=_error,
+                show_log=True,
             )
 
         def _on_link_selection_changed(_event: Any = None) -> None:
@@ -4140,6 +4450,8 @@ class KyoukaAssetExplorerApp:
             _set_detail("\n".join(note_parts))
 
     def _start_metadata_asset_search(self) -> None:
+        if not self._require_master_db():
+            return
         selected = self.metadata_tree.selection()
         if not selected:
             messagebox.showinfo(
@@ -4213,7 +4525,7 @@ class KyoukaAssetExplorerApp:
             if indexed_objects is None and inventory_path.is_file():
                 inventory_note = (
                     "The local Unity inventory exists, but it could not be searched. "
-                    "Check the activity log for the inventory error."
+                    "Check the Log tab for the inventory error."
                 )
             elif indexed_objects is None:
                 inventory_note = (
@@ -4440,7 +4752,7 @@ class KyoukaAssetExplorerApp:
                 )
                 self._on_pipeline_finished(summary)
 
-            self._run_in_background(_task, on_done=_done)
+            self._run_in_background(_task, on_done=_done, show_log=True)
 
         if matches:
             ttk.Button(
@@ -4622,6 +4934,8 @@ class KyoukaAssetExplorerApp:
 
     def _queue_metadata_targets(self, matches: list[MetadataAssetMatch]) -> int:
         """Add exact manifest/path/hash identities to the Download workspace queue."""
+        if getattr(self, "_busy", False):
+            return 0
         queue_items = getattr(self, "_metadata_download_queue", None)
         if queue_items is None:
             queue_items = []
@@ -4636,11 +4950,8 @@ class KyoukaAssetExplorerApp:
             existing.add(identity)
             added += 1
         self._refresh_metadata_queue_controls()
-        if hasattr(self, "notebook"):
-            self.notebook.select(0)
-            sections = getattr(self, "download_sections", None)
-            if sections is not None:
-                sections.select(0)
+        if hasattr(self, "notebook") and hasattr(self, "download_tab"):
+            self.notebook.select(self.download_tab)
         if added:
             total = len(queue_items)
             self.stage_var.set(
@@ -4656,6 +4967,8 @@ class KyoukaAssetExplorerApp:
         return added
 
     def _clear_metadata_queue(self) -> None:
+        if getattr(self, "_busy", False):
+            return
         self._metadata_download_queue.clear()
         self._refresh_metadata_queue_controls()
         self.stage_var.set("Metadata Download Queue cleared.")
@@ -4710,7 +5023,7 @@ class KyoukaAssetExplorerApp:
             self._refresh_metadata_queue_controls()
             self._on_pipeline_finished(summary)
 
-        self._run_in_background(_task, on_done=_done)
+        self._run_in_background(_task, on_done=_done, show_log=True)
 
     def _show_selected_metadata_record(self, _event: Any = None) -> None:
         selected = self.metadata_tree.selection()
@@ -4762,6 +5075,8 @@ class KyoukaAssetExplorerApp:
         self.metadata_detail_text.configure(state="disabled")
 
     def _start_metadata_audit(self) -> None:
+        if not self._require_master_db():
+            return
         def _task(cb: DatamineCallbacks, cancel: threading.Event) -> MetadataAudit:
             if cancel.is_set():
                 raise RuntimeError("Metadata audit cancelled.")
@@ -4840,6 +5155,8 @@ class KyoukaAssetExplorerApp:
         )
 
     def _start_metadata_inventory(self) -> None:
+        if not self._require_master_db():
+            return
         def _task(cb: DatamineCallbacks, cancel: threading.Event) -> list[dict[str, Any]]:
             if cancel.is_set():
                 raise RuntimeError("Database inventory cancelled.")
@@ -4910,6 +5227,8 @@ class KyoukaAssetExplorerApp:
         )
 
     def _start_metadata_comment_inventory(self) -> None:
+        if not self._require_master_db():
+            return
         def _task(
             cb: DatamineCallbacks, cancel: threading.Event
         ) -> list[dict[str, Any]]:
@@ -5011,6 +5330,13 @@ class KyoukaAssetExplorerApp:
             row=3, column=0, sticky="e", padx=12, pady=(0, 12)
         )
 
+    def _on_master_db_source_changed(self, _event: Any = None) -> None:
+        """Enable the custom HTTPS URL entry only when Custom URL is selected."""
+        if hasattr(self, "master_db_custom_url_entry"):
+            self.master_db_custom_url_entry.configure(
+                state="normal" if self.set_master_db_source.get() == "Custom URL" else "disabled"
+            )
+
     def _save_settings_from_tab(self) -> None:
         """Validate, persist, and apply every field from the Settings tab."""
         try:
@@ -5036,8 +5362,18 @@ class KyoukaAssetExplorerApp:
             if image_format not in {".png", ".webp", ".jpg"}:
                 raise ValueError("Image format must be .png, .webp, or .jpg.")
 
-            updated = replace(
+            selected_source = (
+                "custom" if self.set_master_db_source.get() == "Custom URL" else "robo_ninon"
+            )
+            candidate_settings = replace(
                 self.settings,
+                master_db_source=selected_source,
+                master_db_custom_url=self.set_master_db_custom_url.get().strip(),
+            )
+            DatabaseUpdater.for_settings(candidate_settings)
+
+            updated = replace(
+                candidate_settings,
                 output_dir=str(output_path),
                 vgmstream_path=self.set_vgm_path.get().strip(),
                 usmtoolkit_path=self.set_usm_path.get().strip(),
@@ -5062,7 +5398,7 @@ class KyoukaAssetExplorerApp:
                 convert_video=bool(self.set_conv_video.get()),
             )
             updated.save()
-        except (OSError, TypeError, ValueError) as exc:
+        except (OSError, TypeError, ValueError, DatabaseUpdateError) as exc:
             messagebox.showerror("Unable to Save Settings", str(exc))
             self._append_log("error", f"Settings were not saved: {exc}")
             return
@@ -5078,6 +5414,7 @@ class KyoukaAssetExplorerApp:
         self._last_preview_key = None
         self._sync_settings_to_widgets()
         self._refresh_tool_badges()
+        self._refresh_master_db_status()
         self._append_log(
             "success",
             f"Settings saved to {SETTINGS_PATH} | Output: {updated.resolve_output_dir()}",
@@ -5103,6 +5440,7 @@ class KyoukaAssetExplorerApp:
         self._last_preview_key = None
         self._sync_settings_to_widgets()
         self._refresh_tool_badges()
+        self._refresh_master_db_status()
         self._append_log("info", f"Settings were reset to defaults and saved to {SETTINGS_PATH}.")
 
     def _refresh_tool_badges(self) -> None:
@@ -5116,8 +5454,8 @@ class KyoukaAssetExplorerApp:
                 lbl.configure(text=f"{name}: Not Found", bg="#F7ECD3", fg=COLORS["warn"])
 
         _style_badge(self.badge_unity, "UnityPy", HAS_UNITYPY)
-        _style_badge(self.badge_vgm, "Audio(vgmstream)", vgm_ok)
-        _style_badge(self.badge_usm, "Video(UsmToolkit)", usm_ok)
+        _style_badge(self.badge_vgm, "Audio codec", vgm_ok)
+        _style_badge(self.badge_usm, "Video codec", usm_ok)
 
     def _open_vgmstream_repository(self) -> None:
         """Open the upstream vgmstream audio conversion repository."""
@@ -5132,10 +5470,8 @@ class KyoukaAssetExplorerApp:
         webbrowser.open_new_tab("https://roboninon.win/")
 
     def _show_download_targets_tab(self) -> None:
-        """Return to the Download workspace's Targets & Filters subtab."""
-        self.notebook.select(0)
-        if hasattr(self, "download_sections"):
-            self.download_sections.select(0)
+        """Return to the single Download workspace."""
+        self.notebook.select(self.download_tab)
 
     def _on_manual_filter_edit(self) -> None:
         """Invalidate preset verification when a user edits filters manually."""
@@ -5166,7 +5502,7 @@ class KyoukaAssetExplorerApp:
             )
 
     def _preset_tooltip_text(self, event: Any) -> str:
-        """Explain the actual selected Delta, built-in shortcut, or saved recipe."""
+        """Explain whether a preset applies fixed filters or performs a Delta comparison."""
         row = self.preset_tree.identify_row(event.y)
         if not row:
             return ""
@@ -5175,56 +5511,79 @@ class KyoukaAssetExplorerApp:
             preset = entries[int(row)]
         except (IndexError, ValueError):
             return ""
+        if preset.get("manifest_filter") == "__CUSTOM__":
+            return (
+                "ALL CDN PATHS (*). Double-click this row to clear CDN Path, Manifest, AssetBundle, "
+                "File, and Except filters. It does not start a download."
+            )
         kind = preset.get("preset_type", "builtin")
         if kind == "delta":
             return (
                 "DELTA UPDATE · Compare the current CDN manifest snapshot and validated Master DB "
                 "against saved baselines. Added/hash-or-size-changed CDN targets and changed DB "
                 "translation rows are queued separately. Choose All, Event-linked, or Unit-linked; "
-                "optional audio/video raw files can be included. The first run may only establish "
-                "a baseline if no previous snapshot exists. Numeric path/ID matches are candidates, "
-                "not proof of ownership. Double-click or choose Download Now to scan, review, and confirm."
+                "optional audio/video raw files can be included. A first run may only establish a baseline. "
+                "Delta is not a static filename filter: select it and click Run Delta Update to review changes "
+                "and confirm the operation."
             )
         if kind == "custom":
-            recipe_kind = preset.get("preset_kind", "download")
-            if recipe_kind == "delta":
+            if preset.get("preset_kind") == "delta":
                 return (
                     f"SAVED DELTA RECIPE · {preset['name']}\n"
                     f"Scope: {preset.get('delta_scope', 'all')} · "
                     f"Include audio/video: {bool(preset.get('delta_include_media', False))}\n\n"
-                    "Download Now restores this Delta scope and compares the current CDN/Master DB "
-                    "snapshots. Unselected Event/Unit candidates remain queued."
+                    "Select this recipe and click Run Delta Update to restore its scope, compare the current "
+                    "CDN/Master DB snapshots, review changes, and confirm."
                 )
             return (
                 f"SAVED DOWNLOAD RECIPE · {preset['name']}\n\n"
                 f"{preset.get('desc', '')}\n\n"
-                "Download Now restores the recorded filters, exclusions, content profile, "
-                "existing-file mode, and conversion choices, then previews exact targets for confirmation."
+                "Double-click to restore the saved filters, exclusions, content profile, existing-file mode, "
+                "and conversion choices. Then use Preview Targets and Start Download when ready."
             )
         status = getattr(self, "_preset_status_by_index", {}).get(
             int(row), "Not checked in this session."
         )
         return (
             f"{preset.get('label', 'Quick Target Preset')}\n"
-            f"CDN path (reference only): {preset.get('cdn', '')}\n\n"
+            f"CDN path filter (applied): {preset.get('cdn', '*')}\n\n"
             f"{preset.get('desc', '')}\n\n"
             f"Verification status: {status}\n\n"
-            "Download Now verifies the current TruthVersion, previews exact manifest targets and "
-            "estimated size, then asks before downloading. Apply Filters prepares the selection for editing."
+            "Double-click to verify the current TruthVersion and apply the resolved filters only. "
+            "This does not preview or download. Use Preview Targets to inspect the exact targets."
         )
 
+
     def _on_preset_double_click(self, event: Any) -> str | None:
-        """Double-click a preset to execute the instant, preview-confirmed path."""
+        """Double-click a normal preset to verify/apply filters without starting a download."""
+        if getattr(self, "_busy", False):
+            return "break"
         row = self.preset_tree.identify_row(event.y)
         if not row:
             return None
         self.preset_tree.selection_set(row)
         self._on_preset_selected()
-        self._download_selected_preset()
+        entries = getattr(self, "_preset_entries", PRESETS)
+        try:
+            preset = entries[int(row)]
+        except (IndexError, ValueError):
+            return "break"
+        is_delta = preset.get("preset_type") == "delta" or (
+            preset.get("preset_type") == "custom" and preset.get("preset_kind") == "delta"
+        )
+        if is_delta:
+            self.preset_desc_var.set(
+                "Delta Update has no fixed filename filters. Choose scope and click Run Delta Update."
+            )
+            return "break"
+        self._apply_selected_quick_preset()
         return "break"
 
+
     def _on_preset_selected(self, _event: Any = None) -> None:
-        """Show the selected recipe and enable only actions relevant to its type."""
+        """Show selected preset guidance and enable only the action relevant to its type."""
+        if getattr(self, "_busy", False):
+            return
         selection = self.preset_tree.selection()
         if not selection:
             return
@@ -5239,60 +5598,62 @@ class KyoukaAssetExplorerApp:
             self.btn_delete_preset.configure(
                 state="normal" if kind == "custom" else "disabled"
             )
+        if hasattr(self, "btn_run_delta"):
+            self.btn_run_delta.configure(state="normal" if is_delta_recipe else "disabled")
+
         if kind == "delta":
             self.preset_desc_var.set(
-                "DELTA UPDATE · Compare actual CDN manifest content (added/hash/size changes) "
-                "and Master DB record changes. Select All, Event-linked or Unit-linked scope below, "
-                "then Download Now. The first run may create a baseline."
+                "DELTA UPDATE · Compare live CDN manifest and Master DB changes. "
+                "Choose All, Event-linked, or Unit-linked scope, then click Run Delta Update. "
+                "The first run may establish a baseline."
             )
-            if hasattr(self, "btn_apply_preset"):
-                self.btn_apply_preset.configure(state="disabled")
-            if hasattr(self, "delta_scope_combo"):
-                self.delta_scope_combo.configure(state="readonly")
-            if hasattr(self, "delta_include_media_check"):
-                self.delta_include_media_check.configure(state="normal")
+            self.delta_scope_combo.configure(state="readonly")
+            self.delta_include_media_check.configure(state="normal")
         elif kind == "custom" and is_delta_recipe:
+            self.delta_scope_var.set({
+                "all": "All new / changed",
+                "event": "Event-linked only",
+                "unit": "Unit-linked only",
+            }.get(str(preset.get("delta_scope", "all")), "All new / changed"))
+            self.delta_include_media_var.set(bool(preset.get("delta_include_media", False)))
             self.preset_desc_var.set(
-                f"SAVED DELTA RECIPE · {preset['name']} · Restores All/Event/Unit scope and media inclusion. "
-                "Download Now compares the current CDN and Master DB snapshots."
+                f"SAVED DELTA RECIPE · {preset['name']} · Scope and media inclusion restored. "
+                "Click Run Delta Update to compare, review, and confirm."
             )
-            if hasattr(self, "btn_apply_preset"):
-                self.btn_apply_preset.configure(state="disabled")
-            if hasattr(self, "delta_scope_combo"):
-                self.delta_scope_combo.configure(state="readonly")
-            if hasattr(self, "delta_include_media_check"):
-                self.delta_include_media_check.configure(state="normal")
+            self.delta_scope_combo.configure(state="readonly")
+            self.delta_include_media_check.configure(state="normal")
         elif kind == "custom":
             self.preset_desc_var.set(
-                f"SAVED RECIPE · {preset['name']} · Double-click or Download Now restores "
-                "the saved filters, exclusions, content profile, download mode and conversion options."
+                f"SAVED RECIPE · {preset['name']} · Double-click to restore filters and processing options. "
+                "Preview Targets and Start Download remain separate actions."
             )
-            if hasattr(self, "btn_apply_preset"):
-                self.btn_apply_preset.configure(state="normal")
-            if hasattr(self, "delta_scope_combo"):
-                self.delta_scope_combo.configure(state="disabled")
-            if hasattr(self, "delta_include_media_check"):
-                self.delta_include_media_check.configure(state="disabled")
+            self.delta_scope_combo.configure(state="disabled")
+            self.delta_include_media_check.configure(state="disabled")
+        elif preset.get("manifest_filter") == "__CUSTOM__":
+            self.preset_desc_var.set(
+                "ALL CDN PATHS (*) · Double-click clears every target/name filter and returns to all CDN roots. "
+                "Preview Targets and Start Download remain separate actions."
+            )
+            self.delta_scope_combo.configure(state="disabled")
+            self.delta_include_media_check.configure(state="disabled")
         else:
             self.preset_desc_var.set(
-                f"QUICK SHORTCUT · {preset['label']} · {preset.get('desc', '')} "
-                "Download Now verifies live matches, previews exact targets and asks before downloading. "
-                "Apply Filters prepares it for editing. Hover for details."
+                f"QUICK SHORTCUT · {preset['label']} · Double-click verifies live matches and applies filters. "
+                "It does not preview or download. Hover for details."
             )
-            if hasattr(self, "btn_apply_preset"):
-                self.btn_apply_preset.configure(state="normal")
-            if hasattr(self, "delta_scope_combo"):
-                self.delta_scope_combo.configure(state="disabled")
-            if hasattr(self, "delta_include_media_check"):
-                self.delta_include_media_check.configure(state="disabled")
+            self.delta_scope_combo.configure(state="disabled")
+            self.delta_include_media_check.configure(state="disabled")
 
-    def _apply_selected_quick_preset(self, *, download_after_apply: bool = False) -> None:
-        """Resolve a built-in shortcut against live CDN manifests before applying filters."""
+
+    def _apply_selected_quick_preset(self) -> None:
+        """Verify a built-in shortcut against live CDN manifests, then apply filters only."""
+        if getattr(self, "_busy", False):
+            return
         selection = self.preset_tree.selection()
         if not selection:
             messagebox.showinfo(
                 "Select a Preset",
-                "Select a target preset first, then click Verify & Apply Preset.",
+                "Select an ordinary Quick Target Preset first, then double-click to apply its filters.",
             )
             return
 
@@ -5302,18 +5663,19 @@ class KyoukaAssetExplorerApp:
         if preset_type == "delta":
             self.preset_desc_var.set(
                 "Delta Update compares version snapshots and cannot be represented as fixed filename filters. "
-                "Choose Download Now to run Delta Update."
+                "Choose Run Delta Update to compare snapshots and review changes."
             )
             return
         if preset_type == "custom":
+            if preset.get("preset_kind") == "delta":
+                self.preset_desc_var.set(
+                    "Saved Delta recipes do not contain static filters. Choose Run Delta Update."
+                )
+                return
             self._apply_saved_preset(preset)
             return
         if preset.get("manifest_filter") == "__CUSTOM__":
-            self.preset_desc_var.set(
-                "Custom Filters selected. Enter Manifest Filter, AssetBundle Filter, "
-                "and File Filter manually; then use Preview Targets."
-            )
-            self._show_download_targets_tab()
+            self._apply_all_target_fallback()
             return
 
 
@@ -5353,6 +5715,7 @@ class KyoukaAssetExplorerApp:
             resolution = payload
             self._applying_preset = True
             try:
+                self._set_cdn_path_filter_value(preset.get("cdn", "*"))
                 self.manifest_filter_var.set(resolution.manifest_filter)
                 self.bundle_filter_var.set(preset["assetbundle_filter"])
                 self.file_filter_var.set(preset["file_filter"])
@@ -5388,9 +5751,6 @@ class KyoukaAssetExplorerApp:
                 f"{len(resolution.manifest_names)} exact manifest(s) and "
                 f"{targets:,} matching target(s).",
             )
-            if download_after_apply:
-                self._start_preview(confirm_download=True)
-
         def _error(exc: Exception) -> None:
             self._preset_status_by_index[preset_index] = (
                 f"Verification failed: {type(exc).__name__}"
@@ -5413,30 +5773,14 @@ class KyoukaAssetExplorerApp:
         self._run_in_background(_task, on_done=_done, on_error=_error)
 
 
-    def _download_selected_preset(self) -> None:
-        """Run a saved/built-in shortcut through verification, preview, and confirmation."""
-        selection = self.preset_tree.selection()
-        if not selection:
-            messagebox.showinfo("Select a Preset", "Select Delta Update or a Quick Target Preset first.")
-            return
-        entries = getattr(self, "_preset_entries", PRESETS)
-        preset = entries[int(selection[0])]
-        kind = preset.get("preset_type", "builtin")
-        if kind == "delta":
-            self._start_delta_update()
-        elif kind == "custom":
-            self._apply_saved_preset(preset)
-            if preset.get("preset_kind") == "delta":
-                self._start_delta_update()
-            else:
-                self._start_preview(confirm_download=True)
-        else:
-            self._apply_selected_quick_preset(download_after_apply=True)
 
     def _apply_saved_preset(self, preset: dict[str, Any]) -> None:
         """Restore all user-recorded filters and download/conversion decisions."""
+        if getattr(self, "_busy", False):
+            return
         self._applying_preset = True
         try:
+            self._set_cdn_path_filter_value(preset.get("cdn_path_filter", "*"))
             self.manifest_filter_var.set(str(preset.get("manifest_filter", "") or ""))
             self.bundle_filter_var.set(str(preset.get("assetbundle_filter", "") or ""))
             self.file_filter_var.set(str(preset.get("file_filter", "") or ""))
@@ -5481,7 +5825,7 @@ class KyoukaAssetExplorerApp:
         self.preset_desc_var.set(
             f"SAVED RECIPE APPLIED · {preset['name']} · The recorded filters and handling/conversion choices are active."
         )
-        self.stage_var.set(f"Saved preset '{preset['name']}' applied. Preview or choose Download Now.")
+        self.stage_var.set(f"Saved preset '{preset['name']}' applied. Review with Preview Targets before downloading.")
         self._append_log("success", f"Restored saved user preset: {preset['name']}.")
 
     def _save_current_preset(self) -> None:
@@ -5498,6 +5842,7 @@ class KyoukaAssetExplorerApp:
             self.settings.asset_content_profile,
         )
         recipe = {
+            "cdn_path_filter": self._cdn_path_filter_value(),
             "manifest_filter": self.manifest_filter_var.get().strip(),
             "assetbundle_filter": self.bundle_filter_var.get().strip(),
             "file_filter": self.file_filter_var.get().strip(),
@@ -5633,7 +5978,9 @@ class KyoukaAssetExplorerApp:
             callbacks.on_stage("Checking and updating the latest validated Master DB...")
             try:
                 Dataminer.reset_database_cache()
-                master_db = DatabaseUpdater(MASTER_DB_PATH).ensure_latest(
+                master_db = DatabaseUpdater.for_settings(
+                    self.settings, MASTER_DB_PATH
+                ).ensure_latest(
                     on_log=callbacks.on_log,
                     legacy_candidates=(
                         output_dir / "master.db",
@@ -5883,7 +6230,7 @@ class KyoukaAssetExplorerApp:
                 return
             self._download_delta_selection(plan, selected, callbacks=None)
 
-        self._run_in_background(_task, on_done=_done)
+        self._run_in_background(_task, on_done=_done, show_log=True)
 
     def _download_delta_selection(
         self,
@@ -5958,7 +6305,7 @@ class KyoukaAssetExplorerApp:
                 )
             return aggregate
 
-        self._run_in_background(_task, on_done=self._on_pipeline_finished)
+        self._run_in_background(_task, on_done=self._on_pipeline_finished, show_log=True)
 
     def _handle_preset_no_match(
         self,
@@ -5991,13 +6338,61 @@ class KyoukaAssetExplorerApp:
             "Inspect the listed manifest(s) or choose another preset.",
         )
 
-    def _effective_filters(self) -> tuple[str, str, str, bool]:
-        """Return the three explicitly scoped filters without hidden ID concatenation."""
+    def _cdn_path_filter_value(self) -> str:
+        """Return the canonical CDN root selected in the visible dropdown."""
+        label = self.cdn_path_display_var.get()
+        return CDN_PATH_LABEL_TO_VALUE.get(str(label), "*")
+
+    def _set_cdn_path_filter_value(self, value: str) -> None:
+        """Set the visible dropdown from a canonical CDN root value."""
+        canonical = str(value or "*").strip().casefold()
+        self.cdn_path_display_var.set(
+            CDN_PATH_VALUE_TO_LABEL.get(canonical, CDN_PATH_VALUE_TO_LABEL["*"])
+        )
+
+    def _apply_all_target_fallback(self) -> None:
+        """Make the final * preset a predictable reset to all CDN paths/targets."""
+        if getattr(self, "_busy", False):
+            return
+        self._applying_preset = True
+        try:
+            self._set_cdn_path_filter_value("*")
+            self.manifest_filter_var.set("")
+            self.bundle_filter_var.set("")
+            self.file_filter_var.set("")
+            self.except_filter_var.set("")
+            self.literal_search_var.set(False)
+            self.asset_content_profile_var.set(
+                BundleContentProfile.label(BundleContentProfile.ALL.value)
+            )
+            self.skip_unindexed_content_var.set(False)
+            self._exact_target_requires_all_content = False
+        finally:
+            self._applying_preset = False
+
+        self._on_asset_content_profile_changed()
+        self._last_preview = None
+        self._last_preview_key = None
+        self._validate_filters_live()
+        self._update_download_action_summary()
+        self._show_download_targets_tab()
+        self.preset_desc_var.set(
+            "ALL CDN PATHS (*) · CDN Path is unrestricted and Manifest, AssetBundle, File, and Except are empty. "
+            "Bundle Content is set to All; download/conversion options are unchanged."
+        )
+        self.stage_var.set(
+            "All CDN target filters cleared. Preview the full selection before downloading."
+        )
+        self._append_log("info", "Applied the All CDN Paths (*) fallback; target/name filters were cleared.")
+
+    def _effective_filters(self) -> tuple[str, str, str, bool, str]:
+        """Return explicit filename filters, RegEx mode, and the active CDN root."""
         return (
             self.manifest_filter_var.get().strip(),
             self.bundle_filter_var.get().strip(),
             self.file_filter_var.get().strip(),
             self.literal_search_var.get(),
+            self._cdn_path_filter_value(),
         )
 
 
@@ -6014,7 +6409,7 @@ class KyoukaAssetExplorerApp:
         if not hasattr(self, "action_target_summary_var"):
             return
 
-        manifest, bundle, file_filter, literal = self._effective_filters()
+        manifest, bundle, file_filter, literal, cdn_path = self._effective_filters()
 
         def _brief(value: str, empty_label: str) -> str:
             compact = " ".join(value.split())
@@ -6029,7 +6424,7 @@ class KyoukaAssetExplorerApp:
 
         mode = "literal" if literal else "regex"
         self.action_target_summary_var.set(
-            f"Targets  |  Manifest: {_brief(manifest, 'all')}  |  "
+            f"Targets  |  Path: {cdn_path}  |  Manifest: {_brief(manifest, 'all')}  |  "
             f"Bundle: {_brief(bundle, 'all')}  |  "
             f"File: {_brief(file_filter, 'all')}  |  "
             f"Exclude: {exclusions}  |  {mode}"
@@ -6046,6 +6441,7 @@ class KyoukaAssetExplorerApp:
             file_filter,
             literal,
             self.except_filter_var.get().strip(),
+            cdn_path,
         )
         preview_is_stale = (
             self._last_preview is None or self._last_preview_key != current_key
@@ -6078,7 +6474,7 @@ class KyoukaAssetExplorerApp:
                 )
 
     def _validate_filters_live(self) -> bool:
-        mf, bf, ff, literal = self._effective_filters()
+        mf, bf, ff, literal, _cdn_path = self._effective_filters()
         try:
             compile_filter(mf, literal=literal)
             compile_filter(bf, literal=literal)
@@ -6099,35 +6495,73 @@ class KyoukaAssetExplorerApp:
     # Threading & Queue Dispatcher
     # ------------------------------------------------------------------
     def _set_busy(self, busy: bool) -> None:
+        """Lock state-changing controls while keeping workspace navigation readable."""
         self._busy = busy
-        state = "disabled" if busy else "normal"
-        for btn in (
-            self.btn_detect_ver,
-            self.btn_preview,
-            self.btn_download,
-            self.btn_apply_preset,
-            self.btn_load_manifests,
-            self.btn_refresh_manifests,
-            self.btn_inspect_manifest,
-            self.btn_dl_selected_manifest,
-            self.btn_run_local_convert,
-            self.btn_retry_all,
-            self.btn_spine_deps,
-            self.btn_spine_build,
-            self.btn_metadata_search,
-            self.btn_metadata_audit,
-            self.btn_metadata_inventory,
-            self.btn_metadata_comment_fields,
-            self.btn_master_db_update,
-        ):
-            btn.configure(state=state)
-        self.asset_content_profile_combo.configure(
-            state="disabled" if busy else "readonly"
-        )
-        self.skip_unindexed_content_check.configure(
-            state="disabled" if busy else "normal"
-        )
+        protected = {
+            id(getattr(self, "btn_cancel", None)),
+            id(getattr(self, "btn_save_log", None)),
+        }
+        control_classes = {
+            "TButton", "TCheckbutton", "TRadiobutton", "TEntry", "TSpinbox",
+            "TCombobox", "TScale", "Button", "Checkbutton", "Radiobutton",
+            "Entry", "Spinbox", "Scale",
+        }
+
+        if busy:
+            saved_states: list[tuple[Any, str, Any]] = []
+            stack = list(self.root.winfo_children())
+            while stack:
+                widget = stack.pop()
+                try:
+                    stack.extend(widget.winfo_children())
+                except (tk.TclError, AttributeError):
+                    pass
+                if id(widget) in protected:
+                    continue
+                try:
+                    widget_class = str(widget.winfo_class())
+                except (tk.TclError, AttributeError):
+                    continue
+                if widget_class not in control_classes:
+                    continue
+                try:
+                    if widget_class.startswith("T"):
+                        was_disabled = bool(widget.instate(["disabled"]))
+                        was_readonly = bool(widget.instate(["readonly"]))
+                        saved_states.append((widget, "ttk", (was_disabled, was_readonly)))
+                        widget.state(["disabled"])
+                    else:
+                        previous_state = str(widget.cget("state"))
+                        saved_states.append((widget, "tk", previous_state))
+                        widget.configure(state="disabled")
+                except (tk.TclError, AttributeError):
+                    continue
+            self._busy_widget_states = saved_states
+        else:
+            for widget, widget_kind, previous in getattr(self, "_busy_widget_states", []):
+                try:
+                    if not widget.winfo_exists():
+                        continue
+                    if widget_kind == "ttk":
+                        was_disabled, was_readonly = previous
+                        widget.state(["disabled"] if was_disabled else ["!disabled"])
+                        if was_readonly:
+                            widget.state(["readonly"])
+                    else:
+                        widget.configure(state=previous)
+                except (tk.TclError, AttributeError):
+                    continue
+            self._busy_widget_states = []
+
         self.btn_cancel.configure(state="normal" if busy else "disabled")
+        if not busy and hasattr(self, "preset_tree"):
+            try:
+                # Preset rows remain selectable during a task. Recompute the
+                # dependent Apply/Delta controls after restoring their states.
+                if self.preset_tree.selection():
+                    self._on_preset_selected()
+            except (tk.TclError, AttributeError, IndexError, ValueError):
+                pass
 
     def _run_in_background(
         self,
@@ -6135,10 +6569,15 @@ class KyoukaAssetExplorerApp:
         *,
         on_done: Callable[[Any], None] | None = None,
         on_error: Callable[[Exception], None] | None = None,
+        show_log: bool = False,
     ) -> None:
         if self._busy:
             messagebox.showinfo("Task in Progress", "Wait for the current task to finish or click Cancel.")
             return
+
+        if show_log:
+            self.notebook.select(self.log_tab)
+            self.log_text.see("end")
 
         self._cancel_event.clear()
         self._set_busy(True)
@@ -6196,11 +6635,20 @@ class KyoukaAssetExplorerApp:
                         self.progress_bar.configure(mode="determinate", maximum=tot, value=done)
                         pct = (done / tot) * 100.0
                         self.progress_pct_var.set(f"{pct:.2f}% ({done:,}/{tot:,})")
+                        stage_label = str(stg or "").strip()
+                        if len(stage_label) > 28:
+                            stage_label = stage_label[:27] + "…"
                         item_label = str(item or "").strip()
-                        self.stage_var.set(
-                            f"{stg}: {item_label} — {pct:.2f}%"
-                            if item_label else f"{stg} — {pct:.2f}%"
+                        if len(item_label) > 44:
+                            # Preserve the filename/path tail, where the useful target name lives.
+                            item_label = "…" + item_label[-43:]
+                        status_text = (
+                            f"{stage_label}: {item_label} — {pct:.2f}%"
+                            if item_label else f"{stage_label} — {pct:.2f}%"
                         )
+                        if len(status_text) > 84:
+                            status_text = status_text[:83] + "…"
+                        self.stage_var.set(status_text)
                     self.stats_var.set(
                         f"DL: {summ.downloaded}  |  SKIP: {summ.skipped}  |  "
                         f"FAIL DL: {summ.failed_downloads}  |  CONV: {summ.converted}  |  "
@@ -6346,12 +6794,14 @@ class KyoukaAssetExplorerApp:
         if not self._validate_filters_live():
             messagebox.showwarning("Invalid Filter", self.filter_status_label.cget("text"))
             return
-        mf, bf, ff, literal = self._effective_filters()
+        mf, bf, ff, literal, cdn_path = self._effective_filters()
         except_filter = self.except_filter_var.get().strip()
-        preview_ui_key = self._current_preview_key(mf, bf, ff, literal, except_filter)
+        preview_ui_key = self._current_preview_key(
+            mf, bf, ff, literal, except_filter, cdn_path
+        )
         preview_settings = self._settings_for_current_target()
 
-        self.download_sections.select(3)
+        self.notebook.select(self.preview_tab)
         self._preview_render_generation = getattr(self, "_preview_render_generation", 0) + 1
         self._last_preview = None
         self._last_preview_key = None
@@ -6369,6 +6819,7 @@ class KyoukaAssetExplorerApp:
                 file_filter=ff,
                 except_filter=except_filter,
                 literal=literal,
+                cdn_path_filter=cdn_path,
                 settings=preview_settings,
                 callbacks=cb,
                 cancel_event=cancel,
@@ -6420,7 +6871,7 @@ class KyoukaAssetExplorerApp:
 
         def _error(exc: Exception) -> None:
             self.preview_summary_var.set(
-                "Preview failed. See the Activity Log for the error details."
+                "Preview failed. See the Log tab for the error details."
             )
 
         self._run_in_background(_task, on_done=_done, on_error=_error)
@@ -6429,10 +6880,12 @@ class KyoukaAssetExplorerApp:
         if not self._validate_filters_live():
             messagebox.showwarning("Invalid Filter", self.filter_status_label.cget("text"))
             return
-        mf, bf, ff, literal = self._effective_filters()
+        mf, bf, ff, literal, cdn_path = self._effective_filters()
         except_filter = self.except_filter_var.get().strip()
-        preview_ui_key = self._current_preview_key(mf, bf, ff, literal, except_filter)
-        if not mf and not bf and not ff:
+        preview_ui_key = self._current_preview_key(
+            mf, bf, ff, literal, except_filter, cdn_path
+        )
+        if not mf and not bf and not ff and cdn_path == "*" and not except_filter:
             if not messagebox.askyesno(
                 "Confirm Download All",
                 "All filters are empty. This may download EVERY game asset (potentially tens of gigabytes). Continue?",
@@ -6455,13 +6908,14 @@ class KyoukaAssetExplorerApp:
                 file_filter=ff,
                 except_filter=except_filter,
                 literal=literal,
+                cdn_path_filter=cdn_path,
                 settings=run_settings,
                 preview=cached_preview,
                 callbacks=cb,
                 cancel_event=cancel,
             )
 
-        self._run_in_background(_task, on_done=self._on_pipeline_finished)
+        self._run_in_background(_task, on_done=self._on_pipeline_finished, show_log=True)
 
     def _on_pipeline_finished(self, summary: DatamineSummary) -> None:
         self._refresh_failed_table()
@@ -6471,13 +6925,10 @@ class KyoukaAssetExplorerApp:
             f"FAIL CONV: {summary.failed_converts}"
         )
         status_txt = "Cancelled" if summary.cancelled else "Complete"
+        failure_count = summary.failed_downloads + summary.failed_converts
         self.stage_var.set(
-            f"{status_txt} — DL: {summary.downloaded}, Skip: {summary.skipped}, "
-            f"Failed downloads: {summary.failed_downloads}, Failed conversions: {summary.failed_converts}, "
-            f"Excluded: {summary.excluded_targets}, Content-filtered bundles: {summary.content_filtered_bundles}, "
-            f"Indexed: {summary.content_indexed_bundles}, "
-            f"Scan warnings: {summary.content_scan_failures}, "
-            f"Unknown skipped: {summary.unknown_content_skipped}, Converted: {summary.converted}"
+            f"{status_txt} — {summary.downloaded:,} downloaded · "
+            f"{summary.converted:,} converted · {failure_count:,} failed"
         )
         self._append_log(
             "warn" if (summary.failed_downloads or summary.failed_converts or summary.cancelled) else "success",
@@ -6659,6 +7110,8 @@ class KyoukaAssetExplorerApp:
         source: str = "manifest inspection",
     ) -> bool:
         """Prepare one concrete CDN entry as exact filters without starting a download."""
+        if getattr(self, "_busy", False):
+            return False
         try:
             filters = build_exact_target_filters(manifest_name, target_name)
         except ValueError as exc:
@@ -6667,6 +7120,7 @@ class KyoukaAssetExplorerApp:
 
         self._applying_preset = True
         try:
+            self._set_cdn_path_filter_value("*")
             self.manifest_filter_var.set(filters.manifest_filter)
             self.bundle_filter_var.set(filters.assetbundle_filter)
             self.file_filter_var.set(filters.file_filter)
@@ -6709,6 +7163,8 @@ class KyoukaAssetExplorerApp:
         return True
 
     def _send_manifest_to_download_tab(self) -> None:
+        if getattr(self, "_busy", False):
+            return
         selected = self._get_selected_manifests()
         if not selected:
             messagebox.showinfo("Select a Manifest", "Select at least one manifest first.")
@@ -6716,6 +7172,7 @@ class KyoukaAssetExplorerApp:
         pattern = "|".join(f"^{m.name}$" for m in selected)
         self._exact_target_requires_all_content = False
         self.literal_search_var.set(False)
+        self._set_cdn_path_filter_value("*")
         self.manifest_filter_var.set(pattern)
         self.bundle_filter_var.set("")
         self.file_filter_var.set("")
@@ -6762,7 +7219,7 @@ class KyoukaAssetExplorerApp:
                 cancel_event=cancel,
             )
 
-        self._run_in_background(_task, on_done=self._on_pipeline_finished)
+        self._run_in_background(_task, on_done=self._on_pipeline_finished, show_log=True)
 
     # ------------------------------------------------------------------
     # Actions: Local Offline Converter
@@ -6828,7 +7285,7 @@ class KyoukaAssetExplorerApp:
                 cancel_event=cancel,
             )
 
-        self._run_in_background(_task, on_done=self._on_pipeline_finished)
+        self._run_in_background(_task, on_done=self._on_pipeline_finished, show_log=True)
 
     # ------------------------------------------------------------------
     # Actions: Glossary & Decoder
@@ -6889,7 +7346,7 @@ class KyoukaAssetExplorerApp:
                 settings=run_settings, callbacks=cb, cancel_event=cancel
             )
 
-        self._run_in_background(_task, on_done=self._on_pipeline_finished)
+        self._run_in_background(_task, on_done=self._on_pipeline_finished, show_log=True)
 
     # ------------------------------------------------------------------
     # Actions: Spine .skel Builder
@@ -6920,7 +7377,7 @@ class KyoukaAssetExplorerApp:
                 uid, settings=run_settings, callbacks=cb, cancel_event=cancel
             )
 
-        self._run_in_background(_task, on_done=self._on_pipeline_finished)
+        self._run_in_background(_task, on_done=self._on_pipeline_finished, show_log=True)
 
     def _start_build_skel(self) -> None:
         uid = self._validate_spine_uid()
@@ -6944,7 +7401,7 @@ class KyoukaAssetExplorerApp:
                     "Required .cysp files are missing or the Unit ID was not found. See the log for details.",
                 )
 
-        self._run_in_background(_task, on_done=_done)
+        self._run_in_background(_task, on_done=_done, show_log=True)
 
     # ------------------------------------------------------------------
     # Miscellaneous Helpers
@@ -6988,13 +7445,15 @@ class KyoukaAssetExplorerApp:
         self.log_text.configure(state="disabled")
 
     def _clear_log(self) -> None:
+        if getattr(self, "_busy", False):
+            return
         self.log_text.configure(state="normal")
         self.log_text.delete("1.0", "end")
         self.log_text.configure(state="disabled")
 
     def _save_log(self) -> None:
         dest = filedialog.asksaveasfilename(
-            title="Save Activity Log",
+            title="Save Session Log",
             defaultextension=".txt",
             initialfile="kyouka_log.txt",
             filetypes=[("Text File", "*.txt"), ("All Files", "*.*")],

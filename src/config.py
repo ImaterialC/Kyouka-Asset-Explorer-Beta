@@ -233,6 +233,12 @@ class RuntimeSettings:
     vgmstream_path: str = ""
     usmtoolkit_path: str = ""
 
+    # The Master DB is third-party data and is downloaded separately from the app.
+    # Robo Ninon is the built-in provider; custom providers must expose a direct
+    # HTTPS database URL with useful HEAD metadata (filename/version, ETag, or size).
+    master_db_source: str = "robo_ninon"
+    master_db_custom_url: str = ""
+
     @property
     def mode(self) -> DownloadMode:
         try:
@@ -351,6 +357,10 @@ class RuntimeSettings:
             settings.max_retries = max(0, min(10, int(settings.max_retries)))
             if settings.asset_content_profile not in BundleContentProfile.choices():
                 settings.asset_content_profile = BundleContentProfile.ALL.value
+            if settings.master_db_source not in {"robo_ninon", "custom"}:
+                settings.master_db_source = "robo_ninon"
+            if not isinstance(settings.master_db_custom_url, str):
+                settings.master_db_custom_url = ""
             settings.converter_timeout = max(10, int(settings.converter_timeout))
             if settings.image_format and not settings.image_format.startswith("."):
                 settings.image_format = "." + settings.image_format

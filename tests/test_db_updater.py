@@ -21,6 +21,7 @@ def _sqlite_connection(path: Path):
         connection.close()
 
 
+from src.config import RuntimeSettings
 from src.db_updater import (
     DatabaseUpdateCancelledError,
     DatabaseUpdateError,
@@ -137,6 +138,59 @@ class CancelAfterFirstReadResponse(FakeResponse):
 
 
 class DatabaseUpdaterTests(unittest.TestCase):
+    def test_database_updater_uses_roboninon_as_the_default_provider(self) -> None:
+        updater = DatabaseUpdater.for_settings(RuntimeSettings())
+        self.assertEqual(updater.source_name, "Robo Ninon")
+        self.assertEqual(updater.remote_url, "https://roboninon.win/db/download")
+
+    def test_database_updater_accepts_a_custom_https_provider(self) -> None:
+        settings = RuntimeSettings(
+            master_db_source="custom",
+            master_db_custom_url="https://db.example.invalid/releases/master.db",
+        )
+        updater = DatabaseUpdater.for_settings(settings)
+        self.assertEqual(updater.source_name, "Custom source")
+        self.assertEqual(
+            updater.remote_url,
+            "https://db.example.invalid/releases/master.db",
+        )
+
+    def test_custom_master_db_provider_requires_an_https_url(self) -> None:
+        for url in ("", "http://db.example.invalid/master.db", "file:///master.db"):
+            with self.subTest(url=url):
+                settings = RuntimeSettings(
+                    master_db_source="custom",
+                    master_db_custom_url=url,
+                )
+                with self.assertRaises(DatabaseUpdateError):
+                    DatabaseUpdater.for_settings(settings)
+
+    def test_changing_master_db_provider_marks_a_valid_local_copy_outdated(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            db_path = Path(temp_dir) / "master.db"
+            create_full_master_db(db_path)
+            updater = DatabaseUpdater(
+                db_path,
+                remote_url="https://db.example.invalid/master.db",
+                source_name="Custom source",
+            )
+            updater.meta_path.write_text(
+                json.dumps({
+                    "source": "Robo Ninon",
+                    "source_url": "https://roboninon.win/db/download",
+                    "version": "10071800",
+                }),
+                encoding="utf-8",
+            )
+            remote = RemoteDatabaseInfo(
+                url="https://db.example.invalid/master.db",
+                filename="master.db",
+                version="10071800",
+            )
+            validation = DatabaseUpdater.validate_database_file(db_path)
+            self.assertTrue(validation.valid)
+            self.assertTrue(updater._needs_update(remote, validation))
+
     def test_parses_roboninon_versioned_filename_and_headers(self) -> None:
         info = parse_remote_database_info(
             {

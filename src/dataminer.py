@@ -28,6 +28,7 @@ from .downloader import DownloadCancelledError, RobustDownloader
 from .files import MovieFile, SoundFile
 from .files.file_container import (
     compile_filter,
+    filter_files_by_cdn_path,
     exclude_files_by_terms,
     parse_exclude_terms,
 )
@@ -129,6 +130,7 @@ def _preview_request_key(
     literal: bool,
     settings: RuntimeSettings,
     resolved_version: int,
+    cdn_path_filter: str = "*",
 ) -> tuple[Any, ...]:
     return (
         manifest_filter,
@@ -136,6 +138,7 @@ def _preview_request_key(
         file_filter,
         except_terms,
         literal,
+        str(cdn_path_filter or "*").strip().casefold(),
         settings.asset_content_profile,
         settings.skip_unindexed_content_bundles,
         str(settings.resolve_output_dir()),
@@ -537,7 +540,9 @@ class Dataminer:
                 Path.cwd() / "master.db",
                 *bundled_database_candidates(),
             )
-            db_path = DatabaseUpdater(MASTER_DB_PATH).ensure_latest(
+            db_path = DatabaseUpdater.for_settings(
+                self._settings, MASTER_DB_PATH
+            ).ensure_latest(
                 on_log=self._on_log,
                 legacy_candidates=legacy_candidates,
                 cancel_event=self._cancel_event,
@@ -1219,11 +1224,12 @@ class Dataminer:
         file_filter: str = "",
         except_filter: str = "",
         literal: bool = False,
+        cdn_path_filter: str = "*",
         settings: RuntimeSettings | None = None,
         callbacks: DatamineCallbacks | None = None,
         cancel_event: threading.Event | None = None,
     ) -> DataminePreview:
-        """Resolve targets and apply filename/content filters before asset downloads."""
+        """Resolve targets using CDN path, filename, and content filters before asset downloads."""
         compile_filter(manifest_filter, literal=literal)
         compile_filter(assetbundle_filter, literal=literal)
         compile_filter(file_filter, literal=literal)
@@ -1250,6 +1256,7 @@ class Dataminer:
             literal,
             active,
             self.version,
+            cdn_path_filter,
         )
         content_index = (
             BundleContentIndex(active.resolve_output_dir() / ".kyouka_bundle_index.json")
@@ -1302,7 +1309,10 @@ class Dataminer:
                 )
                 try:
                     if isinstance(manifest, Manifest):
-                        selected = manifest.get_files(assetbundle_filter, literal=literal)
+                        selected = filter_files_by_cdn_path(
+                            manifest.get_files(assetbundle_filter, literal=literal),
+                            cdn_path_filter,
+                        )
                         included, excluded = exclude_files_by_terms(selected, except_terms)
                         preview.excluded_targets += excluded
                         if content_profile == BundleContentProfile.ALL.value:
@@ -1439,12 +1449,18 @@ class Dataminer:
                                 else:
                                     preview.content_filtered_bundles += 1
                     elif isinstance(manifest, SoundManifest):
-                        selected = manifest.get_files(file_filter, literal=literal)
+                        selected = filter_files_by_cdn_path(
+                            manifest.get_files(file_filter, literal=literal),
+                            cdn_path_filter,
+                        )
                         included, excluded = exclude_files_by_terms(selected, except_terms)
                         preview.sounds.extend(included)
                         preview.excluded_targets += excluded
                     elif isinstance(manifest, MovieManifest):
-                        selected = manifest.get_files(file_filter, literal=literal)
+                        selected = filter_files_by_cdn_path(
+                            manifest.get_files(file_filter, literal=literal),
+                            cdn_path_filter,
+                        )
                         included, excluded = exclude_files_by_terms(selected, except_terms)
                         preview.movies.extend(included)
                         preview.excluded_targets += excluded
@@ -1493,6 +1509,7 @@ class Dataminer:
         file_filter: str = "",
         except_filter: str = "",
         literal: bool = False,
+        cdn_path_filter: str = "*",
         settings: RuntimeSettings | None = None,
         preview: DataminePreview | None = None,
         callbacks: DatamineCallbacks | None = None,
@@ -1517,6 +1534,7 @@ class Dataminer:
             literal,
             active,
             self.version,
+            cdn_path_filter,
         )
         resolved = (
             preview
@@ -1527,6 +1545,7 @@ class Dataminer:
                 file_filter=file_filter,
                 except_filter=except_filter,
                 literal=literal,
+                cdn_path_filter=cdn_path_filter,
                 settings=active,
                 callbacks=callbacks,
                 cancel_event=cancel_event,

@@ -30,7 +30,151 @@ class FakeValue:
         self.value = value
 
 
+class FakeBusyWidget:
+    def __init__(self, widget_class: str, state: str = "normal", children=()) -> None:
+        self.widget_class = widget_class
+        self.current_state = state
+        self.children = list(children)
+        self.exists = True
+        self.readonly = state == "readonly"
+
+    def winfo_children(self):
+        return self.children
+
+    def winfo_class(self):
+        return self.widget_class
+
+    def winfo_exists(self):
+        return self.exists
+
+    def instate(self, states):
+        return all(
+            (self.current_state == "disabled") if state == "disabled"
+            else self.readonly if state == "readonly"
+            else False
+            for state in states
+        )
+
+    def state(self, states=None):
+        if states is None:
+            return (self.current_state,)
+        for state in states:
+            if state == "disabled":
+                self.current_state = "disabled"
+            elif state == "!disabled" and self.current_state == "disabled":
+                self.current_state = "readonly" if self.readonly else "normal"
+            elif state == "readonly":
+                self.readonly = True
+                if self.current_state == "normal":
+                    self.current_state = "readonly"
+
+    def cget(self, key):
+        if key == "state":
+            return self.current_state
+        raise KeyError(key)
+
+    def configure(self, **kwargs):
+        if "state" in kwargs:
+            self.current_state = kwargs["state"]
+
+
 class GuiSettingsAndPresetTests(unittest.TestCase):
+    def test_busy_state_locks_actions_but_preserves_cancel_and_save_log(self) -> None:
+        action = FakeBusyWidget("TButton")
+        clear_log = FakeBusyWidget("TButton")
+        save_log = FakeBusyWidget("TButton")
+        cancel = FakeBusyWidget("TButton", state="disabled")
+        readonly_combo = FakeBusyWidget("TCombobox", state="readonly")
+        classic_entry = FakeBusyWidget("Entry")
+        root = FakeBusyWidget("Tk", children=[
+            action, clear_log, save_log, cancel, readonly_combo, classic_entry
+        ])
+
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app.root = root
+        app.btn_cancel = cancel
+        app.btn_save_log = save_log
+        app._busy_widget_states = []
+        app.preset_tree = Mock()
+        app.preset_tree.selection.return_value = ("1",)
+        app._on_preset_selected = Mock()
+
+        KyoukaAssetExplorerApp._set_busy(app, True)
+        self.assertEqual(action.current_state, "disabled")
+        self.assertEqual(clear_log.current_state, "disabled")
+        self.assertEqual(readonly_combo.current_state, "disabled")
+        self.assertEqual(classic_entry.current_state, "disabled")
+        self.assertEqual(save_log.current_state, "normal")
+        self.assertEqual(cancel.current_state, "normal")
+
+        KyoukaAssetExplorerApp._set_busy(app, False)
+        self.assertEqual(action.current_state, "normal")
+        self.assertEqual(clear_log.current_state, "normal")
+        self.assertEqual(readonly_combo.current_state, "readonly")
+        self.assertEqual(classic_entry.current_state, "normal")
+        self.assertEqual(save_log.current_state, "normal")
+        self.assertEqual(cancel.current_state, "disabled")
+        app._on_preset_selected.assert_called_once()
+
+    def test_background_task_can_switch_to_activity_log_before_start(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app._busy = False
+        app._cancel_event = threading.Event()
+        app.notebook = Mock()
+        app.log_tab = object()
+        app.log_text = Mock()
+        app._set_busy = Mock()
+        app.progress_bar = Mock()
+        app.progress_pct_var = FakeValue("0%")
+        fake_thread = Mock()
+
+        with patch("src.gui.threading.Thread", return_value=fake_thread):
+            KyoukaAssetExplorerApp._run_in_background(
+                app, lambda _callbacks, _cancel: None, show_log=True
+            )
+
+        app.notebook.select.assert_called_once_with(app.log_tab)
+        app.log_text.see.assert_called_once_with("end")
+        fake_thread.start.assert_called_once()
+
+    def test_log_tab_has_a_specific_hover_explanation(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        notebook = Mock()
+        notebook.index.return_value = 0
+        notebook.tabs.return_value = ("log-tab",)
+        notebook.tab.return_value = "Log"
+        tooltip = KyoukaAssetExplorerApp._notebook_tooltip_text(
+            app, notebook, SimpleNamespace(x=2, y=3)
+        )
+        self.assertIn("activity history", tooltip)
+        self.assertIn("automatically", tooltip)
+
+    def test_busy_state_blocks_direct_queue_filter_preset_and_log_mutations(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app._busy = True
+
+        self.assertEqual(KyoukaAssetExplorerApp._queue_metadata_targets(app, []), 0)
+        self.assertFalse(
+            KyoukaAssetExplorerApp._apply_exact_download_target(
+                app, "assetmanifest", "sample.unity3d"
+            )
+        )
+        app.preset_tree = Mock()
+        self.assertEqual(
+            KyoukaAssetExplorerApp._on_preset_double_click(app, SimpleNamespace(y=4)),
+            "break",
+        )
+        self.assertIsNone(KyoukaAssetExplorerApp._apply_selected_quick_preset(app))
+        self.assertIsNone(KyoukaAssetExplorerApp._apply_saved_preset(app, {}))
+        self.assertIsNone(KyoukaAssetExplorerApp._send_manifest_to_download_tab(app))
+        self.assertIsNone(KyoukaAssetExplorerApp._clear_metadata_queue(app))
+        self.assertIsNone(KyoukaAssetExplorerApp._on_preset_selected(app))
+
+        app.log_text = Mock()
+        KyoukaAssetExplorerApp._clear_log(app)
+        app.log_text.configure.assert_not_called()
+        app.log_text.delete.assert_not_called()
+
     def test_save_settings_persists_and_applies_selected_output_directory(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
@@ -50,6 +194,8 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
             app.set_conv_timeout = FakeValue(240)
             app.set_version = FakeValue("123456")
             app.version_var = FakeValue("auto")
+            app.set_master_db_source = FakeValue("Robo Ninon")
+            app.set_master_db_custom_url = FakeValue("")
             app.set_mode = FakeValue("redownload")
             app.set_img_fmt = FakeValue(".webp")
             app.set_enable_conv = FakeValue(True)
@@ -63,6 +209,7 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
             app._dm = object()
             app._sync_settings_to_widgets = Mock()
             app._refresh_tool_badges = Mock()
+            app._refresh_master_db_status = Mock()
             app._append_log = Mock()
 
             with (
@@ -137,6 +284,9 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
             snapshot.touch()
             app = object.__new__(KyoukaAssetExplorerApp)
             app.master_db_status_var = FakeValue("")
+            app.master_db_info_label = Mock()
+            app.settings = RuntimeSettings()
+            app._set_metadata_availability = Mock()
 
             with (
                 patch("src.gui.MASTER_DB_PATH", root / "master.db"),
@@ -145,17 +295,17 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
                 KyoukaAssetExplorerApp._refresh_master_db_status(app)
 
             self.assertIn(snapshot.name, app.master_db_status_var.get())
-            self.assertIn("not yet validated", app.master_db_status_var.get())
+            self.assertIn("not been adopted or validated", app.master_db_status_var.get())
+            app._set_metadata_availability.assert_called_once_with(False)
 
-    def test_exact_target_handoff_returns_to_download_targets_subtab(self) -> None:
+    def test_exact_target_handoff_returns_to_download_workspace(self) -> None:
         app = object.__new__(KyoukaAssetExplorerApp)
         app.notebook = Mock()
-        app.download_sections = Mock()
+        app.download_tab = object()
 
         KyoukaAssetExplorerApp._show_download_targets_tab(app)
 
-        app.notebook.select.assert_called_once_with(0)
-        app.download_sections.select.assert_called_once_with(0)
+        app.notebook.select.assert_called_once_with(app.download_tab)
 
     def test_sending_manifest_to_download_clears_old_preset_selection(self) -> None:
         app = object.__new__(KyoukaAssetExplorerApp)
@@ -168,8 +318,10 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         app.manifest_filter_var = FakeValue("story")
         app.bundle_filter_var = FakeValue("storydata")
         app.file_filter_var = FakeValue("vo_")
+        app.cdn_path_display_var = FakeValue("* — All CDN Paths")
         app.preset_desc_var = FakeValue("")
         app.notebook = Mock()
+        app.download_tab = object()
         app._last_preview = object()
         app._last_preview_key = object()
         app._append_log = Mock()
@@ -181,10 +333,11 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         self.assertEqual(app.manifest_filter_var.get(), "^storymanifest$")
         self.assertEqual(app.bundle_filter_var.get(), "")
         self.assertEqual(app.file_filter_var.get(), "")
+        self.assertEqual(app.cdn_path_display_var.get(), "* — All CDN Paths")
         self.assertIsNone(app._last_preview)
         self.assertIsNone(app._last_preview_key)
         self.assertIn("Manual CDN manifest", app.preset_desc_var.get())
-        app.notebook.select.assert_called_once_with(0)
+        app.notebook.select.assert_called_once_with(app.download_tab)
 
     def test_video_preset_requires_live_verification_before_changing_filters(self) -> None:
         app = object.__new__(KyoukaAssetExplorerApp)
@@ -194,6 +347,10 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
                  if preset["label"].startswith("Video Cutscene"))
         ),)
         app.preset_desc_var = FakeValue("")
+        app.btn_delete_preset = Mock()
+        app.btn_run_delta = Mock()
+        app.delta_scope_combo = Mock()
+        app.delta_include_media_check = Mock()
         app.manifest_filter_var = FakeValue("manual_manifest")
         app.bundle_filter_var = FakeValue("manual_bundle")
         app.file_filter_var = FakeValue("manual_file")
@@ -205,17 +362,31 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         self.assertEqual(app.manifest_filter_var.get(), "manual_manifest")
         self.assertEqual(app.bundle_filter_var.get(), "manual_bundle")
         self.assertEqual(app.file_filter_var.get(), "manual_file")
-        self.assertIn("Download Now", app.preset_desc_var.get())
-        self.assertIn(".usm", app.preset_desc_var.get())
-        self.assertIn("Hover", app.preset_desc_var.get())
+        self.assertIn("Double-click", app.preset_desc_var.get())
+        self.assertNotIn("Run Preset", app.preset_desc_var.get())
         app.preset_tree.identify_row.return_value = app.preset_tree.selection.return_value[0]
         tooltip = KyoukaAssetExplorerApp._preset_tooltip_text(
             app, SimpleNamespace(y=1)
         )
-        self.assertIn("UsmToolkit", tooltip)
+        self.assertIn("Use Preview Targets", tooltip)
         self.assertIn("movie2manifest", describe_filter_scope("movie2manifest"))
         self.assertIsNotNone(app._last_preview)
         self.assertIsNotNone(app._last_preview_key)
+
+    def test_filter_validation_accepts_the_new_cdn_path_field(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app.manifest_filter_var = FakeValue("story")
+        app.bundle_filter_var = FakeValue("storydata")
+        app.file_filter_var = FakeValue("")
+        app.literal_search_var = FakeValue(False)
+        app.cdn_path_display_var = FakeValue("a/ — Unity AssetBundles")
+        app.except_filter_var = FakeValue("")
+        app.filter_status_label = Mock()
+        app._update_download_action_summary = Mock()
+
+        self.assertTrue(KyoukaAssetExplorerApp._validate_filters_live(app))
+        app.filter_status_label.configure.assert_called_once()
+        app._update_download_action_summary.assert_called_once()
 
     def test_filter_fields_keep_explicit_scopes_without_hidden_extra_join(self) -> None:
         app = object.__new__(KyoukaAssetExplorerApp)
@@ -223,15 +394,16 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         app.bundle_filter_var = FakeValue("should-not-be-joined")
         app.file_filter_var = FakeValue("cutscene_1001")
         app.literal_search_var = FakeValue(False)
+        app.cdn_path_display_var = FakeValue("m/ — Video")
 
         self.assertEqual(
             KyoukaAssetExplorerApp._effective_filters(app),
-            ("movie2manifest", "should-not-be-joined", "cutscene_1001", False),
+            ("movie2manifest", "should-not-be-joined", "cutscene_1001", False, "m/"),
         )
         app.literal_search_var.set(True)
         self.assertEqual(
             KyoukaAssetExplorerApp._effective_filters(app),
-            ("movie2manifest", "should-not-be-joined", "cutscene_1001", True),
+            ("movie2manifest", "should-not-be-joined", "cutscene_1001", True, "m/"),
         )
 
     def test_video_scope_explains_raw_download_vs_mp4_conversion(self) -> None:
@@ -240,6 +412,41 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         self.assertIn("BEFORE download", help_text)
         self.assertIn("UsmToolkit", help_text)
         self.assertIn(".mp4", help_text)
+
+    def test_all_cdn_paths_preset_clears_target_filters_and_bundle_content_limits(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app._busy = False
+        app.cdn_path_display_var = FakeValue("a/ — Unity AssetBundles")
+        app.manifest_filter_var = FakeValue("story")
+        app.bundle_filter_var = FakeValue("storydata")
+        app.file_filter_var = FakeValue("voice_")
+        app.except_filter_var = FakeValue("texture")
+        app.literal_search_var = FakeValue(True)
+        app.asset_content_profile_var = FakeValue("Text and Story")
+        app.skip_unindexed_content_var = FakeValue(True)
+        app._exact_target_requires_all_content = True
+        app._on_asset_content_profile_changed = Mock()
+        app._validate_filters_live = Mock(return_value=True)
+        app._update_download_action_summary = Mock()
+        app._show_download_targets_tab = Mock()
+        app._append_log = Mock()
+        app.preset_desc_var = FakeValue("")
+        app.stage_var = FakeValue("")
+
+        KyoukaAssetExplorerApp._apply_all_target_fallback(app)
+
+        self.assertEqual(KyoukaAssetExplorerApp._cdn_path_filter_value(app), "*")
+        self.assertEqual(app.manifest_filter_var.get(), "")
+        self.assertEqual(app.bundle_filter_var.get(), "")
+        self.assertEqual(app.file_filter_var.get(), "")
+        self.assertEqual(app.except_filter_var.get(), "")
+        self.assertFalse(app.literal_search_var.get())
+        self.assertFalse(app.skip_unindexed_content_var.get())
+        self.assertFalse(app._exact_target_requires_all_content)
+        app._on_asset_content_profile_changed.assert_called_once()
+        app._validate_filters_live.assert_called_once()
+        app._update_download_action_summary.assert_called_once()
+        app._show_download_targets_tab.assert_called_once()
 
     def test_manual_filter_edit_clears_stale_preset_selection(self) -> None:
         app = object.__new__(KyoukaAssetExplorerApp)
@@ -317,8 +524,10 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         app = object.__new__(KyoukaAssetExplorerApp)
         app.preset_tree = Mock()
         app.preset_tree.identify_row.return_value = "2"
+        app._busy = False
+        app._preset_entries = PRESETS
         app._on_preset_selected = Mock()
-        app._download_selected_preset = Mock()
+        app._apply_selected_quick_preset = Mock()
 
         result = KyoukaAssetExplorerApp._on_preset_double_click(
             app, SimpleNamespace(y=12)
@@ -327,7 +536,7 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         self.assertEqual(result, "break")
         app.preset_tree.selection_set.assert_called_once_with("2")
         app._on_preset_selected.assert_called_once()
-        app._download_selected_preset.assert_called_once()
+        app._apply_selected_quick_preset.assert_called_once()
 
     def test_help_menu_commands_have_beginner_tooltips(self) -> None:
         app = object.__new__(KyoukaAssetExplorerApp)
@@ -382,14 +591,15 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         self.assertEqual(rows[16][0], "Video (.usm)")
         self.assertTrue(rows[0][2].endswith("bundle_0.unity3d"))
 
-    def test_start_preview_switches_to_preview_subtab_before_running(self) -> None:
+    def test_start_preview_switches_to_main_preview_tab_before_running(self) -> None:
         app = object.__new__(KyoukaAssetExplorerApp)
         app._validate_filters_live = Mock(return_value=True)
-        app._effective_filters = Mock(return_value=("assetmanifest", "", "", False))
+        app._effective_filters = Mock(return_value=("assetmanifest", "", "", False, "a/"))
         app.except_filter_var = FakeValue("")
         app._current_preview_key = Mock(return_value=("preview-key",))
         app._settings_for_current_target = Mock(return_value=RuntimeSettings())
-        app.download_sections = Mock()
+        app.notebook = Mock()
+        app.preview_tab = object()
         app.preview_tree = Mock()
         app.preview_tree.get_children.return_value = ()
         app.preview_summary_var = FakeValue("")
@@ -400,7 +610,7 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
 
         KyoukaAssetExplorerApp._start_preview(app)
 
-        app.download_sections.select.assert_called_once_with(3)
+        app.notebook.select.assert_called_once_with(app.preview_tab)
         app._run_in_background.assert_called_once()
 
     def test_master_db_status_has_compact_visible_state_and_tooltip_details(self) -> None:
@@ -423,6 +633,48 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
             "Validated database version 10071800 with 1,000 tables.",
         )
 
+
+    def test_missing_master_db_disables_metadata_actions_but_shows_install_guidance(self) -> None:
+        controls = [Mock(), Mock(), Mock()]
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app._metadata_db_controls = controls
+        app.metadata_db_notice_label = Mock()
+        app.metadata_db_notice_var = FakeValue("")
+        app.metadata_category_combo = Mock()
+        app.metadata_query_entry = Mock()
+        app.metadata_unit_combo = Mock()
+        app.metadata_unit_var = FakeValue("Unit")
+        app.metadata_count_var = FakeValue("")
+        app.metadata_detail_text = Mock()
+
+        KyoukaAssetExplorerApp._set_metadata_availability(app, False)
+
+        for control in controls:
+            control.configure.assert_called_with(state="disabled")
+        app.metadata_category_combo.configure.assert_called_with(state="disabled")
+        app.metadata_query_entry.configure.assert_called_with(state="disabled")
+        app.metadata_unit_combo.configure.assert_called_with(state="disabled", values=())
+        app.metadata_db_notice_label.grid.assert_called_once()
+        self.assertIn("Master DB is not installed", app.metadata_db_notice_var.get())
+        self.assertIn("indicator in the header", app.metadata_db_notice_var.get())
+        self.assertIn("local Unity tools remain available", app.metadata_db_notice_var.get())
+
+    def test_installed_master_db_hides_missing_notice_and_reenables_metadata(self) -> None:
+        controls = [Mock(), Mock()]
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app._metadata_db_controls = controls
+        app.metadata_db_notice_label = Mock()
+        app.metadata_db_notice_var = FakeValue("")
+        app.metadata_category_combo = Mock()
+        app.metadata_query_entry = Mock()
+
+        KyoukaAssetExplorerApp._set_metadata_availability(app, True)
+
+        for control in controls:
+            control.configure.assert_called_with(state="normal")
+        app.metadata_category_combo.configure.assert_called_with(state="readonly")
+        app.metadata_query_entry.configure.assert_called_with(state="normal")
+        app.metadata_db_notice_label.grid_remove.assert_called_once()
 
     def test_metadata_category_only_shows_skill_level_for_unit_skills(self) -> None:
         app = object.__new__(KyoukaAssetExplorerApp)
@@ -460,6 +712,7 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         app = object.__new__(KyoukaAssetExplorerApp)
         app.metadata_query_var = FakeValue("")
         app.metadata_category_var = FakeValue("Homescreen dialogue")
+        app._require_master_db = Mock(return_value=True)
         app._run_in_background = Mock()
 
         with patch("src.gui.messagebox.askyesno", return_value=True) as ask:
@@ -473,6 +726,7 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         app = object.__new__(KyoukaAssetExplorerApp)
         app.metadata_query_var = FakeValue("")
         app.metadata_category_var = FakeValue("All metadata categories")
+        app._require_master_db = Mock(return_value=True)
         app._run_in_background = Mock()
 
         with patch("src.gui.messagebox.askyesno", return_value=False) as ask:
@@ -485,6 +739,7 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         app = object.__new__(KyoukaAssetExplorerApp)
         app.metadata_query_var = FakeValue("")
         app.metadata_category_var = FakeValue("Specific Unit (ID)")
+        app._require_master_db = Mock(return_value=True)
         app.metadata_unit_var = FakeValue("ヒヨリ / Hiyori  [100101]")
         app._metadata_units_by_label = {"ヒヨリ / Hiyori  [100101]": 100101}
         app._metadata_units_loading = False
@@ -526,7 +781,7 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         app.btn_metadata_queue = Mock()
         app.btn_clear_metadata_queue = Mock()
         app.notebook = Mock()
-        app.download_sections = Mock()
+        app.download_tab = object()
         app.stage_var = FakeValue("")
         app._append_log = Mock()
 
@@ -540,8 +795,7 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
             {item.path for item in app._metadata_download_queue},
             {"a/same.unity3d", "b/same.unity3d"},
         )
-        app.notebook.select.assert_called_once_with(0)
-        app.download_sections.select.assert_called_once_with(0)
+        app.notebook.select.assert_called_once_with(app.download_tab)
         app.btn_metadata_queue.configure.assert_called_with(
             text="Download Metadata (2)", state="normal"
         )
