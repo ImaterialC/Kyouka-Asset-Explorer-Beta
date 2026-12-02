@@ -255,7 +255,7 @@ The prior audit published maintainer comments on PR #39 and #40. Those were issu
 | PR | Current head | State | Exact-head CI status |
 |---|---|---|---|
 | #39 | 96f91babfcaebf1e86e7c5faaa00c0f521cf8cca | Draft/open | Earlier code head de3d3c8 passed Ubuntu + Windows; latest documentation commits have no new exact-head run |
-| #40 | 04c9d2ff42c37381d7ae2a7af2fce2ea7e9e14db | Draft/open, stacked on #39 | Earlier code head d31fcfd passed Ubuntu + Windows; version-cache and documentation commits need fresh CI |
+| #40 | Live PR branch head (see GitHub) | Draft/open, stacked on #39 | Earlier code head d31fcfd passed Ubuntu + Windows; version-cache, documentation, and stack-sync commits need fresh exact-head CI |
 | #41 | 12dfe261f9c3b2f8bb198e9540f62aa02ebde317 | Draft/open | Passed Ubuntu + Windows |
 | #42 | d42e6b22478054091747319f177687f4a7c764bb | Draft/open | Earlier head a4869d6 passed Ubuntu + Windows; provenance and corrupt-queue commits need fresh CI |
 | #43 | 565c6ff38221ae965ddd512c5f6d13c66c86385f | Draft/open | Passed Ubuntu + Windows |
@@ -306,9 +306,10 @@ Treat earlier successful runs as evidence only for the exact commit they tested.
 #### PR #40
 - Added validated versions.json loading: only a JSON object of positive integer versions is accepted; null/list roots and invalid values are ignored.
 - Added lock-protected merge and atomic replacement to avoid partial writes and cross-host lost updates.
+- Atomic temp-file naming uses the imported threading get_ident function (verified in the latest branch).
 - Added regression tests for malformed cache roots/values.
 - Corrected README/LEDGER baseline to state PR #38 is merged and main is 1.0.19.
-- Current head is 04c9d2f; it needs fresh exact-head CI. Its base PR #39 branch is currently two documentation commits ahead; synchronize the stack before merge.
+- Current branch head is the live PR head; it needs fresh exact-head CI. The branch is now synchronized with the latest PR #39 head (compare: ahead 22, behind 0). After #39 merges, retarget #40 to main and recheck the diff.
 
 #### PR #42
 - Failed AssetBundle records now retain manifest_name and truth_version in addition to content_md5 and the CDN pool token.
@@ -316,6 +317,12 @@ Treat earlier successful runs as evidence only for the exact commit they tested.
 - Corrupt or non-list failed_tasks.json now raises a recovery error rather than being treated as empty and overwritten.
 - Tests cover download-failure metadata, retry restoration, and byte-for-byte preservation of malformed queues.
 - Current head is d42e6b2; it needs fresh exact-head CI.
+
+#### PR #47
+- In addition to image-format normalization, malformed config JSON roots and individual field types are now sanitized independently.
+- Invalid string paths, boolean flags, integer worker/time settings, and pinned versions fall back per field instead of crashing startup or discarding unrelated valid preferences.
+- Direct output/tool path resolvers tolerate non-string values.
+- Current head fee8db3 needs fresh exact-head Ubuntu and Windows CI; the earlier successful run was for the pre-hardening head.
 
 ### Findings verified but not yet fixed or fully closed
 
@@ -342,7 +349,7 @@ Treat earlier successful runs as evidence only for the exact commit they tested.
 
 ### Integration and merge gates
 
-- PR #40 is stacked on PR #39. Recheck and synchronize the base after every PR #39 update.
+- PR #40 is stacked on PR #39 and has been synchronized with PR #39 head 96f91babfcaebf1e86e7c5faaa00c0f521cf8cca (ahead 22, behind 0 at the time of verification). After #39 merges, retarget #40 to main and recheck the diff; any new #39 commit requires another sync.
 - PR #41–#49 were independently based on the old main commit. Some overlap in files/tests (notably #40/#42 dataminer, #39/#43 GUI, #40/#47 BundleFile, #44/#49 DB updater). Rebase and rerun tests after each integration; do not assume they can be merged in any order without conflicts.
 - PR #41 and #43 both append a similarly numbered LEDGER section from the same base. Resolve/renumber the ledger during integration rather than accepting duplicate section numbers.
 - No PR #39–#53 has been merged by this audit.
