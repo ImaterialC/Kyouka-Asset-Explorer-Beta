@@ -222,7 +222,7 @@ class ManifestDeltaTests(unittest.TestCase):
                 connection.execute(
                     "CREATE TABLE unit_data (unit_id INTEGER PRIMARY KEY, prefab_id INTEGER, unit_name TEXT)"
                 )
-                connection.execute("INSERT INTO unit_data VALUES (100, 1000, 'ユニット')")
+                connection.execute("INSERT INTO unit_data VALUES (100, 1000, 'Unit')")
                 connection.commit()
             finally:
                 connection.close()
