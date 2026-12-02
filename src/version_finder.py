@@ -140,12 +140,16 @@ def get_latest_version(
     if cached_version is not None:
         default_version = cached_version
 
+    # Only persist a value if it came from an authoritative fallback endpoint,
+    # a previously verified cache entry, or a successful CDN manifest probe.
+    cache_verified = cached_version is not None
     version: int | None = None
     try:
         fallback_ver = find_version_fallback(host)
         if fallback_ver > default_version:
             default_version = fallback_ver
         version = fallback_ver
+        cache_verified = True
     except Exception:
         pass
 
@@ -153,6 +157,8 @@ def get_latest_version(
         probed = find_version(host, default_version, cancel_event=cancel_event)
         if version is None or probed >= version:
             version = probed
+        if probed > default_version:
+            cache_verified = True
     except Exception as exc:
         if version is None:
             if cached_version is not None:
@@ -165,6 +171,12 @@ def get_latest_version(
             version = find_version_fallback(host)
 
     assert version is not None
+    if not cache_verified:
+        _log(
+            "warn",
+            f"Unable to verify a newer TruthVersion for {host.value}; using built-in default {version} without caching it.",
+        )
+        return version
     # Merge under the lock so concurrent host probes do not discard each
     # other's cache entries, and replace atomically so interruption cannot
     # leave a partially written versions.json.
