@@ -58,6 +58,9 @@ def _normalize_preset(raw: Any) -> dict[str, Any] | None:
         "desc": str(raw.get("desc", "") or "User-saved download filter and conversion recipe."),
         "cdn": str(raw.get("cdn", "") or "custom"),
         "preset_type": "custom",
+        "preset_kind": str(raw.get("preset_kind", "download") or "download"),
+        "delta_scope": str(raw.get("delta_scope", "all") or "all"),
+        "delta_include_media": bool(raw.get("delta_include_media", False)),
         "manifest_filter": str(raw.get("manifest_filter", "") or ""),
         "assetbundle_filter": str(raw.get("assetbundle_filter", "") or ""),
         "file_filter": str(raw.get("file_filter", "") or ""),
@@ -77,6 +80,10 @@ def _normalize_preset(raw: Any) -> dict[str, Any] | None:
     }
     if result["download_mode"] not in {mode.value for mode in DownloadMode}:
         result["download_mode"] = DownloadMode.SKIP.value
+    if result["preset_kind"] not in {"download", "delta"}:
+        result["preset_kind"] = "download"
+    if result["delta_scope"] not in {"all", "event", "unit"}:
+        result["delta_scope"] = "all"
     try:
         _validate_filters(result)
     except (ValueError, re.error):
