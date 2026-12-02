@@ -183,7 +183,7 @@ class DownloadChecksumTests(unittest.TestCase):
 
     def test_md5_mismatch_preserves_existing_destination_and_removes_partial_file(self) -> None:
         expected_payload = b"right bytes"
-        wrong_payload = b"wrng bytes"
+        wrong_payload = b"wrong bytes"
         self.assertEqual(len(expected_payload), len(wrong_payload))
         with tempfile.TemporaryDirectory() as temp_dir:
             destination = Path(temp_dir) / "asset.bin"
