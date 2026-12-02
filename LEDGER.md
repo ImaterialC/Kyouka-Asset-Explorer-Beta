@@ -891,7 +891,7 @@ This is a research hand-off, not a newly implemented application capability. Det
 
 ## 22. Direct JP TruthVersion 10071800 target-table content matches
 
-The repository `esterTion/redive_master_db_diff` commit `3253b6b85f1cbccc61602fba174b51f1c05b7c3f` is labelled TruthVersion `10071800` and contains 947 hashed per-table SQL exports alongside the current manifest snapshots. Five table exports were inspected; each contains a `CREATE TABLE` statement plus `INSERT INTO` records. Their insert counts match the corresponding sample `master(2).db` row counts, and sampled complete records match exactly:
+The repository `esterTion/redive_master_db_diff` commit `3253b6b85f1cbccc61602fba174b51f1c05b7c3f` is labelled TruthVersion `10071800` and contains 2,024 hashed per-table SQL exports alongside the current manifest snapshots (verified through the complete non-truncated recursive Git tree; 2,083 total files). Five table exports were inspected; each contains a `CREATE TABLE` statement plus `INSERT INTO` records. Their insert counts match the corresponding sample `master(2).db` row counts, and sampled complete records match exactly:
 
 | Semantic table (identified by record/schema match) | SQL export | Insert rows | Columns | Exact matching sample |
 | :--- | :--- | ---: | ---: | :--- |
