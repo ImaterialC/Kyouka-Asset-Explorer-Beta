@@ -118,6 +118,7 @@ class BundleFileLazyReadTests(unittest.TestCase):
             self.assertEqual(obj.read_calls, 1)
 
 
+class AssetBundleLazyLoadTests(unittest.TestCase):
     def test_assetbundle_wrapper_creation_does_not_parse_every_object(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             bundle_path = Path(temp_dir) / "a" / "assetbundle" / "mixed.unity3d"
@@ -170,7 +171,7 @@ class BundleFileLazyReadTests(unittest.TestCase):
             self.assertEqual(len(messages), 1)
             self.assertEqual(messages[0][0], "warn")
             self.assertIn("broken serialized payload", messages[0][1])
-            self.assertFalse((bundle_path.parent / "broken_texture.png").exists())
+            self.assertFalse((bundle_path.parent.parent / "broken_texture.png").exists())
 
 class BundleContentIndexTests(unittest.TestCase):
     def test_content_profiles_match_only_the_requested_object_families(self) -> None:
