@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer
 
-**Version 1.0.16** · A Windows/Linux/macOS desktop and command-line toolkit for discovering, downloading, inspecting, extracting, and converting Princess Connect! Re:Dive assets.
+**Version 1.0.17** · A Windows/Linux/macOS desktop and command-line toolkit for discovering, downloading, inspecting, extracting, and converting Princess Connect! Re:Dive assets.
 
 Kyouka connects live CDN manifests, a deobfuscated Master DB, and local Unity AssetBundle inspection in one workflow. Its goal is to make game assets and their source metadata easier to find, understand, archive, translate, and reverse-engineer.
 
@@ -22,6 +22,17 @@ Manual launch:
 
 Raw downloads remain available when UnityPy is absent. Reading or extracting Unity AssetBundles requires UnityPy. Audio/video conversion also requires the relevant external converters.
 
+## Validate a local sample
+
+Use the read-only Parser Validation Lab to record sample identity, optionally check manifest size/content MD5, and inspect Unity files in bounded stages:
+
+```bash
+python kyouka_asset_explorer.py --validate-sample path/to/sample.unity3d
+python kyouka_asset_explorer.py --validate-sample path/to/sample.unity3d --expected-size 123456 --expected-md5 0123456789abcdef0123456789abcdef --report-json reports/sample.json
+```
+
+The MD5 argument is the full manifest content digest (field 2), not the CDN pool URL token (field 3). The tool records byte size, MD5, SHA-256, application/UnityPy versions, Unity object counts, supported payload-read results, and bounded Japanese text samples. It never modifies or downloads the input sample. CDB and signature-companion files are identified but remain unsupported; no decryption, signature, or rebuild capability is implied. UnityPy's public load path does not expose block decompression as a separate diagnostic stage, so the report states that boundary explicitly.
+
 ## What it does
 
 - **CDN discovery:** detects or pins a TruthVersion, loads asset/audio/video manifests, searches entries, and previews the exact files that match.
@@ -29,6 +40,7 @@ Raw downloads remain available when UnityPy is absent. Reading or extracting Uni
 - **Instant target shortcuts:** Delta Update is the first shortcut and compares CDN manifest additions/hash/size changes with Master DB record changes. Filter the pending set to All, Event-linked, or Unit-linked; optional audio/video raw downloads can be included. The first run may establish a baseline instead of claiming unknown files are new. Other Quick Target Presets verify live matches and preview exact targets before confirmation. User-saved presets record and replay complete download recipes or Delta scope choices.
 - **Content-aware Unity selection:** distinguishes bundle containers from the objects inside them. Profiles can select text/story, images, Spine, or other supported content; object filters do not reduce the number of .unity3d files downloaded.
 - **Local extraction/conversion:** inspects and extracts Unity TextAssets, readable TypeTrees, images, and Spine-related assets; audio/video conversion is optional.
+- **Parser Validation Lab:** runs read-only, bounded local-sample diagnostics from the CLI, records manifest integrity and sample hashes, tracks UnityPy stages/object types, and exports a JSON report. CDB remains explicitly unsupported pending a verified reader.
 - **Master DB Explorer:** searches schema-aware metadata, discovers Japanese-bearing columns, browses stories/comments/skills/monsters, and exports translation-ready records with source provenance.
 - **Unit browser:** loads Unit names and IDs from the active Master DB, then browses records linked to a selected Unit. Its choices are rebuilt after a Master DB update; IDs are not hard-coded.
 - **Unity inventory:** indexes local bundles, Unity object names, containers, Path IDs, script metadata, and Japanese text fields in a separate SQLite inventory.
