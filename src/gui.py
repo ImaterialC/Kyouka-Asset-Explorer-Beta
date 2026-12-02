@@ -39,6 +39,7 @@ from .config import (
     RuntimeSettings,
     available_cpu_count,
     SETTINGS_PATH,
+    normalize_image_format,
 )
 from .dataminer import (
     DatamineCallbacks,
@@ -5356,11 +5357,7 @@ class KyoukaAssetExplorerApp:
                 raise ValueError("TruthVersion must be a number or 'auto'.")
 
             mode = DownloadMode(self.set_mode.get()).value
-            image_format = self.set_img_fmt.get().strip() or ".png"
-            if not image_format.startswith("."):
-                image_format = "." + image_format
-            if image_format not in {".png", ".webp", ".jpg"}:
-                raise ValueError("Image format must be .png, .webp, or .jpg.")
+            image_format = normalize_image_format(self.set_img_fmt.get().strip() or ".png")
 
             selected_source = (
                 "custom" if self.set_master_db_source.get() == "Custom URL" else "robo_ninon"

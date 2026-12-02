@@ -45,6 +45,19 @@ APP_ROOT = Path(__file__).resolve().parents[1]
 SETTINGS_PATH = APP_ROOT / "kyouka_config.json"
 LEGACY_SETTINGS_PATH = APP_ROOT / "pae_config.json"
 
+SUPPORTED_IMAGE_FORMATS = frozenset({".png", ".webp", ".jpg"})
+
+
+def normalize_image_format(value: object) -> str:
+    """Normalize a supported image extension without accepting path components."""
+    normalized = str(value or ".png").strip().casefold()
+    if not normalized.startswith("."):
+        normalized = "." + normalized
+    if normalized not in SUPPORTED_IMAGE_FORMATS:
+        choices = ", ".join(sorted(SUPPORTED_IMAGE_FORMATS))
+        raise ValueError(f"Image format must be one of: {choices}.")
+    return normalized
+
 # Download threads are I/O-bound. Unity parsing/conversion uses separate
 # processes and is more memory intensive, so its process ceiling stays lower.
 MAX_DOWNLOAD_WORKERS = 12
@@ -303,8 +316,7 @@ class RuntimeSettings:
     def save(self, path: Path | None = None) -> None:
         """Atomically save settings to the stable application config location."""
         target = Path(path) if path is not None else SETTINGS_PATH
-        if self.image_format and not self.image_format.startswith("."):
-            self.image_format = "." + self.image_format
+        self.image_format = normalize_image_format(self.image_format)
         target.parent.mkdir(parents=True, exist_ok=True)
         temporary = target.with_name(target.name + ".tmp")
         try:
@@ -362,8 +374,11 @@ class RuntimeSettings:
             if not isinstance(settings.master_db_custom_url, str):
                 settings.master_db_custom_url = ""
             settings.converter_timeout = max(10, int(settings.converter_timeout))
-            if settings.image_format and not settings.image_format.startswith("."):
-                settings.image_format = "." + settings.image_format
+            try:
+                settings.image_format = normalize_image_format(settings.image_format)
+            except ValueError:
+                # A bad legacy field must not reset unrelated user preferences.
+                settings.image_format = ".png"
             return settings
         except (OSError, json.JSONDecodeError, TypeError, ValueError):
             return cls()

@@ -1043,3 +1043,31 @@ The former GUI kept a large Activity/Log dock beneath the main notebook. Its tex
 - Tests now cover original-path root filtering, path normalization, wildcard behavior, fail-closed unknown paths, preset path restriction, all-target filter reset, and GUI filter-state validation. The actual CI result for the current head must be checked before considering this change verified.
 - Windows visual acceptance is required at normal, narrow, and maximized sizes. Confirm header alignment, compact Open Folder height, adaptive scrollbar show/hide, preset readability, and that Download Options are not clipped.
 - Application 1.0.19 exists on this PR branch only; `main` remains 1.0.17 until an explicit merge.
+
+## 31. Unity image-format path-component validation (PR #47 candidate; not merged)
+
+### Confirmed defect
+
+- `BundleFile.name` appends `_image_format` directly to an asset name; `BundleFile.path` then uses that string as a local output path.
+- GUI Settings had an allowlist, but the CLI only prepended a dot and accepted arbitrary values. `RuntimeSettings.load()` and `save()` likewise only normalized the leading dot. A malformed config/CLI/API value such as `.png/../../../outside` could therefore contribute path components instead of a file extension.
+- Settings UI validation was not a sufficient boundary because config and CLI/API paths bypassed it.
+
+### Correction in this candidate
+
+- Define a shared canonical allowlist: `.png`, `.webp`, and `.jpg`.
+- Add `normalize_image_format()` and use it when loading/saving settings, in the interactive CLI, in GUI Settings, and again at the final `BundleFile.extention` boundary.
+- When a legacy config contains an unsupported value, default only the image format to `.png` and preserve unrelated valid settings. Saving a directly constructed invalid settings object fails explicitly.
+- The BundleFile final check prevents path components from reaching output naming even when a caller bypasses Settings validation.
+
+### Regression coverage
+
+- Invalid saved config falls back only the image format while preserving worker count and output directory.
+- Saving an unsupported image format raises before writing a config file.
+- Supported formats normalize correctly; traversal and unsupported suffixes are rejected.
+
+### Validation boundary
+
+- Candidate branch: `fix/image-format-path-validation`; base: `main`.
+- Run exact-head Ubuntu and Windows CI before merge. Manual GUI/CLI image conversion with PNG, WebP, and JPG remains required.
+- No application version bump, merge, or release is included.
+
