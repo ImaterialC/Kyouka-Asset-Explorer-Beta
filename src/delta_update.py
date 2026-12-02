@@ -236,11 +236,11 @@ def build_manifest_targets(manifests: Iterable[Any]) -> list[ManifestTarget]:
             size = max(0, int(getattr(item, "size", 0) or 0))
             item_path = getattr(item, "path", "")
             local_path = _relative_path(item_path, base_dir) if item_path else ""
-            if kind == "asset_bundle":
-                cdn_path = str(getattr(item, "raw_path", "") or getattr(item, "_path", ""))
-            else:
+            raw_path = getattr(item, "raw_path", None)
+            if raw_path is None or not str(raw_path).strip():
+                # Compatibility fallback for older or synthetic file objects.
                 raw_path = getattr(item, "_path", "")
-                cdn_path = Path(raw_path).as_posix() if raw_path else local_path
+            cdn_path = Path(raw_path).as_posix() if raw_path else local_path
             if not asset_name or not cdn_path:
                 continue
             target = ManifestTarget(
