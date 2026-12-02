@@ -1269,7 +1269,7 @@ The audit intentionally does not equate “not a direct entry point” with dead
 ### Changes in this candidate
 
 - Persist content_md5, manifest_name, and truth_version for AssetBundle failures; non-AssetBundle record shapes remain compatible.
-- Include manifest name and TruthVersion in failed-record identity so distinct source snapshots are not collapsed into one retry record.
+- Include expected content MD5, manifest name, and TruthVersion in failed-record identity so distinct content/source snapshots are not collapsed into one retry record.
 - Restore all three provenance/integrity fields when reconstructing AssetBundles for download retry, conversion retry, and missing-raw-file recovery.
 - Treat unreadable JSON, non-list roots, and non-object list entries as a recovery error. Preserve original bytes and refuse to overwrite a malformed queue; explicit user clear remains a separate operation.
 - Keep the failure queue lock and existing atomic temporary-file replacement path.
