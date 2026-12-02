@@ -24,7 +24,7 @@
   - #53 `6741974d0ea80956fff8507e2024b492b58de585`
   - #54 `bf1dfba82bc961ab239039edd7e46e231b45ef96`
 - PR #55: `fix/lazy-unity-object-metadata`, base PR #40 head `8c49083b31ae1d270cf98d3f64895bbbbb4d80ed`; Draft, no version reserved. The lazy-path safety test correction is commit `0e3ea6633212f8b3f9e1b57ca84baef6aa88b3cc`; the code/test state subsequently passed Ubuntu and Windows CI. Re-query live head before promotion; it inherits PR #40's candidate source version.
-- PR #57: `fix/windows-output-path-safety`, base PR #55 branch head `0fd940f7fb5dcd16bbc28ae8d58604a5a11cc695`; Draft, no version reserved. It rejects Windows-invalid and reserved-device path components in the shared output resolver.
+- PR #57: `fix/windows-output-path-safety`, base PR #55 branch head `0fd940f7fb5dcd16bbc28ae8d58604a5a11cc695`; Draft, no version reserved. It rejects Windows-invalid and reserved-device path components both in the shared resolver and for Unity object fallback filenames without container metadata.
 
 ### PR #55 CI failure and correction
 
@@ -46,11 +46,12 @@
 ### PR #57 — Reject Windows-invalid output path components
 
 - PR: https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/57
-- Branch `fix/windows-output-path-safety`, current code/test head before this handoff update `717bdc7b366fcd24c1441f7147e66ec3ed2d8103`; base PR #55 branch `fix/lazy-unity-object-metadata`, head `0fd940f7fb5dcd16bbc28ae8d58604a5a11cc695`. Draft; mergeability needs rechecking after the handoff commit.
-- The shared resolver previously checked containment but did not reject Win32 reserved device basenames, ADS colons, invalid filename characters/control characters, or trailing dot/space components. It also stripped the entire input path, potentially changing a distinct raw name instead of rejecting it.
-- The candidate validates every path component; rejects reserved device stems (including COM/LPT 1–9 and superscript ¹/²/³ plus CONIN$/CONOUT$), trailing ASCII space/period, Windows-invalid characters, and ADS syntax; and preserves safe names without rewriting.
-- Tests cover reserved names in file and directory positions, extensions/superscript variants, invalid characters/control chars, ADS, trailing dot/space, and safe near-matches/hidden files. Existing containment and local-override tests remain.
-- The branch is intentionally stacked on PR #55. No exact-head Actions run has been checked yet for this candidate; the push workflow should validate it on Ubuntu and Windows. Keep Draft until exact-head CI and representative GUI/CLI checks pass.
+- Branch `fix/windows-output-path-safety`, current code/test/ledger head `e976bda099bce153404705f4609503c792fb5f9a`; base PR #55 branch `fix/lazy-unity-object-metadata`, head `0fd940f7fb5dcd16bbc28ae8d58604a5a11cc695`. Draft and mergeable at last check.
+- The shared path resolver now validates every Windows path component and rejects reserved device names (including extensions and superscript COM/LPT variants), trailing ASCII dot/space, invalid Windows filename/control characters, and ADS colons. It no longer strips the entire path string.
+- A follow-up code review found that `BundleFile.path` had a no-container fallback which bypassed the shared resolver. This PR also adds `validate_output_path_component()` and checks the fallback filename without changing its established parent path; explicitly selected local inputs remain unaffected.
+- Tests cover unsafe/safe components plus both branches of Unity output naming: a no-container `CON` asset is rejected and an ordinary name retains its expected output path.
+- CI for the previous pre-fallback code/test state (head `717bdc7`) had started as run [#46954378931](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46954378931); that run does **not** validate the later fallback change. Exact-head CI for `e976bda` must pass Ubuntu and Windows before considering the code validated.
+- Keep Draft until exact-head CI and representative GUI/CLI checks pass. PR #57 is stacked on #55 and must be synchronized after #55 merges. No patch version is reserved.
 
 ### Patch-version policy
 
