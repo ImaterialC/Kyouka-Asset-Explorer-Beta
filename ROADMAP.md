@@ -4,6 +4,12 @@
 
 A JP implementation committed on 2026-11-29 also uses Coneshell V3 to decrypt `masterdata_master_0003.cdb`, and decompiled JP game code routes the same resource name to `manifest/master.mdb`. This strongly supports the CDB → Master DB path. **The raw 10071800 CDB bytes have not yet been acquired/decrypted in this environment**, so the direct binary provenance from CDB to the published SQL exports has not been independently reproduced. No CDB writer/repack/signature-generation path is proven.
 
+### Reader-only implementation boundary
+
+An independent JP tool source, `esterTion/unity-texture-toolkit/redive/Coneshell_call/main.cpp`, implements only `-cdb <input> <output>`. It loads an external Cygames `coneshell.dll`, invokes `OpenCustomVFS`, and writes the plaintext MDB payload. It declares a `Pack` function pointer but does not call it in the CDB path; there is no CDB output/repack/signature path in the inspected code. The wrapper source is MIT-licensed, but that does not license the proprietary DLL. See `RESEARCH_NOTES.md` Section 7 for the line-by-line findings.
+
+Consequently, Priority 0 can validate a reader and the identity/schema of current Master Data, but **reader success is not asset-swap readiness**. Priority 1 must independently prove a writer and signature-compatible round trip before any text replacement is implemented.
+
 ### Tasks
 
 1. Re-resolve the live TruthVersion before each new research snapshot. The current recorded snapshot is `10071800`; it is not a permanent constant.
@@ -13,9 +19,9 @@ A JP implementation committed on 2026-11-29 also uses Coneshell V3 to decrypt `m
    Also preserve and inspect the 256-byte `masterdata_master_0004.cdb.sig` companion (content MD5 `3b049863334904e9cc6bfe7998eb768b`, pool token `30abb23d2457dca9`); do not infer its role from its extension.
    **Important:** Kyouka currently stores the pool token but discards field-2 content MD5 and verifies expected size only. Independently verify both actual byte size and full content MD5.
 3. The prior download attempt from this execution environment failed at DNS resolution. Repeat from a network environment with access to the JP CDN. A network error is not a file failure.
-4. For `0003`, test the recent JP V3 reader path documented in `RESEARCH_NOTES.md` using the exact current manifest bytes. The 2026-11-29 PCRCalculator source uses `ConeshellV3.FromTally(...).DecryptVfs()`; use this as evidence, not as code to copy (that repository has a custom noncommercial/source-sharing license).
-5. Inspect `0004` independently. The inspected recent JP implementation does not reference it, so do not assume it is another V3-decryptable master DB until its header and structure are checked. Never confuse filename suffix `0004` with Coneshell protocol V4.
-6. Decode each current CDB and establish whether the output is standard SQLite. Record actual input SHA-256, size, manifest identity, header fields, exact tool/commit version, VFS version, AES-GCM authentication result, publisher-signature verification result, SQLite `quick_check`, tables, and columns. Distinguish "decrypted with signature verification skipped" from "signature fully verified".
+4. For `0003`, test the recent JP V3 reader paths documented in `RESEARCH_NOTES.md` using the exact current manifest bytes. PCRCalculator uses `ConeshellV3.FromTally(...).DecryptVfs()`; the separate `Coneshell_call` wrapper calls `OpenCustomVFS()` and extracts the MDB payload. These are reader paths only. Respect each repository's license and do not bundle proprietary Cygames DLLs.
+5. Inspect `0004` independently. Neither inspected JP reader implementation references it, so do not assume it is another V3-decryptable master DB until its header and structure are checked. Never confuse filename suffix `0004` with Coneshell protocol V4.
+6. Decode each current CDB and establish whether the output is standard SQLite. Record actual input SHA-256, size, manifest identity, header fields, exact tool/commit version, VFS version, AES-GCM authentication result, publisher-signature verification result, SQLite `quick_check`, tables, and columns. Clearly distinguish extraction using a reader that bypasses or omits publisher signature verification from full publisher-signature validation. Distinguish "decrypted with signature verification skipped" from "signature fully verified".
 7. Compare extracted CDB SQLite tables against the five 10071800 SQL exports in `RESEARCH_NOTES.md` and against the supplied `master(2).db`. Verify whether the SQL dumps are exact exports of the decrypted CDB. Do not infer full-table equality from matching row counts and one exact record.
 8. Determine whether `enemy_comment_override` appears as a distinct current-version table/export; its supplied-sample rows are not yet mapped in the 10071800 SQL snapshot.
 9. Test `consttext_consttext.unity3d` independently with UnityPy only to look for duplicated/secondary strings; it is not needed to establish the already-confirmed Master Data rows.
