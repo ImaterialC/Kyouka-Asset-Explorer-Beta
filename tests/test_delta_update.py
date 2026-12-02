@@ -97,14 +97,16 @@ class ManifestDeltaTests(unittest.TestCase):
             payload = json.loads(destination.read_text(encoding="utf-8"))
             texts = {entry["source_text"] for entry in payload["entries"]}
             self.assertEqual(texts, {"新しいユニット", "新しいイベント"})
+            self.assertEqual(payload["new_entries_this_scan"], 2)
             self.assertEqual(payload["entry_count"], 2)
 
-            # Re-exporting another changed row must append without duplicating stable IDs.
+            # Re-exporting the same changed rows must not report or write duplicates.
             new_count, _ = export_changed_master_translation_entries(
                 new_db, changed, destination
             )
             payload = json.loads(destination.read_text(encoding="utf-8"))
-            self.assertEqual(new_count, 2)
+            self.assertEqual(new_count, 0)
+            self.assertEqual(payload["new_entries_this_scan"], 0)
             self.assertEqual(payload["entry_count"], 2)
 
     def test_size_change_is_a_delta_even_when_hash_is_unchanged(self) -> None:
