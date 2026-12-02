@@ -574,6 +574,10 @@ def export_changed_master_translation_entries(
             for key, value in old_item.items():
                 if key not in item and key not in {"previous_source_text", "translation_review_required"}:
                     refreshed[key] = value
+            # The exporter emits an empty translation field by default. Never let
+            # that placeholder erase text already entered by the user/translator.
+            if old_item.get("translation") not in (None, ""):
+                refreshed["translation"] = old_item["translation"]
             if old_source != new_source:
                 refreshed["previous_source_text"] = old_source
                 refreshed["translation_review_required"] = True
