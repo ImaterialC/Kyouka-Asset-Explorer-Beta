@@ -17,7 +17,7 @@
   - #46 `5502b9e06d780637f3e777718c129d02d5ef920b`
   - #47 `a2912deec3b5460f40c5700a8ff6bb43754299a0`
   - #48 `c2c7ec27b5d418446ba9f1c14688ab9012373efb`
-  - #49 `e7840b97ef471e37371075b2f1cc59cc513abedf`
+  - #49 `6f32318e6c53347ceea9a5b122b615820b3b7f2f`
   - #50 `674aba47a9fe66759268f0d72e632e7dbd7773f0`
   - #51 `2814666fe8c3e44deaa6f0bc7c00edde2cb3300c`
   - #52 `fb4fe30e314d73ef4c2113fba6095468fbd9264d`
@@ -53,15 +53,18 @@
 - Exact code/test head [#1931635](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/commit/1931635e68a8f7ea082d27817c1ba840450bab32) passed push and pull_request workflow [#46954803879](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46954803879) on Ubuntu and Windows; both platforms ran 318 tests, including the fallback-name tests. Subsequent commits in this branch only record the already-passing CI result in LEDGER/handoff; no production code or tests changed.
 - Keep Draft until exact-head CI and representative GUI/CLI checks pass. PR #57 is stacked on #55 and must be synchronized after #55 merges. No patch version is reserved.
 
-### PR #49 — HTTPS redirect destination policy: residual SSRF assessment
+### PR #49 — HTTPS redirect policy and declared-size Master DB streaming
 
-- PR #49 branch `fix/master-db-https-redirects`, head `e7840b97ef471e37371075b2f1cc59cc513abedf`; based on main, Draft/open at inspection.
-- Current implementation requires HTTPS, a hostname, and no URL userinfo. `_HTTPSOnlyRedirectHandler` rejects HTTP downgrade redirects but accepts arbitrary HTTPS hostnames and ports. It does not resolve or classify IP addresses.
-- Consequence: a hostile or compromised selected provider can return a redirect to a private/loopback HTTPS target. The updater then performs a HEAD request and may later perform a GET request to that destination using the user's network access. This is a blind SSRF-like reachability issue, not demonstrated data exfiltration; the updater does not attach authorization headers or cookies.
-- Custom Master DB URLs are explicitly user-configured, so private endpoints may be intentional. The remaining exposure primarily concerns a malicious/compromised custom endpoint or a compromised default provider/redirect.
-- A string blacklist for `localhost`, RFC1918 ranges, or IP literals would be incomplete. A hostname can resolve to a private address and DNS can change between a check and the actual connection. OWASP recommends validating every redirect destination and connecting to the exact validated IP while retaining the original hostname for Host/TLS verification: https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html
-- Do not claim this issue is fixed by the HTTPS-only handler. A complete implementation needs a transport capable of IP pinning, per-hop DNS/IP policy, redirect hop limits, and an explicit policy for user-selected private/custom providers. If the current standard-library transport cannot implement this without proxy/TLS regressions, document it as a residual risk rather than shipping a bypassable partial blacklist.
-- No code change is included for PR #49 in this continuation. This assessment refines the existing residual finding; it is not a closure or merge approval.
+- PR: https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/49
+- Branch `fix/master-db-https-redirects`, latest head `6f32318e6c53347ceea9a5b122b615820b3b7f2f`, base `main`; Draft and mergeable at last check. The code change is commit `cd0b3ff498db310cea7ec9b99af2226db04bf8a0`, regression tests are `3cd9efd84e78ce1cbfdc0a58090e252dc8b45776`, and final branch commit `6f32318e` adds only `LEDGER.md) documentation.
+- HTTPS policy: validates direct and redirect URLs as HTTPS with a hostname and no URL userinfo; rejects HTTPS→HTTP downgrade while preserving cross-host HTTPS redirects for signed provider/CDN URLs.
+- Streaming size correction: `download_and_install()` previously wrote all response bytes, then compared the total to Content-Length. It now calculates the cumulative size before each write and aborts if the next chunk would exceed the declared size. Expected size comes from HEAD metadata when present, otherwise GET Content-Length. The existing end-of-stream short-download check remains.
+- Regression test covers both HEAD-declared and GET-only Content-Length. It verifies the original valid local master.db remains byte-for-byte unchanged, and no temporary download or backup file is left after an overrun.
+- Exact code/test push workflow [#46956343048](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46956343048) passed Ubuntu and Windows, 290 tests per OS. Latest head `6f32318e` is one docs-only commit after the tested code/test head; compare confirmed only `LEDGER.md` changed after `3cd9efd`.
+- Residual size risk: when neither HEAD nor GET supplies a positive declared size, the stream still has no absolute cap. Do not set an arbitrary cap; first establish a realistic legitimate database size envelope from actual provider snapshots.
+- Residual SSRF: HTTPS downgrade is blocked, but any HTTPS hostname/port is accepted, including loopback/private destinations and hostnames resolving internally. The updater sends only User-Agent (no auth/cookie credentials), so this is conditional blind SSRF/reachability if the selected custom provider or default provider redirect is malicious/compromised. User-selected private custom endpoints may be intentional.
+- Do not add a string hostname/IP blacklist: DNS rebinding can change the address between validation and connection. A complete fix requires per-hop destination validation and connecting to the exact vetted IP while preserving TLS SNI/hostname/certificate validation. See OWASP SSRF guidance: https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html
+- No SSRF destination-pinning change is included in PR #49. Keep Draft until exact-head CI, manual GUI/provider acceptance, and explicit policy for custom private endpoints are addressed. No patch version reserved.
 
 ### Patch-version policy
 
