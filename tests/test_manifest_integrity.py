@@ -114,7 +114,7 @@ class DownloaderContentMd5Tests(unittest.TestCase):
                         "https://cdn.invalid/asset",
                         destination,
                         expected_size=len(stale_payload),
-                        expected_md5=_md5(b"other same-size content"),
+                        expected_md5=_md5(b"same size, valid bytes"),
                         mode=DownloadMode.SKIP_ANY,
                     )
 
