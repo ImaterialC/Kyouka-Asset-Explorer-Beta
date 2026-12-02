@@ -1,0 +1,760 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import platform
+import re
+import sys
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Literal, Mapping
+from uuid import uuid4
+
+from . import __version__
+from .asset_bundle import _get_unitypy
+from .unity_text import (
+    decode_text_asset_payload,
+    extract_japanese_text_fields,
+    extract_text_asset_fields,
+    has_game_specific_typetree,
+    read_monoscript_metadata,
+)
+
+StageStatus = Literal["passed", "partial", "failed", "skipped", "unsupported"]
+SUPPORTED_UNITY_SUFFIXES = {".unity3d", ".asset"}
+UNSUPPORTED_KNOWN_SUFFIXES = {".cdb", ".sig"}
+SUPPORTED_OBJECT_TYPES = {
+    "TextAsset",
+    "Texture2D",
+    "Sprite",
+    "MonoBehaviour",
+    "ScriptableObject",
+}
+
+
+@dataclass
+class ParserLabStage:
+    name: str
+    status: StageStatus
+    message: str
+    metrics: dict[str, int | float | str | bool] = field(default_factory=dict)
+    errors: list[str] = field(default_factory=list)
+
+
+@dataclass
+class ParserLabReport:
+    input_path: str
+    input_name: str
+    extension: str
+    inspected_at_utc: str
+    operating_system: str
+    python_version: str
+    application_version: str
+    unitypy_version: str = ""
+    byte_size: int | None = None
+    actual_md5: str = ""
+    sha256: str = ""
+    expected_size: int | None = None
+    expected_md5: str = ""
+    format_candidate: str = "unknown"
+    outcome: str = "failed"
+    first_failed_stage: str = ""
+    first_blocked_stage: str = ""
+    serialized_file_count: int | None = None
+    object_count: int = 0
+    object_scan_truncated: bool = False
+    object_type_counts: dict[str, int] = field(default_factory=dict)
+    object_read_failures: int = 0
+    supported_payload_objects: int = 0
+    successfully_read_payload_objects: int = 0
+    unparsed_script_objects: int = 0
+    text_decode_failures: int = 0
+    japanese_text_field_count: int = 0
+    japanese_text_samples: list[dict[str, str | int]] = field(default_factory=list)
+    stages: list[ParserLabStage] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def _normalize_expected_md5(value: str | None) -> str:
+    digest = str(value or "").strip().casefold()
+    if digest and re.fullmatch(r"[0-9a-f]{32}", digest) is None:
+        raise ValueError("Expected manifest MD5 must be exactly 32 hexadecimal characters.")
+    return digest
+
+
+def _value(data: Any, key: str, default: Any = None) -> Any:
+    if isinstance(data, Mapping):
+        return data.get(key, default)
+    return getattr(data, key, default)
+
+
+def _bounded_error(value: object, limit: int = 500) -> str:
+    text = f"{type(value).__name__}: {value}"
+    return text[:limit]
+
+
+def _add_stage(
+    report: ParserLabReport,
+    name: str,
+    status: StageStatus,
+    message: str,
+    *,
+    metrics: dict[str, int | float | str | bool] | None = None,
+    errors: list[str] | None = None,
+) -> None:
+    report.stages.append(
+        ParserLabStage(
+            name=name,
+            status=status,
+            message=message,
+            metrics=metrics or {},
+            errors=(errors or [])[:50],
+        )
+    )
+    if status == "failed" and not report.first_failed_stage:
+        report.first_failed_stage = name
+    if status in {"partial", "failed", "unsupported"} and not report.first_blocked_stage:
+        report.first_blocked_stage = name
+
+
+def _finalize(report: ParserLabReport) -> ParserLabReport:
+    statuses = [stage.status for stage in report.stages]
+    if "failed" in statuses:
+        report.outcome = "failed"
+    elif "unsupported" in statuses:
+        report.outcome = "unsupported"
+    elif "partial" in statuses:
+        report.outcome = "partial"
+    else:
+        report.outcome = "complete"
+    return report
+
+
+def _hash_file(path: Path) -> tuple[int, str, str]:
+    md5 = hashlib.md5(usedforsecurity=False)
+    sha256 = hashlib.sha256()
+    byte_count = 0
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            byte_count += len(chunk)
+            md5.update(chunk)
+            sha256.update(chunk)
+    return byte_count, md5.hexdigest(), sha256.hexdigest()
+
+
+def _append_text_samples(
+    report: ParserLabReport,
+    *,
+    path_id: int,
+    object_type: str,
+    object_name: str,
+    fields: tuple[Any, ...],
+    max_samples: int,
+) -> None:
+    report.japanese_text_field_count += len(fields)
+    for item in fields:
+        if len(report.japanese_text_samples) >= max_samples:
+            return
+        source_text = str(getattr(item, "source_text", "") or "")
+        field_path = str(getattr(item, "field_path", "") or "")
+        report.japanese_text_samples.append(
+            {
+                "path_id": path_id,
+                "object_type": object_type,
+                "object_name": object_name[:200],
+                "field_path": field_path[:400],
+                "source_text": source_text[:500],
+            }
+        )
+
+
+def _inspect_unity_bundle(
+    report: ParserLabReport,
+    path: Path,
+    *,
+    max_objects: int,
+    max_text_samples: int,
+) -> None:
+    try:
+        unitypy = _get_unitypy()
+    except Exception as exc:
+        _add_stage(
+            report,
+            "unitypy_load",
+            "failed",
+            "UnityPy could not be initialized.",
+            errors=[_bounded_error(exc)],
+        )
+        return
+
+    if unitypy is None:
+        _add_stage(
+            report,
+            "unitypy_load",
+            "failed",
+            "UnityPy is unavailable. Install the project dependencies before inspecting Unity samples.",
+        )
+        return
+
+    try:
+        env = unitypy.load(str(path))
+    except Exception as exc:
+        _add_stage(
+            report,
+            "unitypy_load",
+            "failed",
+            "UnityPy could not open the sample as a Unity environment.",
+            errors=[_bounded_error(exc)],
+        )
+        return
+
+    report.unitypy_version = str(getattr(unitypy, "__version__", "") or "unknown")
+    serialized_count: int | None = None
+    serialized_inventory_error = ""
+    try:
+        files = getattr(env, "files", None)
+        if files is not None:
+            serialized_count = len(files)
+    except Exception as exc:
+        serialized_inventory_error = _bounded_error(exc)
+    report.serialized_file_count = serialized_count
+
+    try:
+        unity_version = str(getattr(env, "version", "") or "")
+    except Exception as exc:
+        unity_version = "unavailable"
+        if not serialized_inventory_error:
+            serialized_inventory_error = f"Unity version metadata: {_bounded_error(exc)}"
+    _add_stage(
+        report,
+        "unitypy_load",
+        "passed",
+        (
+            "UnityPy loaded the sample. Container block/decompression details are handled internally by UnityPy and are not exposed as a separate public stage."
+        ),
+        metrics={"unity_version": unity_version[:80]},
+    )
+    if serialized_inventory_error:
+        _add_stage(
+            report,
+            "serialized_file_open",
+            "partial",
+            "UnityPy loaded the sample, but its SerializedFile inventory could not be read.",
+            errors=[serialized_inventory_error],
+        )
+    elif serialized_count is None or serialized_count == 0:
+        _add_stage(
+            report,
+            "serialized_file_open",
+            "partial",
+            "UnityPy did not expose a non-empty SerializedFile inventory for this sample.",
+            metrics={"serialized_file_count": serialized_count if serialized_count is not None else -1},
+        )
+    else:
+        _add_stage(
+            report,
+            "serialized_file_open",
+            "passed",
+            "UnityPy exposed a non-empty SerializedFile inventory.",
+            metrics={"serialized_file_count": serialized_count},
+        )
+
+    object_count = 0
+    objects = None
+    obj = None
+    data = None
+    raw_payload = None
+    serialized_tree = None
+    fields: tuple[Any, ...] = ()
+    read_errors: list[str] = []
+    read_failure_count = 0
+    iterator_error: str = ""
+    scan_truncated = False
+    script_unparsed = 0
+    decode_failures = 0
+    supported_payload_objects = 0
+    successfully_read_payload_objects = 0
+    object_types: dict[str, int] = {}
+    text_samples_before = report.japanese_text_field_count
+
+    try:
+        try:
+            objects = iter(env.objects)
+        except Exception as exc:
+            objects = None
+            iterator_error = _bounded_error(exc)
+
+        while objects is not None and object_count < max_objects:
+            try:
+                obj = next(objects)
+            except StopIteration:
+                break
+            except Exception as exc:
+                iterator_error = _bounded_error(exc)
+                break
+
+            object_count += 1
+            try:
+                object_type = str(_value(_value(obj, "type"), "name", "") or "Unknown")
+            except Exception as exc:
+                read_failure_count += 1
+                if len(read_errors) < 50:
+                    read_errors.append(f"object #{object_count}: {_bounded_error(exc)}")
+                continue
+
+            object_type = object_type[:100] or "Unknown"
+            if object_type in object_types or len(object_types) < 100:
+                object_types[object_type] = object_types.get(object_type, 0) + 1
+            else:
+                object_types["Other / additional types"] = (
+                    object_types.get("Other / additional types", 0) + 1
+                )
+            if object_type not in SUPPORTED_OBJECT_TYPES:
+                continue
+            if object_type in {"TextAsset", "MonoBehaviour", "ScriptableObject"}:
+                supported_payload_objects += 1
+
+            try:
+                path_id = int(_value(obj, "path_id", 0) or 0)
+            except (TypeError, ValueError, OverflowError):
+                path_id = 0
+
+            if object_type in {"Texture2D", "Sprite"}:
+                # Count image objects without decoding large texture payloads.
+                continue
+
+            try:
+                if object_type in {"MonoBehaviour", "ScriptableObject"}:
+                    data = obj.read(check_read=False)
+                else:
+                    data = obj.read()
+            except Exception as exc:
+                read_failure_count += 1
+                if len(read_errors) < 50:
+                    read_errors.append(
+                        f"path_id={path_id} type={object_type}: {_bounded_error(exc)}"
+                    )
+                continue
+
+            successfully_read_payload_objects += 1
+            try:
+                object_name = str(_value(data, "m_Name", "") or "")
+            except Exception as exc:
+                read_failure_count += 1
+                if len(read_errors) < 50:
+                    read_errors.append(
+                        f"path_id={path_id} type={object_type} name: {_bounded_error(exc)}"
+                    )
+                continue
+
+            if object_type == "TextAsset":
+                try:
+                    raw_payload = _value(data, "m_Script", None)
+                    if isinstance(raw_payload, (bytes, bytearray, memoryview)):
+                        if raw_payload and decode_text_asset_payload(raw_payload) is None:
+                            decode_failures += 1
+                    fields = extract_text_asset_fields(raw_payload)
+                except Exception as exc:
+                    read_failure_count += 1
+                    if len(read_errors) < 50:
+                        read_errors.append(
+                            f"path_id={path_id} type=TextAsset payload: {_bounded_error(exc)}"
+                        )
+                    continue
+                _append_text_samples(
+                    report,
+                    path_id=path_id,
+                    object_type=object_type,
+                    object_name=object_name,
+                    fields=fields,
+                    max_samples=max_text_samples,
+                )
+                continue
+
+            script_name = ""
+            script_namespace = ""
+            script_assembly = ""
+
+            try:
+                if object_type == "MonoBehaviour":
+                    script_name, script_namespace, script_assembly = read_monoscript_metadata(data)
+                has_tree = has_game_specific_typetree(
+                    obj,
+                    env,
+                    script_name=script_name,
+                    script_namespace=script_namespace,
+                    script_assembly=script_assembly,
+                )
+                if not has_tree:
+                    script_unparsed += 1
+                    continue
+
+                read_tree = getattr(obj, "read_typetree", None)
+                if callable(read_tree):
+                    serialized_tree = read_tree()
+                else:
+                    parse_tree = getattr(obj, "parse_as_dict", None)
+                    if not callable(parse_tree):
+                        raise RuntimeError("UnityPy object exposes no TypeTree reader.")
+                    serialized_tree = parse_tree()
+
+                fields = extract_japanese_text_fields(serialized_tree)
+                if not object_name and isinstance(serialized_tree, dict):
+                    object_name = str(serialized_tree.get("m_Name", "") or "")
+                _append_text_samples(
+                    report,
+                    path_id=path_id,
+                    object_type=object_type,
+                    object_name=object_name,
+                    fields=fields,
+                    max_samples=max_text_samples,
+                )
+            except Exception as exc:
+                read_failure_count += 1
+                if len(read_errors) < 50:
+                    read_errors.append(
+                        f"path_id={path_id} type={object_type} TypeTree: {_bounded_error(exc)}"
+                    )
+
+        if objects is not None and not iterator_error and object_count >= max_objects:
+            try:
+                next(objects)
+                scan_truncated = True
+            except StopIteration:
+                pass
+            except Exception as exc:
+                iterator_error = _bounded_error(exc)
+    finally:
+        # Break iterator/object references as well as the environment reference so
+        # UnityPy does not keep the SerializedFile graph alive through local values.
+        objects = None
+        obj = None
+        data = None
+        raw_payload = None
+        serialized_tree = None
+        fields = ()
+        del env
+
+    report.object_count = object_count
+    report.object_scan_truncated = scan_truncated
+    report.object_type_counts = dict(sorted(object_types.items()))
+    report.object_read_failures = read_failure_count
+    report.supported_payload_objects = supported_payload_objects
+    report.successfully_read_payload_objects = successfully_read_payload_objects
+    report.unparsed_script_objects = script_unparsed
+    report.text_decode_failures = decode_failures
+
+    if iterator_error:
+        _add_stage(
+            report,
+            "object_enumeration",
+            "failed",
+            "UnityPy opened the container, but enumeration of its object stream failed.",
+            metrics={"objects_seen_before_failure": object_count},
+            errors=[iterator_error],
+        )
+    elif scan_truncated:
+        _add_stage(
+            report,
+            "object_enumeration",
+            "partial",
+            "The configured object limit was reached; the report is a bounded partial scan.",
+            metrics={"objects_scanned": object_count, "max_objects": max_objects},
+        )
+    else:
+        _add_stage(
+            report,
+            "object_enumeration",
+            "passed",
+            "UnityPy object enumeration completed.",
+            metrics={
+                "object_count": object_count,
+                "serialized_file_count": serialized_count if serialized_count is not None else -1,
+            },
+        )
+
+    if read_failure_count or script_unparsed:
+        payload_status: StageStatus = "partial"
+        payload_message = (
+            "One or more supported object payloads or game-specific TypeTrees could not be read."
+        )
+    elif supported_payload_objects == 0:
+        payload_status = "skipped"
+        payload_message = (
+            "No TextAsset, MonoBehaviour, or ScriptableObject payload was present; "
+            "image metadata was counted without decoding image payloads."
+        )
+    else:
+        payload_status = "passed"
+        payload_message = "All supported text/script payload objects were readable."
+
+    _add_stage(
+        report,
+        "object_payload_read",
+        payload_status,
+        payload_message,
+        metrics={
+            "supported_payload_objects": supported_payload_objects,
+            "successfully_read_payload_objects": successfully_read_payload_objects,
+            "object_read_failures": read_failure_count,
+            "unparsed_script_objects": script_unparsed,
+            "object_types_seen": len(object_types),
+        },
+        errors=read_errors,
+    )
+
+    extraction_status: StageStatus = (
+        "partial"
+        if decode_failures
+        else ("skipped" if supported_payload_objects == 0 else "passed")
+    )
+    extracted_count = report.japanese_text_field_count - text_samples_before
+    _add_stage(
+        report,
+        "text_decode_extraction",
+        extraction_status,
+        (
+            "At least one TextAsset payload could not be decoded as supported UTF-8 text."
+            if extraction_status == "partial"
+            else (
+                "Text extraction was skipped because no supported text/script payload object was available."
+                if extraction_status == "skipped"
+                else (
+                    "Text extraction completed; no Japanese fields were found."
+                    if extracted_count == 0
+                    else "Text extraction completed and Japanese-bearing fields were found."
+                )
+            )
+        ),
+        metrics={
+            "japanese_text_fields": extracted_count,
+            "supported_payload_objects": supported_payload_objects,
+            "text_decode_failures": decode_failures,
+            "sampled_fields": min(extracted_count, max_text_samples),
+        },
+    )
+
+
+def run_parser_lab(
+    sample_path: Path | str,
+    *,
+    expected_size: int | None = None,
+    expected_md5: str = "",
+    max_objects: int = 100_000,
+    max_text_samples: int = 20,
+) -> ParserLabReport:
+    """Run a read-only, bounded diagnostic against one local sample file.
+
+    The tool does not download, rewrite, convert, or rebuild the input. A CDB/MAST
+    reader is not included; those formats are identified and reported as unsupported.
+    """
+    path = Path(sample_path).expanduser()
+    normalized_md5 = _normalize_expected_md5(expected_md5)
+    if expected_size is not None and int(expected_size) < 0:
+        raise ValueError("Expected size cannot be negative.")
+    if int(max_objects) < 1:
+        raise ValueError("max_objects must be at least 1.")
+    if int(max_text_samples) < 0:
+        raise ValueError("max_text_samples cannot be negative.")
+
+    active_max_objects = min(1_000_000, int(max_objects))
+    active_max_samples = min(100, int(max_text_samples))
+    extension = path.suffix.casefold()
+    report = ParserLabReport(
+        input_path=str(path.resolve(strict=False)),
+        input_name=path.name,
+        extension=extension,
+        inspected_at_utc=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        operating_system=platform.platform(),
+        python_version=sys.version.split()[0],
+        application_version=__version__,
+        expected_size=int(expected_size) if expected_size is not None else None,
+        expected_md5=normalized_md5,
+    )
+
+    if not path.is_file():
+        _add_stage(
+            report,
+            "input_read",
+            "failed",
+            "The sample path does not point to a readable file.",
+            errors=[f"File not found: {path}"],
+        )
+        return _finalize(report)
+
+    try:
+        byte_size, actual_md5, sha256 = _hash_file(path)
+    except OSError as exc:
+        _add_stage(
+            report,
+            "input_read",
+            "failed",
+            "The sample could not be read to calculate its identity hashes.",
+            errors=[_bounded_error(exc)],
+        )
+        return _finalize(report)
+
+    report.byte_size = byte_size
+    report.actual_md5 = actual_md5
+    report.sha256 = sha256
+    _add_stage(
+        report,
+        "input_read",
+        "passed",
+        "The sample was read without modifying it; byte size and identity hashes were recorded.",
+        metrics={"byte_size": byte_size, "md5": actual_md5, "sha256": sha256},
+    )
+
+    integrity_errors: list[str] = []
+    if expected_size is not None and byte_size != int(expected_size):
+        integrity_errors.append(
+            f"Size mismatch: expected {int(expected_size)} bytes, got {byte_size} bytes."
+        )
+    if normalized_md5 and actual_md5 != normalized_md5:
+        integrity_errors.append(
+            f"Content MD5 mismatch: expected {normalized_md5}, got {actual_md5}."
+        )
+
+    if integrity_errors:
+        _add_stage(
+            report,
+            "manifest_integrity",
+            "failed",
+            "The sample does not match the supplied manifest integrity metadata; parser execution was stopped.",
+            metrics={
+                "expected_size": int(expected_size) if expected_size is not None else -1,
+                "actual_size": byte_size,
+                "expected_md5": normalized_md5,
+                "actual_md5": actual_md5,
+            },
+            errors=integrity_errors,
+        )
+        _add_stage(
+            report,
+            "format_dispatch",
+            "skipped",
+            "Parser dispatch was skipped because the sample failed its supplied integrity check.",
+        )
+        return _finalize(report)
+
+    supplied_checks = int(expected_size is not None) + int(bool(normalized_md5))
+    _add_stage(
+        report,
+        "manifest_integrity",
+        "passed" if supplied_checks else "skipped",
+        (
+            "All supplied manifest size/MD5 checks passed."
+            if supplied_checks
+            else "No manifest reference was supplied; hashes are recorded as sample identity only."
+        ),
+        metrics={
+            "checks_performed": supplied_checks,
+            "actual_size": byte_size,
+            "actual_md5": actual_md5,
+        },
+    )
+
+    if extension in SUPPORTED_UNITY_SUFFIXES:
+        report.format_candidate = "unity"
+        _add_stage(
+            report,
+            "format_dispatch",
+            "passed",
+            "The file extension selects the UnityPy diagnostic path; the actual format is not proven until UnityPy opens it.",
+            metrics={"extension": extension},
+        )
+        _inspect_unity_bundle(
+            report,
+            path,
+            max_objects=active_max_objects,
+            max_text_samples=active_max_samples,
+        )
+    elif extension in UNSUPPORTED_KNOWN_SUFFIXES:
+        report.format_candidate = "cdb" if extension == ".cdb" else "signature_companion"
+        _add_stage(
+            report,
+            "format_dispatch",
+            "unsupported",
+            "No in-application reader is available for this format. No decryption or signature claim was attempted.",
+            metrics={"extension": extension},
+        )
+    else:
+        _add_stage(
+            report,
+            "format_dispatch",
+            "unsupported",
+            "No parser is registered for this extension. The file identity hashes are still available.",
+            metrics={"extension": extension or "(no extension)"},
+        )
+
+    return _finalize(report)
+
+
+def save_parser_lab_report(report: ParserLabReport, report_path: Path | str) -> Path:
+    """Atomically save a compact JSON report without overwriting the sample itself."""
+    destination = Path(report_path).expanduser().resolve()
+    sample = Path(report.input_path).resolve(strict=False)
+    if destination == sample:
+        raise ValueError("The JSON report path must not overwrite the sample file.")
+
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary = destination.with_name(f".{destination.name}.{uuid4().hex}.tmp")
+    try:
+        temporary.write_text(
+            json.dumps(report.to_dict(), ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        temporary.replace(destination)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return destination
+
+
+def format_parser_lab_summary(report: ParserLabReport) -> str:
+    lines = [
+        "Kyouka Parser Validation Lab",
+        f"Sample: {report.input_name}",
+        f"Application / UnityPy: {report.application_version} / {report.unitypy_version or 'not loaded'}",
+        f"Python / OS: {report.python_version} / {report.operating_system}",
+        f"Inspected UTC: {report.inspected_at_utc}",
+        f"Bytes: {report.byte_size if report.byte_size is not None else 'unavailable'}",
+        f"Expected size: {report.expected_size if report.expected_size is not None else 'not supplied'}",
+        f"Actual MD5: {report.actual_md5 or 'unavailable'}",
+        f"Expected MD5: {report.expected_md5 or 'not supplied'}",
+        f"SHA-256: {report.sha256 or 'unavailable'}",
+        f"Format candidate: {report.format_candidate}",
+        f"SerializedFiles / Unity objects: {report.serialized_file_count if report.serialized_file_count is not None else 'n/a'} / {report.object_count}",
+        f"Object scan truncated: {'yes' if report.object_scan_truncated else 'no'}",
+        f"Object read failures / unparsed scripts: {report.object_read_failures} / {report.unparsed_script_objects}",
+        f"Application version: {report.application_version}",
+        f"UnityPy version: {report.unitypy_version or 'not loaded'}",
+        f"Outcome: {report.outcome.upper()}",
+    ]
+    if report.first_failed_stage:
+        lines.append(f"First failed stage: {report.first_failed_stage}")
+    elif report.first_blocked_stage:
+        lines.append(f"First blocked stage: {report.first_blocked_stage}")
+    lines.append("")
+    for stage in report.stages:
+        lines.append(f"[{stage.status.upper():11}] {stage.name}: {stage.message}")
+        for error in stage.errors[:3]:
+            lines.append(f"  - {error}")
+    if report.object_type_counts:
+        lines.append("")
+        lines.append("Unity object types:")
+        for name, count in sorted(report.object_type_counts.items()):
+            lines.append(f"  {name}: {count}")
+        lines.append(f"Japanese text fields: {report.japanese_text_field_count}")
+    return "\n".join(lines)
+
+
+__all__ = [
+    "ParserLabReport",
+    "ParserLabStage",
+    "format_parser_lab_summary",
+    "run_parser_lab",
+    "save_parser_lab_report",
+]
