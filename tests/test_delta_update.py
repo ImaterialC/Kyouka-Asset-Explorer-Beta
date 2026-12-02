@@ -60,6 +60,33 @@ class ManifestDeltaTests(unittest.TestCase):
 
             self.assertEqual(state_path.read_bytes(), original)
 
+    def test_malformed_delta_queue_structure_is_preserved(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            state_path = root / ".kyouka_delta_state.json"
+            original = json.dumps(
+                {
+                    "schema_version": 1,
+                    "truth_version": 100,
+                    "manifest_targets": [],
+                    "master_records": {},
+                    "pending_master_records": [],
+                    "recent_master_changes": [],
+                    "pending_master_translation_records": [],
+                    "pending_targets": "not-a-list",
+                }
+            )
+            state_path.write_text(original, encoding="utf-8")
+
+            with self.assertRaisesRegex(RuntimeError, "pending_targets"):
+                prepare_delta_plan(
+                    output_dir=root,
+                    current_truth_version=101,
+                    current_targets=[],
+                )
+
+            self.assertEqual(state_path.read_text(encoding="utf-8"), original)
+
     def test_changed_old_master_key_moves_to_recent_retention_tail(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
