@@ -634,6 +634,7 @@ class KyoukaAssetExplorerApp:
             ttk.Spinbox,
             ttk.Combobox,
             ttk.Treeview,
+            ttk.Scrollbar,
             ttk.Scale,
             ttk.Notebook,
             ttk.Label,
@@ -644,6 +645,8 @@ class KyoukaAssetExplorerApp:
             tk.Entry,
             tk.Spinbox,
             tk.Scale,
+            tk.Listbox,
+            tk.Text,
         )
         root_widget = container or self.root
         try:
@@ -5082,23 +5085,50 @@ class KyoukaAssetExplorerApp:
             )
 
     def _preset_tooltip_text(self, event: Any) -> str:
+        """Explain the actual selected Delta, built-in shortcut, or saved recipe."""
         row = self.preset_tree.identify_row(event.y)
         if not row:
             return ""
         try:
-            preset = PRESETS[int(row)]
+            preset = self._preset_entries[int(row)]
         except (IndexError, ValueError):
             return ""
+        kind = preset.get("preset_type", "builtin")
+        if kind == "delta":
+            return (
+                "DELTA UPDATE · Compare the current CDN manifest snapshot and validated Master DB "
+                "against saved baselines. Added/hash-or-size-changed CDN targets and changed DB "
+                "translation rows are queued separately. Choose All, Event-linked, or Unit-linked; "
+                "optional audio/video raw files can be included. The first run may only establish "
+                "a baseline if no previous snapshot exists. Numeric path/ID matches are candidates, "
+                "not proof of ownership. Double-click or choose Download Now to scan, review, and confirm."
+            )
+        if kind == "custom":
+            recipe_kind = preset.get("preset_kind", "download")
+            if recipe_kind == "delta":
+                return (
+                    f"SAVED DELTA RECIPE · {preset['name']}\n"
+                    f"Scope: {preset.get('delta_scope', 'all')} · "
+                    f"Include audio/video: {bool(preset.get('delta_include_media', False))}\n\n"
+                    "Download Now restores this Delta scope and compares the current CDN/Master DB "
+                    "snapshots. Unselected Event/Unit candidates remain queued."
+                )
+            return (
+                f"SAVED DOWNLOAD RECIPE · {preset['name']}\n\n"
+                f"{preset.get('desc', '')}\n\n"
+                "Download Now restores the recorded filters, exclusions, content profile, "
+                "existing-file mode, and conversion choices, then previews exact targets for confirmation."
+            )
         status = getattr(self, "_preset_status_by_index", {}).get(
             int(row), "Not checked in this session."
         )
         return (
-            f"{preset['label']}\n"
-            f"CDN path (reference only): {preset['cdn']}\n\n"
-            f"{preset['desc']}\n\n"
+            f"{preset.get('label', 'Quick Target Preset')}\n"
+            f"CDN path (reference only): {preset.get('cdn', '')}\n\n"
+            f"{preset.get('desc', '')}\n\n"
             f"Verification status: {status}\n\n"
-            "Double-click or choose Verify & Apply to check the current TruthVersion. "
-            "Filters change only after live matching files are confirmed."
+            "Download Now verifies the current TruthVersion, previews exact manifest targets and "
+            "estimated size, then asks before downloading. Apply Filters prepares the selection for editing."
         )
 
     def _on_preset_double_click(self, event: Any) -> str | None:
