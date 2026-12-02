@@ -7,6 +7,7 @@ from ..asset_bundle import AssetBundle
 from ..config import DownloadMode, ManifestType
 from ..downloader import DownloadStatus, RobustDownloader
 from .abstract_manifest import AbstractManifest
+from .entry import parse_manifest_entry
 
 
 class Manifest(
@@ -53,21 +54,18 @@ class Manifest(
             rows = f.readlines()
         files: list[AssetBundle] = []
         for row in rows:
-            line = row.strip()
-            if not line:
+            entry = parse_manifest_entry(row)
+            if entry is None:
                 continue
-            parts = line.split(",")
-            if len(parts) < 5:
-                continue
-            path, _old_hash, new_hash, _, size, *_ = parts
             files.append(
                 AssetBundle(
-                    path,
-                    new_hash,
-                    int(size),
+                    entry.path,
+                    entry.cdn_pool_token,
+                    entry.size,
                     base_dir=self._base_dir,
                     manifest_name=self.name,
                     truth_version=self.version,
+                    content_md5=entry.content_md5,
                 )
             )
         return files
