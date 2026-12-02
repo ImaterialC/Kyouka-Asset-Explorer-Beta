@@ -1167,6 +1167,6 @@ The audit intentionally does not equate “not a direct entry point” with dead
 
 - Candidate branch: `fix/windows-output-path-safety`, stacked on PR #55 (`fix/lazy-unity-object-metadata`); no independent version is reserved.
 - The check is deliberately cross-platform so a path accepted on Linux remains safe when the user's output is later processed on Windows.
-- Exact-head Ubuntu/Windows CI is required. Manual validation should confirm expected rejection messages in the GUI/CLI and that existing common game CDN/Unity output paths remain accepted.
+- Exact-code/test-head CI [#46954803879](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46954803879) passed on Ubuntu and Windows (318 tests on each platform, including both no-container fallback cases). Manual validation should still confirm expected rejection messages in the GUI/CLI and that existing common game CDN/Unity output paths remain accepted.
 - Local converter inputs explicitly chosen by the user remain outside this manifest/container path resolver contract; they are not changed by this PR.
 
