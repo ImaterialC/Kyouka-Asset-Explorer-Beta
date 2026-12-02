@@ -116,7 +116,7 @@ The prior audit published maintainer comments on PR #39 and #40. Those were issu
 5. Once #39 is green, fix PR #40's `on_error` omission and add the failure-path test on `audit/reliability-path-safety`; then run exact-head CI on both OSes.
 6. Inspect the stacked PR compare after the base branch advances. Confirm PR #40 contains only its own reliability changes beyond the updated PR #39 base.
 7. Continue with the independent high-priority backlog in Section 5 as separate focused changes/PRs.
-8. Do not merge, release, delete branches, or bump the application version without a new evidence-based gate. No version bump is appropriate for these unreleased bug fixes unless project policy explicitly requires a release commit.
+8. The user has now explicitly required a 1.0.x patch increment for every merged PR, including documentation-only PRs. Do not bump a PR that is merely being investigated or remains unmerged. Immediately before a PR becomes the next merge candidate, read the current main version and increment its patch by exactly one in `src/__init__.py`, `README.md`, and the `LEDGER.md` preamble. Merge sequentially; sync/rebase the following PR onto the new main, recalculate its next patch, and rerun exact-head CI. Closed/unmerged PRs consume no version number.
 
 ## 8. User-facing working languages
 
