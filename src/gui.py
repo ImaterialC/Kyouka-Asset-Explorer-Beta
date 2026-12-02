@@ -53,6 +53,7 @@ from .delta_update import (
     export_changed_master_translation_entries,
     prepare_delta_plan,
     resolve_delta_targets,
+    resolve_master_translation_records,
 )
 from .downloader import RobustDownloader
 from .manifests.asset_manifest import AssetManifest
@@ -5552,12 +5553,41 @@ class KyoukaAssetExplorerApp:
             selected = plan.select(scope, include_media=include_media)
             db_translation_path = None
             db_translation_entries = 0
-            if plan.master_snapshot_available and master_db.is_file() and plan.changed_master_items:
+            db_translation_pending = len(plan.pending_master_translation_items)
+            if (
+                plan.master_snapshot_available
+                and master_db.is_file()
+                and plan.pending_master_translation_items
+            ):
                 db_translation_entries, db_translation_path = export_changed_master_translation_entries(
                     master_db,
-                    plan.changed_master_items,
+                    plan.pending_master_translation_items,
                     output_dir / "translation" / f"master_db_delta_{dm.version}.json",
                 )
+                if db_translation_path is not None:
+                    try:
+                        resolved_db_rows = resolve_master_translation_records(
+                            plan,
+                            plan.pending_master_translation_items,
+                            successful=True,
+                        )
+                        db_translation_pending = max(0, db_translation_pending - resolved_db_rows)
+                        callbacks.on_log(
+                            "success",
+                            f"[DELTA] Master DB translation export saved; resolved {resolved_db_rows:,} pending row(s).",
+                        )
+                    except OSError as exc:
+                        callbacks.on_log(
+                            "warn",
+                            "[DELTA] Translation JSON was saved but the pending-row state could not "
+                            f"be updated: {type(exc).__name__}: {exc}. Rows will be checked again.",
+                        )
+                else:
+                    callbacks.on_log(
+                        "warn",
+                        "[DELTA] Could not save the Master DB translation export. "
+                        "Changed DB rows remain in the persistent Delta queue.",
+                    )
             totals = {
                 "scope": scope,
                 "include_media": include_media,
@@ -5568,6 +5598,7 @@ class KyoukaAssetExplorerApp:
                 "master_snapshot_available": plan.master_snapshot_available,
                 "cached_versions": cached_versions,
                 "db_translation_entries": db_translation_entries,
+                "db_translation_pending": db_translation_pending,
                 "db_translation_path": str(db_translation_path) if db_translation_path else "",
             }
             return plan, selected, totals
@@ -5585,8 +5616,14 @@ class KyoukaAssetExplorerApp:
                 f"Estimated download: {estimated}"
             )
             db_translation_note = (
-                f"\nMaster DB translation entries added: {totals['db_translation_entries']:,}"
+                f"\nMaster DB translation entries added or updated: {totals['db_translation_entries']:,}"
                 + (f"\nTranslation export: {totals['db_translation_path']}" if totals["db_translation_path"] else "")
+                + (
+                    f"\nWARNING: {totals['db_translation_pending']:,} changed Master DB row(s) remain queued; "
+                    "the export file could not be confirmed as saved."
+                    if totals["db_translation_pending"]
+                    else ""
+                )
             )
             master_coverage_note = (
                 "\n\nWARNING: Master DB snapshot is incomplete for table(s): "
