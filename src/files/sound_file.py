@@ -136,10 +136,6 @@ class SoundFile(AbstractManifestFile, Extractable):
             file for file in matched_files
             if file.is_file() and file.stat().st_size > 0
         ]
-        matched_files = [
-            file for file in matched_files
-            if file.is_file() and file.stat().st_size > 0
-        ]
         if not matched_files:
             raise RuntimeError(
                 f"vgmstream returned success but did not produce a non-empty WAV for {self.name}."
@@ -158,7 +154,14 @@ class SoundFile(AbstractManifestFile, Extractable):
             matched_files = refreshed_files
 
         for file in matched_files:
-            rename = file.stem.split(";")[0]
+            base_stem, separator, subsong_text = file.stem.rpartition(";")
+            if separator and subsong_text.isdigit() and int(subsong_text) >= 1:
+                subsong_index = int(subsong_text)
+                # vgmstream numbers subsongs from 1; keep the first track at
+                # <name>.wav and map later tracks to <name>_1.wav, <name>_2.wav, ...
+                rename = base_stem if subsong_index == 1 else f"{base_stem}_{subsong_index - 1}"
+            else:
+                rename = file.stem
             target = file.with_stem(rename).resolve()
             if file.resolve() != target:
                 file = file.replace(target)
