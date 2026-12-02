@@ -1157,7 +1157,7 @@ The audit intentionally does not equate “not a direct entry point” with dead
 
 - Tests assert that AssetBundle wrapper creation and name/container path resolution do not call `obj.read()` when `peek_name()` is available.
 - Tests assert the legacy no-peek fallback performs one lazy read, `process_data()` reads the payload once, and corrupted selected objects log/skip without leaving output directories.
-- Code/test state `97c8c8c` passed Ubuntu and Windows CI with 313 tests per platform. The current branch is being synchronized after PR #40 merged; check exact-head CI after the document rebase/conflict resolution.
+- The synchronized code/test head `a57a4b40f2e11d8fcc9343925dba68730c2763d5` passed both push and pull_request workflows on Ubuntu and Windows (313 tests per platform); pull_request run [#46959884901](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46959884901).
 - Manual validation remains required: profile a representative large game AssetBundle, verify container-index/peek-name behavior across the supported UnityPy range, and extract selected TextAsset/image/corrupted objects on Windows.
 - No patch number is reserved while this remains Draft. Current main is 1.0.21; calculate the next candidate as 1.0.22 only when PR #55 is promoted for merge.
 
@@ -1191,5 +1191,5 @@ The audit intentionally does not equate “not a direct entry point” with dead
 
 - Candidate branch: `fix/windows-output-path-safety`, stacked on PR #55 (`fix/lazy-unity-object-metadata`); no independent version is reserved.
 - The check is deliberately cross-platform so a path accepted on Linux remains safe when the user's output is later processed on Windows.
-- Exact-code/test-head CI [#46954803879](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46954803879) passed on Ubuntu and Windows (318 tests on each platform, including both no-container fallback cases). Manual validation should still confirm expected rejection messages in the GUI/CLI and that existing common game CDN/Unity output paths remain accepted.
+- After syncing the PR55 lazy-read parent, combined code/test head `17d33eeeb24b426f8f5ffe5d6e7f6499df1ebffa` passed push and pull_request validation on Ubuntu and Windows; run [#46960957570](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46960957570) ran 318 tests per platform, including lazy-read and both no-container fallback cases. Manual validation should still confirm expected rejection messages in the GUI/CLI and that existing common game CDN/Unity output paths remain accepted.
 - Local converter inputs explicitly chosen by the user remain outside this manifest/container path resolver contract; they are not changed by this PR.
