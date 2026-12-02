@@ -80,6 +80,7 @@ A GitHub mergeable flag does not mean a branch is up to date. Sync one PR at a t
 - Main omitted AssetBundle content MD5, manifest name, and TruthVersion from failed retry records/reconstruction.
 - Main treated unreadable JSON, invalid roots, and malformed non-object list entries as empty/filtered queues. A later save could destroy unresolved retries.
 - This branch persists/restores those fields, includes content MD5, manifest and TruthVersion in failure identity, and refuses to overwrite malformed queues. Original bytes remain unchanged.
+- GUI table refresh now shows a recovery-needed status and logs the error; the Retry button displays a recovery dialog and refuses to launch a worker when the queue is corrupt.
 - New PR and exact-head CI are pending after all source/test/docs/version commits.
 
 ### Other open candidate defects
