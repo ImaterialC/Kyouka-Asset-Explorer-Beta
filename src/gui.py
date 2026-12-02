@@ -5191,9 +5191,12 @@ class KyoukaAssetExplorerApp:
                 "and Master DB record changes. Select All, Event-linked or Unit-linked scope below, "
                 "then Download Now. The first run may create a baseline."
             )
-            self.btn_apply_preset.configure(state="disabled")
-            self.delta_scope_combo.configure(state="readonly")
-            self.delta_include_media_check.configure(state="normal")
+            if hasattr(self, "btn_apply_preset"):
+                self.btn_apply_preset.configure(state="disabled")
+            if hasattr(self, "delta_scope_combo"):
+                self.delta_scope_combo.configure(state="readonly")
+            if hasattr(self, "delta_include_media_check"):
+                self.delta_include_media_check.configure(state="normal")
         elif kind == "custom" and is_delta_recipe:
             self.preset_desc_var.set(
                 f"SAVED DELTA RECIPE · {preset['name']} · Restores All/Event/Unit scope and media inclusion. "
@@ -5207,13 +5210,17 @@ class KyoukaAssetExplorerApp:
                 f"SAVED RECIPE · {preset['name']} · Double-click or Download Now restores "
                 "the saved filters, exclusions, content profile, download mode and conversion options."
             )
-            self.btn_apply_preset.configure(state="normal")
-            self.delta_scope_combo.configure(state="disabled")
-            self.delta_include_media_check.configure(state="disabled")
+            if hasattr(self, "btn_apply_preset"):
+                self.btn_apply_preset.configure(state="normal")
+            if hasattr(self, "delta_scope_combo"):
+                self.delta_scope_combo.configure(state="disabled")
+            if hasattr(self, "delta_include_media_check"):
+                self.delta_include_media_check.configure(state="disabled")
         else:
             self.preset_desc_var.set(
-                f"QUICK SHORTCUT · {preset['label']} · Download Now verifies live matches, "
-                "previews the exact targets and asks before downloading. Apply Filters prepares it for editing."
+                f"QUICK SHORTCUT · {preset['label']} · {preset.get('desc', '')} "
+                "Download Now verifies live matches, previews exact targets and asks before downloading. "
+                "Apply Filters prepares it for editing. Hover for details."
             )
             self.btn_apply_preset.configure(state="normal")
             self.delta_scope_combo.configure(state="disabled")
