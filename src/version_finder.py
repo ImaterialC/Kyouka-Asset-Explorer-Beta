@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from threading import Lock, local
+from threading import Lock, get_ident, local
 from typing import Callable
 
 import requests
@@ -171,7 +171,7 @@ def get_latest_version(
     with _VERSION_CACHE_LOCK:
         versions = _load_version_cache(path)
         versions[host.value] = version
-        temporary = path.with_name(f".{path.name}.{threading.get_ident()}.tmp")
+        temporary = path.with_name(f".{path.name}.{get_ident()}.tmp")
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             temporary.write_text(json.dumps(versions, indent=2), encoding="utf-8")
