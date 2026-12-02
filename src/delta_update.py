@@ -796,6 +796,7 @@ def prepare_delta_plan(
             pending_translation_map[(record.table, record.row_key)] = record
         # Translation rows are essential user work, so retain this queue without
         # applying the smaller bound used for CDN identifier lookups.
+        pending_translation_items = list(pending_translation_map.values())
 
         # Retain typed DB changes that have not matched any manifest path yet.
         # Otherwise the state snapshot would advance and those new IDs would be
