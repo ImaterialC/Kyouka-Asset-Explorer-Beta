@@ -115,7 +115,7 @@ Do not confuse these version values:
 - **Application version:** this release line uses 1.0.x. Every accepted merge increments the patch number by exactly one. The live version is recorded in this ledger preamble; TruthVersion is a separate game-content integer.
 - **TruthVersion:** the game's CDN content version, a separate integer used to select the correct manifest set and bundle identity. It may be auto-detected or pinned in settings.
 
-The TruthVersion cache is stored per host in versions.json. The JP finder probes the CDN and has a fallback JSON endpoint. The GUI uses the latest result when no explicit version is pinned.
+The TruthVersion cache is stored per host in versions.json. The JP finder probes the CDN and has a fallback JSON endpoint. The GUI uses the latest result when no explicit version is pinned. Cache reads accept only a JSON object of positive integer versions; malformed roots/entries are ignored, and updates are lock-protected and atomically replaced.
 
 ### Splash lifecycle
 
