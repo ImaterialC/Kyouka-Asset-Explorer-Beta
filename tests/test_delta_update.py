@@ -558,6 +558,86 @@ class DeltaQueueTests(unittest.TestCase):
             )
             self.assertEqual(final.pending_master_translation_items, [])
 
+    def test_new_cdn_targets_are_tagged_for_existing_unit_and_event_ids(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            master_db = root / "master.db"
+            self._create_database(master_db)
+
+            prepare_delta_plan(
+                output_dir=root,
+                current_truth_version=1000,
+                current_targets=[target("base.unity3d")],
+                master_db_path=master_db,
+            )
+            plan = prepare_delta_plan(
+                output_dir=root,
+                current_truth_version=1010,
+                current_targets=[
+                    target("base.unity3d"),
+                    target("unit_1000_new.unity3d", path="a/unit_1000_new.unity3d"),
+                    target("storydata_500_new.unity3d", path="a/storydata_500_new.unity3d"),
+                ],
+                master_db_path=master_db,
+            )
+
+            self.assertEqual(
+                [item.asset_name for item in plan.select("unit")],
+                ["unit_1000_new.unity3d"],
+            )
+            self.assertEqual(
+                [item.asset_name for item in plan.select("event")],
+                ["storydata_500_new.unity3d"],
+            )
+            self.assertTrue(
+                all(
+                    "candidate" in evidence
+                    for item in plan.pending_targets
+                    for evidence in item.evidence
+                )
+            )
+
+    def test_master_translation_queue_waits_for_successful_export_confirmation(self) -> None:
+        import json
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            base_db = root / "base.db"
+            changed_db = root / "changed.db"
+            self._create_database(base_db)
+            self._create_database(changed_db, add_records=True)
+            prepare_delta_plan(
+                output_dir=root,
+                current_truth_version=1000,
+                current_targets=[target("base.unity3d")],
+                master_db_path=base_db,
+            )
+            plan = prepare_delta_plan(
+                output_dir=root,
+                current_truth_version=1010,
+                current_targets=[target("base.unity3d")],
+                master_db_path=changed_db,
+            )
+            self.assertEqual(len(plan.pending_master_translation_items), 2)
+            state_path = plan.state_path
+            saved = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertEqual(len(saved["pending_master_translation_records"]), 2)
+
+            self.assertEqual(
+                resolve_master_translation_records(
+                    plan, plan.pending_master_translation_items, successful=False
+                ),
+                0,
+            )
+            self.assertEqual(
+                resolve_master_translation_records(
+                    plan, plan.pending_master_translation_items, successful=True
+                ),
+                2,
+            )
+            saved = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertEqual(saved["pending_master_translation_records"], [])
+
     def test_failed_download_does_not_clear_pending_delta_targets(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
