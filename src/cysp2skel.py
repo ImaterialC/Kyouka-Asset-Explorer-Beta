@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import struct
 from io import BufferedReader, BytesIO, RawIOBase
 from pathlib import Path
 from typing import cast
@@ -64,7 +63,7 @@ class Cysp2Skel:
             try:
                 with file.open("rb") as f:
                     f.seek(12)
-                    count = _read_varint(f)
+                    count = _read_cysp_animation_count(f, source=file.name)
                     f.seek((count + 1) * 32)
                     base.write(f.read())
                     if "CHARA_BASE.cysp" in file.name:
@@ -178,7 +177,7 @@ class Cysp2Skel:
         for file in paths:
             with file.open("rb") as f:
                 f.seek(12)
-                count = _read_varint(f)
+                count = _read_cysp_animation_count(f, source=file.name)
                 f.seek((count + 1) * 32)
                 skel.write(f.read())
                 class_animation_count += count
@@ -217,7 +216,20 @@ def int32(x: int) -> int:
 
 
 def _read_byte(input: BufferedReader) -> int:
-    return struct.unpack(">B", input.read(1))[0]
+    raw = input.read(1)
+    if not raw:
+        raise ValueError(
+            "Unexpected end of CYSP data while reading an animation-count varint."
+        )
+    return raw[0]
+
+
+def _read_cysp_animation_count(input: BufferedReader, *, source: str) -> int:
+    """Read an animation count and include its source file in malformed-data errors."""
+    try:
+        return _read_varint(input)
+    except ValueError as exc:
+        raise ValueError(f"Invalid animation count in {source}: {exc}") from exc
 
 
 def _read_varint(input: BufferedReader, optimizePositive: bool = True) -> int:
@@ -233,7 +245,16 @@ def _read_varint(input: BufferedReader, optimizePositive: bool = True) -> int:
                 b = _read_byte(input)
                 value |= (b & 0x7F) << 21
                 if b & 0x80:
-                    value |= (_read_byte(input) & 0x7F) << 28
+                    last_byte = _read_byte(input)
+                    if last_byte & 0x80:
+                        raise ValueError(
+                            "CYSP animation-count varint exceeds the five-byte limit."
+                        )
+                    if last_byte & 0x70:
+                        raise ValueError(
+                            "CYSP animation-count varint exceeds the 32-bit range."
+                        )
+                    value |= (last_byte & 0x0F) << 28
     if not optimizePositive:
         value = (value >> 1) ^ -(value & 1)
     return int32(value)
