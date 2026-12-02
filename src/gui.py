@@ -7689,7 +7689,12 @@ class KyoukaAssetExplorerApp:
     def _refresh_failed_table(self) -> None:
         for child in self.failed_tree.get_children():
             self.failed_tree.delete(child)
-        records = Dataminer.load_failed_records()
+        try:
+            records = Dataminer.load_failed_records()
+        except RuntimeError as exc:
+            self.failed_count_var.set("Failed-task queue needs recovery")
+            self._append_log("error", f"Unable to read failed-task queue: {exc}")
+            return
         for rec in records:
             self.failed_tree.insert(
                 "",
@@ -7711,7 +7716,16 @@ class KyoukaAssetExplorerApp:
         self._append_log("info", "The failed download list (failed_tasks.json) was cleared.")
 
     def _start_retry_failed(self) -> None:
-        if not Dataminer.load_failed_records():
+        try:
+            records = Dataminer.load_failed_records()
+        except RuntimeError as exc:
+            self._append_log("error", f"Cannot retry failed tasks: {exc}")
+            messagebox.showerror(
+                "Failed-task Queue Error",
+                f"The saved retry queue could not be read. Its original file was left untouched.\n\n{exc}\n\nRecover the file or explicitly clear it before retrying.",
+            )
+            return
+        if not records:
             messagebox.showinfo("Empty", "No failed files were found in failed_tasks.json.")
             return
         run_settings = replace(self.settings)
