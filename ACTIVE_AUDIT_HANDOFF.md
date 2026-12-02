@@ -104,7 +104,7 @@ The branch was rebased as a two-parent merge on corrected PR #39 head `de3d3c808
 - Fix: retain `content_md5` in download/conversion failure records, and restore it through all AssetBundle retry constructors (failed download retry, conversion-only retry, and conversion fallback when the local raw file is absent/stale). Legacy records without the field remain compatible by using an empty digest.
 - Tests: download-failure persistence + retry, conversion-fallback persistence + retry, and conversion-failure record persistence.
 - Validation: initial exact head `b7671c9f6bd90fe9f20b71678f89b932a2a01ee3` failed two new tests because those tests called a fixture helper from another test class. This was a test-fixture defect, not a product-code failure. It was corrected in `a4869d67556bde16102a1068dda46eb6ddd7a50f` by writing the two JSON fixtures locally.
-- Exact-head run [#46931069227](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46931069227): Ubuntu passed; Windows was still running at the time this handoff was updated. **Do not call PR #42 validated until Windows also passes.**
+- Exact-head run [#46931069227](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46931069227): Ubuntu and Windows both passed (Python 3.12, UnityPy import, compileall, GUI import, and all unit tests).
 
 ### Ordering and merge policy
 
