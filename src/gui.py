@@ -5526,6 +5526,14 @@ class KyoukaAssetExplorerApp:
                 f"\nMaster DB translation entries added: {totals['db_translation_entries']:,}"
                 + (f"\nTranslation export: {totals['db_translation_path']}" if totals["db_translation_path"] else "")
             )
+            master_coverage_note = (
+                "\n\nWARNING: Master DB snapshot is incomplete for table(s): "
+                + ", ".join(plan.master_snapshot_truncated_tables)
+                + f". Only the first {250_000:,} rows per table were scanned. "
+                "Changes outside that sample may not appear in this Delta result."
+                if plan.master_snapshot_truncated_tables
+                else ""
+            )
             if plan.baseline_initialized and not totals["baseline_available"]:
                 baseline_note = (
                     "\n\nNo complete previous CDN manifest snapshot was available. "
@@ -5559,7 +5567,8 @@ class KyoukaAssetExplorerApp:
             if not selected:
                 messagebox.showinfo(
                     "Delta Update",
-                    breakdown + db_translation_note + baseline_note + "\n\nNo targets match the selected scope. "                    "Unselected Event/Unit candidates remain pending in the delta state.",
+                    breakdown + db_translation_note + master_coverage_note + baseline_note
+                    + "\n\nNo targets match the selected scope. Unselected Event/Unit candidates remain pending in the delta state.",
                     parent=self.root,
                 )
                 return
@@ -5567,6 +5576,7 @@ class KyoukaAssetExplorerApp:
                 "Confirm Delta Update",
                 breakdown
                 + db_translation_note
+                + master_coverage_note
                 + baseline_note
                 + evidence_note
                 + "\n\nDownload these targets now?",
@@ -5630,7 +5640,12 @@ class KyoukaAssetExplorerApp:
                     cancel_event=cancel,
                 )
                 self._merge_download_summaries(aggregate, part)
-            if not cancel.is_set() and not aggregate.cancelled and aggregate.failed_downloads == 0:
+            if (
+                not cancel.is_set()
+                and not aggregate.cancelled
+                and aggregate.failed_downloads == 0
+                and aggregate.failed_converts == 0
+            ):
                 removed = resolve_delta_targets(plan, selected, successful=True)
                 cb.on_log(
                     "success",
