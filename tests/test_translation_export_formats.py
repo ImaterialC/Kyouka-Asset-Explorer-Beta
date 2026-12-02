@@ -58,6 +58,124 @@ class TranslationTableExportTests(unittest.TestCase):
         self.assertEqual(rows[0]["source_text"], entry["source_text"])
         self.assertEqual(json.loads(rows[0]["context_json"]), entry["context"])
 
+    def test_formula_and_control_prefixes_are_sanitized_for_csv_and_tsv(self) -> None:
+        dangerous_values = (
+            "=1+1",
+            "+SUM(A1:A2)",
+            "-2+3",
+            "@SUM(A1:A2)",
+            "  =HYPERLINK(\"https://example.invalid\",\"click\")",
+            "\t=cmd|'/C calc'!A0",
+            "\r\n=1+1",
+            "\ufeff=1+1",
+            "＝1+1",
+            "＋1+1",
+            "－1+1",
+            "＠SUM(1,1)",
+            "\tordinary text",
+            "\rordinary text",
+            "\nordinary text",
+            "\x00ordinary text",
+            " \tordinary text",
+        )
+        for delimiter in (",", "\t"):
+            with self.subTest(delimiter=repr(delimiter)):
+                entries = []
+                for index, value in enumerate(dangerous_values):
+                    entry = self._entry()
+                    entry["entry_id"] = f"formula-{index}"
+                    entry["source_text"] = value
+                    entries.append(entry)
+                stream = io.StringIO(newline="")
+
+                count = write_translation_entries_table(entries, stream, delimiter=delimiter)
+
+                rows = list(
+                    csv.DictReader(
+                        io.StringIO(stream.getvalue(), newline=""),
+                        delimiter=delimiter,
+                    )
+                )
+                self.assertEqual(count, len(dangerous_values))
+                self.assertEqual(len(rows), len(dangerous_values))
+                for original, row in zip(dangerous_values, rows):
+                    self.assertEqual(row["source_text"], "'" + original)
+                # Sanitizing the export must not alter caller-owned translation data.
+                self.assertEqual(
+                    [entry["source_text"] for entry in entries],
+                    list(dangerous_values),
+                )
+
+    def test_formula_cells_are_sanitized_across_scalar_fields_but_json_context_is_preserved(self) -> None:
+        entry = self._entry()
+        entry["record_title"] = "=malicious-title"
+        entry["field_path"] = "＝formula-field"
+        entry["translation"] = "\tmalicious-translation"
+        entry["record_key"] = -123
+        entry["context"]["formula_note"] = "=keep-json-value"
+        original = json.loads(json.dumps(entry, ensure_ascii=False))
+        stream = io.StringIO(newline="")
+
+        write_translation_entries_table([entry], stream)
+        row = next(csv.DictReader(io.StringIO(stream.getvalue(), newline="")))
+
+        self.assertEqual(row["record_title"], "'=malicious-title")
+        self.assertEqual(row["field_path"], "'＝formula-field")
+        self.assertEqual(row["translation"], "'\tmalicious-translation")
+        self.assertEqual(row["record_key"], "-123")
+        self.assertEqual(json.loads(row["context_json"]), original["context"])
+        self.assertEqual(entry, original)
+
+    def test_every_scalar_export_column_is_sanitized_and_source_is_unchanged(self) -> None:
+        entry = {
+            field: "=1+1"
+            for field in TRANSLATION_TABLE_FIELDS
+            if field != "context_json"
+        }
+        entry["context"] = {"formula_note": "=1+1"}
+        original = json.loads(json.dumps(entry, ensure_ascii=False))
+        stream = io.StringIO(newline="")
+
+        write_translation_entries_table([entry], stream)
+
+        row = next(csv.DictReader(io.StringIO(stream.getvalue(), newline="")))
+        for field in TRANSLATION_TABLE_FIELDS:
+            if field == "context_json":
+                self.assertEqual(json.loads(row[field]), entry["context"])
+            else:
+                self.assertEqual(row[field], "'=1+1")
+        self.assertEqual(entry, original)
+
+    def test_csv_quoting_prevents_formula_cell_breakout(self) -> None:
+        dangerous_values = (
+            '=1+1";=1+1',
+            '=1+1",=1+1',
+            '\t=1+1";@SUM(1,1)',
+        )
+        for delimiter in (",", "\t"):
+            with self.subTest(delimiter=repr(delimiter)):
+                entries = []
+                for index, value in enumerate(dangerous_values):
+                    entry = self._entry()
+                    entry["entry_id"] = f"breakout-{index}"
+                    entry["source_text"] = value
+                    entries.append(entry)
+                stream = io.StringIO(newline="")
+
+                write_translation_entries_table(entries, stream, delimiter=delimiter)
+
+                rows = list(
+                    csv.reader(
+                        io.StringIO(stream.getvalue(), newline=""),
+                        delimiter=delimiter,
+                    )
+                )
+                self.assertEqual(len(rows[0]), len(TRANSLATION_TABLE_FIELDS))
+                self.assertEqual(len(rows), len(dangerous_values) + 1)
+                for original, row in zip(dangerous_values, rows[1:]):
+                    self.assertEqual(len(row), len(TRANSLATION_TABLE_FIELDS))
+                    self.assertEqual(row[7], "'" + original)
+
     def test_writer_streams_entries_and_counts_them(self) -> None:
         stream = io.StringIO(newline="")
         entries = (self._entry() for _ in range(3))

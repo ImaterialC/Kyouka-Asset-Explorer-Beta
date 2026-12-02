@@ -213,6 +213,21 @@ def extract_translation_entries(
     return entries
 
 
+# Spreadsheet formula markers and unsafe control prefixes must be treated as text.
+# Full-width forms matter for locales where those characters can be interpreted
+# as formula operators by spreadsheet applications.
+_SPREADSHEET_FORMULA_PREFIX_RE = re.compile(
+    r"^[\s\x00-\x20\uFEFF]*(?:[=+\-@＝＋－＠]|\t|\r|\n|\x00)"
+)
+
+
+def _spreadsheet_safe_cell(value: Any) -> Any:
+    """Prefix formula/control-like string cells for CSV/TSV without mutating JSON data."""
+    if isinstance(value, str) and _SPREADSHEET_FORMULA_PREFIX_RE.match(value):
+        return "'" + value
+    return value
+
+
 TRANSLATION_TABLE_FIELDS = (
     "entry_id",
     "source_language",
@@ -252,7 +267,7 @@ def write_translation_entries_table(
     count = 0
     for entry in entries:
         row = {
-            field: entry.get(field, "")
+            field: _spreadsheet_safe_cell(entry.get(field, ""))
             for field in TRANSLATION_TABLE_FIELDS
             if field != "context_json"
         }
