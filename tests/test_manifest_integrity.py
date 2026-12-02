@@ -33,6 +33,27 @@ def _md5(payload: bytes) -> str:
     return hashlib.md5(payload, usedforsecurity=False).hexdigest()
 
 
+class _ChunkedResponse:
+    def __init__(self, chunks: list[bytes]) -> None:
+        self.chunks = chunks
+        self.chunks_yielded = 0
+
+    def __enter__(self) -> "_ChunkedResponse":
+        return self
+
+    def __exit__(self, *_args: object) -> bool:
+        return False
+
+    def raise_for_status(self) -> None:
+        return None
+
+    def iter_content(self, chunk_size: int = 64 * 1024):
+        del chunk_size
+        for chunk in self.chunks:
+            self.chunks_yielded += 1
+            yield chunk
+
+
 class DownloaderContentMd5Tests(unittest.TestCase):
     def _downloader(self) -> RobustDownloader:
         return RobustDownloader(
@@ -69,6 +90,28 @@ class DownloaderContentMd5Tests(unittest.TestCase):
 
                 # Failed verification must not replace the previous local file.
                 self.assertEqual(destination.read_bytes(), previous_file)
+                self.assertEqual(list(Path(temp_dir).glob("*.part")), [])
+            finally:
+                downloader.close()
+
+    def test_stream_stops_before_writing_bytes_beyond_manifest_size(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            destination = Path(temp_dir) / "asset.unity3d"
+            previous = b"previous verified bytes"
+            destination.write_bytes(previous)
+            response = _ChunkedResponse([b"abc", b"de", b"not-read"])
+            downloader = self._downloader()
+            try:
+                with patch.object(downloader._session, "get", return_value=response):
+                    with self.assertRaisesRegex(IOError, "Download exceeded expected size"):
+                        downloader.download(
+                            "https://cdn.invalid/asset",
+                            destination,
+                            expected_size=4,
+                        )
+
+                self.assertEqual(response.chunks_yielded, 2)
+                self.assertEqual(destination.read_bytes(), previous)
                 self.assertEqual(list(Path(temp_dir).glob("*.part")), [])
             finally:
                 downloader.close()

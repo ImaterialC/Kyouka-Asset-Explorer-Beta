@@ -198,8 +198,14 @@ class RobustDownloader:
                             if self._cancel_event.is_set():
                                 raise DownloadCancelledError("Download cancelled by user.")
                             if chunk:
+                                next_size = bytes_written + len(chunk)
+                                if expected_size > 0 and next_size > expected_size:
+                                    raise IOError(
+                                        f"Download exceeded expected size for {dest.name}: "
+                                        f"expected {expected_size} bytes, received at least {next_size} bytes"
+                                    )
                                 f.write(chunk)
-                                bytes_written += len(chunk)
+                                bytes_written = next_size
                                 if digest is not None:
                                     digest.update(chunk)
 

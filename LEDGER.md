@@ -1043,3 +1043,34 @@ The former GUI kept a large Activity/Log dock beneath the main notebook. Its tex
 - Tests now cover original-path root filtering, path normalization, wildcard behavior, fail-closed unknown paths, preset path restriction, all-target filter reset, and GUI filter-state validation. The actual CI result for the current head must be checked before considering this change verified.
 - Windows visual acceptance is required at normal, narrow, and maximized sizes. Confirm header alignment, compact Open Folder height, adaptive scrollbar show/hide, preset readability, and that Download Options are not clipped.
 - Application 1.0.19 exists on this PR branch only; `main` remains 1.0.17 until an explicit merge.
+
+## 28. Streaming download declared-size guards (PR #44 candidate; not merged)
+
+### Confirmed defect
+
+- `RobustDownloader.download()` streamed every response chunk into the temporary file and compared the manifest `expected_size` only after EOF.
+- `DatabaseUpdater.download_and_install()` likewise read the entire response into `master.db.downloading` and compared the remote/GET size only after the body finished.
+- A server response larger than its declared manifest/header size could therefore consume disk until EOF before being rejected.
+
+### Correction in this candidate
+
+- Before writing each chunk, calculate the next cumulative byte count.
+- When a positive manifest/declared size is available, reject the response immediately if the next chunk would exceed it. The oversized chunk is not written.
+- Preserve the final exact-size check, MD5/SHA-256 validation, atomic replacement, retry/cleanup behavior, and old destination file.
+- Apply the same guard to the Master DB updater using HEAD/GET metadata as available.
+
+### Regression coverage
+
+- The generic CDN downloader stops reading after the first chunk that would exceed the declared manifest size, does not write that chunk, preserves the previous destination, and removes the partial file.
+- The Master DB updater rejects an oversized GET body before validation/activation and removes its temporary file.
+
+### Residual limitation (must not be overstated)
+
+- If the manifest/HTTP response provides no positive trusted size, these guards cannot impose a trustworthy absolute maximum. A configurable per-kind hard cap or source-specific allowlist remains a separate policy decision; do not introduce an arbitrary cap that rejects legitimate large Unity bundles or Master DB snapshots.
+
+### Validation boundary
+
+- Candidate branch: `fix/streaming-download-size-guards`; base: `main`.
+- Run exact-head Ubuntu and Windows CI before merge.
+- No application version bump, merge, or release is included.
+

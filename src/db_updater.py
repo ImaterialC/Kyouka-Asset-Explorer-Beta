@@ -492,17 +492,23 @@ class DatabaseUpdater:
             with urlopen(request, timeout=self.timeout) as response:
                 headers = response.headers
                 response_info = parse_remote_database_info(headers, remote.url)
+                expected_size = remote.size_bytes or response_info.size_bytes
                 with temporary.open("wb") as output:
                     while True:
                         _raise_if_cancelled(cancel_event)
                         chunk = response.read(256 * 1024)
                         if not chunk:
                             break
+                        next_size = downloaded + len(chunk)
+                        if expected_size and next_size > expected_size:
+                            raise DatabaseUpdateError(
+                                "Database response exceeded its declared size: "
+                                f"expected {expected_size:,} bytes, received at least {next_size:,} bytes."
+                            )
                         output.write(chunk)
                         digest.update(chunk)
-                        downloaded += len(chunk)
+                        downloaded = next_size
 
-            expected_size = remote.size_bytes or response_info.size_bytes
             if expected_size and downloaded != expected_size:
                 raise DatabaseUpdateError(
                     f"Incomplete database download: expected {expected_size:,} bytes, "
