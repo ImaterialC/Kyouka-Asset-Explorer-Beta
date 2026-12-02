@@ -58,6 +58,7 @@ Each document has one job. Do not copy the same long explanation into several fi
 - Master DB Japanese text and text serialized inside a Unity AssetBundle are separate sources. A DB row is not proof that a corresponding `.unity3d` file contains that text.
 - Homescreen, Guildhouse, skill, and monster text are present in Master DB tables in the supplied snapshot. Some CDN matches are supporting voices/icons/visual assets, not the text itself.
 - A filename/ID hit is a candidate, not content proof. Even an exact text hit does not automatically prove semantic ownership.
+- JP TruthVersion `10071800` SQL exports contain exact records and matching row counts for Homescreen, Guildhouse, Skill definition/action, and Monster text. The raw CDB bytes remain unparsed here. The independent `Coneshell_call` source only extracts MDB through `OpenCustomVFS()`; its `Pack` pointer is unused for CDB output. No writer/repacker/signature-generation path is demonstrated. See `RESEARCH_NOTES.md` Section 7.
 - Unity object content can only be scanned after a local bundle is available. Current manifest lookup is filename-oriented; it is not a remote content search across every CDN bundle.
 - Do not download all manifests/bundles implicitly. Preview a bounded target set and size before broad downloads.
 - The current `consttext_consttext.unity3d`, Unit serif bundles, skill icon bundles, Room bundles, and story bundles are manifest candidates only until their actual contents are inspected.
