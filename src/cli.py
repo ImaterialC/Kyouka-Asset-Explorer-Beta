@@ -3,7 +3,7 @@
 """
 src/cli.py
 ==========
-Interactive CLI for Kyouka Asset Explorer Beta.
+Interactive CLI for PriconneRe:TL — Kyouka: Asset Explorer (Beta).
 Eliminates manual script editing, integrates the Cygames asset glossary,
 provides upfront download/converter configuration, dry-run previews,
 and failed-download retries.
@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import sys
 
+from . import __version__
 from .bundle_content_index import BundleContentProfile
 from .config import Config, DownloadMode, RuntimeSettings, SETTINGS_PATH, LEGACY_SETTINGS_PATH
 from .dataminer import DataminePreview, Dataminer, DatamineSummary
@@ -591,7 +592,13 @@ def _skel_builder_menu(dm: Dataminer, settings: RuntimeSettings) -> None:
 
 def _build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Kyouka Asset Explorer Beta 1.0.7 - GUI & CLI"
+        description=f"PriconneRe:TL — Kyouka: Asset Explorer v{__version__} (Beta) - GUI & CLI"
+    )
+    parser.add_argument(
+        "--app-version",
+        action="version",
+        version=f"PriconneRe:TL — Kyouka: Asset Explorer v{__version__} (Beta)",
+        help="Show the application version and exit",
     )
     parser.add_argument("--gui", action="store_true", help="Launch the desktop GUI (default)")
     parser.add_argument("--cli", action="store_true", help="Launch the interactive terminal menu")
@@ -706,8 +713,10 @@ def _run_noninteractive(args: argparse.Namespace, settings: RuntimeSettings) -> 
 
 def _print_cli_help() -> None:
     print("\n================ KYOUKA ASSET EXPLORER HELP ================")
-    print("Kyouka Asset Explorer Beta helps you browse, download, and convert")
-    print("Princess Connect! Re:Dive assets using CDN manifests and local files.")
+    print(f"PriconneRe:TL — Kyouka: Asset Explorer v{__version__} (Beta)")
+    print("Created by Cornelia · Princess Connect! Re:Dive")
+    print("Browse, download, and convert Princess Connect! Re:Dive assets")
+    print("using CDN manifests and local files.")
     print()
     print("Main workflow:")
     print("  1. Choose a preset or browse CDN manifests.")
@@ -726,9 +735,11 @@ def _print_cli_help() -> None:
     print("Use the --help option for command-line arguments.")
     print("============================================================")
 
+
 def run_interactive() -> None:
     print("============================================================")
-    print("   Kyouka Asset Explorer Beta · Princess Connect! Re:Dive")
+    print(f"   PriconneRe:TL — Kyouka: Asset Explorer v{__version__} (Beta)")
+    print("   Created by Cornelia · Princess Connect! Re:Dive")
     print("   Tips: Run 'python kyouka_asset_explorer.py' to open the desktop GUI.")
     print("============================================================")
 

@@ -1,29 +1,53 @@
 from __future__ import annotations
 
+import threading
 from pathlib import Path
-from typing import Callable
-
-try:
-    import UnityPy  # type: ignore[import]
-except ImportError:
-    UnityPy = None  # type: ignore[assignment]
+from typing import Any, Callable
 
 from .abc.abstract_manifest_file import AbstractManifestFile
-from .config import AssetType, BundleType, Config, RuntimeSettings
+from .asset_inventory import UnityObjectRecord
 from .bundle_content_index import (
     BundleContentProfile,
     BundleContentSummary,
     classify_text_asset_name,
 )
-from .asset_inventory import UnityObjectRecord
+from .config import AssetType, BundleType, Config, RuntimeSettings, configure_unitypy
+from .files import BundleFile, FileContainer
+from .files.file_container import compile_filter
 from .unity_text import (
     extract_japanese_text_fields,
     extract_text_asset_fields,
     has_game_specific_typetree,
     read_monoscript_metadata,
 )
-from .files import BundleFile, FileContainer
-from .files.file_container import compile_filter
+
+_UNITYPY_UNLOADED = object()
+_UNITYPY_LOCK = threading.Lock()
+UnityPy: Any = _UNITYPY_UNLOADED
+
+
+def _get_unitypy() -> Any:
+    """Import and configure UnityPy lazily on first bundle load.
+
+    Preserves direct test monkeypatching of ``src.asset_bundle.UnityPy``
+    (including patching it to ``None`` or a test double).
+    """
+    global UnityPy
+    if UnityPy is not _UNITYPY_UNLOADED:
+        return UnityPy
+    with _UNITYPY_LOCK:
+        if UnityPy is not _UNITYPY_UNLOADED:
+            return UnityPy
+        if not configure_unitypy():
+            UnityPy = None
+            return None
+        try:
+            import UnityPy as _unitypy  # type: ignore[import]
+
+            UnityPy = _unitypy
+        except ImportError:
+            UnityPy = None
+        return UnityPy
 
 
 class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
@@ -111,14 +135,15 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
         auto_download: bool = True,
         on_log: Callable[[str, str], None] | None = None,
     ) -> list[BundleFile]:
-        if UnityPy is None:
+        unitypy = _get_unitypy()
+        if unitypy is None:
             raise RuntimeError(
                 "UnityPy is not installed. Run: python -m pip install -r requirements.txt"
             )
         if auto_download and self._local_override is None:
             self.download()
         files: list[BundleFile] = []
-        env = UnityPy.load(str(self.path))
+        env = unitypy.load(str(self.path))
         supported_bundle_types = {t.value for t in BundleType}
         for obj in env.objects:
             if obj.type.name in supported_bundle_types:
@@ -143,7 +168,8 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
         TextAsset read failures remain fatal because content-profile classification
         depends on their internal names.
         """
-        if UnityPy is None:
+        unitypy = _get_unitypy()
+        if unitypy is None:
             raise RuntimeError(
                 "UnityPy is not installed. Install it with: "
                 "python -m pip install -r requirements.txt"
@@ -160,7 +186,7 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
             "parsed_script_objects": 0,
         }
         records: list[UnityObjectRecord] = []
-        env = UnityPy.load(str(self.path))
+        env = unitypy.load(str(self.path))
         try:
             for obj in env.objects:
                 object_type = str(

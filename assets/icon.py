@@ -23,50 +23,99 @@ def _create_icon_image(size: int = 256):
     image = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     draw = ImageDraw.Draw(image)
     scale = size / 256
+
     def p(value: int) -> int:
         return int(round(value * scale))
 
     # Soft lavender tile with a thin navy outline.
-    draw.rounded_rectangle((p(8), p(8), p(248), p(248)), radius=p(56),
-                           fill="#E9E2F5", outline="#514866", width=max(1, p(5)))
+    draw.rounded_rectangle(
+        (p(8), p(8), p(248), p(248)),
+        radius=p(56),
+        fill="#E9E2F5",
+        outline="#514866",
+        width=max(1, p(5)),
+    )
     # Layered asset cards.
-    draw.rounded_rectangle((p(48), p(64), p(178), p(196)), radius=p(18),
-                           fill="#BFD7F2", outline="#514866", width=max(1, p(5)))
-    draw.rounded_rectangle((p(78), p(82), p(208), p(214)), radius=p(18),
-                           fill="#FFFFFF", outline="#514866", width=max(1, p(5)))
+    draw.rounded_rectangle(
+        (p(48), p(64), p(178), p(196)),
+        radius=p(18),
+        fill="#BFD7F2",
+        outline="#514866",
+        width=max(1, p(5)),
+    )
+    draw.rounded_rectangle(
+        (p(78), p(82), p(208), p(214)),
+        radius=p(18),
+        fill="#FFFFFF",
+        outline="#514866",
+        width=max(1, p(5)),
+    )
     # File glyph and asset tile grid.
-    draw.rounded_rectangle((p(101), p(111), p(185), p(185)), radius=p(10),
-                           fill="#DCD1EE", outline="#76658F", width=max(1, p(3)))
+    draw.rounded_rectangle(
+        (p(101), p(111), p(185), p(185)),
+        radius=p(10),
+        fill="#DCD1EE",
+        outline="#76658F",
+        width=max(1, p(3)),
+    )
     for x, y in ((116, 126), (145, 126), (116, 155), (145, 155)):
-        draw.rounded_rectangle((p(x), p(y), p(x+15), p(y+15)), radius=p(3),
-                               fill="#514866")
+        draw.rounded_rectangle(
+            (p(x), p(y), p(x + 15), p(y + 15)),
+            radius=p(3),
+            fill="#514866",
+        )
     # Gold discovery star.
     cx, cy = p(196), p(58)
     outer, inner = p(26), p(11)
     points = []
     for i in range(10):
         import math
+
         angle = -math.pi / 2 + i * math.pi / 5
         radius = outer if i % 2 == 0 else inner
-        points.append((cx + int(math.cos(angle) * radius),
-                       cy + int(math.sin(angle) * radius)))
+        points.append((cx + int(math.cos(angle) * radius), cy + int(math.sin(angle) * radius)))
     draw.polygon(points, fill="#E7C46B", outline="#514866")
     return image
 
 
 def apply_window_icon(window: tk.Misc) -> None:
-    """Apply a crisp multi-size icon while retaining Tk image references."""
+    """Apply a crisp multi-size icon quickly while retaining Tk image references."""
     global _ICON_REF
+    is_win32 = False
+    try:
+        is_win32 = window.tk.call("tk", "windowingsystem") == "win32"
+    except Exception:
+        is_win32 = False
+
+    # Fast path on Windows: apply the prebuilt .ico directly without re-encoding.
+    if is_win32 and CUSTOM_ICON.is_file():
+        try:
+            window.iconbitmap(default=str(CUSTOM_ICON))
+            return
+        except Exception:
+            pass
+
     try:
         from PIL import Image, ImageTk
 
-        image = Image.open(CUSTOM_ICON).convert("RGBA") if CUSTOM_ICON.is_file() else _create_icon_image()
-        _ICON_REF = ImageTk.PhotoImage(image.resize((64, 64), Image.Resampling.LANCZOS), master=window)
+        if CUSTOM_ICON.is_file():
+            with Image.open(CUSTOM_ICON) as opened:
+                image = opened.convert("RGBA")
+        else:
+            image = _create_icon_image()
+        _ICON_REF = ImageTk.PhotoImage(
+            image.resize((64, 64), Image.Resampling.LANCZOS),
+            master=window,
+        )
         window.iconphoto(True, _ICON_REF)
-        if window.tk.call("tk", "windowingsystem") == "win32":
+        if is_win32:
             icon_path = Path(tempfile.gettempdir()) / "kyouka_asset_explorer_icon.ico"
-            image.save(icon_path, format="ICO",
-                       sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
+            if not icon_path.is_file():
+                image.save(
+                    icon_path,
+                    format="ICO",
+                    sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)],
+                )
             window.iconbitmap(default=str(icon_path))
         setattr(window, "_kyouka_icon_ref", _ICON_REF)
         return

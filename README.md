@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer
 
-**Version 1.0.14** · A Windows/Linux/macOS desktop and command-line toolkit for discovering, downloading, inspecting, extracting, and converting Princess Connect! Re:Dive assets.
+**Version 1.0.15** · A Windows/Linux/macOS desktop and command-line toolkit for discovering, downloading, inspecting, extracting, and converting Princess Connect! Re:Dive assets.
 
 Kyouka connects live CDN manifests, a deobfuscated Master DB, and local Unity AssetBundle inspection in one workflow. Its goal is to make game assets and their source metadata easier to find, understand, archive, translate, and reverse-engineer.
 
@@ -70,7 +70,7 @@ Choose a category and search by ID, Japanese text, or English text. Leaving the 
 
 The **Specific Unit (ID)** category is populated from the active unit_data table and displays available names alongside their Unit IDs. It browses records through known DB relationships, including Unit comments, profiles, Guildhouse, backgrounds, skill slots/actions, and supported character-story/My Page links. When the Master DB changes, the Unit list is refreshed and the previous selection is retained only when that Unit ID still exists.
 
-The splash screen waits for TruthVersion readiness before showing the main window. If the version service is slow or unreachable, it closes after a 12-second timeout and allows startup to continue; a cached version can be used when available.
+The splash screen uses a compact Misora-style footer with PriconneRe:TL / Cornelia branding and waits for TruthVersion readiness before showing the main window (up to a 12-second timeout; a cached version can be used when available). UnityPy is lazy-loaded and launchers use fast module-spec checks so the splash appears immediately.
 
 ## Technical reference for AI and reverse engineering
 
@@ -86,9 +86,9 @@ AI agents must read `AGENTS.md` and `AI_INDEX.md` first, then consult only the t
 
 ## Development and versioning
 
-The GitHub Actions quality workflow runs on Windows and Ubuntu with Python 3.12. It installs dependencies, verifies UnityPy, compiles the application, imports the GUI/assets, and runs the unit-test suite. PR #28's exact head passed on both platforms with 243 unit tests per platform; check the status of the current commit separately rather than treating an earlier CI pass as proof for later revisions.
+The GitHub Actions quality workflow runs on Windows and Ubuntu with Python 3.12. It installs dependencies, verifies UnityPy, compiles the application, imports the GUI/assets, and runs the unit-test suite. Check the status of the current commit separately rather than treating an earlier CI pass as proof for later revisions.
 
-Project versions follow 1.0.x. Every accepted merge increments the patch number by one. Current release: **1.0.14**. PR #27 added Help-menu command tooltips; PR #26 introduced Delta Update, reusable download/Delta recipes, CPU-aware conversion workers, and contextual GUI tooltips; PR #28 added streaming CSV/TSV formats to the Master DB corpus exporter. The spreadsheet exporter is an auxiliary preparation/review feature, not an asset-replacement or repacking capability. Generic asset replacement/repacking is not currently implemented in Kyouka. The game CDN TruthVersion is separate from the application's semantic version.
+Project versions follow 1.0.x. Every accepted merge increments the patch number by one. Current release: **1.0.15** (Misora-style compact splash screen with PriconneRe:TL and Cornelia branding, live single-source CLI/launcher version parity, and faster splash startup via lazy UnityPy loading and non-importing launcher checks). PR #28 added streaming CSV/TSV formats to the Master DB corpus exporter; PR #27 added Help-menu command tooltips; PR #26 introduced Delta Update, reusable download/Delta recipes, CPU-aware conversion workers, and contextual GUI tooltips. Generic asset replacement/repacking is not currently implemented in Kyouka. The game CDN TruthVersion is separate from the application's semantic version.
 
 ## License
 
