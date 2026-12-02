@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — AI Engineering Ledger
 
-**Ledger revision:** 1.0.31 (PR #39/#40/#45/#41/#44/#58/#59/#60/#61/#62/#63 merged; PR #64 scanner-version inventory refresh candidate; current main 1.0.30)  
+**Ledger revision:** 1.0.32 (PR #39/#40/#45/#41/#44/#58/#59/#60/#61/#62/#63/#64 merged; PR #65 metadata raw-path correlation candidate; current main 1.0.31)  
 **Repository:** ImaterialC/Kyouka-Asset-Explorer-Beta  
 **Project type:** Python desktop + CLI application  
 **Primary data target:** Japanese Princess Connect! Re:Dive  
@@ -453,10 +453,12 @@ A name such as storydata_1209003 can match DB query role skill_id=1209003. The r
 | identifier_candidate | DB-derived typed ID/filename convention matched a CDN manifest target. | That the file contains requested content. |
 | exact_text_match | A full Japanese source string exists as an exact serialized Unity string. | That the object owns/implements the DB record; shared strings can exist. |
 | unity_object_identifier | A complete typed ID token exists in a Unity object name or container. | The semantic meaning of the object or correctness of the ID namespace. |
-| identifier_and_object_match | A CDN candidate and typed object-token hit share the same manifest/path and equal non-empty hash. | Semantic ownership; this remains token-level evidence. |
-| combined | A CDN candidate and exact Japanese text match share the same manifest/path and equal non-empty hash. | Semantic ownership or proof that a script implements the DB row. |
+| identifier_and_object_match | A CDN candidate and typed object-token hit share the same manifest/raw CDN path and equal non-empty hash. | Semantic ownership; this remains token-level evidence. |
+| combined | A CDN candidate and exact Japanese text match share the same manifest/raw CDN path and equal non-empty hash. | Semantic ownership or proof that a script implements the DB row. |
 
 combined and identifier_and_object_match require both sources to expose the same non-empty content hash and same manifest/path identity. Blank or mismatched hashes must remain separate observations.
+
+`MetadataAssetMatch.path` and `MetadataAssetMatch.raw_path` are deliberately different namespaces. `path` is relative to the selected output directory and is used by `download_cdn_assets()` to resolve the exact current manifest entry; `raw_path` is the original CDN/manifest-relative path stored by the Unity inventory and used for cross-evidence matching. Compare candidate `raw_path` with inventory `raw_path`, not candidate local `path`. Combined evidence still requires the same manifest and equal non-empty hash. The explicit download resolver continues to validate the local path, filename, size, and hash against the current manifest before queueing bytes.
 
 ### Selected AssetBundle inspection
 
@@ -696,6 +698,7 @@ Use this index to find the relevant historical discussion. Open the smallest rel
 | [#61](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/61) | Application 1.0.28: use per-bundle Unity object ordinals, preserve object/text identity, and transact schema-v4 migration with rollback coverage; merged at `3f94122` |
 | [#62](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/62) | Application 1.0.29: fail closed on malformed Delta state, continue exports when Master DB tables are retired, and refresh recent-key retention; merged at `597abfd` |
 | [#63](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/63) | Application 1.0.30: validate failed-task record size fields while preserving malformed queue files and legacy numeric-string sizes; merged at `9b03b1b` |
+| [#64](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/64) | Application 1.0.31: persist Unity object/text re-indexes when existing bundle rows use an older text-scanner version; merged at `efb2fca` |
 
 
 
@@ -1344,31 +1347,47 @@ The audit intentionally does not equate “not a direct entry point” with dead
 - Final PR #63 head `566237662667697f0823166c06519ffce8eaecb9`; exact-head push run `46982847996` and pull_request run `46983112409` passed.
 - Merged at `9b03b1be792fb3594603b7e36828eb299ca657d8` as application version **1.0.30**.
 
-## 37. Persist Unity inventory re-indexes after text-scanner upgrades (PR #64; application 1.0.31 candidate)
+## 37. Persist Unity inventory re-indexes after text-scanner upgrades (PR #64 merged in application 1.0.31)
+
+- `has_current_text_scan()` detected stale scanner versions, but content-aware preview and the content-profile datamine pipeline persisted new object/text rows only when the bundle was previously absent. Existing stale inventory entries were inspected repeatedly while old rows remained.
+- A shared `_inventory_needs_reindex()` decision now covers missing bundles and existing bundles with stale text-scan versions in both paths.
+- Re-indexing uses transactional `AssetInventory.index_bundle()`, replacing old object/text rows and recording the current scanner version.
+- The local file must still match the selected manifest identity and expected size before inspection; mismatched bytes are retained and not indexed as current.
+- Logs distinguish first-time "Indexed" from existing-row "Re-indexed".
+- Integration tests use a real temporary SQLite inventory and a current content-profile cache with an old text-scan version. They prove both preview and full content-profile pipeline replace old Japanese text/object rows and update `has_current_text_scan()`.
+- Tests use synthetic object records and exact-size local dummy files; no real game bundle acceptance is claimed.
+- Final PR #64 head `4e71f3213e9b920894c5ee4ea5dd0a8c93ac024f`; push run `46985617635` and pull_request run `46985710128` passed compile and full unit tests on Ubuntu and Windows.
+- PR #64 merged at `efb2fca7003c28b3065fbb4b17fe0a2584e3242a` as application version **1.0.31**. Post-merge main Python quality checks passed on Ubuntu and Windows (run `46986066508`).
+
+## 38. Separate raw CDN path from local output path in Metadata ↔ Unity evidence (PR #65; application 1.0.32 candidate)
 
 ### Confirmed defect
 
-- `has_current_text_scan()` correctly detects an existing bundle whose `text_scan_version` is older than `UNITY_TEXT_SCAN_VERSION`.
-- In content-aware preview, the bundle was inspected again, but the result was persisted with `index_bundle()` only when the bundle did not already exist. Existing stale rows therefore survived and the same bundle was scanned again on every preview.
-- In the content-profile datamine pipeline, stale rows were added to `scan_targets`, but the final persistence step also checked only whether the bundle was absent. A cached content-profile result could therefore trigger a Unity rescan without refreshing object/text inventory.
-- The metadata-only selected-bundle indexing path already checks both bundle existence and scanner version, and re-indexes correctly.
+- `iter_manifest_asset_matches()` exposes `AssetBundle.path`, which is transformed for local storage (for example, a CDN entry `a/unit_100101.unity3d` is stored at `a/unit/assetbundle/unit_100101.unity3d`).
+- The Unity inventory correctly stores the original manifest-relative `raw_path`.
+- `_candidate_matches_bundle()` compared the candidate local path with the inventory raw path. This prevented the same bundle from reaching `combined` or `identifier_and_object_match` even when manifest and non-empty hash were identical.
+- Fixing the mismatch by replacing the local path would be unsafe: `download_cdn_assets()` deliberately resolves the selected item by its local output-relative path, then validates the current manifest entry, size, and hash.
 
 ### Candidate correction
 
-- Share `_inventory_needs_reindex()` between preview and content-profile pipeline persistence.
-- When an existing bundle's scan version is stale, call the transactional `AssetInventory.index_bundle()` with fresh object records; this replaces old object/text rows and writes the active scanner version.
-- Preserve local-file safety: only inspect when the file still matches the selected manifest identity and expected size. A stale/mismatched local file is retained and reported, not indexed under current manifest metadata.
-- Log `Re-indexed` for existing inventory rows and `Indexed` for first-time rows.
+- Add `MetadataAssetMatch.raw_path` while preserving `MetadataAssetMatch.path` as the local output-relative path.
+- Capture raw path from the manifest-backed AssetBundle and preserve it through CDN query merging.
+- Match the candidate's raw path against the inventory's raw path, with backward-compatible fallback to `path` for legacy candidate objects that do not supply `raw_path`.
+- Keep the existing manifest-name and equal non-empty hash checks; blank or mismatched hashes must remain separate evidence.
+- Preserve raw path through evidence-link serialization and selected-bundle target construction. The target continues carrying the local path used by the exact download resolver.
+- Include raw path in manifest-match deduplication so distinct CDN identities are not collapsed solely because their local paths/hash appear alike.
 
 ### Regression coverage
 
-- Preview test seeds a real temporary SQLite inventory row with an old scan version while keeping a current content-profile cache. It verifies preview inspects the local bundle, replaces old Japanese text/object metadata, and updates `has_current_text_scan()`.
-- Pipeline test seeds the same stale condition and verifies that the datamine content pipeline persists new object/text records despite `contains_bundle()` already being true.
-- Both tests use local files whose sizes exactly match manifest entries; no CDN download or real game payload is claimed.
-- Current-version cached bundles must continue to avoid unnecessary inspections.
+- Manifest iterator returns both transformed local path and original raw CDN path.
+- Same manifest + same raw path + same non-empty hash combines exact Japanese text and CDN candidate evidence.
+- Different raw paths do not merge merely because the local path is the same.
+- Selected inspection target retains both local path and raw path.
+- The exact download resolver receives the selected local path and queues only the matching current manifest object; it still validates filename, size, and hash.
+- No real indexed game AssetBundle was provided in this audit; representative local-bundle acceptance remains an external validation boundary.
 
 ### Validation boundary
 
-- Fresh branch `fix/inventory-scanner-version-refresh` is based on main `9b03b1be792fb3594603b7e36828eb299ca657d8` (application 1.0.30).
-- Candidate application version is **1.0.31**. Exact-head Ubuntu and Windows push + pull_request CI must pass after all code, test, version, Ledger, handoff, and status-matrix changes.
-- The old PR #51 targets stale main `70476bd...` and must be closed as superseded once fresh-main PR #64 is opened.
+- Fresh branch `fix/metadata-unity-raw-path-identity` is based on current main `efb2fca7003c28b3065fbb4b17fe0a2584e3242a` (application 1.0.31).
+- Candidate application version is **1.0.32**. Exact-head Ubuntu and Windows push + pull_request workflows must pass after code, tests, and all documentation/version updates.
+- Original PR #50 targets stale main `70476bd...` and must be closed as superseded after fresh-main PR #65 is opened.

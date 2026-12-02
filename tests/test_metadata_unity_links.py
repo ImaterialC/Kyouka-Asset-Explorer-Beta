@@ -6,10 +6,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from src.asset_bundle import AssetBundle
 from src.asset_inventory import AssetInventory, UnityObjectRecord, UnityTextField, INVENTORY_FILENAME
 from src.config import RuntimeSettings
-from src.dataminer import Dataminer
-from src.metadata_asset_links import MetadataAssetMatch
+from src.dataminer import DatamineSummary, Dataminer
+from src.metadata_asset_links import MetadataAssetMatch, iter_manifest_asset_matches
 from src.metadata_unity_links import (
     MetadataJapaneseTextReference,
     build_metadata_unity_link_rows,
@@ -508,6 +509,116 @@ class MetadataUnityLinkTests(unittest.TestCase):
                 report["links"][0]["unity_identifier_matches"][0]["match_role"],
                 "story_id",
             )
+
+    def test_cdn_and_unity_cross_evidence_uses_raw_path_but_download_uses_local_path(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            raw_path = "a/unit_100101.unity3d"
+            bundle = AssetBundle(
+                raw_path,
+                "pool-token-a",
+                100,
+                base_dir=root,
+                manifest_name="unit2_assetmanifest",
+                truth_version=777,
+                content_md5="content-md5-a",
+            )
+            local_relative = "a/unit/assetbundle/unit_100101.unity3d"
+            self.assertEqual(bundle.path.relative_to(root).as_posix(), local_relative)
+
+            class Manifest:
+                name = "unit2_assetmanifest"
+                _base_dir = root
+
+                def get_files(self, _query: str = "", *, literal: bool = False):
+                    return [bundle]
+
+            manifest = Manifest()
+            candidates = iter_manifest_asset_matches(
+                [manifest],
+                "100101",
+                query_role="unit_id",
+                query_evidence="DB unit_id",
+            )
+            self.assertEqual(len(candidates), 1)
+            candidate = candidates[0]
+            self.assertEqual(candidate.path, local_relative)
+            self.assertEqual(candidate.raw_path, raw_path)
+
+            references = (
+                MetadataJapaneseTextReference(
+                    "unit_comments",
+                    "id=11",
+                    "values.description",
+                    "こんにちは。",
+                ),
+            )
+            indexed = [
+                {
+                    "manifest_name": "unit2_assetmanifest",
+                    "original_name": "unit_100101.unity3d",
+                    "raw_path": raw_path,
+                    "content_hash": "pool-token-a",
+                    "truth_version": 777,
+                    "local_path": str(bundle.path),
+                    "source_text": "こんにちは。",
+                    "field_path": "m_Text",
+                    "path_id": 1001,
+                    "object_type": "TextAsset",
+                    "object_name": "unit_label",
+                }
+            ]
+
+            combined = build_metadata_unity_link_rows(references, indexed, candidates)
+            self.assertEqual(len(combined), 1)
+            self.assertEqual(combined[0]["evidence_level"], "combined")
+            self.assertEqual(combined[0]["raw_path"], raw_path)
+
+            # A different raw CDN identity must not merge merely because the
+            # transformed local output path and filename look equivalent.
+            wrong_path_candidate = MetadataAssetMatch(
+                candidate.manifest_name,
+                candidate.asset_name,
+                candidate.kind,
+                candidate.size,
+                candidate.path,
+                candidate.hash,
+                candidate.matched_queries,
+                candidate.match_roles,
+                candidate.match_evidence,
+                "a/another_100101.unity3d",
+            )
+            separated = build_metadata_unity_link_rows(
+                references,
+                indexed,
+                [wrong_path_candidate],
+            )
+            self.assertEqual(
+                {row["evidence_level"] for row in separated},
+                {"exact_text_match", "identifier_candidate"},
+            )
+
+            candidate_only = build_metadata_unity_link_rows((), (), candidates)[0]
+            target = build_unity_inspection_target(candidate_only)
+            self.assertEqual(target.path, local_relative)
+            self.assertEqual(target.raw_path, raw_path)
+
+            # The explicit-download resolver must continue using the local
+            # output-relative path while retaining raw_path as evidence metadata.
+            miner = Dataminer.__new__(Dataminer)
+            settings = RuntimeSettings(output_dir=str(root), version=777)
+            expected_summary = DatamineSummary(total_targets=1)
+            with (
+                patch.object(Dataminer, "get_manifests", return_value=[manifest]),
+                patch.object(Dataminer, "_run_pipeline", return_value=expected_summary) as pipeline,
+                patch("src.dataminer.RobustDownloader") as downloader,
+            ):
+                result = miner.download_cdn_assets([target], settings=settings)
+
+            self.assertIs(result, expected_summary)
+            downloader.return_value.close.assert_called_once()
+            pipeline.assert_called_once()
+            self.assertEqual(pipeline.call_args.kwargs["bundles"], [bundle])
 
     def test_keeps_exact_text_evidence_when_cdn_lookup_fails(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

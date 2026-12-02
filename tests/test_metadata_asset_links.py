@@ -28,11 +28,13 @@ class _File:
         size: int = 128,
         path: Path | str | None = None,
         hash_: str = "",
+        raw_path: str = "",
     ) -> None:
         self.name = name
         self.size = size
         self.path = Path(path if path is not None else name)
         self.hash = hash_
+        self.raw_path = raw_path
 
 
 class AssetBundle(_File):
@@ -479,6 +481,35 @@ class MetadataAssetLinkTests(unittest.TestCase):
             },
         )
         self.assertEqual({match.hash for match in matches}, {"hash-one", "hash-two"})
+
+    def test_manifest_match_keeps_local_and_raw_cdn_paths_separate(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            raw_path = "a/unit_100101.unity3d"
+            local_path = root / "a/unit/assetbundle/unit_100101.unity3d"
+            item = AssetBundle(
+                "unit_100101.unity3d",
+                2048,
+                local_path,
+                "content-pool-token",
+                raw_path=raw_path,
+            )
+            manifest = Manifest([item], base_dir=root)
+
+            matches = iter_manifest_asset_matches(
+                [manifest],
+                "100101",
+                query_role="unit_id",
+                query_evidence="DB unit_id",
+            )
+
+            self.assertEqual(len(matches), 1)
+            self.assertEqual(
+                matches[0].path,
+                "a/unit/assetbundle/unit_100101.unity3d",
+            )
+            self.assertEqual(matches[0].raw_path, raw_path)
+            self.assertEqual(matches[0].hash, "content-pool-token")
 
     def test_download_api_routes_exact_objects_and_bypasses_unrelated_profile(self) -> None:
         miner = Dataminer.__new__(Dataminer)
