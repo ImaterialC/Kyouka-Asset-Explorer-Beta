@@ -602,6 +602,85 @@ class ConverterFallbackTests(unittest.TestCase):
                     movie.convert(settings=settings)
             self.assertEqual(stale_output.read_bytes(), b"old-mp4")
 
+    def test_multiple_awb_subsongs_keep_distinct_wav_outputs(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            raw = root / "voice.awb"
+            raw.write_bytes(b"raw-awb")
+            tool = root / "vgmstream-cli.exe"
+            tool.write_bytes(b"tool")
+            sound = SoundFile.from_local(raw)
+            settings = RuntimeSettings(enable_convert=True, convert_audio=True)
+
+            def fake_vgmstream(*_args, **_kwargs):
+                (root / "voice;1.wav").write_bytes(b"track-one")
+                (root / "voice;2.wav").write_bytes(b"track-two")
+                (root / "voice;3.wav").write_bytes(b"track-three")
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            with (
+                patch.object(settings, "resolve_vgmstream_path", return_value=tool),
+                patch("src.files.sound_file.subprocess.run", side_effect=fake_vgmstream),
+            ):
+                status = sound.convert(settings=settings)
+
+            self.assertEqual(status, "converted")
+            self.assertEqual((root / "voice.wav").read_bytes(), b"track-one")
+            self.assertEqual((root / "voice_1.wav").read_bytes(), b"track-two")
+            self.assertEqual((root / "voice_2.wav").read_bytes(), b"track-three")
+            self.assertFalse((root / "voice;1.wav").exists())
+            self.assertFalse((root / "voice;2.wav").exists())
+            self.assertFalse((root / "voice;3.wav").exists())
+            self.assertEqual(raw.read_bytes(), b"raw-awb")
+
+    def test_awb_subsong_target_collision_fails_before_renaming_any_track(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            raw = root / "voice.awb"
+            raw.write_bytes(b"raw-awb")
+            tool = root / "vgmstream-cli.exe"
+            tool.write_bytes(b"tool")
+            sound = SoundFile.from_local(raw)
+            settings = RuntimeSettings(enable_convert=True, convert_audio=True)
+
+            def fake_vgmstream(*_args, **_kwargs):
+                (root / "voice.wav").write_bytes(b"direct-output")
+                (root / "voice;1.wav").write_bytes(b"subsong-one")
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            with (
+                patch.object(settings, "resolve_vgmstream_path", return_value=tool),
+                patch("src.files.sound_file.subprocess.run", side_effect=fake_vgmstream),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "refusing to overwrite an AWB subsong"):
+                    sound.convert(settings=settings)
+
+            self.assertEqual((root / "voice.wav").read_bytes(), b"direct-output")
+            self.assertEqual((root / "voice;1.wav").read_bytes(), b"subsong-one")
+            self.assertEqual(raw.read_bytes(), b"raw-awb")
+
+    def test_audio_skip_detects_existing_later_subsong_output(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            raw = root / "voice.awb"
+            raw.write_bytes(b"raw-awb")
+            existing = root / "voice_2.wav"
+            existing.write_bytes(b"track-three")
+            tool = root / "vgmstream-cli.exe"
+            tool.write_bytes(b"tool")
+            sound = SoundFile.from_local(raw)
+            settings = RuntimeSettings(enable_convert=True, convert_audio=True)
+
+            with (
+                patch.object(settings, "resolve_vgmstream_path", return_value=tool),
+                patch("src.files.sound_file.subprocess.run") as run,
+            ):
+                status = sound.convert(settings=settings)
+
+            self.assertEqual(status, "skipped")
+            run.assert_not_called()
+            self.assertEqual(existing.read_bytes(), b"track-three")
+
     def test_success_exit_without_refreshing_existing_audio_output_is_a_failure(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
