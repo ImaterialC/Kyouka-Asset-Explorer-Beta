@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — AI Engineering Ledger
 
-**Ledger revision:** 1.0.22 (PR #39 and PR #40 merged; PR #45 release candidate; current main 1.0.21)  
+**Ledger revision:** 1.0.23 (PR #39/#40/#45 merged; PR #41 release candidate; current main 1.0.22)  
 **Repository:** ImaterialC/Kyouka-Asset-Explorer-Beta  
 **Project type:** Python desktop + CLI application  
 **Primary data target:** Japanese Princess Connect! Re:Dive  
@@ -8,7 +8,7 @@
 
 This document is the detailed engineering reference for AI agents, maintainers, researchers, and developers who want to understand, reuse, extract, clone, or independently reimplement parts of Kyouka Asset Explorer. It records architecture, data relationships, APIs, tests, evidence rules, known behavior, and historical decisions. It is intentionally more detailed than README.md. Document ownership is split: start at AI_INDEX.md; user intent lives in PROJECT_BRIEF.md; concise feature state lives in IMPLEMENTATION_STATUS.md; current research evidence lives in RESEARCH_NOTES.md; and proposed work lives in ROADMAP.md. Do not duplicate those documents here.
 
-### Current engineering snapshot (main 1.0.21 after PR #39 and PR #40 — PR #45 release candidate 1.0.22)
+### Current engineering snapshot (main 1.0.22 after PR #39/#40/#45 — PR #41 release candidate 1.0.23)
 
 - Previous main application release: **1.0.13**, PR [#27](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/27), merged at `c4a0a9158a4152f59cffc445c138d66642236edb`.
 - Master DB category corpus export is implemented for Homescreen, Unit Skills, Guildhouse chirps, and Monster descriptions; see Section 10 and PR #23.
@@ -17,7 +17,7 @@ This document is the detailed engineering reference for AI agents, maintainers, 
 - Download and conversion are separate stages. Raw files remain on disk when conversion is unavailable or fails.
 - **Merged reliability baseline (PR #24):** bounded in-flight download futures; persistent download/conversion failure records; exact filter/profile retention; per-item two-decimal GUI progress; bounded GUI update/log retention.
 - **Merged in PR #25 (application 1.0.11):** `retry_failed()` routes download failures through the downloader, while conversion failures reuse an existing raw file and run conversion only. A missing or manifest-size-mismatched raw file falls back to CDN recovery using size-verifying `DownloadMode.SKIP`, so `SKIP_ANY` cannot accept stale non-empty data. Manual conversion retry enables the master conversion switch but respects per-type toggles. Failed and unprocessed records remain queued.
-- The merged baseline after PR [#38](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/38) was **1.0.19**. PR [#39](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/39) merged as **1.0.20** at `6dbc298acee77b8fc0b3b03d3ca80d512ac05fc4`; PR [#40](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/40) merged as **1.0.21** at `12cc07023ebc8867fabcbff8516402825ede9b0e`. PR #45 is the next release candidate at **1.0.22**. Every later merged PR must increment the patch component by one; recalculate from live `main` before promotion.
+- The merged baseline after PR [#38](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/38) was **1.0.19**. PR [#39](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/39) merged as **1.0.20** at `6dbc298acee77b8fc0b3b03d3ca80d512ac05fc4`; PR [#40](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/40) merged as **1.0.21** at `12cc07023ebc8867fabcbff8516402825ede9b0e`. PR [#45](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/45) merged at `72837af0b7c8d8d2f160912ac7b8cb29a3a15597` as **1.0.22**. Every later merged PR must increment the patch component by one; recalculate from live `main` immediately before promotion.
 
 
 ---
@@ -1137,7 +1137,7 @@ The audit intentionally does not equate “not a direct entry point” with dead
 - Run the exact PR #40 head CI on Ubuntu and Windows. Manual Windows validation remains necessary for asset/audio/movie Manifest handoff, nested Unity extraction destinations, Delta review, and Master DB replacement while Metadata has been used earlier in the session.
 - PR #40 is stacked on PR #39 and is not merged into main. No application version bump, release, or merge is included.
 
-## 29. Spine default-base cache scoping (PR #45 release candidate 1.0.22; not merged)
+## 29. Spine default-base cache scoping (PR #45 merged in 1.0.22)
 
 ### Confirmed defect
 
@@ -1159,8 +1159,36 @@ The audit intentionally does not equate “not a direct entry point” with dead
 
 ### Validation boundary
 
-- Original candidate head `94c0f637e3f7bc833d7cef969176cde4534d9405` passed exact-head push workflows #46951844906 and #46932345796 on Ubuntu and Windows.
-- Synchronized PR45 head `9eef593f168384cb81232de54dd1f617cfb74d1e` passed exact-head push and pull_request CI on Ubuntu and Windows; pull_request run [#46961983302](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46961983302) ran 310 tests per platform, including the new cache-scope regression.
-- Synthetic tests prove cache isolation, but a representative real game Spine/CYSP extraction should still be checked manually before release.
-- Candidate version is **1.0.22** because main is currently 1.0.21. Do not merge another PR first without recalculating.
+- Synchronized candidate head `9eef593f168384cb81232de54dd1f617cfb74d1e` passed exact-head push and pull_request CI on Ubuntu and Windows; pull_request run [#46961983302](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46961983302) ran 310 tests per platform, including the cache-scope regression.
+- PR #45 merged at `72837af0b7c8d8d2f160912ac7b8cb29a3a15597` as application version **1.0.22**.
+- Synthetic tests prove cache isolation, but a representative real game Spine/CYSP extraction should still be checked manually.
 
+## 30. Preserve CDN Path in saved presets (PR #41 candidate; not merged)
+
+### Confirmed defect
+
+- The GUI save flow already included `cdn_path_filter` in each preset recipe.
+- `src/preset_store.py::_normalize_preset()` rebuilt persisted recipes from a fixed set of keys but omitted the CDN Path field.
+- Reopening a preset therefore lost the previously selected root; the GUI fallback of `*` could silently broaden a user's intended download scope.
+
+### Correction in this candidate
+
+- Persist and normalize `cdn_path_filter` alongside the existing preset filters and download options.
+- Accept only values exposed by the GUI selector: `*`, `a/`, `v/`, `b/`, `s/`, `v/|b/|s/`, and `m/`.
+- Legacy presets without the field default to `*`, preserving historical all-root behavior.
+- Invalid stored/supplied root values are rejected rather than silently widened to all paths.
+
+### Regression coverage
+
+- Single-root AssetBundle path persistence through save/reload.
+- Combined audio-root persistence for voice/music/effects.
+- Legacy preset without the field loads with `*`.
+- Invalid CDN root is rejected and is not persisted as an all-path preset.
+- The allowed values are checked against the current GUI `CDN_PATH_CHOICES` constant.
+
+### Validation boundary
+
+- The branch is synchronized with main `72837af0b7c8d8d2f160912ac7b8cb29a3a15597`; this sync retains only the intended `preset_store.py` and `test_preset_store.py` changes plus this ledger/history update.
+- Exact-head Ubuntu and Windows CI must pass after the final documentation update.
+- Manual GUI acceptance should save a preset using a non-default CDN Path, close/reopen the preset, and verify the selected root is restored; also confirm a legacy preset opens as All CDN Paths.
+- This candidate carries application version **1.0.23** because current main is 1.0.22. Recalculate from live main immediately before merging; do not merge another PR first.
