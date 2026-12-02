@@ -1,5 +1,46 @@
 # Active Maintainer Audit — Recovery Handoff
 
+> **LIVE OVERRIDE — checked 2026-12-03.** This block is the authoritative current snapshot. Older per-PR SHA/CI notes below are historical; re-query GitHub before relying on them.
+
+## Current live repository and PR snapshot
+
+- `main` is still `70476bd7304d1393ac38a40ee9f61de09aba31ac` (PR #38 merge), and `src/__init__.py` reports **1.0.19**.
+- No PR #39–#55 is merged. All are currently open Drafts.
+- PR #39: `fix/manifest-delta-help-ux`, head `e9155e4b02c66d374ec4f62b155bf9e5f9ea7a83`, base `main`; candidate version **1.0.20**.
+- PR #40: `audit/reliability-path-safety`, head `8c49083b31ae1d270cf98d3f64895bbbbb4d80ed`, base PR #39 head `e9155e4b02c66d374ec4f62b155bf9e5f9ea7a83`; candidate version **1.0.21**.
+- PR #41–#54 are parallel branches still based on the current main SHA `70476bd7304d1393ac38a40ee9f61de09aba31ac`. Their live heads are:
+  - #41 `12dfe261f9c3b2f8bb198e9540f62aa02ebde317`
+  - #42 `d42e6b22478054091747319f177687f4a7c764bb`
+  - #43 `565c6ff38221ae965ddd512c5f6d13c66c86385f`
+  - #44 `b97a88600c4eb70d3183077a6d5cda78cf87d40f`
+  - #45 `94c0f637e3f7bc833d7cef969176cde4534d9405`
+  - #46 `5502b9e06d780637f3e777718c129d02d5ef920b`
+  - #47 `a2912deec3b5460f40c5700a8ff6bb43754299a0`
+  - #48 `c2c7ec27b5d418446ba9f1c14688ab9012373efb`
+  - #49 `e7840b97ef471e37371075b2f1cc59cc513abedf`
+  - #50 `674aba47a9fe66759268f0d72e632e7dbd7773f0`
+  - #51 `2814666fe8c3e44deaa6f0bc7c00edde2cb3300c`
+  - #52 `fb4fe30e314d73ef4c2113fba6095468fbd9264d`
+  - #53 `6741974d0ea80956fff8507e2024b492b58de585`
+  - #54 `bf1dfba82bc961ab239039edd7e46e231b45ef96`
+- PR #55: `fix/lazy-unity-object-metadata`, head `0e3ea6633212f8b3f9e1b57ca84baef6aa88b3cc`, base PR #40 head `8c49083b31ae1d270cf98d3f64895bbbbb4d80ed`; Draft, no version reserved. It inherits PR #40's candidate source version; do not add another patch number until #55 is selected as the next merge candidate.
+
+### PR #55 CI failure and correction
+
+- CI on the prior PR #55 head `378a048239b53fd6b5a1e704ea6a8c300573a670` failed on both Ubuntu and Windows. Compile, GUI import, and UnityPy setup passed; 312/313 tests passed.
+- The only failure was `test_unity_container_path_cannot_escape_output_root` at `tests/test_path_safety.py:90`: it expected `BundleFile(...)` construction to raise. That expectation was obsolete after PR #55 made construction lazy. The safety check is intentionally performed when `BundleFile.path` is requested, before extraction creates/writes the destination.
+- Corrected the test to instantiate the lazy wrapper and assert that reading `bundle_file.path` raises `ValueError`. Commit: `0e3ea6633212f8b3f9e1b57ca84baef6aa88b3cc`.
+- Exact-head Actions for `0e3ea663` had not appeared at the time of this snapshot. Check again; do not call PR #55 green until both platforms pass on this exact SHA.
+- Still required before merge: profile a representative large game AssetBundle, verify UnityPy container-index/peek-name behavior across supported versions (retain fallback), and manually confirm extraction paths and corrupted-object handling.
+
+### Patch-version policy
+
+- Every merged PR increments the patch component by exactly one (`1.0.x`), including docs/research-only PRs.
+- Calculate the next patch from live `main` immediately before promoting the next PR to a final merge candidate; never reserve patch numbers on parallel Drafts.
+- Update `src/__init__.py`, the README version header, and the `LEDGER.md` preamble together in that PR. Merge candidates sequentially and synchronize/retest the next branch after each merge.
+- With main still at 1.0.19, #39's candidate is 1.0.20 and the currently stacked #40 candidate is 1.0.21. Recalculate if the merge order or main changes.
+
+
 **Last updated:** 2026-12-03  
 **Repository:** `ImaterialC/Kyouka-Asset-Explorer-Beta`  
 **Scope:** Independent verification of Gemini, Grox, Perplexity, and Qwen reports plus GPT's PRs; corrective implementation and recovery handoff across PRs #39–#53.  
