@@ -33,6 +33,8 @@ class FakeUnityObject:
         self.type = SimpleNamespace(name=type_name)
         self.path_id = path_id
         self.container = None
+        self.read_calls = 0
+        self.peek_name_calls = 0
         raw_script = (
             script
             if isinstance(script, bytes)
@@ -44,7 +46,12 @@ class FakeUnityObject:
             image=SimpleNamespace(save=lambda *_args, **_kwargs: None),
         )
 
+    def peek_name(self):
+        self.peek_name_calls += 1
+        return self._data.m_Name
+
     def read(self, check_read=True):
+        self.read_calls += 1
         return self._data
 
 
@@ -58,6 +65,103 @@ class FakeParentBundle:
         self.path = path
         self.name = name
         self.base_dir = path.parent.parent
+
+
+class BundleFileLazyReadTests(unittest.TestCase):
+    def test_name_and_container_path_use_peek_without_reading_full_object(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            bundle_path = root / "a" / "assetbundle" / "mixed.unity3d"
+            bundle_path.parent.mkdir(parents=True)
+            bundle_path.write_bytes(b"bundle")
+            parent = FakeParentBundle(bundle_path)
+            obj = FakeUnityObject(
+                "TextAsset",
+                "storydata_1001001",
+                script=b"story bytes",
+                path_id=101,
+            )
+            obj.container = "assets/_elementsresources/resources/a/story/storydata_1001001"
+
+            file = BundleFile(parent, obj)
+
+            self.assertEqual(obj.read_calls, 0)
+            self.assertEqual(file.name, "storydata_1001001.json")
+            self.assertEqual(file.path.name, "storydata_1001001.json")
+            self.assertGreater(obj.peek_name_calls, 0)
+            self.assertEqual(obj.read_calls, 0)
+
+            file.process_data()
+
+            self.assertEqual(obj.read_calls, 1)
+            self.assertEqual(file.script, b"story bytes")
+
+    def test_legacy_object_without_peek_name_uses_lazy_read_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            bundle_path = root / "a" / "assetbundle" / "mixed.unity3d"
+            bundle_path.parent.mkdir(parents=True)
+            bundle_path.write_bytes(b"bundle")
+            obj = FakeUnityObject(
+                "TextAsset",
+                "labels_ui",
+                script=b"labels",
+                path_id=202,
+            )
+            obj.peek_name = None
+
+            file = BundleFile(FakeParentBundle(bundle_path), obj)
+
+            self.assertEqual(obj.read_calls, 0)
+            self.assertEqual(file.name, "labels_ui.txt")
+            self.assertEqual(obj.read_calls, 1)
+
+    def test_existing_output_is_skipped_without_reading_full_image_payload(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            bundle_path = root / "a" / "assetbundle" / "mixed.unity3d"
+            bundle_path.parent.mkdir(parents=True)
+            bundle_path.write_bytes(b"bundle")
+            parent = FakeParentBundle(bundle_path)
+            obj = FakeUnityObject(
+                "Texture2D",
+                "existing_background",
+                path_id=303,
+            )
+            obj.container = "assets/_elementsresources/resources/a/images/existing_background"
+            file = BundleFile(parent, obj)
+            target_path = file.path
+            target_path.parent.mkdir(parents=True)
+            target_path.write_bytes(b"already extracted")
+
+            self.assertEqual(file.extract(), "skipped")
+            self.assertEqual(obj.read_calls, 0)
+
+    def test_unreadable_selected_object_is_warned_and_skipped_without_output_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            bundle_path = root / "a" / "assetbundle" / "broken.unity3d"
+            bundle_path.parent.mkdir(parents=True)
+            bundle_path.write_bytes(b"bundle")
+
+            class BrokenObject(FakeUnityObject):
+                def read(self, check_read=True):
+                    self.read_calls += 1
+                    raise ValueError("broken serialized payload")
+
+            obj = BrokenObject("Texture2D", "broken_texture", path_id=404)
+            obj.container = "assets/_elementsresources/resources/a/invalid_container/broken"
+            messages: list[tuple[str, str]] = []
+            file = BundleFile(FakeParentBundle(bundle_path), obj)
+
+            result = file.extract(on_log=lambda level, message: messages.append((level, message)))
+
+            self.assertEqual(result, "skipped")
+            self.assertEqual(obj.read_calls, 1)
+            self.assertEqual(len(messages), 1)
+            self.assertEqual(messages[0][0], "warn")
+            self.assertIn("broken serialized payload", messages[0][1])
+            self.assertFalse((root / "a" / "invalid_container" / "broken_texture.png").exists())
 
 
 class BundleContentIndexTests(unittest.TestCase):
