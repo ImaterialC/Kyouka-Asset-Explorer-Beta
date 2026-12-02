@@ -904,11 +904,15 @@ def main(argv: list[str] | None = None) -> None:
     ):
         parser.error("--max-objects and --max-text-samples require --validate-sample")
 
-    settings = RuntimeSettings.load()
+    if args.validate_sample:
+        # The local Parser Lab is independent of downloader/runtime settings.
+        # Keep this path read-only with respect to the user's application config.
+        code = _run_noninteractive(args, RuntimeSettings())
+        sys.exit(code)
 
+    settings = RuntimeSettings.load()
     if (
-        args.validate_sample
-        or args.explain
+        args.explain
         or args.retry_failed
         or args.manifest is not None
         or args.content_profile is not None
