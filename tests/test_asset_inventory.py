@@ -36,6 +36,8 @@ class AssetInventoryTests(unittest.TestCase):
                 content_hash="ABCDEF1234",
                 expected_size=4096,
                 local_path=local_path,
+                content_md5="a".repeat(32),
+                cdn_pool_token="ABCDEF1234",
                 objects=[
                     UnityObjectRecord(
                         101,
@@ -70,6 +72,8 @@ class AssetInventoryTests(unittest.TestCase):
             self.assertEqual(results[0]["raw_path"], "a/storydata_1001001.unity3d")
             self.assertEqual(results[0]["original_name"], "storydata_1001001.unity3d")
             self.assertEqual(results[0]["content_hash"], "abcdef1234")
+            self.assertEqual(results[0]["content_md5"], "a" * 32)
+            self.assertEqual(results[0]["cdn_pool_token"], "abcdef1234")
             self.assertEqual(results[0]["path_id"], 101)
             self.assertEqual(results[0]["object_type"], "TextAsset")
 
@@ -98,6 +102,8 @@ class AssetInventoryTests(unittest.TestCase):
                 content_hash="bundle-hash",
                 expected_size=8192,
                 local_path=root / "unit_chara_100101.unity3d",
+                content_md5="b" * 32,
+                cdn_pool_token="bundle-hash",
                 objects=[
                     UnityObjectRecord(
                         path_id=3001,
@@ -134,6 +140,8 @@ class AssetInventoryTests(unittest.TestCase):
             self.assertEqual(object_row["script_namespace"], "Game.Localization")
             self.assertEqual(object_row["script_assembly"], "Assembly-CSharp")
             self.assertEqual(object_row["japanese_text_count"], 2)
+            self.assertEqual(object_row["content_md5"], "b" * 32)
+            self.assertEqual(object_row["cdn_pool_token"], "bundle-hash")
 
             results = inventory.search_japanese_text("物理")
             self.assertEqual(len(results), 1)
@@ -206,7 +214,7 @@ class AssetInventoryTests(unittest.TestCase):
                 "old_label",
             )
             with _sqlite_connection(path) as upgraded:
-                self.assertEqual(upgraded.execute("PRAGMA user_version").fetchone()[0], 3)
+                self.assertEqual(upgraded.execute("PRAGMA user_version").fetchone()[0], 4)
                 columns = {
                     row[1] for row in upgraded.execute("PRAGMA table_info(unity_objects)")
                 }
