@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Literal, Mapping
 from uuid import uuid4
 
+from . import __version__
 from .asset_bundle import _get_unitypy
 from .unity_text import (
     decode_text_asset_payload,
@@ -49,6 +50,7 @@ class ParserLabReport:
     inspected_at_utc: str
     operating_system: str
     python_version: str
+    application_version: str
     unitypy_version: str = ""
     byte_size: int | None = None
     actual_md5: str = ""
@@ -498,6 +500,7 @@ def run_parser_lab(
         inspected_at_utc=datetime.now(timezone.utc).isoformat(timespec="seconds"),
         operating_system=platform.platform(),
         python_version=sys.version.split()[0],
+        application_version=__version__,
         expected_size=int(expected_size) if expected_size is not None else None,
         expected_md5=normalized_md5,
     )
