@@ -131,6 +131,48 @@ class OutputPathSafetyTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         resolve_output_path(root, untrusted)
 
+    def test_bundle_without_container_validates_internal_output_filename(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            parent = SimpleNamespace(
+                path=root / "a" / "assetbundle" / "bundle.unity3d",
+                name="bundle.unity3d",
+                base_dir=root,
+            )
+
+            class UncontainedNameObject:
+                type = SimpleNamespace(name="TextAsset")
+                path_id = 7
+
+                @staticmethod
+                def read():
+                    return SimpleNamespace(m_Name="CON", m_Script=b"text")
+
+            bundle_file = BundleFile(parent, UncontainedNameObject())
+            with self.assertRaisesRegex(ValueError, "reserved device names"):
+                _ = bundle_file.path
+
+    def test_bundle_without_container_keeps_a_safe_fallback_filename(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            parent = SimpleNamespace(
+                path=root / "a" / "assetbundle" / "bundle.unity3d",
+                name="bundle.unity3d",
+                base_dir=root,
+            )
+
+            class SafeNameObject:
+                type = SimpleNamespace(name="TextAsset")
+                path_id = 8
+
+                @staticmethod
+                def read():
+                    return SimpleNamespace(m_Name="story_label", m_Script=b"text")
+
+            bundle_file = BundleFile(parent, SafeNameObject())
+            self.assertEqual(bundle_file.path, root / "a" / "story_label.txt")
+
+
     def test_keeps_non_reserved_similar_names_valid(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
