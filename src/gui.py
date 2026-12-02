@@ -2347,6 +2347,8 @@ class KyoukaAssetExplorerApp:
         self.set_retries = tk.IntVar(value=4)
         self.set_conv_timeout = tk.IntVar(value=180)
         self.set_version = tk.StringVar(value="auto")
+        self.set_master_db_source = tk.StringVar(value="Robo Ninon")
+        self.set_master_db_custom_url = tk.StringVar(value="")
 
         ttk.Label(left, text="Output Folder:", style="Card.TLabel").grid(row=0, column=0, sticky="w", pady=4)
         ttk.Entry(left, textvariable=self.set_output_dir).grid(row=0, column=1, sticky="ew", padx=6)
@@ -2379,6 +2381,48 @@ class KyoukaAssetExplorerApp:
             row=9, column=0, sticky="w", pady=4
         )
         ttk.Entry(left, textvariable=self.set_version, width=16).grid(row=9, column=1, sticky="w", padx=6)
+
+        db_source_box = ttk.LabelFrame(left, text="Master DB Source", padding=(8, 5))
+        db_source_box.grid(row=10, column=0, columnspan=3, sticky="ew", pady=(9, 0))
+        db_source_box.columnconfigure(1, weight=1)
+        ttk.Label(db_source_box, text="Provider:", style="Card.TLabel").grid(
+            row=0, column=0, sticky="w", padx=(0, 8), pady=3
+        )
+        self.master_db_source_combo = ttk.Combobox(
+            db_source_box, textvariable=self.set_master_db_source,
+            values=("Robo Ninon", "Custom URL"), state="readonly", width=18,
+        )
+        self.master_db_source_combo.grid(row=0, column=1, sticky="w", pady=3)
+        self.master_db_source_combo.bind(
+            "<<ComboboxSelected>>", self._on_master_db_source_changed
+        )
+        HoverTooltip(
+            self.master_db_source_combo,
+            lambda _event: (
+                "Choose which third-party provider supplies master.db. Robo Ninon is the built-in provider. "
+                "Custom URL accepts a direct HTTPS download endpoint; it should expose useful HEAD metadata "
+                "(a versioned filename, ETag, or Content-Length) and return a valid SQLite Master DB."
+            ),
+            delay_ms=90,
+        )
+        ttk.Label(db_source_box, text="Custom HTTPS URL:", style="Card.TLabel").grid(
+            row=1, column=0, sticky="w", padx=(0, 8), pady=3
+        )
+        self.master_db_custom_url_entry = ttk.Entry(
+            db_source_box, textvariable=self.set_master_db_custom_url
+        )
+        self.master_db_custom_url_entry.grid(
+            row=1, column=1, columnspan=2, sticky="ew", pady=3
+        )
+        HoverTooltip(
+            self.master_db_custom_url_entry,
+            lambda _event: (
+                "Enter a direct HTTPS URL that returns the database file itself, not a web page or repository landing page. "
+                "The updater checks HEAD headers before downloading, then validates SQLite integrity and required schema."
+            ),
+            delay_ms=90,
+        )
+        self._on_master_db_source_changed()
 
         # Right: Default Conversion & Save
         right = ttk.LabelFrame(tab, text="Default Conversion & Format", padding=10)
@@ -2450,6 +2494,11 @@ class KyoukaAssetExplorerApp:
         self.set_output_dir.set(str(s.resolve_output_dir()))
         self.set_vgm_path.set(s.vgmstream_path)
         self.set_usm_path.set(s.usmtoolkit_path)
+        self.set_master_db_source.set(
+            "Custom URL" if s.master_db_source == "custom" else "Robo Ninon"
+        )
+        self.set_master_db_custom_url.set(s.master_db_custom_url)
+        self._on_master_db_source_changed()
         self.set_workers.set(s.max_workers)
         self.set_convert_workers.set(s.max_convert_workers)
         self.set_conn_timeout.set(s.connect_timeout)
@@ -2583,51 +2632,16 @@ class KyoukaAssetExplorerApp:
         intro.grid(row=0, column=0, sticky="ew")
         intro.columnconfigure(1, weight=1)
         intro.columnconfigure(3, weight=1)
-        db_source_bar = ttk.Frame(intro, style="Card.TFrame")
-        db_source_bar.grid(row=0, column=0, columnspan=5, sticky="ew", pady=(0, 6))
-        db_source_bar.columnconfigure(0, weight=1)
-        self.master_db_status_var = tk.StringVar(
-            value="Checking local Master DB state..."
+        self.metadata_db_notice_var = tk.StringVar(value="")
+        self.metadata_db_notice_label = ttk.Label(
+            intro,
+            textvariable=self.metadata_db_notice_var,
+            style="MutedBg.TLabel",
+            wraplength=980,
+            justify="left",
         )
-        self.master_db_info_label = ttk.Label(
-            db_source_bar,
-            text="Master DB: Checking… ⓘ",
-            style="Muted.TLabel",
-        )
-        self.master_db_info_label.grid(row=0, column=0, sticky="w", padx=(0, 8))
-        self._master_db_tooltip = HoverTooltip(
-            self.master_db_info_label,
-            lambda _event: self.master_db_status_var.get(),
-            delay_ms=90,
-        )
-        self.btn_master_db_update = ttk.Button(
-            db_source_bar,
-            text="Check / Download Latest",
-            command=self._start_master_db_update,
-        )
-        self.btn_master_db_update.grid(row=0, column=1, padx=(0, 6))
-        self._master_db_update_tooltip = HoverTooltip(
-            self.btn_master_db_update,
-            lambda _event: (
-                "Validate the local master.db, adopt a valid bundled versioned snapshot "
-                "if needed, compare it with Robo Ninon's published version, and download "
-                "only when the local database is missing or outdated."
-            ),
-            delay_ms=90,
-        )
-        self.btn_roboninon_site = ttk.Button(
-            db_source_bar,
-            text="Robo Ninon Site ↗",
-            command=self._open_roboninon_site,
-        )
-        self.btn_roboninon_site.grid(row=0, column=2)
-        self._robo_site_tooltip = HoverTooltip(
-            self.btn_roboninon_site,
-            lambda _event: (
-                "Open Robo Ninon's website for its other tools and resources. "
-                "The app uses its Master DB download endpoint."
-            ),
-            delay_ms=90,
+        self.metadata_db_notice_label.grid(
+            row=0, column=0, columnspan=5, sticky="ew", pady=(0, 6)
         )
 
         ttk.Label(intro, text="Category:", style="Card.TLabel").grid(
@@ -2982,73 +2996,183 @@ class KyoukaAssetExplorerApp:
         self.metadata_detail_text.grid(row=0, column=0, sticky="nsew")
         detail_scroll.grid(row=0, column=1, sticky="ns")
 
+        self._metadata_db_controls = [
+            self.metadata_category_combo,
+            self.metadata_query_entry,
+            self.btn_metadata_search,
+            self.btn_metadata_audit,
+            self.btn_metadata_inventory,
+            self.btn_metadata_comment_fields,
+            self.btn_export_metadata,
+            self.btn_export_translation,
+            self.btn_export_all_japanese,
+            self.btn_export_category_corpus,
+            self.btn_find_related_cdn,
+            self.btn_cross_reference_unity,
+        ]
         self._set_metadata_detail(
             "Select a matching database record to inspect its complete fields."
         )
 
     def _set_master_db_status(self, short_status: str, details: str) -> None:
-        """Keep a compact visible state and the complete explanation in its tooltip."""
+        """Display compact provider status in the header; full detail remains in its tooltip."""
         self.master_db_status_var.set(details)
-        if hasattr(self, "master_db_info_label"):
-            self.master_db_info_label.configure(
-                text=f"Master DB: {short_status} ⓘ"
+        label = getattr(self, "master_db_info_label", None)
+        if label is not None:
+            lowered = short_status.casefold()
+            if "ready" in lowered or "current" in lowered:
+                bg, fg = "#E3F2E9", COLORS["success"]
+            elif "checking" in lowered:
+                bg, fg = "#E8EAF7", COLORS["accent"]
+            else:
+                bg, fg = "#F7ECD3", COLORS["warn"]
+            label.configure(text=f"Master DB: {short_status} ⓘ", bg=bg, fg=fg)
+
+    def _set_metadata_availability(self, available: bool) -> None:
+        """Disable DB-dependent Metadata controls when the external database is missing."""
+        self._master_db_available = bool(available)
+        notice = getattr(self, "metadata_db_notice_label", None)
+        if available:
+            if notice is not None:
+                notice.grid_remove()
+        else:
+            self.metadata_db_notice_var.set(
+                "Master DB is not installed. Metadata search, database exports, and DB-to-Unity linking are disabled. "
+                "Click the Master DB indicator in the header to check the selected source and install a validated copy. "
+                "CDN downloads, manifests, and local Unity tools remain available."
             )
+            if notice is not None:
+                notice.grid()
+        for widget in getattr(self, "_metadata_db_controls", []):
+            try:
+                widget.configure(state="normal" if available else "disabled")
+            except (tk.TclError, AttributeError):
+                continue
+        if hasattr(self, "metadata_category_combo"):
+            self.metadata_category_combo.configure(
+                state="readonly" if available else "disabled"
+            )
+        if hasattr(self, "metadata_query_entry"):
+            self.metadata_query_entry.configure(
+                state="normal" if available else "disabled"
+            )
+        if hasattr(self, "metadata_unit_combo") and not available:
+            self.metadata_unit_combo.configure(state="disabled", values=())
+            self.metadata_unit_var.set("")
+        if not available:
+            if hasattr(self, "metadata_count_var"):
+                self.metadata_count_var.set(
+                    "Master DB missing · install a database source to browse metadata."
+                )
+            if hasattr(self, "metadata_detail_text"):
+                self._set_metadata_detail(
+                    "The external Master DB is not installed.\n\n"
+                    "Choose a provider in Settings, then click the Master DB indicator in the top header. "
+                    "The updater validates the SQLite database before making it active."
+                )
+
+    def _require_master_db(self) -> bool:
+        """Guard direct callbacks as well as disabling Metadata controls visibly."""
+        if MASTER_DB_PATH.is_file():
+            return True
+        self._set_metadata_availability(False)
+        messagebox.showinfo(
+            "Master DB Required",
+            "The external master.db is not installed. Choose its source in Settings, then click the Master DB indicator in the header.",
+            parent=self.root,
+        )
+        return False
 
     def _refresh_master_db_status(self) -> None:
-        """Report local Master DB presence separately from its remote version status."""
-        if not hasattr(self, "master_db_status_var"):
-            return
+        """Report local DB presence and the selected third-party provider."""
+        try:
+            source_name, source_url = master_db_source_details(self.settings)
+            source_error = ""
+        except DatabaseUpdateError as exc:
+            source_name, source_url, source_error = "Invalid source", "", str(exc)
+
         try:
             if not MASTER_DB_PATH.is_file():
                 snapshots = bundled_database_candidates()
                 if snapshots:
                     self._set_master_db_status(
-                        "Snapshot available",
-                        "Active master.db is missing. Repository snapshot "
-                        f"{snapshots[0].name} is available but not yet validated. "
-                        "Use Check / Download Latest to validate/adopt it and compare with Robo Ninon.",
+                        f"Snapshot found · {source_name}",
+                        "No active master.db exists. A legacy snapshot "
+                        f"{snapshots[0].name} was found but has not been adopted or validated. "
+                        f"Click this indicator to validate it and check {source_name}.",
+                    )
+                elif source_error:
+                    self._set_master_db_status(
+                        "Missing · invalid source",
+                        f"No active master.db is installed. {source_error} Choose a valid provider in Settings, "
+                        "then click this indicator to install a validated database.",
                     )
                 else:
                     self._set_master_db_status(
-                        "Missing",
-                        "No active master.db or bundled versioned snapshot was found. "
-                        "Use Check / Download Latest to retrieve a validated copy.",
+                        f"Missing · {source_name}",
+                        "No local master.db is installed. The repository does not bundle this third-party database. "
+                        f"Click this indicator to check {source_name} and download a validated copy. "
+                        "Choose another provider in Settings.",
                     )
+                self._set_metadata_availability(False)
                 return
-            metadata = DatabaseUpdater().get_local_metadata()
+
+            metadata = DatabaseUpdater(MASTER_DB_PATH).get_local_metadata()
             version = str(metadata.get("version") or "version not recorded")
             size_mb = MASTER_DB_PATH.stat().st_size / (1024 * 1024)
-            self._set_master_db_status(
-                f"Present · {version}",
-                f"Local master.db is present · recorded version {version} · "
-                f"{size_mb:.1f} MiB. Use Check / Download Latest to validate and compare it.",
+            local_source = str(metadata.get("source") or "source not recorded")
+            local_url = str(metadata.get("source_url") or "")
+            source_changed = bool(
+                local_url and source_url and local_url.rstrip("/") != source_url.rstrip("/")
             )
+            if source_error:
+                short = "Present · invalid source"
+                detail = (
+                    f"Local master.db is present · version {version} · {size_mb:.1f} MiB. "
+                    f"{source_error}"
+                )
+            elif source_changed:
+                short = f"Present · switch to {source_name}"
+                detail = (
+                    f"Local master.db is present · version {version} · {size_mb:.1f} MiB · "
+                    f"last source: {local_source}. The selected provider is {source_name}; "
+                    "click this indicator to compare/download from it."
+                )
+            else:
+                short = f"Present · {version}"
+                detail = (
+                    f"Local master.db is present · recorded version {version} · {size_mb:.1f} MiB · "
+                    f"selected provider: {source_name}. Click this indicator to validate and check for updates."
+                )
+            self._set_master_db_status(short, detail)
+            self._set_metadata_availability(True)
         except OSError as exc:
-            self._set_master_db_status(
-                "Check failed",
-                f"Unable to inspect local master.db: {exc}",
-            )
+            self._set_master_db_status("Check failed", f"Unable to inspect local master.db: {exc}")
+            self._set_metadata_availability(False)
 
     def _start_master_db_update(self) -> None:
-        """Validate local Master DB and install a newer Robo Ninon version when needed."""
+        """Validate local Master DB and check/download from the provider selected in Settings."""
         if self._busy:
             messagebox.showinfo(
                 "Task In Progress",
                 "Wait for the current task to finish before checking the Master DB.",
             )
             return
+        try:
+            updater = DatabaseUpdater.for_settings(self.settings)
+        except DatabaseUpdateError as exc:
+            self._set_master_db_status("Source invalid", str(exc))
+            messagebox.showerror("Invalid Master DB Source", str(exc), parent=self.root)
+            return
         self._set_master_db_status(
             "Checking…",
-            "Checking Robo Ninon version and validating the local master.db...",
+            f"Checking {updater.source_name} and validating local master.db...",
         )
 
-        def _task(
-            cb: DatamineCallbacks, cancel: threading.Event
-        ) -> tuple[dict[str, Any], Any, int]:
+        def _task(cb: DatamineCallbacks, cancel: threading.Event) -> tuple[dict[str, Any], Any, int]:
             if cancel.is_set():
                 raise RuntimeError("Master DB check cancelled.")
-            cb.on_stage("Checking Robo Ninon's Master DB endpoint and current version...")
-            updater = DatabaseUpdater()
+            cb.on_stage(f"Checking {updater.source_name} Master DB endpoint and current version...")
             path = updater.ensure_latest(
                 on_log=cb.on_log,
                 legacy_candidates=(
@@ -3066,11 +3190,13 @@ class KyoukaAssetExplorerApp:
         def _done(result: tuple[dict[str, Any], Any, int]) -> None:
             metadata, validation, size_bytes = result
             version = str(metadata.get("version") or "unknown")
+            source = str(metadata.get("source") or updater.source_name)
             self._set_master_db_status(
                 f"Ready · {version}",
-                f"Validated and ready · version {version} · "
+                f"Validated and ready · source: {source} · version {version} · "
                 f"{validation.table_count:,} tables · {size_bytes / (1024 * 1024):.1f} MiB",
             )
+            self._set_metadata_availability(True)
             Dataminer.reset_database_cache()
             with self._dm_lock:
                 self._dm = None
@@ -3078,8 +3204,6 @@ class KyoukaAssetExplorerApp:
                 self._metadata_units_cache_signature = None
                 self._metadata_units_request_generation += 1
                 if self.metadata_category_var.get() == "Specific Unit (ID)":
-                    # Keep the old label map until the new list is loaded so the
-                    # selected Unit ID can be restored when it still exists.
                     self._refresh_metadata_unit_choices(force=True)
                 else:
                     self._metadata_units = []
@@ -3087,7 +3211,7 @@ class KyoukaAssetExplorerApp:
             self.stage_var.set(f"Master DB validated and ready (version {version}).")
             self._append_log(
                 "success",
-                f"Master DB validated: version {version}, {validation.table_count:,} tables.",
+                f"Master DB validated from {source}: version {version}, {validation.table_count:,} tables.",
             )
 
         def _error(exc: Exception) -> None:
@@ -3101,9 +3225,12 @@ class KyoukaAssetExplorerApp:
                 return
             messagebox.showerror("Master DB Check / Download Failed", str(exc))
 
-        self._run_in_background(_task, on_done=_done, on_error=_error, show_log=True)
+        self._run_in_background(_task, on_done=_done, show_log=True)
+
 
     def _start_metadata_search(self) -> None:
+        if not self._require_master_db():
+            return
         query = self.metadata_query_var.get().strip()
         category = self.metadata_category_var.get()
         selected_unit_id: int | None = None
@@ -3323,6 +3450,8 @@ class KyoukaAssetExplorerApp:
         self._run_in_background(_task, on_done=_done, on_error=_error)
 
     def _export_metadata_results(self) -> None:
+        if not self._require_master_db():
+            return
         """Export the currently displayed master.db search results without CDN access."""
         if not self._metadata_results:
             messagebox.showinfo("No Metadata Results", "Run a metadata search first.")
@@ -3364,6 +3493,8 @@ class KyoukaAssetExplorerApp:
         self.stage_var.set(f"Exported {len(payload)} metadata record(s).")
 
     def _export_translation_entries(self) -> None:
+        if not self._require_master_db():
+            return
         """Export Japanese strings from the currently displayed metadata results."""
         if not self._metadata_results:
             messagebox.showinfo("No Metadata Results", "Run a metadata search first.")
@@ -3401,6 +3532,8 @@ class KyoukaAssetExplorerApp:
         self.stage_var.set(f"Exported {len(entries)} translation entries.")
 
     def _export_all_japanese_text(self) -> None:
+        if not self._require_master_db():
+            return
         """Export every Japanese-bearing text cell in the active master.db."""
         target = filedialog.asksaveasfilename(
             title="Export All Japanese Text from Master DB",
@@ -3470,6 +3603,8 @@ class KyoukaAssetExplorerApp:
         self._run_in_background(_task, on_done=_done, on_error=_error)
 
     def _export_metadata_category_corpus(self) -> None:
+        if not self._require_master_db():
+            return
         """Export the complete selected Master DB corpus as CSV, TSV, or JSON."""
         category = self.metadata_category_var.get().strip()
         if category == "Specific Unit (ID)":
@@ -3666,6 +3801,8 @@ class KyoukaAssetExplorerApp:
 
     def _on_metadata_record_double_click(self, event: Any = None) -> str | None:
         """Double-click a metadata row to inspect its DB-backed CDN relationships."""
+        if not self._require_master_db():
+            return "break"
         if getattr(self, "_busy", False):
             return "break"
         if event is not None:
@@ -3678,6 +3815,8 @@ class KyoukaAssetExplorerApp:
         return "break"
 
     def _start_metadata_unity_cross_reference(self) -> None:
+        if not self._require_master_db():
+            return
         """Compare the selected master.db row with indexed Unity text and CDN candidates."""
         selected = self.metadata_tree.selection()
         if not selected:
@@ -4223,6 +4362,8 @@ class KyoukaAssetExplorerApp:
             _set_detail("\n".join(note_parts))
 
     def _start_metadata_asset_search(self) -> None:
+        if not self._require_master_db():
+            return
         selected = self.metadata_tree.selection()
         if not selected:
             messagebox.showinfo(
@@ -4846,6 +4987,8 @@ class KyoukaAssetExplorerApp:
         self.metadata_detail_text.configure(state="disabled")
 
     def _start_metadata_audit(self) -> None:
+        if not self._require_master_db():
+            return
         def _task(cb: DatamineCallbacks, cancel: threading.Event) -> MetadataAudit:
             if cancel.is_set():
                 raise RuntimeError("Metadata audit cancelled.")
@@ -4924,6 +5067,8 @@ class KyoukaAssetExplorerApp:
         )
 
     def _start_metadata_inventory(self) -> None:
+        if not self._require_master_db():
+            return
         def _task(cb: DatamineCallbacks, cancel: threading.Event) -> list[dict[str, Any]]:
             if cancel.is_set():
                 raise RuntimeError("Database inventory cancelled.")
@@ -4994,6 +5139,8 @@ class KyoukaAssetExplorerApp:
         )
 
     def _start_metadata_comment_inventory(self) -> None:
+        if not self._require_master_db():
+            return
         def _task(
             cb: DatamineCallbacks, cancel: threading.Event
         ) -> list[dict[str, Any]]:
@@ -5095,6 +5242,13 @@ class KyoukaAssetExplorerApp:
             row=3, column=0, sticky="e", padx=12, pady=(0, 12)
         )
 
+    def _on_master_db_source_changed(self, _event: Any = None) -> None:
+        """Enable the custom HTTPS URL entry only when Custom URL is selected."""
+        if hasattr(self, "master_db_custom_url_entry"):
+            self.master_db_custom_url_entry.configure(
+                state="normal" if self.set_master_db_source.get() == "Custom URL" else "disabled"
+            )
+
     def _save_settings_from_tab(self) -> None:
         """Validate, persist, and apply every field from the Settings tab."""
         try:
@@ -5120,8 +5274,18 @@ class KyoukaAssetExplorerApp:
             if image_format not in {".png", ".webp", ".jpg"}:
                 raise ValueError("Image format must be .png, .webp, or .jpg.")
 
-            updated = replace(
+            selected_source = (
+                "custom" if self.set_master_db_source.get() == "Custom URL" else "robo_ninon"
+            )
+            candidate_settings = replace(
                 self.settings,
+                master_db_source=selected_source,
+                master_db_custom_url=self.set_master_db_custom_url.get().strip(),
+            )
+            DatabaseUpdater.for_settings(candidate_settings)
+
+            updated = replace(
+                candidate_settings,
                 output_dir=str(output_path),
                 vgmstream_path=self.set_vgm_path.get().strip(),
                 usmtoolkit_path=self.set_usm_path.get().strip(),
@@ -5162,6 +5326,7 @@ class KyoukaAssetExplorerApp:
         self._last_preview_key = None
         self._sync_settings_to_widgets()
         self._refresh_tool_badges()
+        self._refresh_master_db_status()
         self._append_log(
             "success",
             f"Settings saved to {SETTINGS_PATH} | Output: {updated.resolve_output_dir()}",
@@ -5187,6 +5352,7 @@ class KyoukaAssetExplorerApp:
         self._last_preview_key = None
         self._sync_settings_to_widgets()
         self._refresh_tool_badges()
+        self._refresh_master_db_status()
         self._append_log("info", f"Settings were reset to defaults and saved to {SETTINGS_PATH}.")
 
     def _refresh_tool_badges(self) -> None:
@@ -5713,7 +5879,9 @@ class KyoukaAssetExplorerApp:
             callbacks.on_stage("Checking and updating the latest validated Master DB...")
             try:
                 Dataminer.reset_database_cache()
-                master_db = DatabaseUpdater(MASTER_DB_PATH).ensure_latest(
+                master_db = DatabaseUpdater.for_settings(
+                    self.settings, MASTER_DB_PATH
+                ).ensure_latest(
                     on_log=callbacks.on_log,
                     legacy_candidates=(
                         output_dir / "master.db",
