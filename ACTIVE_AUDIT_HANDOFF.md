@@ -1,5 +1,14 @@
 # Active Maintainer Audit — Recovery Handoff
 
+### Ordering and merge policy
+
+- PR #39 and #40 remain a stacked pair; PR #41–#49 are separate PRs based on `main`.
+- All eleven PRs #39–#49 are still Draft/open/unmerged at the latest verified status. Do not merge automatically because CI passes.
+- Manual Windows GUI acceptance is required for #39/#40 and #43; PNG/WebP/JPG conversion for #47; real Spine asset acceptance for #45; real Story sample compatibility for #46; and spreadsheet import/open checks for #48.
+- No application version bump is appropriate for these unreleased bug fixes, and no PR in this audit has been merged by this work.
+
+
+
 **Last updated:** 2026-12-02  
 **Repository:** `ImaterialC/Kyouka-Asset-Explorer-Beta`  
 **Scope:** Independent verification of the five external AI audits and corrective work for PR #39 / #40.  
@@ -162,14 +171,24 @@ The branch was rebased as a two-parent merge on corrected PR #39 head `de3d3c808
 
 - PR: https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/48
 - Branch: `fix/translation-csv-formula-injection`
-- Exact head: `d2a5f274749f887432a10212e8b627136cb048b7`; base `main`; Draft/open/unmerged.
+- Exact head: `c2c7ec27b5d418446ba9f1c14688ab9012373efb`; base `main`; Draft/open/unmerged.
 - Confirmed issue: translation CSV/TSV writer sent user-controlled strings directly to `csv.DictWriter`. CSV quoting does not prevent spreadsheet programs from interpreting formula-like cell values.
-- Fix: prefix string cells with an apostrophe when leading whitespace/control bytes are followed by `=`, `+`, `-`, or `@`. Preserve numeric values, normal Japanese text, caller-owned source dictionaries, and JSON translation files.
-- Tests: formula-like strings and leading whitespace/control variants in CSV/TSV; numeric and normal Japanese values unchanged.
-- Exact-head CI run [#46933211092](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46933211092) was running on Ubuntu and Windows when this handoff was updated.
-- Residual: the apostrophe prefix is a spreadsheet-import mitigation, not a proof of identical behavior in every spreadsheet program/version. Test opening/importing in the spreadsheets actually used by the workflow.
+- Fix: prefix string cells with an apostrophe when leading whitespace/control bytes or a BOM are followed by `=`, `+`, `-`, or `@`. Preserve numeric values, normal Japanese text, caller-owned source dictionaries, and JSON translation files.
+- Tests: formula-like strings and leading whitespace/control/BOM variants in CSV/TSV; numeric and normal Japanese values unchanged.
+- Exact-head CI run [#46933395554](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46933395554) passed Ubuntu and Windows.
+- Residual: apostrophe-prefix is a spreadsheet-import mitigation, not a guarantee for every spreadsheet product/version. Test opening/importing in the spreadsheets actually used by the workflow.
 
-### Ordering and merge policy
+### PR #49 — Reject HTTPS downgrade redirects for Master DB downloads
+
+- PR: https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/49
+- Branch: `fix/master-db-https-redirects`
+- Exact head: `e7840b97ef471e37371075b2f1cc59cc513abedf`; base `main`; Draft/open/unmerged.
+- Confirmed defect: settings required an HTTPS initial URL, but the standard urllib redirect policy could follow a redirect to HTTP. Direct `DatabaseUpdater(remote_url=...)` construction also bypassed settings-level validation.
+- Fix: validate initial endpoints and redirect targets as HTTPS with host/no URL userinfo; use a redirect handler for both HEAD and GET which blocks non-HTTPS targets before following them, while still allowing cross-host HTTPS/CDN redirects.
+- Tests: downgrade rejected, cross-host HTTPS allowed, direct HTTP construction rejected.
+- Exact-head CI run [#46933678824](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46933678824) passed Ubuntu and Windows.
+- Residual: this does not prevent a user-configured HTTPS hostname from resolving to a private address or DNS rebinding. Do not claim general SSRF prevention; private-IP policy is a separate decision.
+
 
 - PR #39 and #40 remain a stacked pair; PR #41–#47 are separate PRs based on `main`.
 - All nine PRs #39–#47 are still Draft/open/unmerged at the latest verified status. Do not merge automatically because CI passes.
@@ -184,8 +203,8 @@ The following issues are not fixed merely by merging PR #39–#47.
 | Priority | Finding | Current status / next action |
 |---|---|---|
 | Medium | Delta translation export with a missing table | Current behavior is fail-closed, not a confirmed data-loss bug: exporter returns `(0, None)` before replacing the output, and GUI does not resolve pending rows when the path is `None`. Keep this behavior unless selective per-record resolution is designed. Add a regression test proving the existing file and all pending rows remain intact when one table is absent. |
-| Medium | Master DB updater redirect/size trust boundary | Partially addressed: PR #44 rejects bytes over a positive declared size. Still review HTTPS-to-HTTP redirects, cross-host redirects, private IPs, DNS rebinding, HEAD/GET metadata disagreement, and no-size responses. Reproduce before claiming SSRF/downgrade exploitability. |
-| Medium | CSV/TSV formula injection | Still open. Review user-controlled Japanese/English/context output fields for spreadsheet formula prefixes; establish and test a safe export policy without corrupting raw JSON exports. |
+| Medium | Master DB updater redirect/size trust boundary | PR #44 guards positive declared size and PR #49 blocks HTTPS-to-HTTP redirects, while allowing HTTPS CDN redirects. Still review private IPs/DNS rebinding, HEAD/GET metadata disagreement, and no-size responses. Reproduce before claiming general SSRF exploitability. |
+| Medium | CSV/TSV formula injection | Mitigation implemented in PR #48: string cells beginning with formula markers after whitespace/control/BOM are apostrophe-prefixed in CSV/TSV only; numeric values and JSON exports remain unchanged. Actual spreadsheet application compatibility still needs manual checks. |
 | Medium | Same-directory Spine cache file changes | PR #45 fixes cross-instance/output-directory cache reuse. It does not detect replacement of base files inside the same output directory while the same instance stays alive. Decide whether file signatures or explicit invalidation are needed. |
 | Low/Medium | Absolute size cap for unknown-size CDN/DB responses | PR #44 guards declared sizes only. Any hard cap must be type/source-configurable and evidence-based; inspect genuine Unity bundle and Master DB size distributions before selecting values. |
 
@@ -202,14 +221,14 @@ The prior audit published maintainer comments on PR #39 and #40. Those were issu
 
 ## 8. Exact continuation checklist
 
-1. Fetch the live PR #39–#47 metadata and current head SHAs. Do not assume the recorded hashes remain current.
-2. For any PR with incomplete/failed CI, inspect both job status and full unit-test logs before changing code. At this handoff PR #46 head `5502b9e06d780637f3e777718c129d02d5ef920b` has Ubuntu pass / Windows in progress.
+1. Fetch the live PR #39–#49 metadata and current head SHAs. Do not assume the recorded hashes remain current.
+2. For any PR with incomplete/failed CI, inspect both job status and full unit-test logs before changing code. At this handoff all current heads #39–#49 have passing Ubuntu and Windows CI.
 3. PR #39 exact-head CI passed on Ubuntu and Windows; the explicit Delta content-profile contract is covered by API and GUI-handoff tests. Keep Draft pending manual Windows manifest/audio/movie handoff and Delta selection tests.
 4. PR #40 exact-head CI passed on Ubuntu and Windows; verify its base remains PR #39 and its diff remains limited to reliability changes. Manual Windows DB update success/failure after Metadata opened the DB is still required.
-5. PR #41–#45 and #47 each have passing exact-head CI on Ubuntu and Windows, as recorded above. Keep all Draft pending relevant manual acceptance; do not merge merely because checks are green.
-6. PR #46's first run failed because the test fixture was over-escaped. The corrected head is `5502b9e06d780637f3e777718c129d02d5ef920b`; confirm Windows completes successfully, then update the PR body and this handoff with the exact result.
+5. PR #41–#49 each have passing exact-head CI on Ubuntu and Windows, as recorded above. Keep all Draft pending relevant manual acceptance; do not merge merely because checks are green.
+6. PR #46's first run failed because the test fixture was over-escaped. The corrected head `5502b9e06d780637f3e777718c129d02d5ef920b` passed exact-head CI on Ubuntu and Windows. The PR body and this handoff now record the corrected state.
 7. Run actual game-sample acceptance for Story parsing and Spine extraction before claiming those formats are comprehensively validated.
-8. PR #46 exact-head run [#46932910171](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46932910171) passed Ubuntu and Windows on `5502b9e06d780637f3e777718c129d02d5ef920b`. PR #48 exact-head run [#46933211092](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46933211092) is in progress; do not call it validated until both OS jobs pass.
+8. PR #46 exact-head run [#46932910171](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46932910171) passed Ubuntu and Windows. PR #48 run [#46933395554](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46933395554) and PR #49 run [#46933678824](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46933678824) also passed Ubuntu and Windows.
 9. Continue only from the remaining backlog in Section 6. Treat the unconfirmed items as hypotheses until a focused reproduction exists.
 10. Do not merge, release, delete branches, or bump the application version without a new evidence-based gate. No version bump is appropriate for these unreleased fixes.
 
