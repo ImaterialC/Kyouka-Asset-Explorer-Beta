@@ -5547,7 +5547,7 @@ class KyoukaAssetExplorerApp:
                 )
             if plan.master_baseline_initialized:
                 master_baseline_note = (
-                    "\\nNo previous Master DB snapshot/backup was available. The current Master DB "
+                    "\nNo previous Master DB snapshot/backup was available. The current Master DB "
                     "has been saved as a baseline; database-row changes can be detected after the next Master DB update."
                 )
             else:
