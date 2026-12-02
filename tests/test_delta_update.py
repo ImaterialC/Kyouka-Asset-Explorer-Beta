@@ -349,6 +349,100 @@ class DeltaQueueTests(unittest.TestCase):
             )
             self.assertEqual(second.pending_targets[0].reason, "changed")
 
+    def test_recent_master_db_ids_classify_cdn_assets_arriving_in_a_later_version(self) -> None:
+        import json
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            base_db = root / "base.db"
+            updated_db = root / "updated.db"
+            self._create_database(base_db)
+            self._create_database(updated_db, add_records=True)
+
+            prepare_delta_plan(
+                output_dir=root,
+                current_truth_version=1000,
+                current_targets=[target("base.unity3d")],
+                master_db_path=base_db,
+            )
+            first_delta = prepare_delta_plan(
+                output_dir=root,
+                current_truth_version=1010,
+                current_targets=[
+                    target("base.unity3d"),
+                    target("unit_2000.unity3d", path="a/unit_2000.unity3d"),
+                ],
+                master_db_path=updated_db,
+            )
+            selected_first = first_delta.select("unit")
+            self.assertEqual([item.asset_name for item in selected_first], ["unit_2000.unity3d"])
+            resolve_delta_targets(first_delta, selected_first, successful=True)
+
+            saved = json.loads(first_delta.state_path.read_text(encoding="utf-8"))
+            self.assertTrue(saved["recent_master_changes"])
+
+            later_delta = prepare_delta_plan(
+                output_dir=root,
+                current_truth_version=1020,
+                current_targets=[
+                    target("base.unity3d"),
+                    target("unit_2000.unity3d", path="a/unit_2000.unity3d"),
+                    target("unit_2000_story.unity3d", path="a/unit_2000_story.unity3d"),
+                ],
+                master_db_path=updated_db,
+            )
+            later_unit_targets = later_delta.select("unit")
+            self.assertEqual(
+                [item.asset_name for item in later_unit_targets],
+                ["unit_2000_story.unity3d"],
+            )
+            self.assertTrue(
+                any("candidate" in note for note in later_unit_targets[0].evidence)
+            )
+
+    def test_master_db_table_truncation_is_reported_and_not_diffed_as_complete(self) -> None:
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            db_path = root / "master.db"
+            connection = sqlite3.connect(db_path)
+            try:
+                connection.execute(
+                    "CREATE TABLE unit_data (unit_id INTEGER PRIMARY KEY, prefab_id INTEGER, unit_name TEXT)"
+                )
+                connection.executemany(
+                    "INSERT INTO unit_data VALUES (?, ?, ?)",
+                    [
+                        (100, 1000, "Unit One"),
+                        (200, 2000, "Unit Two"),
+                        (300, 3000, "Unit Three"),
+                    ],
+                )
+                connection.commit()
+            finally:
+                connection.close()
+
+            with patch("src.delta_update.MAX_MASTER_ROWS_PER_TABLE", 2):
+                plan = prepare_delta_plan(
+                    output_dir=root,
+                    current_truth_version=1000,
+                    current_targets=[target("base.unity3d")],
+                    master_db_path=db_path,
+                )
+                self.assertEqual(plan.master_snapshot_truncated_tables, ["unit_data"])
+
+                # Refresh with the same bounded snapshot; no partial table is
+                # presented as a complete Master DB delta.
+                second = prepare_delta_plan(
+                    output_dir=root,
+                    current_truth_version=1010,
+                    current_targets=[target("base.unity3d")],
+                    master_db_path=db_path,
+                )
+                self.assertEqual(second.master_snapshot_truncated_tables, ["unit_data"])
+                self.assertEqual(second.changed_master_records, 0)
+
     def test_failed_download_does_not_clear_pending_delta_targets(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
