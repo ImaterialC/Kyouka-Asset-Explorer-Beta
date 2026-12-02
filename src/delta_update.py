@@ -435,7 +435,10 @@ def export_changed_master_translation_entries(
         }
         for record in records:
             if record.table not in tables:
-                return 0, None
+                # The current Master DB no longer contains this optional/retired
+                # table. It contributes no current translation rows; do not let
+                # one absent table block exports from every other changed table.
+                continue
             quoted_table = record.table.replace('"', '""')
             info = list(connection.execute(f'PRAGMA table_info("{quoted_table}")'))
             columns = [str(row[1]) for row in info]
@@ -717,9 +720,27 @@ def _state_path(output_dir: Path | str) -> Path:
 def _load_state(path: Path) -> dict[str, Any]:
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-        return raw if isinstance(raw, dict) and int(raw.get("schema_version", 0)) == 1 else {}
-    except (OSError, json.JSONDecodeError, TypeError, ValueError):
+    except FileNotFoundError:
         return {}
+    except (OSError, UnicodeError, json.JSONDecodeError, TypeError, ValueError) as exc:
+        raise RuntimeError(
+            f"Delta state is unreadable; refusing to reset or overwrite pending work: {path}"
+        ) from exc
+    if not isinstance(raw, dict):
+        raise RuntimeError(
+            f"Delta state has an invalid root value; refusing to reset pending work: {path}"
+        )
+    try:
+        schema_version = int(raw.get("schema_version", 0))
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise RuntimeError(
+            f"Delta state has an invalid schema version; refusing to reset pending work: {path}"
+        ) from exc
+    if schema_version != 1:
+        raise RuntimeError(
+            f"Unsupported Delta state schema version {schema_version}; refusing to reset pending work: {path}"
+        )
+    return raw
 
 
 def _save_state(path: Path, state: Mapping[str, Any]) -> None:
