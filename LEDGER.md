@@ -1063,6 +1063,7 @@ The former GUI kept a large Activity/Log dock beneath the main notebook. Its tex
 
 - The current main implementation scans and compares snapshots, then presents a summary confirmation before downloading the entire selected scope.
 - The candidate adds a separate review window with the actual target name, type, original CDN path, change reason, size, and candidate evidence.
+- The Delta download handoff explicitly requests the `text_story` (`BundleContentProfile.TEXT_AND_STORY`) profile. `Dataminer.download_cdn_assets()` now accepts an optional content profile; omitting it preserves the historical Metadata behavior of `ALL`, while explicit Delta callers can retain the translation-oriented profile. The per-run profile is applied to a copied `RuntimeSettings` object and does not mutate saved user settings.
 - Rows can be individually included/excluded, with Select All Targets / Select No Targets helpers and a recalculated byte estimate.
 - The candidate Delta Review renders at most 250 Treeview rows per page. Search filters across filenames, manifest names, original paths, change reason, and candidate evidence; total counts and selected bytes remain based on the full result set.
 - Inspect Manifest uses the same bounded paging/search approach, searching both filenames and original CDN paths while retaining exact entry indexes for double-click handoff.
@@ -1077,7 +1078,7 @@ The former GUI kept a large Activity/Log dock beneath the main notebook. Its tex
 
 ### Validation boundary
 
-- The candidate contains regression tests for multi-root filtering, manifest root mapping, exact target root preservation, media-manifest raw-path retention, and bounded Delta review pagination/search.
+- The candidate contains regression tests for multi-root filtering, manifest root mapping, exact target root preservation, media-manifest raw-path retention, and bounded Delta review pagination/search. The Delta exact-target profile contract is covered at both the Dataminer API boundary and the GUI-to-Dataminer handoff; the Metadata API's omitted-profile default remains covered as `ALL`.
 - CI has not been confirmed for the exact latest candidate commit at the time this section was added.
 - Manual Windows GUI acceptance remains required for all three manifest types, exact target handoff, large-manifest paging/search, Delta review paging/selection/cancellation, and Help layout.
 - PR #39 is not merged. No application version change or release decision is included.

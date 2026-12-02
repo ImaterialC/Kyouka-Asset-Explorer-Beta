@@ -6524,7 +6524,7 @@ class KyoukaAssetExplorerApp:
         run_settings = replace(
             self.settings,
             enable_convert=True,
-            asset_content_profile=BundleContentProfile.TEXT_STORY.value,
+            asset_content_profile=BundleContentProfile.TEXT_AND_STORY.value,
             skip_unindexed_content_bundles=False,
             convert_images=False,
             convert_text=True,
@@ -6548,6 +6548,7 @@ class KyoukaAssetExplorerApp:
                 part = dm.download_cdn_assets(
                     [item.to_metadata_match() for item in other],
                     settings=other_settings,
+                    content_profile=run_settings.asset_content_profile,
                     callbacks=cb,
                     cancel_event=cancel,
                 )
@@ -6560,6 +6561,7 @@ class KyoukaAssetExplorerApp:
                 part = dm.download_cdn_assets(
                     [item.to_metadata_match() for item in refresh_targets],
                     settings=changed_settings,
+                    content_profile=run_settings.asset_content_profile,
                     callbacks=cb,
                     cancel_event=cancel,
                 )

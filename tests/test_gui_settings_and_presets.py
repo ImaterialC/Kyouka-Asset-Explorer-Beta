@@ -10,6 +10,8 @@ from unittest.mock import Mock, patch
 
 import src.config as config_module
 from src.config import RuntimeSettings
+from src.dataminer import DatamineSummary
+from src.delta_update import ManifestTarget
 from src.cli import PRESETS
 from src.gui import (
     KyoukaAssetExplorerApp,
@@ -896,6 +898,46 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
             KyoukaAssetExplorerApp._metadata_match_identity(right),
         )
 
+
+    def test_delta_download_handoff_passes_text_story_profile_to_dataminer(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app.settings = RuntimeSettings(asset_content_profile="all")
+        dataminer = Mock()
+        dataminer.download_cdn_assets.return_value = DatamineSummary()
+        app._get_dataminer = Mock(return_value=dataminer)
+        app._merge_download_summaries = Mock()
+        app._on_pipeline_finished = Mock()
+
+        callbacks = SimpleNamespace(on_log=Mock())
+        captured = {}
+
+        def run_task(task_fn, **kwargs):
+            captured["summary"] = task_fn(callbacks, threading.Event())
+            captured["on_done"] = kwargs["on_done"]
+            captured["show_log"] = kwargs["show_log"]
+
+        app._run_in_background = run_task
+        selected = ManifestTarget(
+            manifest_name="storydata2_assetmanifest",
+            kind="asset_bundle",
+            asset_name="storydata_1001001.unity3d",
+            cdn_path="a/storydata_1001001.unity3d",
+            local_path="a/storydata_1001001.unity3d",
+            content_hash="story-hash",
+            size=128,
+            reason="added",
+        )
+
+        with patch("src.gui.resolve_delta_targets", return_value=1):
+            app._download_delta_selection(object(), [selected])
+
+        dataminer.download_cdn_assets.assert_called_once()
+        _matches, kwargs = dataminer.download_cdn_assets.call_args
+        self.assertEqual(kwargs["content_profile"], "text_story")
+        self.assertEqual(kwargs["settings"].asset_content_profile, "text_story")
+        self.assertEqual(kwargs["settings"].download_mode, "redownload")
+        self.assertEqual(captured["on_done"], app._on_pipeline_finished)
+        self.assertTrue(captured["show_log"])
 
 if __name__ == "__main__":
     unittest.main()
