@@ -1043,3 +1043,32 @@ The former GUI kept a large Activity/Log dock beneath the main notebook. Its tex
 - Tests now cover original-path root filtering, path normalization, wildcard behavior, fail-closed unknown paths, preset path restriction, all-target filter reset, and GUI filter-state validation. The actual CI result for the current head must be checked before considering this change verified.
 - Windows visual acceptance is required at normal, narrow, and maximized sizes. Confirm header alignment, compact Open Folder height, adaptive scrollbar show/hide, preset readability, and that Download Options are not clipped.
 - Application 1.0.19 exists on this PR branch only; `main` remains 1.0.17 until an explicit merge.
+
+## 27. GUI control-event queue reliability correction (PR #43 candidate; not merged)
+
+### Confirmed design flaw
+
+- The main GUI used one bounded queue (5,000 entries) for logs, stage/progress updates, and control events (`done`, `error`, `version`).
+- When full, every new producer event discarded the oldest item without regard to kind. A completion or error event could therefore be evicted while unrelated producers were still active.
+- `_drain_queue()` rescheduled its next Tk poll only after processing the queue. An exception raised by an event callback could escape before `root.after()`, permanently stopping queue polling for the GUI session.
+
+### Correction in this candidate
+
+- Keep activity/log/progress events in the existing bounded, lossy queue.
+- Route `done`, `error`, and `version` to a separate `queue.SimpleQueue` which does not evict control signals.
+- Drain activity first and control events last so the final state from completion/error is not overwritten by stale progress updates.
+- Catch event-application exceptions individually, report them when possible, and put Tk poll scheduling in `finally` so a failed callback cannot stop future polling.
+- Limit each drain cycle to 80 activity events and 20 control events; remaining control events are handled on the next scheduled cycle.
+
+### Regression coverage
+
+- A saturated activity queue cannot prevent a completion event from entering the control queue.
+- A completion event is applied after stale activity events and its final state wins.
+- A callback exception is contained and the next Tk poll is still scheduled.
+
+### Validation boundary
+
+- Candidate branch: `fix/gui-control-event-queue`; base: `main`.
+- Run exact-head Ubuntu and Windows CI. Manual GUI task completion/cancel/failure testing remains necessary.
+- No application version bump, merge, or release is included.
+

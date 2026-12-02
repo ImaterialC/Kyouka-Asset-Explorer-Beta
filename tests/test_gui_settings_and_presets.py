@@ -1,6 +1,7 @@
 """Headless regression tests for Settings persistence and preset hand-off."""
 from __future__ import annotations
 
+import queue
 import tempfile
 import threading
 import unittest
@@ -79,6 +80,63 @@ class FakeBusyWidget:
 
 
 class GuiSettingsAndPresetTests(unittest.TestCase):
+    def test_control_events_survive_a_full_activity_queue(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app._ui_queue = queue.Queue(maxsize=1)
+        app._ui_control_queue = queue.SimpleQueue()
+        app._dropped_ui_events = 0
+
+        app._queue_ui_event("log", ("info", "activity backlog"))
+        app._queue_ui_event("done", (None, "completed"))
+
+        self.assertEqual(app._ui_queue.qsize(), 1)
+        self.assertEqual(app._ui_queue.get_nowait(), ("log", ("info", "activity backlog")))
+        self.assertEqual(
+            app._ui_control_queue.get_nowait(),
+            ("done", (None, "completed")),
+        )
+        self.assertEqual(app._dropped_ui_events, 0)
+
+    def test_control_event_is_processed_after_stale_activity_updates(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app._ui_queue = queue.Queue(maxsize=4)
+        app._ui_control_queue = queue.SimpleQueue()
+        app._dropped_ui_events = 0
+        app.root = SimpleNamespace(after=Mock())
+        app.progress_bar = Mock()
+        app._set_busy = Mock()
+        app._append_log = Mock()
+        app.stage_var = FakeValue("downloading")
+
+        app._queue_ui_event("stage", "stale progress state")
+        app._queue_ui_event("done", (None, "result"))
+        app._drain_queue()
+
+        self.assertEqual(app.stage_var.get(), "stale progress state")
+        app._set_busy.assert_called_once_with(False)
+        app.root.after.assert_called_once_with(60, app._drain_queue)
+
+    def test_queue_poll_reschedules_when_a_control_callback_raises(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app._ui_queue = queue.Queue(maxsize=4)
+        app._ui_control_queue = queue.SimpleQueue()
+        app._dropped_ui_events = 0
+        app.root = SimpleNamespace(after=Mock())
+        app.progress_bar = Mock()
+        app._set_busy = Mock()
+        app._append_log = Mock()
+
+        def broken_callback(_result) -> None:
+            raise RuntimeError("simulated completion callback failure")
+
+        app._queue_ui_event("done", (broken_callback, object()))
+        app._drain_queue()
+
+        app._set_busy.assert_called_once_with(False)
+        app._append_log.assert_called_once()
+        self.assertIn("simulated completion callback failure", app._append_log.call_args.args[1])
+        app.root.after.assert_called_once_with(60, app._drain_queue)
+
     def test_busy_state_locks_actions_but_preserves_cancel_and_save_log(self) -> None:
         action = FakeBusyWidget("TButton")
         clear_log = FakeBusyWidget("TButton")
