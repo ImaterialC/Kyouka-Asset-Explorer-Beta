@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer
 
-**Version 1.0.11** · A Windows/Linux/macOS desktop and command-line toolkit for discovering, downloading, inspecting, extracting, and converting Princess Connect! Re:Dive assets.
+**Version 1.0.12** · A Windows/Linux/macOS desktop and command-line toolkit for discovering, downloading, inspecting, extracting, and converting Princess Connect! Re:Dive assets.
 
 Kyouka connects live CDN manifests, a deobfuscated Master DB, and local Unity AssetBundle inspection in one workflow. Its goal is to make game assets and their source metadata easier to find, understand, archive, translate, and reverse-engineer.
 
@@ -26,7 +26,7 @@ Raw downloads remain available when UnityPy is absent. Reading or extracting Uni
 
 - **CDN discovery:** detects or pins a TruthVersion, loads asset/audio/video manifests, searches entries, and previews the exact files that match.
 - **Safe downloads:** supports skip, skip-any, and redownload modes; cancellable retries, timeouts, expected-size checks, bounded parallel scheduling, atomic file replacement, and cancellation.
-- **Target presets:** verifies preset patterns against live manifests before applying exact manifest filters. A preset that finds no valid downloadable target does not overwrite the user's active filters.
+- **Instant target shortcuts:** Delta Update is the first shortcut and compares CDN manifest additions/hash/size changes with Master DB record changes. Filter the pending set to All, Event-linked, or Unit-linked; optional audio/video raw downloads can be included. The first run may establish a baseline instead of claiming unknown files are new. Other Quick Target Presets verify live matches and preview exact targets before confirmation. User-saved presets record and replay complete download recipes or Delta scope choices.
 - **Content-aware Unity selection:** distinguishes bundle containers from the objects inside them. Profiles can select text/story, images, Spine, or other supported content; object filters do not reduce the number of .unity3d files downloaded.
 - **Local extraction/conversion:** inspects and extracts Unity TextAssets, readable TypeTrees, images, and Spine-related assets; audio/video conversion is optional.
 - **Master DB Explorer:** searches schema-aware metadata, discovers Japanese-bearing columns, browses stories/comments/skills/monsters, and exports translation-ready records with source provenance.
@@ -34,6 +34,8 @@ Raw downloads remain available when UnityPy is absent. Reading or extracting Uni
 - **Unity inventory:** indexes local bundles, Unity object names, containers, Path IDs, script metadata, and Japanese text fields in a separate SQLite inventory.
 - **DB ↔ Unity evidence:** compares exact Japanese strings and typed IDs with indexed Unity objects, then relates those observations to CDN manifest candidates. The report preserves evidence levels and does not claim semantic ownership from matching numbers alone.
 - **Failure recovery:** stores download and conversion failures as distinct retry tasks, retries each through its correct stage, reuses a validated local raw file for conversion-only retries, preserves the original filter/profile, and keeps unrelated unresolved failures until they are actually fixed or cleared by the user.
+- **Beginner guidance:** hover tooltips explain the main actions and controls throughout the GUI; F1 / Help → Quick Guide provides the longer workflow guide.
+- **Multi-core conversion:** CPU-aware defaults use available process affinity and reserve capacity for the desktop where possible. Conversion/parse processes are separate from download threads and have an application safety ceiling of 8 processes (not an eight-core hardware limit).
 - **Spine builder, glossary, and retry tools:** decodes asset/Unit/Story identifiers, explains common CDN paths, builds .skel files from dependencies, and retries failed downloads and conversions without losing unrelated pending failures.
 
 ## Download filters
@@ -80,7 +82,7 @@ AI agents must read `AGENTS.md` and the relevant parts of `LEDGER.md` before dev
 
 The GitHub Actions quality workflow runs on Windows and Ubuntu with Python 3.12. It installs dependencies, verifies UnityPy, compiles the application, imports the GUI/assets, and runs the unit-test suite.
 
-Project versions follow 1.0.x. Every accepted merge increments the patch number by one. The game CDN TruthVersion is a separate value and must not be confused with the application's semantic version.
+Project versions follow 1.0.x. Every accepted merge increments the patch number by one. Current development target: 1.0.12 (Delta Update, reusable Delta/download recipes, CPU-aware worker defaults, and GUI beginner tooltips). The game CDN TruthVersion is a separate value and must not be confused with the application's semantic version.
 
 ## License
 
