@@ -50,6 +50,7 @@ from .delta_update import (
     ManifestTarget,
     build_manifest_targets,
     discover_cached_manifest_versions,
+    export_changed_master_translation_entries,
     prepare_delta_plan,
     resolve_delta_targets,
 )
@@ -5453,6 +5454,14 @@ class KyoukaAssetExplorerApp:
                 baseline_targets=baseline_targets,
             )
             selected = plan.select(scope, include_media=include_media)
+            db_translation_path = None
+            db_translation_entries = 0
+            if master_db.is_file() and plan.changed_master_items:
+                db_translation_entries, db_translation_path = export_changed_master_translation_entries(
+                    master_db,
+                    plan.changed_master_items,
+                    output_dir / "translation" / f"master_db_delta_{dm.version}.json",
+                )
             totals = {
                 "scope": scope,
                 "include_media": include_media,
@@ -5461,6 +5470,8 @@ class KyoukaAssetExplorerApp:
                 "current_target_count": len(current_targets),
                 "baseline_available": baseline_targets is not None,
                 "cached_versions": cached_versions,
+                "db_translation_entries": db_translation_entries,
+                "db_translation_path": str(db_translation_path) if db_translation_path else "",
             }
             return plan, selected, totals
 
@@ -5475,6 +5486,10 @@ class KyoukaAssetExplorerApp:
                 f"Pending Event candidates: {plan.event_candidate_count:,}\n"
                 f"Targets selected ({totals['scope_label']}): {len(selected):,}\n"
                 f"Estimated download: {estimated}"
+            )
+            db_translation_note = (
+                f"\nMaster DB translation entries added: {totals['db_translation_entries']:,}"
+                + (f"\nTranslation export: {totals['db_translation_path']}" if totals["db_translation_path"] else "")
             )
             if plan.baseline_initialized and not totals["baseline_available"]:
                 baseline_note = (
@@ -5503,7 +5518,8 @@ class KyoukaAssetExplorerApp:
                 "info",
                 f"[DELTA] TruthVersion {plan.current_truth_version}; "
                 f"added={plan.added_count}, changed={plan.changed_count}, "
-                f"Master DB changed records={plan.changed_master_records}, selected={len(selected)}.",
+                f"Master DB changed records={plan.changed_master_records}, "
+                f"DB translation entries={totals['db_translation_entries']}, selected={len(selected)}.",
             )
             if not selected:
                 messagebox.showinfo(
@@ -5516,6 +5532,7 @@ class KyoukaAssetExplorerApp:
             if not messagebox.askyesno(
                 "Confirm Delta Update",
                 breakdown
+                + db_translation_note
                 + baseline_note
                 + evidence_note
                 + "\n\nDownload these targets now?",
