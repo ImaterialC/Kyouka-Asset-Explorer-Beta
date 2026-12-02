@@ -13,6 +13,7 @@ from src.story_deserializer import deserialize_story
 from ..config import BundleType, Config, RuntimeSettings
 from ..bundle_content_index import BundleContentProfile, classify_text_asset_name
 from ..protocols import Extractable
+from ..path_safety import resolve_output_path
 
 if TYPE_CHECKING:
     from ..asset_bundle import AssetBundle
@@ -153,7 +154,7 @@ class BundleFile(Extractable):
         if self.container:
             str_path = _CONTAINER_PREFIX_RE.sub("a", self.container).lstrip("/")
             rel_parent = Path(str_path).parent
-            return self._base_dir / rel_parent / self.name
+            return resolve_output_path(self._base_dir, rel_parent / self.name)
         return self._parent_path / self.name
 
     @property

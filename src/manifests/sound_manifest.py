@@ -43,6 +43,7 @@ class SoundManifest(AbstractManifest[SoundFile]):
                     new_hash,
                     int(size),
                     base_dir=self._base_dir,
+                    raw_path=path,
                 ),
             )
         return files

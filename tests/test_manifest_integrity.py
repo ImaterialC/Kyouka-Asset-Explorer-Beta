@@ -226,5 +226,54 @@ class ManifestContentMd5Tests(unittest.TestCase):
             )
 
 
+
+
+class OriginalMediaManifestPathTests(unittest.TestCase):
+    def test_sound_manifest_retains_cdn_path_separately_from_awb_storage_path(self) -> None:
+        from src.manifests.sound_manifest import SoundManifest
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            manifest = SoundManifest(10071800, base_dir=root)
+            manifest.path.parent.mkdir(parents=True, exist_ok=True)
+            manifest.path.write_text(
+                "v/voice_100101.awb,old-token,new-token,0,123\n"
+                "b/bgm_0001.awb,old-token,new-token,0,456\n"
+                "s/se_0001.awb,old-token,new-token,0,789\n",
+                encoding="utf-8",
+            )
+            with patch.object(manifest, "download"):
+                files = manifest._read()
+
+            self.assertEqual(
+                [item.raw_path for item in files],
+                ["v/voice_100101.awb", "b/bgm_0001.awb", "s/se_0001.awb"],
+            )
+            self.assertEqual(
+                files[0].path,
+                root / "v" / "awb" / "voice_100101.awb",
+            )
+
+    def test_movie_manifest_retains_cdn_path_separately_from_usm_storage_path(self) -> None:
+        from src.manifests.movie_manifest import MovieManifest
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            manifest = MovieManifest(10071800, base_dir=root)
+            manifest.path.parent.mkdir(parents=True, exist_ok=True)
+            manifest.path.write_text(
+                "m/ub_1001001.usm,old-token,new-token,0,1234\n",
+                encoding="utf-8",
+            )
+            with patch.object(manifest, "download"):
+                files = manifest._read()
+
+            self.assertEqual(files[0].raw_path, "m/ub_1001001.usm")
+            self.assertEqual(
+                files[0].path,
+                root / "m" / "usm" / "ub_1001001.usm",
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
