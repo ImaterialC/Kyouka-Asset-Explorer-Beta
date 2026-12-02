@@ -395,7 +395,7 @@ Important operations:
 - find_object_identifier_matches — typed DB ID token searches in object_name/container only.
 - stats — bundle/object/Japanese-field counts.
 
-The inventory preserves original manifest-relative path and hash. Same basename at different paths is not one bundle. Legacy schema migration adds columns/tables without deleting historical bundle/object rows. Bundle entries without a current text scan remain eligible for local re-indexing when the local file matches the active manifest identity/size.
+The inventory preserves original manifest-relative path and hash. Same basename at different paths is not one bundle. Legacy schema migration adds columns/tables without deleting historical bundle/object rows. Bundle entries without a current text scan remain eligible for local re-indexing when the local file matches the active manifest identity/size. Re-indexing must also be persisted when an existing bundle's text_scan_version is older than UNITY_TEXT_SCAN_VERSION; detecting staleness without replacing the stored inventory rows causes the same bundle to be scanned on every run.
 
 Do not write raw Unity payloads into this inventory. It is a metadata/text index, not an asset archive.
 
