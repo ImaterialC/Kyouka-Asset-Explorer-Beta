@@ -8,16 +8,16 @@
 
 This document is the detailed engineering reference for AI agents, maintainers, researchers, and developers who want to understand, reuse, extract, clone, or independently reimplement parts of Kyouka Asset Explorer. It records architecture, data relationships, APIs, tests, evidence rules, known behavior, and historical decisions. It is intentionally more detailed than README.md. Document ownership is split: start at AI_INDEX.md; user intent lives in PROJECT_BRIEF.md; concise feature state lives in IMPLEMENTATION_STATUS.md; current research evidence lives in RESEARCH_NOTES.md; and proposed work lives in ROADMAP.md. Do not duplicate those documents here.
 
-### Current engineering snapshot (main 1.0.15 — PR #32 merged; branch 1.0.16 candidate)
+### Current engineering snapshot (main 1.0.16 — PR #33 merged)
 
 - Previous main application release: **1.0.13**, PR [#27](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/27), merged at `c4a0a9158a4152f59cffc445c138d66642236edb`.
 - Master DB category corpus export is implemented for Homescreen, Unit Skills, Guildhouse chirps, and Monster descriptions; see Section 10 and PR #23.
 - Application **1.0.14** adds spreadsheet-friendly CSV/TSV output for the complete selected category corpus while retaining JSON and the existing DB relationship/provenance fields. PR [#28](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/28) was squash-merged at `983907dbcaeb7393a1487e7f8b4f063e4fb4ea61`.
-- The network downloader uses per-thread HTTP sessions, explicit cancellable retries, temporary partial files, expected-size verification, and (on the 1.0.16 candidate branch) AssetBundle content-MD5 verification. PR #33 records this integrity hardening.
+- The network downloader uses per-thread HTTP sessions, explicit cancellable retries, temporary partial files, expected-size verification, and AssetBundle content-MD5 verification; manifest field 2 is kept separate from the CDN pool token in field 3.
 - Download and conversion are separate stages. Raw files remain on disk when conversion is unavailable or fails.
 - **Merged reliability baseline (PR #24):** bounded in-flight download futures; persistent download/conversion failure records; exact filter/profile retention; per-item two-decimal GUI progress; bounded GUI update/log retention.
 - **Merged in PR #25 (application 1.0.11):** `retry_failed()` routes download failures through the downloader, while conversion failures reuse an existing raw file and run conversion only. A missing or manifest-size-mismatched raw file falls back to CDN recovery using size-verifying `DownloadMode.SKIP`, so `SKIP_ANY` cannot accept stale non-empty data. Manual conversion retry enables the master conversion switch but respects per-type toggles. Failed and unprocessed records remain queued.
-- The current `main` application version is **1.0.15**, released by PR [#32](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/32) (merged at `097443192b772bac97b3330f98c3ae1a692961af`). The current working branch targets **1.0.16** and includes AssetBundle manifest MD5 verification; its CI result must be checked against the final PR head before merge.
+- The current `main` application version is **1.0.16**, released by PR [#33](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/33) (merge commit `f5a63a206e68dc8c079f92c62931d28405a8ea3c`). The exact PR head `9d25b009561f28b4bee571e9d3125ea58f469d8c` passed both Windows and Ubuntu CI with 252 unit tests per platform; post-merge `main` CI is tracked separately.
 
 
 ---
@@ -51,42 +51,19 @@ The application helps users discover/download selected resources, inspect local 
 
 ## 2. Quick orientation for AI agents
 
-### Mandatory reading protocol — token-efficient, not optional
+### Repository rules and navigation
 
-Start at `AGENTS.md` and `AI_INDEX.md`. The index routes each task to the relevant brief, status, research, roadmap, and ledger section. The ledger itself must be consulted before development, but **do not dump or reread all of it by default**.
+`AGENTS.md` owns the mandatory preflight, engineering constraints, evidence discipline, validation requirements, PR process, and single-home documentation update contract. `AI_INDEX.md` owns navigation, document authority, conflict resolution, and task routing. This ledger intentionally does not reproduce those rules.
 
-- First-time repository orientation: read `AI_INDEX.md`; then read only the relevant document(s). Use `README.md` for the human product summary.
-- Focused bug/feature work: use `IMPLEMENTATION_STATUS.md` to locate the capability, then read only the relevant ledger subsection(s), source files, and tests.
-- Project intent/scope: use `PROJECT_BRIEF.md`; it records user goals, not implementation facts.
-- Reverse-engineering: use `RESEARCH_NOTES.md` and preserve its evidence labels. Re-check historical leads against the active TruthVersion.
-- Planning: use `ROADMAP.md`; planned work is not shipped behavior.
-- Milestone/history questions: use the PR map in Section 16, then inspect only the relevant PR(s). **Never fetch/read all closed PRs as a routine preflight.**
-- Before editing: inspect the current branch, current source, and relevant tests; do not assume code matches an earlier chat or stale summary.
-- Cross-session continuity comes from the repository documents and live Git state, not chat history.
-- After every accepted change: update the document that owns the changed information, plus this ledger when architecture, behavior, tests, or historical milestones change.
+For focused engineering work, read only the relevant implementation-status row, ledger section, source files, tests, and (when history matters) the specific PR linked from Section 16. Treat current source and tests as authoritative for behavior; treat roadmap entries as proposals and research notes according to their evidence labels. Do not rely on chat history as project state.
 
 ### Recommended reading order when starting from zero
 
-1. `README.md` — human product overview and usage.
-2. `AGENTS.md` — mandatory AI workflow.
-3. Sections 1–2 of this ledger — operating model, evidence rules, and selective reading protocol.
-4. The relevant source-map entry in Section 4.
-5. Relevant implementation modules and tests under `tests/`.
-6. The relevant PR(s), only when historical rationale, milestone scope, or regression context matters.
-
-### Rules for future AI changes
-
-- Inspect current source and tests before changing a function. This ledger is an index, not a substitute for source code.
-- Preserve existing behavior unless a change is explicitly intended.
-- Add or update tests for every parser, relationship, and state transition.
-- Never hard-code the current Unit ID roster. Query unit_data in the active Master DB.
-- Do not assume all IDs share one namespace. story_id, skill_id, unit_id, action_id, prefab_id, bg_id, still_id, and other identifiers may overlap numerically.
-- Do not identify a DB row as the source of a Unity object merely because IDs are equal.
-- Do not treat a filename match as proof that the file contains the requested content.
-- Do not use File Filter as a pre-download AssetBundle filter. AssetBundle Filter chooses .unity3d files before download; File Filter chooses Unity objects inside downloaded bundles. Sound/movie File Filter operates on .awb/.usm target filenames before download.
-- Do not make broad downloads implicit. Preview and explicit user selection should precede large or costly download operations.
-- Respect cancellation and cleanup paths. Preserve bounded result sizes and parser limits.
-- Never copy game artwork/assets into a clone unless redistribution is authorized.
+1. `AGENTS.md` — mandatory engineering and documentation contract.
+2. `AI_INDEX.md` — task routing and document ownership.
+3. The relevant document named by the AI index; use `README.md` for the human product overview.
+4. The relevant source-map entry in Section 4, source modules, and tests.
+5. The relevant PR(s) only when historical rationale, milestone scope, or regression context matters.
 
 ---
 
@@ -135,7 +112,7 @@ Settings persist in kyouka_config.json. Legacy config names and older working-di
 
 Do not confuse these version values:
 
-- **Application version:** this release line uses 1.0.x. Every accepted merge increments x by exactly one. Current application version on `main` is 1.0.15; the current PR #33 candidate targets 1.0.16.
+- **Application version:** this release line uses 1.0.x. Every accepted merge increments the patch number by exactly one. The live version is recorded in this ledger preamble; TruthVersion is a separate game-content integer.
 - **TruthVersion:** the game's CDN content version, a separate integer used to select the correct manifest set and bundle identity. It may be auto-detected or pinned in settings.
 
 The TruthVersion cache is stored per host in versions.json. The JP finder probes the CDN and has a fallback JSON endpoint. The GUI uses the latest result when no explicit version is pinned.
@@ -205,7 +182,7 @@ For JP AssetBundle manifest rows in the currently inspected five/six-column form
 - Field 3 (`pool_token` in the current `src/manifests/manifest.py`) is the CDN pool path token used in `/pool/AssetBundles/{token[:2]}/{token}`; this is not the full content MD5.
 - The independent `esterTion/unity-texture-toolkit` updater verifies both expected byte size and field-2 MD5 after fetching via field 3.
 
-**Current implementation (1.0.16 candidate / PR #33):** `src/manifests/manifest.py` retains field 2 as `AssetBundle.content_md5` and field 3 as `AssetBundle.hash`. `AssetBundle.hash` remains the CDN pool URL token. `AbstractManifestFile.download()` passes the optional `content_md5` to `RobustDownloader`; the downloader validates exact size and a streaming MD5 before atomically replacing the destination. Normal `DownloadMode.SKIP` also hashes an existing same-size file before reusing it. `DownloadMode.SKIP_ANY` intentionally preserves its speed-first contract and accepts any existing non-empty file without validating bytes. Sound/movie targets have no `content_md5` property and retain their existing size-only behavior.
+**Current implementation (merged PR #33):** `src/manifests/manifest.py` retains field 2 as `AssetBundle.content_md5` and field 3 as `AssetBundle.hash`. `AssetBundle.hash` remains the CDN pool URL token. `AbstractManifestFile.download()` passes the optional `content_md5` to `RobustDownloader`; the downloader validates exact size and a streaming MD5 before atomically replacing the destination. Normal `DownloadMode.SKIP` also hashes an existing same-size file before reusing it. `DownloadMode.SKIP_ANY` intentionally preserves its speed-first contract and accepts any existing non-empty file without validating bytes. Sound/movie targets have no `content_md5` property and retain their existing size-only behavior.
 
 **Inventory boundary:** `AssetInventory.content_hash` and the bundle-content JSON cache are still keyed by `bundle.hash`, which remains the CDN pool token. This change does not migrate the inventory schema or relabel that token as the full content MD5. A future schema change should add a separately named byte digest only if it is needed for indexed local-byte provenance.
 
@@ -667,7 +644,7 @@ This makes a clone auditable and lets researchers re-evaluate claims when the DB
 
 ## 15. Versioning, contribution, and licensing
 
-- The application version follows 1.0.x for this development line. Every accepted merge increments the patch number by exactly one. The current `main` application version is 1.0.15 (PR #32). The 1.0.16 candidate is tracked in PR #33.
+- The application version follows 1.0.x for this development line. Every accepted merge increments the patch number by exactly one. See this ledger preamble for the live version; do not mirror it into other documents.
 - Update src/__init__.py and README.md in the same PR.
 - TruthVersion is independent from application version.
 - Keep README short and human-readable; put detailed module maps, findings, and AI reuse notes here.
@@ -701,7 +678,7 @@ Use this index to find the relevant historical discussion. Open the smallest rel
 | [#27](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/27) | Complete hover guidance for Help menu commands; application 1.0.13 (merged at `c4a0a91`) |
 | [#28](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/28) | Streaming CSV/TSV translation corpus exports with preserved source/context; application 1.0.14 (merged at `983907d`); Windows/Ubuntu CI passed |
 | [#32](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/32) | Application 1.0.15: compact splash branding, live CLI/launcher version parity, lazy UnityPy loading and faster startup (merged at `0974431`) |
-| [#33](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/33) | **Candidate:** application 1.0.16: separate AssetBundle content MD5 from the CDN pool token, verify download/cache bytes, and add integrity regression tests; pending CI/review |
+| [#33](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/33) | Application 1.0.16: separate AssetBundle content MD5 from the CDN pool token, verify download/cache bytes, and add integrity regression tests; merged at `f5a63a2`; exact PR-head Windows/Ubuntu CI passed with 252 tests each |
 
 
 
@@ -877,9 +854,9 @@ The independent `Coneshell_call` source was inspected and provides a reader-only
 
 ---
 
-## 22. AssetBundle byte-integrity verification (1.0.16 candidate; PR #33)
+## 22. AssetBundle byte-integrity verification (PR #33 — merged)
 
-This candidate closes the manifest-hash gap described in `RESEARCH_NOTES.md` §6 without changing the meaning of the existing CDN URL token.
+PR #33 closes the manifest-hash gap described in `RESEARCH_NOTES.md` §6 without changing the meaning of the existing CDN URL token.
 
 - `src/manifests/manifest.py` parses field 2 as the full content MD5 and field 3 as the CDN pool token.
 - `AssetBundle.content_md5` stores the normalized MD5; `AssetBundle.hash` is unchanged and remains the pool token used by `AssetBundle.url`, Delta identity, and existing inventory keys.
@@ -889,4 +866,4 @@ This candidate closes the manifest-hash gap described in `RESEARCH_NOTES.md` §6
 - The new `tests/test_manifest_integrity.py` covers same-size corruption, rejection without replacing the previous file, cache re-download, cache hit, field separation, unchanged pool-token URL construction, and MD5 forwarding.
 - **Scope boundary:** this verifies the raw AssetBundle bytes represented by the manifest. It does not parse Unity objects, verify CDB samples, migrate the Unity inventory's `content_hash` column, or implement any asset editing/repacking.
 
-PR #33 and its exact head CI must be checked before calling this candidate merged or released. Update this section's status, add the final head/CI result, and confirm the main-branch version after merge.
+**Merged:** PR [#33](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/33), merge commit `f5a63a206e68dc8c079f92c62931d28405a8ea3c`. Exact PR head `9d25b009561f28b4bee571e9d3125ea58f469d8c` passed the Windows and Ubuntu quality jobs, including all five new integrity tests and 252 total unit tests per platform. Post-merge `main` CI is tracked separately from the pre-merge PR-head result.
