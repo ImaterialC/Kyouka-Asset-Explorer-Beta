@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — AI Engineering Ledger
 
-**Ledger revision:** 1.0.35 (PR #39/#40/#45/#41/#44/#58/#59/#60/#61/#62/#63/#64/#65/#66/#67 merged; PR #68 Master DB public-destination candidate; current main 1.0.34)  
+**Ledger revision:** 1.0.36 (PR #39/#40/#45/#41/#44/#58/#59/#60/#61/#62/#63/#64/#65/#66/#67/#68 merged; PR #69 translation CSV/TSV formula-hardening candidate; current main 1.0.35)  
 **Repository:** ImaterialC/Kyouka-Asset-Explorer-Beta  
 **Project type:** Python desktop + CLI application  
 **Primary data target:** Japanese Princess Connect! Re:Dive  
@@ -8,7 +8,7 @@
 
 This document is the detailed engineering reference for AI agents, maintainers, researchers, and developers who want to understand, reuse, extract, clone, or independently reimplement parts of Kyouka Asset Explorer. It records architecture, data relationships, APIs, tests, evidence rules, known behavior, and historical decisions. It is intentionally more detailed than README.md. Document ownership is split: start at AI_INDEX.md; user intent lives in PROJECT_BRIEF.md; concise feature state lives in IMPLEMENTATION_STATUS.md; current research evidence lives in RESEARCH_NOTES.md; and proposed work lives in ROADMAP.md. Do not duplicate those documents here.
 
-### Current engineering snapshot (main 1.0.34 after PR #39/#40/#45/#41/#44/#58/#59/#60/#61/#62/#63/#64/#65/#66/#67)
+### Current engineering snapshot (main 1.0.35 after PR #39/#40/#45/#41/#44/#58/#59/#60/#61/#62/#63/#64/#65/#66/#67/#68)
 
 - Previous main application release: **1.0.13**, PR [#27](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/27), merged at `c4a0a9158a4152f59cffc445c138d66642236edb`.
 - Master DB category corpus export is implemented for Homescreen, Unit Skills, Guildhouse chirps, and Monster descriptions; see Section 10 and PR #23.
@@ -299,7 +299,7 @@ Spine support is not equivalent to parsing all Unity scripts. CYSP assets and de
 
 The updater keeps local metadata/backup information and installs a validated database atomically. It may adopt an existing or bundled versioned database candidate where appropriate. A failed validation must not replace the current working DB.
 
-**Network boundary:** current main requires HTTPS for configured Master DB sources and stops a transfer before writing beyond a positive declared size. It does not yet pin redirect destinations to validated public IPs, so HTTPS redirects to loopback/private/link-local/reserved ranges and DNS rebinding remain an SSRF concern. Fresh-main PR #68 adds per-hop A/AAAA validation and pins the TCP socket to the validated public IP while retaining the original hostname for TLS SNI/certificate checks. It deliberately refuses environment/system proxies because a proxy would bypass local destination validation. Responses without a positive declared size still have no absolute byte cap; no arbitrary cap is introduced without a measured legitimate DB size envelope.
+**Network boundary (PR #68 merged in 1.0.35):** Master DB HEAD/GET and each HTTPS redirect hop validate all A/AAAA destinations and reject non-public, scoped, transition, and supported NAT64 ranges. The TCP socket is pinned to a validated address while TLS SNI/certificate verification uses the original hostname. HTTP downgrade and URL userinfo are rejected. Environment/system proxies are intentionally refused for this path because a proxy would bypass local destination validation. Positive declared-size overruns are aborted before the excess chunk is written. Responses without positive declared size still have no absolute byte cap; no arbitrary cap is introduced without measuring legitimate Master DB size envelopes. A live Robo Ninon → signed-CDN redirect-chain acceptance test remains outstanding.
 
 **src/mdb.py** opens SQLite read-only, serializes connection access with a lock, supports bounded iter_batches(), and closes cursors/connections.
 
@@ -704,6 +704,7 @@ Use this index to find the relevant historical discussion. Open the smallest rel
 | [#65](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/65) | Application 1.0.32: preserve raw CDN path separately from local output path in Metadata ↔ Unity evidence; merged at `4ae32fa` |
 | [#66](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/66) | Application 1.0.33: preserve distinct vgmstream AWB subsong WAV outputs, reject destination collisions, and detect later numbered outputs in Skip mode; merged at `6e418c3` |
 | [#67](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/67) | Application 1.0.34: protect done/error/version GUI control events from activity-queue backpressure and keep Tk polling alive after callback errors; merged at `c6a3006` |
+| [#68](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/68) | Application 1.0.35: validate each Master DB HTTPS redirect destination, reject non-public DNS results, and pin TCP connections to the validated IP while preserving TLS hostname verification; merged at `0652d2e` |
 
 
 
@@ -1413,3 +1414,33 @@ The audit intentionally does not equate “not a direct entry point” with dead
 - PR #67 merged at c6a30067e95bb0f86e03750ae7461317ebe07c7f as application 1.0.34.
 - Tests are headless. Manual Windows GUI success/failure/cancel acceptance remains outstanding; no visual acceptance is claimed.
 
+## 41. Spreadsheet formula-injection hardening for translation CSV/TSV (PR #69 candidate; application 1.0.36)
+
+### Confirmed defect
+
+- The GUI category-corpus export writes CSV and TSV through `write_translation_entries_table()` in `src/translation_export.py`.
+- CSV quoting correctly handles commas, tabs, quotes, and embedded newlines, but quoting alone does not stop spreadsheet programs from interpreting a cell as a formula.
+- Before this candidate, user-controlled source text, translation, title, field path, and other scalar fields were written without neutralizing formula-like prefixes.
+
+### Candidate correction
+
+- Apply a string-cell prefix sanitizer to every scalar export column (except `context_json`, whose serialized JSON cell begins with a JSON delimiter and remains intact).
+- Recognize ASCII `=`, `+`, `-`, `@`, full-width `＝`, `＋`, `－`, `＠`, and leading TAB/CR/LF/NUL/control/whitespace/BOM combinations.
+- Prefix dangerous strings with an apostrophe for spreadsheet-oriented CSV/TSV export only.
+- Preserve numeric Python values, normal Japanese text, nested JSON context, and caller-owned source dictionaries. The JSON export path remains unchanged.
+- Continue using `csv.DictWriter` so separators, quotes, and embedded newlines remain properly quoted.
+
+### Regression coverage
+
+- ASCII and full-width formula markers are checked after spaces, tabs, CR/LF, and BOM.
+- Leading TAB/CR/LF/NUL values are checked even without a following formula marker.
+- Every scalar translation export column is sanitized; `context_json` is not mutated and still round-trips as JSON.
+- Negative numeric values remain numeric text without an added apostrophe; caller-owned entry dictionaries remain unchanged.
+- Comma and TSV quote/separator breakout payloads remain a single well-formed cell and do not create an extra spreadsheet column.
+
+### Validation and limitations
+
+- Fresh branch `fix/translation-csv-formula-injection-current-main` is based on main `0652d2ed8ee40b7b0ea80b28c8ef1e3727d991ea` (application 1.0.35).
+- Candidate version is 1.0.36. Exact-head Ubuntu and Windows push + pull_request CI must pass after source, tests, README, Ledger, handoff, and Implementation Status updates.
+- Apostrophe-prefix is a common mitigation, not a universal guarantee. OWASP notes spreadsheet behavior varies and Excel may remove escape characters when a CSV is saved and reopened. Manual Excel/LibreOffice open and save/reopen checks remain recommended.
+- References: OWASP WSTG CSV Injection (WSTG-INJT-20) and OWASP CSV Injection guidance.
