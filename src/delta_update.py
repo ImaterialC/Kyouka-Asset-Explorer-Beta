@@ -132,6 +132,7 @@ class DeltaPlan:
     removed_count: int = 0
     changed_master_records: int = 0
     changed_master_items: list[ChangedMasterRecord] = field(default_factory=list)
+    master_snapshot_truncated_tables: list[str] = field(default_factory=list)
     pending_targets: list[ManifestTarget] = field(default_factory=list)
     unit_candidate_count: int = 0
     event_candidate_count: int = 0
@@ -256,6 +257,7 @@ def build_master_record_snapshot(database_path: Path | str) -> dict[str, dict[st
         connection = _readonly_connection(path)
     except sqlite3.Error:
         return {}
+    snapshot_meta: dict[str, Any] = {"row_counts": {}, "truncated_tables": []}
     try:
         tables = {
             str(row[0])
@@ -278,8 +280,16 @@ def build_master_record_snapshot(database_path: Path | str) -> dict[str, dict[st
                 if int(row[5] or 0) > 0
             ]
             rows: dict[str, dict[str, Any]] = {}
-            cursor = connection.execute(f'SELECT * FROM "{quoted}" LIMIT ?', (MAX_MASTER_ROWS_PER_TABLE,))
+            cursor = connection.execute(
+                f'SELECT * FROM "{quoted}" LIMIT ?',
+                (MAX_MASTER_ROWS_PER_TABLE + 1,),
+            )
+            truncated = False
+            row_count = 0
             for index, raw_row in enumerate(cursor):
+                if index >= MAX_MASTER_ROWS_PER_TABLE:
+                    truncated = True
+                    break
                 values = {name: raw_row[column_index] for column_index, name in enumerate(columns)}
                 serialized = json.dumps(values, ensure_ascii=False, sort_keys=True, default=str, separators=(",", ":"))
                 digest = hashlib.sha256(serialized.encode("utf-8")).hexdigest()
@@ -295,11 +305,16 @@ def build_master_record_snapshot(database_path: Path | str) -> dict[str, dict[st
                     if text and text not in {"0", "-1"}:
                         identifiers[column] = text
                 rows[row_key] = {"hash": digest, "identifiers": identifiers}
+                row_count += 1
             snapshot[table] = rows
+            snapshot_meta["row_counts"][table] = row_count
+            if truncated:
+                snapshot_meta["truncated_tables"].append(table)
     except sqlite3.Error:
         return {}
     finally:
         connection.close()
+    snapshot["__snapshot_meta__"] = snapshot_meta
     return snapshot
 
 
@@ -310,6 +325,8 @@ def diff_master_record_snapshots(
     """Return new/changed records from explicitly linked Unit and Event source tables."""
     changed: list[ChangedMasterRecord] = []
     for table, current_rows in current.items():
+        if table == "__snapshot_meta__":
+            continue
         previous_rows = previous.get(table, {})
         for row_key, item in current_rows.items():
             old = previous_rows.get(row_key)
@@ -616,7 +633,9 @@ def prepare_delta_plan(
             old_targets = list(baseline_targets)
             old_version = baseline_truth_version
 
-        master_baseline_available = bool(old_master)
+        master_baseline_available = any(
+            table != "__snapshot_meta__" for table in old_master
+        )
         if is_first_baseline and not master_baseline_available and previous_master_db_path:
             old_master = build_master_record_snapshot(previous_master_db_path)
             master_baseline_available = bool(old_master)
@@ -731,6 +750,15 @@ def prepare_delta_plan(
                     }
                 )
 
+        previous_meta = old_master.get("__snapshot_meta__", {})
+        current_meta = current_master.get("__snapshot_meta__", {})
+        truncated_tables = sorted(set(
+            str(name)
+            for meta in (previous_meta, current_meta)
+            if isinstance(meta, Mapping)
+            for name in meta.get("truncated_tables", ())
+        ))
+
         pending_targets = sorted(
             pending.values(),
             key=lambda item: (
@@ -759,6 +787,7 @@ def prepare_delta_plan(
         removed_count=len(manifest_diff.removed),
         changed_master_records=len(changed_master),
         changed_master_items=changed_master,
+        master_snapshot_truncated_tables=truncated_tables,
         pending_targets=pending_targets,
         unit_candidate_count=sum("unit" in item.tags for item in pending_targets),
         event_candidate_count=sum("event" in item.tags for item in pending_targets),
