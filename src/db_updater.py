@@ -97,8 +97,13 @@ def _resolve_public_addresses(host: str, port: int) -> tuple[str, ...]:
 
     unique: list[str] = []
     for address in resolved:
-        if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
-            address = address.ipv4_mapped
+        if isinstance(address, ipaddress.IPv6Address):
+            if address.scope_id:
+                raise DatabaseUpdateError(
+                    f"Master DB host {normalized_host!r} resolved to a scoped IPv6 address."
+                )
+            if address.ipv4_mapped is not None:
+                address = address.ipv4_mapped
         if not address.is_global:
             raise DatabaseUpdateError(
                 f"Master DB host {normalized_host!r} resolved to a non-public address "
@@ -665,7 +670,7 @@ class DatabaseUpdater:
             method="GET",
         )
         try:
-            with urlopen(request, timeout=self.timeout) as response:
+            with _open_https_url(request, timeout=self.timeout) as response:
                 headers = response.headers
                 response_info = parse_remote_database_info(headers, remote.url)
                 expected_size = remote.size_bytes or response_info.size_bytes
