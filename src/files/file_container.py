@@ -39,6 +39,33 @@ def exclude_files_by_terms(
     return included, excluded_count
 
 
+def filter_files_by_cdn_path(files: list[T], path_filter: str = "*") -> list[T]:
+    """Filter manifest entries by their original CDN root path, not local output paths."""
+    prefix = str(path_filter or "*").strip().replace("\\", "/").casefold()
+    if prefix in {"", "*"}:
+        return list(files)
+    prefix = prefix.lstrip("/")
+    if not prefix.endswith("/"):
+        prefix += "/"
+
+    selected: list[T] = []
+    for file in files:
+        raw_path = getattr(file, "raw_path", None)
+        if raw_path is None:
+            raw_path = getattr(file, "_path", None)
+        if raw_path is None:
+            continue
+        as_posix = getattr(raw_path, "as_posix", None)
+        candidate = str(as_posix() if callable(as_posix) else raw_path)
+        candidate = candidate.replace("\\", "/").casefold()
+        while candidate.startswith("./"):
+            candidate = candidate[2:]
+        candidate = candidate.lstrip("/")
+        if candidate.startswith(prefix):
+            selected.append(file)
+    return selected
+
+
 def compile_filter(pattern: str, *, literal: bool = False) -> re.Pattern[str] | None:
     """Compile a user filter pattern safely, supporting literal or regex mode."""
     if not pattern:

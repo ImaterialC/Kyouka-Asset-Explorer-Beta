@@ -10,7 +10,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Iterable, Mapping
 
-from .files.file_container import compile_filter
+from .files.file_container import compile_filter, filter_files_by_cdn_path
 
 
 class PresetResolutionError(ValueError):
@@ -101,7 +101,9 @@ def resolve_preset_targets(
         else:
             continue
 
-        targets = manifest.get_files(target_pattern)
+        targets = filter_files_by_cdn_path(
+            manifest.get_files(target_pattern), str(preset.get("cdn", "*") or "*")
+        )
         target_count = len(targets)
         checked_manifests.append((name, target_pattern, target_count))
         if target_count <= 0:
