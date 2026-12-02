@@ -35,6 +35,8 @@ UNIT_RECORD_FIELDS: dict[str, tuple[str, ...]] = {
 EVENT_RECORD_FIELDS: dict[str, tuple[str, ...]] = {
     "event_story_detail": ("story_id",),
     "seven_story_data": ("story_id",),
+    "event_navi_comment": ("comment_id",),
+    "seven_navi_comment": ("comment_id",),
 }
 
 # Broader translation coverage from the curated MetadataCatalog categories.
