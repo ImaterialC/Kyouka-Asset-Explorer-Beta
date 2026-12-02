@@ -56,6 +56,39 @@ class ManifestEntryTests(unittest.TestCase):
         self.assertIsNone(parse_manifest_entry(""))
         self.assertIsNone(parse_manifest_entry("a/file,only,two"))
 
+    def test_sound_and_movie_manifests_keep_checksum_metadata(self) -> None:
+        checksum = "f" * 32
+        pool_token = "0011223344556677"
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+
+            sound_manifest = SoundManifest(10071800, base_dir=root)
+            sound_manifest.path.parent.mkdir(parents=True, exist_ok=True)
+            sound_manifest.path.write_text(
+                f"v/voice.awb,{checksum},{pool_token},1,100,\\n",
+                encoding="utf-8",
+            )
+            with patch.object(SoundManifest, "download", return_value="downloaded"):
+                sounds = sound_manifest._read()
+
+            movie_manifest = MovieManifest(10071800, base_dir=root)
+            movie_manifest.path.parent.mkdir(parents=True, exist_ok=True)
+            movie_manifest.path.write_text(
+                f"m/intro.usm,{checksum},{pool_token},1,200,\\n",
+                encoding="utf-8",
+            )
+            with patch.object(MovieManifest, "download", return_value="downloaded"):
+                movies = movie_manifest._read()
+
+        self.assertEqual(len(sounds), 1)
+        self.assertEqual(sounds[0].hash, pool_token)
+        self.assertEqual(sounds[0].content_md5, checksum)
+        self.assertEqual(sounds[0].path.as_posix(), (root / "v/awb/voice.awb").as_posix())
+        self.assertEqual(len(movies), 1)
+        self.assertEqual(movies[0].hash, pool_token)
+        self.assertEqual(movies[0].content_md5, checksum)
+        self.assertEqual(movies[0].path.as_posix(), (root / "m/usm/intro.usm").as_posix())
+
     def test_asset_bundle_manifest_keeps_pool_token_for_url_and_checksum_separately(self) -> None:
         checksum = "d" * 32
         pool_token = "fedcba9876543210"
