@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from src.cli import _build_arg_parser
 from src.parser_lab import (
     format_parser_lab_summary,
     run_parser_lab,
@@ -49,6 +50,24 @@ class FakeEnvironment:
 
 
 class ParserLabTests(unittest.TestCase):
+    def test_cli_exposes_local_sample_validation_and_optional_manifest_identity(self) -> None:
+        args = _build_arg_parser().parse_args(
+            [
+                "--validate-sample",
+                "samples/example.unity3d",
+                "--expected-size",
+                "1234",
+                "--expected-md5",
+                "0123456789abcdef0123456789abcdef",
+                "--report-json",
+                "report.json",
+            ]
+        )
+        self.assertEqual(args.validate_sample, "samples/example.unity3d")
+        self.assertEqual(args.expected_size, 1234)
+        self.assertEqual(args.expected_md5, "0123456789abcdef0123456789abcdef")
+        self.assertEqual(args.report_json, "report.json")
+
     def _sample(self, root: Path, name: str = "sample.unity3d") -> tuple[Path, bytes]:
         payload = b"synthetic unity sample bytes"
         path = root / name
