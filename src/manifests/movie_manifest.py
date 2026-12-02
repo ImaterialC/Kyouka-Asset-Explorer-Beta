@@ -5,7 +5,7 @@ from pathlib import Path
 from ..config import ManifestType
 from ..downloader import RobustDownloader
 from ..files import MovieFile
-from .abstract_manifest import AbstractManifest
+from .abstract_manifest import AbstractManifest, parse_manifest_row
 
 
 class MovieManifest(AbstractManifest[MovieFile]):
@@ -29,19 +29,16 @@ class MovieManifest(AbstractManifest[MovieFile]):
             rows = f.readlines()
         files: list[MovieFile] = []
         for row in rows:
-            line = row.strip()
-            if not line:
+            parsed = parse_manifest_row(row, manifest_name=self.name)
+            if parsed is None:
                 continue
-            parts = line.split(",")
-            if len(parts) < 5:
-                continue
-            path, _old_hash, new_hash, _, size, *_ = parts
+            path, _old_hash, new_hash, size = parsed
             new_path = Path(path)
             files.append(
                 MovieFile(
                     new_path.parent / "usm" / new_path.name,
                     new_hash,
-                    int(size),
+                    size,
                     base_dir=self._base_dir,
                     raw_path=path,
                 ),
