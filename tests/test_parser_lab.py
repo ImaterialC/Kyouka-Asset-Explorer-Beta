@@ -147,20 +147,20 @@ class ParserLabTests(unittest.TestCase):
                     "src.cli.RuntimeSettings.load",
                     side_effect=AssertionError("Parser Lab must not load settings"),
                 ) as load_settings,
-                patch("src.cli.sys.exit") as exit_mock,
                 redirect_stdout(io.StringIO()),
             ):
-                main(
-                    [
-                        "--validate-sample",
-                        str(sample),
-                        "--report-json",
-                        str(report_path),
-                    ]
-                )
+                with self.assertRaises(SystemExit) as exit_result:
+                    main(
+                        [
+                            "--validate-sample",
+                            str(sample),
+                            "--report-json",
+                            str(report_path),
+                        ]
+                    )
 
             load_settings.assert_not_called()
-            exit_mock.assert_called_once_with(3)
+            self.assertEqual(exit_result.exception.code, 3)
             self.assertTrue(report_path.is_file())
             self.assertEqual(sample.read_bytes(), b"synthetic CDB bytes")
 
