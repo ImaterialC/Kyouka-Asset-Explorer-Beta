@@ -865,3 +865,5 @@ Navigation, ownership, authority, and task-routing rules are defined once in `AI
 ## 21. Master Data CDB research
 
 Active research state, manifest snapshots, hashes, CDB reader evidence, unresolved questions, and next experiments live in `RESEARCH_NOTES.md` §6–9 and the task list in `ROADMAP.md` Priority 0. Nothing in this section is an implemented Kyouka capability. Do not duplicate mutable snapshot facts (TruthVersion, sizes, SHAs, commit references) in this ledger.
+
+The independent `Coneshell_call` source was inspected and provides a reader-only `-cdb` extraction path via `OpenCustomVFS()`. It does not implement a CDB writer; its declared `Pack` function pointer is unused by the CDB command. The DLL dependency is Cygames code and is not covered by the wrapper source's MIT license. See `RESEARCH_NOTES.md` §7 for evidence.
