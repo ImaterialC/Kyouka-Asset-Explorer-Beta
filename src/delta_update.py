@@ -151,6 +151,7 @@ class DeltaPlan:
     master_snapshot_truncated_tables: list[str] = field(default_factory=list)
     master_baseline_initialized: bool = False
     master_snapshot_available: bool = False
+    pending_master_translation_items: list[ChangedMasterRecord] = field(default_factory=list)
     pending_targets: list[ManifestTarget] = field(default_factory=list)
     unit_candidate_count: int = 0
     event_candidate_count: int = 0
@@ -662,6 +663,9 @@ def prepare_delta_plan(
         old_recent_master = state.get("recent_master_changes", [])
         if not isinstance(old_recent_master, list):
             old_recent_master = []
+        old_pending_translations = state.get("pending_master_translation_records", [])
+        if not isinstance(old_pending_translations, list):
+            old_pending_translations = []
 
         is_first_baseline = not bool(state)
         if is_first_baseline and baseline_targets is not None:
@@ -709,6 +713,23 @@ def prepare_delta_plan(
             if master_baseline_available
             else []
         )
+
+        pending_translation_map: dict[tuple[str, str], ChangedMasterRecord] = {}
+        for raw_record in old_pending_translations:
+            if not isinstance(raw_record, Mapping):
+                continue
+            table = str(raw_record.get("table", "") or "")
+            row_key = str(raw_record.get("row_key", "") or "")
+            raw_ids = raw_record.get("identifiers", {})
+            if table and row_key and isinstance(raw_ids, Mapping):
+                pending_translation_map[(table, row_key)] = ChangedMasterRecord(
+                    table=table,
+                    row_key=row_key,
+                    identifiers={str(k): str(v) for k, v in raw_ids.items()},
+                )
+        for record in changed_master:
+            pending_translation_map[(record.table, record.row_key)] = record
+        pending_translation_items = list(pending_translation_map.values())[-MAX_RECENT_MASTER_CHANGES:]
 
         # Retain typed DB changes that have not matched any manifest path yet.
         # Otherwise the state snapshot would advance and those new IDs would be
@@ -869,6 +890,14 @@ def prepare_delta_plan(
                 }
                 for record in recent_master_values
             ],
+            "pending_master_translation_records": [
+                {
+                    "table": record.table,
+                    "row_key": record.row_key,
+                    "identifiers": dict(record.identifiers),
+                }
+                for record in pending_translation_items
+            ],
             "pending_targets": [item.to_dict() for item in pending_targets],
         }
         _save_state(path, state_out)
@@ -887,11 +916,49 @@ def prepare_delta_plan(
         master_snapshot_available=any(
             table != "__snapshot_meta__" for table in current_master
         ),
+        pending_master_translation_items=pending_translation_items,
         pending_targets=pending_targets,
         unit_candidate_count=sum("unit" in item.tags for item in pending_targets),
         event_candidate_count=sum("event" in item.tags for item in pending_targets),
         state_path=path,
     )
+
+
+def resolve_master_translation_records(
+    plan: DeltaPlan,
+    records: Iterable[ChangedMasterRecord],
+    *,
+    successful: bool,
+) -> int:
+    """Resolve the queued Master DB translation rows only after output is persisted."""
+    if not successful or plan.state_path is None:
+        return 0
+    selected_keys = {(record.table, record.row_key) for record in records}
+    if not selected_keys:
+        return 0
+    with _STATE_LOCK:
+        state = _load_state(plan.state_path)
+        if not state:
+            return 0
+        old_pending = state.get("pending_master_translation_records", [])
+        if not isinstance(old_pending, list):
+            old_pending = []
+        remaining = []
+        removed = 0
+        for item in old_pending:
+            if not isinstance(item, Mapping):
+                continue
+            key = (
+                str(item.get("table", "") or ""),
+                str(item.get("row_key", "") or ""),
+            )
+            if key in selected_keys:
+                removed += 1
+            else:
+                remaining.append(item)
+        state["pending_master_translation_records"] = remaining
+        _save_state(plan.state_path, state)
+    return removed
 
 
 def resolve_delta_targets(
