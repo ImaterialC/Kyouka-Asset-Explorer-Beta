@@ -5048,6 +5048,9 @@ class KyoukaAssetExplorerApp:
         index = int(selection[0])
         preset = self._preset_entries[index]
         kind = preset.get("preset_type", "builtin")
+        is_delta_recipe = kind == "delta" or (
+            kind == "custom" and preset.get("preset_kind") == "delta"
+        )
         if hasattr(self, "btn_delete_preset"):
             self.btn_delete_preset.configure(
                 state="normal" if kind == "custom" else "disabled"
@@ -5059,6 +5062,14 @@ class KyoukaAssetExplorerApp:
                 "then Download Now. The first run may create a baseline."
             )
             self.btn_apply_preset.configure(state="disabled")
+            self.delta_scope_combo.configure(state="readonly")
+            self.delta_include_media_check.configure(state="normal")
+        elif kind == "custom" and is_delta_recipe:
+            self.preset_desc_var.set(
+                f"SAVED DELTA RECIPE · {preset['name']} · Restores All/Event/Unit scope and media inclusion. "
+                "Download Now compares the current CDN and Master DB snapshots."
+            )
+            self.btn_apply_preset.configure(state="normal")
             self.delta_scope_combo.configure(state="readonly")
             self.delta_include_media_check.configure(state="normal")
         elif kind == "custom":
@@ -5077,43 +5088,6 @@ class KyoukaAssetExplorerApp:
             self.btn_apply_preset.configure(state="normal")
             self.delta_scope_combo.configure(state="disabled")
             self.delta_include_media_check.configure(state="disabled")
-
-    def _on_manual_filter_edit(self) -> None:
-        """Clear a stale preset highlight when its target filters are edited manually."""
-        self._validate_filters_live()
-        if getattr(self, "_applying_preset", False):
-            return
-        if getattr(self, "_exact_target_requires_all_content", False):
-            self._exact_target_requires_all_content = False
-            self._last_preview = None
-            self._last_preview_key = None
-            self._update_download_action_summary()
-        if not hasattr(self, "preset_tree"):
-            return
-        selected = self.preset_tree.selection()
-        if selected:
-            for item in selected:
-                try:
-                    preset_index = int(item)
-                except ValueError:
-                    continue
-                status_by_index = getattr(self, "_preset_status_by_index", None)
-                if status_by_index is not None:
-                    status_by_index[preset_index] = (
-                        "Manual filters modified after the last preset verification."
-                    )
-            self.preset_tree.selection_remove(*selected)
-            self.preset_desc_var.set(
-                "Manual filters are active. The preset selection was cleared because "
-                "the target filters were edited. Select and verify a preset to replace them."
-            )
-
-    def _show_download_targets_tab(self) -> None:
-        """Navigate to the visible tab containing the active Download filters."""
-        self.notebook.select(0)
-        sections = getattr(self, "download_sections", None)
-        if sections is not None:
-            sections.select(0)
 
     def _apply_selected_quick_preset(self, *, download_after_apply: bool = False) -> None:
         """Resolve a built-in shortcut against live CDN manifests before applying filters."""
