@@ -1,0 +1,162 @@
+from __future__ import annotations
+
+import hashlib
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from src.config import DownloadMode, ManifestType, RuntimeSettings
+from src.downloader import RobustDownloader
+from src.manifests.manifest import Manifest
+
+
+class _Response:
+    def __init__(self, payload: bytes) -> None:
+        self.payload = payload
+
+    def __enter__(self) -> "_Response":
+        return self
+
+    def __exit__(self, *_args: object) -> bool:
+        return False
+
+    def raise_for_status(self) -> None:
+        return None
+
+    def iter_content(self, chunk_size: int = 64 * 1024):
+        del chunk_size
+        yield self.payload
+
+
+def _md5(payload: bytes) -> str:
+    return hashlib.md5(payload, usedforsecurity=False).hexdigest()
+
+
+class DownloaderContentMd5Tests(unittest.TestCase):
+    def _downloader(self) -> RobustDownloader:
+        return RobustDownloader(
+            settings=RuntimeSettings(
+                download_mode=DownloadMode.SKIP.value,
+                max_retries=0,
+            )
+        )
+
+    def test_download_verifies_md5_before_replacing_existing_file(self) -> None:
+        expected_payload = b"correct bytes"
+        incorrect_payload = b"invalid bytes"
+        self.assertEqual(len(expected_payload), len(incorrect_payload))
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            destination = Path(temp_dir) / "asset.unity3d"
+            destination.write_bytes(incorrect_payload)
+            downloader = self._downloader()
+            try:
+                with patch.object(
+                    downloader._session,
+                    "get",
+                    return_value=_Response(incorrect_payload),
+                ):
+                    with self.assertRaisesRegex(IOError, "Content MD5 mismatch"):
+                        downloader.download(
+                            "https://cdn.invalid/asset",
+                            destination,
+                            expected_size=len(expected_payload),
+                            expected_md5=_md5(expected_payload),
+                        )
+
+                # Failed verification must not replace the previous local file.
+                self.assertEqual(destination.read_bytes(), incorrect_payload)
+                self.assertEqual(list(Path(temp_dir).glob("*.part")), [])
+            finally:
+                downloader.close()
+
+    def test_same_size_cache_with_wrong_md5_is_redownloaded(self) -> None:
+        expected_payload = b"correct bytes"
+        stale_payload = b"invalid bytes"
+        self.assertEqual(len(expected_payload), len(stale_payload))
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            destination = Path(temp_dir) / "asset.unity3d"
+            destination.write_bytes(stale_payload)
+            downloader = self._downloader()
+            try:
+                with patch.object(
+                    downloader._session,
+                    "get",
+                    return_value=_Response(expected_payload),
+                ) as get:
+                    status = downloader.download(
+                        "https://cdn.invalid/asset",
+                        destination,
+                        expected_size=len(expected_payload),
+                        expected_md5=_md5(expected_payload),
+                    )
+
+                self.assertEqual(status, "downloaded")
+                self.assertEqual(destination.read_bytes(), expected_payload)
+                get.assert_called_once()
+            finally:
+                downloader.close()
+
+    def test_matching_size_and_md5_cache_is_skipped_without_network(self) -> None:
+        payload = b"verified cached asset"
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            destination = Path(temp_dir) / "asset.unity3d"
+            destination.write_bytes(payload)
+            downloader = self._downloader()
+            try:
+                with patch.object(downloader._session, "get") as get:
+                    status = downloader.download(
+                        "https://cdn.invalid/asset",
+                        destination,
+                        expected_size=len(payload),
+                        expected_md5=_md5(payload),
+                    )
+
+                self.assertEqual(status, "skipped")
+                get.assert_not_called()
+            finally:
+                downloader.close()
+
+
+class ManifestContentMd5Tests(unittest.TestCase):
+    def test_manifest_keeps_content_md5_separate_from_pool_url_token(self) -> None:
+        payload = b"manifest fixture"
+        content_md5 = _md5(payload)
+        pool_token = "09a0933e0a0055cd"
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            manifest = Manifest(
+                "assetmanifest",
+                "manifest-index-token",
+                10071800,
+                ManifestType.ASSET,
+                base_dir=Path(temp_dir),
+            )
+            manifest.path.parent.mkdir(parents=True, exist_ok=True)
+            manifest.path.write_text(
+                f"a/example.unity3d,{content_md5},{pool_token},0,{len(payload)}\n",
+                encoding="utf-8",
+            )
+
+            with patch.object(manifest, "download"):
+                bundles = manifest._read()
+
+            self.assertEqual(len(bundles), 1)
+            bundle = bundles[0]
+            self.assertEqual(bundle.content_md5, content_md5)
+            self.assertEqual(bundle.hash, pool_token)
+            self.assertTrue(bundle.url.endswith(f"/{pool_token[:2]}/{pool_token}"))
+
+            downloader = Mock()
+            bundle.download(downloader=downloader)
+            self.assertEqual(
+                downloader.download.call_args.kwargs["expected_md5"],
+                content_md5,
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()
