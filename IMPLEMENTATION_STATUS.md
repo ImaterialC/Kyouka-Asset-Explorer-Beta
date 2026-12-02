@@ -1,0 +1,61 @@
+# Kyouka Asset Explorer — Implementation Status
+
+**Status snapshot:** application 1.0.14  
+**Reviewed repository baseline:** `main` at `42a0b1f66a0a2716f2a911e4c7a76959e2c331da`  
+**Application version source:** `src/__init__.py`  
+**Rule:** This file is a concise status index. Verify the cited source and tests before changing or making a stronger claim.
+
+## 1. Capability matrix
+
+| Capability | Status | What exists now | Boundary / evidence pointer |
+| :--- | :--- | :--- | :--- |
+| CDN TruthVersion and manifest discovery | **Implemented** | Detect/pin a TruthVersion and load asset, sound, and movie manifests. | `src/version_finder.py`, `src/manifests/`; see Ledger Sections 3 and 5. |
+| Safe raw downloads | **Implemented** | Bounded parallel downloads, thread-local sessions, retry/cancel, expected-size checks, temporary files, atomic replacement. | `src/downloader.py`; Ledger Section 5; `tests/test_download_reliability.py`. |
+| Download vs conversion failure recovery | **Implemented** | Distinct persistent failure stages and stage-aware retry; raw downloads are retained if conversion fails. | `src/dataminer.py`; Ledger Section 5; `tests/test_download_reliability.py`. |
+| Built-in Quick Target Presets | **Implemented; workflow acceptance still needs manual review** | Presets validate against live manifest matches and preview exact targets before confirmation. | `src/preset_resolver.py`, `src/cli.py`, `src/gui.py`; Ledger Section 18; PR #26. |
+| Delta Update | **Implemented; real-world completeness remains bounded** | Compares manifest identity/hash/size changes and curated Master DB row changes; scope filters, pending queues, translation delta export, review/confirmation. | `src/delta_update.py`; Ledger Section 18; PR #26. Respect the per-table row cap and baseline caveats. |
+| User-saved download/Delta recipes | **Implemented** | Saves and replays bounded download filter options or Delta scope/media choices. | `src/preset_store.py`; `tests/test_preset_store.py`; Ledger Section 18. |
+| CPU-aware multi-process conversion/parsing | **Implemented with an application ceiling** | CPU affinity-aware worker default and separate process pool from network download threads. | `src/config.py`; `tests/test_worker_policy.py`; Ledger Section 18.6. |
+| Beginner help/tooltips | **Implemented for documented GUI controls and Help menu commands** | Hover explanations and F1 / Help → Quick Guide. | `src/gui.py`; `tests/test_gui_settings_and_presets.py`; Ledger Sections 18.5 and 19. Future dynamic dialogs/menus still need audit. |
+| Master DB validation and read-only access | **Implemented** | SQLite validation before activation; schema-aware, read-only querying. | `src/db_updater.py`, `src/mdb.py`, `src/metadata_catalog.py`; Ledger Section 7. |
+| Japanese Master DB search and category corpus export | **Implemented** | Homescreen, skill/action, Guildhouse, monster, and story metadata search; provenance-aware JSON/CSV/TSV corpus export. | `src/metadata_catalog.py`, `src/master_db_translation.py`, `src/translation_export.py`; PR #23 and #28; Ledger Section 10. |
+| Unity local bundle inspection and content profiles | **Partial** | Local bundles can be inspected for supported Unity object types; TextAssets and readable TypeTrees are scanned; content profiles classify text/story, images, Spine, or all. | `src/asset_bundle.py`, `src/unity_text.py`, `src/bundle_content_index.py`; Ledger Section 6. A profile filters content after a bundle is local; it does not reduce the number of `.unity3d` files downloaded. |
+| Unity object/text inventory | **Partial** | Local bundle objects and Japanese serialized text are indexed with manifest/path/hash/Path ID/type/name/field provenance. | `src/asset_inventory.py`; Ledger Section 8. Only inspected local files are searchable. |
+| DB → CDN candidate discovery | **Partial** | Typed IDs from selected DB records generate manifest filename searches with roles and evidence notes. | `src/metadata_asset_links.py`; `tests/test_metadata_asset_links.py`; Ledger Section 9. A filename hit is not proof of content. |
+| DB ↔ local Unity exact-text correlation | **Partial** | Exact Japanese DB strings can be compared against the already indexed local Unity inventory. | `src/metadata_unity_links.py`, `src/dataminer.py`; `tests/test_metadata_unity_links.py`; Ledger Section 9. This does not remotely search object payloads across the CDN. |
+| Generic Unity TextAsset edit/rebuild | **Not implemented** | Extraction/inspection paths exist; no Kyouka-wide byte-preserving edit/repack workflow has been established. | Do not infer an editor from the extraction pipeline. |
+| Generic MonoBehaviour/ScriptableObject editing | **Not implemented** | Some readable TypeTrees can be inspected/indexed; missing/custom TypeTrees remain unsupported or unparsed. | `src/unity_text.py`, `src/asset_bundle.py`; Ledger Section 6. |
+| Master-data `.cdb` parser/rebuilder | **Not implemented / format unverified** | Historical manifest records suggest a candidate file family only. | See `RESEARCH_NOTES.md`; do not assume `.cdb` is a Unity AssetBundle. |
+| Current-TruthVersion manifest-wide text-content survey | **Not implemented** | Current manifest search is filename/metadata based; inner objects are inspected only after local download. | `src/metadata_asset_links.py`, `src/dataminer.py`; Ledger Section 9. |
+| Parser Validation Lab | **Planned** | A staged diagnostic tool/report has been specified but not implemented. | See `ROADMAP.md` Priority 0. |
+| Verified end-to-end asset swapping | **Not implemented** | No proven generic path currently takes one of the target DB text families through source resolution, edit, rebuild, and runtime validation. | This is the longer-term goal in `PROJECT_BRIEF.md`, not a shipped feature. |
+
+## 2. Critical multi-core clarification
+
+- Network downloads use threads and have a separate application limit (12 download workers in the current design).
+- Unity conversion/parsing uses separate Python process workers.
+- `MAX_CONVERSION_WORKERS = 8` is an **application safety ceiling**, not a hardware or Python limit. A machine with more than eight available CPU cores will still be capped at eight conversion/parse processes by this setting.
+- The default is CPU-aware and considers process CPU availability/affinity; it can reserve one CPU for desktop responsiveness. Explicit settings are clamped by available CPU affinity and the application ceiling.
+- Do not raise the cap based only on the number of physical/logical cores. Benchmark throughput, peak memory, GUI responsiveness, cancellation, and UnityPy reliability at controlled worker counts first.
+
+Source/test pointers: `src/config.py`, `tests/test_worker_policy.py`; Ledger Section 18.6.
+
+## 3. Translation export is auxiliary to asset replacement
+
+The 1.0.14 CSV/TSV feature is a streaming format option for the already implemented Master DB category corpus exporter. It preserves source provenance and nested relationship context. It is useful for review, translation preparation, and source-string fingerprinting, but it does **not**:
+- identify the actual runtime file used by the game;
+- prove that the text exists in a Unity bundle;
+- patch `.unity3d` or `.cdb`;
+- rebuild or validate a game-consumable replacement asset.
+
+See PR [#28](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/28) and Ledger Section 10.
+
+## 4. CI and validation record
+
+- PR #28 exact head `983907dbcaeb7393a1487e7f8b4f063e4fb4ea61` passed the recorded Windows and Ubuntu CI run (#831), with 243 unit tests passing on each OS, plus compile/import/UnityPy checks. This verifies that PR head, not every later commit.
+- The current main documentation baseline is `42a0b1f66a0a2716f2a911e4c7a76959e2c331da`. The workflow status for that later documentation commit must be checked separately before claiming it passed.
+- CI's UnityPy installation/import and synthetic tests do not prove parsing of a particular supplied real game file. See `RESEARCH_NOTES.md`.
+
+## 5. Update policy
+
+When a feature or behavior changes, update the relevant row and pointers here. Keep details in `LEDGER.md`; keep hypotheses and real-sample experiments in `RESEARCH_NOTES.md`; keep proposed tasks in `ROADMAP.md`.
