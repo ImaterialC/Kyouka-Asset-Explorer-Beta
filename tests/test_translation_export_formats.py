@@ -67,6 +67,7 @@ class TranslationTableExportTests(unittest.TestCase):
             "  =HYPERLINK(\"https://example.invalid\",\"click\")",
             "\t=cmd|'/C calc'!A0",
             "\r\n=1+1",
+            "\ufeff=1+1",
         )
         for delimiter in (",", "\t"):
             with self.subTest(delimiter=repr(delimiter)):
