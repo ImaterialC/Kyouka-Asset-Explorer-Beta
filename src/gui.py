@@ -5545,6 +5545,14 @@ class KyoukaAssetExplorerApp:
                 baseline_note = (
                     f"\n\nCDN baseline: TruthVersion {plan.baseline_truth_version or 'saved local state'}."
                 )
+            if plan.master_baseline_initialized:
+                master_baseline_note = (
+                    "\\nNo previous Master DB snapshot/backup was available. The current Master DB "
+                    "has been saved as a baseline; database-row changes can be detected after the next Master DB update."
+                )
+            else:
+                master_baseline_note = ""
+            baseline_note += master_baseline_note
             evidence_note = (
                 "\n\nUnit/Event tags are candidates derived from changed typed Master DB IDs "
                 "found as exact numeric tokens in CDN path/name fields. They are not semantic proof; "
@@ -5598,7 +5606,7 @@ class KyoukaAssetExplorerApp:
         *,
         callbacks: DatamineCallbacks | None = None,
     ) -> None:
-        """Download changed assets safely, redownloading changed hashes even at equal size."""
+        """Download new/changed CDN targets authoritatively and reuse unchanged Master DB candidates."""
         if not selected:
             return
         run_settings = replace(
@@ -5613,8 +5621,12 @@ class KyoukaAssetExplorerApp:
             convert_audio=False,
             convert_video=False,
         )
-        changed = [item for item in selected if item.reason == "changed"]
-        other = [item for item in selected if item.reason != "changed"]
+        refresh_targets = [
+            item for item in selected if item.reason in {"added", "changed"}
+        ]
+        other = [
+            item for item in selected if item.reason not in {"added", "changed"}
+        ]
 
         def _task(cb: DatamineCallbacks, cancel: threading.Event) -> DatamineSummary:
             dm = self._get_dataminer(cb, cancel)
@@ -5628,13 +5640,13 @@ class KyoukaAssetExplorerApp:
                     cancel_event=cancel,
                 )
                 self._merge_download_summaries(aggregate, part)
-            if changed and not cancel.is_set():
+            if refresh_targets and not cancel.is_set():
                 changed_settings = replace(
                     run_settings,
                     download_mode=DownloadMode.REDOWNLOAD.value,
                 )
                 part = dm.download_cdn_assets(
-                    [item.to_metadata_match() for item in changed],
+                    [item.to_metadata_match() for item in refresh_targets],
                     settings=changed_settings,
                     callbacks=cb,
                     cancel_event=cancel,
