@@ -1043,3 +1043,30 @@ The former GUI kept a large Activity/Log dock beneath the main notebook. Its tex
 - Tests now cover original-path root filtering, path normalization, wildcard behavior, fail-closed unknown paths, preset path restriction, all-target filter reset, and GUI filter-state validation. The actual CI result for the current head must be checked before considering this change verified.
 - Windows visual acceptance is required at normal, narrow, and maximized sizes. Confirm header alignment, compact Open Folder height, adaptive scrollbar show/hide, preset readability, and that Download Options are not clipped.
 - Application 1.0.19 exists on this PR branch only; `main` remains 1.0.17 until an explicit merge.
+
+## 29. Spine default-base cache scoping (PR #45 candidate; not merged)
+
+### Confirmed defect
+
+- `Cysp2Skel._default_base` and its animation counters were class-level values.
+- The buffer is built from `self._cysp_dir/000000_*.cysp`, but the cache had no directory identity. A new `Cysp2Skel` instance for a different output directory could receive the old instance's base bytes and animation offsets.
+- `Dataminer.reset_database_cache()` reset the class-level unit metadata cache but did not reset the default-base cache.
+
+### Correction in this candidate
+
+- Move the default-base buffer and its two counters to instance slots.
+- Reuse/rewind the buffer within the same `Cysp2Skel` instance.
+- Build an independent base buffer for another output-directory instance.
+- Keep `_unit_class_data` unchanged: it is still explicitly reset when the active Master DB cache is reset.
+
+### Regression coverage
+
+- Two instances with different output directories receive distinct default-base byte buffers and animation counters.
+- Repeated access on one instance rewinds and reuses its own buffer without rebuilding.
+
+### Validation boundary
+
+- Candidate branch: `fix/spine-base-cache-scope`; base: `main`.
+- Run exact-head Ubuntu and Windows CI before merge. Manual extraction against real Spine assets remains a separate acceptance requirement.
+- No application version bump, merge, or release is included.
+
