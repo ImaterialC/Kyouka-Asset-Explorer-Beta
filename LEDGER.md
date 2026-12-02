@@ -859,3 +859,17 @@ Use `AI_INDEX.md` as the single context entry point. It routes an AI agent to th
 - `AGENTS.md` owns mandatory development and documentation rules.
 
 Do not copy the full research notebook into the implementation ledger or duplicate user goals as if they were shipped capabilities. Update the document that owns the changed information, and update this ledger when the engineering map or implementation reality changes.
+
+
+---
+
+## 21. Current JP Master Data CDB research snapshot (TruthVersion 10071800)
+
+This is a research hand-off, not a newly implemented application capability. Detailed evidence and links are maintained in `RESEARCH_NOTES.md` Sections 6–7.
+
+- The active JP TruthVersion endpoint reported `10071800` on 2026-12-02. The corresponding `esterTion/redive_master_db_diff` commit `3253b6b85f1cbccc61602fba174b51f1c05b7c3f` lists both `masterdata_master_0003.cdb` (30,409,188 bytes) and `masterdata_master_0004.cdb` (112,844,800 bytes), plus a 256-byte `.sig` companion. Their current binary payloads have not been downloaded or parsed.
+- Historical CDB research describes CDB as encrypted/compressed SQLite loaded through a custom VFS. The old `MightyZanark/PriconneUtils` workflow downloads a CDB and invokes `Coneshell_call.exe -cdb` to extract a `.db`. This is historical evidence and not current-version validation.
+- The inspected MIT `LukeFZ/LibConeshell` source contains VFS decryption paths in V2 and V3. Its V4 source handles request/response protocol messages, not VFS CDB decryption. No `EncryptVfs()` writer was found in the inspected sources. Its unit tests do not validate current CDB files.
+- The supplied `master(2).db` sample includes the four target text families but has SQLite `user_version=0` and `application_id=0`; its exact TruthVersion correspondence is unknown.
+- The current CDN download attempt failed because this runtime could not resolve the CDN host. Do not describe the file as missing, corrupt, or invalid.
+- Kyouka currently has no generic CDB decrypt/edit/repack implementation. Manifest presence and historic reader evidence do not establish a game-safe replacement workflow.
