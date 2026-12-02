@@ -42,6 +42,21 @@ EVENT_RECORD_FIELDS: dict[str, tuple[str, ...]] = {
 }
 
 
+def _safe_int(value: Any, default: int = 0) -> int:
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def _safe_string_tuple(value: Any) -> tuple[str, ...]:
+    if isinstance(value, str):
+        return (value,) if value else ()
+    if not isinstance(value, (list, tuple, set)):
+        return ()
+    return tuple(str(item) for item in value if item not in (None, ""))
+
+
 @dataclass(frozen=True)
 class ManifestTarget:
     """One exact, versioned CDN manifest target and its local storage path."""
@@ -88,10 +103,10 @@ class ManifestTarget:
             cdn_path=str(value.get("cdn_path", "") or ""),
             local_path=str(value.get("local_path", "") or ""),
             content_hash=str(value.get("content_hash", "") or ""),
-            size=max(0, int(value.get("size", 0) or 0)),
+            size=max(0, _safe_int(value.get("size", 0))),
             reason=str(value.get("reason", "") or ""),
-            tags=tuple(str(item) for item in value.get("tags", ()) or ()),
-            evidence=tuple(str(item) for item in value.get("evidence", ()) or ()),
+            tags=_safe_string_tuple(value.get("tags", ())),
+            evidence=_safe_string_tuple(value.get("evidence", ())),
         )
 
     def to_metadata_match(self) -> MetadataAssetMatch:
@@ -508,6 +523,11 @@ def _scope_ids(records: Iterable[ChangedMasterRecord]) -> dict[str, list[tuple[s
         else:
             continue
         for field_name in fields:
+            if record.table == "story_detail" and field_name == "requirement_id":
+                # Only the verified character-story ID family maps requirement_id
+                # to a Unit. Other Story requirements are not Unit identifiers.
+                if not str(record.identifiers.get("story_id", "")).startswith("1"):
+                    continue
             value = record.identifiers.get(field_name, "")
             if value.isdigit() and value not in {"0", "-1"}:
                 pair = (value, f"master.db {record.table}.{field_name}={value}")
@@ -616,11 +636,16 @@ def prepare_delta_plan(
         except (TypeError, ValueError):
             old_version = None
 
-        old_targets = [
-            ManifestTarget.from_dict(item)
-            for item in state.get("manifest_targets", [])
-            if isinstance(item, Mapping)
-        ]
+        old_targets: list[ManifestTarget] = []
+        for item in state.get("manifest_targets", []):
+            if not isinstance(item, Mapping):
+                continue
+            try:
+                target = ManifestTarget.from_dict(item)
+            except (TypeError, ValueError, KeyError):
+                continue
+            if target.manifest_name and target.kind and target.cdn_path:
+                old_targets.append(target)
         old_master = state.get("master_records", {})
         if not isinstance(old_master, dict):
             old_master = {}
@@ -647,8 +672,27 @@ def prepare_delta_plan(
             else ManifestDiff()
         )
 
+        previous_meta = old_master.get("__snapshot_meta__", {})
+        current_meta = current_master.get("__snapshot_meta__", {})
+        truncated_tables = sorted(set(
+            str(name)
+            for meta in (previous_meta, current_meta)
+            if isinstance(meta, Mapping)
+            for name in meta.get("truncated_tables", ())
+        ))
+        # A truncated table is not a trustworthy baseline. Skip the table for this
+        # comparison, refresh the persisted snapshot with the latest bounded sample,
+        # and allow a later complete comparison to resume without false "new" claims.
+        safe_old_master = {
+            key: value for key, value in old_master.items()
+            if key != "__snapshot_meta__" and key not in truncated_tables
+        }
+        safe_current_master = {
+            key: value for key, value in current_master.items()
+            if key != "__snapshot_meta__" and key not in truncated_tables
+        }
         changed_master = (
-            diff_master_record_snapshots(old_master, current_master)
+            diff_master_record_snapshots(safe_old_master, safe_current_master)
             if master_baseline_available
             else []
         )
@@ -685,35 +729,45 @@ def prepare_delta_plan(
         candidate_keys = {
             target.identity
             for target in db_candidates
-            if target.tags and target.kind == "asset_bundle"
+            if target.tags
         }
         current_tagged_by_key = {target.identity: target for target in db_candidates}
 
-        matched_master_keys: set[tuple[str, str]] = set()
+        matched_master_ids: dict[tuple[str, str], set[str]] = {}
         for record in active_master_changes:
+            matched_fields: set[str] = set()
             for column, value in record.identifiers.items():
                 expected = f"master.db {record.table}.{column}={value};"
                 if any(
                     any(evidence.startswith(expected) for evidence in target.evidence)
                     for target in db_candidates
                 ):
-                    matched_master_keys.add((record.table, record.row_key))
-                    break
+                    matched_fields.add(column)
+            if matched_fields:
+                matched_master_ids[(record.table, record.row_key)] = matched_fields
+
         pending_master_out = [
             {
                 "table": record.table,
                 "row_key": record.row_key,
-                "identifiers": dict(record.identifiers),
+                "identifiers": {
+                    column: value
+                    for column, value in record.identifiers.items()
+                    if column not in matched_master_ids.get(key, set())
+                },
             }
             for key, record in tracked_master.items()
-            if key not in matched_master_keys
+            if set(record.identifiers) - matched_master_ids.get(key, set())
         ][-2000:]
 
         pending: dict[tuple[str, str, str], ManifestTarget] = {}
         for item in state.get("pending_targets", []):
             if not isinstance(item, Mapping):
                 continue
-            old_target = ManifestTarget.from_dict(item)
+            try:
+                old_target = ManifestTarget.from_dict(item)
+            except (TypeError, ValueError, KeyError):
+                continue
             current = current_by_key.get(old_target.identity)
             if current is not None:
                 pending[current.identity] = ManifestTarget(
