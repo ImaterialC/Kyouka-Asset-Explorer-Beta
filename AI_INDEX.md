@@ -62,7 +62,7 @@ Each document has one job. Do not copy the same long explanation into several fi
 - Unity object content can only be scanned after a local bundle is available. Current manifest lookup is filename-oriented; it is not a remote content search across every CDN bundle.
 - Do not download all manifests/bundles implicitly. Preview a bounded target set and size before broad downloads.
 - JP TruthVersion `10071800` currently lists `masterdata_master_0003.cdb` (30,409,188 bytes) and `masterdata_master_0004.cdb` (112,844,800 bytes), plus a 256-byte `.sig` companion. This confirms current manifest entries, not parsed contents.
-- Historical community research describes CDB as encrypted/compressed SQLite; LibConeshell has VFS decryptors for V2/V3 but no writer was found and current 10071800 binaries have not been acquired or parsed. Do not claim CDB editing/repacking works.
+- A JP implementation committed 2026-11-29 uses Coneshell V3 to decrypt `masterdata_master_0003.cdb`; decompiled game code routes the same file into `manifest/master.mdb`. Current 10071800 binary bytes and `masterdata_master_0004.cdb` are still unverified. Do not claim CDB editing/repacking works.
 - The current `consttext_consttext.unity3d`, Unit serif bundles, skill icon bundles, Room bundles, and story bundles are manifest candidates only until their actual contents are inspected.
 - The supplied `1236001.unity3d` sample has been decompressed to a SerializedFile header, but **UnityPy object-level extraction and Japanese text extraction from that exact file are not verified**.
 - The supplied `master(2).db` sample contains all four text families, but has no embedded TruthVersion marker in its SQLite pragmas. Do not assume it is the exact DB represented by 10071800.
