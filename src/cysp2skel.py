@@ -227,7 +227,10 @@ def _read_byte(input: BufferedReader) -> int:
 def _read_cysp_animation_count(input: BufferedReader, *, source: str) -> int:
     """Read an animation count and include its source file in malformed-data errors."""
     try:
-        return _read_varint(input)
+        count = _read_varint(input)
+        if count < 0:
+            raise ValueError(f"decoded a negative animation count ({count})")
+        return count
     except ValueError as exc:
         raise ValueError(f"Invalid animation count in {source}: {exc}") from exc
 
