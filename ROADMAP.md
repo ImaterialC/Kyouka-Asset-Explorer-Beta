@@ -1,40 +1,36 @@
-# Kyouka Asset Explorer — Prioritized Roadmap
+## Priority 0 — Establish the actual runtime source of target text
 
-**Status:** Research and design priorities. None of the tasks below should be reported as implemented until source, tests, and merge state prove it.  
-**Current application version:** 1.0.14  
-**Primary direction:** Establish the true storage source for target text, then build format-specific asset swapping.
-
-## Priority 0 — Find the actual runtime source of target text
-
-**Why first:** The Master DB proves that Japanese strings exist in database tables. It does not prove which file the game loads or which CDN asset must be replaced. Implementing an editor before this is known risks creating a polished tool for the wrong format.
+**Current research status:** JP TruthVersion `10071800` has been resolved and its Master Data, const-text, Unit, Room, Icon, and Story manifest candidates have been enumerated. Current Master Data CDB binaries have not yet been acquired or parsed. The question of whether the desired strings live in a replaceable CDB has **not** been answered conclusively.
 
 ### Tasks
 
-1. Resolve and record the current live TruthVersion used for the research.
-2. Enumerate current manifest candidates in the master-data, const-text, Unit, room, icon, and story families. Record exact manifest, path, hash, expected size, and category evidence.
-3. Re-check the historical leads `a/masterdata_master_0003.cdb` and `a/consttext_consttext.unity3d`; never assume their old TruthVersion paths or sizes are current.
-4. Acquire only a small previewed set of candidate files. Do not download entire manifest families by default.
-5. Implement or run a **Parser Validation Lab** which records each stage independently:
-   - container signature and container-open result;
-   - decompression method/result;
-   - SerializedFile or other format header result;
-   - object count and type distribution;
-   - TextAsset name, byte count, decode/encoding result, and extracted fields;
-   - MonoBehaviour/ScriptableObject script metadata and TypeTree availability;
-   - unparsed/unsupported/corrupt outcomes with exact exception stage;
-   - sample SHA-256, UnityPy/parser version, fallback Unity version, and TruthVersion provenance.
-6. Search locally inspected contents for exact Japanese fingerprints from the Master DB. Save exact object/field provenance and evidence class.
-7. Determine whether each target family actually maps to a candidate file/object/data format. Record "not found" separately from "not tested" and "parse failed".
+1. Re-resolve the live TruthVersion before each new research snapshot. The current recorded snapshot is `10071800`; it is not a permanent constant.
+2. Acquire only the exact two Master Data CDB entries listed in `RESEARCH_NOTES.md` Section 6:
+   - `a/masterdata_master_0003.cdb`, expected 30,409,188 bytes, manifest hash `09a0933e0a0055cd`.
+   - `a/masterdata_master_0004.cdb`, expected 112,844,800 bytes, manifest hash `857a740bd1113507`.
+   Also preserve and inspect the 256-byte `masterdata_master_0004.cdb.sig` companion; do not infer its role from its extension.
+3. The prior download attempt from this execution environment failed at DNS resolution. Repeat from a network environment with access to the JP CDN. A network error is not a file failure.
+4. Inspect the real CDB header and identify the exact VFS/Coneshell version. Candidate community code supports VFS decryption for V2/V3; do not infer that current CDB is V2/V3 until its header proves this. Do not confuse filename suffix `0004` with Coneshell protocol V4.
+5. Decode each CDB and establish whether the output is standard SQLite. Record actual input SHA-256, sizes, header fields, exact tool/commit version, VFS version, verification status, SQLite `quick_check`, tables, and columns.
+6. Compare the extracted current DB with the supplied deobfuscated `master(2).db`. Its `user_version=0` and `application_id=0` do not establish a TruthVersion. Do not assume the sample is 10071800.
+7. Confirm whether current SQLite contains the target tables and Japanese text:
+   - Homescreen: `unit_comments`.
+   - Guildhouse: `room_unit_comments` / singular alias.
+   - Skills: `unit_skill_data` → `skill_data` → `skill_action`, plus `unit_skill_data_rf`.
+   - Monsters: `unit_enemy_data` and `enemy_comment_override`.
+8. Test `consttext_consttext.unity3d` independently with UnityPy; it is a separate candidate, not a substitute for examining the CDB.
+9. Only after target records and source format are identified, design a narrow, evidence-backed replacement plan.
 
 ### Exit criteria
 
-- At least one real current-version sample is identified with exact manifest/path/hash and its actual container format.
-- Parser outcomes are reproducible and stage-specific; no container-open success is reported as full object parse.
-- A candidate text match has exact Japanese text and object/field provenance, or the report clearly states that no match was found in the tested scope.
-- DB → CDN → object relations carry explicit evidence levels and do not depend on numeric coincidence alone.
+- Current CDB files are acquired with exact manifest identity and verified actual size/hash.
+- The current CDB header/version is identified and its payload is extracted or a precise failure stage is recorded.
+- The extracted SQLite schema and target text rows are checked against the expected families.
+- The source relationship is labelled direct/current, inferred from historical protocol, or unresolved. No claim of current table correspondence without current binary/DB evidence.
+- If the target exists in CDB, the reader and potential writer/repack path are evaluated separately. Reader-only support is not asset-swap support.
 
-**Reference:** `RESEARCH_NOTES.md` Sections 2–8; `IMPLEMENTATION_STATUS.md`.
-
+**Reference:** `RESEARCH_NOTES.md` Sections 2–10; `IMPLEMENTATION_STATUS.md`.
+ 
 ## Priority 1 — Prove a format-specific edit/rebuild round trip
 
 Only start for a data format that Priority 0 has positively identified.
@@ -43,7 +39,7 @@ Only start for a data format that Priority 0 has positively identified.
 
 - **Unity TextAsset:** preserve original bytes/encoding, replace one targeted payload, rebuild the container, and compare all unrelated serialized objects.
 - **MonoBehaviour/ScriptableObject:** require a usable game TypeTree or a documented custom parser/serializer. Never rewrite unknown serialized fields blindly.
-- **Master-data `.cdb`:** first identify header, compression, indexing, record structure, and client-consumption role. Do not route it through UnityPy unless it is proven to be a Unity file.
+- **Master-data `.cdb`:** the historic SQLite-VFS extraction route is now documented, but current CDB version compatibility must first be proven. The inspected LibConeshell source offers VFS decryption for V2/V3 but no `EncryptVfs()` writer. Do not assume it can rebuild an edited CDB; identify or implement a correct writer/signing path before modifying game data.
 - **Other packed formats:** create a format-specific reader/writer only after a real sample and round-trip evidence exist.
 
 ### Exit criteria
