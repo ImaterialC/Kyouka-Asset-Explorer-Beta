@@ -22,6 +22,22 @@ class _FakeSession:
 
 
 class VersionFinderSessionTests(unittest.TestCase):
+    def test_unverified_builtin_default_is_not_cached_when_network_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            cache_path = Path(temp_dir) / "versions.json"
+            with (
+                patch("src.version_finder.runtime_state_path", return_value=cache_path),
+                patch("src.version_finder.find_version_fallback", side_effect=RuntimeError("offline")),
+                patch("src.version_finder.find_version", return_value=10068510),
+            ):
+                version = get_latest_version(
+                    PricoHost.JP,
+                    on_log=lambda *_args: None,
+                )
+
+            self.assertEqual(version, 10068510)
+            self.assertFalse(cache_path.exists())
+
     def test_malformed_version_cache_roots_and_values_are_ignored_safely(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             cache_path = Path(temp_dir) / "versions.json"
