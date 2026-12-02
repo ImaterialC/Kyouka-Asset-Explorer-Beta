@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 from unittest.mock import patch
 
@@ -106,7 +107,8 @@ class SettingsMigrationTests(unittest.TestCase):
                 usmtoolkit_path="C:/tools/UsmToolkit.exe",
             )
             settings.save(path=path)
-            loaded = config_module.RuntimeSettings.load(path=path)
+            with patch("src.config.available_cpu_count", return_value=8):
+                loaded = config_module.RuntimeSettings.load(path=path)
             for field_name in config_module.RuntimeSettings.__dataclass_fields__:
                 with self.subTest(field=field_name):
                     self.assertEqual(
@@ -117,11 +119,13 @@ class SettingsMigrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "kyouka_config.json"
             path.write_text(json.dumps({"max_convert_workers": 99}), encoding="utf-8")
-            loaded = config_module.RuntimeSettings.load(path=path)
+            with patch("src.config.available_cpu_count", return_value=8):
+                loaded = config_module.RuntimeSettings.load(path=path)
             self.assertEqual(loaded.max_convert_workers, 8)
 
             path.write_text(json.dumps({"max_convert_workers": 0}), encoding="utf-8")
-            loaded = config_module.RuntimeSettings.load(path=path)
+            with patch("src.config.available_cpu_count", return_value=8):
+                loaded = config_module.RuntimeSettings.load(path=path)
             self.assertEqual(loaded.max_convert_workers, 1)
 
     def test_legacy_pae_settings_are_read_and_saved_as_kyouka(self) -> None:
