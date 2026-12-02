@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — AI Engineering Ledger
 
-**Ledger revision:** 1.0.34 (PR #39/#40/#45/#41/#44/#58/#59/#60/#61/#62/#63/#64/#65/#66 merged; PR #67 GUI control queue candidate; current main 1.0.33)  
+**Ledger revision:** 1.0.35 (PR #39/#40/#45/#41/#44/#58/#59/#60/#61/#62/#63/#64/#65/#66/#67 merged; PR #68 Master DB public-destination candidate; current main 1.0.34)  
 **Repository:** ImaterialC/Kyouka-Asset-Explorer-Beta  
 **Project type:** Python desktop + CLI application  
 **Primary data target:** Japanese Princess Connect! Re:Dive  
@@ -8,7 +8,7 @@
 
 This document is the detailed engineering reference for AI agents, maintainers, researchers, and developers who want to understand, reuse, extract, clone, or independently reimplement parts of Kyouka Asset Explorer. It records architecture, data relationships, APIs, tests, evidence rules, known behavior, and historical decisions. It is intentionally more detailed than README.md. Document ownership is split: start at AI_INDEX.md; user intent lives in PROJECT_BRIEF.md; concise feature state lives in IMPLEMENTATION_STATUS.md; current research evidence lives in RESEARCH_NOTES.md; and proposed work lives in ROADMAP.md. Do not duplicate those documents here.
 
-### Current engineering snapshot (main 1.0.28 after PR #39/#40/#45/#41/#44/#58/#59/#60/#61)
+### Current engineering snapshot (main 1.0.34 after PR #39/#40/#45/#41/#44/#58/#59/#60/#61/#62/#63/#64/#65/#66/#67)
 
 - Previous main application release: **1.0.13**, PR [#27](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/27), merged at `c4a0a9158a4152f59cffc445c138d66642236edb`.
 - Master DB category corpus export is implemented for Homescreen, Unit Skills, Guildhouse chirps, and Monster descriptions; see Section 10 and PR #23.
@@ -298,6 +298,8 @@ Spine support is not equivalent to parsing all Unity scripts. CYSP assets and de
 - core metadata table coverage through validate_metadata_connection.
 
 The updater keeps local metadata/backup information and installs a validated database atomically. It may adopt an existing or bundled versioned database candidate where appropriate. A failed validation must not replace the current working DB.
+
+**Network boundary:** current main requires HTTPS for configured Master DB sources and stops a transfer before writing beyond a positive declared size. It does not yet pin redirect destinations to validated public IPs, so HTTPS redirects to loopback/private/link-local/reserved ranges and DNS rebinding remain an SSRF concern. Fresh-main PR #68 adds per-hop A/AAAA validation and pins the TCP socket to the validated public IP while retaining the original hostname for TLS SNI/certificate checks. It deliberately refuses environment/system proxies because a proxy would bypass local destination validation. Responses without a positive declared size still have no absolute byte cap; no arbitrary cap is introduced without a measured legitimate DB size envelope.
 
 **src/mdb.py** opens SQLite read-only, serializes connection access with a lock, supports bounded iter_batches(), and closes cursors/connections.
 
@@ -701,6 +703,7 @@ Use this index to find the relevant historical discussion. Open the smallest rel
 | [#64](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/64) | Application 1.0.31: persist Unity object/text re-indexes when existing bundle rows use an older text-scanner version; merged at `efb2fca` |
 | [#65](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/65) | Application 1.0.32: preserve raw CDN path separately from local output path in Metadata ↔ Unity evidence; merged at `4ae32fa` |
 | [#66](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/66) | Application 1.0.33: preserve distinct vgmstream AWB subsong WAV outputs, reject destination collisions, and detect later numbered outputs in Skip mode; merged at `6e418c3` |
+| [#67](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/67) | Application 1.0.34: protect done/error/version GUI control events from activity-queue backpressure and keep Tk polling alive after callback errors; merged at `c6a3006` |
 
 
 
@@ -1385,7 +1388,7 @@ The audit intentionally does not equate “not a direct entry point” with dead
 - Final PR #66 head 70305c39c964fe7dd6716cadb23692b18380cf96; push run 46988593922 and pull_request run 46988718982 passed compile and full unit tests on Ubuntu and Windows.
 - PR #66 merged at 6e418c36947a4747b0f2c531020600cbe291761f as application version 1.0.33.
 
-## 40. Reliable GUI control-event delivery and resilient Tk polling (PR #67; application 1.0.34 candidate)
+## 40. Reliable GUI control-event delivery and resilient Tk polling (PR #67 merged in application 1.0.34)
 
 ### Confirmed defect
 
@@ -1393,7 +1396,7 @@ The audit intentionally does not equate “not a direct entry point” with dead
 - When the activity queue filled, a producer discarded its oldest event without regard to kind. A completion or error event could be lost while unrelated activity updates were still arriving.
 - The Tk _drain_queue() loop scheduled its next root.after() only after processing. An exception raised by a UI event callback could escape before that line, stopping all future polling for the GUI session.
 
-### Candidate correction
+### Merged correction
 
 - Keep high-volume log/stage/progress events in the bounded activity queue, where stale activity can be dropped.
 - Route done/error/version through a separate queue.SimpleQueue so control events cannot be evicted by activity backpressure.
@@ -1401,16 +1404,12 @@ The audit intentionally does not equate “not a direct entry point” with dead
 - Extract event handling into _handle_ui_event(), catch errors per event, and put root.after(60, _drain_queue) in finally so polling is restored even when a callback or widget fails.
 - Drain a bounded batch per poll (80 activity, 20 control); remaining control events remain queued for the next cycle.
 
-### Regression coverage
+### Regression coverage and acceptance boundary
 
 - A saturated activity queue cannot prevent a done control event from being enqueued.
 - A final done callback is applied after stale activity and wins the final stage state.
 - A callback exception is contained, logged, and still schedules the next Tk poll.
-- These tests are headless unit tests; manual Windows GUI tests for actual success, failure, and cancellation interactions remain outstanding.
+- Exact-head PR #67 push run 46990110209 and pull_request run 46990122438 passed compile and full unit tests on Ubuntu and Windows.
+- PR #67 merged at c6a30067e95bb0f86e03750ae7461317ebe07c7f as application 1.0.34.
+- Tests are headless. Manual Windows GUI success/failure/cancel acceptance remains outstanding; no visual acceptance is claimed.
 
-### Validation boundary
-
-- Fresh branch fix/gui-control-event-queue-current-main is based on current main 6e418c36947a4747b0f2c531020600cbe291761f (application 1.0.33).
-- Candidate application version is 1.0.34. Exact-head Ubuntu and Windows push + pull_request CI must pass after source, test, version, and documentation updates.
-- Original PR #43 targets stale main 70476bd... and must be closed as superseded after fresh-main PR #67 is opened.
-- Do not claim visual Windows GUI acceptance from the headless test suite.
