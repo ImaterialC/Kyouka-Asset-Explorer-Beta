@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — AI Engineering Ledger
 
-**Ledger revision:** 1.0.21 (PR #40 release candidate; includes PR #39 candidate 1.0.20; merged main is expected to be 1.0.20 after PR #39)  
+**Ledger revision:** 1.0.21 (PR #39 and PR #40 merged; current main is 1.0.21)  
 **Repository:** ImaterialC/Kyouka-Asset-Explorer-Beta  
 **Project type:** Python desktop + CLI application  
 **Primary data target:** Japanese Princess Connect! Re:Dive  
@@ -8,7 +8,7 @@
 
 This document is the detailed engineering reference for AI agents, maintainers, researchers, and developers who want to understand, reuse, extract, clone, or independently reimplement parts of Kyouka Asset Explorer. It records architecture, data relationships, APIs, tests, evidence rules, known behavior, and historical decisions. It is intentionally more detailed than README.md. Document ownership is split: start at AI_INDEX.md; user intent lives in PROJECT_BRIEF.md; concise feature state lives in IMPLEMENTATION_STATUS.md; current research evidence lives in RESEARCH_NOTES.md; and proposed work lives in ROADMAP.md. Do not duplicate those documents here.
 
-### Current engineering snapshot (main 1.0.20 after PR #39 — PR #40 release candidate 1.0.21)
+### Current engineering snapshot (main 1.0.21 after PR #39 and PR #40)
 
 - Previous main application release: **1.0.13**, PR [#27](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/27), merged at `c4a0a9158a4152f59cffc445c138d66642236edb`.
 - Master DB category corpus export is implemented for Homescreen, Unit Skills, Guildhouse chirps, and Monster descriptions; see Section 10 and PR #23.
@@ -17,7 +17,7 @@ This document is the detailed engineering reference for AI agents, maintainers, 
 - Download and conversion are separate stages. Raw files remain on disk when conversion is unavailable or fails.
 - **Merged reliability baseline (PR #24):** bounded in-flight download futures; persistent download/conversion failure records; exact filter/profile retention; per-item two-decimal GUI progress; bounded GUI update/log retention.
 - **Merged in PR #25 (application 1.0.11):** `retry_failed()` routes download failures through the downloader, while conversion failures reuse an existing raw file and run conversion only. A missing or manifest-size-mismatched raw file falls back to CDN recovery using size-verifying `DownloadMode.SKIP`, so `SKIP_ANY` cannot accept stale non-empty data. Manual conversion retry enables the master conversion switch but respects per-type toggles. Failed and unprocessed records remain queued.
-- The merged baseline before this stack is **1.0.19**, released by PR [#38](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/38). PR #39 carries release candidate **1.0.20**; PR #40 is stacked on it and carries release candidate **1.0.21**. These are candidate versions until their respective PRs merge; do not describe either as already released. The exact live version remains authoritative in `src/__init__.py`.
+- The merged baseline after PR [#38](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/38) was **1.0.19**. PR [#39](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/39) merged as **1.0.20** at `6dbc298acee77b8fc0b3b03d3ca80d512ac05fc4`; PR [#40](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/40) then merged as **1.0.21** at `12cc07023ebc8867fabcbff8516402825ede9b0e`. Current `main` is **1.0.21**. Every subsequent merged PR increments the patch version by exactly one; the next merge must use **1.0.22**. Recalculate from live `main` immediately before promoting each PR.
 
 
 ---
@@ -506,7 +506,7 @@ Regression coverage: `tests/test_translation_export_formats.py` checks CSV/TSV r
 - **src/story_deserializer.py** defines command IDs and decodes the binary story command stream into text-bearing command records. Unsupported/malformed payloads should be handled conservatively; preserve raw data where possible.
 - **src/cysp2skel.py** builds a Spine skeleton buffer/file using CYSP data and Master DB Unit mappings/dependencies.
 - **src/glossary.py** explains Cygames asset prefixes/codenames and decodes common Story ID / Unit ID conventions.
-- **src/files/bundle_file.py** represents supported objects inside a Unity bundle and handles story/TextAsset/image extraction. UnityPy ObjectReader `peek_name()` is used when available to resolve `m_Name` without parsing the full payload; older UnityPy/object types fall back to a lazy full read. The constructor and container-path lookup must not eagerly call `obj.read()` for every supported object. Full payload reads occur only after a target is selected for extraction; unreadable selected objects are logged and skipped, matching the previous behavior.
+- **src/files/bundle_file.py** represents supported objects inside a Unity bundle and handles story/TextAsset/image extraction.
 - **src/files/sound_file.py** and **src/files/movie_file.py** wrap raw audio/video targets and optional conversion.
 - Optional converter binaries are external dependencies and must be detected/configured, not assumed to exist.
 
@@ -1136,4 +1136,28 @@ The audit intentionally does not equate “not a direct entry point” with dead
 - Startup status currently treats the presence of `master.db` as sufficient to enable Metadata controls. Full SQLite/schema validation is performed when the user runs the header database check/update; an invalid pre-existing file can therefore leave Metadata controls temporarily enabled until the first query fails. A future fix should validate in a background task and expose a distinct Checking/Invalid state without blocking Tk.
 - Run the exact PR #40 head CI on Ubuntu and Windows. Manual Windows validation remains necessary for asset/audio/movie Manifest handoff, nested Unity extraction destinations, Delta review, and Master DB replacement while Metadata has been used earlier in the session.
 - PR #40 is stacked on PR #39 and is not merged into main. No application version bump, release, or merge is included.
+
+## 29. Defer Unity AssetBundle payload reads until extraction (PR #55 candidate; not merged)
+
+### Confirmed performance defect
+
+- `BundleFile.__init__()` previously populated protocol compatibility fields by evaluating `self.name` and `self.path`. Both could reach `self.data`, which calls UnityPy `obj.read()`.
+- Consequently, constructing wrappers for all supported Unity objects inside a bundle could parse image/TextAsset payloads before content filtering or user selection. Large mixed bundles could pay the memory and parse cost for objects that are never extracted.
+
+### Correction in this candidate
+
+- Remove eager constructor-time name/path/size resolution.
+- Read Unity `obj.container` metadata separately, without calling `obj.read()`.
+- Use optional UnityPy `ObjectReader.peek_name()` to retrieve `m_Name` when available. If the object/version has no usable peek API, use a lazy full-read fallback only when its name is needed.
+- Parse the full object payload when `process_data()` is requested for a selected extraction target.
+- Defer corrupted-payload diagnostics until the object is selected; log and skip it without creating an empty output directory.
+- Preserve behavior for image/TextAsset extraction and compatibility with objects lacking `peek_name()`.
+
+### Regression coverage and validation boundary
+
+- Tests assert that AssetBundle wrapper creation and name/container path resolution do not call `obj.read()` when `peek_name()` is available.
+- Tests assert the legacy no-peek fallback performs one lazy read, `process_data()` reads the payload once, and corrupted selected objects log/skip without leaving output directories.
+- Code/test state `97c8c8c` passed Ubuntu and Windows CI with 313 tests per platform. The current branch is being synchronized after PR #40 merged; check exact-head CI after the document rebase/conflict resolution.
+- Manual validation remains required: profile a representative large game AssetBundle, verify container-index/peek-name behavior across the supported UnityPy range, and extract selected TextAsset/image/corrupted objects on Windows.
+- No patch number is reserved while this remains Draft. Current main is 1.0.21; calculate the next candidate as 1.0.22 only when PR #55 is promoted for merge.
 
