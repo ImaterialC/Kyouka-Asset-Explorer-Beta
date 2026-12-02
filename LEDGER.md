@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — AI Engineering Ledger
 
-**Ledger revision:** 1.0.14  
+**Ledger revision:** 1.0.17  
 **Repository:** ImaterialC/Kyouka-Asset-Explorer-Beta  
 **Project type:** Python desktop + CLI application  
 **Primary data target:** Japanese Princess Connect! Re:Dive  
@@ -8,16 +8,16 @@
 
 This document is the detailed engineering reference for AI agents, maintainers, researchers, and developers who want to understand, reuse, extract, clone, or independently reimplement parts of Kyouka Asset Explorer. It records architecture, data relationships, APIs, tests, evidence rules, known behavior, and historical decisions. It is intentionally more detailed than README.md. Document ownership is split: start at AI_INDEX.md; user intent lives in PROJECT_BRIEF.md; concise feature state lives in IMPLEMENTATION_STATUS.md; current research evidence lives in RESEARCH_NOTES.md; and proposed work lives in ROADMAP.md. Do not duplicate those documents here.
 
-### Current engineering snapshot (1.0.14 — PR #28 merged)
+### Current engineering snapshot (main 1.0.17 — PR #33–#36 merged)
 
 - Previous main application release: **1.0.13**, PR [#27](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/27), merged at `c4a0a9158a4152f59cffc445c138d66642236edb`.
 - Master DB category corpus export is implemented for Homescreen, Unit Skills, Guildhouse chirps, and Monster descriptions; see Section 10 and PR #23.
 - Application **1.0.14** adds spreadsheet-friendly CSV/TSV output for the complete selected category corpus while retaining JSON and the existing DB relationship/provenance fields. PR [#28](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/28) was squash-merged at `983907dbcaeb7393a1487e7f8b4f063e4fb4ea61`.
-- The network downloader uses per-thread HTTP sessions, explicit cancellable retries, temporary partial files, and expected-size verification.
+- The network downloader uses per-thread HTTP sessions, explicit cancellable retries, temporary partial files, expected-size verification, and AssetBundle content-MD5 verification; manifest field 2 is kept separate from the CDN pool token in field 3.
 - Download and conversion are separate stages. Raw files remain on disk when conversion is unavailable or fails.
 - **Merged reliability baseline (PR #24):** bounded in-flight download futures; persistent download/conversion failure records; exact filter/profile retention; per-item two-decimal GUI progress; bounded GUI update/log retention.
 - **Merged in PR #25 (application 1.0.11):** `retry_failed()` routes download failures through the downloader, while conversion failures reuse an existing raw file and run conversion only. A missing or manifest-size-mismatched raw file falls back to CDN recovery using size-verifying `DownloadMode.SKIP`, so `SKIP_ANY` cannot accept stale non-empty data. Manual conversion retry enables the master conversion switch but respects per-type toggles. Failed and unprocessed records remain queued.
-- The current `main` application version is **1.0.14**. Post-merge GitHub Actions workflow [#831](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46799601262) passed on Windows and Ubuntu, with 243 unit tests passing on each platform.
+- The current `main` application version is **1.0.17**, released by PR [#35](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/35) (merge commit `deeed697ebac86f86a3eb664e3d057f4e1233367`). PR #33 added AssetBundle content-MD5 verification; PR #34 consolidated documentation continuity; PR #35 added the initial read-only Parser Validation Lab. The exact PR #35 head `9c5e56d48f4ab8785d1fa58d2830c075cf66c669` passed Windows and Ubuntu CI with 272 tests per platform. The exact post-merge `main` commit `deeed697ebac86f86a3eb664e3d057f4e1233367` also passed run [46860019039](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46860019039) with 272 tests on Windows and 272 on Ubuntu. Real-file Parser Lab compatibility remains unverified until tested with an actual supplied game sample.
 
 
 ---
@@ -51,42 +51,19 @@ The application helps users discover/download selected resources, inspect local 
 
 ## 2. Quick orientation for AI agents
 
-### Mandatory reading protocol — token-efficient, not optional
+### Repository rules and navigation
 
-Start at `AGENTS.md` and `AI_INDEX.md`. The index routes each task to the relevant brief, status, research, roadmap, and ledger section. The ledger itself must be consulted before development, but **do not dump or reread all of it by default**.
+`AGENTS.md` owns the mandatory preflight, engineering constraints, evidence discipline, validation requirements, PR process, and single-home documentation update contract. `AI_INDEX.md` owns navigation, document authority, conflict resolution, and task routing. This ledger intentionally does not reproduce those rules.
 
-- First-time repository orientation: read `AI_INDEX.md`; then read only the relevant document(s). Use `README.md` for the human product summary.
-- Focused bug/feature work: use `IMPLEMENTATION_STATUS.md` to locate the capability, then read only the relevant ledger subsection(s), source files, and tests.
-- Project intent/scope: use `PROJECT_BRIEF.md`; it records user goals, not implementation facts.
-- Reverse-engineering: use `RESEARCH_NOTES.md` and preserve its evidence labels. Re-check historical leads against the active TruthVersion.
-- Planning: use `ROADMAP.md`; planned work is not shipped behavior.
-- Milestone/history questions: use the PR map in Section 16, then inspect only the relevant PR(s). **Never fetch/read all closed PRs as a routine preflight.**
-- Before editing: inspect the current branch, current source, and relevant tests; do not assume code matches an earlier chat or stale summary.
-- Cross-session continuity comes from the repository documents and live Git state, not chat history.
-- After every accepted change: update the document that owns the changed information, plus this ledger when architecture, behavior, tests, or historical milestones change.
+For focused engineering work, read only the relevant implementation-status row, ledger section, source files, tests, and (when history matters) the specific PR linked from Section 16. Treat current source and tests as authoritative for behavior; treat roadmap entries as proposals and research notes according to their evidence labels. Do not rely on chat history as project state.
 
 ### Recommended reading order when starting from zero
 
-1. `README.md` — human product overview and usage.
-2. `AGENTS.md` — mandatory AI workflow.
-3. Sections 1–2 of this ledger — operating model, evidence rules, and selective reading protocol.
-4. The relevant source-map entry in Section 4.
-5. Relevant implementation modules and tests under `tests/`.
-6. The relevant PR(s), only when historical rationale, milestone scope, or regression context matters.
-
-### Rules for future AI changes
-
-- Inspect current source and tests before changing a function. This ledger is an index, not a substitute for source code.
-- Preserve existing behavior unless a change is explicitly intended.
-- Add or update tests for every parser, relationship, and state transition.
-- Never hard-code the current Unit ID roster. Query unit_data in the active Master DB.
-- Do not assume all IDs share one namespace. story_id, skill_id, unit_id, action_id, prefab_id, bg_id, still_id, and other identifiers may overlap numerically.
-- Do not identify a DB row as the source of a Unity object merely because IDs are equal.
-- Do not treat a filename match as proof that the file contains the requested content.
-- Do not use File Filter as a pre-download AssetBundle filter. AssetBundle Filter chooses .unity3d files before download; File Filter chooses Unity objects inside downloaded bundles. Sound/movie File Filter operates on .awb/.usm target filenames before download.
-- Do not make broad downloads implicit. Preview and explicit user selection should precede large or costly download operations.
-- Respect cancellation and cleanup paths. Preserve bounded result sizes and parser limits.
-- Never copy game artwork/assets into a clone unless redistribution is authorized.
+1. `AGENTS.md` — mandatory engineering and documentation contract.
+2. `AI_INDEX.md` — task routing and document ownership.
+3. The relevant document named by the AI index; use `README.md` for the human product overview.
+4. The relevant source-map entry in Section 4, source modules, and tests.
+5. The relevant PR(s) only when historical rationale, milestone scope, or regression context matters.
 
 ---
 
@@ -135,7 +112,7 @@ Settings persist in kyouka_config.json. Legacy config names and older working-di
 
 Do not confuse these version values:
 
-- **Application version:** this release line uses 1.0.x. Every accepted merge increments x by exactly one. Current application version on `main` is 1.0.14.
+- **Application version:** this release line uses 1.0.x. Every accepted merge increments the patch number by exactly one. The live version is recorded in this ledger preamble; TruthVersion is a separate game-content integer.
 - **TruthVersion:** the game's CDN content version, a separate integer used to select the correct manifest set and bundle identity. It may be auto-detected or pinned in settings.
 
 The TruthVersion cache is stored per host in versions.json. The JP finder probes the CDN and has a fallback JSON endpoint. The GUI uses the latest result when no explicit version is pinned.
@@ -158,7 +135,7 @@ Splash artwork convention: assets/Splash_1.jpg, Splash_2.jpg, and so on. assets/
 | :--- | :--- | :--- |
 | Launchers | priconne_asset_extractor.py, kyouka_asset_explorer.py, pae_gui.py | Dispatch GUI/CLI and preserve compatibility. |
 | GUI | src/gui.py | Tkinter tabs, controls, previews, result tables, queues, dialogs, background callbacks. |
-| CLI | src/cli.py | Interactive/non-interactive downloads, previews, presets, manifests, glossary, Spine builder, retries. |
+| CLI | src/cli.py | Interactive/non-interactive downloads, previews, presets, manifests, glossary, Spine builder, retries, and the local Parser Validation Lab entry point. |
 | Settings | src/config.py | Host/manifest enums, dependency detection, persistent settings, path migration. |
 | TruthVersion | src/version_finder.py | CDN version probing, fallback endpoint, per-host cache. |
 | Database update | src/db_updater.py | Fetch, validate, adopt, and atomically activate Master DB. |
@@ -170,6 +147,7 @@ Splash artwork convention: assets/Splash_1.jpg, Splash_2.jpg, and so on. assets/
 | File abstractions | src/abc/*, src/files/*, src/protocols.py | Common path/download/extract interfaces and typed file containers. |
 | HTTP | src/downloader.py | Requests sessions, retry policy, streaming, atomic replacement, size checks, cancellation. |
 | Unity loading | src/asset_bundle.py | UnityPy loading, object classification, content inspection, metadata extraction. |
+| Parser Validation Lab | src/parser_lab.py | Read-only local sample identity/integrity checks, bounded UnityPy stage diagnostics, Japanese text samples, and JSON reporting; CDB remains unsupported. |
 | Unity text parsing | src/unity_text.py | Bounded TypeTree recursion, TextAsset decoding, JSON flattening, MonoScript metadata. |
 | Unity index | src/asset_inventory.py | Separate SQLite index for bundle/object/serialized-text provenance. |
 | Content profiles | src/bundle_content_index.py | Bundle content classification and JSON cache. |
@@ -201,13 +179,15 @@ Manifest classes:
 Each target should retain its original manifest-relative path, original filename, **content MD5**, **CDN pool path token**, expected size, kind, and active TruthVersion where available. These hash-like values must not be conflated.
 
 For JP AssetBundle manifest rows in the currently inspected five/six-column format:
-- Field 2 (`old_hash` in `src/manifests/manifest.py`) is the full 32-hex content MD5.
-- Field 3 (`new_hash`) is the CDN pool path token used in `/pool/AssetBundles/{token[:2]}/{token}`; this is not the full content MD5.
+- Field 2 (`content_md5` in the current `src/manifests/manifest.py`) is the full 32-hex content MD5.
+- Field 3 (`pool_token` in the current `src/manifests/manifest.py`) is the CDN pool path token used in `/pool/AssetBundles/{token[:2]}/{token}`; this is not the full content MD5.
 - The independent `esterTion/unity-texture-toolkit` updater verifies both expected byte size and field-2 MD5 after fetching via field 3.
 
-**Current Kyouka limitation:** `src/manifests/manifest.py` currently discards `_old_hash` and constructs `AssetBundle` with only `new_hash`. `AssetBundle.hash` therefore carries the pool token. `RobustDownloader` validates expected size but not the manifest content MD5. The Unity inventory's `content_hash` value is populated from `bundle.hash` and therefore currently stores this pool token, not a cryptographically verified content digest. Treat it as a CDN identity token unless a future code change adds a separate content-MD5 field and validation.
+**Current implementation (merged PR #33):** `src/manifests/manifest.py` retains field 2 as `AssetBundle.content_md5` and field 3 as `AssetBundle.hash`. `AssetBundle.hash` remains the CDN pool URL token. `AbstractManifestFile.download()` passes the optional `content_md5` to `RobustDownloader`; the downloader validates exact size and a streaming MD5 before atomically replacing the destination. Normal `DownloadMode.SKIP` also hashes an existing same-size file before reusing it. `DownloadMode.SKIP_ANY` intentionally preserves its speed-first contract and accepts any existing non-empty file without validating bytes. Sound/movie targets have no `content_md5` property and retain their existing size-only behavior.
 
-Do not report a downloaded bundle as byte-integrity verified solely because its size matches. For research samples, independently calculate the actual file MD5 and compare it with field 2 from the same manifest snapshot.
+**Inventory boundary:** `AssetInventory.content_hash` and the bundle-content JSON cache are still keyed by `bundle.hash`, which remains the CDN pool token. This change does not migrate the inventory schema or relabel that token as the full content MD5. A future schema change should add a separately named byte digest only if it is needed for indexed local-byte provenance.
+
+A bundle downloaded in normal Skip mode with a valid manifest MD5 can be reported as size-and-MD5 verified. A file deliberately accepted under Skip Any must not be described as integrity-verified. For research samples, keep the manifest snapshot and independently recorded file identity alongside the verification result.
 
 ### Filters: do not conflate their scope
 
@@ -250,7 +230,10 @@ Do not strip the prefix from the stored basename. Older files using historical n
 - connect/read timeouts;
 - streaming to a per-thread .part file;
 - expected-size validation when manifest size is available;
-- **Current integrity limitation:** the downloader does not validate the asset manifest's separate full content MD5. For JP AssetBundle entries, the `AssetBundle.hash` used as download URL/cache identity is the pool token (manifest field 3), while manifest field 2's full MD5 is currently discarded by `src/manifests/manifest.py`. See Section 5 manifest semantics above and `RESEARCH_NOTES.md` Section 6.
+- optional streaming content-MD5 validation before atomic replacement; the digest is computed as chunks arrive and the temporary file is removed on mismatch;
+- normal Skip cache validation against both expected size and expected MD5 when the manifest supplies one; same-size stale/corrupt files are downloaded again;
+- Skip Any intentionally bypasses cached-byte validation for speed and must be treated as an explicit integrity override;
+- AssetBundle field 2 MD5 is passed separately from field 3 CDN pool token. Other file types without a manifest MD5 retain size-only checks.
 - atomic os.replace after successful transfer;
 - cancellation checks during retries and streamed chunks;
 - skip, skip-any, and redownload policies.
@@ -662,7 +645,7 @@ This makes a clone auditable and lets researchers re-evaluate claims when the DB
 
 ## 15. Versioning, contribution, and licensing
 
-- The application version follows 1.0.x for this development line. Every accepted merge increments the patch number by exactly one. The current `main` application version is 1.0.14 (PR #28).
+- The application version follows 1.0.x for this development line. Every accepted merge that changes shipped application behavior increments the patch number by exactly one; documentation-only or research-only maintenance does not create an application release. See this ledger preamble for the live version; do not mirror it into other documents.
 - Update src/__init__.py and README.md in the same PR.
 - TruthVersion is independent from application version.
 - Keep README short and human-readable; put detailed module maps, findings, and AI reuse notes here.
@@ -695,6 +678,11 @@ Use this index to find the relevant historical discussion. Open the smallest rel
 | [#26](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/26) | Delta Update, translation corpus refresh, saved download/Delta recipes, beginner tooltips and CPU-aware conversion workers; application 1.0.12 (merged at `abab7a0`) |
 | [#27](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/27) | Complete hover guidance for Help menu commands; application 1.0.13 (merged at `c4a0a91`) |
 | [#28](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/28) | Streaming CSV/TSV translation corpus exports with preserved source/context; application 1.0.14 (merged at `983907d`); Windows/Ubuntu CI passed |
+| [#32](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/32) | Application 1.0.15: compact splash branding, live CLI/launcher version parity, lazy UnityPy loading and faster startup (merged at `0974431`) |
+| [#33](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/33) | Application 1.0.16: separate AssetBundle content MD5 from the CDN pool token, verify download/cache bytes, and add integrity regression tests; merged at `f5a63a2`; PR-head and post-merge Windows/Ubuntu CI each passed with 252 tests per platform |
+| [#34](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/34) | Documentation-only continuity sync after 1.0.16: consolidate version/document ownership, record the `redive_jp.db` mirror lead, and specify Parser Validation Lab requirements; merged at `d1736fb`; no application version change |
+| [#35](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/35) | Application 1.0.17: initial read-only Parser Validation Lab CLI, manifest integrity gates, bounded UnityPy stages, JSON reports, and 20 regression tests; merged at `deeed69`; exact PR-head and post-merge Windows/Ubuntu CI each passed with 272 tests per platform |
+| [#36](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/36) | Documentation-only post-merge handoff sync: record PR #35 as merged, capture post-merge CI evidence, and document the `redive_jp.db` retrieval DNS blocker; merged at `026cf68`; no application version change |
 
 
 
@@ -736,8 +724,16 @@ The current status and exit criteria are maintained in `ROADMAP.md`; the finding
 
 - Quick Target Presets have validation/preview code, but their end-to-end usefulness should still be manually reviewed with the live TruthVersion and the user's actual target categories.
 - Delta Update has synthetic/CI coverage, but large live Master DB/manifest performance and per-target partial-success behavior still need measurement.
-- Parser Validation Lab and generic format-specific editing/repacking are not implemented.
+- Parser Validation Lab has an initial read-only CLI implementation (Section 23); real-file acceptance and optional GUI integration remain open. Generic format-specific editing/repacking is not implemented.
 - The 8-process conversion ceiling remains an application safety cap until representative throughput/memory/UI/cancellation benchmarks justify a change.
+
+### Version 1.0.17 merged — Parser Validation Lab
+
+- PR [#35](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/35) merged application 1.0.17 into `main` at `deeed697ebac86f86a3eb664e3d057f4e1233367`.
+- The exact PR head passed Windows and Ubuntu CI with 272 tests on each platform; post-merge `main` CI is tracked separately.
+- `src/parser_lab.py`, `src/cli.py`, and `tests/test_parser_lab.py` contain the initial CLI implementation and 20 new synthetic regression tests.
+- The lab is read-only. It does not download samples, modify inputs, decrypt CDB, verify signatures, rebuild assets, or establish game acceptance.
+- Real-file evidence for `1236001.unity3d` is still absent from this environment; see `RESEARCH_NOTES.md` for the exact historical stage boundary and `ROADMAP.md` for acceptance tasks.
 
 ---
 
@@ -867,3 +863,77 @@ Navigation, ownership, authority, and task-routing rules are defined once in `AI
 Active research state, manifest snapshots, hashes, CDB reader evidence, unresolved questions, and next experiments live in `RESEARCH_NOTES.md` §6–9 and the task list in `ROADMAP.md` Priority 0. Nothing in this section is an implemented Kyouka capability. Do not duplicate mutable snapshot facts (TruthVersion, sizes, SHAs, commit references) in this ledger.
 
 The independent `Coneshell_call` source was inspected and provides a reader-only `-cdb` extraction path via `OpenCustomVFS()`. It does not implement a CDB writer; its declared `Pack` function pointer is unused by the CDB command. The DLL dependency is Cygames code and is not covered by the wrapper source's MIT license. See `RESEARCH_NOTES.md` §7 for evidence.
+
+---
+
+## 22. AssetBundle byte-integrity verification (PR #33 — merged)
+
+PR #33 closes the manifest-hash gap described in `RESEARCH_NOTES.md` §6 without changing the meaning of the existing CDN URL token.
+
+- `src/manifests/manifest.py` parses field 2 as the full content MD5 and field 3 as the CDN pool token.
+- `AssetBundle.content_md5` stores the normalized MD5; `AssetBundle.hash` is unchanged and remains the pool token used by `AssetBundle.url`, Delta identity, and existing inventory keys.
+- `AbstractManifestFile.download()` forwards an optional content MD5. Non-AssetBundle files do not gain a made-up digest.
+- `RobustDownloader.download()` computes the MD5 incrementally while streaming and validates it with the expected byte count before `os.replace`. Hash mismatch is a failed download; the previous destination is preserved and the temporary `.part` file is removed.
+- In normal Skip mode, a non-empty cached AssetBundle is reused only when its expected size and manifest MD5 match. A mismatched digest makes the cache stale and causes a fresh download. Skip Any remains an explicit speed-first bypass and does not validate the content of an existing non-empty file.
+- The new `tests/test_manifest_integrity.py` covers same-size corruption, rejection without replacing the previous file, cache re-download, cache hit, field separation, unchanged pool-token URL construction, and MD5 forwarding.
+- **Scope boundary:** this verifies the raw AssetBundle bytes represented by the manifest. It does not parse Unity objects, verify CDB samples, migrate the Unity inventory's `content_hash` column, or implement any asset editing/repacking.
+
+**Merged:** PR [#33](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/33), merge commit `f5a63a206e68dc8c079f92c62931d28405a8ea3c`. Exact PR head `9d25b009561f28b4bee571e9d3125ea58f469d8c` passed Windows and Ubuntu quality jobs, including all five new integrity tests and 252 total unit tests per platform. The exact post-merge `main` commit `f5a63a206e68dc8c079f92c62931d28405a8ea3c` also passed run [46850742467](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46850742467): all quality steps passed and 252 tests ran on each platform.
+
+---
+
+## 23. Parser Validation Lab — initial CLI diagnostic (1.0.17 merged)
+
+### Purpose and current boundary
+
+`src/parser_lab.py` provides a bounded, read-only diagnostic for one local sample. The initial implementation is exposed through `src/cli.py` and is intended to answer: what exact bytes were inspected, what integrity reference (if any) was checked, how far did UnityPy get, and which was the first failed or blocked stage?
+
+It is a diagnostic harness, **not a new file-format parser**. It does not download, modify, convert, or rebuild the selected sample. It does not implement CDB VFS decryption, publisher-signature verification, CDB writing, or game/runtime acceptance. `.cdb` and `.sig` inputs are explicitly reported as unsupported until a licensed, compatible reader and real binary evidence exist.
+
+### Public API and command line
+
+- `ParserLabReport` — structured sample identity, runtime/parser versions, stage outcomes, object counts, and bounded Japanese-text sample list.
+- `ParserLabStage` — one named stage with status `passed | partial | failed | skipped | unsupported`, a concise explanation, bounded metrics, and bounded error excerpts.
+- `run_parser_lab(path, expected_size=None, expected_md5="", max_objects=100000, max_text_samples=20)` — performs the diagnostic and returns a report.
+- `save_parser_lab_report(report, destination)` — writes JSON to a temporary sibling and atomically replaces the report destination; it refuses to overwrite the sample input.
+- `format_parser_lab_summary(report)` — produces the concise terminal view.
+
+CLI examples:
+
+```bash
+python kyouka_asset_explorer.py --validate-sample path/to/sample.unity3d
+python kyouka_asset_explorer.py --validate-sample path/to/sample.unity3d --expected-size 123456 --expected-md5 0123456789abcdef0123456789abcdef --report-json reports/sample.json
+python kyouka_asset_explorer.py --validate-sample path/to/sample.unity3d --max-objects 50000 --max-text-samples 10
+```
+
+`--expected-md5` expects the full manifest content MD5 (field 2), not the CDN pool token (field 3). Supplying the 16-character pool token is rejected as an invalid expected digest.
+
+### Stage model
+
+1. `input_read` — verify the file exists and is readable; stream byte size, MD5, and SHA-256.
+2. `manifest_integrity` — optionally compare expected byte size and full content MD5 before calling any parser.
+3. `format_dispatch` — extension selects the UnityPy diagnostic path, or explicitly reports a known/unknown unsupported format.
+4. `unitypy_load` — call the existing lazy UnityPy loader and open the file. UnityPy performs container/block processing behind its public API; this implementation does not claim separate visibility into every compressed block.
+5. `serialized_file_open` — record whether UnityPy exposes a non-empty SerializedFile inventory.
+6. `object_enumeration` — enumerate up to the configured object ceiling and record object-type counts.
+7. `object_payload_read` — read TextAsset, MonoBehaviour, and ScriptableObject payloads; count failures and mark missing game-specific TypeTrees as partial evidence.
+8. `text_decode_extraction` — decode supported UTF-8 TextAsset data and extract bounded Japanese-bearing field samples.
+
+A status of `skipped` means the stage was deliberately not applicable (for example, no TextAsset/script payload exists in an image-only bundle). A status of `partial` means some meaningful work completed but a known gap remains. Unsupported CDB is not a parser failure and must not be described as decryption failure.
+
+### Resource and report limits
+
+- Default object enumeration ceiling: 100,000. Hard ceiling: 1,000,000.
+- Default text samples in JSON: 20. Hard ceiling: 100. Full TextAsset payloads are not written to reports.
+- Individual error messages are bounded; the report keeps at most 50 error excerpts per stage while preserving total failure counts.
+- UnityPy object graph references are released after inspection; the input file remains unchanged.
+- Image objects are counted but Texture2D/Sprite pixel payloads are not decoded in this text-focused first version.
+- Normal sample identity includes exact path, file name, byte count, MD5, SHA-256, UTC inspection time, OS, Python version, application version, and UnityPy version when loaded.
+
+### Validation coverage and known gaps
+
+`tests/test_parser_lab.py` uses synthetic byte files and fake UnityPy environments. It covers CLI arguments/report flow, size and MD5 mismatch short-circuiting, exact MD5 length validation, CDB/unknown-extension unsupported status, UnityPy missing/load/object-enumeration/read failures, unparsed TypeTrees, invalid UTF-8 TextAssets, image-only stage skips, bounded object scans, JSON atomic output, and summary content.
+
+**No real supplied Unity sample has been successfully opened by this lab in this environment.** In particular, the supplied `1236001.unity3d` remains only at the earlier container/SerializedFile-header evidence boundary. Do not upgrade that finding because synthetic CI tests pass. The next real validation requires the exact sample bytes and recorded SHA-256; see `ROADMAP.md` Priority 0.
+
+The initial implementation was merged by PR #35. Both its exact PR head and the post-merge `main` commit passed Windows and Ubuntu CI with 272 tests per platform; post-merge run [46860019039](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46860019039) is the authoritative `main` result. This is still only synthetic-test validation, not evidence that the real supplied `1236001.unity3d` sample opens or that any CDB is decrypted. Keep the capability status **Partial** until real-file diagnostics are recorded with the sample SHA-256.
