@@ -406,7 +406,7 @@ class ParserLabTests(unittest.TestCase):
             data = json.loads(saved.read_text(encoding="utf-8"))
 
             self.assertEqual(saved, destination.resolve())
-            self.assertEqual(data["input_name"], "sample.unity3d")
+            self.assertEqual(data["input_name"], "sample.cdb")
             self.assertEqual(data["sha256"], hashlib.sha256(payload).hexdigest())
             self.assertEqual(path.read_bytes(), payload)
             self.assertEqual(list(destination.parent.glob("*.tmp")), [])
