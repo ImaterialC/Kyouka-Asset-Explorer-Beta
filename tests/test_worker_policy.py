@@ -32,6 +32,20 @@ class WorkerPolicyTests(unittest.TestCase):
             self.assertEqual(reloaded.max_convert_workers, 5)
             self.assertEqual(reloaded.worker_policy_version, 1)
 
+    def test_custom_legacy_conversion_worker_count_is_preserved(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "kyouka_config.json"
+            path.write_text(
+                json.dumps({"max_workers": 4, "max_convert_workers": 5}),
+                encoding="utf-8",
+            )
+            with patch("src.config.default_conversion_workers", return_value=7), patch(
+                "src.config.available_cpu_count", return_value=8
+            ):
+                settings = RuntimeSettings.load(path)
+            self.assertEqual(settings.max_convert_workers, 5)
+            self.assertEqual(settings.worker_policy_version, 1)
+
     def test_conversion_setting_is_clamped_to_cpu_affinity_and_safety_cap(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "kyouka_config.json"
