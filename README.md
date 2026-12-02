@@ -82,7 +82,7 @@ AI agents must read `AGENTS.md` and the relevant parts of `LEDGER.md` before dev
 
 The GitHub Actions quality workflow runs on Windows and Ubuntu with Python 3.12. It installs dependencies, verifies UnityPy, compiles the application, imports the GUI/assets, and runs the unit-test suite.
 
-Project versions follow 1.0.x. Every accepted merge increments the patch number by one. Current development target: 1.0.13 (adds hover explanations to Help menu commands on top of the Delta Update, reusable recipes, CPU-aware workers, and GUI beginner tooltips in 1.0.12). The game CDN TruthVersion is a separate value and must not be confused with the application's semantic version.
+Project versions follow 1.0.x. Every accepted merge increments the patch number by one. Current release: 1.0.13. This release includes hover explanations for Help menu commands; version 1.0.12 introduced Delta Update, reusable download/Delta recipes, CPU-aware conversion workers, and contextual GUI tooltips. The game CDN TruthVersion is a separate value and must not be confused with the application's semantic version.
 
 ## License
 
