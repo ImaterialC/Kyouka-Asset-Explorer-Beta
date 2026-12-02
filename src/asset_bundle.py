@@ -61,8 +61,11 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
         local_path: Path | None = None,
         manifest_name: str = "",
         truth_version: int | None = None,
+        content_md5: str = "",
     ) -> None:
+        # hash_ is the CDN pool URL token, not the byte-level content MD5.
         super().__init__(path, hash_, AssetType.ASSET, size)
+        self.content_md5 = str(content_md5 or "").strip().casefold()
         self._base_dir: Path = base_dir if base_dir is not None else Path(".")
         self._local_override: Path | None = local_path
         self.manifest_name = str(manifest_name or "")

@@ -1,7 +1,7 @@
 # Kyouka Asset Explorer — Implementation Status
 
-**Status snapshot:** application 1.0.14  
-**Reviewed repository baseline:** `main` at `42a0b1f66a0a2716f2a911e4c7a76959e2c331da`  
+**Status snapshot:** application 1.0.16 candidate (PR #33 branch; CI validation pending)  
+**Reviewed repository baseline:** `main` at `097443192b772bac97b3330f98c3ae1a692961af`  
 **Application version source:** `src/__init__.py`  
 **Rule:** This file is a concise status index. Verify the cited source and tests before changing or making a stronger claim.
 
@@ -10,9 +10,9 @@
 | Capability | Status | What exists now | Boundary / evidence pointer |
 | :--- | :--- | :--- | :--- |
 | CDN TruthVersion and manifest discovery | **Implemented** | Detect/pin a TruthVersion and load asset, sound, and movie manifests. | `src/version_finder.py`, `src/manifests/`; see Ledger Sections 3 and 5. |
-| Safe raw downloads | **Implemented** | Bounded parallel downloads, thread-local sessions, retry/cancel, expected-size checks, temporary files, atomic replacement. | `src/downloader.py`; Ledger Section 5; `tests/test_download_reliability.py`. |
+| Safe raw downloads | **Implemented** | Bounded parallel downloads, thread-local sessions, retry/cancel, expected-size checks, AssetBundle content-MD5 verification, temporary files, atomic replacement. | `src/downloader.py`, `src/abc/abstract_manifest_file.py`; Ledger Section 5; `tests/test_manifest_integrity.py`. |
 | Download vs conversion failure recovery | **Implemented** | Distinct persistent failure stages and stage-aware retry; raw downloads are retained if conversion fails. | `src/dataminer.py`; Ledger Section 5; `tests/test_download_reliability.py`. |
-| Asset manifest content-MD5 verification | **Not implemented in current AssetBundle pipeline** | `src/manifests/manifest.py` discards field 2 (`_old_hash`) and retains field 3 as the pool URL token. `src/asset_bundle.py` uses that token for the CDN URL; `RobustDownloader` checks expected size only, not the full content MD5. | Current JP manifest semantics and the independent reference downloader's size+MD5 validation are documented in `RESEARCH_NOTES.md` Section 6. Keep CDN pool token and content MD5 separate; do not report the pool token as the byte-level content hash. |
+| Asset manifest content-MD5 verification | **Implemented on PR #33 branch; CI pending** | Field 2 is retained as `AssetBundle.content_md5`; field 3 remains the CDN pool URL token in `AssetBundle.hash`. Downloads verify both size and MD5, and normal Skip rechecks cached bytes before reuse. Skip Any remains an explicit integrity bypass for existing non-empty files. | `src/manifests/manifest.py`, `src/asset_bundle.py`, `src/abc/abstract_manifest_file.py`, `src/downloader.py`; `tests/test_manifest_integrity.py`. Keep the pool token and byte-level digest distinct. |
 | Built-in Quick Target Presets | **Implemented; workflow acceptance still needs manual review** | Presets validate against live manifest matches and preview exact targets before confirmation. | `src/preset_resolver.py`, `src/cli.py`, `src/gui.py`; Ledger Section 18; PR #26. |
 | Delta Update | **Implemented; real-world completeness remains bounded** | Compares manifest identity/hash/size changes and curated Master DB row changes; scope filters, pending queues, translation delta export, review/confirmation. | `src/delta_update.py`; Ledger Section 18; PR #26. Respect the per-table row cap and baseline caveats. |
 | User-saved download/Delta recipes | **Implemented** | Saves and replays bounded download filter options or Delta scope/media choices. | `src/preset_store.py`; `tests/test_preset_store.py`; Ledger Section 18. |
@@ -38,7 +38,7 @@
 - This is evidence for the `0003` V3 reader path, but the exact current 10071800 binary was not acquired here and the inspected code does not mention `0004`.
 - The inspected LibConeshell V2/V3 code has VFS decryption paths but no VFS writer. Coneshell V4 code is request/response protocol code, not a demonstrated V4 CDB reader/writer.
 - PCRCalculator is under a custom noncommercial/source-sharing license and is a research reference only; do not copy its source into Kyouka without a separate license review.
-- Current CDB files could not be downloaded from this runtime due CDN DNS failure. No current CDB has been parsed. Kyouka currently discards the manifest's full MD5 in `src/manifests/manifest.py`; the downloader verifies size only. Verify CDB MD5 independently before treating a sample as exact. The supplied deobfuscated `master(2).db` has no TruthVersion marker in its SQLite pragmas, so exact version matching is unverified.
+- Current CDB files could not be downloaded from this runtime due CDN DNS failure. No current CDB has been parsed. The AssetBundle download path now has a separate full-MD5 verification implementation on PR #33; this does not decrypt or validate CDB structure. The supplied deobfuscated `master(2).db` has no TruthVersion marker in its SQLite pragmas, so exact version matching is unverified.
 
 The independent `Coneshell_call` utility is extraction-only; its imported `Pack` pointer does not implement a CDB writer. Generic CDB read/edit/rebuild is not implemented in Kyouka. See `RESEARCH_NOTES.md` Sections 6–7 and `ROADMAP.md` Priority 0.
 
