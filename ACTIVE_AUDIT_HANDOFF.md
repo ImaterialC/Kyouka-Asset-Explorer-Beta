@@ -106,30 +106,79 @@ The branch was rebased as a two-parent merge on corrected PR #39 head `de3d3c808
 - Validation: initial exact head `b7671c9f6bd90fe9f20b71678f89b932a2a01ee3` failed two new tests because those tests called a fixture helper from another test class. This was a test-fixture defect, not a product-code failure. It was corrected in `a4869d67556bde16102a1068dda46eb6ddd7a50f` by writing the two JSON fixtures locally.
 - Exact-head run [#46931069227](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46931069227): Ubuntu and Windows both passed (Python 3.12, UnityPy import, compileall, GUI import, and all unit tests).
 
+### PR #43 — GUI control-event queue reliability
+
+- PR: https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/43
+- Branch: `fix/gui-control-event-queue`
+- Exact head: `565c6ff38221ae965ddd512c5f6d13c66c86385f`; base `main`; Draft/open/unmerged.
+- Confirmed issues: the bounded activity queue could evict `done`/`error`/`version` control messages; a callback exception could prevent the next Tk poll from being scheduled.
+- Fix: separate reliable control events into `queue.SimpleQueue`, keep bounded activity/log/progress events lossy, drain control last so completion/error state wins, isolate event exceptions, and reschedule polling in `finally`.
+- Tests: saturated activity queue cannot evict completion, completion overrides stale progress, callback exception does not stop polling.
+- Exact-head CI run [#46931679547](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46931679547) passed Ubuntu and Windows.
+
+### PR #44 — Declared-size streaming guards
+
+- PR: https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/44
+- Branch: `fix/streaming-download-size-guards`
+- Exact head: `b97a88600c4eb70d3183077a6d5cda78cf87d40f`; base `main`; Draft/open/unmerged.
+- Fix: check cumulative bytes before each file write in both the CDN downloader and Master DB updater; reject a chunk before writing if it would exceed a positive manifest/remote-declared size. Keep final exact-size checks, hash checks, atomic replacement, and temp cleanup.
+- Tests: CDN and DB responses that exceed declared size are stopped before the over-limit chunk is written; prior destinations and temporary-file cleanup are checked.
+- Exact-head CI run [#46932106572](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46932106572) passed Ubuntu and Windows.
+- Residual: no absolute cap is enforced when there is no positive trusted size. A configurable per-kind hard limit remains a policy choice; do not invent one without reviewing legitimate large Unity bundles and Master DB sizes.
+
+### PR #45 — Spine default-base cache scope
+
+- PR: https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/45
+- Branch: `fix/spine-base-cache-scope`
+- Exact head: `94c0f637e3f7bc833d7cef969176cde4534d9405`; base `main`; Draft/open/unmerged.
+- Fix: move default-base buffer and animation counters from class-level storage to instance slots, preventing a new `Cysp2Skel` output-directory instance from inheriting another instance's bytes/counters. Keep unit metadata class cache as-is; its DB invalidation contract remains separate.
+- Test: distinct output-directory instances get distinct default-base bytes and counters; repeat use within an instance rewinds/reuses its cached buffer.
+- Exact-head CI run [#46932345796](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46932345796) passed Ubuntu and Windows.
+- Residual: files changed inside the same output directory are not automatically revalidated while the same `Cysp2Skel` instance remains alive. Real Spine sample/extraction acceptance remains required.
+
+### PR #46 — Reject truncated positive Story argument lengths
+
+- PR: https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/46
+- Branch: `fix/story-parser-truncated-arguments`
+- Current exact head: `5502b9e06d780637f3e777718c129d02d5ef920b`; base `main`; Draft/open/unmerged.
+- Fix: preserve non-positive terminator behavior, but raise contextual `ValueError` when a positive command argument length exceeds the remaining buffer. This routes corrupt Story data through the existing `.raw` preservation/error path instead of allowing apparently successful partial JSON.
+- Tests: truncated positive PRINT argument raises from raw and high-level deserialization; valid argument plus zero-length terminator remains accepted. Existing test now asserts the malformed `00 06 00 00 00 FF` payload is rejected.
+- Previous failures were fixture mistakes: the first regression update over-escaped byte and regex literals, causing it to send ASCII `\\x00` instead of actual NUL bytes. Current head corrects both. Do not revert the intended strict malformed-length behavior.
+- Exact-head run [#46932910171](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46932910171): Ubuntu passed; Windows was still running when this handoff was updated. Do not call PR #46 validated until Windows passes.
+- Evidence boundary: only impossible positive lengths are covered; command layouts, speaker/TAG semantics, and real game Story binary compatibility remain unverified.
+
+### PR #47 — Unity image-format path validation
+
+- PR: https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/47
+- Branch: `fix/image-format-path-validation`
+- Exact head: `5b7c63dcc64d72b6ace6f6af9d7e8a14c1c48fa7`; base `main`; Draft/open/unmerged.
+- Confirmed issue: GUI had an allowlist, but CLI/config/API paths only added a leading dot. `BundleFile.name/path` appended the extension directly, so malformed values such as `.png/../../../outside` could add path components.
+- Fix: shared `normalize_image_format()` accepts only `.png`, `.webp`, and `.jpg`; used at config load/save, CLI, GUI Settings, and final `BundleFile.extention` boundary. Invalid legacy config falls back only that field to PNG, preserving other settings; save/direct invalid use fails closed.
+- Tests: malformed config preserves other settings, save rejects invalid format before write, supported/case-normalized values accepted and traversal/unsupported suffixes rejected.
+- Exact-head CI run [#46932779184](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46932779184) passed Ubuntu and Windows.
+- Manual UI/CLI conversion using PNG/WebP/JPG remains required.
+
 ### Ordering and merge policy
 
-- PR #39 and #40 remain a stacked pair; PR #41 and #42 are separate PRs based on main.
-- Keep each PR focused. Do not merge automatically because CI passes; manual Windows GUI acceptance is still required for #39/#40.
+- PR #39 and #40 remain a stacked pair; PR #41–#47 are separate PRs based on `main`.
+- All nine PRs #39–#47 are still Draft/open/unmerged at the latest verified status. Do not merge automatically because CI passes.
+- Manual Windows GUI acceptance is required for #39/#40 and #43; PNG/WebP/JPG manual conversion for #47; real Spine asset acceptance for #45; and real Story sample compatibility for #46.
+- PR #46 is the only current PR in this set with an incomplete exact-head CI result at this handoff: Ubuntu passed; Windows still running.
 - No application version bump is appropriate for these unreleased bug fixes, and no PR in this audit has been merged by this work.
 
-## 6. Other verified findings to schedule after #39/#40
+## 6. Remaining verified and unverified backlog
 
-These are separate backlog items; they are not fixed merely by merging the current stack.
+The following issues are not fixed merely by merging PR #39–#47.
 
-| Priority | Finding | Evidence / next action |
+| Priority | Finding | Current status / next action |
 |---|---|---|
-| High | Preset CDN root can be lost on save/load | `_save_current_preset()` writes `cdn_path_filter`; `preset_store._normalize_preset()` currently does not retain it; `_apply_saved_preset()` defaults missing field to `*`. Add persistence regression tests before changing behavior. |
-| High | AssetBundle retry record loses content MD5 | `AssetBundle.content_md5` is not included by `_failed_record_for_target()` / download failure record and reconstruction in retry. Preserve MD5 separately from the pool hash; add migration-safe tests. |
-| High | Downloader has no streaming byte ceiling | `src/downloader.py::download()` validates expected size only after streaming has already written the response. Add bounded streaming and cleanup tests. Master DB updater also reads until EOF without a hard ceiling. |
-| High | Story parser can return partial commands on malformed/truncated input | `src/story_deserializer.py::deserialize_story_raw()` breaks on invalid lengths without always signalling parse failure. Add binary fixtures for truncation and invalid lengths before deciding strict/fallback behavior. |
-| Medium | UI queue can drop control events | `_queue_ui_event()` drops the oldest event indiscriminately, including `done` / `error`. Separate reliable control events from lossy progress/log events and test a saturated queue. |
-| Medium | UI queue poll can stop after callback failure | `_drain_queue()` catches `queue.Empty`, but callback errors can escape before the next `root.after()` call. Add a robust finally/reschedule strategy and tests. |
-| Medium | Spine default base cache is not reset with Master DB | `Dataminer.reset_database_cache()` resets `_unit_class_data` but not `Cysp2Skel._default_base` and its counters. Add explicit reset API / cache key by output root and tests. |
-| Medium | Delta translation export aborts whole export on one missing table | `export_changed_master_translation_entries()` returns failure immediately if one queued record's table is missing. Decide per-record skip vs fatal consistency with explicit reporting and tests. |
-| Medium | Master DB updater redirect/size trust boundary | Review HTTPS-to-HTTP redirects, host changes, private IPs, and hard size limits; enforce policy before reading bytes. Do not claim SSRF or downgrade exploitability without reproducing actual redirect behavior. |
-| Medium | CSV/TSV formula injection | Review exported user-controlled Japanese/English/context fields for spreadsheet formula prefixes; add a safe, documented export policy and tests. |
+| Medium | Delta translation export aborts when one queued record's table is absent | Still open. `export_changed_master_translation_entries()` returns failure immediately for a missing table. Decide per-record skip vs fatal consistency, add explicit reporting and tests using mixed existing/missing tables. |
+| Medium | Master DB updater redirect/size trust boundary | Partially addressed: PR #44 rejects bytes over a positive declared size. Still review HTTPS-to-HTTP redirects, cross-host redirects, private IPs, DNS rebinding, HEAD/GET metadata disagreement, and no-size responses. Reproduce before claiming SSRF/downgrade exploitability. |
+| Medium | CSV/TSV formula injection | Still open. Review user-controlled Japanese/English/context output fields for spreadsheet formula prefixes; establish and test a safe export policy without corrupting raw JSON exports. |
+| Medium | Same-directory Spine cache file changes | PR #45 fixes cross-instance/output-directory cache reuse. It does not detect replacement of base files inside the same output directory while the same instance stays alive. Decide whether file signatures or explicit invalidation are needed. |
+| Low/Medium | Absolute size cap for unknown-size CDN/DB responses | PR #44 guards declared sizes only. Any hard cap must be type/source-configurable and evidence-based; inspect genuine Unity bundle and Master DB size distributions before selecting values. |
 
-Potential findings that are **not yet confirmed**: AWB multi-subsong overwrite collisions, SerializedFile path-ID collisions in Unity inventory, incorrect local-converter base paths, and SQLite cursor races through legacy raw-cursor consumers. Reproduce against focused fixtures/call-sites before opening fixes.
+Potential findings that are not yet confirmed: AWB multi-subsong overwrite collisions, SerializedFile path-ID collisions in Unity inventory, incorrect local-converter base paths, and SQLite cursor races through legacy raw-cursor consumers. Reproduce against focused fixtures/call-sites before opening fixes.
 
 ## 7. External AI reports to cross-check (hypotheses, not authority)
 
@@ -142,18 +191,15 @@ The prior audit published maintainer comments on PR #39 and #40. Those were issu
 
 ## 8. Exact continuation checklist
 
-1. Fetch the live PR #39 metadata and head SHA. Confirm it still points to `fix/manifest-delta-help-ux`.
-2. Inspect the corrective diff and run:
-   - `python -m unittest tests.test_metadata_asset_links -v` (or the repository's supported unittest invocation if module discovery requires it).
-   - `python -m unittest tests.test_gui_settings_and_presets -v`.
-   - `python -m unittest discover -s tests -v`.
-   - `python -m compileall -q src assets pae_gui.py priconne_asset_extractor.py kyouka_asset_explorer.py`.
-3. Check GitHub Actions for the exact latest PR #39 SHA on Ubuntu and Windows. Read failed job logs; do not infer success from a previous commit.
-4. Update PR #39 description with the new explicit-profile API contract and added tests. Keep Draft until manual GUI acceptance and exact-head CI are complete.
-5. PR #40 was rebased with `on_error=_error` and a forced-failure regression test. Its compare against the updated PR #39 base contains only the reliability audit files, and exact-head Ubuntu/Windows CI passed in run #46929571659. Manual GUI acceptance remains outstanding.
-6. Inspect the stacked PR compare after the base branch advances. Confirm PR #40 contains only its own reliability changes beyond the updated PR #39 base.
-7. Continue with the independent high-priority backlog in Section 5 as separate focused changes/PRs.
-8. Do not merge, release, delete branches, or bump the application version without a new evidence-based gate. No version bump is appropriate for these unreleased bug fixes unless project policy explicitly requires a release commit.
+1. Fetch the live PR #39–#47 metadata and current head SHAs. Do not assume the recorded hashes remain current.
+2. For any PR with incomplete/failed CI, inspect both job status and full unit-test logs before changing code. At this handoff PR #46 head `5502b9e06d780637f3e777718c129d02d5ef920b` has Ubuntu pass / Windows in progress.
+3. PR #39 exact-head CI passed on Ubuntu and Windows; the explicit Delta content-profile contract is covered by API and GUI-handoff tests. Keep Draft pending manual Windows manifest/audio/movie handoff and Delta selection tests.
+4. PR #40 exact-head CI passed on Ubuntu and Windows; verify its base remains PR #39 and its diff remains limited to reliability changes. Manual Windows DB update success/failure after Metadata opened the DB is still required.
+5. PR #41–#45 and #47 each have passing exact-head CI on Ubuntu and Windows, as recorded above. Keep all Draft pending relevant manual acceptance; do not merge merely because checks are green.
+6. PR #46's first run failed because the test fixture was over-escaped. The corrected head is `5502b9e06d780637f3e777718c129d02d5ef920b`; confirm Windows completes successfully, then update the PR body and this handoff with the exact result.
+7. Run actual game-sample acceptance for Story parsing and Spine extraction before claiming those formats are comprehensively validated.
+8. Continue only from the remaining backlog in Section 6. Treat the unconfirmed items as hypotheses until a focused reproduction exists.
+9. Do not merge, release, delete branches, or bump the application version without a new evidence-based gate. No version bump is appropriate for these unreleased fixes.
 
 ## 9. User-facing working languages
 
