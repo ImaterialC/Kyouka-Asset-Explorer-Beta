@@ -23,10 +23,14 @@ def resolve_output_path(base_dir: Path | str, relative_path: Path | str) -> Path
     if not parts:
         raise ValueError("Output path does not identify a file.")
 
-    root = Path(base_dir).expanduser().resolve()
-    candidate = root.joinpath(*parts).resolve()
+    # Keep the caller's original path spelling (notably Windows long vs short
+    # aliases) while validating containment using canonical resolved paths.
+    root = Path(base_dir).expanduser()
+    resolved_root = root.resolve()
+    candidate = root.joinpath(*parts)
+    resolved_candidate = candidate.resolve()
     try:
-        candidate.relative_to(root)
+        resolved_candidate.relative_to(resolved_root)
     except ValueError as exc:
         raise ValueError(
             f"Output path resolves outside the selected output directory: {raw!r}"
