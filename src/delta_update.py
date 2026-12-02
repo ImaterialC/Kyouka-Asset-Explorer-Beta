@@ -377,6 +377,7 @@ def export_changed_master_translation_entries(
     except sqlite3.Error:
         return 0, None
 
+    records = list(records)
     entries: list[dict[str, Any]] = []
     seen_entries: set[str] = set()
     try:
@@ -388,7 +389,7 @@ def export_changed_master_translation_entries(
         }
         for record in records:
             if record.table not in tables:
-                continue
+                return 0, None
             quoted_table = record.table.replace('"', '""')
             info = list(connection.execute(f'PRAGMA table_info("{quoted_table}")'))
             columns = [str(row[1]) for row in info]
@@ -435,7 +436,9 @@ def export_changed_master_translation_entries(
                         break
 
             if row is None:
-                continue
+                # Keep this source row pending rather than acknowledging a changed
+                # record that could not be resolved in the current Master DB snapshot.
+                return 0, None
             values = {
                 name: row[index]
                 for index, name in enumerate(columns)
@@ -467,7 +470,7 @@ def export_changed_master_translation_entries(
                     continue
                 seen_entries.add(entry["entry_id"])
                 entries.append(entry)
-    except sqlite3.Error:
+    except (sqlite3.Error, TypeError, ValueError):
         return 0, None
     finally:
         connection.close()
@@ -476,12 +479,16 @@ def export_changed_master_translation_entries(
     existing_entries: list[dict[str, Any]] = []
     try:
         existing_data = json.loads(output_path.read_text(encoding="utf-8"))
-        if isinstance(existing_data, Mapping) and isinstance(existing_data.get("entries"), list):
-            existing_entries = [
-                item for item in existing_data["entries"] if isinstance(item, dict)
-            ]
-    except (OSError, json.JSONDecodeError):
+        if not isinstance(existing_data, Mapping) or not isinstance(existing_data.get("entries"), list):
+            return 0, None
+        existing_entries = [
+            item for item in existing_data["entries"] if isinstance(item, dict)
+        ]
+    except FileNotFoundError:
         existing_entries = []
+    except (OSError, json.JSONDecodeError):
+        # Do not overwrite an unreadable/corrupt previous translation export.
+        return 0, None
     merged: dict[str, dict[str, Any]] = {
         str(item.get("entry_id", "")): item
         for item in existing_entries
@@ -858,15 +865,6 @@ def prepare_delta_plan(
                         "evidence": merged_evidence,
                     }
                 )
-
-        previous_meta = old_master.get("__snapshot_meta__", {})
-        current_meta = current_master.get("__snapshot_meta__", {})
-        truncated_tables = sorted(set(
-            str(name)
-            for meta in (previous_meta, current_meta)
-            if isinstance(meta, Mapping)
-            for name in meta.get("truncated_tables", ())
-        ))
 
         pending_targets = sorted(
             pending.values(),
