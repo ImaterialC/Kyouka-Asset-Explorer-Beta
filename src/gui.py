@@ -3455,7 +3455,7 @@ class KyoukaAssetExplorerApp:
                         count = write_translation_entries_table(
                             _checked_entries(),
                             stream,
-                            delimiter="\\t" if output_format == ".tsv" else ",",
+                            delimiter="\t if output_format == ".tsv" else ",",
                         )
                 else:
                     with temporary_path.open("w", encoding="utf-8") as stream:
