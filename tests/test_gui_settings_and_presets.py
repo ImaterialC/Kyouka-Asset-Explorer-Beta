@@ -30,7 +30,121 @@ class FakeValue:
         self.value = value
 
 
+class FakeBusyWidget:
+    def __init__(self, widget_class: str, state: str = "normal", children=()) -> None:
+        self.widget_class = widget_class
+        self.current_state = state
+        self.children = list(children)
+        self.exists = True
+        self.readonly = state == "readonly"
+
+    def winfo_children(self):
+        return self.children
+
+    def winfo_class(self):
+        return self.widget_class
+
+    def winfo_exists(self):
+        return self.exists
+
+    def instate(self, states):
+        return all(
+            (self.current_state == "disabled") if state == "disabled"
+            else self.readonly if state == "readonly"
+            else False
+            for state in states
+        )
+
+    def state(self, states=None):
+        if states is None:
+            return (self.current_state,)
+        for state in states:
+            if state == "disabled":
+                self.current_state = "disabled"
+            elif state == "!disabled" and self.current_state == "disabled":
+                self.current_state = "readonly" if self.readonly else "normal"
+            elif state == "readonly":
+                self.readonly = True
+                if self.current_state == "normal":
+                    self.current_state = "readonly"
+
+    def cget(self, key):
+        if key == "state":
+            return self.current_state
+        raise KeyError(key)
+
+    def configure(self, **kwargs):
+        if "state" in kwargs:
+            self.current_state = kwargs["state"]
+
+
 class GuiSettingsAndPresetTests(unittest.TestCase):
+    def test_busy_state_locks_actions_but_preserves_cancel_and_save_log(self) -> None:
+        action = FakeBusyWidget("TButton")
+        clear_log = FakeBusyWidget("TButton")
+        save_log = FakeBusyWidget("TButton")
+        cancel = FakeBusyWidget("TButton", state="disabled")
+        readonly_combo = FakeBusyWidget("TCombobox", state="readonly")
+        classic_entry = FakeBusyWidget("Entry")
+        root = FakeBusyWidget("Tk", children=[
+            action, clear_log, save_log, cancel, readonly_combo, classic_entry
+        ])
+
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app.root = root
+        app.btn_cancel = cancel
+        app.btn_save_log = save_log
+        app._busy_widget_states = []
+
+        KyoukaAssetExplorerApp._set_busy(app, True)
+        self.assertEqual(action.current_state, "disabled")
+        self.assertEqual(clear_log.current_state, "disabled")
+        self.assertEqual(readonly_combo.current_state, "disabled")
+        self.assertEqual(classic_entry.current_state, "disabled")
+        self.assertEqual(save_log.current_state, "normal")
+        self.assertEqual(cancel.current_state, "normal")
+
+        KyoukaAssetExplorerApp._set_busy(app, False)
+        self.assertEqual(action.current_state, "normal")
+        self.assertEqual(clear_log.current_state, "normal")
+        self.assertEqual(readonly_combo.current_state, "readonly")
+        self.assertEqual(classic_entry.current_state, "normal")
+        self.assertEqual(save_log.current_state, "normal")
+        self.assertEqual(cancel.current_state, "disabled")
+
+    def test_background_task_can_switch_to_activity_log_before_start(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app._busy = False
+        app._cancel_event = threading.Event()
+        app.notebook = Mock()
+        app.log_tab = object()
+        app.log_text = Mock()
+        app._set_busy = Mock()
+        app.progress_bar = Mock()
+        app.progress_pct_var = FakeValue("0%")
+        fake_thread = Mock()
+
+        with patch("src.gui.threading.Thread", return_value=fake_thread):
+            KyoukaAssetExplorerApp._run_in_background(
+                app, lambda _callbacks, _cancel: None, show_log=True
+            )
+
+        app.notebook.select.assert_called_once_with(app.log_tab)
+        app.log_text.see.assert_called_once_with("end")
+        fake_thread.start.assert_called_once()
+
+    def test_log_tab_has_a_specific_hover_explanation(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        notebook = Mock()
+        notebook.index.return_value = 0
+        notebook.tabs.return_value = ("log-tab",)
+        notebook.tab.return_value = "Log"
+        tooltip = KyoukaAssetExplorerApp._notebook_tooltip_text(
+            app, notebook, SimpleNamespace(x=2, y=3)
+        )
+        self.assertIn("activity history", tooltip)
+        self.assertIn("automatically", tooltip)
+
     def test_save_settings_persists_and_applies_selected_output_directory(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
@@ -205,7 +319,7 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         self.assertEqual(app.manifest_filter_var.get(), "manual_manifest")
         self.assertEqual(app.bundle_filter_var.get(), "manual_bundle")
         self.assertEqual(app.file_filter_var.get(), "manual_file")
-        self.assertIn("Download Now", app.preset_desc_var.get())
+        self.assertIn("Run Preset", app.preset_desc_var.get())
         self.assertIn(".usm", app.preset_desc_var.get())
         self.assertIn("Hover", app.preset_desc_var.get())
         app.preset_tree.identify_row.return_value = app.preset_tree.selection.return_value[0]
