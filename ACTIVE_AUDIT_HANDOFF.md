@@ -56,7 +56,7 @@
 ### PR #49 — HTTPS redirect policy and declared-size Master DB streaming
 
 - PR: https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/49
-- Branch `fix/master-db-https-redirects`, latest head `6f32318e6c53347ceea9a5b122b615820b3b7f2f`, base `main`; Draft and mergeable at last check. The code change is commit `cd0b3ff498db310cea7ec9b99af2226db04bf8a0`, regression tests are `3cd9efd84e78ce1cbfdc0a58090e252dc8b45776`, and final branch commit `6f32318e` adds only `LEDGER.md) documentation.
+- Branch `fix/master-db-https-redirects`, latest head `6f32318e6c53347ceea9a5b122b615820b3b7f2f`, base `main`; Draft and mergeable at last check. The code change is commit `cd0b3ff498db310cea7ec9b99af2226db04bf8a0`, regression tests are `3cd9efd84e78ce1cbfdc0a58090e252dc8b45776`, and final branch commit `6f32318e` adds only `LEDGER.md` documentation.
 - HTTPS policy: validates direct and redirect URLs as HTTPS with a hostname and no URL userinfo; rejects HTTPS→HTTP downgrade while preserving cross-host HTTPS redirects for signed provider/CDN URLs.
 - Streaming size correction: `download_and_install()` previously wrote all response bytes, then compared the total to Content-Length. It now calculates the cumulative size before each write and aborts if the next chunk would exceed the declared size. Expected size comes from HEAD metadata when present, otherwise GET Content-Length. The existing end-of-stream short-download check remains.
 - Regression test covers both HEAD-declared and GET-only Content-Length. It verifies the original valid local master.db remains byte-for-byte unchanged, and no temporary download or backup file is left after an overrun.
@@ -64,7 +64,7 @@
 - Residual size risk: when neither HEAD nor GET supplies a positive declared size, the stream still has no absolute cap. Do not set an arbitrary cap; first establish a realistic legitimate database size envelope from actual provider snapshots.
 - Residual SSRF: HTTPS downgrade is blocked, but any HTTPS hostname/port is accepted, including loopback/private destinations and hostnames resolving internally. The updater sends only User-Agent (no auth/cookie credentials), so this is conditional blind SSRF/reachability if the selected custom provider or default provider redirect is malicious/compromised. User-selected private custom endpoints may be intentional.
 - Do not add a string hostname/IP blacklist: DNS rebinding can change the address between validation and connection. A complete fix requires per-hop destination validation and connecting to the exact vetted IP while preserving TLS SNI/hostname/certificate validation. See OWASP SSRF guidance: https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html
-- No SSRF destination-pinning change is included in PR #49. Keep Draft until exact-head CI, manual GUI/provider acceptance, and explicit policy for custom private endpoints are addressed. No patch version reserved.
+- No SSRF destination-pinning change is included in PR #49. Keep Draft until the merge candidate is synchronized/retested, manual GUI/provider acceptance is completed, and the policy for custom private endpoints is explicit. No patch version reserved.
 
 ### Patch-version policy
 
