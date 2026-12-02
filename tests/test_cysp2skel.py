@@ -58,5 +58,109 @@ class CyspDefaultBaseCacheTests(unittest.TestCase):
             self.assertEqual(calls, [first, second])
 
 
+
+def _write_cysp(path: Path, animation_count: int, payload: bytes = b"payload") -> None:
+    """Write the minimal header/animation-table layout consumed by Cysp2Skel."""
+    remaining = animation_count
+    encoded = bytearray()
+    while remaining >= 0x80:
+        encoded.append((remaining & 0x7F) | 0x80)
+        remaining >>= 7
+    encoded.append(remaining)
+
+    payload_offset = (animation_count + 1) * 32
+    header = bytes(12) + bytes(encoded)
+    if len(header) > payload_offset:
+        raise ValueError("Test fixture header does not fit before payload.")
+    path.write_bytes(header + bytes(payload_offset - len(header)) + payload)
+
+
+def _make_skeleton_fixture(
+    root: Path, *, base_count: int, common_count: int, unit_count: int
+) -> None:
+    _write_cysp(root / "000000_CHARA_BASE.cysp", 0, b"base")
+    _write_cysp(root / "000000_DEAR.cysp", base_count, b"dear")
+    _write_cysp(root / "01_COMMON_BATTLE.cysp", common_count, b"common")
+    _write_cysp(root / "100101_BATTLE.cysp", unit_count, b"unit")
+
+
+class CyspAnimationCountTests(unittest.TestCase):
+    def test_base_animation_count_accepts_the_one_byte_maximum(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            _write_cysp(root / "000000_CHARA_BASE.cysp", 0, b"base")
+            _write_cysp(root / "000000_DEAR.cysp", 255, b"dear")
+
+            converter = Cysp2Skel(root, object())
+            base = converter._get_base("000000")
+            data = base.read()
+
+            self.assertEqual(
+                data[converter._current_animation_count_index],
+                255,
+            )
+
+    def test_base_animation_count_rejects_256_instead_of_wrapping(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            _write_cysp(root / "000000_CHARA_BASE.cysp", 0, b"base")
+            _write_cysp(root / "000000_DEAR.cysp", 256, b"dear")
+
+            converter = Cysp2Skel(root, object())
+            with self.assertRaisesRegex(ValueError, r"256.*0 through 255"):
+                converter._get_base("000000")
+
+    def test_combined_unit_animation_count_accepts_255(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            _make_skeleton_fixture(
+                root,
+                base_count=200,
+                common_count=30,
+                unit_count=25,
+            )
+            converter = Cysp2Skel(root, object())
+            unit_data = {
+                "100101": {
+                    "motion_type": "1",
+                    "prefab_id": "100101",
+                    "prefab_id_battle": "100101",
+                }
+            }
+
+            with patch.object(Cysp2Skel, "_unit_class_data", unit_data):
+                result = converter.get_skeleton_buffer(100101)
+
+            self.assertIsNotNone(result)
+            assert result is not None
+            data = result.read()
+            self.assertEqual(
+                data[converter._current_animation_count_index],
+                255,
+            )
+
+    def test_combined_unit_animation_count_rejects_256_instead_of_wrapping(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            _make_skeleton_fixture(
+                root,
+                base_count=200,
+                common_count=30,
+                unit_count=26,
+            )
+            converter = Cysp2Skel(root, object())
+            unit_data = {
+                "100101": {
+                    "motion_type": "1",
+                    "prefab_id": "100101",
+                    "prefab_id_battle": "100101",
+                }
+            }
+
+            with patch.object(Cysp2Skel, "_unit_class_data", unit_data):
+                with self.assertRaisesRegex(ValueError, r"256.*0 through 255"):
+                    converter.get_skeleton_buffer(100101)
+
+
 if __name__ == "__main__":
     unittest.main()
