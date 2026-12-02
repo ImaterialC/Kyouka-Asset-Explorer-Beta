@@ -541,6 +541,21 @@ class KyoukaAssetExplorerApp:
             "Clear Log": "Clear the visible Activity Log. This does not change downloads or failure records.",
             "Save Log...": "Save the visible Activity Log to a text file for troubleshooting or sharing.",
             "Cancel": "Request safe cancellation. Active downloads/processes finish or stop at their next safe boundary and temporary partial files are cleaned up.",
+
+            "Close": "Close this information window. No downloaded files or saved settings are changed.",
+            "Project Repository": "Open the Kyouka Asset Explorer source repository, including releases, documentation, issues, and development history.",
+            "Support the Author": "Open the project's support page. This is optional and does not affect application features.",
+            "Robo Ninon Site ↗": "Open the external Robo Ninon Master DB source page to review the database release information.",
+            "Download Metadata (0)": "Download the exact selected CDN resources discovered from the current Master DB search. The number in the label is the current selection count.",
+            "Clear": "Remove the selected entries from the metadata download queue. This does not delete files already downloaded.",
+            "Send to Download Tab (Edit Filters)": "Copy the selected manifest/target into the Download tab so you can review or adjust its filters before downloading.",
+            "Download & Inspect Selected Bundle": "Download the selected exact AssetBundle if needed, then inspect its serialized Unity objects and metadata. This is a one-bundle investigation action.",
+            "Export Evidence Report (JSON)": "Save the current DB/CDN/Unity relationship findings as JSON, including evidence labels and provenance. Candidate matches are not guaranteed semantic links.",
+            "Download Selected CDN Files": "Download only the exact CDN entries selected in this results view. The application revalidates the manifest, path, hash, and size before starting.",
+            "Add Selected to Download Queue": "Add the selected exact CDN entries to the Download tab's metadata queue. You can review the combined selection before downloading.",
+            "Use as Download Target": "Transfer the selected exact CDN entry into the Download tab as a target so you can preview and process it there.",
+            "Copy Local Bundle Path": "Copy the local filesystem path of the selected Unity bundle to the clipboard.",
+            "Browse...": "Open a file/folder picker for the setting shown beside this button. The chosen path is saved only after you press Save Settings.",
             "Apply Filters": "Resolve a built-in shortcut or restore a saved recipe into the filter fields without starting a download. Use this when you want to adjust the selection first.",
             "Download Now": "For a built-in shortcut, verify live manifests, preview exact targets and size, then ask before downloading. For Delta Update, compare CDN/Master DB versions, apply the selected All/Event/Unit scope, export changed Japanese Master DB rows, and confirm the one-click download.",
             "Save Current as Preset...": "Record the current Manifest/AssetBundle/File filters, exclusions, literal mode, content profile, existing-file handling, and per-type conversion options as a reusable user preset.",
@@ -567,6 +582,38 @@ class KyoukaAssetExplorerApp:
             return f"{section}\n{action}"
         return action
 
+
+    def _notebook_tooltip_text(self, notebook: ttk.Notebook, event: Any) -> str:
+        """Explain workspace and nested tabs when the user hovers over a tab label."""
+        try:
+            index = notebook.index(f"@{event.x},{event.y}")
+            tab_id = notebook.tabs()[index]
+            tab_name = str(notebook.tab(tab_id, "text") or "").strip()
+        except (tk.TclError, IndexError, ValueError):
+            return ""
+        descriptions = {
+            "Download": "Main download workspace: select Delta/Quick Presets, edit filters, choose content types and download settings, preview the exact matched files, and start a download.",
+            "Manifests": "Browse the CDN manifest index for the active TruthVersion. Load or refresh manifest lists, inspect individual entries, and send exact targets to Download.",
+            "Converter": "Convert existing .unity3d, .awb, and .usm files from disk without downloading them from the CDN.",
+            "Glossary": "Decode common asset paths, Story IDs, Unit IDs, and project naming conventions. Use this when a filename or identifier is unfamiliar.",
+            "Failed": "Review saved download and conversion failures. Retry routes each task through its failed stage and keeps unresolved work in the list.",
+            "Spine": "Download the CYSP dependencies for a Unit and build its Spine .skel skeleton file.",
+            "Settings": "Configure output folders, external conversion tools, network timeouts, download threads, CPU parsing/conversion processes, and conversion options.",
+            "Metadata": "Search and browse the local Master DB, inspect Unit/skill/Event records, find related CDN/Unity evidence, and export Japanese translation data.",
+            "1. Targets & Filters": "Choose a Quick Target Preset or saved recipe, set manifest/bundle/file filters and exclusions, and select a reviewed target set. Delta Update is the first preset.",
+            "2. Bundle Content": "Choose which Unity object/content categories should be inspected or extracted after a bundle is downloaded. This is different from the pre-download AssetBundle Filter.",
+            "3. Download Options": "Set download behavior, worker counts for this run, and conversion options. Download threads are for network I/O; parse processes use CPU cores and RAM.",
+            "4. Preview": "Review the exact resolved manifest targets, counts, exclusions, and estimated byte size before starting a broad download.",
+        }
+        if tab_name in descriptions:
+            return descriptions[tab_name]
+        lowered = tab_name.casefold()
+        if "cdn filename" in lowered:
+            return "Exact CDN manifest matches for the selected metadata IDs. Select entries to download, queue, or use as a specific Download target."
+        if "unity" in lowered or "object" in lowered:
+            return "Local Unity object search results. Inspect Path IDs, object types, names, script metadata, and Japanese text without assuming a semantic DB link."
+        return f"Open the '{tab_name}' workspace/view. Hover its controls for action-specific instructions."
+
     def _install_control_tooltips(self, container: tk.Misc | None = None) -> None:
         """Attach a tooltip to every interactive control unless a precise one exists."""
         widget_types = (
@@ -578,6 +625,9 @@ class KyoukaAssetExplorerApp:
             ttk.Combobox,
             ttk.Treeview,
             ttk.Scale,
+            ttk.Notebook,
+            ttk.Label,
+            tk.Label,
             tk.Button,
             tk.Checkbutton,
             tk.Radiobutton,
@@ -601,6 +651,17 @@ class KyoukaAssetExplorerApp:
             if getattr(widget, "_kyouka_tooltip_attached", False):
                 continue
             try:
+                if isinstance(widget, ttk.Notebook):
+                    HoverTooltip(
+                        widget,
+                        lambda event, target=widget: self._notebook_tooltip_text(target, event),
+                        delay_ms=180,
+                    )
+                    continue
+                if isinstance(widget, (ttk.Label, tk.Label)):
+                    cursor = str(widget.cget("cursor") or "").casefold()
+                    if cursor not in {"hand2", "hand"}:
+                        continue
                 description = self._tooltip_widget_text(widget)
                 HoverTooltip(widget, lambda _event, value=description: value, delay_ms=180)
             except (tk.TclError, AttributeError):
