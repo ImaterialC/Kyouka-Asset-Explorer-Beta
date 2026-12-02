@@ -183,6 +183,11 @@ class AssetInventory:
                 for row in connection.execute("PRAGMA table_info(unity_objects)")
             }
             if "object_index" not in object_columns:
+                # The schema rebuild must be one SQLite transaction. Without an
+                # explicit transaction, CREATE TABLE statements can persist even
+                # if copying legacy rows fails, leaving stale *_v4 tables that
+                # make the next startup migration fail.
+                connection.execute("BEGIN IMMEDIATE")
                 legacy_objects = connection.execute(
                     "SELECT * FROM unity_objects ORDER BY bundle_id, object_id"
                 ).fetchall()
