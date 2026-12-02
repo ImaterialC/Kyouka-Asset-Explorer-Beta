@@ -351,7 +351,7 @@ The public reference is the mutable URL:
 
 ### What remains unverified
 
-- The current `redive_jp.db` and `.br` bytes were not downloaded or hashed in this research run.
+- The current `redive_jp.db` and `.br` bytes were not downloaded or hashed in this research run. On 2 December 2026, a direct HTTPS retrieval attempt for `redive_jp.db` failed with `URLError: [Errno -3] Temporary failure in name resolution`; the browser's direct binary-link open was also inaccessible. This is an environment DNS/access failure, **not** evidence that the file is missing, invalid, or corrupt. The directory index and JSON version endpoint remain readable.
 - No SQLite header, `PRAGMA user_version`, `application_id`, schema inventory, row counts, or target records from the current mirror have been inspected here.
 - No immutable archive URL or 28 October byte-for-byte snapshot was established.
 - No direct provenance chain from this mirror to the 10071800 CDB resource or the hashed SQL exports has been reproduced.

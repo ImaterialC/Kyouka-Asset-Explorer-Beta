@@ -8,7 +8,7 @@
 
 This document is the detailed engineering reference for AI agents, maintainers, researchers, and developers who want to understand, reuse, extract, clone, or independently reimplement parts of Kyouka Asset Explorer. It records architecture, data relationships, APIs, tests, evidence rules, known behavior, and historical decisions. It is intentionally more detailed than README.md. Document ownership is split: start at AI_INDEX.md; user intent lives in PROJECT_BRIEF.md; concise feature state lives in IMPLEMENTATION_STATUS.md; current research evidence lives in RESEARCH_NOTES.md; and proposed work lives in ROADMAP.md. Do not duplicate those documents here.
 
-### Current engineering snapshot (main 1.0.16 — PR #33/#34 merged; Parser Validation Lab 1.0.17 candidate)
+### Current engineering snapshot (main 1.0.17 — PR #33–#35 merged)
 
 - Previous main application release: **1.0.13**, PR [#27](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/27), merged at `c4a0a9158a4152f59cffc445c138d66642236edb`.
 - Master DB category corpus export is implemented for Homescreen, Unit Skills, Guildhouse chirps, and Monster descriptions; see Section 10 and PR #23.
@@ -17,7 +17,7 @@ This document is the detailed engineering reference for AI agents, maintainers, 
 - Download and conversion are separate stages. Raw files remain on disk when conversion is unavailable or fails.
 - **Merged reliability baseline (PR #24):** bounded in-flight download futures; persistent download/conversion failure records; exact filter/profile retention; per-item two-decimal GUI progress; bounded GUI update/log retention.
 - **Merged in PR #25 (application 1.0.11):** `retry_failed()` routes download failures through the downloader, while conversion failures reuse an existing raw file and run conversion only. A missing or manifest-size-mismatched raw file falls back to CDN recovery using size-verifying `DownloadMode.SKIP`, so `SKIP_ANY` cannot accept stale non-empty data. Manual conversion retry enables the master conversion switch but respects per-type toggles. Failed and unprocessed records remain queued.
-- The current `main` application version is **1.0.16**, released by PR [#33](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/33) (merge commit `f5a63a206e68dc8c079f92c62931d28405a8ea3c`). PR #34 subsequently merged documentation continuity updates at `d1736fbe6f57a44025b6f89aa560383e00662b8d`. The exact PR #33 head and post-merge `main` both passed Windows and Ubuntu CI with 252 tests per platform. The current feature branch targets application 1.0.17 with an initial CLI Parser Validation Lab; its real-file compatibility remains unverified until tested with a supplied game sample.
+- The current `main` application version is **1.0.17**, released by PR [#35](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/35) (merge commit `deeed697ebac86f86a3eb664e3d057f4e1233367`). PR #33 added AssetBundle content-MD5 verification; PR #34 consolidated documentation continuity; PR #35 added the initial read-only Parser Validation Lab. The exact PR #35 head `9c5e56d48f4ab8785d1fa58d2830c075cf66c669` passed Windows and Ubuntu CI with 272 tests per platform. The exact post-merge `main` commit `deeed697ebac86f86a3eb664e3d057f4e1233367` also passed run [46860019039](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46860019039) with 272 tests on Windows and 272 on Ubuntu. Real-file Parser Lab compatibility remains unverified until tested with an actual supplied game sample.
 
 
 ---
@@ -681,6 +681,7 @@ Use this index to find the relevant historical discussion. Open the smallest rel
 | [#32](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/32) | Application 1.0.15: compact splash branding, live CLI/launcher version parity, lazy UnityPy loading and faster startup (merged at `0974431`) |
 | [#33](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/33) | Application 1.0.16: separate AssetBundle content MD5 from the CDN pool token, verify download/cache bytes, and add integrity regression tests; merged at `f5a63a2`; PR-head and post-merge Windows/Ubuntu CI each passed with 252 tests per platform |
 | [#34](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/34) | Documentation-only continuity sync after 1.0.16: consolidate version/document ownership, record the `redive_jp.db` mirror lead, and specify Parser Validation Lab requirements; merged at `d1736fb`; no application version change |
+| [#35](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/35) | Application 1.0.17: initial read-only Parser Validation Lab CLI, manifest integrity gates, bounded UnityPy stages, JSON reports, and 20 regression tests; merged at `deeed69`; exact PR-head and post-merge Windows/Ubuntu CI each passed with 272 tests per platform |
 
 
 
@@ -725,11 +726,11 @@ The current status and exit criteria are maintained in `ROADMAP.md`; the finding
 - Parser Validation Lab has an initial read-only CLI implementation (Section 23); real-file acceptance and optional GUI integration remain open. Generic format-specific editing/repacking is not implemented.
 - The 8-process conversion ceiling remains an application safety cap until representative throughput/memory/UI/cancellation benchmarks justify a change.
 
-### Version 1.0.17 candidate — Parser Validation Lab (feature branch)
+### Version 1.0.17 merged — Parser Validation Lab
 
-- The feature branch changes `src/__init__.py` to 1.0.17 and updates the README header; this is a candidate until PR/CI/merge completes.
-- The live `main` remains 1.0.16 until an accepted 1.0.17 PR is merged.
-- `src/parser_lab.py`, `src/cli.py`, and `tests/test_parser_lab.py` contain the first CLI implementation and synthetic regression suite.
+- PR [#35](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/35) merged application 1.0.17 into `main` at `deeed697ebac86f86a3eb664e3d057f4e1233367`.
+- The exact PR head passed Windows and Ubuntu CI with 272 tests on each platform; post-merge `main` CI is tracked separately.
+- `src/parser_lab.py`, `src/cli.py`, and `tests/test_parser_lab.py` contain the initial CLI implementation and 20 new synthetic regression tests.
 - The lab is read-only. It does not download samples, modify inputs, decrypt CDB, verify signatures, rebuild assets, or establish game acceptance.
 - Real-file evidence for `1236001.unity3d` is still absent from this environment; see `RESEARCH_NOTES.md` for the exact historical stage boundary and `ROADMAP.md` for acceptance tasks.
 
@@ -880,7 +881,7 @@ PR #33 closes the manifest-hash gap described in `RESEARCH_NOTES.md` §6 without
 
 ---
 
-## 23. Parser Validation Lab — initial CLI diagnostic (1.0.17 candidate)
+## 23. Parser Validation Lab — initial CLI diagnostic (1.0.17 merged)
 
 ### Purpose and current boundary
 
@@ -934,4 +935,4 @@ A status of `skipped` means the stage was deliberately not applicable (for examp
 
 **No real supplied Unity sample has been successfully opened by this lab in this environment.** In particular, the supplied `1236001.unity3d` remains only at the earlier container/SerializedFile-header evidence boundary. Do not upgrade that finding because synthetic CI tests pass. The next real validation requires the exact sample bytes and recorded SHA-256; see `ROADMAP.md` Priority 0.
 
-The initial implementation is tracked on the `feature/parser-validation-lab` branch and is not a merged `main` capability until its PR and CI are complete.
+The initial implementation was merged by PR #35. Both its exact PR head and the post-merge `main` commit passed Windows and Ubuntu CI with 272 tests per platform; post-merge run [46860019039](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46860019039) is the authoritative `main` result. This is still only synthetic-test validation, not evidence that the real supplied `1236001.unity3d` sample opens or that any CDB is decrypted. Keep the capability status **Partial** until real-file diagnostics are recorded with the sample SHA-256.
