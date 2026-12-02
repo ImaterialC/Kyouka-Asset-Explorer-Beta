@@ -172,6 +172,7 @@ This is a separate implementation gap from CDB decryption. Before using Kyouka t
 ### Implementation follow-up — AssetBundle byte integrity (Kyouka 1.0.16 candidate, PR #33)
 
 The finding above describes the pre-1.0.16 implementation. The current PR #33 candidate now preserves field 2 as `AssetBundle.content_md5` and field 3 as the CDN pool token in `AssetBundle.hash`. The pool token still constructs the download URL; the full MD5 is streamed and checked with the expected size before the raw file is atomically installed. Normal `DownloadMode.SKIP` rechecks cached bytes against both values; `SKIP_ANY` intentionally remains a speed-first bypass. Sound/movie download behavior is unchanged. This code change closes the AssetBundle transport-integrity gap only: it does not parse or rebuild CDB files, prove a CDB writer, or enable generic asset swapping. See `tests/test_manifest_integrity.py` and `LEDGER.md` Section 22. The final PR head and Windows/Ubuntu CI results must be checked before treating this candidate as merged.
+
 ### Interpretation
 
 - The two `.cdb` files are **confirmed current manifest entries** for TruthVersion 10071800. This is stronger than the previous 10071600 historical lead.
