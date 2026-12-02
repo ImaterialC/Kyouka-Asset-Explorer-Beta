@@ -2233,7 +2233,7 @@ class KyoukaAssetExplorerApp:
         self.set_output_dir = tk.StringVar()
         self.set_vgm_path = tk.StringVar()
         self.set_usm_path = tk.StringVar()
-        self.set_workers = tk.IntVar(value=4)
+        self.set_workers = tk.IntVar(value=self.settings.max_workers)
         self.set_convert_workers = tk.IntVar(value=self.settings.max_convert_workers)
         self.set_conn_timeout = tk.IntVar(value=15)
         self.set_read_timeout = tk.IntVar(value=45)
@@ -5140,7 +5140,7 @@ class KyoukaAssetExplorerApp:
                 f"SAVED DELTA RECIPE · {preset['name']} · Restores All/Event/Unit scope and media inclusion. "
                 "Download Now compares the current CDN and Master DB snapshots."
             )
-            self.btn_apply_preset.configure(state="normal")
+            self.btn_apply_preset.configure(state="disabled")
             self.delta_scope_combo.configure(state="readonly")
             self.delta_include_media_check.configure(state="normal")
         elif kind == "custom":
@@ -5816,6 +5816,8 @@ class KyoukaAssetExplorerApp:
                 and not aggregate.cancelled
                 and aggregate.failed_downloads == 0
                 and aggregate.failed_converts == 0
+                and aggregate.content_scan_failures == 0
+                and aggregate.asset_inventory_failures == 0
             ):
                 removed = resolve_delta_targets(plan, selected, successful=True)
                 cb.on_log(
