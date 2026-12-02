@@ -213,7 +213,7 @@ class ManifestDeltaTests(unittest.TestCase):
             payload = json.loads(destination.read_text(encoding="utf-8"))
             self.assertEqual(payload["entries"][0]["source_text"], "更新されたボイス")
 
-    def test_export_succeeds_with_zero_japanese_entries_and_missing_rows_stay_unresolved(self) -> None:
+    def test_export_succeeds_with_zero_japanese_entries_and_skips_deleted_rows(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             database = root / "master.db"
@@ -251,7 +251,7 @@ class ManifestDeltaTests(unittest.TestCase):
             ]
             count, saved = export_changed_master_translation_entries(database, missing, output)
             self.assertEqual(count, 0)
-            self.assertIsNone(saved)
+            self.assertEqual(saved, output)
 
 
     def test_size_change_is_a_delta_even_when_hash_is_unchanged(self) -> None:
