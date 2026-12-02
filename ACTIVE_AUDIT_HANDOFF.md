@@ -5,7 +5,7 @@
 >
 > - `main` is `72837af0b7c8d8d2f160912ac7b8cb29a3a15597`, application version **1.0.22**. PR #39 merged as 1.0.20, PR #40 as 1.0.21, and PR #45 as 1.0.22.
 > - PR #55 branch `fix/lazy-unity-object-metadata` has been synchronized to main with merge commit `e00f04aa7161b9d7e846c3da996cf422f847826d`. It retains lazy-read code/tests and includes current main's Spine cache fix. Fresh exact-head CI is pending. Keep Draft until real large AssetBundle profiling and manual Windows extraction/corrupt-object checks pass.
-> - PR #57 is stacked on PR #55's former head and must be resynchronized onto `e00f04aa7161b9d7e846c3da996cf422f847826d`; retain its Windows path validation and PR #55 lazy-read tests, then rerun CI.
+> - PR #57 (`fix/windows-output-path-safety`) is synchronized onto the latest PR #55 head `5bd2593ecf4b976919cd41c404f7f7b29f07c644`; its new head before this handoff update is `8bb9d9bfd9215e55401064c73a75fc0cd3675aec`. Compare is 19 ahead / 0 behind. The combined tree preserves PR #55 lazy-read changes and adds Windows path-component/fallback-name validation. Exact-head CI must pass both Ubuntu and Windows.
 > - PR #56 is based directly on main at `6631b367dfba2e0aa061e4d3371392e2e7113984`; push and pull_request CI passed Ubuntu/Windows. Keep Draft until a real game CYSP set is extracted and the generated .skel opens in the target viewer/runtime.
 > - Main is 1.0.22. The next merged PR must bump to **1.0.23**; no patch number is reserved while Draft. Recalculate immediately before merge.
 > - PR #49 remains Draft: it blocks HTTPS downgrade and declared-size overruns but still permits redirects to private/loopback HTTPS destinations and lacks an absolute transfer cap when size is undeclared.
@@ -421,3 +421,13 @@ Treat earlier successful runs as evidence only for the exact commit they tested.
 - No PR #39–#54 has been merged by this audit.
 - Before merging any behavior-changing PR: exact-head Ubuntu + Windows CI, required manual Windows acceptance, branch synchronization, ledger consistency, and the next patch-version increment are all required.
 - Do not close or merge another AI's PR as duplicate until its fix is compared against the current candidate and the original issue is demonstrably covered.
+
+## PR #57 stack synchronization — latest state
+
+- Parent PR #55 head: `5bd2593ecf4b976919cd41c404f7f7b29f07c644`.
+- This branch is now synchronized with a two-parent merge commit; previous PR #57 head `5e9c75ad3d66536adb0d73f61d7c18bcec4e67f7` remains an ancestor.
+- Source `src/files/bundle_file.py` preserves lazy `peek_name()` and on-demand payload parsing, and validates Unity fallback filenames when container metadata is absent.
+- New `src/path_safety.py` validates reserved DOS device names, Win32-invalid punctuation/control characters, ADS colons and trailing dot/space components.
+- `tests/test_path_safety.py` retains the PR #55 lazy path check and adds reserved-name, invalid-character, and no-container fallback coverage.
+- Current branch head at handoff edit: `8bb9d9bfd9215e55401064c73a75fc0cd3675aec`. Run exact-head Ubuntu/Windows CI after the handoff update. Manual Windows GUI/CLI path acceptance remains mandatory.
+
