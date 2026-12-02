@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer
 
-**Version 1.0.17** · A Windows/Linux/macOS desktop and command-line toolkit for discovering, downloading, inspecting, extracting, and converting Princess Connect! Re:Dive assets.
+**Version 1.0.18** · A Windows/Linux/macOS desktop and command-line toolkit for discovering, downloading, inspecting, extracting, and converting Princess Connect! Re:Dive assets.
 
 Kyouka connects live CDN manifests, a deobfuscated Master DB, and local Unity AssetBundle inspection in one workflow. Its goal is to make game assets and their source metadata easier to find, understand, archive, translate, and reverse-engineer.
 
@@ -47,6 +47,7 @@ The MD5 argument is the full manifest content digest (field 2), not the CDN pool
 - **Unity inventory:** indexes local bundles, Unity object names, containers, Path IDs, script metadata, and Japanese text fields in a separate SQLite inventory.
 - **DB ↔ Unity evidence:** compares exact Japanese strings and typed IDs with indexed Unity objects, then relates those observations to CDN manifest candidates. The report preserves evidence levels and does not claim semantic ownership from matching numbers alone.
 - **Failure recovery:** stores download and conversion failures as distinct retry tasks, retries each through its correct stage, reuses a validated local raw file for conversion-only retries, preserves the original filter/profile, and keeps unrelated unresolved failures until they are actually fixed or cleared by the user.
+- **Compact GUI:** task progress and TruthVersion stay in a fixed footer; the activity log has its own tab beside Metadata and opens automatically for download, parsing, and conversion tasks. Tooltips replace most inline helper paragraphs, and active tasks lock state-changing controls while keeping Cancel and Save Log available.
 - **Beginner guidance:** hover tooltips explain the main actions and controls throughout the GUI; F1 / Help → Quick Guide provides the longer workflow guide.
 - **Multi-core conversion:** CPU-aware defaults use available process affinity and reserve capacity for the desktop where possible. Conversion/parse processes are separate from download threads and have an application safety ceiling of 8 processes (not an eight-core hardware limit).
 - **Spine builder, glossary, and retry tools:** decodes asset/Unit/Story identifiers, explains common CDN paths, builds .skel files from dependencies, and retries failed downloads and conversions without losing unrelated pending failures.
