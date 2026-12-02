@@ -62,14 +62,18 @@ class ManifestDeltaTests(unittest.TestCase):
         self.assertEqual(result.changed[0].reason, "changed")
 
     def test_changed_master_db_rows_export_exact_japanese_source_cells(self) -> None:
-        from src.delta_update import export_changed_master_translation_entries
-
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             old_db = root / "old.db"
             new_db = root / "new.db"
 
-            def create(path: Path, unit_text: str, event_text: str) -> None:
+            def create(
+                path: Path,
+                unit_text: str,
+                event_text: str,
+                skill_text: str,
+                action_text: str,
+            ) -> None:
                 connection = sqlite3.connect(path)
                 try:
                     connection.execute(
@@ -78,14 +82,26 @@ class ManifestDeltaTests(unittest.TestCase):
                     connection.execute(
                         "CREATE TABLE event_story_detail (story_id INTEGER PRIMARY KEY, title TEXT)"
                     )
+                    connection.execute(
+                        "CREATE TABLE skill_data (skill_id INTEGER PRIMARY KEY, name TEXT, description TEXT)"
+                    )
+                    connection.execute(
+                        "CREATE TABLE skill_action (action_id INTEGER PRIMARY KEY, action_type INTEGER, description TEXT)"
+                    )
                     connection.execute("INSERT INTO unit_data VALUES (100, 1000, ?)", (unit_text,))
                     connection.execute("INSERT INTO event_story_detail VALUES (500, ?)", (event_text,))
+                    connection.execute(
+                        "INSERT INTO skill_data VALUES (800, 'Skill', ?)", (skill_text,)
+                    )
+                    connection.execute(
+                        "INSERT INTO skill_action VALUES (900, 1, ?)", (action_text,)
+                    )
                     connection.commit()
                 finally:
                     connection.close()
 
-            create(old_db, "旧ユニット", "旧イベント")
-            create(new_db, "新しいユニット", "新しいイベント")
+            create(old_db, "旧ユニット", "旧イベント", "旧スキル", "旧アクション")
+            create(new_db, "新しいユニット", "新しいイベント", "新しいスキル", "新しいアクション")
             previous = build_master_record_snapshot(old_db)
             current = build_master_record_snapshot(new_db)
             changed = diff_master_record_snapshots(previous, current)
@@ -94,14 +110,17 @@ class ManifestDeltaTests(unittest.TestCase):
             new_count, output = export_changed_master_translation_entries(
                 new_db, changed, destination
             )
-            self.assertEqual(new_count, 2)
+            self.assertEqual(new_count, 4)
             self.assertEqual(output, destination)
             import json
             payload = json.loads(destination.read_text(encoding="utf-8"))
             texts = {entry["source_text"] for entry in payload["entries"]}
-            self.assertEqual(texts, {"新しいユニット", "新しいイベント"})
-            self.assertEqual(payload["new_entries_this_scan"], 2)
-            self.assertEqual(payload["entry_count"], 2)
+            self.assertEqual(
+                texts,
+                {"新しいユニット", "新しいイベント", "新しいスキル", "新しいアクション"},
+            )
+            self.assertEqual(payload["new_entries_this_scan"], 4)
+            self.assertEqual(payload["entry_count"], 4)
 
             # Re-exporting the same changed rows must not report or write duplicates.
             new_count, _ = export_changed_master_translation_entries(
@@ -110,18 +129,30 @@ class ManifestDeltaTests(unittest.TestCase):
             payload = json.loads(destination.read_text(encoding="utf-8"))
             self.assertEqual(new_count, 0)
             self.assertEqual(payload["new_entries_this_scan"], 0)
-            self.assertEqual(payload["entry_count"], 2)
+            self.assertEqual(payload["entry_count"], 4)
 
             changed_again_db = root / "changed_again.db"
-            create(changed_again_db, "更新されたユニット", "新イベント")
-            next_changes = diff_master_record_snapshots(current, build_master_record_snapshot(changed_again_db))
+            create(
+                changed_again_db,
+                "更新されたユニット",
+                "新イベント",
+                "更新されたスキル",
+                "更新されたアクション",
+            )
+            next_changes = diff_master_record_snapshots(
+                current,
+                build_master_record_snapshot(changed_again_db),
+            )
             updated_count, _ = export_changed_master_translation_entries(
                 changed_again_db, next_changes, destination
             )
             updated_payload = json.loads(destination.read_text(encoding="utf-8"))
-            self.assertEqual(updated_count, 2)
+            self.assertEqual(updated_count, 4)
             updated_texts = {entry["source_text"] for entry in updated_payload["entries"]}
-            self.assertEqual(updated_texts, {"更新されたユニット", "新イベント"})
+            self.assertEqual(
+                updated_texts,
+                {"更新されたユニット", "新イベント", "更新されたスキル", "更新されたアクション"},
+            )
 
     def test_export_succeeds_with_zero_japanese_entries_and_missing_rows_stay_unresolved(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -230,10 +261,19 @@ class MasterDatabaseDeltaTests(unittest.TestCase):
                 connection.close()
 
             snapshot = build_master_record_snapshot(path)
-            self.assertNotIn("skill_data", snapshot)
-            self.assertNotIn("skill_action", snapshot)
-            self.assertNotIn("event_navi_comment", snapshot)
-            self.assertEqual(diff_master_record_snapshots({}, snapshot), [])
+            self.assertIn("skill_data", snapshot)
+            self.assertIn("skill_action", snapshot)
+            self.assertIn("event_navi_comment", snapshot)
+            changed = diff_master_record_snapshots({}, snapshot)
+            result = classify_manifest_targets(
+                [
+                    target("skill_800.unity3d"),
+                    target("action_900.unity3d"),
+                    target("event_comment_700.unity3d"),
+                ],
+                changed,
+            )
+            self.assertTrue(all(not item.tags for item in result))
 
     def test_changed_record_ids_tag_only_exact_numeric_candidates(self) -> None:
         records = [
