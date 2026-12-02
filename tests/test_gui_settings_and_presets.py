@@ -109,10 +109,10 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         app.stage_var = FakeValue("downloading")
 
         app._queue_ui_event("stage", "stale progress state")
-        app._queue_ui_event("done", (None, "result"))
+        app._queue_ui_event("done", (lambda _result: app.stage_var.set("Complete"), "result"))
         app._drain_queue()
 
-        self.assertEqual(app.stage_var.get(), "stale progress state")
+        self.assertEqual(app.stage_var.get(), "Complete")
         app._set_busy.assert_called_once_with(False)
         app.root.after.assert_called_once_with(60, app._drain_queue)
 
