@@ -335,10 +335,20 @@ class MasterDatabaseDeltaTests(unittest.TestCase):
             by_name = {item.asset_name: item for item in result}
             self.assertNotIn("unit", by_name["skill_800.unity3d"].tags)
             self.assertNotIn("unit", by_name["action_900.unity3d"].tags)
-            self.assertIn("event", by_name["event_comment_700.unity3d"].tags)
-            self.assertTrue(
-                any("candidate" in evidence for evidence in by_name["event_comment_700.unity3d"].evidence)
+            self.assertNotIn("event", by_name["event_comment_700.unity3d"].tags)
+            self.assertFalse(by_name["event_comment_700.unity3d"].evidence)
+
+            event_story = ChangedMasterRecord(
+                table="event_story_detail",
+                row_key="[500]",
+                identifiers={"story_id": "500"},
             )
+            classified_story = classify_manifest_targets(
+                [target("storydata_500.unity3d")],
+                [event_story],
+            )[0]
+            self.assertIn("event", classified_story.tags)
+            self.assertTrue(any("candidate" in note for note in classified_story.evidence))
 
     def test_changed_record_ids_tag_only_exact_numeric_candidates(self) -> None:
         records = [
