@@ -4173,6 +4173,7 @@ class KyoukaAssetExplorerApp:
                 _task,
                 on_done=_done,
                 on_error=_error,
+                show_log=True,
             )
 
         def _on_link_selection_changed(_event: Any = None) -> None:
