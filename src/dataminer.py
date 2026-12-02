@@ -158,7 +158,7 @@ _FAILED_TASKS_LOCK = threading.RLock()
 
 def _failed_record_identity(
     record: dict[str, Any],
-) -> tuple[str, str, str, str, str, str, str, str, bool, str]:
+) -> tuple[str, str, str, str, str, str, str, str, str, bool, str]:
     """Stable identity includes source, stage, scope, and AssetBundle provenance."""
     target = str(record.get("local_path") or record.get("raw_path") or "")
     return (
@@ -166,6 +166,7 @@ def _failed_record_identity(
         str(record.get("kind", "") or "").casefold(),
         target.replace("\\", "/").casefold(),
         str(record.get("hash", "") or "").casefold(),
+        str(record.get("content_md5", "") or "").casefold(),
         str(record.get("manifest_name", "") or "").casefold(),
         str(record.get("truth_version", "") or ""),
         str(record.get("failure_stage", "download") or "download").casefold(),
