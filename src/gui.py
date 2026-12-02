@@ -5552,7 +5552,7 @@ class KyoukaAssetExplorerApp:
             selected = plan.select(scope, include_media=include_media)
             db_translation_path = None
             db_translation_entries = 0
-            if master_db.is_file() and plan.changed_master_items:
+            if plan.master_snapshot_available and master_db.is_file() and plan.changed_master_items:
                 db_translation_entries, db_translation_path = export_changed_master_translation_entries(
                     master_db,
                     plan.changed_master_items,
@@ -5565,6 +5565,7 @@ class KyoukaAssetExplorerApp:
                 "estimated_bytes": sum(item.size for item in selected),
                 "current_target_count": len(current_targets),
                 "baseline_available": baseline_targets is not None,
+                "master_snapshot_available": plan.master_snapshot_available,
                 "cached_versions": cached_versions,
                 "db_translation_entries": db_translation_entries,
                 "db_translation_path": str(db_translation_path) if db_translation_path else "",
@@ -5595,6 +5596,12 @@ class KyoukaAssetExplorerApp:
                 if plan.master_snapshot_truncated_tables
                 else ""
             )
+            if not totals["master_snapshot_available"]:
+                master_coverage_note += (
+                    "\n\nMaster DB is unavailable or could not be inspected. "
+                    "This run can compare CDN manifests only; no Master DB row delta or "
+                    "Master DB translation export was produced."
+                )
             if plan.baseline_initialized and not totals["baseline_available"]:
                 baseline_note = (
                     "\n\nNo complete previous CDN manifest snapshot was available. "
