@@ -39,29 +39,42 @@ def exclude_files_by_terms(
     return included, excluded_count
 
 
+def cdn_root_from_path(path_value: object) -> str:
+    """Return a recognised original CDN root such as a/ or v/."""
+    as_posix = getattr(path_value, "as_posix", None)
+    candidate = str(as_posix() if callable(as_posix) else path_value or "")
+    candidate = candidate.replace("\\", "/").strip().casefold()
+    while candidate.startswith("./"):
+        candidate = candidate[2:]
+    candidate = candidate.lstrip("/")
+    root = candidate.split("/", 1)[0]
+    return f"{root}/" if root in {"a", "v", "b", "s", "m"} else ""
+
+
 def filter_files_by_cdn_path(files: list[T], path_filter: str = "*") -> list[T]:
-    """Filter manifest entries by their original CDN root path, not local output paths."""
-    prefix = str(path_filter or "*").strip().replace("\\", "/").casefold()
-    if prefix in {"", "*"}:
+    """Filter by one or more original CDN roots, never by local output paths."""
+    raw_filter = str(path_filter or "*").strip().replace("\\", "/").casefold()
+    prefixes: list[str] = []
+    for raw_prefix in re.split(r"[|,;]", raw_filter):
+        prefix = raw_prefix.strip().lstrip("/")
+        if not prefix:
+            continue
+        if prefix == "*":
+            return list(files)
+        if not prefix.endswith("/"):
+            prefix += "/"
+        if prefix not in prefixes:
+            prefixes.append(prefix)
+    if not prefixes:
         return list(files)
-    prefix = prefix.lstrip("/")
-    if not prefix.endswith("/"):
-        prefix += "/"
 
     selected: list[T] = []
     for file in files:
         raw_path = getattr(file, "raw_path", None)
         if raw_path is None:
             raw_path = getattr(file, "_path", None)
-        if raw_path is None:
-            continue
-        as_posix = getattr(raw_path, "as_posix", None)
-        candidate = str(as_posix() if callable(as_posix) else raw_path)
-        candidate = candidate.replace("\\", "/").casefold()
-        while candidate.startswith("./"):
-            candidate = candidate[2:]
-        candidate = candidate.lstrip("/")
-        if candidate.startswith(prefix):
+        root = cdn_root_from_path(raw_path) if raw_path is not None else ""
+        if root and root in prefixes:
             selected.append(file)
     return selected
 

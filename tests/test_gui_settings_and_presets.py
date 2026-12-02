@@ -310,7 +310,7 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
     def test_sending_manifest_to_download_clears_old_preset_selection(self) -> None:
         app = object.__new__(KyoukaAssetExplorerApp)
         app._get_selected_manifests = Mock(
-            return_value=[SimpleNamespace(name="storymanifest")]
+            return_value=[SimpleNamespace(name="storydata_assetmanifest")]
         )
         app.preset_tree = Mock()
         app.preset_tree.selection.return_value = ("0",)
@@ -333,10 +333,11 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         self.assertEqual(app.manifest_filter_var.get(), "^storymanifest$")
         self.assertEqual(app.bundle_filter_var.get(), "")
         self.assertEqual(app.file_filter_var.get(), "")
-        self.assertEqual(app.cdn_path_display_var.get(), "* — All CDN Paths")
+        self.assertEqual(app.cdn_path_display_var.get(), "a/ — Unity AssetBundles")
         self.assertIsNone(app._last_preview)
         self.assertIsNone(app._last_preview_key)
         self.assertIn("Manual CDN manifest", app.preset_desc_var.get())
+        self.assertIn("a/", app.preset_desc_var.get())
         app.notebook.select.assert_called_once_with(app.download_tab)
 
     def test_video_preset_requires_live_verification_before_changing_filters(self) -> None:

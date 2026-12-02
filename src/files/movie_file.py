@@ -26,10 +26,17 @@ class MovieFile(AbstractManifestFile, Extractable):
         *,
         base_dir: Path | None = None,
         local_path: Path | None = None,
+        raw_path: Path | str | None = None,
     ) -> None:
         super().__init__(path, hash_, AssetType.MOVIE, size)
         self._base_dir: Path = base_dir if base_dir is not None else Path(".")
         self._local_override: Path | None = local_path
+        self._raw_path: Path = Path(raw_path) if raw_path is not None else self._path
+
+    @property
+    def raw_path(self) -> str:
+        """Original CDN path before inserting local awb/usm folders."""
+        return self._raw_path.as_posix()
 
     @classmethod
     def from_local(cls, file_path: Path | str) -> "MovieFile":
