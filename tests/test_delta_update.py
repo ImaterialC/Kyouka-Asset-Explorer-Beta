@@ -59,6 +59,74 @@ class ManifestDeltaTests(unittest.TestCase):
 
             self.assertEqual(state_path.read_bytes(), original)
 
+    def test_changed_old_master_key_moves_to_recent_retention_tail(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            old_db = root / "old.db"
+            new_db = root / "new.db"
+
+            def create(path: Path, first_unit_name: str) -> None:
+                connection = sqlite3.connect(path)
+                try:
+                    connection.execute(
+                        "CREATE TABLE unit_data (unit_id INTEGER PRIMARY KEY, prefab_id INTEGER, unit_name TEXT)"
+                    )
+                    connection.execute(
+                        "INSERT INTO unit_data VALUES (100, 1000, ?)",
+                        (first_unit_name,),
+                    )
+                    connection.execute(
+                        "INSERT INTO unit_data VALUES (200, 2000, 'Unchanged')"
+                    )
+                    connection.commit()
+                finally:
+                    connection.close()
+
+            create(old_db, "Old name")
+            create(new_db, "Updated name")
+            old_snapshot = build_master_record_snapshot(old_db)
+            state_path = root / ".kyouka_delta_state.json"
+            state_path.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "truth_version": 100,
+                        "manifest_targets": [],
+                        "master_records": old_snapshot,
+                        "pending_master_records": [],
+                        "recent_master_changes": [
+                            {
+                                "table": "unit_data",
+                                "row_key": "[100]",
+                                "identifiers": {"unit_id": "100", "prefab_id": "1000"},
+                            },
+                            {
+                                "table": "unit_data",
+                                "row_key": "[200]",
+                                "identifiers": {"unit_id": "200", "prefab_id": "2000"},
+                            },
+                        ],
+                        "pending_master_translation_records": [],
+                        "pending_targets": [],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            with patch("src.delta_update.MAX_RECENT_MASTER_CHANGES", 1):
+                prepare_delta_plan(
+                    output_dir=root,
+                    current_truth_version=101,
+                    current_targets=[],
+                    master_db_path=new_db,
+                )
+
+            saved = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertEqual(
+                [item["row_key"] for item in saved["recent_master_changes"]],
+                ["[100]"],
+            )
+
     def test_missing_master_table_does_not_abort_other_translation_exports(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
