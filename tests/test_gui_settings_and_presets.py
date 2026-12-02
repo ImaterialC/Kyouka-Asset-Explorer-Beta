@@ -278,6 +278,47 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         self.assertEqual(app.settings.asset_content_profile, "text_story")
         self.assertTrue(app.settings.skip_unindexed_content_bundles)
 
+    def test_master_db_update_closes_cached_connection_before_replacing_database(self) -> None:
+        from src.dataminer import DatamineCallbacks
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            database_path = root / "master.db"
+            database_path.write_bytes(b"validated database placeholder")
+            events: list[str] = []
+            updater = Mock()
+            updater.source_name = "Test provider"
+            updater.ensure_latest.side_effect = lambda **_kwargs: (
+                events.append("ensure_latest") or database_path
+            )
+            updater.validate_database_file.return_value = SimpleNamespace(
+                valid=True, table_count=50, message="ok"
+            )
+            updater.get_local_metadata.return_value = {"version": "test"}
+            app = object.__new__(KyoukaAssetExplorerApp)
+            app._busy = False
+            app.settings = RuntimeSettings(output_dir=str(root))
+            app._set_master_db_status = Mock()
+            captured = []
+            app._run_in_background = lambda task, **_kwargs: captured.append(task)
+
+            with (
+                patch("src.gui.DatabaseUpdater.for_settings", return_value=updater),
+                patch(
+                    "src.gui.Dataminer.reset_database_cache",
+                    side_effect=lambda: events.append("reset_database_cache"),
+                ),
+            ):
+                KyoukaAssetExplorerApp._start_master_db_update(app)
+
+            self.assertEqual(len(captured), 1)
+            callbacks = DatamineCallbacks(
+                on_log=lambda *_args: None,
+                on_stage=lambda *_args: None,
+            )
+            captured[0](callbacks, threading.Event())
+            self.assertEqual(events, ["reset_database_cache", "ensure_latest"])
+
     def test_master_db_status_reports_bundled_snapshot_when_active_file_is_missing(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
