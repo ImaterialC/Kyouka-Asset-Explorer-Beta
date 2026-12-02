@@ -330,7 +330,7 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
 
         app.preset_tree.selection_remove.assert_called_once_with("0")
         self.assertFalse(app.literal_search_var.get())
-        self.assertEqual(app.manifest_filter_var.get(), "^storymanifest$")
+        self.assertEqual(app.manifest_filter_var.get(), "^storydata_assetmanifest$")
         self.assertEqual(app.bundle_filter_var.get(), "")
         self.assertEqual(app.file_filter_var.get(), "")
         self.assertEqual(app.cdn_path_display_var.get(), "a/ — Unity AssetBundles")
