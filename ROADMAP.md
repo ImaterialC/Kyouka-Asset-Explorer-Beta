@@ -14,20 +14,27 @@ An independent JP tool source, `esterTion/unity-texture-toolkit/redive/Coneshell
 
 Priority 0 may validate a reader and the identity/schema of current Master Data, but **reader success is not asset-swap readiness**. Priority 1 must independently prove a writer and signature-compatible round trip before text replacement is implemented.
 
-### Parser Validation Lab — planned diagnostic harness
+### Parser Validation Lab — initial CLI implementation (partial)
 
-The lab is a separate diagnostic feature, not a new parser or a claim that the supplied real samples already work. It should report the first failed stage and preserve enough provenance for another developer to reproduce the result.
+The first read-only CLI implementation now exists in `src/parser_lab.py` and is exposed through `src/cli.py`. It is a diagnostic harness, not a new format parser or a claim that supplied real samples already work. It reports the first failed/blocked stage and preserves enough provenance for another developer to reproduce the result. Its test fixtures are synthetic; real-file acceptance remains open.
 
 - Record the exact input path/name, byte size, SHA-256, computed MD5, optional manifest expected size/content MD5, application/parser versions, operating system, and UTC test time.
-- Keep stage results distinct: input readable → manifest integrity check → format dispatch → container open/decompression → SerializedFile/VFS open → object enumeration → object/payload read → text decoding/extraction → optional rebuild/round-trip.
-- For Unity AssetBundles, reuse the current UnityPy inspection code where possible; report object counts/types, unreadable objects, parsed TypeTrees, Japanese text-field counts, and the first fatal stage.
+- Current Unity diagnostic stages are: input read/hash → optional manifest integrity check → format dispatch → UnityPy load → SerializedFile inventory → object enumeration → supported object/payload read → UTF-8/Japanese text decoding/extraction. UnityPy performs container/block processing behind its public load API; this lab explicitly does **not** claim separate visibility into every compressed block or low-level decompressor step. VFS/decryption, signatures, rebuild, and game acceptance remain separate future stages.
+- For Unity AssetBundles (`.unity3d`/`.asset`), reuse the current UnityPy and text-inspection helpers; report UnityPy version, SerializedFile count, object counts/types, unreadable objects, unsupported/unparsed game TypeTrees, Japanese text-field counts, and the first failed stage. Image objects are counted but their heavy pixel payloads are not decoded in this text-focused first version.
 - For CDB, distinguish format/header observations from successful VFS decryption, SQLite validation, publisher-signature verification, and writer/repack. The application has no CDB reader/writer today; report unsupported stages explicitly rather than faking a parser result.
-- Emit a compact machine-readable JSON report and a concise human-readable summary. Never modify the input sample. Avoid dumping full game payloads or unbounded text into logs.
-- Synthetic fixtures may verify stage bookkeeping, integrity checks, and failure reporting. A real-file success claim requires the exact input SHA-256 and demonstrated completion of the corresponding real parser stages.
+- Emit a machine-readable JSON report and concise terminal summary, including sample SHA-256, actual MD5, optional expected manifest size/MD5, application and UnityPy versions, UTC time, OS/Python, stage outcomes, and bounded text samples. Defaults are 100,000 Unity objects and 20 text samples; hard caps are 1,000,000 objects and 100 samples. Never modify/download the input sample. The optional JSON report is written atomically to a separate destination; full payloads are never dumped.
+- Synthetic fixtures may verify stage bookkeeping, integrity checks, and failure reporting. The current tests exercise the CLI contract, manifest mismatch short-circuit, UnityPy load/iteration/object failures, TypeTree gaps, invalid UTF-8, image-only skips, scan limits, CDB unsupported status, and atomic report output. A real-file success claim still requires the exact input SHA-256 and demonstrated completion of corresponding parser stages.
 
-The supplied `1236001.unity3d` currently has only container/SerializedFile-header evidence; UnityPy object-level extraction remains unverified. The current CDB binaries have not been acquired in this environment. Do not mark the lab's real-file validation complete until a real sample is available.
+The supplied `1236001.unity3d` currently has only container/SerializedFile-header evidence; UnityPy object-level extraction remains unverified. No copy of that sample was available in the accessible repository/library during this implementation session. Current CDB binaries have not been acquired here and `.cdb`/`.sig` are explicitly unsupported by the lab. Do not mark real-file validation complete until the actual sample is supplied or acquired in a network-capable environment.
 
-### Tasks
+### Remaining Parser Validation Lab tasks
+
+1. Run the lab against the exact supplied `1236001.unity3d` sample when it is made available; compare its recorded byte size/MD5/SHA-256 with `RESEARCH_NOTES.md`, then record the first actual object/payload stage reached.
+2. Add any missing format-specific Unity diagnostics only when a real sample demonstrates the need. Do not infer a block/decompression stage that UnityPy does not expose.
+3. Consider GUI invocation only after the CLI report is accepted; keep it optional and non-destructive.
+4. Do not register a CDB parser until a compatible, licensed reader and exact binary access are available. Preserve the unsupported status meanwhile.
+
+### CDB research tasks
 
 1. Re-resolve the live TruthVersion before each new research snapshot. The current recorded snapshot is `10071800`; it is not a permanent constant.
 2. Acquire only the two exact Master Data CDB entries listed in `RESEARCH_NOTES.md` Section 6:
