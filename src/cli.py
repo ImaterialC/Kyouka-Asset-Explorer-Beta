@@ -117,12 +117,12 @@ PRESETS: list[dict[str, str]] = [
         "desc": "Guildhouse (room) and Home screen (mypage) assets.",
     },
     {
-        "label": "Custom Filters (enter your own regex)",
+        "label": "All CDN Targets (* — clear filters)",
         "manifest_filter": "__CUSTOM__",
         "assetbundle_filter": "",
         "file_filter": "",
         "cdn": "*",
-        "desc": "Enter manifest_filter, assetbundle_filter, and file_filter manually.",
+        "desc": "Desktop UI: clear all target filters and include every CDN root. CLI: enter custom filters manually.",
     },
 ]
 
@@ -354,6 +354,7 @@ def _confirm_and_run(
     file_filter: str,
     except_filter: str = "",
     literal: bool = False,
+    cdn_path_filter: str = "*",
 ) -> None:
     print("\nChecking manifests and counting target files (preview)...")
     preview: DataminePreview = dm.preview_targets(
@@ -362,6 +363,7 @@ def _confirm_and_run(
         file_filter=file_filter,
         except_filter=except_filter,
         literal=literal,
+        cdn_path_filter=cdn_path_filter,
         settings=settings,
     )
 
@@ -412,6 +414,7 @@ def _confirm_and_run(
         file_filter=file_filter,
         except_filter=except_filter,
         literal=literal,
+        cdn_path_filter=cdn_path_filter,
         settings=settings,
         preview=preview,
     )
@@ -420,7 +423,7 @@ def _confirm_and_run(
 
 def _preset_download_menu(dm: Dataminer, settings: RuntimeSettings) -> None:
     print("\n================ SELECT DOWNLOAD TARGET ================")
-    print("Presets are verified against the active TruthVersion; CDN path prefixes are reference labels only.")
+    print("Presets are verified against the active TruthVersion and restricted to their CDN root path.")
     for idx, preset in enumerate(PRESETS, start=1):
         print(f"  [{idx:>2}] [{preset['cdn']:<2}] {preset['label']}")
         print(f"            {preset['desc']}")
@@ -481,6 +484,7 @@ def _preset_download_menu(dm: Dataminer, settings: RuntimeSettings) -> None:
         assetbundle_filter=assetbundle_filter,
         file_filter=file_filter,
         except_filter=except_filter,
+        cdn_path_filter=str(selected.get("cdn", "*") or "*"),
     )
 
 

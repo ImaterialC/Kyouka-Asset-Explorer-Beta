@@ -377,15 +377,16 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         app.bundle_filter_var = FakeValue("should-not-be-joined")
         app.file_filter_var = FakeValue("cutscene_1001")
         app.literal_search_var = FakeValue(False)
+        app.cdn_path_display_var = FakeValue("m/ — Video")
 
         self.assertEqual(
             KyoukaAssetExplorerApp._effective_filters(app),
-            ("movie2manifest", "should-not-be-joined", "cutscene_1001", False),
+            ("movie2manifest", "should-not-be-joined", "cutscene_1001", False, "m/"),
         )
         app.literal_search_var.set(True)
         self.assertEqual(
             KyoukaAssetExplorerApp._effective_filters(app),
-            ("movie2manifest", "should-not-be-joined", "cutscene_1001", True),
+            ("movie2manifest", "should-not-be-joined", "cutscene_1001", True, "m/"),
         )
 
     def test_video_scope_explains_raw_download_vs_mp4_conversion(self) -> None:
@@ -394,6 +395,41 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         self.assertIn("BEFORE download", help_text)
         self.assertIn("UsmToolkit", help_text)
         self.assertIn(".mp4", help_text)
+
+    def test_all_cdn_paths_preset_clears_target_filters_and_bundle_content_limits(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app._busy = False
+        app.cdn_path_display_var = FakeValue("a/ — Unity AssetBundles")
+        app.manifest_filter_var = FakeValue("story")
+        app.bundle_filter_var = FakeValue("storydata")
+        app.file_filter_var = FakeValue("voice_")
+        app.except_filter_var = FakeValue("texture")
+        app.literal_search_var = FakeValue(True)
+        app.asset_content_profile_var = FakeValue("Text and Story")
+        app.skip_unindexed_content_var = FakeValue(True)
+        app._exact_target_requires_all_content = True
+        app._on_asset_content_profile_changed = Mock()
+        app._validate_filters_live = Mock(return_value=True)
+        app._update_download_action_summary = Mock()
+        app._show_download_targets_tab = Mock()
+        app._append_log = Mock()
+        app.preset_desc_var = FakeValue("")
+        app.stage_var = FakeValue("")
+
+        KyoukaAssetExplorerApp._apply_all_target_fallback(app)
+
+        self.assertEqual(KyoukaAssetExplorerApp._cdn_path_filter_value(app), "*")
+        self.assertEqual(app.manifest_filter_var.get(), "")
+        self.assertEqual(app.bundle_filter_var.get(), "")
+        self.assertEqual(app.file_filter_var.get(), "")
+        self.assertEqual(app.except_filter_var.get(), "")
+        self.assertFalse(app.literal_search_var.get())
+        self.assertFalse(app.skip_unindexed_content_var.get())
+        self.assertFalse(app._exact_target_requires_all_content)
+        app._on_asset_content_profile_changed.assert_called_once()
+        app._validate_filters_live.assert_called_once()
+        app._update_download_action_summary.assert_called_once()
+        app._show_download_targets_tab.assert_called_once()
 
     def test_manual_filter_edit_clears_stale_preset_selection(self) -> None:
         app = object.__new__(KyoukaAssetExplorerApp)
@@ -541,7 +577,7 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
     def test_start_preview_switches_to_main_preview_tab_before_running(self) -> None:
         app = object.__new__(KyoukaAssetExplorerApp)
         app._validate_filters_live = Mock(return_value=True)
-        app._effective_filters = Mock(return_value=("assetmanifest", "", "", False))
+        app._effective_filters = Mock(return_value=("assetmanifest", "", "", False, "a/"))
         app.except_filter_var = FakeValue("")
         app._current_preview_key = Mock(return_value=("preview-key",))
         app._settings_for_current_target = Mock(return_value=RuntimeSettings())

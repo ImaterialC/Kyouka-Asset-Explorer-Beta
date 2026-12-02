@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 import unittest
+from types import SimpleNamespace
 
 from src.preset_resolver import (
     PresetResolutionError,
@@ -17,12 +18,23 @@ class Manifest:
         self._files = files
         self.last_filter = None
 
-    def get_files(self, pattern: str = "") -> list[str]:
+    def get_files(self, pattern: str = "") -> list[object]:
         self.last_filter = pattern
         if not pattern:
-            return list(self._files)
-        compiled = re.compile(pattern, re.IGNORECASE)
-        return [name for name in self._files if compiled.search(name)]
+            matches = list(self._files)
+        else:
+            compiled = re.compile(pattern, re.IGNORECASE)
+            matches = [
+                item for item in self._files
+                if compiled.search(str(getattr(item, "name", item)))
+            ]
+        root = {"Manifest": "a/", "SoundManifest": "v/", "MovieManifest": "m/"}.get(
+            type(self).__name__, "a/"
+        )
+        return [
+            item if not isinstance(item, str) else SimpleNamespace(name=item, raw_path=root + item)
+            for item in matches
+        ]
 
 
 class SoundManifest(Manifest):
@@ -57,6 +69,28 @@ class PresetResolverTests(unittest.TestCase):
             result.manifest_filter,
             "^(?:storydata2_assetmanifest)$",
         )
+        self.assertEqual(result.total_targets, 1)
+
+    def test_resolver_restricts_matches_to_the_preset_cdn_root(self) -> None:
+        manifest = Manifest(
+            "storydata2_assetmanifest",
+            ["storydata_story_001.unity3d", "storydata_voice_001.unity3d"],
+        )
+        manifest._files = [
+            SimpleNamespace(name="storydata_story_001.unity3d", raw_path="a/storydata_story_001.unity3d"),
+            SimpleNamespace(name="storydata_voice_001.unity3d", raw_path="v/storydata_voice_001.unity3d"),
+        ]
+        preset = {
+            "label": "Story Assets",
+            "manifest_filter": "story",
+            "assetbundle_filter": "storydata",
+            "file_filter": "",
+            "cdn": "a/",
+        }
+
+        result = resolve_preset_targets(preset, [manifest])
+
+        self.assertEqual(result.target_counts, (1,))
         self.assertEqual(result.total_targets, 1)
 
     def test_sound_preset_filters_audio_filenames_not_bundle_names(self) -> None:
@@ -216,6 +250,19 @@ class PresetResolverTests(unittest.TestCase):
             build_exact_target_filters("storydata2_assetmanifest", "unexpected.json")
         with self.assertRaisesRegex(ValueError, "no filename"):
             build_exact_target_filters("storydata2_assetmanifest", "")
+
+    def test_cdn_path_filter_selects_only_original_manifest_root(self) -> None:
+        from src.files.file_container import filter_files_by_cdn_path
+
+        items = [
+            SimpleNamespace(name="a.unity3d", raw_path="a/a.unity3d"),
+            SimpleNamespace(name="voice.awb", _path=SimpleNamespace(as_posix=lambda: "v/awb/voice.awb")),
+            SimpleNamespace(name="bgm.awb", _path=SimpleNamespace(as_posix=lambda: "b/awb/bgm.awb")),
+            SimpleNamespace(name="local.awb", path="v/awb/local.awb"),
+        ]
+        self.assertEqual([x.name for x in filter_files_by_cdn_path(items, "v/")], ["voice.awb"])
+        self.assertEqual(filter_files_by_cdn_path(items, "*"), items)
+        self.assertEqual(filter_files_by_cdn_path(items, ""), items)
 
     def test_custom_preset_is_not_resolved_automatically(self) -> None:
         with self.assertRaisesRegex(ValueError, "entered manually"):

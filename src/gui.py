@@ -100,7 +100,21 @@ from .glossary import (
 )
 
 # Kyouka-inspired palette: lavender, ice blue, deep navy, and soft gold.
-def describe_filter_scope(manifest_filter: str) -> str:
+def describe_filter_scope(manifest_filter: str) -> str: 
+
+CDN_PATH_CHOICES = (
+    ("a/ — Unity AssetBundles", "a/"),
+    ("v/ — Character Voice", "v/"),
+    ("b/ — Background Music", "b/"),
+    ("s/ — Sound Effects", "s/"),
+    ("m/ — Video", "m/"),
+    ("* — All CDN Paths", "*"),
+)
+CDN_PATH_LABEL_TO_VALUE = {label: value for label, value in CDN_PATH_CHOICES}
+CDN_PATH_VALUE_TO_LABEL = {value: label for label, value in CDN_PATH_CHOICES}
+
+
+
     """Explain how File Filter behaves for the currently selected CDN manifest."""
     selected = (manifest_filter or "").casefold()
     if "movie" in selected:
@@ -1115,7 +1129,7 @@ class KyoukaAssetExplorerApp:
             "TNotebook.Tab",
             background=COLORS["surface_alt"],
             foreground=COLORS["muted"],
-            padding=(9, 4),
+            padding=(7, 3),
             font=base_font,
             borderwidth=0,
         )
@@ -1123,7 +1137,7 @@ class KyoukaAssetExplorerApp:
             "TNotebook.Tab",
             background=[("selected", COLORS["surface"]), ("active", COLORS["surface_alt"])],
             foreground=[("selected", COLORS["accent"]), ("active", COLORS["text"])],
-            padding=[("selected", (12, 6)), ("!selected", (9, 4))],
+            padding=[("selected", (8, 4)), ("!selected", (7, 3))],
             font=[("selected", bold_font), ("!selected", base_font)],
         )
 
@@ -1139,6 +1153,12 @@ class KyoukaAssetExplorerApp:
             "TButton",
             background=[("active", COLORS["border"]), ("disabled", COLORS["border"])],
             foreground=[("disabled", COLORS["muted"])],
+        )
+        style.configure(
+            "Compact.TButton",
+            padding=(7, 2),
+            borderwidth=0,
+            font=("Segoe UI", 8, "bold"),
         )
 
         style.configure(
@@ -1237,7 +1257,7 @@ class KyoukaAssetExplorerApp:
             troughcolor=COLORS["input_bg"],
             background=COLORS["accent"],
             bordercolor=COLORS["border"],
-            thickness=14,
+            thickness=12,
         )
 
     # ------------------------------------------------------------------
@@ -1250,7 +1270,7 @@ class KyoukaAssetExplorerApp:
         self.version_var = tk.StringVar(value="-")
         self.master_db_status_var = tk.StringVar(value="Checking local Master DB state...")
 
-        header = ttk.Frame(self.root, style="Card.TFrame", padding=(14, 8))
+        header = ttk.Frame(self.root, style="Card.TFrame", padding=(12, 5))
         header.grid(row=0, column=0, sticky="ew")
         header.columnconfigure(1, weight=1)
         title_box = ttk.Frame(header, style="Card.TFrame")
@@ -1261,28 +1281,7 @@ class KyoukaAssetExplorerApp:
             text="Explore, download, extract, and convert Princess Connect! Re:Dive assets",
             style="Muted.TLabel",
         ).pack(anchor="w")
-        version_row = ttk.Frame(title_box, style="Card.TFrame")
-        version_row.pack(anchor="w", pady=(4, 0))
-        ttk.Label(version_row, text="TruthVersion:", style="Muted.TLabel").pack(side="left")
-        self.version_info_label = ttk.Label(
-            version_row, textvariable=self.version_var, style="Section.TLabel", cursor="hand2"
-        )
-        self.version_info_label.pack(side="left", padx=(5, 0))
-        self.version_info_label.bind(
-            "<Double-Button-1>",
-            lambda _event: self._start_version_detection(silent_if_cached=False),
-        )
-        HoverTooltip(
-            self.version_info_label,
-            lambda _event: (
-                "TruthVersion identifies the current game data/CDN release used to resolve manifests. "
-                "It is separate from the Kyouka application version shown in the window title. "
-                "The app checks the latest TruthVersion during launch; double-click this value to check again."
-            ),
-            delay_ms=90,
-        )
-
-        right_box = ttk.Frame(header, style="Card.TFrame")
+         right_box = ttk.Frame(header, style="Card.TFrame")
         right_box.grid(row=0, column=2, sticky="e")
         badge_row = ttk.Frame(right_box, style="Card.TFrame")
         badge_row.pack(anchor="e")
@@ -1339,7 +1338,42 @@ class KyoukaAssetExplorerApp:
                 "Click this indicator to open the upstream project."
             ),
             delay_ms=90,
+        ) 
+
+        version_action_row = ttk.Frame(right_box, style="Card.TFrame")
+        version_action_row.pack(anchor="e", pady=(3, 0))
+        ttk.Label(
+            version_action_row, text="TruthVersion:", style="Muted.TLabel"
+        ).pack(side="left")
+        self.version_info_label = ttk.Label(
+            version_action_row, textvariable=self.version_var,
+            style="Section.TLabel", cursor="hand2",
         )
+        self.version_info_label.pack(side="left", padx=(5, 10))
+        self.version_info_label.bind(
+            "<Double-Button-1>",
+            lambda _event: self._start_version_detection(silent_if_cached=False),
+        )
+        HoverTooltip(
+            self.version_info_label,
+            lambda _event: (
+                "TruthVersion identifies the current game data/CDN release used to resolve manifests. "
+                "It is separate from the Kyouka application version shown in the window title. "
+                "The app checks the latest TruthVersion during launch; double-click this value to check again."
+            ),
+            delay_ms=90,
+        )
+        self.btn_open_output_folder = ttk.Button(
+            version_action_row, text="Open Folder", style="Compact.TButton",
+            command=self._open_output_folder,
+        )
+        self.btn_open_output_folder.pack(side="left")
+        HoverTooltip(
+            self.btn_open_output_folder,
+            lambda _event: "Open the selected output folder containing downloaded raw assets and converted files.",
+            delay_ms=90,
+        )
+
 
         workspace = ttk.Frame(self.root)
         workspace.grid(row=1, column=0, sticky="nsew", padx=10, pady=(8, 6))
@@ -1357,7 +1391,7 @@ class KyoukaAssetExplorerApp:
         self._build_tab_metadata()
         self._build_tab_log()
 
-        footer = ttk.Frame(self.root, style="Card.TFrame", padding=(10, 6))
+        footer = ttk.Frame(self.root, style="Card.TFrame", padding=(10, 4))
         footer.grid(row=2, column=0, sticky="ew", padx=10, pady=(0, 8))
         footer.columnconfigure(0, weight=1)
         status_row = ttk.Frame(footer, style="Card.TFrame")
@@ -1372,24 +1406,20 @@ class KyoukaAssetExplorerApp:
             row=0, column=1, sticky="e", padx=(10, 0)
         )
         progress_row = ttk.Frame(footer, style="Card.TFrame")
-        progress_row.grid(row=1, column=0, sticky="ew", pady=(5, 0))
-        progress_row.columnconfigure(1, weight=1)
-        self.btn_open_output_folder = ttk.Button(
-            progress_row, text="Output", command=self._open_output_folder
-        )
-        self.btn_open_output_folder.grid(row=0, column=0, padx=(0, 10))
+        progress_row.grid(row=1, column=0, sticky="ew", pady=(3, 0))
+        progress_row.columnconfigure(0, weight=1)
         self.progress_bar = ttk.Progressbar(progress_row, mode="determinate", maximum=100)
-        self.progress_bar.grid(row=0, column=1, sticky="ew", padx=(0, 8))
+        self.progress_bar.grid(row=0, column=0, sticky="ew", padx=(0, 6))
         self.progress_pct_var = tk.StringVar(value="0.00%")
         ttk.Label(
             progress_row, textvariable=self.progress_pct_var,
-            style="Card.TLabel", width=19, anchor="e",
-        ).grid(row=0, column=2, padx=(0, 8))
+            style="Card.TLabel", width=8, anchor="e",
+        ).grid(row=0, column=1, padx=(0, 6))
         self.btn_cancel = ttk.Button(
             progress_row, text="Cancel", style="Danger.TButton",
             command=self._request_cancel, state="disabled",
         )
-        self.btn_cancel.grid(row=0, column=3)
+        self.btn_cancel.grid(row=0, column=2)
 
 
     def _build_tab_log(self) -> None:
@@ -1456,12 +1486,12 @@ class KyoukaAssetExplorerApp:
     # ------------------------------------------------------------------
     def _build_tab_download(self) -> None:
         """Build a compact download workspace with persistent primary actions."""
-        tab = ttk.Frame(self.notebook, padding=10)
+        tab = ttk.Frame(self.notebook, padding=8)
         self.notebook.add(tab, text="Download")
         self.download_tab = tab
         tab.columnconfigure(0, weight=1)
         tab.rowconfigure(0, weight=1)
-        targets_tab = ttk.Frame(tab, padding=8)
+        targets_tab = ttk.Frame(tab, padding=6)
         targets_tab.grid(row=0, column=0, sticky="nsew")
         self.targets_tab = targets_tab
         preview_tab = ttk.Frame(self.notebook, padding=10)
@@ -1476,7 +1506,7 @@ class KyoukaAssetExplorerApp:
         targets_tab.rowconfigure(0, weight=1)
 
         left = ttk.LabelFrame(
-            targets_tab, text="Quick Target Presets — instant shortcuts", padding=8
+            targets_tab, text="Quick Target Presets — instant shortcuts", padding=6
         )
         left.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
         left.columnconfigure(0, weight=1)
@@ -1488,10 +1518,10 @@ class KyoukaAssetExplorerApp:
             show="headings",
             selectmode="browse",
         )
-        self.preset_tree.heading("cdn", text="CDN Path (reference)")
+        self.preset_tree.heading("cdn", text="CDN Path")
         self.preset_tree.heading("label", text="Target Category")
-        self.preset_tree.column("cdn", width=105, anchor="center", stretch=False)
-        self.preset_tree.column("label", width=285, anchor="w")
+        self.preset_tree.column("cdn", width=66, minwidth=58, anchor="center", stretch=False)
+        self.preset_tree.column("label", width=235, minwidth=155, anchor="w", stretch=True)
         p_scroll = ttk.Scrollbar(
             left, orient="vertical", command=self.preset_tree.yview
         )
@@ -1578,11 +1608,41 @@ class KyoukaAssetExplorerApp:
         self.preset_tree.selection_set("0")
         self._on_preset_selected()
 
-        right = ttk.Frame(targets_tab)
-        right.grid(row=0, column=1, sticky="nsew")
+        right_host = ttk.Frame(targets_tab)
+        right_host.grid(row=0, column=1, sticky="nsew")
+        right_host.columnconfigure(0, weight=1)
+        right_host.rowconfigure(0, weight=1)
+        right_canvas = tk.Canvas(
+            right_host, background=COLORS["bg"], highlightthickness=0, borderwidth=0
+        )
+        right_canvas.grid(row=0, column=0, sticky="nsew")
+        right_scroll = ttk.Scrollbar(
+            right_host, orient="vertical", command=right_canvas.yview
+        )
+        right_canvas.configure(yscrollcommand=right_scroll.set)
+        right = ttk.Frame(right_canvas)
+        right_window = right_canvas.create_window((0, 0), window=right, anchor="nw")
+
+        def _sync_right_filter_scroll(_event: Any = None) -> None:
+            right_canvas.configure(scrollregion=right_canvas.bbox("all"))
+            needs_scroll = right.winfo_reqheight() > right_canvas.winfo_height() + 2
+            if needs_scroll and not right_scroll.winfo_ismapped():
+                right_scroll.grid(row=0, column=1, sticky="ns")
+            elif not needs_scroll and right_scroll.winfo_ismapped():
+                right_scroll.grid_remove()
+
+        def _resize_right_filter_content(event: Any) -> None:
+            right_canvas.itemconfigure(right_window, width=max(1, event.width))
+            right_canvas.after_idle(_sync_right_filter_scroll)
+
+        right.bind("<Configure>", _sync_right_filter_scroll)
+        right_canvas.bind("<Configure>", _resize_right_filter_content)
+        self.download_filter_canvas = right_canvas
+        self.download_filter_scrollbar = right_scroll
+        right_canvas.after_idle(_sync_right_filter_scroll)
         right.columnconfigure(0, weight=1)
 
-        filter_box = ttk.LabelFrame(right, text="Target Filters", padding=8)
+        filter_box = ttk.LabelFrame(right, text="Target Filters", padding=(6, 5))
         filter_box.grid(row=0, column=0, sticky="ew")
         filter_box.columnconfigure(1, weight=1)
 
@@ -1595,7 +1655,7 @@ class KyoukaAssetExplorerApp:
             value=describe_filter_scope(self.manifest_filter_var.get())
         )
         filter_header = ttk.Frame(filter_box, style="Card.TFrame")
-        filter_header.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 3))
+        filter_header.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 1))
         filter_header.columnconfigure(1, weight=1)
         self.regex_check = ttk.Checkbutton(
             filter_header, text="RegEx", variable=self.literal_search_var,
@@ -1613,6 +1673,32 @@ class KyoukaAssetExplorerApp:
                 "Checked by default: Manifest Filter, AssetBundle Filter, and File Filter use regular expressions "
                 "(for example ^story, voice_.*, or a|b). Uncheck RegEx to treat those three fields as literal text. "
                 "Except is always a comma-separated, case-insensitive filename exclusion; it is not regex."
+            ),
+            delay_ms=90,
+        )
+
+        self.cdn_path_display_var = tk.StringVar(
+            value=CDN_PATH_VALUE_TO_LABEL["a/"]
+        )
+        self.cdn_path_combo = ttk.Combobox(
+            filter_box,
+            textvariable=self.cdn_path_display_var,
+            state="readonly",
+            values=tuple(CDN_PATH_LABEL_TO_VALUE),
+        )
+        self.cdn_path_combo.grid(
+            row=1, column=0, columnspan=2, sticky="ew", pady=(1, 3)
+        )
+        self.cdn_path_combo.bind(
+            "<<ComboboxSelected>>",
+            lambda _event: self._on_manual_filter_edit(),
+        )
+        HoverTooltip(
+            self.cdn_path_combo,
+            lambda _event: (
+                "Restrict targets by their original CDN root folder: a/ Unity bundles, v/ character voices, "
+                "b/ background music, s/ sound effects, and m/ videos. The final * option includes every root. "
+                "This filter is applied before download and is separate from the manifest/filename filters."
             ),
             delay_ms=90,
         )
@@ -1639,9 +1725,9 @@ class KyoukaAssetExplorerApp:
         )
         for r_idx, (label, var, attr_name) in enumerate(filter_entries):
             filter_label = ttk.Label(filter_box, text=label, style="Section.TLabel")
-            filter_label.grid(row=r_idx + 1, column=0, sticky="w", pady=3, padx=(0, 8))
+            filter_label.grid(row=r_idx + 2, column=0, sticky="w", pady=2, padx=(0, 8))
             entry = ttk.Entry(filter_box, textvariable=var)
-            entry.grid(row=r_idx + 1, column=1, sticky="ew", pady=3)
+            entry.grid(row=r_idx + 2, column=1, sticky="ew", pady=2)
             setattr(self, attr_name, entry)
             HoverTooltip(filter_label, lambda _event, value=filter_help[label]: value, delay_ms=90)
             HoverTooltip(entry, lambda _event, value=filter_help[label]: value, delay_ms=90)
@@ -1651,9 +1737,9 @@ class KyoukaAssetExplorerApp:
             "write", lambda *_: self._update_filter_scope_hint()
         )
         except_box = ttk.LabelFrame(
-            right, text="Exclude Download Targets", padding=(8, 6)
+            right, text="Exclude Download Targets", padding=(6, 4)
         )
-        except_box.grid(row=1, column=0, sticky="ew", pady=(8, 0))
+        except_box.grid(row=1, column=0, sticky="ew", pady=(4, 0))
         except_box.columnconfigure(1, weight=1)
         ttk.Label(
             except_box,
@@ -1680,9 +1766,9 @@ class KyoukaAssetExplorerApp:
         # Bundle Content filter (inspected after a .unity3d download).
         # --------------------------------------------------------------
         content_box = ttk.LabelFrame(
-            right, text="Filter by Bundle Content", padding=8
+            right, text="Filter by Bundle Content", padding=(6, 4)
         )
-        content_box.grid(row=2, column=0, sticky="ew", pady=(6, 0))
+        content_box.grid(row=2, column=0, sticky="ew", pady=(4, 0))
         content_box.columnconfigure(1, weight=1)
 
         self.asset_content_profile_var = tk.StringVar()
@@ -1727,7 +1813,7 @@ class KyoukaAssetExplorerApp:
             command=self._on_asset_content_profile_changed,
         )
         self.skip_unindexed_content_check.grid(
-            row=1, column=0, columnspan=2, sticky="w", pady=(8, 2)
+            row=1, column=0, columnspan=2, sticky="w", pady=(4, 0)
         )
         HoverTooltip(
             self.skip_unindexed_content_check,
@@ -1742,8 +1828,8 @@ class KyoukaAssetExplorerApp:
         # --------------------------------------------------------------
         # Download Options
         # --------------------------------------------------------------
-        run_box = ttk.LabelFrame(right, text="Download Options", padding=8)
-        run_box.grid(row=3, column=0, sticky="ew", pady=(6, 0))
+        run_box = ttk.LabelFrame(right, text="Download Options", padding=(6, 5))
+        run_box.grid(row=3, column=0, sticky="ew", pady=(4, 0))
         run_box.columnconfigure(1, weight=1)
 
         ttk.Label(
@@ -1832,7 +1918,7 @@ class KyoukaAssetExplorerApp:
         ]
         for index, checkbox in enumerate(self._quick_conv_checks):
             checkbox.grid(
-                row=index // 3, column=index % 3, sticky="w", padx=(0, 14), pady=5
+                row=index // 3, column=index % 3, sticky="w", padx=(0, 10), pady=2)
             )
 
 
@@ -2544,6 +2630,7 @@ class KyoukaAssetExplorerApp:
         file_filter: str,
         literal: bool,
         except_filter: str,
+        cdn_path_filter: str = "*",
     ) -> tuple[Any, ...]:
         return (
             manifest_filter,
@@ -2551,6 +2638,7 @@ class KyoukaAssetExplorerApp:
             file_filter,
             literal,
             except_filter,
+            str(cdn_path_filter or "*").strip().casefold(),
             self.settings.asset_content_profile,
             self.settings.skip_unindexed_content_bundles,
             self._exact_target_requires_all_content,
@@ -5426,6 +5514,11 @@ class KyoukaAssetExplorerApp:
             preset = entries[int(row)]
         except (IndexError, ValueError):
             return ""
+        if preset.get("manifest_filter") == "__CUSTOM__":
+            return (
+                "ALL CDN PATHS (*). Double-click this row to clear CDN Path, Manifest, AssetBundle, "
+                "File, and Except filters. It does not start a download."
+            )
         kind = preset.get("preset_type", "builtin")
         if kind == "delta":
             return (
@@ -5539,6 +5632,13 @@ class KyoukaAssetExplorerApp:
             )
             self.delta_scope_combo.configure(state="disabled")
             self.delta_include_media_check.configure(state="disabled")
+        elif preset.get("manifest_filter") == "__CUSTOM__":
+            self.preset_desc_var.set(
+                "ALL CDN PATHS (*) · Double-click clears every target/name filter and returns to all CDN roots. "
+                "Preview Targets and Start Download remain separate actions."
+            )
+            self.delta_scope_combo.configure(state="disabled")
+            self.delta_include_media_check.configure(state="disabled")
         else:
             self.preset_desc_var.set(
                 f"QUICK SHORTCUT · {preset['label']} · Double-click verifies live matches and applies filters. "
@@ -5578,11 +5678,7 @@ class KyoukaAssetExplorerApp:
             self._apply_saved_preset(preset)
             return
         if preset.get("manifest_filter") == "__CUSTOM__":
-            self.preset_desc_var.set(
-                "Custom Filters selected. Enter Manifest Filter, AssetBundle Filter, "
-                "and File Filter manually; then use Preview Targets."
-            )
-            self._show_download_targets_tab()
+            self._apply_all_target_fallback()
             return
 
 
@@ -5622,6 +5718,7 @@ class KyoukaAssetExplorerApp:
             resolution = payload
             self._applying_preset = True
             try:
+                self._set_cdn_path_filter_value(preset.get("cdn", "*"))
                 self.manifest_filter_var.set(resolution.manifest_filter)
                 self.bundle_filter_var.set(preset["assetbundle_filter"])
                 self.file_filter_var.set(preset["file_filter"])
@@ -5686,6 +5783,7 @@ class KyoukaAssetExplorerApp:
             return
         self._applying_preset = True
         try:
+            self._set_cdn_path_filter_value(preset.get("cdn_path_filter", "*"))
             self.manifest_filter_var.set(str(preset.get("manifest_filter", "") or ""))
             self.bundle_filter_var.set(str(preset.get("assetbundle_filter", "") or ""))
             self.file_filter_var.set(str(preset.get("file_filter", "") or ""))
@@ -5747,6 +5845,7 @@ class KyoukaAssetExplorerApp:
             self.settings.asset_content_profile,
         )
         recipe = {
+            "cdn_path_filter": self._cdn_path_filter_value(),
             "manifest_filter": self.manifest_filter_var.get().strip(),
             "assetbundle_filter": self.bundle_filter_var.get().strip(),
             "file_filter": self.file_filter_var.get().strip(),
@@ -6242,13 +6341,61 @@ class KyoukaAssetExplorerApp:
             "Inspect the listed manifest(s) or choose another preset.",
         )
 
-    def _effective_filters(self) -> tuple[str, str, str, bool]:
-        """Return the three explicitly scoped filters without hidden ID concatenation."""
+    def _cdn_path_filter_value(self) -> str:
+        """Return the canonical CDN root selected in the visible dropdown."""
+        label = self.cdn_path_display_var.get()
+        return CDN_PATH_LABEL_TO_VALUE.get(str(label), "*")
+
+    def _set_cdn_path_filter_value(self, value: str) -> None:
+        """Set the visible dropdown from a canonical CDN root value."""
+        canonical = str(value or "*").strip().casefold()
+        self.cdn_path_display_var.set(
+            CDN_PATH_VALUE_TO_LABEL.get(canonical, CDN_PATH_VALUE_TO_LABEL["*"])
+        )
+
+    def _apply_all_target_fallback(self) -> None:
+        """Make the final * preset a predictable reset to all CDN paths/targets."""
+        if getattr(self, "_busy", False):
+            return
+        self._applying_preset = True
+        try:
+            self._set_cdn_path_filter_value("*")
+            self.manifest_filter_var.set("")
+            self.bundle_filter_var.set("")
+            self.file_filter_var.set("")
+            self.except_filter_var.set("")
+            self.literal_search_var.set(False)
+            self.asset_content_profile_var.set(
+                BundleContentProfile.label(BundleContentProfile.ALL.value)
+            )
+            self.skip_unindexed_content_var.set(False)
+            self._exact_target_requires_all_content = False
+        finally:
+            self._applying_preset = False
+
+        self._on_asset_content_profile_changed()
+        self._last_preview = None
+        self._last_preview_key = None
+        self._validate_filters_live()
+        self._update_download_action_summary()
+        self._show_download_targets_tab()
+        self.preset_desc_var.set(
+            "ALL CDN PATHS (*) · CDN Path is unrestricted and Manifest, AssetBundle, File, and Except are empty. "
+            "Bundle Content is set to All; download/conversion options are unchanged."
+        )
+        self.stage_var.set(
+            "All CDN target filters cleared. Preview the full selection before downloading."
+        )
+        self._append_log("info", "Applied the All CDN Paths (*) fallback; target/name filters were cleared.")
+
+    def _effective_filters(self) -> tuple[str, str, str, bool, str]:
+        """Return explicit filename filters, RegEx mode, and the active CDN root."""
         return (
             self.manifest_filter_var.get().strip(),
             self.bundle_filter_var.get().strip(),
             self.file_filter_var.get().strip(),
             self.literal_search_var.get(),
+            self._cdn_path_filter_value(),
         )
 
 
@@ -6265,7 +6412,7 @@ class KyoukaAssetExplorerApp:
         if not hasattr(self, "action_target_summary_var"):
             return
 
-        manifest, bundle, file_filter, literal = self._effective_filters()
+        manifest, bundle, file_filter, literal, cdn_path = self._effective_filters()
 
         def _brief(value: str, empty_label: str) -> str:
             compact = " ".join(value.split())
@@ -6280,7 +6427,7 @@ class KyoukaAssetExplorerApp:
 
         mode = "literal" if literal else "regex"
         self.action_target_summary_var.set(
-            f"Targets  |  Manifest: {_brief(manifest, 'all')}  |  "
+            f"Targets  |  Path: {cdn_path}  |  Manifest: {_brief(manifest, 'all')}  |  "
             f"Bundle: {_brief(bundle, 'all')}  |  "
             f"File: {_brief(file_filter, 'all')}  |  "
             f"Exclude: {exclusions}  |  {mode}"
@@ -6297,6 +6444,7 @@ class KyoukaAssetExplorerApp:
             file_filter,
             literal,
             self.except_filter_var.get().strip(),
+            cdn_path,
         )
         preview_is_stale = (
             self._last_preview is None or self._last_preview_key != current_key
@@ -6649,9 +6797,11 @@ class KyoukaAssetExplorerApp:
         if not self._validate_filters_live():
             messagebox.showwarning("Invalid Filter", self.filter_status_label.cget("text"))
             return
-        mf, bf, ff, literal = self._effective_filters()
+        mf, bf, ff, literal, cdn_path = self._effective_filters()
         except_filter = self.except_filter_var.get().strip()
-        preview_ui_key = self._current_preview_key(mf, bf, ff, literal, except_filter)
+        preview_ui_key = self._current_preview_key(
+            mf, bf, ff, literal, except_filter, cdn_path
+        )
         preview_settings = self._settings_for_current_target()
 
         self.notebook.select(self.preview_tab)
@@ -6672,6 +6822,7 @@ class KyoukaAssetExplorerApp:
                 file_filter=ff,
                 except_filter=except_filter,
                 literal=literal,
+                cdn_path_filter=cdn_path,
                 settings=preview_settings,
                 callbacks=cb,
                 cancel_event=cancel,
@@ -6758,6 +6909,7 @@ class KyoukaAssetExplorerApp:
                 file_filter=ff,
                 except_filter=except_filter,
                 literal=literal,
+                cdn_path_filter=cdn_path,
                 settings=run_settings,
                 preview=cached_preview,
                 callbacks=cb,
@@ -6969,6 +7121,7 @@ class KyoukaAssetExplorerApp:
 
         self._applying_preset = True
         try:
+            self._set_cdn_path_filter_value("*")
             self.manifest_filter_var.set(filters.manifest_filter)
             self.bundle_filter_var.set(filters.assetbundle_filter)
             self.file_filter_var.set(filters.file_filter)
