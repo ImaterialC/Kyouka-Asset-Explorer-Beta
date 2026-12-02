@@ -29,6 +29,7 @@ Use the read-only Parser Validation Lab to record sample identity, optionally ch
 ```bash
 python kyouka_asset_explorer.py --validate-sample path/to/sample.unity3d
 python kyouka_asset_explorer.py --validate-sample path/to/sample.unity3d --expected-size 123456 --expected-md5 0123456789abcdef0123456789abcdef --report-json reports/sample.json
+python kyouka_asset_explorer.py --validate-sample path/to/sample.unity3d --max-objects 50000 --max-text-samples 10
 ```
 
 The MD5 argument is the full manifest content digest (field 2), not the CDN pool URL token (field 3). The tool records byte size, MD5, SHA-256, application/UnityPy versions, Unity object counts, supported payload-read results, and bounded Japanese text samples. It never modifies or downloads the input sample. CDB and signature-companion files are identified but remain unsupported; no decryption, signature, or rebuild capability is implied. UnityPy's public load path does not expose block decompression as a separate diagnostic stage, so the report states that boundary explicitly.
