@@ -49,6 +49,7 @@ class ParserLabReport:
     inspected_at_utc: str
     operating_system: str
     python_version: str
+    unitypy_version: str = ""
     byte_size: int | None = None
     actual_md5: str = ""
     sha256: str = ""
@@ -195,6 +196,7 @@ def _inspect_unity_bundle(
         )
         return
 
+    report.unitypy_version = str(getattr(unitypy, "__version__", "") or "unknown")
     files = getattr(env, "files", None)
     serialized_count: int | None = None
     try:
@@ -218,6 +220,7 @@ def _inspect_unity_bundle(
 
     object_count = 0
     read_errors: list[str] = []
+    read_failure_count = 0
     iterator_error: str = ""
     scan_truncated = False
     script_unparsed = 0
@@ -226,8 +229,13 @@ def _inspect_unity_bundle(
     text_samples_before = report.japanese_text_field_count
 
     try:
-        objects = iter(env.objects)
-        while object_count < max_objects:
+        try:
+            objects = iter(env.objects)
+        except Exception as exc:
+            objects = None
+            iterator_error = _bounded_error(exc)
+
+        while objects is not None and object_count < max_objects:
             try:
                 obj = next(objects)
             except StopIteration:
@@ -240,10 +248,18 @@ def _inspect_unity_bundle(
             try:
                 object_type = str(_value(_value(obj, "type"), "name", "") or "Unknown")
             except Exception as exc:
-                read_errors.append(f"object #{object_count}: {_bounded_error(exc)}")
+                read_failure_count += 1
+                if len(read_errors) < 50:
+                    read_errors.append(f"object #{object_count}: {_bounded_error(exc)}")
                 continue
 
-            object_types[object_type] = object_types.get(object_type, 0) + 1
+            object_type = object_type[:100] or "Unknown"
+            if object_type in object_types or len(object_types) < 100:
+                object_types[object_type] = object_types.get(object_type, 0) + 1
+            else:
+                object_types["Other / additional types"] = (
+                    object_types.get("Other / additional types", 0) + 1
+                )
             if object_type not in SUPPORTED_OBJECT_TYPES:
                 continue
 
@@ -262,9 +278,11 @@ def _inspect_unity_bundle(
                 else:
                     data = obj.read()
             except Exception as exc:
-                read_errors.append(
-                    f"path_id={path_id} type={object_type}: {_bounded_error(exc)}"
-                )
+                read_failure_count += 1
+                if len(read_errors) < 50:
+                    read_errors.append(
+                        f"path_id={path_id} type={object_type}: {_bounded_error(exc)}"
+                    )
                 continue
 
             object_name = str(_value(data, "m_Name", "") or "")
@@ -323,11 +341,13 @@ def _inspect_unity_bundle(
                     max_samples=max_text_samples,
                 )
             except Exception as exc:
-                read_errors.append(
-                    f"path_id={path_id} type={object_type} TypeTree: {_bounded_error(exc)}"
-                )
+                read_failure_count += 1
+                if len(read_errors) < 50:
+                    read_errors.append(
+                        f"path_id={path_id} type={object_type} TypeTree: {_bounded_error(exc)}"
+                    )
 
-        if not iterator_error and object_count >= max_objects:
+        if objects is not None and not iterator_error and object_count >= max_objects:
             try:
                 next(objects)
                 scan_truncated = True
@@ -342,7 +362,7 @@ def _inspect_unity_bundle(
     report.object_count = object_count
     report.object_scan_truncated = scan_truncated
     report.object_type_counts = dict(sorted(object_types.items()))
-    report.object_read_failures = len(read_errors)
+    report.object_read_failures = read_failure_count
     report.unparsed_script_objects = script_unparsed
     report.text_decode_failures = decode_failures
 
@@ -375,7 +395,7 @@ def _inspect_unity_bundle(
             },
         )
 
-    payload_status: StageStatus = "partial" if read_errors or script_unparsed else "passed"
+    payload_status: StageStatus = "partial" if read_failure_count or script_unparsed else "passed"
     _add_stage(
         report,
         "object_payload_read",
@@ -386,7 +406,7 @@ def _inspect_unity_bundle(
             else "All inspected supported object payloads were readable."
         ),
         metrics={
-            "object_read_failures": len(read_errors),
+            "object_read_failures": read_failure_count,
             "unparsed_script_objects": script_unparsed,
             "object_types_seen": len(object_types),
         },
