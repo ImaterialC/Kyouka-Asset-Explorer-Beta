@@ -161,7 +161,7 @@ class FailedTaskQueueTests(unittest.TestCase):
                 None,
             )
             self.assertEqual(failed_records[0]["content_md5"], expected_md5)
-            self._write_failed_queue(failed_path, failed_records)
+            failed_path.write_text(json.dumps(failed_records), encoding="utf-8")
 
             captured = {}
 
@@ -197,7 +197,7 @@ class FailedTaskQueueTests(unittest.TestCase):
                 "asset_content_profile": "all",
                 "error": "previous extraction failure",
             }
-            self._write_failed_queue(failed_path, [record])
+            failed_path.write_text(json.dumps([record]), encoding="utf-8")
             captured = {}
 
             def fake_pipeline(_self, **kwargs):
