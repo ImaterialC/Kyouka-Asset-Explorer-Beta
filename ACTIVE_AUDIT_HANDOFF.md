@@ -6,9 +6,9 @@
 > - PR #39 merged at `6dbc298acee77b8fc0b3b03d3ca80d512ac05fc4` as version **1.0.20**.
 > - PR #40 merged at `12cc07023ebc8867fabcbff8516402825ede9b0e` as version **1.0.21**. Both were merged sequentially with merge commits; the dependency history is preserved.
 > - The next PR that merges must increment to **1.0.22**. Do not reserve that number on parallel Draft branches; calculate the live next patch again when a PR becomes a final merge candidate.
-> - PR #55 (`fix/lazy-unity-object-metadata`) has been retargeted to `main` at the above SHA. The branch is being synchronized by taking the current main versions of README/LEDGER/handoff and then reapplying its lazy-read code/test documentation; do not assume its merge state until GitHub confirms clean.
-> - PR #55 code/test implementation remains the lazy Unity payload-read change described below. Exact code/test state `97c8c8c` passed Ubuntu and Windows (313 tests each); the synchronized head needs fresh CI. Manual large AssetBundle profiling and Windows extraction checks remain mandatory.
-> - PR #57 (`fix/windows-output-path-safety`) is being synchronized onto PR #55's latest head `a57a4b40f2e11d8fcc9343925dba68730c2763d5`. The combined branch must preserve #55 lazy payload reads and add #57's Windows component/fallback-name validation. Exact-head CI must be rerun after this sync.
+> - PR #55 (`fix/lazy-unity-object-metadata`) is synchronized to `main` `12cc07023ebc8867fabcbff8516402825ede9b0e` at head `a57a4b40f2e11d8fcc9343925dba68730c2763d5`. Push and pull_request CI both passed Ubuntu/Windows (313 tests each; pull_request run #46959884901). Keep Draft until a representative large game AssetBundle is profiled and manual Windows extraction/corruption checks are completed.
+> - PR #55 code/test implementation is the lazy Unity payload-read change described below. Synchronized head `a57a4b40` passed exact-head push and pull_request CI on Ubuntu and Windows (313 tests each). Manual large AssetBundle profiling and Windows extraction checks remain mandatory.
+> - PR #57 (`fix/windows-output-path-safety`) is synchronized onto PR #55 head `a57a4b40f2e11d8fcc9343925dba68730c2763d5`; its new branch head is `17d33eeeb24b426f8f5ffe5d6e7f6499df1ebffa`. The combined tree preserves #55 lazy payload reads and adds Windows component/fallback-name validation. Exact-head push and pull_request CI passed on Ubuntu/Windows (318 tests each; run #46960957570). Keep Draft until manual Windows GUI/CLI path acceptance is completed.
 > - PR #56 remains stacked on PR #45. PR #49 is an independent old-main branch and remains Draft because HTTPS redirects can still reach private/loopback destinations and responses without declared size have no absolute cap.
 > - PR #41–#54 were created from the old main SHA `70476bd7304d1393ac38a40ee9f61de09aba31ac` unless noted; each must be compared/synchronized against current main before being promoted. Do not assume no-conflict solely from old CI.
 > - The two former blocking review comments on PR #39 and #40 were rechecked and answered. Their required code fixes and tests were present before merge.
@@ -22,6 +22,16 @@
 - In particular, `src/files/bundle_file.py` retains PR #55's lazy read implementation and adds only the PR #57 fallback-name validation. `tests/test_path_safety.py` retains the PR #55 lazy container-path assertion and adds all PR #57 Windows filename cases.
 - No application version is bumped on this draft. The next merged PR remains 1.0.22, subject to recalculation immediately before merge.
 - Fresh Ubuntu + Windows CI is mandatory for the synchronized branch. GUI/CLI Windows testing of expected rejections and accepted common CDN/Unity names remains mandatory. Keep Draft until that and manual review are complete.
+
+
+## Latest synchronization and validation state — PR #55 / #57
+
+- Main remains `12cc07023ebc8867fabcbff8516402825ede9b0e` (1.0.21); no further PR has merged.
+- PR #55: base `main` at `12cc07023ebc8867fabcbff8516402825ede9b0e`, head `a57a4b40f2e11d8fcc9343925dba68730c2763d5`. Compare is 16 ahead / 0 behind. Push run #46959865014 and pull_request run #46959884901 passed Ubuntu + Windows, 313 tests per OS. Still Draft pending real large-bundle performance profile and manual Windows extraction checks.
+- PR #57: base PR #55 branch at `a57a4b40f2e11d8fcc9343925dba68730c2763d5`, head `17d33eeeb24b426f8f5ffe5d6e7f6499df1ebffa`. It was synchronized with a two-parent merge commit preserving both PR #57's prior branch history and PR #55's new head. Compare is 16 ahead / 0 behind; GitHub reports mergeable true.
+- PR #57 combined tree uses PR #55's latest README, LEDGER and handoff; retains the lazy-read `BundleFile` implementation; adds PR #57's Windows path-component validator and no-container filename validation; and includes both PR #55 and #57 path safety tests.
+- Exact combined head validation passed: push run #46960942351 and pull_request run [#46960957570](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46960957570), Ubuntu + Windows, 318 tests each. Tests include lazy peek read, corrupted-object skip, Windows reserved names, invalid chars/trailing dot-space, and the no-container safe/unsafe fallback filename cases.
+- PR #57 remains Draft until manual Windows GUI/CLI checks confirm rejection messages and acceptance of representative game CDN/Unity paths. No patch version reserved; next merge increments main to 1.0.22 only after recalculation at promotion time.
 
 
 > **LIVE OVERRIDE — checked 2026-12-03 after PR #39 merge. This section supersedes older status statements below.** Re-query GitHub before any later merge because branch heads and CI can move.
