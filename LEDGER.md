@@ -1149,6 +1149,7 @@ The audit intentionally does not equate “not a direct entry point” with dead
 ### Correction in this candidate
 
 - Validate every relative path component before constructing the output path.
+- Also validate the fallback filename for Unity objects without `container` metadata. That branch preserves its established parent path (including explicit local-input behavior) but no longer bypasses device-name checks for the output leaf.
 - Reject reserved device stems, including COM/LPT 1–9 and the documented superscript ¹/²/³ variants, plus CONIN$/CONOUT$.
 - Reject trailing ASCII spaces/periods and Win32-invalid component characters, including ADS colons.
 - Stop calling `.strip()` on the complete input path: leading/trailing component characters must be validated, not silently removed or rewritten. Whitespace-only input is still rejected as empty.
@@ -1157,6 +1158,7 @@ The audit intentionally does not equate “not a direct entry point” with dead
 ### Regression coverage
 
 - Reserved device names are tested as both leaf and directory components, with extensions and superscript COM/LPT variants.
+- Unity objects without `container` metadata reject a reserved internal output name while a normal fallback name retains its expected path.
 - Invalid characters, control characters, ADS colons, trailing spaces, and trailing periods are rejected.
 - Similar but non-reserved names (`conductor.txt`, `com10.txt`, `lpt0.txt`) and hidden files remain valid.
 - Existing tests continue to cover CDN/Unity path containment, symlink escape where supported, and explicit local-file overrides.
