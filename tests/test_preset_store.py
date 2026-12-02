@@ -42,6 +42,25 @@ class UserPresetStoreTests(unittest.TestCase):
             self.assertFalse(loaded[0]["convert_images"])
             self.assertTrue(loaded[0]["convert_storydata"])
 
+    def test_saved_delta_recipe_preserves_scope_and_media_choice(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "presets.json"
+            saved = save_user_preset(
+                "Events only delta",
+                {
+                    "preset_kind": "delta",
+                    "delta_scope": "event",
+                    "delta_include_media": True,
+                },
+                path,
+            )
+            loaded = load_user_presets(path)
+            self.assertEqual(len(loaded), 1)
+            self.assertEqual(saved["preset_kind"], "delta")
+            self.assertEqual(loaded[0]["preset_kind"], "delta")
+            self.assertEqual(loaded[0]["delta_scope"], "event")
+            self.assertTrue(loaded[0]["delta_include_media"])
+
     def test_duplicate_names_are_rejected_case_insensitively(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "presets.json"
