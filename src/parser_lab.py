@@ -178,7 +178,18 @@ def _inspect_unity_bundle(
     max_objects: int,
     max_text_samples: int,
 ) -> None:
-    unitypy = _get_unitypy()
+    try:
+        unitypy = _get_unitypy()
+    except Exception as exc:
+        _add_stage(
+            report,
+            "unitypy_load",
+            "failed",
+            "UnityPy could not be initialized.",
+            errors=[_bounded_error(exc)],
+        )
+        return
+
     if unitypy is None:
         _add_stage(
             report,
@@ -211,7 +222,12 @@ def _inspect_unity_bundle(
         serialized_inventory_error = _bounded_error(exc)
     report.serialized_file_count = serialized_count
 
-    unity_version = str(getattr(env, "version", "") or "")
+    try:
+        unity_version = str(getattr(env, "version", "") or "")
+    except Exception as exc:
+        unity_version = "unavailable"
+        if not serialized_inventory_error:
+            serialized_inventory_error = f"Unity version metadata: {_bounded_error(exc)}"
     _add_stage(
         report,
         "unitypy_load",
@@ -324,13 +340,30 @@ def _inspect_unity_bundle(
                 continue
 
             successfully_read_payload_objects += 1
-            object_name = str(_value(data, "m_Name", "") or "")
+            try:
+                object_name = str(_value(data, "m_Name", "") or "")
+            except Exception as exc:
+                read_failure_count += 1
+                if len(read_errors) < 50:
+                    read_errors.append(
+                        f"path_id={path_id} type={object_type} name: {_bounded_error(exc)}"
+                    )
+                continue
+
             if object_type == "TextAsset":
-                raw_payload = _value(data, "m_Script", None)
-                if isinstance(raw_payload, (bytes, bytearray, memoryview)):
-                    if raw_payload and decode_text_asset_payload(raw_payload) is None:
-                        decode_failures += 1
-                fields = extract_text_asset_fields(raw_payload)
+                try:
+                    raw_payload = _value(data, "m_Script", None)
+                    if isinstance(raw_payload, (bytes, bytearray, memoryview)):
+                        if raw_payload and decode_text_asset_payload(raw_payload) is None:
+                            decode_failures += 1
+                    fields = extract_text_asset_fields(raw_payload)
+                except Exception as exc:
+                    read_failure_count += 1
+                    if len(read_errors) < 50:
+                        read_errors.append(
+                            f"path_id={path_id} type=TextAsset payload: {_bounded_error(exc)}"
+                        )
+                    continue
                 _append_text_samples(
                     report,
                     path_id=path_id,
