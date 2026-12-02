@@ -6,13 +6,16 @@ import unittest
 from pathlib import Path
 
 from src.delta_update import (
+    ChangedMasterRecord,
     ManifestTarget,
     build_master_record_snapshot,
     classify_manifest_targets,
     diff_manifest_targets,
     diff_master_record_snapshots,
+    export_changed_master_translation_entries,
     prepare_delta_plan,
     resolve_delta_targets,
+    resolve_master_translation_records,
 )
 
 
@@ -108,6 +111,50 @@ class ManifestDeltaTests(unittest.TestCase):
             self.assertEqual(new_count, 0)
             self.assertEqual(payload["new_entries_this_scan"], 0)
             self.assertEqual(payload["entry_count"], 2)
+
+            changed_again_db = root / "changed_again.db"
+            create(changed_again_db, "更新されたユニット", "新イベント")
+            next_changes = diff_master_record_snapshots(current, build_master_record_snapshot(changed_again_db))
+            updated_count, _ = export_changed_master_translation_entries(
+                changed_again_db, next_changes, destination
+            )
+            updated_payload = json.loads(destination.read_text(encoding="utf-8"))
+            self.assertEqual(updated_count, 2)
+            updated_texts = {entry["source_text"] for entry in updated_payload["entries"]}
+            self.assertEqual(updated_texts, {"更新されたユニット", "新イベント"})
+
+    def test_export_succeeds_with_zero_japanese_entries_and_missing_rows_stay_unresolved(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            database = root / "master.db"
+            self._create_database(database)
+            records = [
+                ChangedMasterRecord(
+                    table="unit_data",
+                    row_key="[100]",
+                    identifiers={"unit_id": "100"},
+                ),
+            ]
+            output = root / "translation" / "master_delta.json"
+            count, saved = export_changed_master_translation_entries(database, records, output)
+            self.assertEqual(count, 0)
+            self.assertEqual(saved, output)
+            import json
+            payload = json.loads(output.read_text(encoding="utf-8"))
+            self.assertEqual(payload["entry_count"], 0)
+            self.assertEqual(payload["entries"], [])
+
+            missing = [
+                ChangedMasterRecord(
+                    table="unit_data",
+                    row_key="[999]",
+                    identifiers={"unit_id": "999"},
+                ),
+            ]
+            count, saved = export_changed_master_translation_entries(database, missing, output)
+            self.assertEqual(count, 0)
+            self.assertIsNone(saved)
+
 
     def test_size_change_is_a_delta_even_when_hash_is_unchanged(self) -> None:
         old = [target("entry.unity3d", content_hash="same", size=100)]
@@ -451,6 +498,65 @@ class DeltaQueueTests(unittest.TestCase):
                 )
                 self.assertEqual(second.master_snapshot_truncated_tables, ["unit_data"])
                 self.assertEqual(second.changed_master_records, 0)
+
+    def test_master_translation_rows_remain_pending_until_export_is_confirmed(self) -> None:
+        import json
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            base_db = root / "base.db"
+            changed_db = root / "changed.db"
+            self._create_database(base_db)
+            self._create_database(changed_db, add_records=True)
+            initial = prepare_delta_plan(
+                output_dir=root,
+                current_truth_version=1000,
+                current_targets=[target("base.unity3d")],
+                master_db_path=base_db,
+            )
+            pending_plan = prepare_delta_plan(
+                output_dir=root,
+                current_truth_version=1010,
+                current_targets=[target("base.unity3d")],
+                master_db_path=changed_db,
+            )
+            self.assertEqual(len(pending_plan.pending_master_translation_items), 2)
+            state_path = pending_plan.state_path
+            saved = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertEqual(len(saved["pending_master_translation_records"]), 2)
+
+            self.assertEqual(
+                resolve_master_translation_records(
+                    pending_plan,
+                    pending_plan.pending_master_translation_items,
+                    successful=False,
+                ),
+                0,
+            )
+            refreshed = prepare_delta_plan(
+                output_dir=root,
+                current_truth_version=1010,
+                current_targets=[target("base.unity3d")],
+                master_db_path=changed_db,
+            )
+            self.assertEqual(len(refreshed.pending_master_translation_items), 2)
+
+            resolved = resolve_master_translation_records(
+                refreshed,
+                refreshed.pending_master_translation_items,
+                successful=True,
+            )
+            self.assertEqual(resolved, 2)
+            after = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertEqual(after["pending_master_translation_records"], [])
+
+            final = prepare_delta_plan(
+                output_dir=root,
+                current_truth_version=1010,
+                current_targets=[target("base.unity3d")],
+                master_db_path=changed_db,
+            )
+            self.assertEqual(final.pending_master_translation_items, [])
 
     def test_failed_download_does_not_clear_pending_delta_targets(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
