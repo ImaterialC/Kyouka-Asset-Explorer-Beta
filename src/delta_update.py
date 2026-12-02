@@ -149,6 +149,7 @@ class DeltaPlan:
     changed_master_records: int = 0
     changed_master_items: list[ChangedMasterRecord] = field(default_factory=list)
     master_snapshot_truncated_tables: list[str] = field(default_factory=list)
+    master_baseline_initialized: bool = False
     pending_targets: list[ManifestTarget] = field(default_factory=list)
     unit_candidate_count: int = 0
     event_candidate_count: int = 0
@@ -667,7 +668,10 @@ def prepare_delta_plan(
         )
         if is_first_baseline and not master_baseline_available and previous_master_db_path:
             old_master = build_master_record_snapshot(previous_master_db_path)
-            master_baseline_available = bool(old_master)
+            master_baseline_available = any(
+                table != "__snapshot_meta__" for table in old_master
+            )
+        master_baseline_initialized = not master_baseline_available
 
         manifest_baseline_available = bool(old_targets)
         manifest_diff = (
@@ -874,6 +878,7 @@ def prepare_delta_plan(
         changed_master_records=len(changed_master),
         changed_master_items=changed_master,
         master_snapshot_truncated_tables=truncated_tables,
+        master_baseline_initialized=master_baseline_initialized,
         pending_targets=pending_targets,
         unit_candidate_count=sum("unit" in item.tags for item in pending_targets),
         event_candidate_count=sum("event" in item.tags for item in pending_targets),
@@ -895,11 +900,16 @@ def resolve_delta_targets(
         state = _load_state(plan.state_path)
         if not state:
             return 0
-        old_pending = [
-            ManifestTarget.from_dict(item)
-            for item in state.get("pending_targets", [])
-            if isinstance(item, Mapping)
-        ]
+        old_pending: list[ManifestTarget] = []
+        for item in state.get("pending_targets", []):
+            if not isinstance(item, Mapping):
+                continue
+            try:
+                target = ManifestTarget.from_dict(item)
+            except (TypeError, ValueError, KeyError):
+                continue
+            if target.manifest_name and target.kind and target.cdn_path:
+                old_pending.append(target)
         remaining = [
             item for item in old_pending
             if _target_state_key(item) not in selected_keys
