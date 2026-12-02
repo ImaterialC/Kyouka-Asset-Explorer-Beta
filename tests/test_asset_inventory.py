@@ -260,6 +260,88 @@ class AssetInventoryTests(unittest.TestCase):
             )
             self.assertEqual(inventory.stats().japanese_text_count, 1)
 
+    def test_v3_inventory_migration_preserves_existing_japanese_text_rows(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "legacy_v3_inventory.sqlite3"
+            connection = sqlite3.connect(path)
+            try:
+                connection.executescript(
+                    """
+                    CREATE TABLE bundles (
+                        bundle_id INTEGER PRIMARY KEY,
+                        truth_version INTEGER NOT NULL DEFAULT 0,
+                        manifest_name TEXT NOT NULL DEFAULT '',
+                        raw_path TEXT NOT NULL,
+                        original_name TEXT NOT NULL,
+                        content_hash TEXT NOT NULL DEFAULT '',
+                        expected_size INTEGER NOT NULL DEFAULT 0,
+                        local_path TEXT NOT NULL,
+                        indexed_at TEXT NOT NULL,
+                        text_scan_version INTEGER NOT NULL DEFAULT 1,
+                        UNIQUE (truth_version, manifest_name, raw_path, content_hash)
+                    );
+                    CREATE TABLE unity_objects (
+                        object_id INTEGER PRIMARY KEY,
+                        bundle_id INTEGER NOT NULL REFERENCES bundles(bundle_id) ON DELETE CASCADE,
+                        path_id INTEGER NOT NULL,
+                        object_type TEXT NOT NULL,
+                        object_name TEXT NOT NULL DEFAULT '',
+                        container TEXT NOT NULL DEFAULT '',
+                        name_error TEXT NOT NULL DEFAULT '',
+                        script_name TEXT NOT NULL DEFAULT '',
+                        script_namespace TEXT NOT NULL DEFAULT '',
+                        script_assembly TEXT NOT NULL DEFAULT '',
+                        UNIQUE (bundle_id, path_id, object_type)
+                    );
+                    CREATE TABLE unity_object_texts (
+                        text_id INTEGER PRIMARY KEY,
+                        object_id INTEGER NOT NULL REFERENCES unity_objects(object_id) ON DELETE CASCADE,
+                        field_path TEXT NOT NULL,
+                        source_text TEXT NOT NULL,
+                        UNIQUE (object_id, field_path, source_text)
+                    );
+                    INSERT INTO bundles VALUES
+                        (1, 100, 'assetmanifest', 'a/legacy.unity3d',
+                         'legacy.unity3d', 'legacy-hash', 500,
+                         'C:/assets/legacy.unity3d', '2026-01-01T00:00:00+00:00', 1);
+                    INSERT INTO unity_objects VALUES
+                        (1, 1, 77, 'TextAsset', 'legacy_text', 'assets/legacy_text', '',
+                         '', '', '');
+                    INSERT INTO unity_object_texts VALUES
+                        (1, 1, 'm_Script', '古い文章');
+                    PRAGMA user_version = 3;
+                    """
+                )
+                connection.commit()
+            finally:
+                connection.close()
+
+            inventory = AssetInventory(path)
+
+            self.assertEqual(inventory.stats().object_count, 1)
+            self.assertEqual(inventory.stats().japanese_text_count, 1)
+            with _sqlite_connection(path) as upgraded:
+                object_row = upgraded.execute(
+                    "SELECT object_index, path_id, object_name FROM unity_objects"
+                ).fetchone()
+                text_row = upgraded.execute(
+                    """
+                    SELECT objects.object_name, texts.field_path, texts.source_text
+                    FROM unity_object_texts AS texts
+                    JOIN unity_objects AS objects USING (object_id)
+                    """
+                ).fetchone()
+                foreign_key_errors = upgraded.execute("PRAGMA foreign_key_check").fetchall()
+            self.assertEqual(
+                (object_row["object_index"], object_row["path_id"], object_row["object_name"]),
+                (0, 77, "legacy_text"),
+            )
+            self.assertEqual(
+                (text_row["object_name"], text_row["field_path"], text_row["source_text"]),
+                ("legacy_text", "m_Script", "古い文章"),
+            )
+            self.assertEqual(foreign_key_errors, [])
+
     def test_duplicate_path_ids_and_object_types_are_indexed_as_distinct_objects(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
