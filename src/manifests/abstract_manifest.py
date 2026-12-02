@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from abc import ABCMeta, abstractmethod
+import logging
 from pathlib import Path
 from typing import Generic, TypeVar
 
@@ -11,6 +12,50 @@ from ..files import FileContainer
 from ..protocols import Downloadable, File, Readable
 
 T = TypeVar("T", bound=File)
+
+_LOGGER = logging.getLogger(__name__)
+
+
+def parse_manifest_row(
+    row: str,
+    *,
+    manifest_name: str,
+) -> tuple[str, str, str, int] | None:
+    """Parse one manifest record, skipping malformed entries without aborting the file."""
+    line = row.strip()
+    if not line:
+        return None
+    parts = line.split(",")
+    if len(parts) < 5:
+        _LOGGER.warning(
+            "Skipping malformed %s row: expected at least 5 columns, got %d.",
+            manifest_name,
+            len(parts),
+        )
+        return None
+    path, first_hash, second_hash, _flags, raw_size, *_ = parts
+    if not path.strip():
+        _LOGGER.warning("Skipping malformed %s row with an empty asset path.", manifest_name)
+        return None
+    try:
+        size = int(raw_size)
+    except (TypeError, ValueError, OverflowError):
+        _LOGGER.warning(
+            "Skipping malformed %s row for %s: invalid size %r.",
+            manifest_name,
+            path,
+            raw_size,
+        )
+        return None
+    if size < 0:
+        _LOGGER.warning(
+            "Skipping malformed %s row for %s: negative size %d.",
+            manifest_name,
+            path,
+            size,
+        )
+        return None
+    return path, first_hash, second_hash, size
 
 
 class AbstractManifest(
