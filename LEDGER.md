@@ -1273,6 +1273,7 @@ The audit intentionally does not equate “not a direct entry point” with dead
 - Restore all three provenance/integrity fields when reconstructing AssetBundles for download retry, conversion retry, and missing-raw-file recovery.
 - Treat unreadable JSON, non-list roots, and non-object list entries as a recovery error. Preserve original bytes and refuse to overwrite a malformed queue; explicit user clear remains a separate operation.
 - Keep the failure queue lock and existing atomic temporary-file replacement path.
+- Catch queue-recovery RuntimeError in both GUI entry points: the failed-task table shows a recovery-needed state and logs the error; Retry shows an error dialog and does not start a worker. The damaged file remains untouched.
 
 ### Regression coverage
 
@@ -1280,6 +1281,7 @@ The audit intentionally does not equate “not a direct entry point” with dead
 - Manifest name and TruthVersion survive both failure record creation and retry reconstruction.
 - Malformed JSON and invalid object roots are not treated as empty queues or overwritten.
 - A JSON list containing one malformed non-object entry is rejected as a whole and remains byte-for-byte unchanged.
+- GUI table refresh and Retry button handle the recovery error without crashing; Retry does not start a background worker.
 
 ### Validation boundary
 
