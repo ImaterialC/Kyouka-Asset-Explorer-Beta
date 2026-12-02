@@ -350,6 +350,53 @@ class MasterDatabaseDeltaTests(unittest.TestCase):
             self.assertIn("event", classified_story.tags)
             self.assertTrue(any("candidate" in note for note in classified_story.evidence))
 
+    def test_current_master_ids_override_stale_recent_ids_for_same_row(self) -> None:
+        previous = ChangedMasterRecord(
+            table="unit_data",
+            row_key="[100]",
+            identifiers={"unit_id": "100"},
+        )
+        current = ChangedMasterRecord(
+            table="unit_data",
+            row_key="[100]",
+            identifiers={"unit_id": "200"},
+        )
+        # The current row must be authoritative when a retained historical ID
+        # and the latest row have the same stable table/primary-key identity.
+        candidates = classify_manifest_targets(
+            [
+                target("unit_100.unity3d"),
+                target("unit_200.unity3d"),
+            ],
+            [current],
+        )
+        by_name = {item.asset_name: item for item in candidates}
+        self.assertIn("unit", by_name["unit_200.unity3d"].tags)
+        self.assertNotIn("unit", by_name["unit_100.unity3d"].tags)
+
+    def test_story_detail_snapshot_captures_story_id_for_scoped_candidate_check(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "master.db"
+            connection = sqlite3.connect(path)
+            try:
+                connection.execute(
+                    "CREATE TABLE story_detail (story_id INTEGER PRIMARY KEY, requirement_id INTEGER, title TEXT)"
+                )
+                connection.execute(
+                    "INSERT INTO story_detail VALUES (10001, 120, 'Character Story')"
+                )
+                connection.commit()
+            finally:
+                connection.close()
+            snapshot = build_master_record_snapshot(path)
+            record = ChangedMasterRecord(
+                table="story_detail",
+                row_key="[10001]",
+                identifiers=snapshot["story_detail"]["[10001]"]["identifiers"],
+            )
+            self.assertEqual(record.identifiers["story_id"], "10001")
+            self.assertEqual(record.identifiers["requirement_id"], "120")
+
     def test_changed_record_ids_tag_only_exact_numeric_candidates(self) -> None:
         records = [
             type("Changed", (), {
