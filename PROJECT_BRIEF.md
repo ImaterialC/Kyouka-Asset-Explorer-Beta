@@ -1,7 +1,7 @@
 # Kyouka Asset Explorer — Project Brief and User Intent
 
 **Status:** Project intent / product direction. This file describes what the user wants, not what is already implemented.  
-**Current application version:** 1.0.14
+**Current application version:** 1.0.16 candidate (PR #33; pending CI/review)
 
 ## 1. Project identity
 
