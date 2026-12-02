@@ -3407,13 +3407,12 @@ class KyoukaAssetExplorerApp:
         ).strip("_")
         target = filedialog.asksaveasfilename(
             title=f"Export {category} Translation Corpus",
-            defaultextension=".csv",
             filetypes=[
                 ("CSV spreadsheet (Excel, UTF-8)", "*.csv"),
                 ("Tab-separated spreadsheet (TSV)", "*.tsv"),
                 ("JSON data", "*.json"),
             ],
-            initialfile=f"{slug or 'master_db'}_translation_entries.csv",
+            initialfile=f"{slug or 'master_db'}_translation_entries",
         )
         if not target:
             return
