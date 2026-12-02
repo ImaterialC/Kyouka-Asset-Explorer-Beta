@@ -214,6 +214,27 @@ class MasterDatabaseDeltaTests(unittest.TestCase):
             self.assertEqual(unit_ids, {"100", "200"})
             self.assertEqual(event_ids, {"600"})
 
+    def test_action_ids_and_navigation_comment_ids_are_not_misclassified_as_unit_or_event(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "master.db"
+            connection = sqlite3.connect(path)
+            try:
+                connection.execute("CREATE TABLE skill_data (skill_id INTEGER PRIMARY KEY, name TEXT)")
+                connection.execute("CREATE TABLE skill_action (action_id INTEGER PRIMARY KEY, action_type INTEGER)")
+                connection.execute("CREATE TABLE event_navi_comment (comment_id INTEGER PRIMARY KEY, comment TEXT)")
+                connection.execute("INSERT INTO skill_data VALUES (800, 'Skill')")
+                connection.execute("INSERT INTO skill_action VALUES (900, 1)")
+                connection.execute("INSERT INTO event_navi_comment VALUES (700, 'Navigation')")
+                connection.commit()
+            finally:
+                connection.close()
+
+            snapshot = build_master_record_snapshot(path)
+            self.assertNotIn("skill_data", snapshot)
+            self.assertNotIn("skill_action", snapshot)
+            self.assertNotIn("event_navi_comment", snapshot)
+            self.assertEqual(diff_master_record_snapshots({}, snapshot), [])
+
     def test_changed_record_ids_tag_only_exact_numeric_candidates(self) -> None:
         records = [
             type("Changed", (), {
