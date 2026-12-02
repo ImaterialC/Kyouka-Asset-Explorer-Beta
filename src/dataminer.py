@@ -1439,10 +1439,11 @@ class Dataminer:
                                             )
                                             preview.asset_inventory_indexed_bundles += 1
                                             preview.asset_inventory_indexed_objects += object_count
+                                            inventory_action = "Re-indexed" if inventory_contains else "Indexed"
                                             _emit_log(
                                                 callbacks,
                                                 "info",
-                                                f"[ASSET INVENTORY] Indexed {object_count} Unity "
+                                                f"[ASSET INVENTORY] {inventory_action} {object_count} Unity "
                                                 f"object(s) from {bundle.name}.",
                                             )
                                     except Exception as exc:
@@ -2807,10 +2808,11 @@ class Dataminer:
                             )
                             summary.asset_inventory_indexed_bundles += 1
                             summary.asset_inventory_indexed_objects += object_count
+                            inventory_action = "Re-indexed" if already_indexed else "Indexed"
                             _emit_log(
                                 callbacks,
                                 "info",
-                                f"[ASSET INVENTORY] Indexed {object_count} Unity object(s) "
+                                f"[ASSET INVENTORY] {inventory_action} {object_count} Unity object(s) "
                                 f"from {item.name}.",
                             )
                     except Exception as inventory_exc:
