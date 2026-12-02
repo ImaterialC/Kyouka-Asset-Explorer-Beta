@@ -6,6 +6,7 @@ from ..config import ManifestType
 from ..downloader import RobustDownloader
 from ..files.sound_file import SoundFile
 from .abstract_manifest import AbstractManifest
+from .entry import parse_manifest_entry
 
 
 class SoundManifest(AbstractManifest[SoundFile]):
@@ -29,20 +30,17 @@ class SoundManifest(AbstractManifest[SoundFile]):
             rows = f.readlines()
         files: list[SoundFile] = []
         for row in rows:
-            line = row.strip()
-            if not line:
+            entry = parse_manifest_entry(row)
+            if entry is None:
                 continue
-            parts = line.split(",")
-            if len(parts) < 5:
-                continue
-            path, _old_hash, new_hash, _, size, *_ = parts
-            new_path: Path = Path(path)
+            new_path: Path = Path(entry.path)
             files.append(
                 SoundFile(
                     new_path.parent / "awb" / new_path.name,
-                    new_hash,
-                    int(size),
+                    entry.cdn_pool_token,
+                    entry.size,
                     base_dir=self._base_dir,
+                    content_md5=entry.content_md5,
                 ),
             )
         return files
