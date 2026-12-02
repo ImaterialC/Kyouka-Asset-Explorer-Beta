@@ -255,20 +255,20 @@ The prior audit published maintainer comments on PR #39 and #40. Those were issu
 | PR | Current head | State | Exact-head CI status |
 |---|---|---|---|
 | #39 | 96f91babfcaebf1e86e7c5faaa00c0f521cf8cca | Draft/open | Earlier code head de3d3c8 passed Ubuntu + Windows; latest documentation commits have no new exact-head run |
-| #40 | af0ed8eed41d5a6afbe5cf7fe96a9d4e7d09fbd5 | Draft/open, stacked on #39 | Earlier code head d31fcfd passed Ubuntu + Windows; version-cache and documentation commits need fresh CI |
+| #40 | 04c9d2ff42c37381d7ae2a7af2fce2ea7e9e14db | Draft/open, stacked on #39 | Earlier code head d31fcfd passed Ubuntu + Windows; version-cache and documentation commits need fresh CI |
 | #41 | 12dfe261f9c3b2f8bb198e9540f62aa02ebde317 | Draft/open | Passed Ubuntu + Windows |
 | #42 | d42e6b22478054091747319f177687f4a7c764bb | Draft/open | Earlier head a4869d6 passed Ubuntu + Windows; provenance and corrupt-queue commits need fresh CI |
 | #43 | 565c6ff38221ae965ddd512c5f6d13c66c86385f | Draft/open | Passed Ubuntu + Windows |
 | #44 | b97a88600c4eb70d3183077a6d5cda78cf87d40f | Draft/open | Passed Ubuntu + Windows |
 | #45 | 94c0f637e3f7bc833d7cef969176cde4534d9405 | Draft/open | Passed Ubuntu + Windows |
 | #46 | 5502b9e06d780637f3e777718c129d02d5ef920b | Draft/open | Passed Ubuntu + Windows |
-| #47 | 5b7c63dcc64d72b6ace6f6af9d7e8a14c1c48fa7 | Draft/open | Passed Ubuntu + Windows |
+| #47 | fee8db34b8479438ebf697b56ea1e5b3b04c5115 | Draft/open | Earlier head 5b7c63d passed Ubuntu + Windows; malformed-config hardening commits need fresh CI |
 | #48 | c2c7ec27b5d418446ba9f1c14688ab9012373efb | Draft/open | Passed Ubuntu + Windows |
 | #49 | e7840b97ef471e37371075b2f1cc59cc513abedf | Draft/open | Passed Ubuntu + Windows |
 | #50 | 674aba47a9fe66759268f0d72e632e7dbd7773f0 | Draft/open | No exact-head workflow run surfaced |
 | #51 | 2814666fe8c3e44deaa6f0bc7c00edde2cb3300c | Draft/open | No exact-head workflow run surfaced |
 | #52 | fb4fe30e314d73ef4c2113fba6095468fbd9264d | Draft/open | No exact-head workflow run surfaced |
-| #53 | f93dbb23b925dc24eefa0dc445de82eb81959104 | Draft/open | No exact-head workflow run surfaced |
+| #53 | 6741974d0ea80956fff8507e2024b492b58de585 | Draft/open | No exact-head workflow run surfaced |
 
 Treat earlier successful runs as evidence only for the exact commit they tested. They do not validate later commits.
 
@@ -298,7 +298,7 @@ Treat earlier successful runs as evidence only for the exact commit they tested.
 - Branch: fix/delta-state-preservation
 - Corrupt/invalid/unsupported Delta state now fails closed instead of becoming an empty queue that is later overwritten.
 - Missing optional/retired Master DB tables are skipped per record so one absent table does not abort other valid translation exports.
-- Regression tests assert corrupt state remains byte-for-byte unchanged and valid rows still export when another table is absent.
+- Regression tests assert corrupt state remains byte-for-byte unchanged, valid rows still export when another table is absent, and a newly changed old key is retained in the bounded recent-master tail.
 - Review user-facing error handling before merge.
 
 ### Additional corrections folded into existing PRs
@@ -308,7 +308,7 @@ Treat earlier successful runs as evidence only for the exact commit they tested.
 - Added lock-protected merge and atomic replacement to avoid partial writes and cross-host lost updates.
 - Added regression tests for malformed cache roots/values.
 - Corrected README/LEDGER baseline to state PR #38 is merged and main is 1.0.19.
-- Current head is af0ed8e; it needs fresh exact-head CI.
+- Current head is 04c9d2f; it needs fresh exact-head CI. Its base PR #39 branch is currently two documentation commits ahead; synchronize the stack before merge.
 
 #### PR #42
 - Failed AssetBundle records now retain manifest_name and truth_version in addition to content_md5 and the CDN pool token.
@@ -323,13 +323,12 @@ Treat earlier successful runs as evidence only for the exact commit they tested.
 2. **BundleFile eager object reads:** constructor initialization resolves both name and path through data, which calls obj.read(). AssetBundle loading constructs wrappers for many objects, so filtering can still force eager payload reads and retain data in memory. Profile on a large real bundle before refactoring.
 3. **Spine animation count encoding:** merged count is written with a single byte (count & 0xFF). Counts above the format's one-byte range may corrupt the output; verify the actual CYSP/Spine encoding and real counts before changing the serializer.
 4. **Spine malformed varints:** truncated input can bubble low-level unpack errors; improve contextual validation after establishing fixtures.
-5. **Config type validation:** PR #47 fixes image_format, but non-string fields such as output_dir, vgmstream_path, and usmtoolkit_path still need systematic malformed-config validation.
+5. **Config type validation:** PR #47 now covers non-object JSON roots and malformed string, boolean, integer, and pinned-version fields in addition to image_format. Fresh CI is required; review remaining direct API settings paths for any unvalidated fields.
 6. **PR #44 residual size risk:** a response with no positive declared size still has no absolute cap. Do not choose a cap without measuring legitimate large bundle/DB sizes.
 7. **PR #45 residual cache risk:** same-instance files changed in place are not revalidated automatically; concurrent access to one instance's shared readers also needs review.
 8. **PR #46 residual Story semantics:** positive truncated lengths are rejected, but zero-argument command semantics, speaker/TAG grouping, and real game Story fixtures remain unverified.
 9. **PR #49 residual redirect policy:** HTTPS-to-HTTP downgrade is blocked, but HTTPS redirects to loopback/private IPs are still allowed. Assess threat model and DNS-rebinding behavior before adding host/IP restrictions.
 10. **Version probe offline ambiguity:** find_version() returns its default when probes all fail; the caller cannot distinguish “no newer manifest” from “network probes all failed.” Avoid caching a guessed default as a verified latest version without a probe result.
-11. **Delta recent-master ordering:** updating an existing key in insertion-ordered recent_master does not move it to the end before the bounded tail slice. A newly changed old key may be dropped from the retained 5,000 records. Add a regression test and move updated keys to the end if confirmed.
 12. **Local converter output layout:** AssetBundle.from_local() uses the source file's parent as base directory while container paths may include transformed CDN prefixes. Verify whether this duplicates output subdirectories against the intended UI contract before changing it.
 13. **Windows reserved path components:** path containment is improved, but Windows device names (CON, NUL, AUX, COM1...) and trailing-dot/space behavior need explicit tests.
 14. **GUI shutdown:** closing the window while conversion/process-pool work is active may exit before workers/subprocesses finish. Confirm child-process cleanup and data integrity on Windows.
