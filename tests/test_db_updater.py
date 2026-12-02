@@ -140,12 +140,11 @@ class CancelAfterFirstReadResponse(FakeResponse):
 
 class DatabaseUpdaterTests(unittest.TestCase):
     def test_master_db_redirect_handler_rejects_http_downgrade(self) -> None:
-        from urllib.error import HTTPError
         from src.db_updater import _HTTPSOnlyRedirectHandler
 
         handler = _HTTPSOnlyRedirectHandler()
         request = Request("https://provider.invalid/master.db")
-        with self.assertRaisesRegex(HTTPError, "HTTPS"):
+        with self.assertRaisesRegex(DatabaseUpdateError, "HTTPS"):
             handler.redirect_request(
                 request, None, 302, "Found", {}, "http://insecure.invalid/master.db"
             )
