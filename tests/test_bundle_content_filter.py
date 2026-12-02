@@ -583,9 +583,9 @@ class StoryDeserializerTests(unittest.TestCase):
         self.assertEqual(deserialize_story_raw(b""), [])
         with self.assertRaisesRegex(
             ValueError,
-            r"Truncated Story command 6 argument.*declared 255 byte\\(s\\), only 0 remain",
+            r"Truncated Story command 6 argument.*declared 255 byte\(s\), only 0 remain",
         ):
-            deserialize_story_raw(b"\\x00\\x06\\x00\\x00\\x00\\xff")
+            deserialize_story_raw(b"\x00\x06\x00\x00\x00\xff")
 
 if __name__ == "__main__":
     unittest.main()
