@@ -158,14 +158,16 @@ _FAILED_TASKS_LOCK = threading.RLock()
 
 def _failed_record_identity(
     record: dict[str, Any],
-) -> tuple[str, str, str, str, str, str, bool, str]:
-    """Stable identity includes source, stage, and the exact conversion scope."""
+) -> tuple[str, str, str, str, str, str, str, str, bool, str]:
+    """Stable identity includes source, stage, scope, and AssetBundle provenance."""
     target = str(record.get("local_path") or record.get("raw_path") or "")
     return (
         str(record.get("source", "cdn") or "cdn").casefold(),
         str(record.get("kind", "") or "").casefold(),
         target.replace("\\", "/").casefold(),
         str(record.get("hash", "") or "").casefold(),
+        str(record.get("manifest_name", "") or "").casefold(),
+        str(record.get("truth_version", "") or ""),
         str(record.get("failure_stage", "download") or "download").casefold(),
         str(record.get("file_filter", "") or ""),
         bool(record.get("literal", False)),
@@ -203,6 +205,9 @@ def _failed_record_for_target(
         "kind": kind,
         "raw_path": raw_path,
         "hash": item.hash,
+        "content_md5": item.content_md5 if isinstance(item, AssetBundle) else "",
+        "manifest_name": item.manifest_name if isinstance(item, AssetBundle) else "",
+        "truth_version": item.truth_version if isinstance(item, AssetBundle) else None,
         "size": item.size,
         "name": item.name,
         "file_filter": file_filter,
@@ -1731,7 +1736,15 @@ class Dataminer:
                 if not raw_path:
                     _emit_log(callbacks, "warn", "[RETRY] A CDN download record has no raw path.")
                 elif kind == "asset_bundle":
-                    bundles.append(AssetBundle(raw_path, hash_, size, base_dir=base_dir))
+                    bundles.append(AssetBundle(
+                        raw_path,
+                        hash_,
+                        size,
+                        base_dir=base_dir,
+                        manifest_name=str(record.get("manifest_name", "") or ""),
+                        truth_version=record.get("truth_version"),
+                        content_md5=str(record.get("content_md5", "") or ""),
+                    ))
                 elif kind == "sound":
                     sounds.append(SoundFile(raw_path, hash_, size, base_dir=base_dir))
                 elif kind == "movie":
@@ -1824,7 +1837,13 @@ class Dataminer:
 
                 if kind == "asset_bundle":
                     item: AssetBundle | SoundFile | MovieFile = AssetBundle(
-                        raw_path, hash_, size, base_dir=base_dir
+                        raw_path,
+                        hash_,
+                        size,
+                        base_dir=base_dir,
+                        manifest_name=str(record.get("manifest_name", "") or ""),
+                        truth_version=record.get("truth_version"),
+                        content_md5=str(record.get("content_md5", "") or ""),
                     )
                 elif kind == "sound":
                     item = SoundFile(raw_path, hash_, size, base_dir=base_dir)
@@ -1864,7 +1883,15 @@ class Dataminer:
                     except (TypeError, ValueError):
                         size = 0
                     if kind == "asset_bundle":
-                        bundles.append(AssetBundle(raw_path, hash_, size, base_dir=base_dir))
+                        bundles.append(AssetBundle(
+                            raw_path,
+                            hash_,
+                            size,
+                            base_dir=base_dir,
+                            manifest_name=str(record.get("manifest_name", "") or ""),
+                            truth_version=record.get("truth_version"),
+                            content_md5=str(record.get("content_md5", "") or ""),
+                        ))
                     elif kind == "sound":
                         sounds.append(SoundFile(raw_path, hash_, size, base_dir=base_dir))
                     elif kind == "movie":
@@ -3003,6 +3030,9 @@ class Dataminer:
                     "kind": kind,
                     "raw_path": raw_path,
                     "hash": obj.hash,
+                    "content_md5": obj.content_md5 if isinstance(obj, AssetBundle) else "",
+                    "manifest_name": obj.manifest_name if isinstance(obj, AssetBundle) else "",
+                    "truth_version": obj.truth_version if isinstance(obj, AssetBundle) else None,
                     "size": obj.size,
                     "name": obj.name,
                     "file_filter": file_filter,
@@ -3058,11 +3088,21 @@ class Dataminer:
                 return []
             try:
                 data = json.loads(path.read_text(encoding="utf-8"))
-                return [
-                    item for item in data if isinstance(item, dict)
-                ] if isinstance(data, list) else []
-            except (OSError, json.JSONDecodeError):
+            except FileNotFoundError:
                 return []
+            except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+                raise RuntimeError(
+                    f"Failed-task queue is unreadable; refusing to overwrite the original file: {path}"
+                ) from exc
+            if not isinstance(data, list):
+                raise RuntimeError(
+                    f"Failed-task queue has an invalid root value; refusing to overwrite the original file: {path}"
+                )
+            if any(not isinstance(item, dict) for item in data):
+                raise RuntimeError(
+                    f"Failed-task queue contains a malformed record; refusing to overwrite the original file: {path}"
+                )
+            return data
 
     @staticmethod
     def clear_failed_records() -> None:
