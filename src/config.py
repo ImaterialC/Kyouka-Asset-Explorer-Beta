@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import shutil
+import threading
 import uuid
 import warnings
 from dataclasses import asdict, dataclass, field
@@ -12,14 +14,32 @@ from typing import Any
 
 from .bundle_content_index import BundleContentProfile
 
-try:
-    import UnityPy.config  # type: ignore[import]
+_UNITYPY_CONFIG_LOCK = threading.Lock()
+_UNITYPY_CONFIGURED = False
 
-    UnityPy.config.FALLBACK_UNITY_VERSION = "6000.0.58f2"
-    warnings.filterwarnings("ignore", module="UnityPy")
-    HAS_UNITYPY = True
-except ImportError:
-    HAS_UNITYPY = False
+# Check package availability without importing heavy UnityPy C-extensions at startup.
+HAS_UNITYPY = importlib.util.find_spec("UnityPy") is not None
+
+
+def configure_unitypy() -> bool:
+    """Apply UnityPy fallback settings lazily on first actual Unity bundle use."""
+    global HAS_UNITYPY, _UNITYPY_CONFIGURED
+    if _UNITYPY_CONFIGURED:
+        return HAS_UNITYPY
+    with _UNITYPY_CONFIG_LOCK:
+        if _UNITYPY_CONFIGURED:
+            return HAS_UNITYPY
+        try:
+            import UnityPy.config  # type: ignore[import]
+
+            UnityPy.config.FALLBACK_UNITY_VERSION = "6000.0.58f2"
+            warnings.filterwarnings("ignore", module="UnityPy")
+            HAS_UNITYPY = True
+        except ImportError:
+            HAS_UNITYPY = False
+        _UNITYPY_CONFIGURED = True
+        return HAS_UNITYPY
+
 
 APP_ROOT = Path(__file__).resolve().parents[1]
 SETTINGS_PATH = APP_ROOT / "kyouka_config.json"
@@ -322,7 +342,10 @@ class RuntimeSettings:
                 filtered["worker_policy_version"] = 1
             settings = cls(**filtered)
             settings.max_workers = max(1, min(MAX_DOWNLOAD_WORKERS, int(settings.max_workers)))
-            settings.max_convert_workers = max(1, min(MAX_CONVERSION_WORKERS, available_cpu_count(), int(settings.max_convert_workers)))
+            settings.max_convert_workers = max(
+                1,
+                min(MAX_CONVERSION_WORKERS, available_cpu_count(), int(settings.max_convert_workers)),
+            )
             settings.connect_timeout = max(3, int(settings.connect_timeout))
             settings.read_timeout = max(5, int(settings.read_timeout))
             settings.max_retries = max(0, min(10, int(settings.max_retries)))
