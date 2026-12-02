@@ -609,12 +609,12 @@ class KyoukaAssetExplorerApp:
             "Use as Download Target": "Transfer the selected exact CDN entry into the Download tab as a target so you can preview and process it there.",
             "Copy Local Bundle Path": "Copy the local filesystem path of the selected Unity bundle to the clipboard.",
             "Browse...": "Open a file/folder picker for the setting shown beside this button. The chosen path is saved only after you press Save Settings.",
-            "Double-click preset": "Copy the selected Quick Target Preset or saved download recipe into the Download filters without starting a download. Use this to inspect or edit the resolved filter values before running them.",
-            "Run Delta Update": "Run the selected built-in shortcut or saved recipe. Kyouka verifies current live manifest matches, previews the exact targets and estimated size, and asks before downloading. Delta Update instead compares CDN and Master DB snapshots, applies the selected scope, exports changed Japanese DB entries, reviews the target breakdown, and asks for confirmation. This is different from Start Download, which runs the filter fields currently shown.",
-            "Save Current as Preset...": "Record the current Manifest/AssetBundle/File filters, exclusions, literal mode, content profile, existing-file handling, and per-type conversion options as a reusable user preset.",
-            "Delete Saved Preset": "Delete only the selected user-saved recipe. Built-in shortcuts and Delta Update cannot be deleted.",
+            "Double-click preset": "For an ordinary Quick Target Preset, double-click verifies the current TruthVersion against live manifests and applies the resolved filters only. A saved download recipe restores its filters and processing choices. Neither action opens Preview or starts a download; press Preview Targets and Start Download yourself. Delta recipes use the separate Run Delta Update action.",
+            "Run Delta Update": "Run the live Delta comparison, not a static filename preset. It checks the selected Master DB source and current CDN snapshot against saved baselines, applies the selected All/Event/Unit scope, optionally includes raw audio/video, exports changed Japanese DB rows, then presents the target breakdown for review and confirmation. This does not replace Start Download for manual filters.",
+            "Save Preset…": "Save the current Manifest/AssetBundle/File filters, exclusions, RegEx choice, content profile, existing-file mode, and conversion options as a reusable download recipe.",
+            "Delete Preset": "Delete the selected user-saved recipe. Built-in shortcuts and Delta Update cannot be deleted.",
             "Include A/V": "Include new or changed audio (.awb) and video (.usm) manifest targets in Delta Update. They are downloaded as raw files only; this translation-focused Delta workflow does not convert them. This option is independent of the Unit/Event scope.",
-            "Literal Search (no regex required)": "Treat each filter as plain text instead of a regular expression. Use this for ordinary words, prefixes, or filenames when regex syntax is not intended.",
+            "RegEx": "Checked by default: Manifest Filter, AssetBundle Filter, and File Filter use regular expressions. Uncheck RegEx to treat those three fields as literal text. Except is always a comma-separated, case-insensitive filename exclusion and is not regex.",
             "Strict cache-only: skip bundles not indexed yet (may miss new content)": "Only consider AssetBundles already present in the local content index when applying the selected content profile. This is faster and avoids downloading unknown bundles, but can miss new content or targets that have not been indexed.",
             "Enable conversion after download (disable to keep raw files only)": "After each raw download, run enabled local extraction/conversion steps for selected content types. Turning this off keeps verified originals without conversion; a conversion failure does not invalidate the raw download.",
             "Parallel Conversion / Parse Processes": "Choose how many separate Python processes may parse Unity bundles or convert files at once. More processes can improve multi-core throughput but consume more RAM. The effective count is capped by available CPUs and a hard application limit of 8.",
@@ -657,19 +657,16 @@ class KyoukaAssetExplorerApp:
         except (tk.TclError, IndexError, ValueError):
             return ""
         descriptions = {
-            "Download": "Main download workspace: select Delta/Quick Presets, edit filters, choose content types and download settings, preview the exact matched files, and start a download.",
+            "Download": "One continuous target-selection workspace. Double-click an ordinary preset to verify/apply its filters only; edit Manifest, AssetBundle, and File filters, set filename exclusions, post-download bundle content, and download options. Use the separate Preview tab, then Start Download.",
             "Manifests": "Browse the CDN manifest index for the active TruthVersion. Load or refresh manifest lists, inspect individual entries, and send exact targets to Download.",
             "Converter": "Convert existing .unity3d, .awb, and .usm files from disk without downloading them from the CDN.",
             "Glossary": "Decode common asset paths, Story IDs, Unit IDs, and project naming conventions. Use this when a filename or identifier is unfamiliar.",
             "Failed": "Review saved download and conversion failures. Retry routes each task through its failed stage and keeps unresolved work in the list.",
             "Spine": "Download the CYSP dependencies for a Unit and build its Spine .skel skeleton file.",
             "Settings": "Configure output folders, external conversion tools, network timeouts, download threads, CPU parsing/conversion processes, and conversion options.",
-            "Metadata": "Search and browse the local Master DB, inspect Unit/skill/Event records, find related CDN/Unity evidence, and export Japanese translation data.",
+            "Metadata": "Search and browse the external local Master DB, inspect Unit/skill/Event records, find related CDN/Unity evidence, and export Japanese translation data. When the database is missing, DB-dependent controls stay disabled until you click the Master DB header indicator to install a validated source.",
             "Log": "View the session activity history, including download, parsing, conversion, retry, warning, and error messages. Download and parsing workflows open this tab automatically; logs remain available until cleared.",
-            "1. Targets & Filters": "Choose a Quick Target Preset or saved recipe, set manifest/bundle/file filters and exclusions, and select a reviewed target set. Delta Update is the first preset.",
-            "2. Bundle Content": "Choose which Unity object/content categories should be inspected or extracted after a bundle is downloaded. This is different from the pre-download AssetBundle Filter.",
-            "3. Download Options": "Set download behavior, worker counts for this run, and conversion options. Download threads are for network I/O; parse processes use CPU cores and RAM.",
-            "4. Preview": "Review the exact resolved manifest targets, counts, exclusions, and estimated byte size before starting a broad download.",
+            "Preview": "Review the exact resolved manifest targets, counts, exclusions, and estimated byte size before starting a download. Preview is a main workspace tab beside Download.",
         }
         if tab_name in descriptions:
             return descriptions[tab_name]
@@ -845,14 +842,12 @@ class KyoukaAssetExplorerApp:
         sections = (
             (
                 "1. Download & Presets",
-                "The Download workspace is divided into Targets & Filters, Bundle Content, Download Options, and Preview. "
-                "Delta Update is the first Quick Target Preset. For normal shortcuts, double-click or click Run Delta Update: "
-                "the app verifies live manifest matches and applies the filter values. Preview Targets and Start Download remain separate actions. "
-                "Double-click preset only prepares a shortcut so you can edit it first. "
-                "Save Current as Preset records your own filters, exclusions, literal/regex choice, content profile, download mode, and conversion options. "
-                "CDN Path in the preset list is reference information, not a download filter. "
-                "You can also edit Manifest Filter, AssetBundle Filter, and File Filter manually. "
-                "Except is a separate pre-download exclusion for comma-separated filename keywords.",
+                "The Download tab is one continuous workspace. Double-click an ordinary Quick Target Preset to verify its live manifest matches and apply the resolved filter values only; this does not preview or download. "
+                "A saved download recipe restores its saved filters and processing options by double-click as well. "
+                "Review the exact files in the main Preview tab, then press Start Download when ready. "
+                "Delta Update is different because it compares live CDN and Master DB snapshots rather than fixed filename filters: choose All, Event-linked, or Unit-linked scope and press Run Delta Update to review the changes and confirm. "
+                "Save Preset records the current filters, exclusions, RegEx choice, content profile, download mode, and conversion choices. "
+                "The CDN Path column is reference information, not a filter. RegEx is checked by default and applies to Manifest, AssetBundle, and File fields; Except is always a literal filename exclusion."
             ),
             (
                 "2. Delta Update — New / Changed Content",
@@ -861,7 +856,7 @@ class KyoukaAssetExplorerApp:
                 "Choose All new / changed, Event-linked only, or Unit-linked only. A first run without an older manifest snapshot creates a baseline, so it cannot claim a CDN delta until a later TruthVersion is compared. "
                 "Changed Master DB Japanese cells are exported separately to the output folder under translation/master_db_delta_<TruthVersion>.json. "
                 "Unit/Event CDN links derived from numeric filename/path tokens are candidate evidence, not semantic proof. Use All new / changed when you do not want to miss unlinked new CDN targets. "
-                "By default the one-click workflow downloads translation-oriented Unity bundles and extracts text/story data. Audio/video raw files are optional.",
+                "Use the Run Delta Update action to compare and review changed targets before confirming. The default scope is translation-oriented; optional audio/video files are included as raw downloads only.",
             ),
             (
                 "3. CDN Manifest Browser",
@@ -903,7 +898,7 @@ class KyoukaAssetExplorerApp:
             ),
             (
                 "9. Settings",
-                "Choose the output directory, existing-file policy, conversion formats, download threads, "
+                "Choose the output directory, Master DB provider (Robo Ninon or a direct Custom HTTPS URL), existing-file policy, conversion formats, download threads, "
                 "and independent conversion/parse processes, "
                 "timeouts, retry limit, TruthVersion, and optional external converter paths.",
             ),
@@ -3003,6 +2998,7 @@ class KyoukaAssetExplorerApp:
             self.btn_metadata_audit,
             self.btn_metadata_inventory,
             self.btn_metadata_comment_fields,
+            self.metadata_skill_level_spinbox,
             self.btn_export_metadata,
             self.btn_export_translation,
             self.btn_export_all_japanese,
@@ -3056,9 +3052,14 @@ class KyoukaAssetExplorerApp:
             self.metadata_query_entry.configure(
                 state="normal" if available else "disabled"
             )
-        if hasattr(self, "metadata_unit_combo") and not available:
-            self.metadata_unit_combo.configure(state="disabled", values=())
-            self.metadata_unit_var.set("")
+        if hasattr(self, "metadata_unit_combo"):
+            unit_values = tuple(getattr(self, "_metadata_units_by_label", {}).keys())
+            self.metadata_unit_combo.configure(
+                state="readonly" if available and unit_values else "disabled",
+                values=unit_values if available else (),
+            )
+            if not available:
+                self.metadata_unit_var.set("")
         if not available:
             if hasattr(self, "metadata_count_var"):
                 self.metadata_count_var.set(
@@ -5310,7 +5311,7 @@ class KyoukaAssetExplorerApp:
                 convert_video=bool(self.set_conv_video.get()),
             )
             updated.save()
-        except (OSError, TypeError, ValueError) as exc:
+        except (OSError, TypeError, ValueError, DatabaseUpdateError) as exc:
             messagebox.showerror("Unable to Save Settings", str(exc))
             self._append_log("error", f"Settings were not saved: {exc}")
             return
