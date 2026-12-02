@@ -217,17 +217,19 @@ Relevant source links:
 
 A separate `AssetManagerCN.cs` in the same repository loads a `.unity3d` TextAsset master database. That is a different CN path and must not be confused with the JP `.cdb` path in `AssetManager.cs`.
 
-### What the current evidence suggests
+### What the current evidence establishes
 
-There is now a strong, testable hypothesis that the runtime source for Homescreen, Guildhouse, Skill, and Monster text is the database delivered through the current Master Data CDB manifest, rather than one separate `.unity3d` file per text family:
+The original uncertainty about whether the requested text exists in current JP game data is now substantially resolved **at the SQL-export level**:
 
-- The supplied deobfuscated SQLite sample contains all four source families (`unit_comments`, `room_unit_comments`, `skill_data`/`skill_action`, and `unit_enemy_data`/`enemy_comment_override`).
-- The active JP manifest contains `masterdata_master_0003.cdb` and `masterdata_master_0004.cdb`.
-- Historical community documentation and code show that JP Master Data was downloaded as CDB and extracted to standard SQLite.
+- Homescreen `unit_comments`, Guildhouse `room_unit_comments`, Skill `skill_data`/`skill_action`, and Monster `unit_enemy_data` have direct complete-record matches in SQL table exports published alongside the JP TruthVersion `10071800` manifest.
+- For each inspected export, the INSERT row count matches the corresponding table count in supplied `master(2).db`, and a specific record with typed identifiers and Japanese text matches exactly.
+- The same 10071800 repository commit lists Master Data CDB entries. A recent JP implementation decrypts `masterdata_master_0003.cdb` with Coneshell V3, and decompiled JP game code routes the same resource name to `manifest/master.mdb`.
 
-This is now **strong support for the CDB → Master DB route**, especially for `masterdata_master_0003.cdb`: a recent JP implementation invokes the Coneshell V3 VFS reader on that resource and decompiled game code routes the same file to `manifest/master.mdb`. It is still not direct verification of the exact 10071800 binary bytes or of the newly listed `0004` resource.
+The strongest current conclusion is: **these texts are represented as Master Data database records in the JP 10071800 dataset. The likely replacement target is the Master Data/CDB path, not four separate category-specific `.unity3d` bundles.**
 
-The supplied `master(2).db` has `PRAGMA user_version=0` and `application_id=0`, and no embedded TruthVersion marker was found during the sample inspection. Its exact release/version correspondence remains unverified.
+The raw 10071800 CDB binary has not been acquired/decrypted in this runtime, so exact byte provenance from `masterdata_master_0003.cdb` to the published SQL exports has not been independently reproduced. The supplied `master(2).db` has `PRAGMA user_version=0` and `application_id=0`, with no embedded TruthVersion marker. Matching selected rows and counts do not prove full-table equality or that the supplied DB sample is exactly release 10071800.
+
+**Asset swapping is still not solved.** A reader/decryption path is evidenced for `0003`, but a safe CDB writer/repack path, publisher-signature/certificate handling, companion `.sig` behavior, and game acceptance of modified output remain unverified.
 
 ### Direct binary access status
 
@@ -242,14 +244,14 @@ Do not report this as a 404, an invalid CDB, or proof that the files are inacces
 
 ## 8. What is not yet known
 
-- Whether current TruthVersion 10071800 `masterdata_master_0003.cdb` and `masterdata_master_0004.cdb` can be decrypted with the VFS version implemented in existing community code.
-- Whether the two current CDB entries represent separate database portions, one base plus one supplemental file, or another arrangement; the manifest alone does not establish this.
-- Whether the 256-byte `masterdata_master_0004.cdb.sig` file is used for CDB validation/signature and how it relates to the two CDB resources.
-- Whether the current extracted SQLite tables/rows exactly match the supplied `master(2).db` sample or a current deobfuscated database dump.
-- Whether any target text is duplicated in `consttext_consttext.unity3d`, Unit/Room/Skill visual bundles, or other current assets.
+- Whether the exact TruthVersion 10071800 `masterdata_master_0003.cdb` binary decrypts byte-for-byte to the database state represented by the published SQL table exports.
+- Whether `masterdata_master_0004.cdb` is a second database partition, supplemental data, or another resource type; the manifest alone does not establish this.
+- Whether the 256-byte `masterdata_master_0004.cdb.sig` file is used for CDB publisher-signature validation and how it relates to the CDB files.
+- Whether all rows/columns in the 10071800 SQL exports exactly match the supplied deobfuscated `master(2).db` sample. Current evidence verifies counts and selected complete records, not exhaustive table equality.
+- Whether `enemy_comment_override` has a separate 10071800 SQL export or is represented through another table.
+- Whether target strings are duplicated in `consttext_consttext.unity3d`, Unit/Room/Skill visual bundles, or other current assets. Such duplication is not required for the Master Data conclusion.
 - Whether the supplied `1236001.unity3d` is parseable at UnityPy object level with the configured fallback and current UnityPy version.
-- Which object types/TypeTrees are required to edit the target data without losing unknown fields.
-- Whether a current CDB can be safely re-encrypted/repacked after one controlled record edit.
+- Whether a current CDB can be safely re-encrypted/repacked after one controlled record edit, including correct authentication, signature/certificate, and companion-file handling.
 - Whether a valid rebuilt file is accepted by the game.
 
 Do not fill these gaps using numeric guesses or generic Unity assumptions.
