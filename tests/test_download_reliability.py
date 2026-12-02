@@ -18,6 +18,7 @@ from src.dataminer import (
     Dataminer,
     _conversion_worker_count,
     _iter_worker_results,
+    _failed_record_for_target,
 )
 from src.files.movie_file import MovieFile
 from src.files.sound_file import SoundFile
@@ -132,6 +133,112 @@ class DownloadParallelismTests(unittest.TestCase):
 
 
 class FailedTaskQueueTests(unittest.TestCase):
+    def test_assetbundle_download_failure_persists_content_md5_and_reuses_it_on_retry(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            failed_path = root / "failed_tasks.json"
+            expected_md5 = "a" * 32
+            bundle = AssetBundle(
+                "a/storydata_100001.unity3d",
+                "pool-token",
+                128,
+                base_dir=root,
+                content_md5=expected_md5,
+            )
+            failed_records: list[dict[str, object]] = []
+            Dataminer._handle_download_result(
+                1,
+                1,
+                "asset_bundle",
+                bundle,
+                "failed",
+                "network timeout",
+                "",
+                False,
+                DatamineSummary(),
+                [],
+                failed_records,
+                None,
+            )
+            self.assertEqual(failed_records[0]["content_md5"], expected_md5)
+            self._write_failed_queue(failed_path, failed_records)
+
+            captured = {}
+
+            def fake_pipeline(_self, **kwargs):
+                captured["bundle"] = kwargs["bundles"][0]
+                return DatamineSummary()
+
+            settings = RuntimeSettings(output_dir=str(root), enable_convert=False)
+            with (
+                patch("src.dataminer.runtime_state_path", return_value=failed_path),
+                patch.object(Dataminer, "_run_pipeline", new=fake_pipeline),
+            ):
+                Dataminer(version=123456, settings=settings).retry_failed()
+
+            self.assertEqual(captured["bundle"].content_md5, expected_md5)
+
+    def test_assetbundle_conversion_fallback_reuses_persisted_content_md5(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            failed_path = root / "failed_tasks.json"
+            expected_md5 = "b" * 32
+            record = {
+                "source": "cdn",
+                "failure_stage": "conversion",
+                "kind": "asset_bundle",
+                "raw_path": "a/storydata_100002.unity3d",
+                "hash": "pool-token",
+                "content_md5": expected_md5,
+                "size": 128,
+                "name": "storydata_100002.unity3d",
+                "file_filter": "",
+                "literal": False,
+                "asset_content_profile": "all",
+                "error": "previous extraction failure",
+            }
+            self._write_failed_queue(failed_path, [record])
+            captured = {}
+
+            def fake_pipeline(_self, **kwargs):
+                captured["bundle"] = kwargs["bundles"][0]
+                return DatamineSummary(downloaded=1)
+
+            settings = RuntimeSettings(
+                output_dir=str(root),
+                enable_convert=False,
+                convert_text=True,
+                convert_storydata=True,
+            )
+            with (
+                patch("src.dataminer.runtime_state_path", return_value=failed_path),
+                patch.object(Dataminer, "_run_pipeline", new=fake_pipeline),
+                patch("src.dataminer._iter_worker_results") as conversion_workers,
+            ):
+                Dataminer(version=123456, settings=settings).retry_failed()
+
+            self.assertEqual(captured["bundle"].content_md5, expected_md5)
+            conversion_workers.assert_not_called()
+
+    def test_assetbundle_conversion_failed_record_keeps_content_md5(self) -> None:
+        expected_md5 = "c" * 32
+        bundle = AssetBundle(
+            "a/storydata_100003.unity3d",
+            "pool-token",
+            128,
+            content_md5=expected_md5,
+        )
+        record = _failed_record_for_target(
+            "asset_bundle",
+            bundle,
+            failure_stage="conversion",
+            error="parser failed",
+            file_filter="",
+            literal=False,
+            content_profile="all",
+        )
+        self.assertEqual(record["content_md5"], expected_md5)
+
     def test_unrelated_run_does_not_erase_existing_failures(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             failed_path = Path(temp_dir) / "failed_tasks.json"

@@ -203,6 +203,7 @@ def _failed_record_for_target(
         "kind": kind,
         "raw_path": raw_path,
         "hash": item.hash,
+        "content_md5": item.content_md5 if isinstance(item, AssetBundle) else "",
         "size": item.size,
         "name": item.name,
         "file_filter": file_filter,
@@ -1716,7 +1717,13 @@ class Dataminer:
                 if not raw_path:
                     _emit_log(callbacks, "warn", "[RETRY] A CDN download record has no raw path.")
                 elif kind == "asset_bundle":
-                    bundles.append(AssetBundle(raw_path, hash_, size, base_dir=base_dir))
+                    bundles.append(AssetBundle(
+                        raw_path,
+                        hash_,
+                        size,
+                        base_dir=base_dir,
+                        content_md5=str(record.get("content_md5", "") or ""),
+                    ))
                 elif kind == "sound":
                     sounds.append(SoundFile(raw_path, hash_, size, base_dir=base_dir))
                 elif kind == "movie":
@@ -1809,7 +1816,11 @@ class Dataminer:
 
                 if kind == "asset_bundle":
                     item: AssetBundle | SoundFile | MovieFile = AssetBundle(
-                        raw_path, hash_, size, base_dir=base_dir
+                        raw_path,
+                        hash_,
+                        size,
+                        base_dir=base_dir,
+                        content_md5=str(record.get("content_md5", "") or ""),
                     )
                 elif kind == "sound":
                     item = SoundFile(raw_path, hash_, size, base_dir=base_dir)
@@ -2988,6 +2999,7 @@ class Dataminer:
                     "kind": kind,
                     "raw_path": raw_path,
                     "hash": obj.hash,
+                    "content_md5": obj.content_md5 if isinstance(obj, AssetBundle) else "",
                     "size": obj.size,
                     "name": obj.name,
                     "file_filter": file_filter,
