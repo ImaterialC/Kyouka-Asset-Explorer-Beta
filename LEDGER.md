@@ -881,7 +881,7 @@ PR #33 closes the manifest-hash gap described in `RESEARCH_NOTES.md` §6 without
 
 ---
 
-## 23. Parser Validation Lab — initial CLI diagnostic (1.0.17 candidate)
+## 23. Parser Validation Lab — initial CLI diagnostic (1.0.17 merged)
 
 ### Purpose and current boundary
 
