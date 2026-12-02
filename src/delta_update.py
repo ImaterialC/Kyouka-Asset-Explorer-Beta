@@ -435,7 +435,10 @@ def export_changed_master_translation_entries(
         }
         for record in records:
             if record.table not in tables:
-                return 0, None
+                # The current Master DB no longer contains this optional/retired
+                # table. It contributes no current translation rows; do not let
+                # one absent table block exports from every other changed table.
+                continue
             quoted_table = record.table.replace('"', '""')
             info = list(connection.execute(f'PRAGMA table_info("{quoted_table}")'))
             columns = [str(row[1]) for row in info]
@@ -717,9 +720,53 @@ def _state_path(output_dir: Path | str) -> Path:
 def _load_state(path: Path) -> dict[str, Any]:
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-        return raw if isinstance(raw, dict) and int(raw.get("schema_version", 0)) == 1 else {}
-    except (OSError, json.JSONDecodeError, TypeError, ValueError):
+    except FileNotFoundError:
         return {}
+    except (OSError, UnicodeError, json.JSONDecodeError, TypeError, ValueError) as exc:
+        raise RuntimeError(
+            f"Delta state is unreadable; refusing to reset or overwrite pending work: {path}"
+        ) from exc
+    if not isinstance(raw, dict):
+        raise RuntimeError(
+            f"Delta state has an invalid root value; refusing to reset pending work: {path}"
+        )
+    try:
+        schema_version = int(raw.get("schema_version", 0))
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise RuntimeError(
+            f"Delta state has an invalid schema version; refusing to reset pending work: {path}"
+        ) from exc
+    if schema_version != 1:
+        raise RuntimeError(
+            f"Unsupported Delta state schema version {schema_version}; refusing to reset pending work: {path}"
+        )
+
+    # JSON syntax alone is not enough: malformed queue fields must not be
+    # normalized to empty lists by the caller and then persisted over pending
+    # work. Missing fields remain compatible with earlier schema-v1 snapshots.
+    expected_fields: dict[str, type] = {
+        "manifest_targets": list,
+        "master_records": dict,
+        "pending_master_records": list,
+        "recent_master_changes": list,
+        "pending_master_translation_records": list,
+        "pending_targets": list,
+    }
+    for field, expected_type in expected_fields.items():
+        if field not in raw:
+            continue
+        value = raw[field]
+        if not isinstance(value, expected_type):
+            raise RuntimeError(
+                f"Delta state field {field!r} must be {expected_type.__name__}; "
+                f"refusing to reset pending work: {path}"
+            )
+        if expected_type is list and any(not isinstance(item, Mapping) for item in value):
+            raise RuntimeError(
+                f"Delta state field {field!r} contains a non-object entry; "
+                f"refusing to reset pending work: {path}"
+            )
+    return raw
 
 
 def _save_state(path: Path, state: Mapping[str, Any]) -> None:
@@ -890,7 +937,11 @@ def prepare_delta_plan(
                     )
         for record in changed_master:
             if (record.table in UNIT_RECORD_FIELDS or record.table in EVENT_RECORD_FIELDS) and record.identifiers:
-                recent_master[(record.table, record.row_key)] = record
+                key = (record.table, record.row_key)
+                # Re-observation makes this key recent even if it already existed
+                # near the front of the insertion-ordered retention map.
+                recent_master.pop(key, None)
+                recent_master[key] = record
         recent_master_values = list(recent_master.values())[-MAX_RECENT_MASTER_CHANGES:]
 
         raw_changes = [
