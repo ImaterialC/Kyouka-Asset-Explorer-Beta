@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — AI Engineering Ledger
 
-**Ledger revision:** 1.0.29 (PR #39/#40/#45/#41/#44/#58/#59/#60/#61 merged; PR #62 Delta-state candidate; current main 1.0.28)  
+**Ledger revision:** 1.0.31 (PR #39/#40/#45/#41/#44/#58/#59/#60/#61/#62/#63 merged; PR #64 scanner-version inventory refresh candidate; current main 1.0.30)  
 **Repository:** ImaterialC/Kyouka-Asset-Explorer-Beta  
 **Project type:** Python desktop + CLI application  
 **Primary data target:** Japanese Princess Connect! Re:Dive  
@@ -378,16 +378,16 @@ No static Unit ID catalogue should be introduced. Master DB changes invalidate a
 
 **src/asset_inventory.py** owns a separate SQLite database at .kyouka_asset_inventory.sqlite3 under the selected output directory. It is distinct from master.db and the small JSON content-profile cache.
 
-Current schema version: 3. Current Unity text scanner version: 1.
+Current schema version: 4. Current Unity text scanner version: 1.
 
 Logical tables:
 - **bundles** — TruthVersion, manifest name, raw CDN path, original filename, a field currently named `content_hash` (in the current AssetBundle path this receives the CDN pool token, not a verified full content MD5), expected size, local path, index timestamp, text-scan version.
-- **unity_objects** — bundle foreign key, Unity Path ID, object type/name, container path, name-read error, MonoScript class/namespace/assembly.
+- **unity_objects** — bundle foreign key, per-bundle `object_index` identity, Unity Path ID metadata, object type/name, container path, name-read error, MonoScript class/namespace/assembly.
 - **unity_object_texts** — object foreign key, serialized field path, exact Japanese source string.
 
 Important operations:
 - index_bundle — transactional indexing/re-indexing of one bundle identity and its objects/text fields.
-- has_current_text_scan — tells whether a bundle has been scanned by the current text extractor; old entries can be rescanned.
+- has_current_text_scan — tells whether a bundle has been scanned by the current text extractor; old entries are eligible for re-indexing when the local file still matches the selected manifest identity and expected size.
 - search_objects — searches object name, container, script name, bundle name/path, and Japanese text.
 - list_bundle_objects — lists object rows for one exact manifest/path/version.
 - search_japanese_text / iter_japanese_text_entries — text search and translation-ready streaming export.
@@ -395,7 +395,7 @@ Important operations:
 - find_object_identifier_matches — typed DB ID token searches in object_name/container only.
 - stats — bundle/object/Japanese-field counts.
 
-The inventory preserves original manifest-relative path and hash. Same basename at different paths is not one bundle. Legacy schema migration adds columns/tables without deleting historical bundle/object rows. Bundle entries without a current text scan remain eligible for local re-indexing when the local file matches the active manifest identity/size.
+The inventory preserves original manifest-relative path and CDN pool token. Same basename at different paths is not one bundle. Schema v4 uses `object_index` as the per-bundle object identity because Path IDs are scoped to SerializedFiles; Path ID remains searchable metadata. Re-indexing uses the transactional `index_bundle()` operation to replace object/text rows and update `text_scan_version`. Both content-aware preview and datamine pipeline must persist an existing bundle's new scan result when `has_current_text_scan()` is false, provided the local file still matches the active manifest identity and expected size. The metadata-only selected-bundle path already re-indexes stale scanner versions.
 
 Do not write raw Unity payloads into this inventory. It is a metadata/text index, not an asset archive.
 
@@ -694,6 +694,8 @@ Use this index to find the relevant historical discussion. Open the smallest rel
 | [#59](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/59) | Documentation-only continuity update: consolidate active audit handoff, record PR #58, and align docs; application 1.0.26; merged at `915e2bc` |
 | [#60](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/60) | Application 1.0.27: preserve AssetBundle retry content MD5/manifest/TruthVersion, fail closed on malformed failed-task state, and surface queue recovery errors safely in GUI; merged at `61b7b97` |
 | [#61](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/61) | Application 1.0.28: use per-bundle Unity object ordinals, preserve object/text identity, and transact schema-v4 migration with rollback coverage; merged at `3f94122` |
+| [#62](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/62) | Application 1.0.29: fail closed on malformed Delta state, continue exports when Master DB tables are retired, and refresh recent-key retention; merged at `597abfd` |
+| [#63](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/63) | Application 1.0.30: validate failed-task record size fields while preserving malformed queue files and legacy numeric-string sizes; merged at `9b03b1b` |
 
 
 
@@ -1322,32 +1324,51 @@ The audit intentionally does not equate “not a direct entry point” with dead
 - Exact-head push run 46980382121 and pull_request run 46980394529 passed compile and full unit tests on Ubuntu and Windows.
 - PR #61 merged at 3f941223c7a3fe95fa298910701163b3d07502e9 as application version 1.0.28.
 
-## 35. Delta state preservation, retired Master tables, and recency retention (PR #62; application 1.0.29 candidate)
+## 35. Delta state preservation, retired Master tables, and recency retention (PR #62 merged in application 1.0.29)
 
-### Confirmed defects in main before this candidate
+- Missing state file remains a valid first-run condition. Unreadable JSON, non-object roots, unsupported schema versions, and malformed queue fields now raise a descriptive RuntimeError rather than returning an empty state that could overwrite pending work.
+- Schema-v1 queue fields are type-checked while absent historical optional fields remain compatible.
+- Changed records whose Master DB table has been retired are skipped individually, allowing valid records from other tables to continue exporting.
+- Re-observed existing recent Master keys are removed and reinserted at the end of the bounded retention map before truncation.
+- Regression tests cover corrupt JSON/root/schema/field shapes, original-file preservation, retired-table export resilience, and recent-key retention order.
+- Final PR #62 head `09d3db1acd616c353cb9d6ca837e7a0f5eaf1c20`; exact-head push run `46981835803` and pull_request run `46981849484` passed compile and full unit tests on Ubuntu and Windows.
+- Merged at `597abfd5a296b66ceae8787c0a48b8189043ab74` as application version **1.0.29**.
 
-- Delta state loading silently replaced unreadable JSON, non-object roots, unsupported schema versions, and malformed queue fields with an empty/default state. The next save could overwrite pending work.
-- A single changed translation record for a table no longer present in the current Master DB caused export to abort, blocking valid output for all other changed tables.
-- Re-observing an existing key in the insertion-ordered recent Master change map did not move it to the newest position, so repeated changes could still be evicted by retention truncation.
+## 36. Failed-task record field validation (PR #63 merged in application 1.0.30)
 
-### Candidate corrections
+- PR #60 already rejected invalid JSON, non-list roots, and non-object records in failed_tasks.json, but dictionary records could still contain an invalid `size` field.
+- A malformed size could pass queue loading and then raise when the GUI converted it with `int(size)`.
+- Missing size remains compatible with older records and defaults to zero for validation; integer values and numeric strings remain accepted.
+- Boolean, float, null, non-numeric string, and negative size values now raise RuntimeError before the queue is used. The original queue file is not normalized or rewritten.
+- Regression tests verify malformed size values are rejected through load/save attempts, original contents remain unchanged, and legacy numeric-string values remain readable.
+- Final PR #63 head `566237662667697f0823166c06519ffce8eaecb9`; exact-head push run `46982847996` and pull_request run `46983112409` passed.
+- Merged at `9b03b1be792fb3594603b7e36828eb299ca657d8` as application version **1.0.30**.
 
-- Missing state file remains a valid first-run condition; unreadable/corrupt/unsupported state now raises a descriptive RuntimeError and preserves the original file.
-- Validate the persisted schema-v1 queue fields before returning state: expected list/dict types and object entries only. Missing legacy fields remain compatible.
-- Skip records whose source table is absent from the current Master DB, while continuing exports from the remaining valid tables.
-- Move an existing recent Master key to the end of the ordered retention map before re-inserting its updated record.
-- Preserve the main-branch manifest path handoff introduced by PR #39; the change is reapplied onto current main, not copied from the stale PR #53 branch.
+## 37. Persist Unity inventory re-indexes after text-scanner upgrades (PR #64; application 1.0.31 candidate)
+
+### Confirmed defect
+
+- `has_current_text_scan()` correctly detects an existing bundle whose `text_scan_version` is older than `UNITY_TEXT_SCAN_VERSION`.
+- In content-aware preview, the bundle was inspected again, but the result was persisted with `index_bundle()` only when the bundle did not already exist. Existing stale rows therefore survived and the same bundle was scanned again on every preview.
+- In the content-profile datamine pipeline, stale rows were added to `scan_targets`, but the final persistence step also checked only whether the bundle was absent. A cached content-profile result could therefore trigger a Unity rescan without refreshing object/text inventory.
+- The metadata-only selected-bundle indexing path already checks both bundle existence and scanner version, and re-indexes correctly.
+
+### Candidate correction
+
+- Share `_inventory_needs_reindex()` between preview and content-profile pipeline persistence.
+- When an existing bundle's scan version is stale, call the transactional `AssetInventory.index_bundle()` with fresh object records; this replaces old object/text rows and writes the active scanner version.
+- Preserve local-file safety: only inspect when the file still matches the selected manifest identity and expected size. A stale/mismatched local file is retained and reported, not indexed under current manifest metadata.
+- Log `Re-indexed` for existing inventory rows and `Indexed` for first-time rows.
 
 ### Regression coverage
 
-- Corrupt JSON, invalid root, unsupported schema version, wrong queue field types, and non-object list entries are refused rather than reset.
-- Original state bytes remain unchanged when the loader rejects malformed state.
-- A missing Master DB table does not prevent export of entries from other changed tables.
-- Re-observing an old key moves it to the retention tail.
+- Preview test seeds a real temporary SQLite inventory row with an old scan version while keeping a current content-profile cache. It verifies preview inspects the local bundle, replaces old Japanese text/object metadata, and updates `has_current_text_scan()`.
+- Pipeline test seeds the same stale condition and verifies that the datamine content pipeline persists new object/text records despite `contains_bundle()` already being true.
+- Both tests use local files whose sizes exactly match manifest entries; no CDN download or real game payload is claimed.
+- Current-version cached bundles must continue to avoid unnecessary inspections.
 
 ### Validation boundary
 
-- Fresh branch fix/delta-state-preservation-current-main is based on main 3f941223c7a3fe95fa298910701163b3d07502e9 (application 1.0.28).
-- Candidate application version is 1.0.29. Exact-head Ubuntu/Windows push and pull_request CI must pass after all source, test, version, and documentation commits.
-- Original PR #53 uses a stale base and must be closed as superseded after this current-main PR is opened.
-- Keep Draft until exact-head checks are green; do not merge if state validation breaks older valid schema-v1 files.
+- Fresh branch `fix/inventory-scanner-version-refresh` is based on main `9b03b1be792fb3594603b7e36828eb299ca657d8` (application 1.0.30).
+- Candidate application version is **1.0.31**. Exact-head Ubuntu and Windows push + pull_request CI must pass after all code, test, version, Ledger, handoff, and status-matrix changes.
+- The old PR #51 targets stale main `70476bd...` and must be closed as superseded once fresh-main PR #64 is opened.
