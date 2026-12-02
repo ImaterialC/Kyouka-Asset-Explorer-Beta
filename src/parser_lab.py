@@ -201,13 +201,14 @@ def _inspect_unity_bundle(
         return
 
     report.unitypy_version = str(getattr(unitypy, "__version__", "") or "unknown")
-    files = getattr(env, "files", None)
     serialized_count: int | None = None
+    serialized_inventory_error = ""
     try:
+        files = getattr(env, "files", None)
         if files is not None:
             serialized_count = len(files)
-    except (TypeError, ValueError):
-        serialized_count = None
+    except Exception as exc:
+        serialized_inventory_error = _bounded_error(exc)
     report.serialized_file_count = serialized_count
 
     unity_version = str(getattr(env, "version", "") or "")
@@ -215,12 +216,35 @@ def _inspect_unity_bundle(
         report,
         "unitypy_load",
         "passed",
-        "UnityPy opened the file and created an environment. This does not yet prove that its objects are readable.",
-        metrics={
-            "serialized_file_count": serialized_count if serialized_count is not None else -1,
-            "unity_version": unity_version[:80],
-        },
+        (
+            "UnityPy loaded the sample. Container block/decompression details are handled internally by UnityPy and are not exposed as a separate public stage."
+        ),
+        metrics={"unity_version": unity_version[:80]},
     )
+    if serialized_inventory_error:
+        _add_stage(
+            report,
+            "serialized_file_open",
+            "partial",
+            "UnityPy loaded the sample, but its SerializedFile inventory could not be read.",
+            errors=[serialized_inventory_error],
+        )
+    elif serialized_count is None or serialized_count == 0:
+        _add_stage(
+            report,
+            "serialized_file_open",
+            "partial",
+            "UnityPy did not expose a non-empty SerializedFile inventory for this sample.",
+            metrics={"serialized_file_count": serialized_count if serialized_count is not None else -1},
+        )
+    else:
+        _add_stage(
+            report,
+            "serialized_file_open",
+            "passed",
+            "UnityPy exposed a non-empty SerializedFile inventory.",
+            metrics={"serialized_file_count": serialized_count},
+        )
 
     object_count = 0
     read_errors: list[str] = []
@@ -651,6 +675,8 @@ def format_parser_lab_summary(report: ParserLabReport) -> str:
         f"MD5: {report.actual_md5 or 'unavailable'}",
         f"SHA-256: {report.sha256 or 'unavailable'}",
         f"Format candidate: {report.format_candidate}",
+        f"Application version: {report.application_version}",
+        f"UnityPy version: {report.unitypy_version or 'not loaded'}",
         f"Outcome: {report.outcome.upper()}",
     ]
     if report.first_failed_stage:
