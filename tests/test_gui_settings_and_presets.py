@@ -563,6 +563,23 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         self.assertEqual(page_count, 3)
         self.assertEqual(total, 602)
 
+    def test_delta_review_search_with_no_matches_returns_an_empty_page(self) -> None:
+        targets = [
+            SimpleNamespace(
+                asset_name="storydata_001.unity3d",
+                manifest_name="storymanifest",
+                kind="asset_bundle",
+                cdn_path="a/storydata_001.unity3d",
+                reason="added",
+                tags=(),
+                evidence=(),
+            )
+        ]
+        self.assertEqual(
+            _delta_review_page_indices(targets, query="not-present"),
+            ([], 0, 0, 0),
+        )
+
     def test_delta_review_search_and_page_clamping_are_consistent(self) -> None:
         targets = [
             SimpleNamespace(
