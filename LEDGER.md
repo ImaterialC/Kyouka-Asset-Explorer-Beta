@@ -458,6 +458,8 @@ A name such as storydata_1209003 can match DB query role skill_id=1209003. The r
 
 combined and identifier_and_object_match require both sources to expose the same non-empty content hash and same manifest/path identity. Blank or mismatched hashes must remain separate observations.
 
+A CDN candidate has two distinct path values: `raw_path` is the original manifest/CDN identity used to correlate against inventory rows; `path` is the local output-relative path used by exact download selection. Never compare one namespace to the other. `MetadataAssetMatch` preserves both values so the `combined` and `identifier_and_object_match` evidence levels can be reached without weakening hash checks.
+
 ### Selected AssetBundle inspection
 
 The report enables Download & Inspect Selected Bundle only for an uninspected identifier_candidate whose kind is asset_bundle and when UnityPy is available. It:
