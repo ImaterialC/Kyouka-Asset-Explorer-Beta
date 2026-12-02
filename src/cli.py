@@ -691,15 +691,19 @@ def _run_noninteractive(args: argparse.Namespace, settings: RuntimeSettings) -> 
             save_parser_lab_report,
         )
 
-        report = run_parser_lab(
-            args.validate_sample,
-            expected_size=args.expected_size,
-            expected_md5=args.expected_md5 or "",
-        )
-        print(format_parser_lab_summary(report))
-        if args.report_json:
-            saved = save_parser_lab_report(report, args.report_json)
-            print(f"JSON report: {saved}")
+        try:
+            report = run_parser_lab(
+                args.validate_sample,
+                expected_size=args.expected_size,
+                expected_md5=args.expected_md5 or "",
+            )
+            print(format_parser_lab_summary(report))
+            if args.report_json:
+                saved = save_parser_lab_report(report, args.report_json)
+                print(f"JSON report: {saved}")
+        except (OSError, ValueError) as exc:
+            print(f"[ERROR] Parser Validation Lab: {exc}")
+            return 2
         return {
             "complete": 0,
             "partial": 2,
