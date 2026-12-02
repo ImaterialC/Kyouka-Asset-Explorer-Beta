@@ -30,7 +30,7 @@
 - CI on the prior PR #55 head `378a048239b53fd6b5a1e704ea6a8c300573a670` failed on both Ubuntu and Windows. Compile, GUI import, and UnityPy setup passed; 312/313 tests passed.
 - The only failure was `test_unity_container_path_cannot_escape_output_root` at `tests/test_path_safety.py:90`: it expected `BundleFile(...)` construction to raise. That expectation was obsolete after PR #55 made construction lazy. The safety check is intentionally performed when `BundleFile.path` is requested, before extraction creates/writes the destination.
 - Corrected the test to instantiate the lazy wrapper and assert that reading `bundle_file.path` raises `ValueError`. Commit: `0e3ea6633212f8b3f9e1b57ca84baef6aa88b3cc`.
-- The `0e3ea663` path-test correction is included in the current head, followed by handoff commit `fff4acd7`. No exact-head Ubuntu/Windows Actions run has been surfaced for the current head; do not call PR #55 green until both platforms pass.
+- The `0e3ea663` path-test correction is included in the branch. Push workflow [#46952381588](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46952381588) for code/test state `97c8c8c` passed on Ubuntu and Windows, with 313 tests on each platform. Later handoff-only updates do not alter production/test code; re-query the live branch before promotion.
 - Still required before merge: profile a representative large game AssetBundle, verify UnityPy container-index/peek-name behavior across supported versions (retain fallback), and manually confirm extraction paths and corrupted-object handling.
 
 ### PR #56 — Reject CYSP animation count overflow
@@ -51,7 +51,7 @@
 - Evidence: the [Princess Connect CYSP-to-Skel Q&A, Section 05](https://github.com/IZH318/Priconne_cysp_To_skel/blob/main/Priconne%20cysp%20To%20skel%20QNA.md) documents a one-byte 0–255 animation allocation limit and warns that groups above 255 fail, while noting that exact behavior beyond the boundary was not fully characterized.
 - Both former `& 0xFF` write sites are replaced with checked encoding. The count reader now rejects truncated varints, a continuation bit on byte five, 32-bit overflow, and decoded negative counts; malformed file-level errors identify the .cysp filename.
 - Nine new test methods/coverage paths in `tests/test_cysp2skel.py` cover 255/256 base and combined counts plus malformed headers. These are synthetic fixtures, not actual client assets.
-- No exact-head Actions run has surfaced for `e7e2d185`. The quality workflow's pull_request trigger is scoped to base `main`; #56 is intentionally stacked on #45. Check again after PR #45 is merged and #56 is synchronized to main. The push query was empty at last inspection as well.
+- Exact-head push workflow [#46953141505](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46953141505) for `e7e2d185` passed on Ubuntu and Windows; each job ran 296 tests. The PR remains stacked on #45, so keep it Draft until #45 merges, the branch is synchronized to `main`, and CI is rerun on the resulting merge candidate.
 - Manual acceptance still requires a representative real CYSP set and opening the generated .skel in the target viewer/runtime. No patch version is reserved while Draft.
 
 ### Patch-version policy
