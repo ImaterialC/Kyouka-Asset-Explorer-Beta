@@ -3271,6 +3271,9 @@ class KyoukaAssetExplorerApp:
             if cancel.is_set():
                 raise RuntimeError("Master DB check cancelled.")
             cb.on_stage(f"Checking {updater.source_name} Master DB endpoint and current version...")
+            # Cached MDB readers hold file handles. Close them before the updater can
+            # replace master.db atomically; Windows does not permit replacing an open DB.
+            Dataminer.reset_database_cache()
             path = updater.ensure_latest(
                 on_log=cb.on_log,
                 legacy_candidates=(

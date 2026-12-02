@@ -14,6 +14,7 @@ from .bundle_content_index import (
 from .config import AssetType, BundleType, Config, RuntimeSettings, configure_unitypy
 from .files import BundleFile, FileContainer
 from .files.file_container import compile_filter
+from .path_safety import resolve_output_path
 from .unity_text import (
     extract_japanese_text_fields,
     extract_text_asset_fields,
@@ -115,7 +116,7 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
             rel = self._path.parent / prefix / "assetbundle" / self._name
         else:
             rel = self._path
-        return self._base_dir / rel
+        return resolve_output_path(self._base_dir, rel)
 
     @property
     def url(self) -> str:
