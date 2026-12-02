@@ -133,6 +133,30 @@ class DownloadParallelismTests(unittest.TestCase):
 
 
 class FailedTaskQueueTests(unittest.TestCase):
+    def test_corrupt_failed_queue_is_not_treated_as_empty_or_overwritten(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            failed_path = Path(temp_dir) / "failed_tasks.json"
+            record = {
+                "source": "cdn",
+                "failure_stage": "download",
+                "kind": "movie",
+                "raw_path": "a/intro.usm",
+                "hash": "hash-a",
+                "size": 100,
+                "name": "intro.usm",
+                "error": "timeout",
+            }
+            for payload in ("{ invalid json", '{"unexpected": "object"}'):
+                with self.subTest(payload=payload):
+                    original = payload.encode("utf-8")
+                    failed_path.write_bytes(original)
+                    with patch("src.dataminer.runtime_state_path", return_value=failed_path):
+                        with self.assertRaisesRegex(RuntimeError, "refusing to overwrite"):
+                            Dataminer.load_failed_records()
+                        with self.assertRaisesRegex(RuntimeError, "refusing to overwrite"):
+                            Dataminer._save_failed_records([record])
+                    self.assertEqual(failed_path.read_bytes(), original)
+
     def test_assetbundle_failure_records_preserve_manifest_and_truth_version(self) -> None:
         bundle = AssetBundle(
             "a/storydata_1001001.unity3d",
