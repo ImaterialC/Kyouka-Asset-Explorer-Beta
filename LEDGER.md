@@ -651,6 +651,7 @@ Use this index to find the relevant historical discussion. Open the smallest rel
 | [#23](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/23) | Category-scoped Master DB corpus export; application 1.0.9 |
 | [#24](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/24) | Bounded parallel download reliability, failure persistence, AI onboarding and precise progress; application 1.0.10 |
 | [#25](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/25) | Stage-aware failed-task retry, size-verified CDN recovery, cross-platform regression tests and persistent roadmap; application 1.0.11 |
+| [#26](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/26) | Delta Update, translation corpus refresh, saved download/Delta recipes, beginner tooltips and CPU-aware conversion workers; application 1.0.12 candidate (open PR) |
 
 
 
@@ -768,10 +769,10 @@ New module: `src/delta_update.py`.
 - First run without a previous manifest or DB backup establishes a baseline. It must not claim all existing files/rows are newly added. The GUI explicitly explains when a previous CDN or Master DB baseline is unavailable.
 - Candidate Unit/Event classification uses typed identifier columns from the current DB catalogue plus retained recent changed IDs. Numeric tokens in asset names/paths are candidate evidence only; they are not semantic proof. IDs from skill/action/navigation-comment tables are not automatically treated as Unit/Event IDs.
 - Historical changed IDs are retained with a 5,000-record bound so a related CDN asset appearing in a later TruthVersion can still be recognized. Current DB IDs override older retained IDs for the same stable table/row key.
-- Unmatched changed Unit/Event DB IDs remain in a bounded pending DB-ID queue (2,000 records) until an appropriate CDN candidate is found. Translation rows use a separate queue and are not discarded merely because the CDN association is unknown.
+- Unmatched changed Unit/Event DB IDs remain in the persistent pending DB-ID queue until an appropriate CDN candidate is found; this queue is not arbitrarily truncated, so a large game update does not silently discard identifiers. Translation rows use a separate queue and are not discarded merely because the CDN association is unknown.
 - Pending targets survive unselected scopes, cancelled/failed downloads, and failed conversion/indexing stages. A successful confirmed action resolves the selected target queue. Re-run behavior and per-target partial success still require CI/GUI workflow review; see limitations below.
 - Delta's one-click action checks/updates the Master DB through `DatabaseUpdater`, loads the live CDN manifests, builds a plan, exports changed Master DB translation entries, displays counts/estimated bytes/evidence caveats, and asks for confirmation before downloading.
-- The translation output is `translation/master_db_delta_<TruthVersion>.json`. Existing entries are merged by stable `entry_id`; source text changes preserve the previous source and set `translation_review_required=true`. Translator-owned extra fields are preserved when the source metadata refreshes. A failed/unreadable export is not treated as successful queue resolution.
+- The translation output is `translation/master_db_delta_<TruthVersion>.json`. Existing entries are merged by a stable source-location `entry_id` (table + record key + field path, excluding mutable source text); source text changes preserve the previous source and set `translation_review_required=true`. Existing translator text is preserved rather than overwritten by the exporter's default empty translation field. A failed/unreadable export is not treated as successful queue resolution.
 - New/changed CDN targets are refreshed using `DownloadMode.REDOWNLOAD`; Master-DB-only candidate targets use size-aware `DownloadMode.SKIP` so unchanged local files can be reused.
 - The automatic Delta conversion profile is translation-oriented: TextAsset/story extraction on, image/Spine/audio/video conversion off. Optional audio/video inclusion means raw download only.
 
@@ -834,6 +835,6 @@ New module: `src/preset_store.py`.
 - Target application version: **1.0.12**.
 - Latest verified branch base comparison at the start of continuation: branch was 74 commits ahead of `main` and 0 behind; further commits have been added since that check, so re-run compare before opening the PR.
 - A previous GUI write received HTTP 409 because its blob SHA had become stale. The file was fetched again and subsequent updates used the fresh SHA. No changes were lost.
-- No local test run is claimed. The available GitHub connector can create the PR; use CI on the exact PR head for Windows and Ubuntu before merging.
+- GitHub Actions run 798 passed on Ubuntu and Windows for head `7a0402f703219c3d46046da94e7b54fec6542086`: compileall, UnityPy verification, GUI/assets import, and 237 unit tests on each OS (Windows had one expected platform-specific skip). A further regression test now verifies that a 2,002-row unmatched Master DB change is not truncated; rerun CI after this test and the queue-cap removal before merging. No local test run is claimed.
 - Next steps: inspect the complete diff; add/fix regression tests for state transitions and partial batch outcomes; check every dynamic GUI dialog and menu help path; confirm version/readme/ledger consistency; open PR; wait for both CI jobs; inspect failures/logs and fix before merge.
 - Do not mark this milestone completed or merged until the exact head SHA passes CI and the PR is merged.
