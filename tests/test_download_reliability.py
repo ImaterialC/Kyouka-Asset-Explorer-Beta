@@ -157,6 +157,23 @@ class FailedTaskQueueTests(unittest.TestCase):
                             Dataminer._save_failed_records([record])
                     self.assertEqual(failed_path.read_bytes(), original)
 
+    def test_failed_queue_with_malformed_record_is_not_partially_discarded(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            failed_path = Path(temp_dir) / "failed_tasks.json"
+            original = json.dumps(
+                [
+                    {"kind": "movie", "raw_path": "a/intro.usm"},
+                    "malformed-record",
+                ]
+            )
+            failed_path.write_text(original, encoding="utf-8")
+            with patch("src.dataminer.runtime_state_path", return_value=failed_path):
+                with self.assertRaisesRegex(RuntimeError, "malformed record"):
+                    Dataminer.load_failed_records()
+                with self.assertRaisesRegex(RuntimeError, "malformed record"):
+                    Dataminer._save_failed_records([])
+            self.assertEqual(failed_path.read_text(encoding="utf-8"), original)
+
     def test_assetbundle_failure_records_preserve_manifest_and_truth_version(self) -> None:
         bundle = AssetBundle(
             "a/storydata_1001001.unity3d",
