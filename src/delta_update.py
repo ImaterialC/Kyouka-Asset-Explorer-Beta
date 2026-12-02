@@ -23,20 +23,18 @@ _STATE_LOCK = threading.RLock()
 UNIT_RECORD_FIELDS: dict[str, tuple[str, ...]] = {
     "unit_data": ("unit_id", "prefab_id", "prefab_id_battle"),
     "unit_profile": ("unit_id", "prefab_id"),
-    "unit_comments": ("unit_id", "voice_id"),
-    "room_unit_comments": ("unit_id", "voice_id"),
-    "room_unit_comment": ("unit_id", "voice_id"),
-    "unit_skill_data": ("unit_id", "skill_id"),
-    "unit_skill_data_rf": ("unit_id", "skill_id", "rf_skill_id"),
+    "unit_comments": ("unit_id",),
+    "room_unit_comments": ("unit_id",),
+    "room_unit_comment": ("unit_id",),
+    "unit_skill_data": ("unit_id",),
+    "unit_skill_data_rf": ("unit_id",),
     "unit_background": ("unit_id", "bg_id"),
-    "story_detail": ("story_id", "requirement_id"),
-    "still": ("still_id", "unit_id", "unit_id_1"),
+    "story_detail": ("requirement_id",),
+    "still": ("unit_id", "unit_id_1"),
 }
 EVENT_RECORD_FIELDS: dict[str, tuple[str, ...]] = {
     "event_story_detail": ("story_id",),
     "seven_story_data": ("story_id",),
-    "event_navi_comment": ("comment_id",),
-    "seven_navi_comment": ("comment_id",),
 }
 
 # Broader translation coverage from the curated MetadataCatalog categories.
