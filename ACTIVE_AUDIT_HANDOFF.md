@@ -81,7 +81,38 @@ The rebased PR #40 correction now:
 
 The branch was rebased as a two-parent merge on corrected PR #39 head `de3d3c80884b2e2c589ba504d2311d6950553db0`; the current PR #40 head is `cd6bdaf616faa1990f90bb2d31a42b43ddb7efeb`. GitHub Actions run #46929571659 passed on Ubuntu and Windows for that exact head. Manual Windows checks remain required for success and failure paths after Metadata has opened the database.
  
-## 5. Other verified findings to schedule after #39/#40
+## 5. Additional verified fixes opened after the PR #39 / #40 stack
+
+### PR #41 — Preserve CDN Path in saved presets
+
+- PR: https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/41
+- Branch: `fix/preset-cdn-path-persistence`
+- Current exact head at this handoff: `12dfe261f9c3b2f8bb198e9540f62aa02ebde317`
+- Base: `main`; PR remains Draft and unmerged.
+- Confirmed defect: GUI saved `cdn_path_filter`, but `preset_store._normalize_preset()` discarded it. Reloading therefore invoked GUI fallback `*`, potentially broadening a user's intended CDN root.
+- Fix: persist/normalize the field; accept only values exposed by the GUI (`*`, each supported root, and `v/|b/|s/`); legacy records without the field default to `*`; reject unsupported values instead of widening scope.
+- Tests: single-root, combined-audio, legacy compatibility, and invalid-root rejection.
+- Exact-head CI run [#46930163445](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46930163445) passed on Ubuntu and Windows.
+
+### PR #42 — Preserve AssetBundle MD5 across failed retries
+
+- PR: https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/42
+- Branch: `fix/assetbundle-retry-md5`
+- Current exact head at this handoff: `a4869d67556bde16102a1068dda46eb6ddd7a50f`
+- Base: `main`; PR remains Draft and unmerged.
+- Confirmed defect: AssetBundle byte-level `content_md5` was used for initial downloads but was omitted from failed-task records and lost when retry logic reconstructed AssetBundle instances. The CDN pool token in `hash` is a different value and must never be treated as the byte-level MD5.
+- Fix: retain `content_md5` in download/conversion failure records, and restore it through all AssetBundle retry constructors (failed download retry, conversion-only retry, and conversion fallback when the local raw file is absent/stale). Legacy records without the field remain compatible by using an empty digest.
+- Tests: download-failure persistence + retry, conversion-fallback persistence + retry, and conversion-failure record persistence.
+- Validation: initial exact head `b7671c9f6bd90fe9f20b71678f89b932a2a01ee3` failed two new tests because those tests called a fixture helper from another test class. This was a test-fixture defect, not a product-code failure. It was corrected in `a4869d67556bde16102a1068dda46eb6ddd7a50f` by writing the two JSON fixtures locally.
+- Exact-head run [#46931069227](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46931069227): Ubuntu passed; Windows was still running at the time this handoff was updated. **Do not call PR #42 validated until Windows also passes.**
+
+### Ordering and merge policy
+
+- PR #39 and #40 remain a stacked pair; PR #41 and #42 are separate PRs based on main.
+- Keep each PR focused. Do not merge automatically because CI passes; manual Windows GUI acceptance is still required for #39/#40.
+- No application version bump is appropriate for these unreleased bug fixes, and no PR in this audit has been merged by this work.
+
+## 6. Other verified findings to schedule after #39/#40
 
 These are separate backlog items; they are not fixed merely by merging the current stack.
 
@@ -100,7 +131,7 @@ These are separate backlog items; they are not fixed merely by merging the curre
 
 Potential findings that are **not yet confirmed**: AWB multi-subsong overwrite collisions, SerializedFile path-ID collisions in Unity inventory, incorrect local-converter base paths, and SQLite cursor races through legacy raw-cursor consumers. Reproduce against focused fixtures/call-sites before opening fixes.
 
-## 6. External AI reports to cross-check (hypotheses, not authority)
+## 7. External AI reports to cross-check (hypotheses, not authority)
 
 - [Gemini report](https://github.com/ImaterialC/Kyouka-Reference/blob/main/beta/1Gemini.md)
 - [Grok report](https://github.com/ImaterialC/Kyouka-Reference/blob/main/beta/1Grox.md)
@@ -109,7 +140,7 @@ Potential findings that are **not yet confirmed**: AWB multi-subsong overwrite c
 
 The prior audit published maintainer comments on PR #39 and #40. Those were issue-thread comments, not formal GitHub `REQUEST_CHANGES` reviews, because GitHub rejects requesting changes on the authenticated PR owner's own pull request.
 
-## 7. Exact continuation checklist
+## 8. Exact continuation checklist
 
 1. Fetch the live PR #39 metadata and head SHA. Confirm it still points to `fix/manifest-delta-help-ux`.
 2. Inspect the corrective diff and run:
@@ -124,7 +155,7 @@ The prior audit published maintainer comments on PR #39 and #40. Those were issu
 7. Continue with the independent high-priority backlog in Section 5 as separate focused changes/PRs.
 8. Do not merge, release, delete branches, or bump the application version without a new evidence-based gate. No version bump is appropriate for these unreleased bug fixes unless project policy explicitly requires a release commit.
 
-## 8. User-facing working languages
+## 9. User-facing working languages
 
 - Discussion and audit explanations to the user: Bahasa Indonesia.
 - Code, GitHub PR text, engineering documentation, and handoff instructions: English.
