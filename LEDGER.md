@@ -8,16 +8,16 @@
 
 This document is the technical reference for AI agents, maintainers, researchers, and developers who want to understand, reuse, extract, clone, or independently reimplement parts of Kyouka Asset Explorer. It records the current architecture, data relationships, evidence rules, reverse-engineering observations, and known limitations. It is intentionally more detailed than README.md.
 
-### Current engineering snapshot (1.0.14 candidate — spreadsheet corpus export)
+### Current engineering snapshot (1.0.14 — PR #28 merged)
 
-- Previous merged baseline: application **1.0.11**, merge commit `2cee9f8`, PR [#25](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/25); current release: application **1.0.12**, merge commit `abab7a0`, PR [#26](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/26).
+- Previous main application release: **1.0.13**, PR [#27](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/27), merged at `c4a0a9158a4152f59cffc445c138d66642236edb`.
 - Master DB category corpus export is implemented for Homescreen, Unit Skills, Guildhouse chirps, and Monster descriptions; see Section 10 and PR #23.
-- The 1.0.14 candidate adds spreadsheet-friendly CSV/TSV output for the complete selected category corpus while retaining JSON and the existing DB relationship/provenance fields.
+- Application **1.0.14** adds spreadsheet-friendly CSV/TSV output for the complete selected category corpus while retaining JSON and the existing DB relationship/provenance fields. PR [#28](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/28) was squash-merged at `983907dbcaeb7393a1487e7f8b4f063e4fb4ea61`.
 - The network downloader uses per-thread HTTP sessions, explicit cancellable retries, temporary partial files, and expected-size verification.
 - Download and conversion are separate stages. Raw files remain on disk when conversion is unavailable or fails.
 - **Merged reliability baseline (PR #24):** bounded in-flight download futures; persistent download/conversion failure records; exact filter/profile retention; per-item two-decimal GUI progress; bounded GUI update/log retention.
 - **Merged in PR #25 (application 1.0.11):** `retry_failed()` routes download failures through the downloader, while conversion failures reuse an existing raw file and run conversion only. A missing or manifest-size-mismatched raw file falls back to CDN recovery using size-verifying `DownloadMode.SKIP`, so `SKIP_ANY` cannot accept stale non-empty data. Manual conversion retry enables the master conversion switch but respects per-type toggles. Failed and unprocessed records remain queued.
-- The current `main` application version is **1.0.13**. PR [#26](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/26) is merged at `abab7a02bcf5de65dce8151f894547b798d467e3`; PR [#27](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/27) is merged at `c4a0a9158a4152f59cffc445c138d66642236edb`.
+- The current `main` application version is **1.0.14**. Post-merge GitHub Actions workflow [#831](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46799601262) passed on Windows and Ubuntu, with 243 unit tests passing on each platform.
 
 
 ---
@@ -491,7 +491,7 @@ Master DB export and Unity export are independent:
 
 ---
 
-### Spreadsheet output formats (1.0.14 candidate)
+### Spreadsheet output formats (1.0.14)
 
 The GUI's **Export Category Corpus** action supports three output formats:
 
@@ -501,7 +501,7 @@ The GUI's **Export Category Corpus** action supports three output formats:
 
 CSV/TSV columns retain the stable `entry_id`, source/target language, source table, record key, record title, field path, exact Japanese `source_text`, and blank `translation`. Nested DB relationship context is preserved in `context_json` as compact Unicode JSON rather than discarded or expanded into ambiguous columns. The table writer consumes an iterable and does not materialize the full corpus.
 
-Regression coverage: `tests/test_translation_export_formats.py` checks CSV/TSV round trips, Japanese text, embedded delimiters/newlines, context preservation, streaming counts, and rejected delimiters. Application version: **1.0.14 candidate**; update README and `src/__init__.py` in the same change.
+Regression coverage: `tests/test_translation_export_formats.py` checks CSV/TSV round trips, Japanese text, embedded delimiters/newlines, context preservation, streaming counts, and rejected delimiters. This feature was merged in PR #28 as application version **1.0.14**, with README and `src/__init__.py` updated in the same PR.
 
 ---
 
@@ -522,15 +522,18 @@ These are engineering observations from source inspection and supplied sample da
 
 ### Master DB sample observations
 
-The uploaded sample Master DB was inspected as a read-only SQLite database. Observed values included:
-- unit_data: 465 rows with English/Japanese names and Unit IDs;
-- unit_comments: approximately 4.7k dialogue rows;
-- room_unit_comments: approximately 9.4k Guildhouse rows;
-- unit_profile: approximately 360 rows;
-- unit_background: approximately 350 rows;
-- unit_skill_data: approximately 2.8k Unit-slot mappings;
-- story_detail: approximately 3.0k story records;
-- still: approximately 2.9k still records.
+The uploaded `master(2).db` sample was inspected as a read-only SQLite database. Observed values in that snapshot:
+
+- `unit_data`: 465 rows.
+- `unit_comments`: 4,659 rows; all 4,659 `description` values contain Japanese text.
+- `unit_skill_data`: 2,782 Unit/slot mapping rows; `unit_skill_data_rf`: 72 level-replacement rows.
+- `skill_data`: 8,192 rows and 7,668 Japanese-bearing text cells across `name`, `description`, `name_jp`, and `description_jp`.
+- `skill_action`: 24,925 rows and 13,365 Japanese-bearing text cells across `level_up_disp` and `description`.
+- Skill/action relation audit: 24,837 distinct nonzero action IDs were referenced; 24,813 had a matching `skill_action.action_id`. The remaining 24 IDs (28 reference cells) were unresolved in this DB snapshot and must not be guessed or linked by numeric similarity.
+- `room_unit_comments`: 9,373 rows; 9,372 Japanese-bearing `description` values. The sample uses the plural table name; the singular alias remains supported for other schemas.
+- `unit_enemy_data`: 2,482 rows and 4,665 Japanese-bearing values across `unit_name` and `comment`.
+- `enemy_comment_override`: 261 rows; all 261 comments contain Japanese text.
+- Other observed tables included `unit_profile` (362 rows), `unit_background` (356 rows), `story_detail` (3,051 rows), and `still` (2,905 rows).
 
 Counts change with Master DB updates. Re-query the active database rather than relying on sample counts.
 
@@ -543,9 +546,19 @@ Counts change with Master DB updates. Re-query the active database rather than r
 - Unit ID to homepage background through unit_background.unit_id.
 - Typed CDN filename search uses role/provenance constructed from Master DB rows.
 
-### Unity sample limitation
+### Unity sample observations and remaining validation
 
-A supplied 1209003.unity3d sample was previously identified as a UnityFS archive with storydata_1209003 and lipsync_1209003 paths. Actual Unity object/text extraction of that specific file has not been completed in the development container because UnityPy was unavailable there and local installation was blocked by the environment's network/DNS. CI validates code with installed UnityPy and synthetic/mock objects; it does not prove that this exact sample's contents have been parsed. Do not claim otherwise without a fresh real-file parse.
+The supplied `1236001.unity3d` file was inspected at the container and SerializedFile-header level:
+
+- File size: 19,623 bytes; SHA-256: `25904609e52a037e1306dc36154223b9466950827c4f9cbaa1853b19fe1ae05c`.
+- UnityFS format version 8; player version `5.x.x`; engine version `0.0.0`; archive flags `0x243`.
+- The info block uses LZ4HC and decompresses from 65 to 91 bytes. It declares one data block (19,495 compressed bytes → 68,660 uncompressed bytes) and one CAB node: `CAB-0e2fbe1a9c86c0f832c572ee77946e2e`.
+- The data block begins at offset 128 after the block-info alignment and decompresses to a 68,660-byte SerializedFile. Its SerializedFile header is version 22 with 4 serialized types, metadata size 4,941 bytes, and data offset 4,992.
+- Internal path/string evidence includes `storydata_1236001.bytes`, `lipsync_1236001.asset`, and the lip-sync record range `1236001000`–`1236001093`.
+
+This confirms successful UnityFS decompression and a readable SerializedFile header; it does **not** yet confirm UnityPy object-level extraction or Japanese story-text extraction from this exact sample. The development environment used for this inspection did not have UnityPy available, and installing it locally was blocked by network/DNS. CI verifies UnityPy installation but does not parse this user-supplied sample.
+
+The application sets `UnityPy.config.FALLBACK_UNITY_VERSION = "6000.0.58f2"` in `src/config.py`, which is relevant because the bundle reports engine version `0.0.0`. Under the modern flag interpretation, `0x200` is the block-info padding flag; older Unity versions used that bit for a different meaning. The observed alignment from the end of the 91-byte info block at offset 113 to payload offset 128 is consistent with padding. Do not label this sample encrypted or report a successful Japanese text extraction without object-level evidence.
 
 ### Unresolved research areas
 
@@ -636,7 +649,7 @@ This makes a clone auditable and lets researchers re-evaluate claims when the DB
 
 ## 15. Versioning, contribution, and licensing
 
-- The application version follows 1.0.x for this development line. Every accepted merge increments the patch number by exactly one. The current `main` application version is 1.0.11 (PR #25).
+- The application version follows 1.0.x for this development line. Every accepted merge increments the patch number by exactly one. The current `main` application version is 1.0.14 (PR #28).
 - Update src/__init__.py and README.md in the same PR.
 - TruthVersion is independent from application version.
 - Keep README short and human-readable; put detailed module maps, findings, and AI reuse notes here.
@@ -668,6 +681,7 @@ Use this index to find the relevant historical discussion. Open the smallest rel
 | [#25](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/25) | Stage-aware failed-task retry, size-verified CDN recovery, cross-platform regression tests and persistent roadmap; application 1.0.11 |
 | [#26](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/26) | Delta Update, translation corpus refresh, saved download/Delta recipes, beginner tooltips and CPU-aware conversion workers; application 1.0.12 (merged at `abab7a0`) |
 | [#27](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/27) | Complete hover guidance for Help menu commands; application 1.0.13 (merged at `c4a0a91`) |
+| [#28](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/28) | Streaming CSV/TSV translation corpus exports with preserved source/context; application 1.0.14 (merged at `983907d`); Windows/Ubuntu CI passed |
 
 
 
