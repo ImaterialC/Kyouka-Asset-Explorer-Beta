@@ -6890,6 +6890,26 @@ class KyoukaAssetExplorerApp:
         self._worker_thread = threading.Thread(target=_worker, daemon=True)
         self._worker_thread.start()
 
+    def _queue_ui_event(self, kind: str, payload: Any) -> None:
+        """Queue UI activity with bounded loss, while preserving control signals."""
+        event = (kind, payload)
+        if kind in {"done", "error", "version"}:
+            self._ui_control_queue.put(event)
+            return
+
+        for _ in range(4):
+            try:
+                self._ui_queue.put_nowait(event)
+                return
+            except queue.Full:
+                try:
+                    self._ui_queue.get_nowait()
+                    self._dropped_ui_events += 1
+                except queue.Empty:
+                    continue
+        # A producer racing the UI thread should not block a download/converter.
+        self._dropped_ui_events += 1
+
     def _handle_ui_event(self, kind: str, payload: Any) -> None:
         """Apply one queued UI event on the Tk thread."""
         if kind == "log":
