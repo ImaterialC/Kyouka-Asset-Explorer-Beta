@@ -13,6 +13,7 @@ from src.asset_inventory import AssetInventory, UnityObjectRecord, UnityTextFiel
 def _sqlite_connection(path: Path):
     """Commit test writes and always release the SQLite file handle (Windows-safe)."""
     connection = sqlite3.connect(path)
+    connection.row_factory = sqlite3.Row
     try:
         with connection:
             yield connection
