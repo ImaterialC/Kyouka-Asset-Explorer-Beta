@@ -1033,5 +1033,90 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
                 "forced update failure",
             )
 
+    def test_saved_preset_round_trip_restores_selected_cdn_path_in_gui(self) -> None:
+        from src.preset_store import load_user_presets
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            preset_path = Path(temp_dir) / "presets.json"
+            save_app = object.__new__(KyoukaAssetExplorerApp)
+            save_app.root = object()
+            save_app.settings = RuntimeSettings()
+            save_app.asset_content_profile_options = {"All supported": "all"}
+            save_app.asset_content_profile_var = FakeValue("All supported")
+            save_app._cdn_path_filter_value = Mock(return_value="a/")
+            save_app.manifest_filter_var = FakeValue("story")
+            save_app.bundle_filter_var = FakeValue("storydata")
+            save_app.file_filter_var = FakeValue("label_")
+            save_app.except_filter_var = FakeValue("")
+            save_app.literal_search_var = FakeValue(False)
+            save_app.skip_unindexed_content_var = FakeValue(True)
+            save_app.quick_mode_combo = Mock()
+            save_app.quick_mode_combo.get.return_value = "skip — Skip existing"
+            save_app.quick_enable_conv_var = FakeValue(True)
+            save_app.quick_conv_img = FakeValue(False)
+            save_app.quick_conv_text = FakeValue(True)
+            save_app.quick_conv_story = FakeValue(True)
+            save_app.quick_conv_spine = FakeValue(False)
+            save_app.quick_conv_audio = FakeValue(False)
+            save_app.quick_conv_video = FakeValue(False)
+            save_app.delta_scope_var = FakeValue("All new / changed")
+            save_app.delta_include_media_var = FakeValue(False)
+            save_app.preset_tree = Mock()
+            save_app.preset_tree.selection.return_value = ()
+            save_app._preset_entries = []
+            save_app._refresh_preset_entries = Mock()
+            save_app._on_preset_selected = Mock()
+            save_app._append_log = Mock()
+
+            with (
+                patch("src.gui.simpledialog.askstring", return_value="Asset text only"),
+                patch("src.gui.messagebox.showinfo"),
+                patch("src.preset_store.runtime_state_path", return_value=preset_path),
+            ):
+                KyoukaAssetExplorerApp._save_current_preset(save_app)
+
+            loaded = load_user_presets(preset_path)
+            self.assertEqual(len(loaded), 1)
+            self.assertEqual(loaded[0]["cdn_path_filter"], "a/")
+
+            apply_app = object.__new__(KyoukaAssetExplorerApp)
+            apply_app._busy = False
+            apply_app.settings = RuntimeSettings()
+            apply_app.asset_content_profile_options = {}
+            apply_app.asset_content_profile_var = FakeValue("All supported")
+            apply_app._set_cdn_path_filter_value = Mock()
+            apply_app.manifest_filter_var = FakeValue("")
+            apply_app.bundle_filter_var = FakeValue("")
+            apply_app.file_filter_var = FakeValue("")
+            apply_app.except_filter_var = FakeValue("")
+            apply_app.literal_search_var = FakeValue(False)
+            apply_app.skip_unindexed_content_var = FakeValue(False)
+            apply_app.delta_scope_var = FakeValue("All new / changed")
+            apply_app.delta_include_media_var = FakeValue(False)
+            apply_app.quick_mode_combo = Mock()
+            apply_app.quick_mode_combo.cget.return_value = ("skip — Skip existing",)
+            apply_app.quick_enable_conv_var = FakeValue(False)
+            apply_app.quick_conv_img = FakeValue(True)
+            apply_app.quick_conv_text = FakeValue(True)
+            apply_app.quick_conv_story = FakeValue(True)
+            apply_app.quick_conv_spine = FakeValue(False)
+            apply_app.quick_conv_audio = FakeValue(False)
+            apply_app.quick_conv_video = FakeValue(False)
+            apply_app.preset_desc_var = FakeValue("")
+            apply_app.stage_var = FakeValue("")
+            apply_app.preset_tree = Mock()
+            apply_app._on_asset_content_profile_changed = Mock()
+            apply_app._on_quick_mode_changed = Mock()
+            apply_app._on_quick_conv_toggled = Mock()
+            apply_app._validate_filters_live = Mock()
+            apply_app._update_download_action_summary = Mock()
+            apply_app._show_download_targets_tab = Mock()
+            apply_app._append_log = Mock()
+
+            KyoukaAssetExplorerApp._apply_saved_preset(apply_app, loaded[0])
+
+            apply_app._set_cdn_path_filter_value.assert_called_once_with("a/")
+
+
 if __name__ == "__main__":
     unittest.main()
