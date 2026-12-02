@@ -30,6 +30,7 @@ UNIT_RECORD_FIELDS: dict[str, tuple[str, ...]] = {
     "skill_data": ("skill_id",),
     "skill_action": ("action_id",),
     "unit_background": ("unit_id", "bg_id"),
+    "story_detail": ("story_id", "requirement_id"),
     "still": ("still_id", "unit_id", "unit_id_1"),
     "unit_enemy_data": ("unit_id", "prefab_id"),
 }
