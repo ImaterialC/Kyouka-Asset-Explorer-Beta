@@ -10,10 +10,13 @@ from unittest.mock import Mock, patch
 
 import src.config as config_module
 from src.config import RuntimeSettings
+from src.dataminer import DatamineSummary
+from src.delta_update import ManifestTarget
 from src.cli import PRESETS
 from src.gui import (
     KyoukaAssetExplorerApp,
     _preview_display_rows,
+    _delta_review_page_indices,
     describe_filter_scope,
 )
 from src.preset_resolver import PresetResolutionError
@@ -310,7 +313,7 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
     def test_sending_manifest_to_download_clears_old_preset_selection(self) -> None:
         app = object.__new__(KyoukaAssetExplorerApp)
         app._get_selected_manifests = Mock(
-            return_value=[SimpleNamespace(name="storymanifest")]
+            return_value=[SimpleNamespace(name="storydata_assetmanifest")]
         )
         app.preset_tree = Mock()
         app.preset_tree.selection.return_value = ("0",)
@@ -330,13 +333,14 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
 
         app.preset_tree.selection_remove.assert_called_once_with("0")
         self.assertFalse(app.literal_search_var.get())
-        self.assertEqual(app.manifest_filter_var.get(), "^storymanifest$")
+        self.assertEqual(app.manifest_filter_var.get(), "^storydata_assetmanifest$")
         self.assertEqual(app.bundle_filter_var.get(), "")
         self.assertEqual(app.file_filter_var.get(), "")
-        self.assertEqual(app.cdn_path_display_var.get(), "* — All CDN Paths")
+        self.assertEqual(app.cdn_path_display_var.get(), "a/ — Unity AssetBundles")
         self.assertIsNone(app._last_preview)
         self.assertIsNone(app._last_preview_key)
         self.assertIn("Manual CDN manifest", app.preset_desc_var.get())
+        self.assertIn("a/", app.preset_desc_var.get())
         app.notebook.select.assert_called_once_with(app.download_tab)
 
     def test_video_preset_requires_live_verification_before_changing_filters(self) -> None:
@@ -537,6 +541,90 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         app.preset_tree.selection_set.assert_called_once_with("2")
         app._on_preset_selected.assert_called_once()
         app._apply_selected_quick_preset.assert_called_once()
+
+    def test_delta_review_paginates_large_target_lists_without_truncating_counts(self) -> None:
+        targets = [
+            SimpleNamespace(
+                asset_name=f"asset_{index}.unity3d",
+                manifest_name="assetmanifest",
+                kind="asset_bundle",
+                cdn_path=f"a/asset_{index}.unity3d",
+                reason="added",
+                tags=(),
+                evidence=(),
+            )
+            for index in range(602)
+        ]
+
+        page, page_index, page_count, total = _delta_review_page_indices(
+            targets, page=1, page_size=250
+        )
+
+        self.assertEqual(page, list(range(250, 500)))
+        self.assertEqual(page_index, 1)
+        self.assertEqual(page_count, 3)
+        self.assertEqual(total, 602)
+
+    def test_manifest_inspect_paging_searches_original_cdn_path(self) -> None:
+        entries = [
+            SimpleNamespace(name=f"voice_{index}.awb", raw_path=f"v/awb/voice_{index}.awb")
+            for index in range(502)
+        ]
+        page, page_index, page_count, total = _delta_review_page_indices(
+            entries, query="v/awb/voice_501", page=0, page_size=250
+        )
+        self.assertEqual(page, [501])
+        self.assertEqual(page_index, 0)
+        self.assertEqual(page_count, 1)
+        self.assertEqual(total, 1)
+
+    def test_delta_review_search_with_no_matches_returns_an_empty_page(self) -> None:
+        targets = [
+            SimpleNamespace(
+                asset_name="storydata_001.unity3d",
+                manifest_name="storymanifest",
+                kind="asset_bundle",
+                cdn_path="a/storydata_001.unity3d",
+                reason="added",
+                tags=(),
+                evidence=(),
+            )
+        ]
+        self.assertEqual(
+            _delta_review_page_indices(targets, query="not-present"),
+            ([], 0, 0, 0),
+        )
+
+    def test_delta_review_search_and_page_clamping_are_consistent(self) -> None:
+        targets = [
+            SimpleNamespace(
+                asset_name="voice_100101.awb",
+                manifest_name="soundmanifest",
+                kind="sound",
+                cdn_path="v/voice_100101.awb",
+                reason="added",
+                tags=("unit",),
+                evidence=("unit_id:100101",),
+            ),
+            SimpleNamespace(
+                asset_name="bgm_001.awb",
+                manifest_name="soundmanifest",
+                kind="sound",
+                cdn_path="b/bgm_001.awb",
+                reason="changed",
+                tags=(),
+                evidence=(),
+            ),
+        ]
+
+        page, page_index, page_count, total = _delta_review_page_indices(
+            targets, query="unit_id:100101", page=99, page_size=1
+        )
+
+        self.assertEqual(page, [0])
+        self.assertEqual(page_index, 0)
+        self.assertEqual(page_count, 1)
+        self.assertEqual(total, 1)
 
     def test_help_menu_commands_have_beginner_tooltips(self) -> None:
         app = object.__new__(KyoukaAssetExplorerApp)
@@ -810,6 +898,46 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
             KyoukaAssetExplorerApp._metadata_match_identity(right),
         )
 
+
+    def test_delta_download_handoff_passes_text_story_profile_to_dataminer(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app.settings = RuntimeSettings(asset_content_profile="all")
+        dataminer = Mock()
+        dataminer.download_cdn_assets.return_value = DatamineSummary()
+        app._get_dataminer = Mock(return_value=dataminer)
+        app._merge_download_summaries = Mock()
+        app._on_pipeline_finished = Mock()
+
+        callbacks = SimpleNamespace(on_log=Mock())
+        captured = {}
+
+        def run_task(task_fn, **kwargs):
+            captured["summary"] = task_fn(callbacks, threading.Event())
+            captured["on_done"] = kwargs["on_done"]
+            captured["show_log"] = kwargs["show_log"]
+
+        app._run_in_background = run_task
+        selected = ManifestTarget(
+            manifest_name="storydata2_assetmanifest",
+            kind="asset_bundle",
+            asset_name="storydata_1001001.unity3d",
+            cdn_path="a/storydata_1001001.unity3d",
+            local_path="a/storydata_1001001.unity3d",
+            content_hash="story-hash",
+            size=128,
+            reason="added",
+        )
+
+        with patch("src.gui.resolve_delta_targets", return_value=1):
+            app._download_delta_selection(object(), [selected])
+
+        dataminer.download_cdn_assets.assert_called_once()
+        _matches, kwargs = dataminer.download_cdn_assets.call_args
+        self.assertEqual(kwargs["content_profile"], "text_story")
+        self.assertEqual(kwargs["settings"].asset_content_profile, "text_story")
+        self.assertEqual(kwargs["settings"].download_mode, "redownload")
+        self.assertEqual(captured["on_done"], app._on_pipeline_finished)
+        self.assertTrue(captured["show_log"])
 
 if __name__ == "__main__":
     unittest.main()

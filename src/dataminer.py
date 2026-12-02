@@ -988,8 +988,9 @@ class Dataminer:
         settings: RuntimeSettings | None = None,
         callbacks: DatamineCallbacks | None = None,
         cancel_event: threading.Event | None = None,
+        content_profile: str | BundleContentProfile | None = None,
     ) -> DatamineSummary:
-        """Download only the exact manifest entries selected in the metadata UI.
+        """Download exact manifest entries and preserve the requested bundle profile.
 
         Resolve each item by manifest, exposed filename, relative CDN path, size,
         and hash before starting any downloads. Filename-only filters can select
@@ -997,6 +998,18 @@ class Dataminer:
         """
         if not matches:
             raise ValueError('Select at least one CDN asset match to download.')
+
+        if isinstance(content_profile, BundleContentProfile):
+            requested_content_profile = content_profile.value
+        elif content_profile is None:
+            # Metadata CDN downloads historically include every selected bundle.
+            requested_content_profile = BundleContentProfile.ALL.value
+        else:
+            requested_content_profile = str(content_profile).strip()
+        if requested_content_profile not in BundleContentProfile.choices():
+            raise ValueError(
+                f"Unknown AssetBundle content profile: {requested_content_profile!r}"
+            )
 
         active = settings or self._settings
         manifest_filter = build_exact_regex(match.manifest_name for match in matches)
@@ -1118,12 +1131,14 @@ class Dataminer:
         if cancel_event is not None and cancel_event.is_set():
             return DatamineSummary(cancelled=True)
 
-        run_settings = replace(active)
+        run_settings = replace(
+            active,
+            asset_content_profile=requested_content_profile,
+        )
         if bundles:
-            # A metadata CDN result is already an explicit file selection.
-            # Do not let the unrelated global content profile silently drop
-            # a chosen image/Spine/model bundle after it has been selected.
-            run_settings.asset_content_profile = BundleContentProfile.ALL.value
+            # Explicit CDN targets keep the caller's chosen content profile.
+            # The default remains ALL for Metadata searches, whose selected
+            # bundle identity is already the user's explicit content choice.
             run_settings.skip_unindexed_content_bundles = False
 
         _emit_log(
@@ -1142,7 +1157,7 @@ class Dataminer:
             literal=False,
             settings=run_settings,
             workers=workers,
-            content_profile=BundleContentProfile.ALL.value,
+            content_profile=requested_content_profile,
             index_asset_inventory=bool(bundles),
             callbacks=callbacks,
             cancel_event=cancel_event,

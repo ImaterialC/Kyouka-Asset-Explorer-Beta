@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from src.asset_bundle import AssetBundle as RealAssetBundle
 from src.asset_inventory import AssetInventory, INVENTORY_FILENAME, UnityObjectRecord
-from src.bundle_content_index import BundleContentSummary
+from src.bundle_content_index import BundleContentProfile, BundleContentSummary
 from src.config import RuntimeSettings
 from src.dataminer import DatamineSummary, Dataminer
 from src.metadata_asset_links import (
@@ -559,6 +559,81 @@ class MetadataAssetLinkTests(unittest.TestCase):
             self.assertFalse(calls[0]["settings"].skip_unindexed_content_bundles)
             self.assertEqual(settings.asset_content_profile, "text_story")
             self.assertTrue(settings.skip_unindexed_content_bundles)
+
+    def test_download_api_preserves_explicit_content_profile_for_exact_targets(self) -> None:
+        miner = Dataminer.__new__(Dataminer)
+        calls = []
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            bundle = AssetBundle(
+                "unit_chara_serif_100101.unity3d",
+                2048,
+                root / "a/unit/assetbundle/unit_chara_serif_100101.unity3d",
+                "bundle-hash",
+            )
+            manifest = Manifest([bundle], root)
+            selected = [
+                MetadataAssetMatch(
+                    "unit2_assetmanifest",
+                    bundle.name,
+                    "asset_bundle",
+                    bundle.size,
+                    "a/unit/assetbundle/unit_chara_serif_100101.unity3d",
+                    bundle.hash,
+                )
+            ]
+            settings = RuntimeSettings(
+                asset_content_profile=BundleContentProfile.ALL.value,
+                skip_unindexed_content_bundles=True,
+                output_dir=str(root),
+            )
+
+            def fake_pipeline(_self, **kwargs):
+                calls.append(kwargs)
+                return DatamineSummary(total_targets=1, downloaded=1)
+
+            with (
+                patch.object(Dataminer, "get_manifests", return_value=[manifest]),
+                patch.object(Dataminer, "_run_pipeline", new=fake_pipeline),
+                patch("src.dataminer.RobustDownloader") as downloader_cls,
+            ):
+                summary = miner.download_cdn_assets(
+                    selected,
+                    settings=settings,
+                    content_profile=BundleContentProfile.TEXT_AND_STORY,
+                )
+
+            downloader_cls.return_value.close.assert_called_once()
+            self.assertEqual(summary.downloaded, 1)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(
+                calls[0]["content_profile"],
+                BundleContentProfile.TEXT_AND_STORY.value,
+            )
+            self.assertEqual(
+                calls[0]["settings"].asset_content_profile,
+                BundleContentProfile.TEXT_AND_STORY.value,
+            )
+            self.assertFalse(calls[0]["settings"].skip_unindexed_content_bundles)
+            # A one-shot Delta/target profile must not mutate saved user settings.
+            self.assertEqual(
+                settings.asset_content_profile,
+                BundleContentProfile.ALL.value,
+            )
+            self.assertTrue(settings.skip_unindexed_content_bundles)
+
+    def test_download_api_rejects_unknown_content_profile_before_network_access(self) -> None:
+        miner = Dataminer.__new__(Dataminer)
+        match = MetadataAssetMatch(
+            "unit2_assetmanifest",
+            "target.unity3d",
+            "asset_bundle",
+            10,
+            "a/target.unity3d",
+            "hash",
+        )
+        with self.assertRaisesRegex(ValueError, "Unknown AssetBundle content profile"):
+            miner.download_cdn_assets([match], content_profile="not-a-profile")
 
     def test_metadata_selected_bundle_is_indexed_even_when_content_profile_is_all(self) -> None:
         class FakeDownloader:

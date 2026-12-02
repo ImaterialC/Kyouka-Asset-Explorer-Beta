@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — AI Engineering Ledger
 
-**Ledger revision:** 1.0.19 (UX branch based on application 1.0.17)  
+**Ledger revision:** 1.0.20 (PR #39 release candidate; merged main remains 1.0.19 until this PR merges)  
 **Repository:** ImaterialC/Kyouka-Asset-Explorer-Beta  
 **Project type:** Python desktop + CLI application  
 **Primary data target:** Japanese Princess Connect! Re:Dive  
@@ -8,7 +8,7 @@
 
 This document is the detailed engineering reference for AI agents, maintainers, researchers, and developers who want to understand, reuse, extract, clone, or independently reimplement parts of Kyouka Asset Explorer. It records architecture, data relationships, APIs, tests, evidence rules, known behavior, and historical decisions. It is intentionally more detailed than README.md. Document ownership is split: start at AI_INDEX.md; user intent lives in PROJECT_BRIEF.md; concise feature state lives in IMPLEMENTATION_STATUS.md; current research evidence lives in RESEARCH_NOTES.md; and proposed work lives in ROADMAP.md. Do not duplicate those documents here.
 
-### Current engineering snapshot (main 1.0.17 — PR #33–#36 merged; PR #38 contains unreleased UX work)
+### Current engineering snapshot (main 1.0.19 — PR #38 merged; PR #39 is unreleased work)
 
 - Previous main application release: **1.0.13**, PR [#27](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/27), merged at `c4a0a9158a4152f59cffc445c138d66642236edb`.
 - Master DB category corpus export is implemented for Homescreen, Unit Skills, Guildhouse chirps, and Monster descriptions; see Section 10 and PR #23.
@@ -17,7 +17,7 @@ This document is the detailed engineering reference for AI agents, maintainers, 
 - Download and conversion are separate stages. Raw files remain on disk when conversion is unavailable or fails.
 - **Merged reliability baseline (PR #24):** bounded in-flight download futures; persistent download/conversion failure records; exact filter/profile retention; per-item two-decimal GUI progress; bounded GUI update/log retention.
 - **Merged in PR #25 (application 1.0.11):** `retry_failed()` routes download failures through the downloader, while conversion failures reuse an existing raw file and run conversion only. A missing or manifest-size-mismatched raw file falls back to CDN recovery using size-verifying `DownloadMode.SKIP`, so `SKIP_ANY` cannot accept stale non-empty data. Manual conversion retry enables the master conversion switch but respects per-type toggles. Failed and unprocessed records remain queued.
-- The current `main` application version is **1.0.17**, released by PR [#35](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/35) (merge commit `deeed697ebac86f86a3eb664e3d057f4e1233367`). PR #33 added AssetBundle content-MD5 verification; PR #34 consolidated documentation continuity; PR #35 added the initial read-only Parser Validation Lab. The exact PR #35 head `9c5e56d48f4ab8785d1fa58d2830c075cf66c669` passed Windows and Ubuntu CI with 272 tests per platform. The exact post-merge `main` commit `deeed697ebac86f86a3eb664e3d057f4e1233367` also passed run [46860019039](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46860019039) with 272 tests on Windows and 272 on Ubuntu. Real-file Parser Lab compatibility remains unverified until tested with an actual supplied game sample.
+- The current `main` application version is **1.0.19**, released by merged PR [#38](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/38). PR #38 is part of the shipped baseline; its UX work is not an unreleased branch-only change. PR #39 is still an open draft and must not be described as merged or released. The exact live version remains authoritative in `src/__init__.py`.
 
 
 ---
@@ -645,8 +645,10 @@ This makes a clone auditable and lets researchers re-evaluate claims when the DB
 
 ## 15. Versioning, contribution, and licensing
 
-- The application version follows 1.0.x for this development line. Every accepted merge that changes shipped application behavior increments the patch number by exactly one; documentation-only or research-only maintenance does not create an application release. See this ledger preamble for the live version; do not mirror it into other documents.
-- Update src/__init__.py and README.md in the same PR.
+- The application version follows 1.0.x for this development line. **Every merged PR increments the patch number by exactly one, including documentation-only and research-only PRs.** A PR that is closed without merging consumes no version number.
+- Calculate the next patch from the latest merged main version immediately before promoting a PR to its final merge candidate. Update `src/__init__.py`, the README version header, and this ledger preamble in the same PR. Do not reserve the same version on parallel PRs, do not skip numbers, and do not let an older branch overwrite a newer main version.
+- Merge PRs sequentially. After each merge, the next PR must be synchronized/rebased onto the updated main, its version incremented by exactly one, and its exact-head CI rerun. If merge order changes, recalculate the candidate version from live main instead of following stale planned numbers.
+- Example: main 1.0.19 → first merged PR 1.0.20 → next merged PR 1.0.21 → next merged PR 1.0.22. TruthVersion is independent from application version.
 - TruthVersion is independent from application version.
 - Keep README short and human-readable; put detailed module maps, findings, and AI reuse notes here.
 - Add tests and update the ledger when capabilities or meaningful reverse-engineering facts change.
@@ -1014,7 +1016,7 @@ The former GUI kept a large Activity/Log dock beneath the main notebook. Its tex
 
 ---
 
-## 26. CDN root filtering, adaptive Download panel, and header compaction (application 1.0.19 — PR #38 branch)
+## 26. CDN root filtering, adaptive Download panel, and header compaction (application 1.0.19 — PR #38 merged to main on 2026-12-02)
 
 ### CDN path selection and preset semantics
 
@@ -1042,4 +1044,44 @@ The former GUI kept a large Activity/Log dock beneath the main notebook. Its tex
 
 - Tests now cover original-path root filtering, path normalization, wildcard behavior, fail-closed unknown paths, preset path restriction, all-target filter reset, and GUI filter-state validation. The actual CI result for the current head must be checked before considering this change verified.
 - Windows visual acceptance is required at normal, narrow, and maximized sizes. Confirm header alignment, compact Open Folder height, adaptive scrollbar show/hide, preset readability, and that Download Options are not clipped.
-- Application 1.0.19 exists on this PR branch only; `main` remains 1.0.17 until an explicit merge.
+- PR #38 was merged into main at commit 70476bd on 2026-12-02. Main now reports application 1.0.19. This section records the merged implementation; do not reuse the earlier pre-merge status statement.
+
+## 27. Manifest handoff, Delta target review, and beginner Help follow-up (PR #39 candidate; not merged)
+
+**Candidate branch:** `fix/manifest-delta-help-ux`  
+**Base:** main after PR #38 merge, commit `70476bd`  
+**Candidate head:** see the current head SHA on PR #39; the branch is updated as review refinements are added.
+
+### Manifest original-path handoff
+
+- AssetBundle entries expose their manifest path through `AssetBundle.raw_path`. Sound and movie manifests previously inserted local `awb/` and `usm/` subfolders without retaining their original manifest path.
+- The candidate adds `raw_path` to SoundFile and MovieFile and passes the raw manifest field from SoundManifest/MovieManifest.
+- Manifest-level Send to Download maps asset manifests to `a/`, movie manifests to `m/`, and soundmanifest to the union `v/|b/|s/`.
+- Inspect Manifest displays Original CDN Path separately from Local Output Path. Double-click passes the entry's original path into exact-target filter creation.
+- The candidate extends CDN-root filtering to accept an explicit union of roots. The union is still a bounded set; it does not turn a sound manifest into wildcard-all.
+- Filename-only ambiguity remains blocked. This candidate does not yet introduce arbitrary full-path target matching for duplicate basenames.
+
+### Delta Review
+
+- The current main implementation scans and compares snapshots, then presents a summary confirmation before downloading the entire selected scope.
+- The candidate adds a separate review window with the actual target name, type, original CDN path, change reason, size, and candidate evidence.
+- The Delta download handoff explicitly requests the `text_story` (`BundleContentProfile.TEXT_AND_STORY`) profile. `Dataminer.download_cdn_assets()` now accepts an optional content profile; omitting it preserves the historical Metadata behavior of `ALL`, while explicit Delta callers can retain the translation-oriented profile. The per-run profile is applied to a copied `RuntimeSettings` object and does not mutate saved user settings.
+- Rows can be individually included/excluded, with Select All Targets / Select No Targets helpers and a recalculated byte estimate.
+- The candidate Delta Review renders at most 250 Treeview rows per page. Search filters across filenames, manifest names, original paths, change reason, and candidate evidence; total counts and selected bytes remain based on the full result set.
+- Inspect Manifest uses the same bounded paging/search approach, searching both filenames and original CDN paths while retaining exact entry indexes for double-click handoff.
+- Only approved rows are passed to the download stage. Unselected targets remain pending because Delta resolution receives only the approved subset. The existing download-success guard remains authoritative.
+- Cancelling the review does not resolve CDN targets.
+- Changed Master DB translation JSON is still exported during scan, before the CDN download decision. The candidate explicitly discloses this side effect in the review notes; cancelling a CDN download does not undo an already-written translation export.
+
+### Beginner Help
+
+- The candidate replaces the long paragraph guide with short task recipes for Story/Dialogue, Story/Bond CG, Character 3-star/6-star art discovery, Delta, and Manifest inspection.
+- The Help text does not claim that the general still preset covers every character/rarity; users are told to inspect actual Unit manifest paths and filenames.
+
+### Validation boundary
+
+- The candidate contains regression tests for multi-root filtering, manifest root mapping, exact target root preservation, media-manifest raw-path retention, and bounded Delta review pagination/search. The Delta exact-target profile contract is covered at both the Dataminer API boundary and the GUI-to-Dataminer handoff; the Metadata API's omitted-profile default remains covered as `ALL`.
+- CI has not been confirmed for the exact latest candidate commit at the time this section was added.
+- Manual Windows GUI acceptance remains required for all three manifest types, exact target handoff, large-manifest paging/search, Delta review paging/selection/cancellation, and Help layout.
+- PR #39 is not merged. No application version change or release decision is included.
+
