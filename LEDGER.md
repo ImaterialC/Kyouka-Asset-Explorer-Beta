@@ -1074,7 +1074,7 @@ The former GUI kept a large Activity/Log dock beneath the main notebook. Its tex
 
 ### Evidence and failure mode
 
-- The Princess Connect-specific `.cysp` to `.skel` tool documentation describes this animation allocation field as one byte with a maximum value of 255, and warns that groups containing more than 255 animations fail. Its author explicitly notes that behavior above 255 was not fully characterized; this is game/tool-specific evidence, not a claim about every Spine binary format.
+- The [Princess Connect-specific `.cysp` to `.skel` tool Q&A, Section 05](https://github.com/IZH318/Priconne_cysp_To_skel/blob/main/Priconne%20cysp%20To%20skel%20QNA.md) describes this animation allocation field as one byte with a maximum value of 255, and warns that groups containing more than 255 animations fail. Its author explicitly notes that behavior above 255 was not fully characterized; this is game/tool-specific evidence, not a claim about every Spine binary format.
 - `Cysp2Skel._get_base()` and `get_skeleton_buffer()` previously wrote `count & 0xFF`. That silently converted 256 to 0, 257 to 1, etc., generating a structurally misleading output instead of reporting that the selected group exceeded the documented byte-sized allocation limit.
 - Do not replace this game-specific field with a generic Spine varint based on the standard Spine binary specification. The target game's CYSP-to-Skel layout and its runtime compatibility need direct sample validation.
 
