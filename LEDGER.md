@@ -826,8 +826,8 @@ New module: `src/preset_store.py`.
 - Final GitHub Actions run 806 passed on Ubuntu and Windows for that exact head: compileall, UnityPy verification, GUI/assets import, and 238 unit tests on each OS. No test failures. No local test run is claimed.
 - Earlier CI attempts found and corrected an indentation error, stale GUI handlers/test assumptions, a translation entry identity that changed with source text, failure to preserve translator-entered text, and a Windows-only CPU-affinity test assumption. The final CI is green after those fixes.
 - The 2,002-row regression test confirms unresolved Master DB IDs are not silently truncated. Recent matched-ID history remains bounded at 5,000; the full current Master DB ID catalogue is also used to classify new/changed CDN targets.
-- Remaining follow-up: real-game large Master DB/manifest performance benchmarks, manual GUI workflow validation on Windows, tooltip coverage for Tk menu commands/dynamically created controls, and per-target partial-success handling so a mixed batch does not repeat already successful downloads unnecessarily.
-- Next milestone should be a measured Delta performance/reliability pass, not another broad feature expansion. Do not assume the synthetic CI tests prove real CDN-to-DB semantic ownership or full parser compatibility.
+- Follow-up items recorded at the time of PR #26: real-game large Master DB/manifest performance benchmarks, manual GUI workflow validation on Windows, dynamic-control tooltip coverage, and per-target partial-success handling. PR #27 subsequently covered the Help-menu command rows; see Section 19. Re-check the current source and live workflow before treating any item as open.
+- The measured Delta performance/reliability pass was the next recommendation at the time of the 1.0.12 milestone. This is historical context, not the current project priority. Current priorities and exit criteria are maintained in the root `ROADMAP.md`; synthetic CI tests still do not prove real CDN-to-DB semantic ownership or full parser compatibility.
 
 
 ---
