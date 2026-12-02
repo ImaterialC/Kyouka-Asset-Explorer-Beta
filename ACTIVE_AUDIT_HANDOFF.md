@@ -7,7 +7,7 @@ Authority: current source, tests, GitHub PR heads, exact-head Actions, and AGENT
 > CURRENT MAIN: 915e2bc73ef346bc8359e699d3f1f257dc9bc09a — application 1.0.26 (PR #59 merged).  
 > Latest merged code fix: PR #58, application 1.0.25, resilient malformed-row parsing in AssetBundle/Sound/Movie manifests.  
 > Latest docs-only merge: PR #59, application 1.0.26, consolidated audit handoff and corrected Ledger.  
-> PR #59 exact-head pull_request checks passed Ubuntu/Windows (run #46977333525). Main post-PR59 Python quality run #46977651835 was still in progress at the start of this candidate.
+> PR #59 exact-head pull_request checks passed Ubuntu/Windows (run #46977333525). Main post-PR59 Python quality run #46977651835 subsequently passed on Ubuntu and Windows.
 
 ## 1. Mandatory restart
 
@@ -43,11 +43,12 @@ The reports overlap heavily: Gemini grouped 16 areas, Perplexity 64 clusters, Qw
 
 ## 4. Open PR queue — snapshot, re-query before acting
 
-All entries below were open and Draft at last live check. Most are based on old main 70476bd...; #55/#56 use an intermediate base 823df3...; #57 is stacked on old PR #55. Previous CI does not validate a new rebased head.
+Original PRs #42–#57 were open and Draft at the last live check. Most are based on old main 70476bd...; #55/#56 use an intermediate base 823df3...; #57 is stacked on old PR #55. PR #60 is the new retry-integrity candidate created from current main 1.0.26. Previous CI does not validate a new rebased head.
 
 | PR | Scope | Exact-head evidence on old branch | Next gate |
 |---|---|---|---|
 | #42 | AssetBundle content MD5, manifest name, TruthVersion; malformed failed-task queue protection | 2896a036... push + PR CI passed Ubuntu/Windows | Re-applied to this current-main branch; validate final head, then create replacement PR |
+| #60 | Re-applied retry-integrity fix on current main 1.0.26; candidate app version 1.0.27 | Branch fix/retry-provenance-queue-safety; final exact-head CI pending | Review current PR #60 head; do not reuse the stale #42 branch |
 | #43 | Reliable GUI control-event queue and callback resilience | 565c6ff...; stale base | Sync, CI, manual GUI complete/error/cancel checks |
 | #46 | Reject positive truncated Story arguments | 5502b9e... synthetic tests | Sync, CI, real Story fixture before changing semantics further |
 | #47 | Validate image formats/output paths and config values | a2912de...; stale base | Sync, config compatibility tests and CI |
