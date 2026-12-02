@@ -378,7 +378,7 @@ No static Unit ID catalogue should be introduced. Master DB changes invalidate a
 
 **src/asset_inventory.py** owns a separate SQLite database at .kyouka_asset_inventory.sqlite3 under the selected output directory. It is distinct from master.db and the small JSON content-profile cache.
 
-Current schema version: 3. Current Unity text scanner version: 1.
+Current schema version: 4. Current Unity text scanner version: 1.
 
 Logical tables:
 - **bundles** — TruthVersion, manifest name, raw CDN path, original filename, a field currently named `content_hash` (in the current AssetBundle path this receives the CDN pool token, not a verified full content MD5), expected size, local path, index timestamp, text-scan version.
@@ -395,7 +395,7 @@ Important operations:
 - find_object_identifier_matches — typed DB ID token searches in object_name/container only.
 - stats — bundle/object/Japanese-field counts.
 
-The inventory preserves original manifest-relative path and hash. Same basename at different paths is not one bundle. Legacy schema migration adds columns/tables without deleting historical bundle/object rows. Bundle entries without a current text scan remain eligible for local re-indexing when the local file matches the active manifest identity/size.
+The inventory preserves original manifest-relative path and hash. Same basename at different paths is not one bundle. Schema v4 identifies Unity objects by per-bundle object ordinal rather than assuming Path IDs are unique across all SerializedFiles; original Path ID and type remain searchable metadata. The v1–v3 migration preserves existing object/text rows and assigns ordinals in prior row order. Bundle entries without a current text scan remain eligible for local re-indexing when the local file matches the active manifest identity/size.
 
 Do not write raw Unity payloads into this inventory. It is a metadata/text index, not an asset archive.
 
