@@ -1160,7 +1160,7 @@ The audit intentionally does not equate “not a direct entry point” with dead
 ### Validation boundary
 
 - Original candidate head `94c0f637e3f7bc833d7cef969176cde4534d9405` passed exact-head push workflows #46951844906 and #46932345796 on Ubuntu and Windows.
-- The synchronized PR45 candidate based on main is being rebuilt with the same isolated source/test delta; exact-head Ubuntu and Windows CI must pass again before merge.
+- Synchronized PR45 head `9eef593f168384cb81232de54dd1f617cfb74d1e` passed exact-head push and pull_request CI on Ubuntu and Windows; pull_request run [#46961983302](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46961983302) ran 310 tests per platform, including the new cache-scope regression.
 - Synthetic tests prove cache isolation, but a representative real game Spine/CYSP extraction should still be checked manually before release.
 - Candidate version is **1.0.22** because main is currently 1.0.21. Do not merge another PR first without recalculating.
 
