@@ -3071,11 +3071,17 @@ class Dataminer:
                 return []
             try:
                 data = json.loads(path.read_text(encoding="utf-8"))
-                return [
-                    item for item in data if isinstance(item, dict)
-                ] if isinstance(data, list) else []
-            except (OSError, json.JSONDecodeError):
+            except FileNotFoundError:
                 return []
+            except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+                raise RuntimeError(
+                    f"Failed-task queue is unreadable; refusing to overwrite the original file: {path}"
+                ) from exc
+            if not isinstance(data, list):
+                raise RuntimeError(
+                    f"Failed-task queue has an invalid root value; refusing to overwrite the original file: {path}"
+                )
+            return [item for item in data if isinstance(item, dict)]
 
     @staticmethod
     def clear_failed_records() -> None:
