@@ -694,16 +694,25 @@ class KyoukaAssetExplorerApp:
             (
                 "1. Download & Presets",
                 "The Download workspace is divided into Targets & Filters, Bundle Content, Download Options, and Preview. "
-                "Preview Targets and Start Download remain pinned at the bottom of the tab. "
-                "Choose a Quick Target Preset and click Verify & Apply. The app reads the active TruthVersion manifests and applies exact manifest names only when matching downloadable files are found. "
-                "If a preset has no matching targets, its filters are not applied; use the Manifest Browser or Custom Filters instead. "
+                "Delta Update is the first Quick Target Preset. For normal shortcuts, double-click or click Download Now: "
+                "the app verifies live manifests, previews the exact matching files and estimated size, then asks before downloading. "
+                "Apply Filters only prepares a shortcut so you can edit it first. "
+                "Save Current as Preset records your own filters, exclusions, literal/regex choice, content profile, download mode, and conversion options. "
                 "CDN Path in the preset list is reference information, not a download filter. "
                 "You can also edit Manifest Filter, AssetBundle Filter, and File Filter manually. "
-                "Use Preview Targets first to estimate the number of matching files and total download size. "
-                "Review the preview before starting broad downloads. Except is a separate pre-download exclusion for comma-separated filename keywords.",
+                "Except is a separate pre-download exclusion for comma-separated filename keywords.",
             ),
             (
-                "2. CDN Manifest Browser",
+                "2. Delta Update — New / Changed Content",
+                "Delta Update compares saved CDN manifest snapshots by manifest/path identity, hash, and expected size; it does not decide that a file is new just because its filename looks unfamiliar. "
+                "It also compares selected Unit/Event Master DB records with the previous local database snapshot. "
+                "Choose All new / changed, Event-linked only, or Unit-linked only. A first run without an older manifest snapshot creates a baseline, so it cannot claim a CDN delta until a later TruthVersion is compared. "
+                "Changed Master DB Japanese cells are exported separately to the output folder under translation/master_db_delta_<TruthVersion>.json. "
+                "Unit/Event CDN links derived from numeric filename/path tokens are candidate evidence, not semantic proof. Use All new / changed when you do not want to miss unlinked new CDN targets. "
+                "By default the one-click workflow downloads translation-oriented Unity bundles and extracts text/story data. Audio/video raw files are optional.",
+            ),
+            (
+                "3. CDN Manifest Browser",
                 "Load the latest manifest list and inspect its actual files. In the Inspect Manifest window, "
                 "double-click a filename-unique .unity3d, .awb, or .usm entry to prepare the matching filter "
                 "in the Download tab. Duplicate displayed filenames are blocked because a filename filter "
@@ -715,22 +724,22 @@ class KyoukaAssetExplorerApp:
                 "local assets without downloading them again.",
             ),
             (
-                "4. Glossary & ID Decoder",
+                "5. Glossary & ID Decoder",
                 "Search CDN folder prefixes and Cygames codenames, or decode asset paths, 7-digit Story IDs, "
                 "and 6-digit Unit IDs.",
             ),
             (
-                "5. Failed Downloads",
+                "6. Failed Downloads",
                 "Review failed_tasks.json and retry files recorded by the previous download session. "
                 "The raw partial files are cleaned up when a download is cancelled.",
             ),
             (
-                "6. Spine .skel Builder",
+                "7. Spine .skel Builder",
                 "Enter a 6-digit Unit ID, download the required shared and unit-specific Spine dependencies, "
                 "then assemble the .skel file.",
             ),
             (
-                "7. Master DB Metadata",
+                "8. Master DB Metadata",
                 "The canonical master.db is stored locally; this repository also contains a versioned database "
                 "snapshot that can be adopted offline. Check the status indicator and use Check / Download Latest "
                 "to validate the local file, recover a missing/corrupt one from a valid snapshot, and compare "
@@ -741,10 +750,22 @@ class KyoukaAssetExplorerApp:
                 "blocked when a displayed name is duplicated. Preview before downloading.",
             ),
             (
-                "8. Settings",
+                "9. Settings",
                 "Choose the output directory, existing-file policy, conversion formats, download threads, "
                 "and independent conversion/parse processes, "
                 "timeouts, retry limit, TruthVersion, and optional external converter paths.",
+            ),
+            (
+                "Multi-core Processing",
+                "Download Threads are network I/O workers (hard cap 12). Conversion / Parse Processes are separate Python worker processes for CPU-heavy Unity parsing and conversion. "
+                "The default is calculated from CPUs available to the process, and each job is additionally limited by available CPUs and number of targets. "
+                "The application currently has a hard safety ceiling of 8 conversion/parse processes. This is an application memory/reliability limit, not a claim that your computer has only eight cores. "
+                "More processes can increase RAM use significantly. Use the process ID regression test and measured workloads before raising the cap.",
+            ),
+            (
+                "Beginner Tooltips",
+                "Hover the mouse over buttons, checkboxes, text fields, selectors, tables, and other interactive controls to see a short explanation. "
+                "The tooltips describe what the control does and what it affects. Press F1 or open Help → Quick Guide for the longer workflow overview.",
             ),
             (
                 "Optional conversion tools",
