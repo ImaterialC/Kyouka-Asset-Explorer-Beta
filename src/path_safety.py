@@ -6,7 +6,7 @@ from pathlib import Path, PurePosixPath
 
 
 _WINDOWS_DRIVE = re.compile(r"^[A-Za-z]:")
-_INVALID_WINDOWS_COMPONENT_CHARS = re.compile(r'[<>:"|?*\\x00-\\x1f]')
+_INVALID_WINDOWS_COMPONENT_CHARS = re.compile(r'[<>:"|?*\x00-\x1f]')
 _WINDOWS_RESERVED_COMPONENT_NAMES = {
     "con",
     "prn",
