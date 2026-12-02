@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import socket
 import sqlite3
 import threading
 import tempfile
@@ -8,6 +9,7 @@ import unittest
 from contextlib import contextmanager
 from pathlib import Path
 from urllib.error import URLError
+from urllib.request import Request
 from unittest.mock import patch
 
 @contextmanager
@@ -23,6 +25,9 @@ def _sqlite_connection(path: Path):
 
 from src.config import RuntimeSettings
 from src.db_updater import (
+    _HTTPSOnlyRedirectHandler,
+    _PinnedHTTPSHandler,
+    _resolve_public_addresses,
     DatabaseUpdateCancelledError,
     DatabaseUpdateError,
     DatabaseUpdater,
@@ -138,6 +143,142 @@ class CancelAfterFirstReadResponse(FakeResponse):
 
 
 class DatabaseUpdaterTests(unittest.TestCase):
+    def test_database_updater_rejects_direct_http_and_embedded_credentials(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            for url in (
+                "http://db.example.invalid/master.db",
+                "https://user:secret@db.example.invalid/master.db",
+                "https://db.example.invalid:bad/master.db",
+                "https://db.example.invalid:70000/master.db",
+            ):
+                with self.subTest(url=url):
+                    with self.assertRaises(DatabaseUpdateError):
+                        DatabaseUpdater(Path(temp_dir) / "master.db", remote_url=url)
+
+    def test_master_db_redirect_handler_rejects_http_downgrade(self) -> None:
+        handler = _HTTPSOnlyRedirectHandler()
+        request = Request("https://provider.example.invalid/master.db")
+        with self.assertRaisesRegex(DatabaseUpdateError, "HTTPS"):
+            handler.redirect_request(
+                request,
+                None,
+                302,
+                "Found",
+                {},
+                "http://insecure.example.invalid/master.db",
+            )
+
+    def test_master_db_redirect_handler_allows_cross_host_https_redirect(self) -> None:
+        handler = _HTTPSOnlyRedirectHandler()
+        request = Request("https://provider.example.invalid/master.db")
+        redirected = handler.redirect_request(
+            request,
+            None,
+            302,
+            "Found",
+            {},
+            "https://cdn.example.invalid/signed/master.db",
+        )
+        self.assertIsNotNone(redirected)
+        self.assertEqual(redirected.full_url, "https://cdn.example.invalid/signed/master.db")
+
+    def test_master_db_dns_rejects_private_loopback_and_mixed_answers(self) -> None:
+        private_result = (
+            socket.AF_INET,
+            socket.SOCK_STREAM,
+            socket.IPPROTO_TCP,
+            "",
+            ("127.0.0.1", 443),
+        )
+        public_result = (
+            socket.AF_INET,
+            socket.SOCK_STREAM,
+            socket.IPPROTO_TCP,
+            "",
+            ("93.184.216.34", 443),
+        )
+        with patch("src.db_updater.socket.getaddrinfo", return_value=[private_result]):
+            with self.assertRaisesRegex(DatabaseUpdateError, "non-public"):
+                _resolve_public_addresses("db.example.invalid", 443)
+        with patch(
+            "src.db_updater.socket.getaddrinfo",
+            return_value=[public_result, private_result],
+        ):
+            with self.assertRaisesRegex(DatabaseUpdateError, "non-public"):
+                _resolve_public_addresses("db.example.invalid", 443)
+
+    def test_master_db_dns_pins_validated_ip_and_keeps_tls_hostname(self) -> None:
+        handler = _PinnedHTTPSHandler()
+        fake_socket = object()
+        wrapped_socket = object()
+        captured: dict[str, object] = {}
+
+        public_result = (
+            socket.AF_INET,
+            socket.SOCK_STREAM,
+            socket.IPPROTO_TCP,
+            "",
+            ("93.184.216.34", 443),
+        )
+
+        def capture_open(connection_class, request, **kwargs):
+            captured["connection_class"] = connection_class
+            return "opened"
+
+        with (
+            patch("src.db_updater.socket.getaddrinfo", return_value=[public_result]),
+            patch.object(handler, "do_open", side_effect=capture_open),
+        ):
+            self.assertEqual(
+                handler.https_open(Request("https://db.example.invalid/master.db")),
+                "opened",
+            )
+
+        class FakeTLSContext:
+            check_hostname = True
+
+            def wrap_socket(self, sock, *, server_hostname):
+                captured["server_hostname"] = server_hostname
+                return wrapped_socket
+
+        connection_class = captured["connection_class"]
+        connection = connection_class("db.example.invalid", timeout=7)
+        connection._context = FakeTLSContext()
+        with patch(
+            "src.db_updater.socket.create_connection",
+            return_value=fake_socket,
+        ) as create_connection:
+            connection.connect()
+
+        create_connection.assert_called_once_with(
+            ("93.184.216.34", 443),
+            7,
+            None,
+        )
+        self.assertEqual(captured["server_hostname"], "db.example.invalid")
+        self.assertIs(connection.sock, wrapped_socket)
+
+    def test_master_db_secure_opener_rejects_configured_proxies(self) -> None:
+        from src.db_updater import _open_https_url
+
+        with patch(
+            "src.db_updater.getproxies",
+            return_value={"https": "http://proxy.example.invalid:8080"},
+        ):
+            with self.assertRaisesRegex(DatabaseUpdateError, "proxies are not supported"):
+                _open_https_url(Request("https://93.184.216.34/master.db"), timeout=5)
+
+    def test_download_rejects_an_insecure_remote_info_url(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            updater = DatabaseUpdater(Path(temp_dir) / "master.db")
+            remote = RemoteDatabaseInfo(
+                url="http://127.0.0.1/master.db",
+                filename="master.db",
+                size_bytes=0,
+            )
+            with self.assertRaisesRegex(DatabaseUpdateError, "HTTPS"):
+                updater.download_and_install(remote=remote)
+
     def test_database_updater_uses_roboninon_as_the_default_provider(self) -> None:
         updater = DatabaseUpdater.for_settings(RuntimeSettings())
         self.assertEqual(updater.source_name, "Robo Ninon")
@@ -230,7 +371,7 @@ class DatabaseUpdaterTests(unittest.TestCase):
             updater = DatabaseUpdater(root / "app" / "master.db")
 
             with patch(
-                "src.db_updater.urlopen",
+                "src.db_updater._open_https_url",
                 side_effect=URLError("offline"),
             ):
                 installed = updater.ensure_latest(
