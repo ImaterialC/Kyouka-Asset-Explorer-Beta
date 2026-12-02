@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — AI Engineering Ledger
 
-**Ledger revision:** 1.0.26 (PR #39/#40/#45/#41/#44/#58 merged; PR #59 documentation continuity; current main 1.0.25)  
+**Ledger revision:** 1.0.27 (PR #39/#40/#45/#41/#44/#58/#59 merged; PR #60 retry-integrity candidate; current main 1.0.26)  
 **Repository:** ImaterialC/Kyouka-Asset-Explorer-Beta  
 **Project type:** Python desktop + CLI application  
 **Primary data target:** Japanese Princess Connect! Re:Dive  
@@ -8,7 +8,7 @@
 
 This document is the detailed engineering reference for AI agents, maintainers, researchers, and developers who want to understand, reuse, extract, clone, or independently reimplement parts of Kyouka Asset Explorer. It records architecture, data relationships, APIs, tests, evidence rules, known behavior, and historical decisions. It is intentionally more detailed than README.md. Document ownership is split: start at AI_INDEX.md; user intent lives in PROJECT_BRIEF.md; concise feature state lives in IMPLEMENTATION_STATUS.md; current research evidence lives in RESEARCH_NOTES.md; and proposed work lives in ROADMAP.md. Do not duplicate those documents here.
 
-### Current engineering snapshot (main 1.0.25 after PR #39/#40/#45/#41/#44/#58)
+### Current engineering snapshot (main 1.0.26 after PR #39/#40/#45/#41/#44/#58/#59)
 
 - Previous main application release: **1.0.13**, PR [#27](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/27), merged at `c4a0a9158a4152f59cffc445c138d66642236edb`.
 - Master DB category corpus export is implemented for Homescreen, Unit Skills, Guildhouse chirps, and Monster descriptions; see Section 10 and PR #23.
@@ -691,6 +691,7 @@ Use this index to find the relevant historical discussion. Open the smallest rel
 | [#41](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/41) | Application 1.0.23: persist CDN Path filters in saved presets; merged at `823df3d` |
 | [#44](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/44) | Application 1.0.24: stop streamed downloads immediately when they exceed a positive declared size; merged at `6224f06` |
 | [#58](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/58) | Application 1.0.25: skip malformed CDN manifest rows without aborting discovery across AssetBundle, Sound, and Movie manifests; merged at `e28c758` |
+| [#59](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/59) | Documentation-only continuity update: consolidate active audit handoff, record PR #58, and align docs; application 1.0.26; merged at `915e2bc` |
 
 
 
@@ -1255,3 +1256,33 @@ The audit intentionally does not equate “not a direct entry point” with dead
 - PR #58 was based directly on main `6224f067f74227ba952c93f709be8661c37a0ed6` and merged with a merge commit at `e28c758523ba75bb9bd33108383c7de122734a28` as application version **1.0.25**.
 - Synthetic fixtures cover malformed sizes and ensure later valid rows remain discoverable. No real CDN manifest containing a malformed record was available for this audit; the valid row layout is unchanged.
 - The next merged PR must recalculate the patch from live main and use **1.0.26** if main remains at 1.0.25.
+
+## 33. AssetBundle retry provenance and failed-task queue preservation (PR #60; application 1.0.27 candidate)
+
+### Confirmed defects in main before this candidate
+
+- Failed-download records for AssetBundles did not reliably preserve content MD5, manifest name, and TruthVersion.
+- Retry reconstruction could create AssetBundle objects without their original manifest/TruthVersion context or content-MD5 verification value.
+- Failed-task queue loading treated invalid JSON, invalid root types, and some malformed list entries as an empty or filtered queue. A subsequent save could overwrite unresolved retry records without warning.
+- Failure-record identity did not distinguish the same apparent target/hash across different manifest and TruthVersion provenance.
+
+### Changes in this candidate
+
+- Persist content_md5, manifest_name, and truth_version for AssetBundle failures; non-AssetBundle record shapes remain compatible.
+- Include manifest name and TruthVersion in failed-record identity so distinct source snapshots are not collapsed into one retry record.
+- Restore all three provenance/integrity fields when reconstructing AssetBundles for download retry, conversion retry, and missing-raw-file recovery.
+- Treat unreadable JSON, non-list roots, and non-object list entries as a recovery error. Preserve original bytes and refuse to overwrite a malformed queue; explicit user clear remains a separate operation.
+- Keep the failure queue lock and existing atomic temporary-file replacement path.
+
+### Regression coverage
+
+- Content MD5 is recorded and restored on retry.
+- Manifest name and TruthVersion survive both failure record creation and retry reconstruction.
+- Malformed JSON and invalid object roots are not treated as empty queues or overwritten.
+- A JSON list containing one malformed non-object entry is rejected as a whole and remains byte-for-byte unchanged.
+
+### Validation boundary
+
+- Re-applied onto main 1.0.26 commit 915e2bc after PR #59; this is not the stale PR #42 branch.
+- Candidate version is 1.0.27. Exact-head Ubuntu and Windows push and pull_request CI must pass after the final source, test, documentation, and version commits.
+- No merge until the branch is zero commits behind main and all exact-head checks pass.
