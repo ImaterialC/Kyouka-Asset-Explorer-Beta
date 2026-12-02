@@ -75,7 +75,12 @@ class Cysp2Skel:
             except FileNotFoundError:
                 pass
         base.seek(self._current_animation_count_index)
-        base.write(bytes([self._current_base_animation_count & 0xFF]))
+        base.write(
+            _encode_animation_count(
+                self._current_base_animation_count,
+                context=f"{str_id} base skeleton",
+            )
+        )
         base.seek(0)
         return cast(RawIOBase, base)
 
@@ -179,9 +184,25 @@ class Cysp2Skel:
                 class_animation_count += count
         skel.seek(self._current_animation_count_index)
         anim_count = self._current_base_animation_count + class_animation_count
-        skel.write(bytes([anim_count & 0xFF]))
+        skel.write(
+            _encode_animation_count(
+                anim_count,
+                context=f"Unit {unit_id} skeleton",
+            )
+        )
         skel.seek(0)
         return BufferedReader(cast(RawIOBase, skel))
+
+
+def _encode_animation_count(count: int, *, context: str) -> bytes:
+    """Encode the game's one-byte CYSP/Skel animation allocation count safely."""
+    if not 0 <= count <= 0xFF:
+        raise ValueError(
+            f"{context} requires {count} animations, but the one-byte "
+            "CYSP/Skel animation-count field supports 0 through 255. "
+            "Select a smaller CYSP group and retry."
+        )
+    return bytes((count,))
 
 
 def int32(x: int) -> int:
