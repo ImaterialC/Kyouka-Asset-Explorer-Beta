@@ -69,7 +69,7 @@ class WorkerPolicyTests(unittest.TestCase):
             "sched_getaffinity",
             None,
             create=True,
-        ):
+        ), patch("ctypes.WinDLL", side_effect=OSError("affinity unavailable"), create=True):
             self.assertEqual(available_cpu_count(), 1)
 
 
