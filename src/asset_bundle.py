@@ -37,8 +37,9 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
         local_path: Path | None = None,
         manifest_name: str = "",
         truth_version: int | None = None,
+        content_md5: str = "",
     ) -> None:
-        super().__init__(path, hash_, AssetType.ASSET, size)
+        super().__init__(path, hash_, AssetType.ASSET, size, content_md5=content_md5)
         self._base_dir: Path = base_dir if base_dir is not None else Path(".")
         self._local_override: Path | None = local_path
         self.manifest_name = str(manifest_name or "")
