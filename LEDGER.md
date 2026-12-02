@@ -89,6 +89,8 @@ Raw .awb/.usm downloads do not require conversion tools. Converter errors must n
 
 ### Runtime settings
 
+Config JSON is untrusted input: the root must be an object and field types are sanitized independently. A malformed output/tool path, boolean, integer, or pinned version must not crash startup or discard unrelated valid preferences. Direct path resolvers also tolerate non-string tool/output values.
+
 **src/config.py** defines:
 - ManifestType for asset, movie, and sound manifest URL patterns.
 - AssetType for asset-bundle, movie, and sound download roots.
