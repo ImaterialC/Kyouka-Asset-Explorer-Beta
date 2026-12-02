@@ -1137,3 +1137,34 @@ The audit intentionally does not equate “not a direct entry point” with dead
 - Run the exact PR #40 head CI on Ubuntu and Windows. Manual Windows validation remains necessary for asset/audio/movie Manifest handoff, nested Unity extraction destinations, Delta review, and Master DB replacement while Metadata has been used earlier in the session.
 - PR #40 is stacked on PR #39 and is not merged into main. No application version bump, release, or merge is included.
 
+## Cross-platform Windows output-path component validation (PR #57 candidate; not merged)
+
+### Confirmed portability gap
+
+- The existing containment resolver rejected absolute paths, drive-qualified paths, parent traversal, and symlink escapes, but it accepted path components that Win32 cannot safely represent as ordinary filenames.
+- Examples include DOS device basenames such as `CON`, `NUL.txt`, `COM1`, and `LPT9`; reserved names are forbidden even when they have an extension and can also occur as directory components.
+- Trailing spaces and periods are normalized by common Win32 path handling, creating a risk that two distinct CDN/Unity names collide on Windows.
+- Windows-invalid characters (`< > : " / \\ | ? *` and control characters U+0000–U+001F) must not pass as ordinary path components. Colon also permits alternate data stream syntax.
+
+### Correction in this candidate
+
+- Validate every relative path component before constructing the output path.
+- Reject reserved device stems, including COM/LPT 1–9 and the documented superscript ¹/²/³ variants, plus CONIN$/CONOUT$.
+- Reject trailing ASCII spaces/periods and Win32-invalid component characters, including ADS colons.
+- Stop calling `.strip()` on the complete input path: leading/trailing component characters must be validated, not silently removed or rewritten. Whitespace-only input is still rejected as empty.
+- Preserve safe names and the original path spelling. This is a reject-not-rewrite policy to avoid cross-platform alias collisions.
+
+### Regression coverage
+
+- Reserved device names are tested as both leaf and directory components, with extensions and superscript COM/LPT variants.
+- Invalid characters, control characters, ADS colons, trailing spaces, and trailing periods are rejected.
+- Similar but non-reserved names (`conductor.txt`, `com10.txt`, `lpt0.txt`) and hidden files remain valid.
+- Existing tests continue to cover CDN/Unity path containment, symlink escape where supported, and explicit local-file overrides.
+
+### Validation boundary
+
+- Candidate branch: `fix/windows-output-path-safety`, stacked on PR #55 (`fix/lazy-unity-object-metadata`); no independent version is reserved.
+- The check is deliberately cross-platform so a path accepted on Linux remains safe when the user's output is later processed on Windows.
+- Exact-head Ubuntu/Windows CI is required. Manual validation should confirm expected rejection messages in the GUI/CLI and that existing common game CDN/Unity output paths remain accepted.
+- Local converter inputs explicitly chosen by the user remain outside this manifest/container path resolver contract; they are not changed by this PR.
+
