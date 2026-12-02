@@ -1059,16 +1059,19 @@ The former GUI kept a large Activity/Log dock beneath the main notebook. Its tex
 - Use that opener for both HEAD and GET.
 - Validate direct `DatabaseUpdater` construction as well as settings-backed providers.
 - This change does not claim to prevent a user-selected HTTPS host from resolving to a private address; custom providers are intentionally user-configurable, and DNS/IP egress policy is a separate decision.
+- During the continued audit, the GET download loop was found to write all response chunks before checking the declared size at EOF. It now checks the next chunk's cumulative byte count against the HEAD size (when available) or GET `Content-Length` before writing that chunk, aborting immediately on overrun.
+- This early-abort guard does not invent a maximum size when the server supplies no positive declared length; an absolute cap needs a documented legitimate Master DB size envelope rather than an arbitrary constant.
 
 ### Regression coverage
 
 - HTTP downgrade redirects are rejected by the redirect handler.
 - Cross-host HTTPS redirects remain allowed.
 - Direct construction with an HTTP URL is rejected.
+- Oversized GET bodies are aborted before a response chunk can be written past the declared byte count, whether that count came from HEAD metadata or GET `Content-Length`; the existing valid local database is preserved and the temporary file is removed.
 - Existing DB updater mocks now patch the secure opener entry point.
 
 ### Validation boundary
 
 - Candidate branch: `fix/master-db-https-redirects`; base: `main`.
-- Run exact-head Ubuntu and Windows CI before merge.
+- Run exact-head Ubuntu and Windows CI before merge. The declared-size guard is regression-tested; responses with no positive size declaration remain an explicitly unbounded transfer risk pending a justified maximum-size policy.
 - No application version bump, merge, or release is included.
