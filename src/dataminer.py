@@ -3099,10 +3099,33 @@ class Dataminer:
                 raise RuntimeError(
                     f"Failed-task queue has an invalid root value; refusing to overwrite the original file: {path}"
                 )
-            if any(not isinstance(item, dict) for item in data):
-                raise RuntimeError(
-                    f"Failed-task queue contains a malformed record; refusing to overwrite the original file: {path}"
-                )
+            for index, item in enumerate(data):
+                if not isinstance(item, dict):
+                    raise RuntimeError(
+                        f"Failed-task queue contains a malformed record at index {index}; "
+                        f"refusing to overwrite the original file: {path}"
+                    )
+                size_value = item.get("size", 0)
+                # Older queue snapshots may omit size or store it as a numeric
+                # string, but a present value must be an integer quantity. In
+                # particular, bool and float must not pass Python's int checks.
+                if isinstance(size_value, bool) or not isinstance(size_value, (int, str)):
+                    raise RuntimeError(
+                        f"Failed-task queue record {index} has an invalid size field; "
+                        f"refusing to overwrite the original file: {path}"
+                    )
+                try:
+                    size = int(size_value)
+                except (TypeError, ValueError, OverflowError) as exc:
+                    raise RuntimeError(
+                        f"Failed-task queue record {index} has an invalid size field; "
+                        f"refusing to overwrite the original file: {path}"
+                    ) from exc
+                if size < 0:
+                    raise RuntimeError(
+                        f"Failed-task queue record {index} has a negative size; "
+                        f"refusing to overwrite the original file: {path}"
+                    )
             return data
 
     @staticmethod
