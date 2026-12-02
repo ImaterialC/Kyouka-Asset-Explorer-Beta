@@ -143,6 +143,7 @@ def _load_cached_manifest_snapshot(
     output_dir: Path,
     *,
     on_log: Callable[[str, str], None] | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> list[ManifestTarget] | None:
     """Load a complete older manifest snapshot only from already-cached manifest files."""
     version_dir = output_dir / "manifests" / str(int(truth_version))
@@ -155,7 +156,7 @@ def _load_cached_manifest_snapshot(
         return None
 
     settings = RuntimeSettings(output_dir=str(output_dir), version=int(truth_version))
-    downloader = RobustDownloader(settings, on_log=on_log)
+    downloader = RobustDownloader(settings, cancel_event=cancel_event, on_log=on_log)
     try:
         asset_root = AssetManifest(
             int(truth_version), downloader=downloader, base_dir=output_dir
@@ -540,6 +541,13 @@ class KyoukaAssetExplorerApp:
             "Clear Log": "Clear the visible Activity Log. This does not change downloads or failure records.",
             "Save Log...": "Save the visible Activity Log to a text file for troubleshooting or sharing.",
             "Cancel": "Request safe cancellation. Active downloads/processes finish or stop at their next safe boundary and temporary partial files are cleaned up.",
+            "Apply Filters": "Resolve a built-in shortcut or restore a saved recipe into the filter fields without starting a download. Use this when you want to adjust the selection first.",
+            "Download Now": "For a built-in shortcut, verify live manifests, preview exact targets and size, then ask before downloading. For Delta Update, compare CDN/Master DB versions, apply the selected All/Event/Unit scope, export changed Japanese Master DB rows, and confirm the one-click download.",
+            "Save Current as Preset...": "Record the current Manifest/AssetBundle/File filters, exclusions, literal mode, content profile, existing-file handling, and per-type conversion options as a reusable user preset.",
+            "Delete Saved Preset": "Delete only the selected user-saved recipe. Built-in shortcuts and Delta Update cannot be deleted.",
+            "Include audio/video raw files too": "Include new or changed .awb/.usm manifest files in Delta downloads. These are downloaded raw; the translation-focused Delta workflow does not convert them.",
+            "Parallel Conversion / Parse Processes": "Choose how many separate Python processes may parse Unity bundles or convert files at once. More processes can improve multi-core throughput but consume more RAM. The effective count is capped by available CPUs and a hard application limit of 8.",
+            "Parallel Download Threads": "Choose how many network download threads run concurrently. This is I/O concurrency, not CPU-core usage; the application ceiling is 12 threads.",
         }
         if label in common:
             return common[label]
@@ -1272,7 +1280,7 @@ class KyoukaAssetExplorerApp:
         targets_tab.rowconfigure(0, weight=1)
 
         left = ttk.LabelFrame(
-            targets_tab, text="Quick Target Presets (verify before use)", padding=8
+            targets_tab, text="Quick Target Presets — instant shortcuts", padding=8
         )
         left.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
         left.columnconfigure(0, weight=1)
@@ -5406,15 +5414,21 @@ class KyoukaAssetExplorerApp:
         ) -> tuple[Any, list[ManifestTarget], dict[str, Any]]:
             dm = self._get_dataminer(callbacks, cancel)
             callbacks.on_stage(f"Loading current TruthVersion {dm.version} manifests...")
-            current_manifests = dm.get_manifests(
-                "",
-                downloader=None,
-                mode=DownloadMode.SKIP,
-                base_dir=output_dir,
+            manifest_downloader = RobustDownloader(
+                self.settings, cancel_event=cancel, on_log=callbacks.on_log
             )
-            if cancel.is_set():
-                raise RuntimeError("Delta Update cancelled.")
-            current_targets = build_manifest_targets(current_manifests)
+            try:
+                current_manifests = dm.get_manifests(
+                    "",
+                    downloader=manifest_downloader,
+                    mode=DownloadMode.SKIP,
+                    base_dir=output_dir,
+                )
+                if cancel.is_set():
+                    raise RuntimeError("Delta Update cancelled.")
+                current_targets = build_manifest_targets(current_manifests)
+            finally:
+                manifest_downloader.close()
 
             baseline_targets = None
             baseline_version = None
@@ -5435,6 +5449,7 @@ class KyoukaAssetExplorerApp:
                     candidate_version,
                     output_dir,
                     on_log=callbacks.on_log,
+                    cancel_event=cancel,
                 )
                 if candidate is not None:
                     baseline_targets = candidate
@@ -5566,7 +5581,7 @@ class KyoukaAssetExplorerApp:
             convert_text=True,
             convert_storydata=True,
             convert_spine=False,
-            convert_audio=bool(self.delta_include_media_var.get()),
+            convert_audio=False,
             convert_video=False,
         )
         changed = [item for item in selected if item.reason == "changed"]
