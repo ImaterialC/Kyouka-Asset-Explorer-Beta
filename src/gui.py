@@ -6457,7 +6457,7 @@ class KyoukaAssetExplorerApp:
         def _done(files: list[Any]) -> None:
             self.stage_var.set(f"Contents of {manifest.name}: {len(files)} files.")
             win = tk.Toplevel(self.root)
-        win.after_idle(lambda window=win: self._install_control_tooltips(window))
+            win.after_idle(lambda window=win: self._install_control_tooltips(window))
             win.title(f"Manifest Contents: {manifest.name} ({len(files)} files)")
             win.geometry("1000x520")
             win.minsize(780, 420)
