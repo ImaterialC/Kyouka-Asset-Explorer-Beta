@@ -213,6 +213,18 @@ def extract_translation_entries(
     return entries
 
 
+# Spreadsheet formula markers are dangerous only when they begin a text cell.
+# Numeric values remain numeric; raw JSON translation data is never modified.
+_SPREADSHEET_FORMULA_PREFIX_RE = re.compile(r"^[\\s\\x00-\\x20]*[=+\\-@]")
+
+
+def _spreadsheet_safe_cell(value: Any) -> Any:
+    """Prefix formula-like text for CSV/TSV consumers without changing JSON data."""
+    if isinstance(value, str) and _SPREADSHEET_FORMULA_PREFIX_RE.match(value):
+        return "'" + value
+    return value
+
+
 TRANSLATION_TABLE_FIELDS = (
     "entry_id",
     "source_language",
@@ -252,7 +264,7 @@ def write_translation_entries_table(
     count = 0
     for entry in entries:
         row = {
-            field: entry.get(field, "")
+            field: _spreadsheet_safe_cell(entry.get(field, ""))
             for field in TRANSLATION_TABLE_FIELDS
             if field != "context_json"
         }
