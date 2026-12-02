@@ -5077,6 +5077,32 @@ class KyoukaAssetExplorerApp:
         """Open Robo Ninon's main site, beyond the database endpoint integrated here."""
         webbrowser.open_new_tab("https://roboninon.win/")
 
+    def _show_download_targets_tab(self) -> None:
+        """Return to the Download workspace's Targets & Filters subtab."""
+        self.notebook.select(0)
+        self.download_sections.select(0)
+
+    def _on_manual_filter_edit(self) -> None:
+        """Invalidate preset verification when a user edits filters manually."""
+        if hasattr(self, "_validate_filters_live"):
+            self._validate_filters_live()
+        if getattr(self, "_applying_preset", False):
+            return
+        selection = self.preset_tree.selection() if hasattr(self, "preset_tree") else ()
+        if selection:
+            index = int(selection[0])
+            self.preset_tree.selection_remove(*selection)
+            statuses = getattr(self, "_preset_status_by_index", None)
+            if isinstance(statuses, dict) and index in statuses:
+                statuses[index] = f"{statuses[index]} · Manual filters modified"
+        if hasattr(self, "preset_desc_var"):
+            self.preset_desc_var.set(
+                "Manual filters are active. Preset verification no longer describes these edited values."
+            )
+        if hasattr(self, "_last_preview"):
+            self._last_preview = None
+            self._last_preview_key = None
+
     def _update_filter_scope_hint(self) -> None:
         """Refresh the File Filter explanation when the manifest scope changes."""
         if hasattr(self, "filter_scope_var"):
@@ -5089,8 +5115,9 @@ class KyoukaAssetExplorerApp:
         row = self.preset_tree.identify_row(event.y)
         if not row:
             return ""
+        entries = getattr(self, "_preset_entries", PRESETS)
         try:
-            preset = self._preset_entries[int(row)]
+            preset = entries[int(row)]
         except (IndexError, ValueError):
             return ""
         kind = preset.get("preset_type", "builtin")
@@ -5147,7 +5174,8 @@ class KyoukaAssetExplorerApp:
         if not selection:
             return
         index = int(selection[0])
-        preset = self._preset_entries[index]
+        entries = getattr(self, "_preset_entries", PRESETS)
+        preset = entries[index]
         kind = preset.get("preset_type", "builtin")
         is_delta_recipe = kind == "delta" or (
             kind == "custom" and preset.get("preset_kind") == "delta"
@@ -5323,7 +5351,8 @@ class KyoukaAssetExplorerApp:
         if not selection:
             messagebox.showinfo("Select a Preset", "Select Delta Update or a Quick Target Preset first.")
             return
-        preset = self._preset_entries[int(selection[0])]
+        entries = getattr(self, "_preset_entries", PRESETS)
+        preset = entries[int(selection[0])]
         kind = preset.get("preset_type", "builtin")
         if kind == "delta":
             self._start_delta_update()
