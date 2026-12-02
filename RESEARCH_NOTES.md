@@ -237,6 +237,29 @@ Relevant source links:
 
 A separate `AssetManagerCN.cs` in the same repository loads a `.unity3d` TextAsset master database. That is a different CN path and must not be confused with the JP `.cdb` path in `AssetManager.cs`.
 
+### Independent `Coneshell_call` source inspection — a reader, not a CDB writer
+
+The same JP extraction project, [esterTion/unity-texture-toolkit `Coneshell_call/main.cpp`](https://github.com/esterTion/unity-texture-toolkit/blob/138aa6a9bda38a98dc247942cfb4ab1d4026619f/redive/Coneshell_call/main.cpp) (blob SHA `cfa3a0588976d2cd12565aa1aefff1f89beb5374`), provides the most concrete command-line implementation examined so far.
+
+Observed source behavior:
+
+1. It loads an external `coneshell.dll` with `LoadLibraryA("coneshell.dll")`, then obtains Cygames Coneshell function pointers from the DLL's `_fx00` export.
+2. It declares pointers annotated as `Pack`, `Unpack`, `DecompressUnpacked`, `ResetContext`, `OpenCustomVFS`, `CloseVFS`, `InitializeContext`, `GetPackedSize`, and `GetUnpackedSize`.
+3. Its only implemented CLI mode is `-cdb <input> <output>`. With a CDB whose fourth byte is version `3`, it performs a pre-key/header transformation and changes that version byte to `2`; version `2` proceeds directly; any other value returns an error.
+4. It calls `OpenCustomVFS(cdbBytes, cdbSize, "master.mdb")`, reads the plaintext database size from the returned VFS structure at offset `0x58`, reads its payload from offset `0x1000`, and writes those bytes to the output path.
+5. The source returns immediately after writing the plaintext `.mdb`. The later SQLite-backup block beneath that return is unreachable in this mode.
+
+**What this proves:** an independent JP tool has a concrete V2/V3 CDB-to-plaintext-MDB extraction path based on the game-provided Coneshell DLL. This corroborates the CDB reader route beyond a high-level README or a message-protocol unit test.
+
+**What it does not prove:** this source does not implement a reverse path from modified SQLite back into a CDB. Although the function table declares a `Pack` pointer, the `-cdb` path does not call it; the `Pack` pointer alone is not evidence of a CDB writer. There is no command-line `-pack` mode, no modified-database VFS build, no output CDB serialization, no publisher-signature generation/verification path, and no companion `.sig` handling in this source.
+
+**Dependency/licensing boundary:** the repository source has an MIT license, but `main.cpp` loads a separate `coneshell.dll` whose header comments identify it as Cygames code. The source license does not grant rights to redistribute or bundle that proprietary DLL. Do not copy the DLL or the two checked-in `coneshell_cdb_ver2.7z` / `coneshell_cdb_ver3.7z` archives into Kyouka without independently reviewing their contents and permissions. Reusing the MIT-licensed wrapper source still requires retaining its copyright/license notice; it does not make the DLL itself open source.
+
+Source files:
+- [`main.cpp`](https://github.com/esterTion/unity-texture-toolkit/blob/138aa6a9bda38a98dc247942cfb4ab1d4026619f/redive/Coneshell_call/main.cpp)
+- [`redive/main.php` — JP manifest fetch, MD5+size verification, and `-cdb` invocation](https://github.com/esterTion/unity-texture-toolkit/blob/138aa6a9bda38a98dc247942cfb4ab1d4026619f/redive/main.php)
+- [repository `LICENSE`](https://github.com/esterTion/unity-texture-toolkit/blob/138aa6a9bda38a98dc247942cfb4ab1d4026619f/LICENSE)
+
 ### What the current evidence establishes
 
 The answer to the user's original uncertainty is now substantially clearer:
@@ -260,7 +283,7 @@ A direct retrieval of current CDB files was attempted using the manifest's downl
 - the exact raw 10071800 CDB payload has not been downloaded/decrypted here; the five matching SQL table exports provide direct current-snapshot record evidence, but their byte provenance from the CDB has not been independently reproduced;
 - full-table equality between each 10071800 SQL dump and the supplied `master(2).db` has not been exhaustively checked;
 - current `enemy_comment_override` dump mapping: not established;
-- any valid current CDB writer/repack/signature-generation path: not found or verified.
+- any valid current CDB writer/repack/signature-generation path: not found or verified. The inspected MIT-licensed `Coneshell_call/main.cpp` only implements `-cdb` extraction through an external Cygames `coneshell.dll`; its declared `Pack` function pointer is unused in that path.
 
 Do not report this as a 404, an invalid CDB, or proof that the files are inaccessible to the user's own machine/network.
 
@@ -273,7 +296,7 @@ Do not report this as a 404, an invalid CDB, or proof that the files are inacces
 - Whether any target text is duplicated in `consttext_consttext.unity3d`, Unit/Room/Skill visual bundles, or other current assets.
 - Whether the supplied `1236001.unity3d` is parseable at UnityPy object level with the configured fallback and current UnityPy version.
 - Which object types/TypeTrees are required to edit the target data without losing unknown fields.
-- Whether a current CDB can be safely re-encrypted/repacked after one controlled record edit.
+- Whether a current CDB can be safely re-encrypted/repacked after one controlled record edit. The inspected `Coneshell_call` source provides extraction only, not this writer path.
 - Whether a valid rebuilt file is accepted by the game.
 
 Do not fill these gaps using numeric guesses or generic Unity assumptions.
