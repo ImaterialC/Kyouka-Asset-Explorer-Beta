@@ -187,7 +187,7 @@ The corrected PR #39 head `de3d3c80884b2e2c589ba504d2311d6950553db0` passed GitH
 - All nine PRs #39–#47 are still Draft/open/unmerged at the latest verified status. Do not merge automatically because CI passes.
 - Manual Windows GUI acceptance is required for #39/#40 and #43; PNG/WebP/JPG manual conversion for #47; real Spine asset acceptance for #45; and real Story sample compatibility for #46.
 - PR #46 is the only current PR in this set with an incomplete exact-head CI result at this handoff: Ubuntu passed; Windows still running.
-- No application version bump is appropriate for these unreleased bug fixes, and no PR in this audit has been merged by this work.
+- No PR in this audit has been merged yet. The user requires every merged PR to increment the 1.0.x patch version exactly once; see the sequential release-candidate policy below.
 
 ### Ordering and merge policy
 
@@ -231,7 +231,7 @@ The prior audit published maintainer comments on PR #39 and #40. Those were issu
 7. Run actual game-sample acceptance for Story parsing and Spine extraction before claiming those formats are comprehensively validated.
 8. PR #46 exact-head run [#46932910171](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46932910171) passed Ubuntu and Windows. PR #48 run [#46933395554](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46933395554) and PR #49 run [#46933678824](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46933678824) also passed Ubuntu and Windows.
 9. Continue only from the remaining backlog in Section 6. Treat the unconfirmed items as hypotheses until a focused reproduction exists.
-10. Do not merge, release, delete branches, or bump the application version without a new evidence-based gate. No version bump is appropriate for these unreleased fixes.
+10. Do not merge without the evidence gates. Every merged PR, including documentation-only PRs, must increment the 1.0.x patch exactly once. Calculate the next patch from live main immediately before merge, bump `src/__init__.py`, README header and LEDGER preamble in that PR, then merge sequentially and rebase/synchronize the next PR.
 
 ## 9. User-facing working languages
 
@@ -247,7 +247,7 @@ The prior audit published maintainer comments on PR #39 and #40. Those were issu
 
 - Live main is application **1.0.19**. PR #38 is merged; its UX work is part of the shipped baseline.
 - The old ledger preamble saying main is 1.0.17 / PR #38 unreleased was stale. PR #39 and PR #40 branches now correct their README/LEDGER baseline text.
-- Repository policy: every accepted merge that changes shipped behavior increments the patch version by exactly one. **None of PRs #39–#53 is merge-ready solely by virtue of its current draft state.** Version changes must be planned against the actual merge sequence; do not put the same 1.0.20 bump on multiple independent PRs.
+- Repository policy: every merged PR, including docs-only/research-only PRs, increments the patch version by exactly one. Unmerged/closed PRs consume no version number. PR #39 is candidate 1.0.20 and PR #40 (stacked on #39) is candidate 1.0.21. PR #41 onward receives the next available patch only when promoted after the previous merge; do not assign or reserve duplicate versions on parallel branches.
 - No PR has been merged as part of this continuation.
 
 ### Current PR heads and validation
@@ -272,6 +272,15 @@ The prior audit published maintainer comments on PR #39 and #40. Those were issu
 | #54 | bf1dfba82bc961ab239039edd7e46e231b45ef96 | Draft/open | No exact-head workflow run surfaced |
 
 Treat earlier successful runs as evidence only for the exact commit they tested. They do not validate later commits.
+
+### Sequential patch-version queue
+
+- Baseline main: 1.0.19.
+- PR #39: release candidate 1.0.20.
+- PR #40: release candidate 1.0.21, stacked on #39.
+- PR #41 onward: calculate from current main at promotion time; do not preassign.
+- Every PR must update `src/__init__.py`, README version header, and `LEDGER.md` preamble together. The merge order is the version order. A closed or rejected PR consumes no patch number.
+- CI must be rerun on the exact version-bumped head; pre-bump CI does not validate the release candidate.
 
 ### Independent corrective PRs created during this audit
 
