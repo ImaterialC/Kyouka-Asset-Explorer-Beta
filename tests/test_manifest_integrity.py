@@ -49,7 +49,9 @@ class DownloaderContentMd5Tests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as temp_dir:
             destination = Path(temp_dir) / "asset.unity3d"
-            destination.write_bytes(incorrect_payload)
+            previous_file = b"previous good"
+            self.assertEqual(len(previous_file), len(expected_payload))
+            destination.write_bytes(previous_file)
             downloader = self._downloader()
             try:
                 with patch.object(
@@ -66,7 +68,7 @@ class DownloaderContentMd5Tests(unittest.TestCase):
                         )
 
                 # Failed verification must not replace the previous local file.
-                self.assertEqual(destination.read_bytes(), incorrect_payload)
+                self.assertEqual(destination.read_bytes(), previous_file)
                 self.assertEqual(list(Path(temp_dir).glob("*.part")), [])
             finally:
                 downloader.close()
@@ -96,6 +98,29 @@ class DownloaderContentMd5Tests(unittest.TestCase):
                 self.assertEqual(status, "downloaded")
                 self.assertEqual(destination.read_bytes(), expected_payload)
                 get.assert_called_once()
+            finally:
+                downloader.close()
+
+    def test_skip_any_preserves_explicit_non_empty_cache_bypass(self) -> None:
+        stale_payload = b"same size, wrong bytes"
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            destination = Path(temp_dir) / "asset.unity3d"
+            destination.write_bytes(stale_payload)
+            downloader = self._downloader()
+            try:
+                with patch.object(downloader._session, "get") as get:
+                    status = downloader.download(
+                        "https://cdn.invalid/asset",
+                        destination,
+                        expected_size=len(stale_payload),
+                        expected_md5=_md5(b"other same-size content"),
+                        mode=DownloadMode.SKIP_ANY,
+                    )
+
+                self.assertEqual(status, "skipped")
+                self.assertEqual(destination.read_bytes(), stale_payload)
+                get.assert_not_called()
             finally:
                 downloader.close()
 
