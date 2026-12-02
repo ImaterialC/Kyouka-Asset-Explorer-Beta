@@ -64,7 +64,7 @@ def _normalize_preset(raw: Any) -> dict[str, Any] | None:
         "delta_include_media": bool(raw.get("delta_include_media", False)),
         # Older saved recipes predate CDN Path persistence and must retain the
         # historical all-roots behavior rather than silently narrowing scope.
-        "cdn_path_filter": str(raw.get("cdn_path_filter", "*") or "*").strip().casefold().replace("\\\\", "/"),
+        "cdn_path_filter": str(raw.get("cdn_path_filter", "*") or "*").strip().casefold(),
         "manifest_filter": str(raw.get("manifest_filter", "") or ""),
         "assetbundle_filter": str(raw.get("assetbundle_filter", "") or ""),
         "file_filter": str(raw.get("file_filter", "") or ""),
