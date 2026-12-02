@@ -152,6 +152,11 @@ def _bundle_identity(bundle: AssetBundle) -> str:
     return f"{bundle.hash.casefold()}|{bundle.raw_path.casefold()}"
 
 
+def _inventory_needs_reindex(inventory_contains: bool, text_scan_current: bool) -> bool:
+    """Re-index absent bundles and existing bundles scanned by an older extractor."""
+    return not inventory_contains or not text_scan_current
+
+
 
 _FAILED_TASKS_LOCK = threading.RLock()
 
@@ -1378,7 +1383,7 @@ class Dataminer:
                                         local_is_current = False
                                 needs_inspection = content is None or (
                                     asset_inventory is not None
-                                    and (not inventory_contains or not text_scan_current)
+                                    and _inventory_needs_reindex(inventory_contains, text_scan_current)
                                 )
                                 if needs_inspection and local_is_current:
                                     try:
@@ -1398,7 +1403,9 @@ class Dataminer:
                                                 persist=False,
                                             )
                                             preview.indexed_local_bundles += 1
-                                        if asset_inventory is not None and not inventory_contains:
+                                        if asset_inventory is not None and _inventory_needs_reindex(
+                                            inventory_contains, text_scan_current
+                                        ):
                                             object_count = asset_inventory.index_bundle(
                                                 truth_version=bundle.truth_version or self.version,
                                                 manifest_name=bundle.manifest_name,
@@ -1420,7 +1427,9 @@ class Dataminer:
                                     except Exception as exc:
                                         if content is None:
                                             preview.content_scan_failures += 1
-                                        if asset_inventory is not None and not inventory_contains:
+                                        if asset_inventory is not None and _inventory_needs_reindex(
+                                            inventory_contains, text_scan_current
+                                        ):
                                             preview.asset_inventory_failures += 1
                                         _emit_log(
                                             callbacks,
@@ -2733,7 +2742,14 @@ class Dataminer:
                             content_hash=item.hash,
                             expected_size=item.size,
                         )
-                        if not already_indexed:
+                        text_scan_current = inventory.has_current_text_scan(
+                            truth_version=item.truth_version or self.version,
+                            manifest_name=item.manifest_name,
+                            raw_path=item.raw_path,
+                            content_hash=item.hash,
+                            expected_size=item.size,
+                        )
+                        if _inventory_needs_reindex(already_indexed, text_scan_current):
                             object_count = inventory.index_bundle(
                                 truth_version=item.truth_version or self.version,
                                 manifest_name=item.manifest_name,
