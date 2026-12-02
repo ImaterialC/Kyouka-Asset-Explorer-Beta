@@ -2,43 +2,38 @@
 
 Proposed work only; nothing here is an implementation claim.
 
-## Priority 0 — Establish the actual runtime source of target text
+## Priority 0 — Verify the current Master Data CDB binary chain
 
-**Current research status:** JP TruthVersion `10071800` has been resolved and its Master Data, const-text, Unit, Room, Icon, and Story manifest candidates have been enumerated. A JP client/tool implementation committed on 2026-11-29 uses Coneshell V3 decryption for `masterdata_master_0003.cdb`, and decompiled game code routes that resource name to `manifest/master.mdb`. This is strong evidence for the `0003` → Master DB path. However, the exact 10071800 CDB binaries have not been acquired or parsed in this environment; `0004` handling is unknown; the supplied `master(2).db` has no embedded TruthVersion marker; and no CDB writer/signature-generation path is proven. Whether the four target text families are present in the exact current runtime payload and can be replaced is not yet conclusively answered.
+**Current research status:** The original question of whether the desired text exists in current JP data is now answered at the **SQL-export level**. The JP TruthVersion `10071800` snapshot publishes table exports with exact matching records and matching row counts for Homescreen (`unit_comments`), Guildhouse (`room_unit_comments`), Skill (`skill_data` and `skill_action`), and Monster (`unit_enemy_data`). The complete recursive repository tree contains 2,024 hashed SQL table exports. See `RESEARCH_NOTES.md` Section 6 for exact filenames and matched records.
+
+A JP implementation committed 2026-11-29 uses Coneshell V3 to decrypt `masterdata_master_0003.cdb`, and decompiled JP game code routes the same resource name to `manifest/master.mdb`. This strongly supports the CDB → Master DB route. **The exact raw CDB bytes for 10071800 have not yet been acquired/decrypted in this environment**, so direct binary provenance from CDB to the published SQL exports remains to be reproduced. A CDB writer/repack/signature-generation path has not been demonstrated.
 
 ### Tasks
 
 1. Re-resolve the live TruthVersion before each new research snapshot. The current recorded snapshot is `10071800`; it is not a permanent constant.
-2. Acquire only the exact two Master Data CDB entries listed in `RESEARCH_NOTES.md` Section 6:
+2. Acquire only the two exact Master Data CDB entries listed in `RESEARCH_NOTES.md` Section 6:
    - `a/masterdata_master_0003.cdb`, expected 30,409,188 bytes, content MD5 `70030f0182609d42e5ed6981a2003c7c`, pool token `09a0933e0a0055cd`.
    - `a/masterdata_master_0004.cdb`, expected 112,844,800 bytes, content MD5 `cb9938046b2f08303502fe1a3f177168`, pool token `857a740bd1113507`.
    Also preserve and inspect the 256-byte `masterdata_master_0004.cdb.sig` companion (content MD5 `3b049863334904e9cc6bfe7998eb768b`, pool token `30abb23d2457dca9`); do not infer its role from its extension.
-   **Important:** Kyouka currently stores the pool token but discards field-2 content MD5 and verifies expected size only. For this experiment, independently verify both actual byte size and full content MD5. Do not treat a size-only download as integrity-verified.
-3. The prior download attempt from this execution environment failed at DNS resolution. Repeat from a network environment with access to the JP CDN. A network error is not a file failure.
-4. For `0003`, test the recent JP V3 reader path documented in `RESEARCH_NOTES.md` using the exact current manifest bytes. The 2026-11-29 PCRCalculator source uses `ConeshellV3.FromTally(...).DecryptVfs()`; use this as evidence, not as code to copy (that repository has a custom noncommercial/source-sharing license).
-5. Inspect `0004` independently. The inspected recent JP implementation does not reference it, so do not assume it is another V3-decryptable master DB until its header and structure are checked. Never confuse filename suffix `0004` with Coneshell protocol V4.
-6. Decode each current CDB and establish whether the output is standard SQLite. Record actual input SHA-256, size, manifest identity, header fields, exact tool/commit version, VFS version, AES-GCM authentication result, publisher-signature verification result, SQLite `quick_check`, tables, and columns. Distinguish "decrypted with signature verification skipped" from "signature fully verified".
-7. Compare the extracted current DB with the supplied deobfuscated `master(2).db`. Its `user_version=0` and `application_id=0` do not establish a TruthVersion. Do not assume the sample is 10071800.
-8. Confirm whether current SQLite contains the target tables and Japanese text:
-   - Homescreen: `unit_comments`.
-   - Guildhouse: `room_unit_comments` / singular alias.
-   - Skills: `unit_skill_data` → `skill_data` → `skill_action`, plus `unit_skill_data_rf`.
-   - Monsters: `unit_enemy_data` and `enemy_comment_override`.
-9. Test `consttext_consttext.unity3d` independently with UnityPy; it is a separate candidate, not a substitute for examining the CDB.
-10. For Unit/Room/Icon bundles, inspect a small, user-scoped sample set and record exact object/field evidence; filename names alone remain candidates.
-11. Keep story bundle parsing separate: the supplied `1236001.unity3d` is size-matched to the current story manifest entry, but UnityPy object-level extraction remains unverified.
-12. Only after target records and source format are identified, design a narrow, evidence-backed replacement plan.
+   **Integrity warning:** Kyouka currently discards manifest field-2 content MD5 and verifies expected size only. For this experiment, independently verify both actual byte size and full content MD5; do not treat a size-only download as integrity-verified.
+3. The previous direct download attempt from this runtime failed at CDN DNS resolution. Repeat from a network environment that can access the JP CDN. A network error is not a file failure.
+4. For `0003`, test the recent JP Coneshell V3 reader path documented in `RESEARCH_NOTES.md` against the exact current manifest bytes. The 2026-11-29 PCRCalculator source is research evidence only; its custom noncommercial/source-sharing license prohibits assuming its code can be copied into Kyouka.
+5. Inspect `0004` independently. The inspected recent JP implementation does not reference it, so do not assume it is another V3-decryptable Master DB until its header and structure are checked. Never confuse filename suffix `0004` with Coneshell protocol V4.
+6. Decode the current CDB payload to SQLite (or record the precise failure stage). Record actual input SHA-256, actual size, manifest identity, header fields, exact tool/commit version, VFS version, AES-GCM authentication result, publisher-signature verification result, SQLite `quick_check`, tables, and columns. Distinguish "decrypted with signature verification skipped" from "signature fully verified".
+7. Compare the extracted current SQLite schema and target rows with the five 10071800 SQL exports and with the supplied `master(2).db`. Prove or disprove the CDB → SQLite → SQL-export chain; do not infer full-table equality from matching table counts and a few records.
+8. Determine whether `enemy_comment_override` appears as a separate current-version table/export. The core Monster description table `unit_enemy_data` is already confirmed at SQL-export level; the override table is not yet mapped.
+9. Test `consttext_consttext.unity3d` independently only to determine whether it contains duplicated or secondary text. It is not needed to establish the already confirmed Master Data SQL records.
+10. Keep Unit/Room/Icon voice and visual bundles separate from the text-source evidence. Inspect them only for a specific supporting-asset task; filename matches alone remain candidates.
+11. Keep story bundle validation separate: the supplied `1236001.unity3d` is size-matched to the story manifest entry, but UnityPy object-level extraction remains unverified.
 
 ### Exit criteria
 
 - Current CDB files are acquired with exact manifest identity, verified actual size, manifest content MD5, and an independently recorded SHA-256.
-- The current CDB header/version is identified and its payload is extracted, or a precise failure stage is recorded.
-- The extracted SQLite schema and target text rows are checked against the expected families.
-- The source relationship is labelled direct/current, inferred from historical protocol, or unresolved. No claim of current table correspondence without current binary/DB evidence.
-- AssetBundle download integrity records both the pool path token and full content MD5 separately; size-only verification is not accepted as a complete integrity check.
-- `0004` is independently classified; its relationship to `0003` and the 256-byte `.sig` companion is supported by binary or protocol evidence, not filename inference.
-- Reader and writer/repack are evaluated separately. A valid write path must account for CDB encryption, compression, authentication, publisher signature/certificate requirements, and any companion files. Skipping signature verification is not an acceptable game-compatibility result.
-- A read-only SQLite extraction is not asset-swap support. Priority 0 is complete only when the data source is confirmed and the requirements for a valid writer are known; a successful writer round trip remains Priority 1 work.
+- The current `0003` CDB is decrypted and its SQLite payload is compared against the 10071800 SQL exports, or a precise parser/access failure stage is recorded.
+- `0004` and the 256-byte `.sig` companion are independently classified.
+- The five matching SQL exports remain labelled **confirmed dataset-level text evidence**; do not overstate this as direct raw-CDB parsing until that path has been reproduced.
+- A valid write path is identified for CDB encryption, compression, authentication, publisher signature/certificate requirements, and companion files. Skipping signature verification is not an acceptable game-compatibility result.
+- A read-only SQLite extraction is not asset-swap support. Priority 0 covers binary-source provenance and writer feasibility; a successful edit/rebuild round trip and game/runtime acceptance remain Priority 1 work.
 
 **Reference:** `RESEARCH_NOTES.md` Sections 2–10; `IMPLEMENTATION_STATUS.md`.
  
