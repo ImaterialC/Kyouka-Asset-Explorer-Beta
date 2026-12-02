@@ -55,6 +55,8 @@ class MetadataAssetMatch:
     matched_queries: tuple[str, ...] = ()
     match_roles: tuple[str, ...] = ()
     match_evidence: tuple[str, ...] = ()
+    # Preserve the CDN identity separately from the transformed local output path.
+    raw_path: str = ""
 
 
 def _nonempty_identifier(values: dict[str, Any], names: Iterable[str]) -> str:
@@ -561,6 +563,7 @@ def iter_manifest_asset_matches(
                 except ValueError:
                     item_path = item_path_obj.as_posix()
             item_hash = str(getattr(item, "hash", "") or "")
+            item_cdn_path = str(getattr(item, "raw_path", "") or "")
             key = (manifest_name, asset_name, kind, item_path, item_hash)
             if key in seen:
                 continue
@@ -575,6 +578,7 @@ def iter_manifest_asset_matches(
                 (needle,),
                 (query_role,),
                 (query_evidence,),
+                item_cdn_path,
             ))
             if len(results) >= active_limit:
                 return results
