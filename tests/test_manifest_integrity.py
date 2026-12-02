@@ -192,7 +192,7 @@ class DownloaderContentMd5Tests(unittest.TestCase):
 class MalformedManifestRowTests(unittest.TestCase):
     def _write_rows(self, manifest, rows: list[str]) -> None:
         manifest.path.parent.mkdir(parents=True, exist_ok=True)
-        manifest.path.write_text("\\n".join(rows) + "\\n", encoding="utf-8")
+        manifest.path.write_text("\n".join(rows) + "\n", encoding="utf-8")
 
     def test_asset_manifest_skips_invalid_size_rows_and_keeps_valid_rows(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
