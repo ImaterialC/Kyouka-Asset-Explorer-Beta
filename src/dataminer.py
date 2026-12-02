@@ -17,6 +17,8 @@ from .config import (
     Config,
     DownloadMode,
     HAS_UNITYPY,
+    MAX_CONVERSION_WORKERS,
+    available_cpu_count,
     RuntimeSettings,
     runtime_state_path,
 )
@@ -326,7 +328,19 @@ def _iter_worker_results(
     cancel_event: threading.Event | None = None,
 ):
     """Yield bounded process-pool results without queueing the entire asset library."""
-    worker_count = max(1, min(8, int(max_workers), len(jobs) or 1))
+    worker_count = (
+        1
+        if Config.disable_multiprocessing
+        else max(
+            1,
+            min(
+                MAX_CONVERSION_WORKERS,
+                available_cpu_count(),
+                int(max_workers),
+                len(jobs) or 1,
+            ),
+        )
+    )
     if worker_count == 1:
         for index, payload in enumerate(jobs):
             if cancel_event is not None and cancel_event.is_set():
@@ -379,7 +393,15 @@ def _iter_worker_results(
 def _conversion_worker_count(settings: RuntimeSettings, task_count: int) -> int:
     if task_count <= 1 or Config.disable_multiprocessing:
         return 1
-    return max(1, min(8, int(settings.max_convert_workers), task_count))
+    return max(
+        1,
+        min(
+            MAX_CONVERSION_WORKERS,
+            available_cpu_count(),
+            int(settings.max_convert_workers),
+            task_count,
+        ),
+    )
 
 
 def _emit_log(

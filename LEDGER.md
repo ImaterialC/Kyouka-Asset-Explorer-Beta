@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — AI Engineering Ledger
 
-**Ledger revision:** 1.0.11  
+**Ledger revision:** 1.0.12  
 **Repository:** ImaterialC/Kyouka-Asset-Explorer-Beta  
 **Project type:** Python desktop + CLI application  
 **Primary data target:** Japanese Princess Connect! Re:Dive  
@@ -8,7 +8,7 @@
 
 This document is the technical reference for AI agents, maintainers, researchers, and developers who want to understand, reuse, extract, clone, or independently reimplement parts of Kyouka Asset Explorer. It records the current architecture, data relationships, evidence rules, reverse-engineering observations, and known limitations. It is intentionally more detailed than README.md.
 
-### Current engineering snapshot (1.0.11)
+### Current engineering snapshot (1.0.12 candidate — PR pending)
 
 - Previous merged baseline: application **1.0.11**, merge commit `2cee9f8`, PR [#25](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/25).
 - Master DB category corpus export is implemented for Homescreen, Unit Skills, Guildhouse chirps, and Monster descriptions; see Section 10 and PR #23.
@@ -16,7 +16,7 @@ This document is the technical reference for AI agents, maintainers, researchers
 - Download and conversion are separate stages. Raw files remain on disk when conversion is unavailable or fails.
 - **Merged reliability baseline (PR #24):** bounded in-flight download futures; persistent download/conversion failure records; exact filter/profile retention; per-item two-decimal GUI progress; bounded GUI update/log retention.
 - **Merged in PR #25 (application 1.0.11):** `retry_failed()` routes download failures through the downloader, while conversion failures reuse an existing raw file and run conversion only. A missing or manifest-size-mismatched raw file falls back to CDN recovery using size-verifying `DownloadMode.SKIP`, so `SKIP_ANY` cannot accept stale non-empty data. Manual conversion retry enables the master conversion switch but respects per-type toggles. Failed and unprocessed records remain queued.
-- The current `main` application version is **1.0.11**; PR [#25](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/25) is merged.
+- The current `main` application version remains **1.0.11** until the Delta/preset milestone is reviewed and merged. The development branch targets **1.0.12**.
 
 
 ---
@@ -651,6 +651,7 @@ Use this index to find the relevant historical discussion. Open the smallest rel
 | [#23](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/23) | Category-scoped Master DB corpus export; application 1.0.9 |
 | [#24](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/24) | Bounded parallel download reliability, failure persistence, AI onboarding and precise progress; application 1.0.10 |
 | [#25](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/25) | Stage-aware failed-task retry, size-verified CDN recovery, cross-platform regression tests and persistent roadmap; application 1.0.11 |
+| [#26](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/26) | Delta Update, translation corpus refresh, saved download/Delta recipes, beginner tooltips and CPU-aware conversion workers; application 1.0.12 candidate (open PR) |
 
 
 
@@ -679,7 +680,7 @@ This section is the hand-off point for a fresh AI session. Update it whenever a 
 
 ### Next milestones (recommended order)
 
-#### R1 — Target Discovery and truthful preset UX
+#### R1 — Target Discovery and truthful preset UX (partially implemented on the 1.0.12 development branch)
 
 User feedback recorded in earlier project discussions: the Quick Preset experience was misleading and forced users back to manual filters or manifest browsing. Do not claim this was solved merely because preset patterns are checked against manifests.
 
@@ -737,3 +738,103 @@ Numeric ID equality, filename similarity, or generic text coincidence is not suf
 - Do not increase concurrency or replace SQLite search strategies without measurement.
 - Do not delete scripts solely because a quick text search shows no references; account for CLI entry points, compatibility use, user workflows, and external invocation.
 
+
+
+---
+
+## 18. Delta Update, reusable presets, beginner tooltips, and CPU-aware workers (1.0.12 development)
+
+This section records the work completed on branch `feature/delta-presets-tooling`. It is the continuation point for a fresh AI session. **Do not claim this milestone is merged or released until its PR and Windows/Ubuntu CI have passed.** The current `main` baseline remains application 1.0.11 / PR #25; the branch targets application 1.0.12.
+
+### 18.1 User requirements captured
+
+- The Quick Target Preset list must act as instant shortcuts, not merely fill filter boxes and leave the user to manually configure the rest.
+- **Delta Update must be the first/top preset.** It compares what is new/changed, not just filenames or broad static patterns.
+- Delta must combine two independent update sources: current CDN TruthVersion manifests and the validated Master DB.
+- The user must be able to restrict the Delta download to **All new/changed**, **Event-linked only**, or **Unit-linked only**. Optional sound/movie raw downloads can be included separately.
+- Changed/new Japanese-bearing Master DB rows must be exported into translation-ready JSON as part of the Delta workflow, so the user can prepare the newly required translation corpus with one action.
+- The user can record a reusable preset/recipe and replay it later. A saved recipe can represent either ordinary download filters/options or a Delta scope/media selection.
+- Provide beginner-friendly hover tooltips for GUI controls and a longer Quick Guide.
+- Multi-core conversion/parsing must be verified and explained honestly. The question whether 8 is a physical maximum or application limit must be answered accurately.
+
+### 18.2 Delta engine design and current implementation
+
+New module: `src/delta_update.py`.
+
+- Manifest targets are materialized from Asset, Sound, and Movie manifests with typed identity: manifest kind + manifest name + CDN path. Filename alone is not identity.
+- CDN comparison uses additions/removals and content hash/expected-size changes. Same-size content with a changed hash is a change; same hash with a changed size is also a change.
+- The local state file is `.kyouka_delta_state.json` under the configured output directory. It stores the prior manifest snapshot, Master DB row hashes/typed identifiers, pending targets, unresolved Master DB IDs, a bounded recent-change history, and pending translation rows.
+- Master DB snapshots cover the curated translation/Unit/Event table list in `MASTER_TRANSLATION_FIELDS`. Each row is hashed without storing full Japanese source text in the state file. Translation text is fetched from the current validated DB only when exporting.
+- Per-table snapshot scanning is capped at 250,000 rows. If the cap is reached, the affected table is disclosed as truncated and is excluded from claims of complete row-delta comparison. This is a deliberate safety bound, not proof that no rows beyond the sample changed.
+- First run without a previous manifest or DB backup establishes a baseline. It must not claim all existing files/rows are newly added. The GUI explicitly explains when a previous CDN or Master DB baseline is unavailable.
+- Candidate Unit/Event classification uses typed identifier columns from the current DB catalogue plus retained recent changed IDs. Numeric tokens in asset names/paths are candidate evidence only; they are not semantic proof. IDs from skill/action/navigation-comment tables are not automatically treated as Unit/Event IDs.
+- Historical changed IDs are retained with a 5,000-record bound so a related CDN asset appearing in a later TruthVersion can still be recognized. Current DB IDs override older retained IDs for the same stable table/row key.
+- Unmatched changed Unit/Event DB IDs remain in the persistent pending DB-ID queue until an appropriate CDN candidate is found; this queue is not arbitrarily truncated, so a large game update does not silently discard identifiers. Translation rows use a separate queue and are not discarded merely because the CDN association is unknown.
+- Pending targets survive unselected scopes, cancelled/failed downloads, and failed conversion/indexing stages. A successful confirmed action resolves the selected target queue. Re-run behavior and per-target partial success still require CI/GUI workflow review; see limitations below.
+- Delta's one-click action checks/updates the Master DB through `DatabaseUpdater`, loads the live CDN manifests, builds a plan, exports changed Master DB translation entries, displays counts/estimated bytes/evidence caveats, and asks for confirmation before downloading.
+- The translation output is `translation/master_db_delta_<TruthVersion>.json`. Existing entries are merged by a stable source-location `entry_id` (table + record key + field path, excluding mutable source text); source text changes preserve the previous source and set `translation_review_required=true`. Existing translator text is preserved rather than overwritten by the exporter's default empty translation field. A failed/unreadable export is not treated as successful queue resolution.
+- New/changed CDN targets are refreshed using `DownloadMode.REDOWNLOAD`; Master-DB-only candidate targets use size-aware `DownloadMode.SKIP` so unchanged local files can be reused.
+- The automatic Delta conversion profile is translation-oriented: TextAsset/story extraction on, image/Spine/audio/video conversion off. Optional audio/video inclusion means raw download only.
+
+### 18.3 Delta limitations and required validation
+
+- Unit/Event labels are candidate tags based on typed DB columns and exact numeric path/name tokens. They can still produce false positives when an unrelated path happens to contain the same number. Keep evidence notes visible and never call these links proven semantic relationships.
+- Some table-to-scope relationships need real schema/domain validation. In particular, `story_detail.requirement_id` is only considered a Unit candidate when the associated `story_id` is present and follows the currently assumed character-story ID family. Do not broaden this rule without evidence.
+- A Master DB table that exceeds the 250,000-row scan limit is reported incomplete. Do not silently treat the sampled prefix as the complete table.
+- CDN manifest removals are counted but are not automatically deleted from local storage.
+- The first Delta run may only establish a baseline. Users should be told this plainly rather than presented with a false "everything new" list.
+- Review whether a failed item in a mixed batch causes already successful targets to be unnecessarily repeated on the next run. Current conservative behavior retains the whole selected queue if the aggregate reports any download/conversion/content-index failure. Improve to per-target resolution only if the download pipeline can prove per-target success safely.
+- Verify behavior when Master DB update succeeds but the updater backup is absent, the remote DB is unavailable, the local DB is invalid, or a snapshot table is truncated.
+- Verify large real manifest/DB performance. Token-index classification was optimized to avoid scanning every changed ID for every target; still benchmark 1k/10k/100k synthetic targets and large realistic DB snapshots.
+
+### 18.4 User-recorded presets
+
+New module: `src/preset_store.py`.
+
+- User recipes are stored in `user_presets.json` through the existing runtime-state path helper.
+- Maximum 100 recipes; names are 1–60 characters; filter expressions are validated and bounded to 512 characters.
+- Ordinary recipes retain Manifest Filter, AssetBundle Filter, File Filter, Except, literal mode, content profile, strict-unindexed behavior, existing-file mode, master conversion switch, and each per-type conversion switch.
+- Delta recipes retain `preset_kind=delta`, `delta_scope=all|event|unit`, and `delta_include_media`.
+- Save/reload/delete operations have unit tests. Deleting a recipe must not alter active filter fields or built-in presets.
+- Delta is the first row in the preset tree. Built-in quick shortcuts use the verify → exact preview → confirmation flow. Delta uses the live CDN/Master DB comparison → scope → translation export → review/confirmation flow.
+- The preset tooltip now resolves against the combined `_preset_entries` list, not the built-in `PRESETS` array. This matters because Delta is first and user recipes are interleaved in the visible list.
+
+### 18.5 GUI tooltips and beginner guidance
+
+- The GUI installs delayed hover tooltips recursively for buttons, checkboxes, radio buttons, entries, spinboxes, comboboxes, scales, tree views, notebooks, clickable labels, scrollbars, listboxes, and text widgets.
+- Common high-impact controls have specific explanations; other controls receive a contextual fallback based on their widget type and containing LabelFrame.
+- Notebook tab tooltips explain each workspace and nested Download section.
+- Delta, saved Delta recipes, saved download recipes, and built-in quick presets have distinct preset-row explanations.
+- F1 / Help → Quick Guide provides the longer workflow guide.
+- Continue auditing menus and dynamically created dialogs. The current recursive widget installer only sees child widgets; Tk Menu command entries are not child widgets and need a separate hover/help strategy if the requirement is interpreted to include every menu command.
+
+### 18.6 Multi-core worker policy
+
+- Download concurrency and conversion/parsing concurrency are separate settings and resource pools.
+- Download threads have an application cap of 12 (network I/O bound).
+- Conversion/parse workers use separate Python processes for CPU-heavy Unity parsing/conversion.
+- `available_cpu_count()` prefers `os.process_cpu_count()` when available, then OS affinity (including Windows process affinity via `GetProcessAffinityMask`), then `os.cpu_count()`.
+- The default conversion count is CPU-aware: use all available CPUs for 1–2 CPU environments, otherwise reserve one CPU for desktop responsiveness, with a minimum of one and a maximum of **8**.
+- `MAX_CONVERSION_WORKERS = 8` is an application safety cap, not a hardware limitation and not proof that only eight cores can be used. On a 16/24/32-core machine the application still caps conversion/parse processes at 8 until a measured stress-test justifies changing it.
+- Settings migration upgrades the old hard-coded default of 2 to the CPU-aware default, but preserves a custom legacy worker count. Existing explicit settings are clamped to available CPU affinity and the app safety cap.
+- Do not increase 8 based on core count alone. Measure peak RSS, throughput, UI responsiveness, cancellation latency, and UnityPy stability on representative bundles at 1/2/4/8 processes first.
+- Tests cover CPU fallback, CPU-aware migration, preservation of a custom legacy count, and clamping to affinity/safety cap. CI must confirm Windows behavior of the affinity API and multiprocessing.
+
+### 18.7 Files added/changed for this milestone
+
+- Added: `src/delta_update.py`
+- Added: `src/preset_store.py`
+- Added: `tests/test_delta_update.py`
+- Added: `tests/test_preset_store.py`
+- Added: `tests/test_worker_policy.py`
+- Changed: `src/gui.py`, `src/config.py`, `src/dataminer.py`, `tests/test_download_reliability.py`, `src/__init__.py`, `README.md`, and this ledger.
+
+### 18.8 Development status / hand-off
+
+- Development branch: `feature/delta-presets-tooling`.
+- Target application version: **1.0.12**.
+- Latest verified branch base comparison at the start of continuation: branch was 74 commits ahead of `main` and 0 behind; further commits have been added since that check, so re-run compare before opening the PR.
+- A previous GUI write received HTTP 409 because its blob SHA had become stale. The file was fetched again and subsequent updates used the fresh SHA. No changes were lost.
+- GitHub Actions run 804 passed on Ubuntu and Windows for exact head `2c1f21a37db924786114b08293ead6443326bc06`: compileall, UnityPy verification, GUI/assets import, and 238 unit tests on each OS. Windows reported no failing tests (one platform-specific skip is expected in the suite). The added 2,002-row regression test confirms unmatched Master DB identifiers are not silently truncated. No local test run is claimed.
+- Next steps: inspect the complete diff; add/fix regression tests for state transitions and partial batch outcomes; check every dynamic GUI dialog and menu help path; confirm version/readme/ledger consistency; open PR; wait for both CI jobs; inspect failures/logs and fix before merge.
+- Do not mark this milestone completed or merged until the exact head SHA passes CI and the PR is merged.
