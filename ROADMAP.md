@@ -1,37 +1,42 @@
 ## Priority 0 — Establish the actual runtime source of target text
 
-**Current research status:** JP TruthVersion `10071800` has been resolved and its Master Data, const-text, Unit, Room, Icon, and Story manifest candidates have been enumerated. Current Master Data CDB binaries have not yet been acquired or parsed. The question of whether the desired strings live in a replaceable CDB has **not** been answered conclusively.
+**Current research status:** JP TruthVersion `10071800` has been resolved and its Master Data, const-text, Unit, Room, Icon, and Story manifest candidates have been enumerated. A JP client/tool implementation committed on 2026-11-29 uses Coneshell V3 decryption for `masterdata_master_0003.cdb`, and decompiled game code routes that resource name to `manifest/master.mdb`. This is strong evidence for the `0003` → Master DB path. However, the exact 10071800 CDB binaries have not been acquired or parsed in this environment; `0004` handling is unknown; the supplied `master(2).db` has no embedded TruthVersion marker; and no CDB writer/signature-generation path is proven. Whether the four target text families are present in the exact current runtime payload and can be replaced is not yet conclusively answered.
 
 ### Tasks
 
 1. Re-resolve the live TruthVersion before each new research snapshot. The current recorded snapshot is `10071800`; it is not a permanent constant.
 2. Acquire only the exact two Master Data CDB entries listed in `RESEARCH_NOTES.md` Section 6:
-   - `a/masterdata_master_0003.cdb`, expected 30,409,188 bytes, manifest hash `09a0933e0a0055cd`.
-   - `a/masterdata_master_0004.cdb`, expected 112,844,800 bytes, manifest hash `857a740bd1113507`.
+   - `a/masterdata_master_0003.cdb`, expected 30,409,188 bytes, manifest hash token `09a0933e0a0055cd`.
+   - `a/masterdata_master_0004.cdb`, expected 112,844,800 bytes, manifest hash token `857a740bd1113507`.
    Also preserve and inspect the 256-byte `masterdata_master_0004.cdb.sig` companion; do not infer its role from its extension.
 3. The prior download attempt from this execution environment failed at DNS resolution. Repeat from a network environment with access to the JP CDN. A network error is not a file failure.
-4. For `0003`, test the recent JP V3 reader path documented in `RESEARCH_NOTES.md` using an authorized test environment and the exact current manifest bytes. The 2026-11-29 PCRCalculator source uses `ConeshellV3.FromTally(...).DecryptVfs()`; use it as evidence, not as code to copy (its repository has a custom noncommercial/source-sharing license).
-5. Inspect `0004` independently. The inspected recent JP implementation does not reference it, so do not assume it is another V3-decryptable master DB until its first bytes and structure are checked. Never confuse filename suffix `0004` with Coneshell protocol V4.
-6. Decode each current CDB and establish whether the output is standard SQLite. Record actual input SHA-256, sizes, header fields, exact tool/commit version, VFS version, signature verification status, SQLite `quick_check`, tables, and columns.
+4. For `0003`, test the recent JP V3 reader path documented in `RESEARCH_NOTES.md` using the exact current manifest bytes. The 2026-11-29 PCRCalculator source uses `ConeshellV3.FromTally(...).DecryptVfs()`; use this as evidence, not as code to copy (that repository has a custom noncommercial/source-sharing license).
+5. Inspect `0004` independently. The inspected recent JP implementation does not reference it, so do not assume it is another V3-decryptable master DB until its header and structure are checked. Never confuse filename suffix `0004` with Coneshell protocol V4.
+6. Decode each current CDB and establish whether the output is standard SQLite. Record actual input SHA-256, size, manifest identity, header fields, exact tool/commit version, VFS version, AES-GCM authentication result, publisher-signature verification result, SQLite `quick_check`, tables, and columns. Distinguish "decrypted with signature verification skipped" from "signature fully verified".
 7. Compare the extracted current DB with the supplied deobfuscated `master(2).db`. Its `user_version=0` and `application_id=0` do not establish a TruthVersion. Do not assume the sample is 10071800.
 8. Confirm whether current SQLite contains the target tables and Japanese text:
    - Homescreen: `unit_comments`.
    - Guildhouse: `room_unit_comments` / singular alias.
    - Skills: `unit_skill_data` → `skill_data` → `skill_action`, plus `unit_skill_data_rf`.
    - Monsters: `unit_enemy_data` and `enemy_comment_override`.
-8. Test `consttext_consttext.unity3d` independently with UnityPy; it is a separate candidate, not a substitute for examining the CDB.
-9. Only after target records and source format are identified, design a narrow, evidence-backed replacement plan.
+9. Test `consttext_consttext.unity3d` independently with UnityPy; it is a separate candidate, not a substitute for examining the CDB.
+10. For Unit/Room/Icon bundles, inspect a small, user-scoped sample set and record exact object/field evidence; filename names alone remain candidates.
+11. Keep story bundle parsing separate: the supplied `1236001.unity3d` is size-matched to the current story manifest entry, but UnityPy object-level extraction remains unverified.
+12. Only after target records and source format are identified, design a narrow, evidence-backed replacement plan.
 
 ### Exit criteria
 
-- Current CDB files are acquired with exact manifest identity and verified actual size/hash.
-- The current CDB header/version is identified and its payload is extracted or a precise failure stage is recorded.
+- Current CDB files are acquired with exact manifest identity and verified actual size and SHA-256.
+- The current CDB header/version is identified and its payload is extracted, or a precise failure stage is recorded.
 - The extracted SQLite schema and target text rows are checked against the expected families.
 - The source relationship is labelled direct/current, inferred from historical protocol, or unresolved. No claim of current table correspondence without current binary/DB evidence.
-- If the target exists in CDB, the reader and potential writer/repack path are evaluated separately. Reader-only support is not asset-swap support.
+- `0004` is independently classified; its relationship to `0003` and the 256-byte `.sig` companion is supported by binary or protocol evidence, not filename inference.
+- Reader and writer/repack are evaluated separately. A valid write path must account for CDB encryption, compression, authentication, publisher signature/certificate requirements, and any companion files. Skipping signature verification is not an acceptable game-compatibility result.
+- A read-only SQLite extraction is not asset-swap support. Priority 0 is complete only when the data source is confirmed and the requirements for a valid writer are known; a successful writer round trip remains Priority 1 work.
 
 **Reference:** `RESEARCH_NOTES.md` Sections 2–10; `IMPLEMENTATION_STATUS.md`.
  
+
 ## Priority 1 — Prove a format-specific edit/rebuild round trip
 
 Only start for a data format that Priority 0 has positively identified.
