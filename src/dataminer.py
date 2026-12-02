@@ -537,7 +537,9 @@ class Dataminer:
                 Path.cwd() / "master.db",
                 *bundled_database_candidates(),
             )
-            db_path = DatabaseUpdater(MASTER_DB_PATH).ensure_latest(
+            db_path = DatabaseUpdater.for_settings(
+                self._settings, MASTER_DB_PATH
+            ).ensure_latest(
                 on_log=self._on_log,
                 legacy_candidates=legacy_candidates,
                 cancel_event=self._cancel_event,

@@ -105,6 +105,8 @@ class SettingsMigrationTests(unittest.TestCase):
                 output_dir=str(Path(temp_dir) / "chosen output"),
                 vgmstream_path="C:/tools/vgmstream.exe",
                 usmtoolkit_path="C:/tools/UsmToolkit.exe",
+                master_db_source="custom",
+                master_db_custom_url="https://example.invalid/master.db",
             )
             settings.save(path=path)
             with patch("src.config.available_cpu_count", return_value=8):
