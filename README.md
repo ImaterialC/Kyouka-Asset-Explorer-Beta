@@ -74,15 +74,21 @@ The splash screen waits for TruthVersion readiness before showing the main windo
 
 ## Technical reference for AI and reverse engineering
 
-**LEDGER.md** is the detailed engineering map. It records module responsibilities, important APIs, DB relationships, CDN/Unity provenance, evidence rules, known reverse-engineering findings, test coverage, limitations, and guidance for reusing or cloning individual components.
+**AI_INDEX.md** is the single entry point for AI context. It routes agents to the right document without forcing them to load every project file.
 
-AI agents must read `AGENTS.md` and the relevant parts of `LEDGER.md` before developing or extracting code. The agent instructions require a section-aware read: the ledger must be consulted, but the entire file and every closed PR must not be loaded unless the task needs them. Use the PR index in Section 16 to inspect only the relevant milestone record. If the AI client does not automatically load repository instructions, use `AI_BOOTSTRAP.md` as the session-start prompt.
+- `PROJECT_BRIEF.md` — user intent, asset-swap priority, target workflow, and scope boundaries.
+- `IMPLEMENTATION_STATUS.md` — concise matrix of implemented, partial, planned, and absent capabilities.
+- `RESEARCH_NOTES.md` — sample findings, DB/CDN/Unity evidence, historical leads, and unresolved questions.
+- `ROADMAP.md` — prioritized next steps and exit criteria.
+- `LEDGER.md` — detailed engineering map, APIs, schema relationships, test coverage, limitations, and historical PR index.
+
+AI agents must read `AGENTS.md` and `AI_INDEX.md` first, then consult only the task-relevant documents and ledger sections. The ledger must be consulted before code changes, but the entire file and every closed PR must not be loaded by default. Use `AI_BOOTSTRAP.md` only when the AI client does not automatically load repository instructions.
 
 ## Development and versioning
 
-The GitHub Actions quality workflow runs on Windows and Ubuntu with Python 3.12. It installs dependencies, verifies UnityPy, compiles the application, imports the GUI/assets, and runs the unit-test suite.
+The GitHub Actions quality workflow runs on Windows and Ubuntu with Python 3.12. It installs dependencies, verifies UnityPy, compiles the application, imports the GUI/assets, and runs the unit-test suite. PR #28's exact head passed on both platforms with 243 unit tests per platform; check the status of the current commit separately rather than treating an earlier CI pass as proof for later revisions.
 
-Project versions follow 1.0.x. Every accepted merge increments the patch number by one. Current release: 1.0.13. This release includes hover explanations for Help menu commands; version 1.0.12 introduced Delta Update, reusable download/Delta recipes, CPU-aware conversion workers, and contextual GUI tooltips. The game CDN TruthVersion is a separate value and must not be confused with the application's semantic version.
+Project versions follow 1.0.x. Every accepted merge increments the patch number by one. Current release: **1.0.14**. PR #27 added Help-menu command tooltips; PR #26 introduced Delta Update, reusable download/Delta recipes, CPU-aware conversion workers, and contextual GUI tooltips; PR #28 added streaming CSV/TSV formats to the Master DB corpus exporter. The spreadsheet exporter is an auxiliary preparation/review feature, not an asset-replacement or repacking capability. Generic asset replacement/repacking is not currently implemented in Kyouka. The game CDN TruthVersion is separate from the application's semantic version.
 
 ## License
 

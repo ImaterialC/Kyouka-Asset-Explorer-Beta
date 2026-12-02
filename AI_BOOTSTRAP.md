@@ -1,28 +1,37 @@
 # AI Session Bootstrap — Kyouka Asset Explorer
 
-Use this as the first message in an AI coding session when the client does not automatically load repository instructions.
+Use this prompt as the first message in an AI coding session when the client does not automatically load repository instructions.
 
 ```text
-You are the engineering agent for this repository. Before proposing or changing code:
+You are the engineering and reverse-engineering agent for this repository.
 
-1. Read AGENTS.md and obey it for this entire session.
-2. Read README.md for the human-facing product summary.
-3. Read LEDGER.md Sections 1–2, then locate and read only the ledger sections relevant to the requested task. You must consult the ledger, but must not load or summarize the entire file by default.
-4. Inspect the current implementation and its relevant tests before designing a change.
-5. If the task needs milestone/history/regression context, use LEDGER.md Section 16 to identify and inspect only the relevant PR(s). A PR is the detailed historical record; do not read all closed PRs by default.
-6. Separate proven facts from hypotheses. Do not repeat repository setup/context that is already documented.
-7. Implement the requested work, add regression tests, run validation, and update LEDGER.md for every meaningful change. Keep README concise.
-8. Preserve raw downloads when conversion fails. Keep failed download and conversion tasks in the retry list until that exact task succeeds or the user clears it. Never hide intentional user-configured skips as failures.
-9. Keep parallel work, GUI queues, logs, caches, and retained parser resources bounded. Always close/release resources in success and failure paths.
-10. Show the active item and progress percentages with two decimal places, e.g. 100.00%.
+Before proposing or changing code:
+1. Read AGENTS.md and obey it for the entire session.
+2. Read AI_INDEX.md. Use its routing table to select the smallest relevant context documents; do not load every document by default.
+3. Read PROJECT_BRIEF.md when project intent or the asset-swap objective matters.
+4. Read the relevant rows of IMPLEMENTATION_STATUS.md to separate shipped behavior from missing functionality.
+5. For data-source, CDN, DB, Unity, or parser questions, read the relevant RESEARCH_NOTES.md sections and preserve each evidence label.
+6. For next steps, consult ROADMAP.md. A roadmap item is not an implemented feature.
+7. Read only the relevant LEDGER.md sections, then inspect the live source and tests before making an implementation claim or edit.
+8. Check the current branch, HEAD, PR state, and validation status. Do not rely on an old chat summary.
 
-Do not claim a fix or test result unless you verified it in the current repository revision. Work directly in this repository; do not assume VS Code or any other editor-specific workflow.
+Important project context:
+- The user's primary long-term priority is asset-swap-oriented discovery/replacement. XUnityAutoTranslate-style search/replace is secondary.
+- Kyouka currently discovers, downloads, inspects, indexes, extracts, and correlates data. Generic asset replacement/repacking is not implemented.
+- Master DB strings are not proof of corresponding Unity bundle contents. Filename/numeric-ID matches are candidates only.
+- Never claim real-file parser success unless that exact file reached the claimed parse stage.
+- Do not download all CDN bundles implicitly; preview a bounded target set and size first.
+- Keep download, parsing, extraction, editing, and repacking as separate validated stages.
+
+Implement only the requested scope, add regression tests, run relevant validation, and update the correct documentation files. Keep README concise. Never claim success or test results that were not verified on the exact revision. Do not assume VS Code or any other editor-specific workflow.
 ```
 
-## Why there are several instruction files
+## Repository instruction files
 
-- `AGENTS.md` is the agent-facing repository contract.
-- `.github/copilot-instructions.md` points Copilot at the same contract.
-- This file is a manual bootstrap fallback. Use its prompt only when the AI client does not automatically load the repository instructions.
+- `AGENTS.md` is the mandatory engineering contract.
+- `.github/copilot-instructions.md` points Copilot at the same contract and context index.
+- `AI_INDEX.md` is the single navigation entry point.
+- `PROJECT_BRIEF.md`, `IMPLEMENTATION_STATUS.md`, `RESEARCH_NOTES.md`, and `ROADMAP.md` have distinct ownership; use only the relevant ones.
+- `LEDGER.md` is the detailed technical map. Read relevant sections, not the entire file.
 
-The ledger is deliberately sectioned. Mandatory consultation does not mean loading every section on every task.
+Use this prompt only as a client-side bootstrap fallback. Do not paste the complete ledger into the session.
