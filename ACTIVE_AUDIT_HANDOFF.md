@@ -1,17 +1,8 @@
 # Active Maintainer Audit — Recovery Handoff
 
-### Ordering and merge policy
-
-- PR #39 and #40 remain a stacked pair; PR #41–#49 are separate PRs based on `main`.
-- All eleven PRs #39–#49 are still Draft/open/unmerged at the latest verified status. Do not merge automatically because CI passes.
-- Manual Windows GUI acceptance is required for #39/#40 and #43; PNG/WebP/JPG conversion for #47; real Spine asset acceptance for #45; real Story sample compatibility for #46; and spreadsheet import/open checks for #48.
-- No application version bump is appropriate for these unreleased bug fixes, and no PR in this audit has been merged by this work.
-
-
-
 **Last updated:** 2026-12-02  
 **Repository:** `ImaterialC/Kyouka-Asset-Explorer-Beta`  
-**Scope:** Independent verification of the five external AI audits and corrective work for PR #39 / #40.  
+**Scope:** Independent verification of five external AI reports, corrective implementation, and recovery handoff across PRs #39–#49.  
 **Authority:** Current source, tests, GitHub PR heads, and exact-head CI. This document is a navigation and continuation record, not a substitute for source inspection.
 
 ## 1. Mandatory restart instructions
@@ -19,8 +10,8 @@
 A new AI agent must:
 
 1. Read `AGENTS.md` and `AI_INDEX.md`.
-2. Read this file, then inspect the live PR #39 and #40 metadata. Do not assume the SHAs below are still current.
-3. Read `LEDGER.md` Section 27 for the PR #39 candidate behavior and Section 26 for the merged CDN-root filter contract.
+2. Read this file, then inspect the live PR #39–#49 metadata and head SHAs. Do not assume the SHAs below are still current.
+3. Read the relevant `LEDGER.md` sections: Section 27 (PR #39/Delta profile), Section 28 (PR #40 reliability), and Sections 29–33 (PR #41–#49 follow-up fixes). Check the actual headings if sections have been renumbered.
 4. Inspect the current code and tests named below. Do not rely on this conversation or earlier AI reports as evidence.
 5. Never merge a PR simply because its CI is green. Manual Windows acceptance remains an explicit gate.
 
@@ -79,17 +70,19 @@ The corrected PR #39 head `de3d3c80884b2e2c589ba504d2311d6950553db0` passed GitH
 
 **Automated validation is green.** Manual Windows GUI acceptance is still required before merge.
 
-## 4. PR #40 — independent blocking finding
+## 4. PR #40 — reliability and path-safety audit, stacked on PR #39
 
-In the audited head, `_start_master_db_update()` defined a custom `_error(exc)` handler but omitted `on_error=_error` in its `_run_in_background()` call. This prevented failure/cancel cleanup and status refresh.
+- PR: https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/40
+- Branch: `audit/reliability-path-safety`.
+- Base: `fix/manifest-delta-help-ux` (PR #39). This PR is intentionally stacked and must be reviewed after #39.
+- Audited pre-rebase head: `9e27c156520dae00356c97ef3c6b709e5840d8c4`.
+- Code/test merge commit: `cd6bdaf616faa1990f90bb2d31a42b43ddb7efeb`; first parent corrected PR #39 head `de3d3c80884b2e2c589ba504d2311d6950553db0`, second parent original PR #40 head.
+- Fixes retained: Sound/Movie Delta targets prefer original `raw_path`; Master DB cached readers are closed before Windows file replacement; `_start_master_db_update()` connects `on_error=_error`; path containment covers untrusted manifest/container paths; VersionFinder sessions are worker-local.
+- Failure-path test forces `DatabaseUpdater.ensure_latest()` to raise and verifies cleanup/status/error reporting.
+- Current live PR #40 head: `acf3f38b964853e6c5cae0ae356dda6b46c56213`.
+- Exact-head CI run [#46933879641](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46933879641) passed Ubuntu and Windows for that head, including documentation/handoff changes.
+- Manual Windows acceptance remains required: successful and failed Master DB updates after Metadata has opened the DB; asset/audio/movie Manifest handoff; nested Unity extraction destinations; and Delta review.
 
-The rebased PR #40 correction now:
-- Keeps the PR #40 cache reset before `ensure_latest()` so Windows can replace `master.db`.
-- Connects `on_error=_error` to the worker.
-- Adds a failure-path test which forces `ensure_latest()` to fail and asserts the custom handler is called, the cached Dataminer is cleared, database status is refreshed, and an error dialog is shown.
-
-The branch was rebased as a two-parent merge on corrected PR #39 head `de3d3c80884b2e2c589ba504d2311d6950553db0`; the current PR #40 head is `cd6bdaf616faa1990f90bb2d31a42b43ddb7efeb`. GitHub Actions run #46929571659 passed on Ubuntu and Windows for that exact head. Manual Windows checks remain required for success and failure paths after Metadata has opened the database.
- 
 ## 5. Additional verified fixes opened after the PR #39 / #40 stack
 
 ### PR #41 — Preserve CDN Path in saved presets
@@ -196,6 +189,14 @@ The branch was rebased as a two-parent merge on corrected PR #39 head `de3d3c808
 - PR #46 is the only current PR in this set with an incomplete exact-head CI result at this handoff: Ubuntu passed; Windows still running.
 - No application version bump is appropriate for these unreleased bug fixes, and no PR in this audit has been merged by this work.
 
+### Ordering and merge policy
+
+- PR #39 and #40 remain a stacked pair; PR #41–#49 are separate PRs based on `main`.
+- All eleven PRs #39–#49 are Draft/open/unmerged. No PR in this work has been merged, and no release or version bump has been made.
+- Exact-head Ubuntu and Windows CI passes for all current PR heads #39–#49 as listed in this handoff.
+- Manual acceptance is still required: PR #39/#40 manifest, Delta, nested-path and Master DB GUI workflows; PR #41 saved-preset round-trip; PR #42 actual failed/corrupt AssetBundle retry; PR #43 GUI completion/error/cancel behavior; PR #45 real Spine assets; PR #46 real Story samples; PR #47 PNG/WebP/JPG GUI/CLI conversions; PR #48 import/open in target spreadsheet applications.
+- Never merge solely because CI is green. Keep PRs Draft until manual gates relevant to each change are satisfied.
+
 ## 6. Remaining verified and unverified backlog
 
 The following issues are not fixed merely by merging PR #39–#47.
@@ -224,7 +225,7 @@ The prior audit published maintainer comments on PR #39 and #40. Those were issu
 1. Fetch the live PR #39–#49 metadata and current head SHAs. Do not assume the recorded hashes remain current.
 2. For any PR with incomplete/failed CI, inspect both job status and full unit-test logs before changing code. At this handoff all current heads #39–#49 have passing Ubuntu and Windows CI.
 3. PR #39 exact-head CI passed on Ubuntu and Windows; the explicit Delta content-profile contract is covered by API and GUI-handoff tests. Keep Draft pending manual Windows manifest/audio/movie handoff and Delta selection tests.
-4. PR #40 exact-head CI passed on Ubuntu and Windows; verify its base remains PR #39 and its diff remains limited to reliability changes. Manual Windows DB update success/failure after Metadata opened the DB is still required.
+4. PR #40 exact-head CI passed on current head `acf3f38b964853e6c5cae0ae356dda6b46c56213`; verify its base remains PR #39 and its diff remains limited to reliability changes. Manual Windows DB update success/failure after Metadata opened the DB is still required.
 5. PR #41–#49 each have passing exact-head CI on Ubuntu and Windows, as recorded above. Keep all Draft pending relevant manual acceptance; do not merge merely because checks are green.
 6. PR #46's first run failed because the test fixture was over-escaped. The corrected head `5502b9e06d780637f3e777718c129d02d5ef920b` passed exact-head CI on Ubuntu and Windows. The PR body and this handoff now record the corrected state.
 7. Run actual game-sample acceptance for Story parsing and Spine extraction before claiming those formats are comprehensively validated.
