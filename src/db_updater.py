@@ -1,18 +1,28 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import os
 import re
 import shutil
+import socket
 import sqlite3
-import time
 import threading
+import time
 from dataclasses import dataclass
+from http.client import HTTPSConnection
 from pathlib import Path
 from typing import Callable, Mapping
 from urllib.parse import quote, unquote, urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import (
+    HTTPRedirectHandler,
+    HTTPSHandler,
+    ProxyHandler,
+    Request,
+    build_opener,
+    getproxies,
+)
 
 from .metadata_catalog import validate_metadata_connection
 
@@ -22,6 +32,174 @@ MASTER_DB_SOURCE_ROBO_NINON = "robo_ninon"
 MASTER_DB_SOURCE_CUSTOM = "custom"
 
 
+def _validate_https_endpoint(url: str, *, context: str) -> None:
+    """Require HTTPS, a host, a valid port, and no embedded credentials."""
+    try:
+        parsed = urlsplit(str(url).strip())
+        port = parsed.port
+        valid = (
+            parsed.scheme.casefold() == "https"
+            and bool(parsed.hostname)
+            and parsed.username is None
+            and parsed.password is None
+            and (port is None or 1 <= port <= 65535)
+        )
+    except ValueError:
+        valid = False
+    if not valid:
+        raise DatabaseUpdateError(
+            f"{context} must use HTTPS and include a valid hostname without embedded credentials."
+        )
+
+
+def _resolve_public_addresses(host: str, port: int) -> tuple[str, ...]:
+    """Resolve every A/AAAA destination and reject the host if any result is non-global."""
+    normalized_host = str(host or "").strip()
+    if not normalized_host:
+        raise DatabaseUpdateError("Master DB HTTPS endpoint has no hostname.")
+
+    try:
+        literal = ipaddress.ip_address(normalized_host)
+        resolved = (literal,)
+    except ValueError:
+        try:
+            results = socket.getaddrinfo(
+                normalized_host,
+                int(port),
+                type=socket.SOCK_STREAM,
+            )
+        except OSError as exc:
+            raise DatabaseUpdateError(
+                f"Could not resolve Master DB host {normalized_host!r}: {exc}"
+            ) from exc
+        resolved_values: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = []
+        for result in results:
+            try:
+                address = ipaddress.ip_address(result[4][0])
+            except (IndexError, TypeError, ValueError) as exc:
+                raise DatabaseUpdateError(
+                    f"DNS for Master DB host {normalized_host!r} returned an invalid address."
+                ) from exc
+            if isinstance(address, ipaddress.IPv6Address):
+                if address.scope_id:
+                    raise DatabaseUpdateError(
+                        f"Master DB host {normalized_host!r} resolved to a scoped IPv6 address."
+                    )
+                if address.ipv4_mapped is not None:
+                    address = address.ipv4_mapped
+            resolved_values.append(address)
+        resolved = tuple(resolved_values)
+
+    if not resolved:
+        raise DatabaseUpdateError(
+            f"Master DB host {normalized_host!r} did not resolve to any IP address."
+        )
+
+    unique: list[str] = []
+    for address in resolved:
+        if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+            address = address.ipv4_mapped
+        if not address.is_global:
+            raise DatabaseUpdateError(
+                f"Master DB host {normalized_host!r} resolved to a non-public address "
+                f"({address}); private, loopback, link-local, reserved, and shared ranges are blocked."
+            )
+        value = str(address)
+        if value not in unique:
+            unique.append(value)
+    return tuple(unique)
+
+
+def _pinned_https_connection_class(
+    addresses: tuple[str, ...],
+) -> type[HTTPSConnection]:
+    """Create a TLS connection class that connects only to the IPs validated for this hop."""
+    class PinnedHTTPSConnection(HTTPSConnection):
+        def __init__(self, host: str, *args, **kwargs) -> None:
+            super().__init__(host, *args, **kwargs)
+            # HTTPSConnection still uses self.host for SNI and certificate checks;
+            # only the socket destination is replaced with the validated IP list.
+            self._create_connection = self._connect_to_validated_ip
+
+        def _connect_to_validated_ip(self, address, timeout=None, source_address=None):
+            failures: list[OSError] = []
+            for ip_address in addresses:
+                try:
+                    return socket.create_connection(
+                        (ip_address, address[1]),
+                        timeout,
+                        source_address,
+                    )
+                except OSError as exc:
+                    failures.append(exc)
+            if failures:
+                raise failures[-1]
+            raise OSError("No validated public IP address is available for this HTTPS host.")
+
+    return PinnedHTTPSConnection
+
+
+class _PinnedHTTPSHandler(HTTPSHandler):
+    """Resolve and pin every HTTPS request/redirect hop before opening its TLS socket."""
+
+    def https_open(self, request):
+        _validate_https_endpoint(
+            request.full_url,
+            context="Master DB request URL",
+        )
+        parsed = urlsplit(request.full_url)
+        host = parsed.hostname or ""
+        port = parsed.port or 443
+        addresses = _resolve_public_addresses(host, port)
+        connection_class = _pinned_https_connection_class(addresses)
+        return self.do_open(
+            connection_class,
+            request,
+            context=self._context,
+            check_hostname=self._check_hostname,
+        )
+
+
+class _HTTPSOnlyRedirectHandler(HTTPRedirectHandler):
+    """Allow cross-host HTTPS redirects, but never downgrade or embed URL credentials."""
+
+    def redirect_request(self, request, file_pointer, code, message, headers, newurl):
+        _validate_https_endpoint(newurl, context="Master DB redirect target")
+        return super().redirect_request(
+            request,
+            file_pointer,
+            code,
+            message,
+            headers,
+            newurl,
+        )
+
+
+def _open_https_url(request: Request, *, timeout: int):
+    """Open a direct, IP-pinned HTTPS request with safe redirect handling.
+
+    Proxy use is rejected because a proxy would resolve/connect to the target on
+    our behalf and bypass the per-hop destination pinning performed here.
+    """
+    _validate_https_endpoint(request.full_url, context="Master DB source")
+    configured_proxies = {
+        key: value
+        for key, value in getproxies().items()
+        if key.casefold() in {"http", "https", "all"} and value
+    }
+    if configured_proxies:
+        raise DatabaseUpdateError(
+            "Master DB downloads require a direct connection for destination-IP validation; "
+            "environment/system HTTP proxies are not supported by this secure request path."
+        )
+    opener = build_opener(
+        ProxyHandler({}),
+        _HTTPSOnlyRedirectHandler(),
+        _PinnedHTTPSHandler(),
+    )
+    return opener.open(request, timeout=timeout)
+
+
 def master_db_source_details(settings: object | None = None) -> tuple[str, str]:
     """Resolve a saved provider choice to its display name and direct download URL."""
     source = str(getattr(settings, "master_db_source", MASTER_DB_SOURCE_ROBO_NINON))
@@ -29,11 +207,7 @@ def master_db_source_details(settings: object | None = None) -> tuple[str, str]:
         return "Robo Ninon", ROBONINON_DATABASE_URL
     if source == MASTER_DB_SOURCE_CUSTOM:
         url = str(getattr(settings, "master_db_custom_url", "") or "").strip()
-        parsed = urlsplit(url)
-        if parsed.scheme.casefold() != "https" or not parsed.hostname:
-            raise DatabaseUpdateError(
-                "Custom Master DB source must be a complete HTTPS direct-download URL."
-            )
+        _validate_https_endpoint(url, context="Custom Master DB source")
         return "Custom source", url
     raise DatabaseUpdateError(f"Unknown Master DB source: {source!r}")
 
@@ -159,6 +333,7 @@ class DatabaseUpdater:
     ) -> None:
         self.db_path = Path(db_path).expanduser().resolve()
         self.remote_url = str(remote_url).strip()
+        _validate_https_endpoint(self.remote_url, context="Master DB source")
         self.source_name = str(source_name).strip() or "Custom source"
         self.timeout = max(5, int(timeout))
         self.meta_path = self.db_path.with_name(self.db_path.name + ".meta.json")
@@ -320,7 +495,7 @@ class DatabaseUpdater:
             method="HEAD",
         )
         try:
-            with urlopen(request, timeout=self.timeout) as response:
+            with _open_https_url(request, timeout=self.timeout) as response:
                 info = parse_remote_database_info(response.headers, self.remote_url)
         except Exception as exc:
             raise DatabaseUpdateError(
@@ -475,6 +650,7 @@ class DatabaseUpdater:
     ) -> Path:
         _raise_if_cancelled(cancel_event)
         remote = remote or self.inspect_remote()
+        _validate_https_endpoint(remote.url, context="Master DB download URL")
         _raise_if_cancelled(cancel_event)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         temporary = self.db_path.with_name(self.db_path.name + ".downloading")
