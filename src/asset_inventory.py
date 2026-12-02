@@ -753,7 +753,8 @@ class AssetInventory:
         select_sql = """
             SELECT
                 b.truth_version, b.manifest_name, b.raw_path, b.original_name,
-                b.content_hash, b.expected_size, b.local_path, b.indexed_at,
+                b.content_hash, b.content_md5, b.cdn_pool_token,
+                b.expected_size, b.local_path, b.indexed_at,
                 o.path_id, o.object_type, o.object_name, o.container,
                 o.name_error, o.script_name, o.script_namespace, o.script_assembly
             FROM unity_objects AS o
@@ -852,7 +853,8 @@ class AssetInventory:
                 o.path_id, o.object_type, o.object_name, o.container,
                 o.script_name, o.script_namespace, o.script_assembly,
                 b.truth_version, b.manifest_name, b.raw_path, b.original_name,
-                b.content_hash, b.expected_size, b.local_path, b.indexed_at
+                b.content_hash, b.content_md5, b.cdn_pool_token,
+                b.expected_size, b.local_path, b.indexed_at
             FROM unity_object_texts AS t
             JOIN unity_objects AS o ON o.object_id = t.object_id
             JOIN bundles AS b ON b.bundle_id = o.bundle_id
