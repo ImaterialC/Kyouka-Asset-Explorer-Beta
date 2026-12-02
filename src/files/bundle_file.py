@@ -43,9 +43,7 @@ class BundleFile(Extractable):
         "_asset_name",
         "_path_id",
         "_image_format",
-        "_name",
-        "_path",
-        "_size",
+        "_read_error",
     )
 
     def __init__(self, pcr_file: AssetBundle, obj: Any) -> None:
@@ -57,15 +55,15 @@ class BundleFile(Extractable):
         self._data: Any = None
         self.image: Any = None
         self.script: bytes | None = None
-        self.container: str | None = None
+        try:
+            self.container: str | None = obj.container
+        except Exception:
+            self.container = None
         self._asset_name: str | None = None
+        self._read_error: str | None = None
         self._path_id: int = getattr(obj, "path_id", 0)
         self._image_format: str = Config.image_format
 
-        # for Protocol
-        self._name = self.name
-        self._path = self.path
-        self._size = self.size
 
     @property
     def parent_path(self) -> Path:
@@ -77,16 +75,35 @@ class BundleFile(Extractable):
 
     @property
     def data(self) -> Any:
+        """Parse the full Unity object only when extraction actually needs its payload."""
         if self._data is None and self._object is not None:
-            self._data = self._object.read()
-            self.container = self._object.container
+            obj = self._object
             self._object = None
+            try:
+                self._data = obj.read()
+            except Exception as exc:
+                # Preserve the previous behavior of skipping an unreadable object,
+                # but defer the warning until the object is actually selected.
+                self._read_error = f"{type(exc).__name__}: {exc}"
         return self._data
 
     def _resolved_asset_name(self) -> str:
-        """Read the Unity object's internal name once, even before output naming."""
-        if self._asset_name is None and self.data is not None:
-            raw_name = getattr(self.data, "m_Name", None)
+        """Resolve m_Name cheaply without materializing the complete Unity object."""
+        if self._asset_name is None:
+            raw_name = None
+            peek_name = getattr(self._object, "peek_name", None)
+            if callable(peek_name):
+                try:
+                    raw_name = peek_name()
+                except Exception:
+                    # Older UnityPy formats/objects may not expose a usable peek
+                    # node; retain a compatibility fallback to the full reader.
+                    raw_name = None
+
+            if raw_name is None:
+                data = self.data
+                raw_name = getattr(data, "m_Name", None) if data is not None else None
+
             self._asset_name = (
                 _sanitize_filename(str(raw_name))
                 if raw_name
@@ -150,7 +167,7 @@ class BundleFile(Extractable):
 
     @property
     def path(self) -> Path:
-        _ = self.data  # ensures container is populated if available
+        # UnityPy exposes container paths separately from parsed payload data.
         if self.container:
             str_path = _CONTAINER_PREFIX_RE.sub("a", self.container).lstrip("/")
             rel_parent = Path(str_path).parent
@@ -203,9 +220,19 @@ class BundleFile(Extractable):
         if target_path.exists() and not should_overwrite:
             return "skipped"
 
-        target_path.parent.mkdir(parents=True, exist_ok=True)
         self.process_data()
+        if self._read_error is not None:
+            msg = (
+                f"Skipping corrupted object in {self._parent_bundle_name} "
+                f"(Path ID {self._path_id}): {self._read_error}"
+            )
+            if on_log is not None:
+                on_log("warn", msg)
+            else:
+                print(f"[WARN] {msg}")
+            return "skipped"
 
+        target_path.parent.mkdir(parents=True, exist_ok=True)
         if self.image is not None:
             self._extract_image(target_path)
             msg = f"EX {self.name} -> {target_path.absolute()}"
@@ -289,19 +316,20 @@ class BundleFile(Extractable):
             self.script = None
 
     def process_data(self) -> None:
-        if self._data is None:
+        data = self.data
+        if data is None:
             return
         if self.is_image:
-            self.image = self.data.image
+            self.image = data.image
         elif self.is_text:
-            raw_script = getattr(self.data, "m_Script", b"")
+            raw_script = getattr(data, "m_Script", b"")
             if isinstance(raw_script, bytes):
                 self.script = raw_script
             else:
                 self.script = bytes(
                     str(raw_script).encode("utf-8", "surrogateescape")
                 )
-        raw_name = getattr(self.data, "m_Name", None)
+        raw_name = getattr(data, "m_Name", None)
         if raw_name:
             self._asset_name = _sanitize_filename(str(raw_name))
         self._data = None
