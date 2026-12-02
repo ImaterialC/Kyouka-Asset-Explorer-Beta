@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — AI Engineering Ledger
 
-**Ledger revision:** 1.0.21 (PR #39 and PR #40 merged; current main is 1.0.21)  
+**Ledger revision:** 1.0.22 (PR #39, PR #40, and PR #45 merged; current main 1.0.22)  
 **Repository:** ImaterialC/Kyouka-Asset-Explorer-Beta  
 **Project type:** Python desktop + CLI application  
 **Primary data target:** Japanese Princess Connect! Re:Dive  
@@ -8,7 +8,7 @@
 
 This document is the detailed engineering reference for AI agents, maintainers, researchers, and developers who want to understand, reuse, extract, clone, or independently reimplement parts of Kyouka Asset Explorer. It records architecture, data relationships, APIs, tests, evidence rules, known behavior, and historical decisions. It is intentionally more detailed than README.md. Document ownership is split: start at AI_INDEX.md; user intent lives in PROJECT_BRIEF.md; concise feature state lives in IMPLEMENTATION_STATUS.md; current research evidence lives in RESEARCH_NOTES.md; and proposed work lives in ROADMAP.md. Do not duplicate those documents here.
 
-### Current engineering snapshot (main 1.0.21 after PR #39 and PR #40)
+### Current engineering snapshot (main 1.0.22 after PR #39, PR #40, and PR #45)
 
 - Previous main application release: **1.0.13**, PR [#27](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/27), merged at `c4a0a9158a4152f59cffc445c138d66642236edb`.
 - Master DB category corpus export is implemented for Homescreen, Unit Skills, Guildhouse chirps, and Monster descriptions; see Section 10 and PR #23.
@@ -17,7 +17,7 @@ This document is the detailed engineering reference for AI agents, maintainers, 
 - Download and conversion are separate stages. Raw files remain on disk when conversion is unavailable or fails.
 - **Merged reliability baseline (PR #24):** bounded in-flight download futures; persistent download/conversion failure records; exact filter/profile retention; per-item two-decimal GUI progress; bounded GUI update/log retention.
 - **Merged in PR #25 (application 1.0.11):** `retry_failed()` routes download failures through the downloader, while conversion failures reuse an existing raw file and run conversion only. A missing or manifest-size-mismatched raw file falls back to CDN recovery using size-verifying `DownloadMode.SKIP`, so `SKIP_ANY` cannot accept stale non-empty data. Manual conversion retry enables the master conversion switch but respects per-type toggles. Failed and unprocessed records remain queued.
-- The merged baseline after PR [#38](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/38) was **1.0.19**. PR [#39](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/39) merged as **1.0.20** at `6dbc298acee77b8fc0b3b03d3ca80d512ac05fc4`; PR [#40](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/40) then merged as **1.0.21** at `12cc07023ebc8867fabcbff8516402825ede9b0e`. Current `main` is **1.0.21**. Every subsequent merged PR increments the patch version by exactly one; the next merge must use **1.0.22**. Recalculate from live `main` immediately before promoting each PR.
+- The merged baseline after PR [#38](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/38) was **1.0.19**. PR [#39](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/39) merged as **1.0.20** at `6dbc298acee77b8fc0b3b03d3ca80d512ac05fc4`; PR [#40](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/40) merged as **1.0.21** at `12cc07023ebc8867fabcbff8516402825ede9b0e`. PR [#45](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/45) merged at `72837af0b7c8d8d2f160912ac7b8cb29a3a15597` as **1.0.22**. Every later merged PR must increment the patch component by one; recalculate from live `main` immediately before promotion.
 
 
 ---
@@ -1137,59 +1137,82 @@ The audit intentionally does not equate “not a direct entry point” with dead
 - Run the exact PR #40 head CI on Ubuntu and Windows. Manual Windows validation remains necessary for asset/audio/movie Manifest handoff, nested Unity extraction destinations, Delta review, and Master DB replacement while Metadata has been used earlier in the session.
 - PR #40 is stacked on PR #39 and is not merged into main. No application version bump, release, or merge is included.
 
-## 29. Defer Unity AssetBundle payload reads until extraction (PR #55 candidate; not merged)
+## 29. Spine default-base cache scoping (PR #45 merged in 1.0.22)
 
-### Confirmed performance defect
+### Confirmed defect
 
-- `BundleFile.__init__()` previously populated protocol compatibility fields by evaluating `self.name` and `self.path`. Both could reach `self.data`, which calls UnityPy `obj.read()`.
-- Consequently, constructing wrappers for all supported Unity objects inside a bundle could parse image/TextAsset payloads before content filtering or user selection. Large mixed bundles could pay the memory and parse cost for objects that are never extracted.
-
-### Correction in this candidate
-
-- Remove eager constructor-time name/path/size resolution.
-- Read Unity `obj.container` metadata separately, without calling `obj.read()`.
-- Use optional UnityPy `ObjectReader.peek_name()` to retrieve `m_Name` when available. If the object/version has no usable peek API, use a lazy full-read fallback only when its name is needed.
-- Parse the full object payload when `process_data()` is requested for a selected extraction target.
-- Defer corrupted-payload diagnostics until the object is selected; log and skip it without creating an empty output directory.
-- Preserve behavior for image/TextAsset extraction and compatibility with objects lacking `peek_name()`.
-
-### Regression coverage and validation boundary
-
-- Tests assert that AssetBundle wrapper creation and name/container path resolution do not call `obj.read()` when `peek_name()` is available.
-- Tests assert the legacy no-peek fallback performs one lazy read, `process_data()` reads the payload once, and corrupted selected objects log/skip without leaving output directories.
-- The synchronized code/test head `a57a4b40f2e11d8fcc9343925dba68730c2763d5` passed both push and pull_request workflows on Ubuntu and Windows (313 tests per platform); pull_request run [#46959884901](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46959884901).
-- Manual validation remains required: profile a representative large game AssetBundle, verify container-index/peek-name behavior across the supported UnityPy range, and extract selected TextAsset/image/corrupted objects on Windows.
-- No patch number is reserved while this remains Draft. Current main is 1.0.21; calculate the next candidate as 1.0.22 only when PR #55 is promoted for merge.
-
-## 30. Cross-platform Windows output-path component validation (PR #57 candidate; not merged)
-
-### Confirmed portability gap
-
-- The existing containment resolver rejected absolute paths, drive-qualified paths, parent traversal, and symlink escapes, but it accepted path components that Win32 cannot safely represent as ordinary filenames.
-- Examples include DOS device basenames such as `CON`, `NUL.txt`, `COM1`, and `LPT9`; reserved names are forbidden even when they have an extension and can also occur as directory components.
-- Trailing spaces and periods are normalized by common Win32 path handling, creating a risk that two distinct CDN/Unity names collide on Windows.
-- Windows-invalid characters (`< > : " / \\ | ? *` and control characters U+0000–U+001F) must not pass as ordinary path components. Colon also permits alternate data stream syntax.
+- `Cysp2Skel._default_base`, `_default_base_animation_count`, and `_default_animation_count_index` were class-level attributes.
+- The cached buffer is built from `self._cysp_dir/000000_*.cysp`, but the class-level cache had no output-directory identity. Creating a converter for a second output folder could reuse the first folder's bytes and animation offsets.
+- Resetting the active Master DB cache also did not clear this default-base cache; that could leave stale animation bytes after a context switch.
 
 ### Correction in this candidate
 
-- Validate every relative path component before constructing the output path.
-- Also validate the fallback filename for Unity objects without `container` metadata. That branch preserves its established parent path (including explicit local-input behavior) but no longer bypasses device-name checks for the output leaf.
-- Reject reserved device stems, including COM/LPT 1–9 and the documented superscript ¹/²/³ variants, plus CONIN$/CONOUT$.
-- Reject trailing ASCII spaces/periods and Win32-invalid component characters, including ADS colons.
-- Stop calling `.strip()` on the complete input path: leading/trailing component characters must be validated, not silently removed or rewritten. Whitespace-only input is still rejected as empty.
-- Preserve safe names and the original path spelling. This is a reject-not-rewrite policy to avoid cross-platform alias collisions.
+- Move the default-base buffer and its two animation counters into `Cysp2Skel.__slots__` and initialize them per instance.
+- Reuse and rewind the buffer for repeated calls on the same converter instance.
+- Build a distinct default base and counter state for a different output directory.
+- Keep `_unit_class_data` class-scoped: it is explicitly cleared by `Dataminer.reset_database_cache()` and does not depend on the CYSP output directory.
 
 ### Regression coverage
 
-- Reserved device names are tested as both leaf and directory components, with extensions and superscript COM/LPT variants.
-- Unity objects without `container` metadata reject a reserved internal output name while a normal fallback name retains its expected path.
-- Invalid characters, control characters, ADS colons, trailing spaces, and trailing periods are rejected.
-- Similar but non-reserved names (`conductor.txt`, `com10.txt`, `lpt0.txt`) and hidden files remain valid.
-- Existing tests continue to cover CDN/Unity path containment, symlink escape where supported, and explicit local-file overrides.
+- Two converter instances backed by different output directories receive separate buffers and animation offsets.
+- Repeated access through one instance rewinds and reuses that instance's buffer, without rebuilding it.
 
 ### Validation boundary
 
-- Candidate branch: `fix/windows-output-path-safety`, stacked on PR #55 (`fix/lazy-unity-object-metadata`); no independent version is reserved.
-- The check is deliberately cross-platform so a path accepted on Linux remains safe when the user's output is later processed on Windows.
-- After syncing the PR55 lazy-read parent, combined code/test head `17d33eeeb24b426f8f5ffe5d6e7f6499df1ebffa` passed push and pull_request validation on Ubuntu and Windows; run [#46960957570](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46960957570) ran 318 tests per platform, including lazy-read and both no-container fallback cases. Manual validation should still confirm expected rejection messages in the GUI/CLI and that existing common game CDN/Unity output paths remain accepted.
-- Local converter inputs explicitly chosen by the user remain outside this manifest/container path resolver contract; they are not changed by this PR.
+- Synchronized candidate head `9eef593f168384cb81232de54dd1f617cfb74d1e` passed exact-head push and pull_request CI on Ubuntu and Windows; pull_request run [#46961983302](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46961983302) ran 310 tests per platform, including the cache-scope regression.
+- PR #45 merged at `72837af0b7c8d8d2f160912ac7b8cb29a3a15597` as application version **1.0.22**.
+- Synthetic tests prove cache isolation, but a representative real game Spine/CYSP extraction should still be checked manually.
+
+## 30. Defer Unity AssetBundle payload reads until extraction (PR #55 candidate; not merged)
+
+### Confirmed performance defect
+
+- `BundleFile.__init__()` previously populated name/path fields by resolving `self.name` and `self.path`; those property paths could reach `self.data`, which invoked UnityPy `obj.read()`.
+- AssetBundle wrapper creation could therefore parse supported image/TextAsset payloads before content filtering or target selection. Large mixed bundles could incur parse time and memory cost for objects the user never extracts.
+
+### Correction in this candidate
+
+- Remove constructor-time name/path/size resolution.
+- Capture Unity `obj.container` metadata independently without parsing the full object.
+- Use optional UnityPy `ObjectReader.peek_name()` to resolve `m_Name` cheaply when available. Objects/versions without a usable peek API retain a lazy full-read fallback only when the name is needed.
+- Parse image/TextAsset payloads only when `process_data()` is requested for a selected extraction target.
+- Defer corrupted-object diagnostics until selection; log and skip the selected unreadable object without creating an empty output folder.
+
+### Regression coverage and validation boundary
+
+- Tests cover AssetBundle wrapper creation, peek-only name/path resolution, legacy no-peek fallback, exactly-on-demand payload reads, and corrupted selected-object skip behavior.
+- The pre-PR45 synchronized head `a57a4b40f2e11d8fcc9343925dba68730c2763d5` passed push and pull_request CI on Ubuntu and Windows (313 tests each; pull_request run [#46959884901](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46959884901)).
+- This branch has now been synchronized after PR #45 merged. Exact-head CI must be rerun against the current branch head.
+- Manual acceptance remains mandatory: profile a representative large game AssetBundle, validate UnityPy container-index/peek-name behavior across the supported UnityPy range, and extract selected TextAsset/image/corrupted objects on Windows.
+- No patch version is reserved while Draft. Current main is 1.0.22; the next merged PR must use 1.0.23, recalculated from live main immediately before merge.
+
+## 31. Cross-platform Windows output-path component validation (PR #57 candidate; not merged)
+
+### Confirmed portability gap
+
+- The existing output-root containment resolver rejected traversal, absolute/drive-qualified paths, and symlink escapes, but it accepted components Windows cannot safely represent as ordinary filenames.
+- Reserved DOS device names are forbidden even with extensions and can appear as directory components; trailing spaces/periods can be normalized by Win32 and collide with other names.
+- Windows-invalid punctuation/control characters and ADS colons must not pass as ordinary components.
+
+### Correction in this candidate
+
+- Validate every component in untrusted manifest/container output paths.
+- Reject reserved names including CON/PRN/AUX/NUL, CONIN$/CONOUT$, COM/LPT 1–9 and superscript variants, including names with extensions.
+- Reject trailing ASCII spaces/periods and Win32-invalid characters/control characters, including ADS colon syntax.
+- Stop trimming the entire input path; reject unsafe component text instead of silently rewriting it.
+- Validate Unity output filename fallback when container metadata is absent, while preserving the established parent path and explicitly selected local inputs.
+
+### Regression coverage
+
+- Reserved names are rejected as leaf and directory components, including extensions and superscript COM/LPT variants.
+- Trailing dot/space, invalid punctuation/control characters and ADS colon are rejected.
+- Similar non-reserved names and hidden files remain valid.
+- Unity without container metadata rejects a reserved internal filename while an ordinary fallback name retains its expected path.
+- Existing PR #55 lazy-read path safety test remains present: unsafe container traversal is rejected when `BundleFile.path` is evaluated, not during lazy wrapper construction.
+
+### Validation boundary
+
+- This branch is stacked on PR #55 and has no separate version bump while Draft.
+- Combined PR #55/#57 exact-head CI must pass Ubuntu and Windows after this synchronization. Prior combined head `17d33ee` passed 318 tests per platform before PR #45 was merged.
+- Manual Windows GUI/CLI acceptance remains required: verify clear rejection messages and acceptance of common game CDN/Unity paths.
+- Current main is 1.0.22; next merged PR must be 1.0.23, recalculated immediately before merge.

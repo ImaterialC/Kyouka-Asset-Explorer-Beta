@@ -1,37 +1,28 @@
 # Active Maintainer Audit — Recovery Handoff
 
-> **LATEST LIVE OVERRIDE — checked 2026-12-03 after PR #40 merge. This supersedes every older branch/base/version statement below.**
+
+> **LATEST LIVE OVERRIDE — verified 2026-12-03.**
+>
+> - `main` is `72837af0b7c8d8d2f160912ac7b8cb29a3a15597`, application version **1.0.22**. PR #39 merged as 1.0.20, PR #40 as 1.0.21, and PR #45 as 1.0.22.
+> - PR #55 branch `fix/lazy-unity-object-metadata` has been synchronized to main with merge commit `e00f04aa7161b9d7e846c3da996cf422f847826d`. It retains lazy-read code/tests and includes current main's Spine cache fix. Fresh exact-head CI is pending. Keep Draft until real large AssetBundle profiling and manual Windows extraction/corrupt-object checks pass.
+> - PR #57 is stacked on PR #55's former head and must be resynchronized onto `e00f04aa7161b9d7e846c3da996cf422f847826d`; retain its Windows path validation and PR #55 lazy-read tests, then rerun CI.
+> - PR #56 is based directly on main at `6631b367dfba2e0aa061e4d3371392e2e7113984`; push and pull_request CI passed Ubuntu/Windows. Keep Draft until a real game CYSP set is extracted and the generated .skel opens in the target viewer/runtime.
+> - Main is 1.0.22. The next merged PR must bump to **1.0.23**; no patch number is reserved while Draft. Recalculate immediately before merge.
+> - PR #49 remains Draft: it blocks HTTPS downgrade and declared-size overruns but still permits redirects to private/loopback HTTPS destinations and lacks an absolute transfer cap when size is undeclared.
+> - Recompare and retest all older parallel PRs after main advances; CI against old main does not validate the current merge candidate.
+
+
+> **LATEST LIVE OVERRIDE — checked 2026-12-03 after PR #39/#40 merge.** This block supersedes older status statements below.
 >
 > - `main` is `12cc07023ebc8867fabcbff8516402825ede9b0e`, application version **1.0.21**.
-> - PR #39 merged at `6dbc298acee77b8fc0b3b03d3ca80d512ac05fc4` as version **1.0.20**.
-> - PR #40 merged at `12cc07023ebc8867fabcbff8516402825ede9b0e` as version **1.0.21**. Both were merged sequentially with merge commits; the dependency history is preserved.
-> - The next PR that merges must increment to **1.0.22**. Do not reserve that number on parallel Draft branches; calculate the live next patch again when a PR becomes a final merge candidate.
-> - PR #55 (`fix/lazy-unity-object-metadata`) is synchronized to `main` `12cc07023ebc8867fabcbff8516402825ede9b0e` at head `a57a4b40f2e11d8fcc9343925dba68730c2763d5`. Push and pull_request CI both passed Ubuntu/Windows (313 tests each; pull_request run #46959884901). Keep Draft until a representative large game AssetBundle is profiled and manual Windows extraction/corruption checks are completed.
-> - PR #55 code/test implementation is the lazy Unity payload-read change described below. Synchronized head `a57a4b40` passed exact-head push and pull_request CI on Ubuntu and Windows (313 tests each). Manual large AssetBundle profiling and Windows extraction checks remain mandatory.
-> - PR #57 (`fix/windows-output-path-safety`) is synchronized onto PR #55 head `a57a4b40f2e11d8fcc9343925dba68730c2763d5`; its new branch head is `17d33eeeb24b426f8f5ffe5d6e7f6499df1ebffa`. The combined tree preserves #55 lazy payload reads and adds Windows component/fallback-name validation. Exact-head push and pull_request CI passed on Ubuntu/Windows (318 tests each; run #46960957570). Keep Draft until manual Windows GUI/CLI path acceptance is completed.
-> - PR #56 remains stacked on PR #45. PR #49 is an independent old-main branch and remains Draft because HTTPS redirects can still reach private/loopback destinations and responses without declared size have no absolute cap.
-> - PR #41–#54 were created from the old main SHA `70476bd7304d1393ac38a40ee9f61de09aba31ac` unless noted; each must be compared/synchronized against current main before being promoted. Do not assume no-conflict solely from old CI.
-> - The two former blocking review comments on PR #39 and #40 were rechecked and answered. Their required code fixes and tests were present before merge.
-
-
-## PR #57 synchronization plan and current candidate
-
-- Latest PR #55 base before this sync: `a57a4b40f2e11d8fcc9343925dba68730c2763d5` (already contains main 1.0.21 and passed both CI workflows).
-- PR #57 previous head: `e626b579855ddc029c5bf7077176e36f005d69b4`, base was PR #55's pre-sync head `0fd940f7fb5dcd16bbc28ae8d58604a5a11cc695`.
-- The combined tree uses PR #55's current README/LEDGER/handoff and lazy-read code, then reapplies PR #57's cross-platform path resolver, Unity no-container fallback-name validation, and regression tests.
-- In particular, `src/files/bundle_file.py` retains PR #55's lazy read implementation and adds only the PR #57 fallback-name validation. `tests/test_path_safety.py` retains the PR #55 lazy container-path assertion and adds all PR #57 Windows filename cases.
-- No application version is bumped on this draft. The next merged PR remains 1.0.22, subject to recalculation immediately before merge.
-- Fresh Ubuntu + Windows CI is mandatory for the synchronized branch. GUI/CLI Windows testing of expected rejections and accepted common CDN/Unity names remains mandatory. Keep Draft until that and manual review are complete.
-
-
-## Latest synchronization and validation state — PR #55 / #57
-
-- Main remains `12cc07023ebc8867fabcbff8516402825ede9b0e` (1.0.21); no further PR has merged.
-- PR #55: base `main` at `12cc07023ebc8867fabcbff8516402825ede9b0e`, head `a57a4b40f2e11d8fcc9343925dba68730c2763d5`. Compare is 16 ahead / 0 behind. Push run #46959865014 and pull_request run #46959884901 passed Ubuntu + Windows, 313 tests per OS. Still Draft pending real large-bundle performance profile and manual Windows extraction checks.
-- PR #57: base PR #55 branch at `a57a4b40f2e11d8fcc9343925dba68730c2763d5`, head `17d33eeeb24b426f8f5ffe5d6e7f6499df1ebffa`. It was synchronized with a two-parent merge commit preserving both PR #57's prior branch history and PR #55's new head. Compare is 16 ahead / 0 behind; GitHub reports mergeable true.
-- PR #57 combined tree uses PR #55's latest README, LEDGER and handoff; retains the lazy-read `BundleFile` implementation; adds PR #57's Windows path-component validator and no-container filename validation; and includes both PR #55 and #57 path safety tests.
-- Exact combined head validation passed: push run #46960942351 and pull_request run [#46960957570](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46960957570), Ubuntu + Windows, 318 tests each. Tests include lazy peek read, corrupted-object skip, Windows reserved names, invalid chars/trailing dot-space, and the no-container safe/unsafe fallback filename cases.
-- PR #57 remains Draft until manual Windows GUI/CLI checks confirm rejection messages and acceptance of representative game CDN/Unity paths. No patch version reserved; next merge increments main to 1.0.22 only after recalculation at promotion time.
+> - PR #39 merged as 1.0.20 at `6dbc298acee77b8fc0b3b03d3ca80d512ac05fc4`; PR #40 merged as 1.0.21 at `12cc07023ebc8867fabcbff8516402825ede9b0e`.
+> - PR #45 (`fix/spine-base-cache-scope`) is synchronized to current main as release candidate **1.0.22**, head `9eef593f168384cb81232de54dd1f617cfb74d1e`. Compare is 2 ahead / 0 behind. Exact-head push and pull_request CI passed Ubuntu/Windows (310 tests each; run #46961983302).
+> - PR #56 remains stacked on PR #45's prior head `94c0f637` and must be synchronized after #45 merges. Its CYSP count/varint guard passed 296 tests on Ubuntu and Windows on its previous exact head, but a real game CYSP set and generated .skel runtime/viewer validation remain required.
+> - PR #55 is synchronized to main at head `a57a4b40f2e11d8fcc9343925dba68730c2763d5`; push and pull_request CI both passed Ubuntu/Windows (313 tests each). Keep Draft until large real AssetBundle profiling and manual Windows extraction/corrupted-object checks.
+> - PR #57 is synchronized onto PR #55 at head `5e9c75ad3d66536adb0d73f61d7c18bcec4e67f7`; its combined code/test head `17d33eeeb24b426f8f5ffe5d6e7f6499df1ebffa` passed Ubuntu and Windows (318 tests each). A docs-only follow-up head is being revalidated. Manual Windows GUI/CLI path checks remain required.
+> - PR #49 remains Draft: it blocks HTTPS downgrade and declared-size overruns, but still allows redirects to private/loopback HTTPS destinations and has no absolute cap where no positive size is declared.
+> - PR #41–#54 were mostly created on the old main baseline; synchronize and retest each before promotion. Do not assume old CI validates a merge candidate.
+> - Per-PR patch policy remains active: next merge is 1.0.22 only while main remains 1.0.21. Recalculate immediately before merge.
 
 
 > **LIVE OVERRIDE — checked 2026-12-03 after PR #39 merge. This section supersedes older status statements below.** Re-query GitHub before any later merge because branch heads and CI can move.
@@ -187,12 +178,12 @@ The corrected PR #39 head `de3d3c80884b2e2c589ba504d2311d6950553db0` passed GitH
 ### PR #45 — Spine default-base cache scope
 
 - PR: https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/45
-- Branch: `fix/spine-base-cache-scope`
-- Exact head: `94c0f637e3f7bc833d7cef969176cde4534d9405`; base `main`; Draft/open/unmerged.
+- Branch: `fix/spine-base-cache-scope`; synchronized head `9eef593f168384cb81232de54dd1f617cfb74d1e`; base `main` `12cc07023ebc8867fabcbff8516402825ede9b0e`; 2 commits ahead, 0 behind; Draft and mergeable.
+- Candidate version: **1.0.22** (current main remains 1.0.21). Version edits are included in `src/__init__.py`, README and LEDGER in this branch.
 - Fix: move default-base buffer and animation counters from class-level storage to instance slots, preventing a new `Cysp2Skel` output-directory instance from inheriting another instance's bytes/counters. Keep unit metadata class cache as-is; its DB invalidation contract remains separate.
 - Test: distinct output-directory instances get distinct default-base bytes and counters; repeat use within an instance rewinds/reuses its cached buffer.
-- Exact-head CI run [#46932345796](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46932345796) passed Ubuntu and Windows.
-- Residual: files changed inside the same output directory are not automatically revalidated while the same `Cysp2Skel` instance remains alive. Real Spine sample/extraction acceptance remains required.
+- Exact synchronized head push workflow [#46961974906](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46961974906) and pull_request workflow [#46961983302](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/46961983302) passed Ubuntu and Windows (310 tests per platform).
+- Residual: files changed inside the same output directory are not automatically revalidated while the same `Cysp2Skel` instance remains alive. Real Spine sample/extraction acceptance remains recommended before release; no real game sample was available in this audit.
 
 ### PR #46 — Reject truncated positive Story argument lengths
 
