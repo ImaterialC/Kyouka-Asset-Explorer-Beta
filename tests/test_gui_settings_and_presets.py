@@ -371,6 +371,21 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         self.assertIsNotNone(app._last_preview)
         self.assertIsNotNone(app._last_preview_key)
 
+    def test_filter_validation_accepts_the_new_cdn_path_field(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app.manifest_filter_var = FakeValue("story")
+        app.bundle_filter_var = FakeValue("storydata")
+        app.file_filter_var = FakeValue("")
+        app.literal_search_var = FakeValue(False)
+        app.cdn_path_display_var = FakeValue("a/ — Unity AssetBundles")
+        app.except_filter_var = FakeValue("")
+        app.filter_status_label = Mock()
+        app._update_download_action_summary = Mock()
+
+        self.assertTrue(KyoukaAssetExplorerApp._validate_filters_live(app))
+        app.filter_status_label.configure.assert_called_once()
+        app._update_download_action_summary.assert_called_once()
+
     def test_filter_fields_keep_explicit_scopes_without_hidden_extra_join(self) -> None:
         app = object.__new__(KyoukaAssetExplorerApp)
         app.manifest_filter_var = FakeValue("movie2manifest")
