@@ -395,7 +395,10 @@ class ParserLabTests(unittest.TestCase):
 
     def test_json_report_is_saved_atomically_and_never_overwrites_sample(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
-            path, payload = self._sample(Path(temp_dir))
+            # Report serialization is independent of UnityPy's native bundle reader.
+            # Use the explicitly unsupported CDB route so Windows temp cleanup does
+            # not depend on the lifetime of a UnityPy file handle.
+            path, payload = self._sample(Path(temp_dir), "sample.cdb")
             report = run_parser_lab(path, expected_size=len(payload))
             destination = Path(temp_dir) / "reports" / "sample-report.json"
 
