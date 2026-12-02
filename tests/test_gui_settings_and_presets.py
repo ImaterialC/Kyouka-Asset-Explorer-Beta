@@ -95,6 +95,9 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         app.btn_cancel = cancel
         app.btn_save_log = save_log
         app._busy_widget_states = []
+        app.preset_tree = Mock()
+        app.preset_tree.selection.return_value = ("1",)
+        app._on_preset_selected = Mock()
 
         KyoukaAssetExplorerApp._set_busy(app, True)
         self.assertEqual(action.current_state, "disabled")
@@ -111,6 +114,7 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         self.assertEqual(classic_entry.current_state, "normal")
         self.assertEqual(save_log.current_state, "normal")
         self.assertEqual(cancel.current_state, "disabled")
+        app._on_preset_selected.assert_called_once()
 
     def test_background_task_can_switch_to_activity_log_before_start(self) -> None:
         app = object.__new__(KyoukaAssetExplorerApp)
