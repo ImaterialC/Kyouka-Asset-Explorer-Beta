@@ -42,6 +42,55 @@ def target(
 
 
 class ManifestDeltaTests(unittest.TestCase):
+    def test_corrupt_delta_state_is_preserved_instead_of_reset(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            state_path = root / ".kyouka_delta_state.json"
+            original = b"{ invalid delta state"
+            state_path.write_bytes(original)
+
+            with self.assertRaisesRegex(RuntimeError, "refusing to reset"):
+                prepare_delta_plan(
+                    output_dir=root,
+                    current_truth_version=123456,
+                    current_targets=[],
+                )
+
+            self.assertEqual(state_path.read_bytes(), original)
+
+    def test_missing_master_table_does_not_abort_other_translation_exports(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            database = root / "master.db"
+            connection = sqlite3.connect(database)
+            try:
+                connection.execute(
+                    "CREATE TABLE unit_comments (unit_id INTEGER PRIMARY KEY, comment TEXT)"
+                )
+                connection.execute(
+                    "INSERT INTO unit_comments VALUES (100, 'こんにちは。')"
+                )
+                connection.commit()
+            finally:
+                connection.close()
+
+            records = [
+                ChangedMasterRecord("retired_optional_table", "[1]", {}),
+                ChangedMasterRecord("unit_comments", "[100]", {"unit_id": "100"}),
+            ]
+            destination = root / "translation" / "master_db_delta.json"
+            count, output = export_changed_master_translation_entries(
+                database,
+                records,
+                destination,
+            )
+
+            self.assertEqual(output, destination)
+            self.assertEqual(count, 1)
+            exported = json.loads(destination.read_text(encoding="utf-8"))
+            self.assertEqual(len(exported["entries"]), 1)
+            self.assertIn("こんにちは。", json.dumps(exported, ensure_ascii=False))
+
     def test_delta_uses_manifest_path_identity_and_hash_size_not_name_only(self) -> None:
         old = [
             target("unit_100.unity3d", path="a/unit_100.unity3d", content_hash="old", size=100),
