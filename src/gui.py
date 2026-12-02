@@ -100,8 +100,6 @@ from .glossary import (
 )
 
 # Kyouka-inspired palette: lavender, ice blue, deep navy, and soft gold.
-def describe_filter_scope(manifest_filter: str) -> str: 
-
 CDN_PATH_CHOICES = (
     ("a/ — Unity AssetBundles", "a/"),
     ("v/ — Character Voice", "v/"),
@@ -114,7 +112,7 @@ CDN_PATH_LABEL_TO_VALUE = {label: value for label, value in CDN_PATH_CHOICES}
 CDN_PATH_VALUE_TO_LABEL = {value: label for label, value in CDN_PATH_CHOICES}
 
 
-
+def describe_filter_scope(manifest_filter: str) -> str:
     """Explain how File Filter behaves for the currently selected CDN manifest."""
     selected = (manifest_filter or "").casefold()
     if "movie" in selected:
@@ -135,7 +133,6 @@ CDN_PATH_VALUE_TO_LABEL = {value: label for label, value in CDN_PATH_CHOICES}
         "File Filter selects Unity object names INSIDE each downloaded bundle, so it only "
         "limits extraction and does not reduce the number of .unity3d downloads."
     )
-
 
 
 DELTA_PRESET = {
@@ -1281,7 +1278,7 @@ class KyoukaAssetExplorerApp:
             text="Explore, download, extract, and convert Princess Connect! Re:Dive assets",
             style="Muted.TLabel",
         ).pack(anchor="w")
-         right_box = ttk.Frame(header, style="Card.TFrame")
+        right_box = ttk.Frame(header, style="Card.TFrame")
         right_box.grid(row=0, column=2, sticky="e")
         badge_row = ttk.Frame(right_box, style="Card.TFrame")
         badge_row.pack(anchor="e")
@@ -5549,7 +5546,7 @@ class KyoukaAssetExplorerApp:
         )
         return (
             f"{preset.get('label', 'Quick Target Preset')}\n"
-            f"CDN path (reference only): {preset.get('cdn', '')}\n\n"
+            f"CDN path filter (applied): {preset.get('cdn', '*')}\n\n"
             f"{preset.get('desc', '')}\n\n"
             f"Verification status: {status}\n\n"
             "Double-click to verify the current TruthVersion and apply the resolved filters only. "
@@ -6883,10 +6880,12 @@ class KyoukaAssetExplorerApp:
         if not self._validate_filters_live():
             messagebox.showwarning("Invalid Filter", self.filter_status_label.cget("text"))
             return
-        mf, bf, ff, literal = self._effective_filters()
+        mf, bf, ff, literal, cdn_path = self._effective_filters()
         except_filter = self.except_filter_var.get().strip()
-        preview_ui_key = self._current_preview_key(mf, bf, ff, literal, except_filter)
-        if not mf and not bf and not ff:
+        preview_ui_key = self._current_preview_key(
+            mf, bf, ff, literal, except_filter, cdn_path
+        )
+        if not mf and not bf and not ff and cdn_path == "*" and not except_filter:
             if not messagebox.askyesno(
                 "Confirm Download All",
                 "All filters are empty. This may download EVERY game asset (potentially tens of gigabytes). Continue?",
@@ -7173,6 +7172,7 @@ class KyoukaAssetExplorerApp:
         pattern = "|".join(f"^{m.name}$" for m in selected)
         self._exact_target_requires_all_content = False
         self.literal_search_var.set(False)
+        self._set_cdn_path_filter_value("*")
         self.manifest_filter_var.set(pattern)
         self.bundle_filter_var.set("")
         self.file_filter_var.set("")

@@ -1228,7 +1228,7 @@ class Dataminer:
         callbacks: DatamineCallbacks | None = None,
         cancel_event: threading.Event | None = None,
     ) -> DataminePreview:
-        """Resolve targets using CDN path, filename, and content filters before asset downloads.""
+        """Resolve targets using CDN path, filename, and content filters before asset downloads."""
         compile_filter(manifest_filter, literal=literal)
         compile_filter(assetbundle_filter, literal=literal)
         compile_filter(file_filter, literal=literal)
@@ -1456,7 +1456,10 @@ class Dataminer:
                         preview.sounds.extend(included)
                         preview.excluded_targets += excluded
                     elif isinstance(manifest, MovieManifest):
-                        selected = manifest.get_files(file_filter, literal=literal)
+                        selected = filter_files_by_cdn_path(
+                            manifest.get_files(file_filter, literal=literal),
+                            cdn_path_filter,
+                        )
                         included, excluded = exclude_files_by_terms(selected, except_terms)
                         preview.movies.extend(included)
                         preview.excluded_targets += excluded
