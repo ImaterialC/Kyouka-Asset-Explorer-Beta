@@ -12,6 +12,7 @@
 | CDN TruthVersion and manifest discovery | **Implemented** | Detect/pin a TruthVersion and load asset, sound, and movie manifests. | `src/version_finder.py`, `src/manifests/`; see Ledger Sections 3 and 5. |
 | Safe raw downloads | **Implemented** | Bounded parallel downloads, thread-local sessions, retry/cancel, expected-size checks, temporary files, atomic replacement. | `src/downloader.py`; Ledger Section 5; `tests/test_download_reliability.py`. |
 | Download vs conversion failure recovery | **Implemented** | Distinct persistent failure stages and stage-aware retry; raw downloads are retained if conversion fails. | `src/dataminer.py`; Ledger Section 5; `tests/test_download_reliability.py`. |
+| Asset manifest content-MD5 verification | **Not implemented in current AssetBundle pipeline** | `src/manifests/manifest.py` discards field 2 (`_old_hash`) and retains field 3 as the pool URL token. `src/asset_bundle.py` uses that token for the CDN URL; `RobustDownloader` checks expected size only, not the full content MD5. | Current JP manifest semantics and the independent reference downloader's size+MD5 validation are documented in `RESEARCH_NOTES.md` Section 6. Keep CDN pool token and content MD5 separate; do not report the pool token as the byte-level content hash. |
 | Built-in Quick Target Presets | **Implemented; workflow acceptance still needs manual review** | Presets validate against live manifest matches and preview exact targets before confirmation. | `src/preset_resolver.py`, `src/cli.py`, `src/gui.py`; Ledger Section 18; PR #26. |
 | Delta Update | **Implemented; real-world completeness remains bounded** | Compares manifest identity/hash/size changes and curated Master DB row changes; scope filters, pending queues, translation delta export, review/confirmation. | `src/delta_update.py`; Ledger Section 18; PR #26. Respect the per-table row cap and baseline caveats. |
 | User-saved download/Delta recipes | **Implemented** | Saves and replays bounded download filter options or Delta scope/media choices. | `src/preset_store.py`; `tests/test_preset_store.py`; Ledger Section 18. |
@@ -32,12 +33,12 @@
 
 ## 2. Current Master Data research boundary
 
-- The research snapshot for JP TruthVersion `10071800` lists `masterdata_master_0003.cdb` (30,409,188 bytes), `masterdata_master_0004.cdb` (112,844,800 bytes), and a 256-byte `.sig` companion.
+- The research snapshot for JP TruthVersion `10071800` lists `masterdata_master_0003.cdb` (30,409,188 bytes), `masterdata_master_0004.cdb` (112,844,800 bytes), and a 256-byte `.sig` companion. Each manifest entry has a full 32-hex content MD5 (field 2) and a separate 16-hex CDN pool token (field 3).
 - A recent JP implementation (PCRCalculator, commit 2026-11-29) downloads `a/masterdata_master_0003.cdb`, constructs `ConeshellV3.FromTally(...)`, and calls `DecryptVfs()`. Decompiled game source in the same repo routes the same CDB name to `OpenCustomVFS("manifest/master.mdb", ...)`.
 - This is evidence for the `0003` V3 reader path, but the exact current 10071800 binary was not acquired here and the inspected code does not mention `0004`.
 - The inspected LibConeshell V2/V3 code has VFS decryption paths but no VFS writer. Coneshell V4 code is request/response protocol code, not a demonstrated V4 CDB reader/writer.
 - PCRCalculator is under a custom noncommercial/source-sharing license and is a research reference only; do not copy its source into Kyouka without a separate license review.
-- Current CDB files could not be downloaded from this runtime due CDN DNS failure. No current CDB has been parsed. The supplied deobfuscated `master(2).db` has no TruthVersion marker in its SQLite pragmas, so exact version matching is unverified.
+- Current CDB files could not be downloaded from this runtime due CDN DNS failure. No current CDB has been parsed. Kyouka currently discards the manifest's full MD5 in `src/manifests/manifest.py`; the downloader verifies size only. Verify CDB MD5 independently before treating a sample as exact. The supplied deobfuscated `master(2).db` has no TruthVersion marker in its SQLite pragmas, so exact version matching is unverified.
 
 Generic CDB read/edit/rebuild is not implemented in Kyouka. See `RESEARCH_NOTES.md` Sections 6–7 and `ROADMAP.md` Priority 0.
 
