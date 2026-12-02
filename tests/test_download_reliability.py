@@ -384,9 +384,14 @@ class FailedTaskQueueTests(unittest.TestCase):
             **original,
             "truth_version": 780,
         }
+        other_content = {
+            **original,
+            "content_md5": "different-md5",
+        }
 
         self.assertNotEqual(_failed_record_identity(original), _failed_record_identity(other_manifest))
         self.assertNotEqual(_failed_record_identity(original), _failed_record_identity(other_version))
+        self.assertNotEqual(_failed_record_identity(original), _failed_record_identity(other_content))
 
     def test_unrelated_run_does_not_erase_existing_failures(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
