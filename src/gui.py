@@ -5080,7 +5080,8 @@ class KyoukaAssetExplorerApp:
     def _show_download_targets_tab(self) -> None:
         """Return to the Download workspace's Targets & Filters subtab."""
         self.notebook.select(0)
-        self.download_sections.select(0)
+        if hasattr(self, "download_sections"):
+            self.download_sections.select(0)
 
     def _on_manual_filter_edit(self) -> None:
         """Invalidate preset verification when a user edits filters manually."""
