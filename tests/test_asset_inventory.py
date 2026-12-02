@@ -206,7 +206,7 @@ class AssetInventoryTests(unittest.TestCase):
                 "old_label",
             )
             with _sqlite_connection(path) as upgraded:
-                self.assertEqual(upgraded.execute("PRAGMA user_version").fetchone()[0], 3)
+                self.assertEqual(upgraded.execute("PRAGMA user_version").fetchone()[0], 4)
                 columns = {
                     row[1] for row in upgraded.execute("PRAGMA table_info(unity_objects)")
                 }
@@ -216,6 +216,7 @@ class AssetInventoryTests(unittest.TestCase):
             self.assertIn("script_name", columns)
             self.assertIn("script_namespace", columns)
             self.assertIn("script_assembly", columns)
+            self.assertIn("object_index", columns)
             self.assertIn("text_scan_version", bundle_columns)
 
             # Legacy v1 data is preserved, but it is explicitly marked for a
@@ -258,6 +259,58 @@ class AssetInventoryTests(unittest.TestCase):
                 )
             )
             self.assertEqual(inventory.stats().japanese_text_count, 1)
+
+    def test_duplicate_path_ids_and_object_types_are_indexed_as_distinct_objects(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            inventory = AssetInventory(root / "inventory.sqlite3")
+            inventory.index_bundle(
+                truth_version=100,
+                manifest_name="assetmanifest",
+                raw_path="a/duplicate_path_ids.unity3d",
+                original_name="duplicate_path_ids.unity3d",
+                content_hash="duplicate-hash",
+                expected_size=100,
+                local_path=root / "duplicate_path_ids.unity3d",
+                objects=[
+                    UnityObjectRecord(
+                        0,
+                        "TextAsset",
+                        "first_object",
+                        japanese_texts=(UnityTextField("m_Script", "最初の文章"),),
+                    ),
+                    UnityObjectRecord(
+                        0,
+                        "TextAsset",
+                        "second_object",
+                        japanese_texts=(UnityTextField("m_Script", "二番目の文章"),),
+                    ),
+                ],
+            )
+
+            self.assertEqual(inventory.stats().object_count, 2)
+            with _sqlite_connection(inventory.path) as connection:
+                objects = connection.execute(
+                    "SELECT object_index, path_id, object_name FROM unity_objects "
+                    "ORDER BY object_index"
+                ).fetchall()
+                texts = connection.execute(
+                    """
+                    SELECT objects.object_name, texts.source_text
+                    FROM unity_object_texts AS texts
+                    JOIN unity_objects AS objects USING (object_id)
+                    ORDER BY objects.object_index
+                    """
+                ).fetchall()
+
+            self.assertEqual(
+                [(row["object_index"], row["path_id"], row["object_name"]) for row in objects],
+                [(0, 0, "first_object"), (1, 0, "second_object")],
+            )
+            self.assertEqual(
+                [(row["object_name"], row["source_text"]) for row in texts],
+                [("first_object", "最初の文章"), ("second_object", "二番目の文章")],
+            )
 
     def test_reindexing_replaces_stale_object_rows_atomically(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
