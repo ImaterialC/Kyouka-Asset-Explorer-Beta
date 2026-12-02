@@ -740,6 +740,32 @@ def _load_state(path: Path) -> dict[str, Any]:
         raise RuntimeError(
             f"Unsupported Delta state schema version {schema_version}; refusing to reset pending work: {path}"
         )
+
+    # JSON syntax alone is not enough: malformed queue fields must not be
+    # normalized to empty lists by the caller and then persisted over pending
+    # work. Missing fields remain compatible with earlier schema-v1 snapshots.
+    expected_fields: dict[str, type] = {
+        "manifest_targets": list,
+        "master_records": dict,
+        "pending_master_records": list,
+        "recent_master_changes": list,
+        "pending_master_translation_records": list,
+        "pending_targets": list,
+    }
+    for field, expected_type in expected_fields.items():
+        if field not in raw:
+            continue
+        value = raw[field]
+        if not isinstance(value, expected_type):
+            raise RuntimeError(
+                f"Delta state field {field!r} must be {expected_type.__name__}; "
+                f"refusing to reset pending work: {path}"
+            )
+        if expected_type is list and any(not isinstance(item, Mapping) for item in value):
+            raise RuntimeError(
+                f"Delta state field {field!r} contains a non-object entry; "
+                f"refusing to reset pending work: {path}"
+            )
     return raw
 
 
