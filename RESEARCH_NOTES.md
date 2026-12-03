@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — Reverse-Engineering Research Notes
 
-**Purpose:** Preserve research outcomes and uncertainty so a new AI agent does not repeat earlier work or turn an unverified lead into a product claim.  
+**Purpose:** Preserve research outcomes and uncertainty so a new AI agent does not repeat earlier work or turn an unverified lead into a product claim.
 
 > This file is a research notebook, not an implementation specification. Re-check current TruthVersion manifests and source files before acting on historical observations.
 
@@ -77,7 +77,7 @@ There is no manifest-wide remote search that opens every CDN bundle and searches
 - DB schema relationship: establishes a relation between DB rows, not necessarily between that DB row and a CDN bundle.
 - Combined evidence must retain exact manifest/path/hash identity and still must not overclaim semantic ownership.
 
-See `LEDGER.md` Sections 6, 8, and 9.
+See [Unity pipeline — Content-aware Unity inspection and extraction](docs/ledger/UNITY_PIPELINE.md#content-aware-unity-inspection-and-extraction) and [Inventory and evidence](docs/ledger/INVENTORY_AND_EVIDENCE.md#unity-inventory-schema-and-provenance).
 
 ## 5. Supplied Unity sample — low-level container result only
 
@@ -169,7 +169,7 @@ This is a separate implementation gap from CDB decryption. Before using Kyouka t
 
 ### Implementation follow-up — AssetBundle byte integrity (PR #33 merged)
 
-The finding above describes the pre-1.0.16 implementation. The current PR #33 candidate now preserves field 2 as `AssetBundle.content_md5` and field 3 as the CDN pool token in `AssetBundle.hash`. The pool token still constructs the download URL; the full MD5 is streamed and checked with the expected size before the raw file is atomically installed. Normal `DownloadMode.SKIP` rechecks cached bytes against both values; `SKIP_ANY` intentionally remains a speed-first bypass. Sound/movie download behavior is unchanged. This code change closes the AssetBundle transport-integrity gap only: it does not parse or rebuild CDB files, prove a CDB writer, or enable generic asset swapping. See `tests/test_manifest_integrity.py` and `LEDGER.md` Section 22. The final PR head and Windows/Ubuntu CI results must be checked before treating this candidate as merged.
+The finding above describes the pre-1.0.16 implementation. PR #33 (merged in application 1.0.16 at commit `f5a63a206e68dc8c079f92c62931d28405a8ea3c`) preserves field 2 as `AssetBundle.content_md5` and field 3 as the CDN pool token in `AssetBundle.hash`. The pool token still constructs the download URL; the full MD5 is streamed and checked with the expected size before the raw file is atomically installed. Normal `DownloadMode.SKIP` rechecks cached bytes against both values; `SKIP_ANY` intentionally remains a speed-first bypass. Sound/movie download behavior is unchanged. This code change closes the AssetBundle transport-integrity gap only: it does not parse or rebuild CDB files, prove a CDB writer, or enable generic asset swapping. See `tests/test_manifest_integrity.py`, [Download pipeline — Manifest types](docs/ledger/DOWNLOAD_PIPELINE.md#manifest-types), and [Engineering History — PR #33](docs/history/ENGINEERING_HISTORY.md#22-assetbundle-byte-integrity-verification-pr-33-merged).
 
 ### Interpretation
 
