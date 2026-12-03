@@ -567,3 +567,12 @@ No executable Python script in the inspected launch/runtime set was proven dead,
 - Updated `AGENTS.md`, `AI_INDEX.md`, `AI_BOOTSTRAP.md`, and `.github/copilot-instructions.md` for task-scoped routing.
 - Merged to `main` on 2026-12-03 as application version **1.0.43** at `1d21d223ea39c066db82e24f679c86fe7ed6dba5` ([PR #76](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/76)).
 - Exact PR head `311e676ebe28fce037961474876236e8b071947d` passed both `Validate (windows-latest)` and `Validate (ubuntu-latest)` in workflow run [47021825094](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47021825094).
+
+---
+
+## 49. Documentation consistency repair and handoff synchronization (PR #77 merged in application 1.0.44)
+
+- Repaired stale active handoff snapshot, replaced obsolete numeric references to the former monolithic `LEDGER.md` with direct subsystem-document anchors, and corrected malformed migration leftovers in `IMPLEMENTATION_STATUS.md`.
+- Updated the AI task router, research-note links, subsystem ledger descriptions, and archived PR chronology to match the documentation split introduced in PR #76.
+- Synchronized application version, README header, and ledger revision to **1.0.44**.
+- PR [#77](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/77) merged on 2026-12-03 at `be9f183a7b6772d2934f502a9f5876ab63601267`; exact PR head `1e7c9254a97831db4304f7c765fd9758641dcc27` passed Ubuntu and Windows in run [47030183258](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47030183258). Post-merge `main` passed both platforms in run [47032710931](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47032710931).

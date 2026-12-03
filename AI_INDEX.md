@@ -19,6 +19,7 @@
 | What does the current application actually support? | `IMPLEMENTATION_STATUS.md` | Relevant source and tests |
 | How is a module or subsystem implemented? | `LEDGER.md` | One relevant `docs/ledger/*.md` file, then source/tests |
 | What did a sample, DB, CDN, or Unity experiment establish? | `RESEARCH_NOTES.md` | Exact sample identity, data, and cited source |
+| How should current JP Master Data CDB research be resumed? | `docs/research/CDB_10071800_RESEARCH_SYNTHESIS.md` | `ROADMAP.md` Priority 0; obtain and independently reproduce the Qwen Windows `0003` script before implementation |
 | What should be done next? | `ROADMAP.md` | Relevant status and research entries |
 | Why was a behavior introduced or previously fixed? | Search `docs/history/ENGINEERING_HISTORY.md` for the specific PR | Live PR diff and current implementation |
 | How do I launch or use the app? | `README.md` | GUI Quick Guide where needed |
