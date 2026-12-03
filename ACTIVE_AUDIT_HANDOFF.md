@@ -5,14 +5,20 @@
 
 ## Current repository snapshot
 
-- **Main:** `1d21d223ea39c066db82e24f679c86fe7ed6dba5`
-- **Application version:** `1.0.43` (next merged PR increments to `1.0.44` while `main` remains at `1.0.43`)
-- **Latest merged PR:** [#76 — Restructure AI documentation and split technical ledger (1.0.43)](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/76)
-- **Open PRs:** none observed on `main` prior to opening the `1.0.44` consistency-repair PR.
+- **Main:** `be9f183a7b6772d2934f502a9f5876ab63601267`
+- **Application version:** `1.0.44` (next merged PR increments to `1.0.45`)
+- **Latest merged PR:** [#77 — Documentation consistency audit and handoff synchronization (1.0.44)](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/77)
+- **Open PRs:** none observed after PR #77 merged.
 - **Open issues:** none observed at verification time.
-- **Verified CI:** PR #76 exact-head `311e676ebe28fce037961474876236e8b071947d` passed both `Validate (windows-latest)` and `Validate (ubuntu-latest)` in run [47021825094](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47021825094). Previous code-change main commit `b2074c28e3e6b2dd85fb3577def5f00ca523faeb` (PR #75, `1.0.42`) passed Windows and Ubuntu push runs [47014942095](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47014942095) and [47014131761](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47014131761). Re-verify exact-head and post-merge CI on live GitHub before any merge.
+- **Verified CI:** PR #77 exact-head `1e7c9254a97831db4304f7c765fd9758641dcc27` passed Ubuntu and Windows in run [47030183258](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47030183258). Post-merge `main` commit `be9f183a7b6772d2934f502a9f5876ab63601267` passed Ubuntu and Windows in push run [47032710931](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47032710931); repository backup run [47032710999](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47032710999) also succeeded. Recheck live GitHub state before any merge.
 
 This is a short recovery snapshot, not a permanent technical specification. Recheck GitHub before acting because branch, PR, and CI state can change.
+
+## Current research next step
+
+- Reproduce the Qwen1 Windows 10071800 0003 result from its exact clean-room script and input SHA-256 before implementing a production reader. Keep CDB reader status **not implemented** until code is in Kyouka with tests.
+- Treat 0004 and its .sig companion as opaque. Do not begin writer or asset-swap work without a verified format-specific write/signature path and separate runtime acceptance.
+- See `RESEARCH_NOTES.md` Section 12, `docs/research/CDB_10071800_RESEARCH_SYNTHESIS.md`, and `ROADMAP.md` Priority 0.
 
 ## Restart procedure
 
