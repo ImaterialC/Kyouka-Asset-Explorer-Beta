@@ -72,7 +72,7 @@ Qwen1 reports the following exact results for Windows 10071800 a/masterdata_mast
 
 Qwen reports the Windows input size and MD5 match its Windows manifest row. Its decryption implementation is described as a clean-room Python port using V3 preprocessing, derived AES-128-GCM parameters, LZ4 block decompression, and embedded RSA verification.
 
-**Reproducibility gap:** Qwen1 did not include the exact executable Python script as a checked-in or independently rerunnable artifact. Obtain the script, pinned dependency versions, complete command line, intermediate values, and test vectors before treating this as a production conformance baseline. The Qwen report states full-table equality was not completed because of CDN throttling/session resets.
+**Updated reproducibility status (4 Dec 2026):** A runnable, hardened research candidate is now available in [Kyouka-Reference PR #8](https://github.com/ImaterialC/Kyouka-Reference/pull/8), including the Python reader, pinned requirements, synthetic fixtures, and tests. This resolves the earlier missing-candidate-script handoff. It does **not** resolve the real-sample gap: the exact Windows CDB and tally/certificate have not been independently replayed, and Qwen's full-table equality was not completed because of CDN throttling/session resets.
 
 Do not commit proprietary game CDB/SQLite bytes, proprietary DLLs, or game-derived tally material solely to make a test convenient. Keep actual game samples external and identify them by manifest metadata and cryptographic hashes.
 
@@ -125,15 +125,39 @@ Pinned source: [esterTion/unity-texture-toolkit commit 138aa6a9bda38a98dc247942c
 - 0004 and .sig have no established writer/signature protocol.
 - Kyouka has no CDB reader, writer, editor, or asset-swap capability today. External research success is not application implementation.
 
-## 8. Required next verification
+## 8. Hardened research candidate and exact-head validation (4 Dec 2026)
 
-1. Obtain Qwen's exact clean-room Python script, pinned dependency versions, complete invocation, and intermediate values.
-2. Independently reacquire only the Windows 0003 target from a network-capable machine. Verify manifest size, field-2 MD5, and SHA-256; compare the input SHA-256 to Qwen's report.
-3. Reproduce V3 decryption and RSA verification separately. Record signature=verified versus signature=not checked. Confirm a one-bit ciphertext/tag change fails AES-GCM authentication.
-4. Compare the resulting SQLite with the 10071800 SQL exports at table/column/record level. Separate exact full-table equality from row-count or sample-record matches; investigate sqlite_stat1, freelist/page layout, decoy tables, and SQL dump reconstruction.
-5. Download the mutable redive_jp.db mirror from a network-capable environment, record SHA-256 and SQLite metadata, then compare it to Qwen's reported decrypted output. Equal size is not proof of equality.
-6. Keep iOS, Android, and Windows samples separate. Determine whether platform-specific ciphertexts yield logically identical databases.
-7. Investigate 0004 and .sig independently; do not infer Coneshell V4 from the filename.
-8. Do not start production CDB editing/writing or expose Apply/Replace until a verifiable format-specific writer and separate game/runtime acceptance test exist.
+The hardened candidate is tracked separately from Kyouka Beta in [Kyouka-Reference PR #8](https://github.com/ImaterialC/Kyouka-Reference/pull/8).
 
-**Current conclusion:** The Coneshell V3 0003 reader route is supported by pinned source code, a Qwen-reported Windows 10071800 binary experiment, and an independent source-level red-team review. The maintainer has not independently reproduced the binary run. 0004/.sig remain opaque, and writer/game acceptance remain unproven.
+- Exact candidate head: `528bbf3107b657e8790e36c8f819bb2ce73e371c`.
+- Exact-head Windows/Ubuntu CI: [workflow 47189613762](https://github.com/ImaterialC/Kyouka-Reference/actions/runs/47189613762).
+- Ubuntu: 35 passed. Windows: 34 passed and 1 FIFO-only test skipped because `os.mkfifo` is unavailable on Windows. Compile checks and all seven SHA-256 manifest entries passed on both platforms.
+- Four P1 hardening corrections were added:
+  1. Hash the actual staged SQLite output after validation and before promotion; expected-output checks target staged bytes.
+  2. Preflight a conservative workspace estimate before reading input and again before AES/decompression allocations.
+  3. Reject FIFO/non-regular inputs before opening, use no-follow behavior where available, and compare opened-file identity/metadata across the read.
+  4. Require expected size, manifest MD5, and input SHA-256 to match before reporting `complete`; incomplete source identity is `partial`.
+- The candidate includes regression tests for these cases and a Windows/Ubuntu CI workflow. The Windows FIFO skip is a platform capability limitation, not a reader pass.
+
+The pinned-source comparison is still a **static source review**, not a retail binary replay. It found the V3 header and AES-GCM/RSA preprocessing broadly consistent with the pinned LibConeshell implementation. The reviewed candidate keeps the 316-byte header, 16-byte nonce, 8-byte AAD, 16-byte GCM tag, 256-byte embedded RSA signature, and RSA prehash input as separate format fields. The certificate is 472 bytes; the tally is 524 bytes, with only its first 472 bytes used for certificate derivation. These findings do not establish that the candidate reproduces the exact Windows sample.
+
+The candidate's synthetic certificate fixture is generated through a reverse transform in the same implementation. It is not an independent golden vector and cannot close the certificate-verification gate.
+
+## 9. Remaining Phase B gates
+
+Phase B remains **OPEN**. Phase C is **NOT AUTHORIZED**. All of the following remain required:
+
+1. **Independent certificate/PEM golden vector** generated by the pinned C# source or a genuinely independent implementation.
+2. **Independent real Windows sample replay** of TruthVersion `10071800` `0003.cdb` using the actual CDB and 524-byte tally / 472-byte certificate. Verify input size, manifest MD5, input SHA-256, RSA verification, AES-GCM authentication, SQLite `quick_check`, and output SHA-256 separately. Qwen's reported identity remains unverified by the maintainer:
+   - Size: 30,506,739 bytes
+   - MD5: `94cbee8de322e37c14764107de642741`
+   - Input SHA-256: `6d93bf48b4c8ef28bff14045c92fc056f99f786df27d6ae3d39c80f938b2a473`
+   - Output SHA-256: `e953afdb6397498226d1aacc4b8f8e22e09fca8f5661ca3be0250e901c2a2c8d`
+3. **Full SQL export reconciliation:** compare 2,024 hashed SQLite tables against 2,024 hashed SQL exports and six named exports, including schema and row-multiset comparisons that preserve NULLs, SQLite storage classes, and duplicate rows.
+4. **Separate independent review** of the exact final candidate head after evidence and CI are complete.
+
+Do not commit proprietary game CDB/SQLite bytes, proprietary DLLs, or game-derived tally material unless redistribution permission is established. Keep iOS, Android, and Windows sample identities separate. A failed CDN/DNS fetch is an access limitation, not proof that an entry or resource is absent.
+
+No candidate code or dependency has been added to Kyouka Beta. No CDB writer, signer, rebuilder, repacker, game/runtime acceptance, or Apply/Replace path is established. `0004.cdb` and `.sig` remain opaque.
+
+**Current conclusion:** The Coneshell V3 `0003` route has pinned source support and a hardened research-only reader candidate with passing synthetic Windows/Ubuntu CI. The exact Windows 10071800 binary result remains **RESEARCHER-REPORTED** until independently replayed. Phase B remains open, Phase C is not authorized, and Kyouka Beta still has no CDB reader capability.
