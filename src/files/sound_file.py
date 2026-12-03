@@ -110,7 +110,7 @@ class SoundFile(AbstractManifestFile, Extractable):
                     candidate.name.startswith(indexed_prefix)
                     and candidate.name.endswith(".wav")
                     and candidate.name[len(indexed_prefix):len(indexed_prefix) + 1]
-                    in "0123456789"
+                    in tuple("0123456789")
                 )
             }
             outputs.update(
