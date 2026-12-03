@@ -755,6 +755,11 @@ class Dataminer:
                 allowed = set(query.manifest_kinds)
                 if not allowed:
                     continue
+                allowed_manifest_names = {
+                    str(name).strip().casefold()
+                    for name in getattr(query, "manifest_names", ())
+                    if str(name).strip()
+                }
                 query_match_count = 0
 
                 for manifest_index, manifest in enumerate(manifests, start=1):
@@ -765,6 +770,12 @@ class Dataminer:
                         break
                     kind = _metadata_manifest_kind(manifest)
                     if kind not in allowed:
+                        continue
+                    manifest_name = str(getattr(manifest, "name", "") or "").strip()
+                    if (
+                        allowed_manifest_names
+                        and manifest_name.casefold() not in allowed_manifest_names
+                    ):
                         continue
 
                     _emit_stage(
