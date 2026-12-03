@@ -162,6 +162,21 @@ def _inventory_needs_reindex(inventory_contains: bool, text_scan_current: bool) 
 
 _FAILED_TASKS_LOCK = threading.RLock()
 
+_PROCESS_POOL_CANCEL_EVENT: Any | None = None
+
+
+def _initialize_process_pool_cancel_event(cancel_event: Any | None) -> None:
+    """Expose a shared cancellation event to spawned conversion workers."""
+    global _PROCESS_POOL_CANCEL_EVENT
+    _PROCESS_POOL_CANCEL_EVENT = cancel_event
+
+
+def _get_process_pool_cancel_event() -> Any | None:
+    """Return the shared cancellation event installed by the worker initializer."""
+    return _PROCESS_POOL_CANCEL_EVENT
+
+
+
 
 @contextmanager
 def _failed_tasks_process_lock(path: Path) -> Iterator[None]:
@@ -308,10 +323,17 @@ def _inspect_bundle_content_worker(
 
 
 def _convert_target_worker(
-    payload: tuple[str, str, str, RuntimeSettings, str, bool, str]
+    payload: tuple[str, str, str, RuntimeSettings, str, bool, str],
+    *,
+    cancel_event: Any | None = None,
 ) -> dict[str, Any]:
     """Convert one file in an isolated worker; only plain data crosses process boundaries."""
     kind, raw_path, base_dir, settings, file_filter, literal, content_profile = payload
+    active_cancel_event = (
+        cancel_event
+        if cancel_event is not None
+        else _get_process_pool_cancel_event()
+    )
     path = Path(raw_path)
     logs: list[tuple[str, str]] = []
 
@@ -342,13 +364,21 @@ def _convert_target_worker(
                     # UnityPy resources must be released even when extraction fails.
                     bundle.release()
         elif kind == "sound":
-            status = SoundFile.from_local(path).convert(settings=settings, on_log=on_log)
+            status = SoundFile.from_local(path).convert(
+                settings=settings,
+                on_log=on_log,
+                cancel_event=active_cancel_event,
+            )
             if status == "converted":
                 converted += 1
             else:
                 skipped += 1
         elif kind == "movie":
-            status = MovieFile.from_local(path).convert(settings=settings, on_log=on_log)
+            status = MovieFile.from_local(path).convert(
+                settings=settings,
+                on_log=on_log,
+                cancel_event=active_cancel_event,
+            )
             if status == "converted":
                 converted += 1
             else:
@@ -394,7 +424,11 @@ def _iter_worker_results(
             if cancel_event is not None and cancel_event.is_set():
                 break
             try:
-                yield index, worker(payload), None
+                if worker is _convert_target_worker:
+                    result = worker(payload, cancel_event=cancel_event)
+                else:
+                    result = worker(payload)
+                yield index, result, None
             except Exception as exc:
                 yield index, None, exc
         return
@@ -402,13 +436,21 @@ def _iter_worker_results(
     pending: dict[Any, int] = {}
     next_index = 0
     stopped = False
+    process_context = multiprocessing.get_context("spawn")
+    process_cancel_event = (
+        process_context.Event() if cancel_event is not None else None
+    )
     with ProcessPoolExecutor(
         max_workers=worker_count,
-        mp_context=multiprocessing.get_context("spawn"),
+        mp_context=process_context,
+        initializer=_initialize_process_pool_cancel_event,
+        initargs=(process_cancel_event,),
     ) as pool:
         while pending or not stopped:
             if cancel_event is not None and cancel_event.is_set():
                 stopped = True
+                if process_cancel_event is not None:
+                    process_cancel_event.set()
                 for future in tuple(pending):
                     future.cancel()
 
