@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — Implementation Status
 
-**Reviewed baseline snapshot:** application 1.0.68 documentation candidate, stacked on PR #109 head `369448f3908c0d0f415a2861108d61326950436b` (PR #109 is pending merge). Application behavior remains unchanged from main 1.0.66 at `98c323c7b81f5d9ccbddd651c0204ddf8034ae38`; verify live GitHub state before each new change.
+**Reviewed baseline snapshot:** application 1.0.67 · main commit `465e714364d7713602578275c91914da590ea55a` · 2026-12-04 (Asia/Jakarta). This PR proposes the documentation-only 1.0.68 release; application behavior remains unchanged. Verify live GitHub state before each new change.
 
 **Purpose:** concise capability matrix. Verify the cited source and tests before claiming a capability.  
 **Rule:** This file is a concise status index. Verify the cited source and tests before changing or making a stronger claim.
