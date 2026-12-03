@@ -1248,6 +1248,7 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
 
     def test_cancelled_version_detection_keeps_an_existing_cached_version(self) -> None:
         app = object.__new__(KyoukaAssetExplorerApp)
+        app._busy = False
         app._cancel_event = threading.Event()
         app._cancel_event.set()
         app._startup_ready = False
