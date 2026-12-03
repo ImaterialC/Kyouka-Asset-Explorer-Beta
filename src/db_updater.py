@@ -692,7 +692,6 @@ class DatabaseUpdater:
         local_validation = self.validate_database_file(self.db_path)
 
         if not local_validation.valid:
-            adopting_path = self.db_path.with_name(self.db_path.name + ".adopting")
             for candidate in legacy_candidates:
                 _raise_if_cancelled(cancel_event)
                 legacy_path = Path(candidate).expanduser()
