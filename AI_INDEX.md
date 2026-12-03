@@ -19,7 +19,7 @@
 | What does the current application actually support? | `IMPLEMENTATION_STATUS.md` | Relevant source and tests |
 | How is a module or subsystem implemented? | `LEDGER.md` | One relevant `docs/ledger/*.md` file, then source/tests |
 | What did a sample, DB, CDN, or Unity experiment establish? | `RESEARCH_NOTES.md` | Exact sample identity, data, and cited source |
-| How should current JP Master Data CDB research be resumed? | `docs/research/CDB_10071800_RESEARCH_SYNTHESIS.md` | `ROADMAP.md` Priority 0; obtain and independently reproduce the Qwen Windows `0003` script before implementation |
+| How should current JP Master Data CDB research be resumed? | `docs/research/CDB_10071800_RESEARCH_SYNTHESIS.md` and [Qwen2 Code Audit](https://github.com/ImaterialC/Kyouka-Reference/blob/main/Coneshell_V3_Qwen2_Code_Audit.md) | `ROADMAP.md` Priority 0 and [Phase B Issue #100](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues/100); no CDB code/dependency/implementation branch until the revised fail-closed reader, independent source/security review, exact Windows replay, SQL inventory reconciliation, and explicit GPT-6 Phase C approval are complete |
 | What should be done next? | `ROADMAP.md` | Relevant status and research entries |
 | Why was a behavior introduced or previously fixed? | Search `docs/history/ENGINEERING_HISTORY.md` for the specific PR | Live PR diff and current implementation |
 | What did the latest source audit find? | `docs/audits/SOURCE_AUDIT_2026-12-03.md` | Recheck current source and tests before remediation |
@@ -60,6 +60,7 @@
 - The long-term direction is asset-swap-oriented discovery and replacement; XUnityAutoTranslate-style search/replace is secondary.
 - Current Kyouka capabilities center on discovery, download, inspection, indexing, extraction, and correlation. Generic asset replacement/repacking is not implemented.
 - Master DB text, CDN filename candidates, and text inside local Unity bundles are distinct evidence sources.
+- Coneshell V3 research is a read-only CDB-reader investigation; Qwen's real-file result remains researcher-reported until exact Windows input/output identities are independently reproduced.
 - Numeric IDs and filenames create candidates, not proof of semantic ownership.
 - Do not download the full CDN implicitly; preview a bounded target set first.
 - Kyouka and Misora-Editor are separate repositories. Do not transfer capabilities or implementation assumptions between them.
