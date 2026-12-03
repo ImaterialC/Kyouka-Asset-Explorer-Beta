@@ -30,10 +30,14 @@ The hardened candidate is isolated in [Kyouka-Reference PR #8](https://github.co
 
 - Exact candidate head: `528bbf3107b657e8790e36c8f819bb2ce73e371c`.
 - Exact-head CI: [run 47189613762](https://github.com/ImaterialC/Kyouka-Reference/actions/runs/47189613762).
-- Ubuntu: 35 tests passed. Windows: 34 passed, 1 FIFO-only test skipped because `os.mkfifo` is unavailable there. Compile and all seven package SHA-256 checks passed on both platforms.
+- Ubuntu: 35 tests passed. Windows: 34 tests passed, 1 FIFO-only test skipped because `os.mkfifo` is unavailable there. Compile and all seven package SHA-256 checks passed on both platforms.
 - Four P1 hardening fixes: verify staged output bytes before promotion; preflight conservative workspace allocation; reject non-regular/FIFO and changed-identity inputs; require size + manifest MD5 + input SHA-256 before reporting a complete extraction.
 
 These results validate the **synthetic research candidate and its cross-platform test suite only**. They do not independently reproduce a retail Windows CDB or establish a Kyouka feature. PR #8 remains separate from Kyouka Beta.
+
+### Qwen2 source/security audit
+
+The separate [Qwen2 Coneshell V3 code audit](https://github.com/ImaterialC/Kyouka-Reference/blob/main/Coneshell_V3_Qwen2_Code_Audit.md) is the detailed source-level review of the prototype. It identified fail-open expected-hash/RSA outcomes, output written before all validation gates, unbounded LZ4 expansion, a signed-prefix mismatch, incomplete path/overwrite protections, and certificate-to-PEM parity gaps. The research candidate later added several hardening fixes, but those synthetic tests do not close the independent certificate-vector or real Windows binary-replay gates below.
 
 ## Phase B remains OPEN — Phase C is NOT AUTHORIZED
 
@@ -55,6 +59,6 @@ Keep actual game bytes and game-derived tally material external unless redistrib
 1. This root-level status file.
 2. [Full CDB 10071800 research synthesis](docs/research/CDB_10071800_RESEARCH_SYNTHESIS.md).
 3. [Issue #100 acceptance gates](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues/100).
-4. Review [Kyouka-Reference PR #8](https://github.com/ImaterialC/Kyouka-Reference/pull/8) only when examining the isolated candidate implementation. Its existence does not authorize copying it into Kyouka Beta.
+4. Review [Kyouka-Reference PR #8](https://github.com/ImaterialC/Kyouka-Reference/pull/8) and the linked Qwen2 audit only when examining the isolated candidate. Their existence does not authorize copying it into Kyouka Beta.
 
 **Decision:** Continue read-only research and independent reproduction. Do not start Phase C, add CDB reader code/dependencies to Kyouka Beta, or imply writer/repack/runtime support.
