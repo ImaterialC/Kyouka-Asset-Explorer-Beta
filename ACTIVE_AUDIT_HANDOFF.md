@@ -4,15 +4,15 @@ Last verified: 2026-12-03 (Asia/Jakarta)
 Repository: https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta
 Source of truth: current main, source/tests, live PR heads, exact-head Actions, and AGENTS.md. Reports and this file are navigation aids, not implementation proof.
 
-> CURRENT MAIN: bbf1d91e23269e03f0b90e9a2862c8a70a59b72f — application 1.0.38 (PR #71 merged).
-> Latest merged fix: PR #71 — validate CYSP animation counts, malformed varints, and declared animation-table bounds.
-> Current candidate: PR #72 — cross-platform Windows output-path component validation; candidate 1.0.39.
+> CURRENT MAIN: 9ca4209f38c3e69857e351327f4284a9858d3613 — application 1.0.39 (PR #72 merged).
+> Latest merged fix: PR #72 — reject Windows-reserved/invalid output path components while preserving lazy Unity reads.
+> Current candidate: PR #73 — reject truncated positive Story arguments and invoke the existing .raw preservation fallback; candidate 1.0.40.
 
 ## 1. Mandatory restart
 
 1. Read AGENTS.md, then AI_INDEX.md.
 2. Read this handoff and LEDGER.md Section 16.
-3. Read Ledger Sections 7–9 and 33–44 for Master DB network boundaries, inventory, metadata evidence, retry, Delta, audio conversion, GUI queue reliability, translation export safety, and lazy Unity extraction.
+3. Read Ledger Sections 7–9 and 33–45 for Master DB network boundaries, inventory, metadata evidence, retry, Delta, audio conversion, GUI queue reliability, translation export safety, and lazy Unity extraction.
 4. Read relevant IMPLEMENTATION_STATUS.md rows and inspect their source/test pointers.
 5. Re-query live main, PR heads/bases, reviews, and exact-head CI before every merge.
 
@@ -39,39 +39,44 @@ Source of truth: current main, source/tests, live PR heads, exact-head Actions, 
 | #69 | 1.0.36 | Harden translation CSV/TSV export against formula/control-prefix injection | 57db12563d105b95157465bf40fd6e24006f56bb |
 | #70 | 1.0.37 | Defer Unity AssetBundle payload reads until extraction | 68a91168e4f0bd9026093a9fd2d292e07b82544d |
 | #71 | 1.0.38 | Reject CYSP count overflow, malformed varints, and truncated animation-table offsets | bbf1d91e23269e03f0b90e9a2862c8a70a59b72f |
+| #72 | 1.0.39 | Reject Windows-reserved/invalid output path components and validate no-container Unity filenames | 9ca4209f38c3e69857e351327f4284a9858d3613 |
 
-Every merged PR, including docs-only, increments patch exactly one. Next PR may use 1.0.39 only while main remains 1.0.38. Update src/__init__.py, README version header, and Ledger preamble in the same PR. Recalculate from live main before every merge. Never edit main directly.
+Every merged PR, including docs-only, increments patch exactly one. Next PR may use 1.0.40 only while main remains 1.0.39. Update src/__init__.py, README version header, and Ledger preamble in the same PR. Recalculate from live main before every merge. Never edit main directly.
 
-## 3. Active candidate — PR #72
+## 3. Active candidate — PR #73
 
-Branch: fix/windows-output-path-safety-current-main
-Base: main bbf1d91e23269e03f0b90e9a2862c8a70a59b72f
-Candidate version: 1.0.39.
+Branch: fix/story-parser-truncated-arguments-current-main
+Base: main 9ca4209f38c3e69857e351327f4284a9858d3613
+Candidate version: 1.0.40.
 
-Confirmed portability gap:
-- Output-root containment already rejects traversal, absolute/drive-qualified paths, and symlink escapes, but Windows reserved device names, trailing dot/space, invalid characters, and ADS colon were not rejected.
-- Unity BundleFile objects without container metadata use the internal asset name as the output leaf; that fallback also needs Windows component validation without changing its established parent directory.
+Confirmed parser defect:
+- deserialize_story_raw() treated a positive argument length larger than the remaining input as a normal loop terminator. It could return previously parsed commands as if the Story payload were valid, resulting in apparently successful but incomplete JSON.
+- BundleFile._extract_text() already preserves the original Story bytes in a .raw file when deserialization raises. The silent break prevented this existing recovery path from activating for a positive truncated argument.
 
 Candidate correction:
-- Validate every untrusted output path component against Windows-invalid syntax and reserved device basenames, including extensions and superscript COM/LPT variants.
-- Reject trailing dot/space, controls, Win32-invalid punctuation, and ADS colon.
-- Stop trimming path input before validation, preserving the caller's spelling instead of silently normalizing it.
-- Validate no-container BundleFile filename fallback while retaining PR #70's lazy BundleFile payload reads.
+- Keep length <= 0 terminator semantics unchanged.
+- Raise a contextual ValueError for a positive declared length that exceeds remaining bytes, including command ID, current byte offset, declared length, and remaining bytes.
+- Verify BundleFile extraction now routes the parser error into its existing .raw preservation path.
 
 Regression coverage:
-- Reserved names, trailing dot/space, invalid punctuation/control characters, ADS colon, safe lookalike names, and hidden files.
-- Unity no-container fallback rejects CON and accepts a normal name.
-- Existing traversal/symlink and PR #70 lazy-read path tests remain.
+- Parser-level positive truncated payload raises from both deserialize_story_raw() and deserialize_story().
+- Complete argument followed by a zero-length terminator remains valid.
+- Existing six-byte malformed PRINT fixture now raises.
+- BundleFile integration test verifies original bytes are preserved as .raw and no partial JSON output is written.
+
+Evidence boundary:
+- Synthetic binary fixtures verify malformed-length handling and the current recovery path. No representative real game Story binary was tested.
+- Zero-argument command semantics, all command layouts, speaker/TAG grouping, print concatenation, and parsed output correctness remain unverified against real game Story data.
 
 Validation boundary:
-- Fresh branch fix/windows-output-path-safety-current-main is based on main bbf1d91e23269e03f0b90e9a2862c8a70a59b72f, application 1.0.38.
-- Exact-head Ubuntu/Windows push + pull_request CI must pass after final code/version/docs updates.
-- Manual Windows GUI/CLI acceptance is still required; do not claim real Windows UX acceptance from CI alone.
+- Fresh branch fix/story-parser-truncated-arguments-current-main is based on main 9ca4209f38c3e69857e351327f4284a9858d3613, application 1.0.39.
+- Exact-head Ubuntu/Windows push + pull_request CI must pass after source/tests/docs/version updates.
+- Real Story sample acceptance remains required before claiming full game compatibility.
 ## 4. Open backlog snapshot
 
 | PR / area | Remaining work |
 |---|---|
-| #46 Story parser | Rebase old branch; verify command semantics and zero-argument cases using real Story samples |
+| #46 Story parser | Superseded by fresh-main PR #73; real Story sample/command-semantics acceptance remains required |
 | #47 Image format/config paths | Rebase; compatibility tests for old settings and Windows |
 | #70 Lazy Unity object payload reads | Fresh-main candidate 1.0.37; exact-head CI, profile representative large bundles, manual Windows extraction/corrupt-object acceptance |
 | #56 CYSP parser bounds | Rebase onto current main; real game CYSP extraction and target viewer/runtime validation |
@@ -79,7 +84,7 @@ Validation boundary:
 | Master DB unknown-size maximum | Measure legitimate current Master DB size distributions before choosing an absolute cap; do not pick an arbitrary value |
 | Excel/LibreOffice CSV acceptance | Formula hardening is merged in #69; manual open/save/reopen behavior remains recommended |
 
-Superseded branches: #43 was replaced by merged #67; #49 was replaced by merged #68; #48 was replaced by merged #69; #52 was replaced by merged #66; #50/#51 were replaced by merged #65/#64. Older #42/#54/#53 were closed after #60/#61/#62 merged. Original #55 is stale and is superseded by merged PR #70. Original #56 is stale and is superseded by merged PR #71. Original #57 is based on an obsolete PR #55 branch and is superseded by current-main PR #72.
+Superseded branches: #43 was replaced by merged #67; #49 was replaced by merged #68; #48 was replaced by merged #69; #52 was replaced by merged #66; #50/#51 were replaced by merged #65/#64. Older #42/#54/#53 were closed after #60/#61/#62 merged. Original #55 is stale and is superseded by merged PR #70. Original #56 is stale and is superseded by merged PR #71. Original #57 was based on an obsolete PR #55 branch and is superseded by merged PR #72. Original #46 is based on stale main 1.0.17 and is superseded by current-main PR #73.
 
 ## 5. Current verified fixes in main
 
