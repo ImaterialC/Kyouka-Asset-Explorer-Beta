@@ -9,7 +9,8 @@
 - **Application version:** 1.0.68
 - **Latest merged PR:** [#110 — Surface current CDB Phase B status to AI agents](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/110), merged as `7306c37f990087d761cdc1d26c08eb1842c3c4b3`; release 1.0.68.
 - **PR #110 exact-head CI:** workflow [47198878963](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47198878963) passed on Windows and Ubuntu.
-- **PR #110 post-merge checks:** quality workflow [47200125775](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47200125775) and repository backup workflow [47200125743](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47200125743) were in progress at this handoff snapshot; recheck before claiming completion.
+- **PR #110 post-merge quality CI:** workflow [47200125775](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47200125775) passed Windows and Ubuntu.
+- **PR #110 repository backup:** workflow [47200125743](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47200125743) succeeded.
 - **Latest application-behavior PR:** [#108 — Scope Story ID CDN candidates to the Story manifest](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/108), release 1.0.66.
 - **PR #109 post-merge quality CI:** [workflow 47191743846](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47191743846) passed on Windows and Ubuntu.
 - **Previous documentation release:** [#107](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/107), release 1.0.65.
@@ -40,7 +41,7 @@ Kyouka owns discovery, datamining, raw acquisition, inspection, indexing, parsin
 ## Immediate next steps
 
 1. PR #108 remains merged; its Story CDN candidate lookup is scoped to `storydata2_assetmanifest`.
-2. Candidate PR #111 / branch `fix/story-payload-inventory-1.0.69` adds the same manifest scoping to local Unity ID matches and indexes Japanese-bearing raw Story command arguments from Story TextAssets. Its tests are synthetic; exact real Story-bundle validation is still required.
+2. Candidate PR #111 / branch `fix/story-payload-inventory-1.0.69` adds the same manifest scoping to local Unity ID matches and indexes Japanese-bearing raw Story command arguments from Story TextAssets (schema v6, scanner v2). Its tests are synthetic; exact real Story-bundle validation is still required. Current branch head and push CI must be rechecked before PR merge.
 3. Continue Issue #96 by inspecting an acquired Story raw bundle, confirming its internal TextAsset naming/payload, comparing source strings to Master DB fields, and keeping semantic ownership separate from ID-token evidence.
 4. Keep Issue #100 as the mandatory read-only CDB reader/security reproduction gate. Read [CDB_PHASE_B_STATUS.md](CDB_PHASE_B_STATUS.md) and the linked full synthesis; do not add CDB integration before all independent Phase B gates pass.
 5. Keep outputs downstream-ready through raw paths, optional parsed/converted derivatives, stable identifiers, and provenance reports. Do not add CAT, Story editing, asset swap, or game deployment to Kyouka.
