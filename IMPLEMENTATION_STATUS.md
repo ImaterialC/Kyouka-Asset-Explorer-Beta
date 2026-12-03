@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — Implementation Status
 
-**Reviewed application baseline:** 1.0.76 · verified code commit `eec4103506d1eb38b22f844449c2f0ff37017156` · 2026-12-04 (Asia/Jakarta). PR #119 is merged and documentation-only; this baseline update does not change application behavior or version.
+**Reviewed application baseline:** 1.0.76 · verified code commit `eec4103506d1eb38b22f844449c2f0ff37017156` · 2026-12-04 (Asia/Jakarta). PR #119 is merged and documentation-only. PR #120 proposes a documentation-only patch release to 1.0.77; no runtime behavior changes are included.
 
 **Purpose:** concise capability matrix. Verify the cited source and tests before claiming a capability.  
 **Rule:** This file is a concise status index. Verify the cited source and tests before changing or making a stronger claim.

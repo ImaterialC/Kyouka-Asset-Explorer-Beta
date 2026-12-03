@@ -3,7 +3,7 @@
 **Last source verification:** 2026-12-04 (Asia/Jakarta)  
 **Repository:** https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta  
 **Verified code baseline:** application **1.0.76**, commit `eec4103506d1eb38b22f844449c2f0ff37017156`  
-**Note:** this handoff/roadmap refresh is documentation-only. It does not change the application version or runtime behavior. Re-check the live branch head before relying on this snapshot.
+**Proposed PR #120:** documentation-only patch release to application version **1.0.77**; code behavior remains at the 1.0.76 baseline. Re-check exact-head CI and live main before merge.
 
 ## Current repository state
 
