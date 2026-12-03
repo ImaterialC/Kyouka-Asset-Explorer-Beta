@@ -4,15 +4,15 @@
 
 **src/asset_inventory.py** owns a separate SQLite database at `.kyouka_asset_inventory.sqlite3` under the selected output directory. It is distinct from `master.db` and the small JSON content-profile cache.
 
-Current schema version: 5. Current Unity text scanner version: 1.
+Current schema version: 6. Current Unity text scanner version: 2. Schema v6 adds per-object parser identity, parse status, and bounded parse-error metadata; scanner v2 forces previously indexed bundles to be inspected again so binary Story TextAssets are indexed.
 
 Ordinary Unity bundle extraction and inspection are bounded by an application-level ceiling of 100,000 serialized objects per bundle. The metadata-inspection path is additionally limited to 100,000 extracted Japanese text fields, 64 MiB cumulative raw TextAsset payload bytes before JSON decoding, and 64 MiB cumulative extracted Japanese UTF-8 text. Inspection concurrency is capped at two workers. When any limit is exceeded, the bundle scan fails as a whole; no partial content summary/object inventory is committed, and the raw bundle is retained. For content-profile indexing, each worker's object records are written to the SQLite inventory as soon as the result arrives, then released; only the small content summary is retained across bundles. These are application collection limits, not an RSS limit on UnityPy's internal load/decompression/TypeTree allocations.
 
-Legacy v1/v3 → v4 object/text migration reads `unity_objects` and `unity_object_texts` through separate `fetchmany()` cursors with a maximum batch size of 512 rows. It preserves `ORDER BY bundle_id, object_id` for stable per-bundle `object_index` assignment and `ORDER BY text_id` for text identity. Both copies and the final table swap remain inside one `BEGIN IMMEDIATE` transaction; any copy error rolls back temporary object/text tables. The v5 provenance migration then renames the old `bundles.content_hash` column to `pool_token` (the value stored there was `AssetBundle.hash`, the CDN pool URL token), and adds digest/local-file integrity columns without dropping existing bundle/object/text rows. A failed later object migration can be retried: the v5 bundle migration is idempotent while `PRAGMA user_version` remains old until the full initialization succeeds.
+Legacy v1/v3 → v4 object/text migration reads `unity_objects` and `unity_object_texts` through separate `fetchmany()` cursors with a maximum batch size of 512 rows. It preserves `ORDER BY bundle_id, object_id` for stable per-bundle `object_index` assignment and `ORDER BY text_id` for text identity. Both copies and the final table swap remain inside one `BEGIN IMMEDIATE` transaction; any copy error rolls back temporary object/text tables. The v5 provenance migration renames the old `bundles.content_hash` column to `pool_token` (the value stored there was `AssetBundle.hash`, the CDN pool URL token), and adds digest/local-file integrity columns. The v6 migration adds `content_parser`, `content_parse_status`, and `content_parse_error` to `unity_objects`, preserving all existing object/text rows. For pre-v4 inventories, the added parser columns are copied through the transactional object-table rebuild. `PRAGMA user_version` advances only after the complete initialization succeeds.
 
 Logical tables:
 - **bundles** — TruthVersion, manifest name, original CDN-relative path and filename, `pool_token` (CDN URL token; not a content digest), `manifest_content_md5` (manifest field-2 byte digest, when present), `expected_size`, actual local byte count, `local_md5`, `local_sha256`, local path, index timestamp, text-scan version. Search APIs keep `content_hash` as a compatibility alias for `pool_token`; new code must use the explicit `pool_token` name.
-- **unity_objects** — bundle foreign key, per-bundle `object_index` identity, Unity Path ID metadata, object type/name, container path, name-read error, MonoScript class/namespace/assembly.
+- **unity_objects** — bundle foreign key, per-bundle `object_index` identity, Unity Path ID metadata, object type/name, container path, name-read error, MonoScript class/namespace/assembly, and optional payload parser/status/error provenance.
 - **unity_object_texts** — object foreign key, serialized field path, exact Japanese source string.
 
 Important operations:
@@ -22,10 +22,10 @@ Important operations:
 - `list_bundle_objects` — lists object rows for one exact manifest/path/version.
 - `search_japanese_text` / `iter_japanese_text_entries` — text search and translation-ready streaming export.
 - `find_exact_japanese_texts` — exact string equality, batched text parameters, optional active TruthVersion restriction.
-- `find_object_identifier_matches` — typed DB ID token searches in `object_name`/`container` only.
+- `find_object_identifier_matches` — typed DB ID token searches in `object_name`/`container`, enforcing each query's optional exact `manifest_names` allowlist against local inventory too. Story-ID TextAsset hits additionally include their indexed Japanese source fields and parser outcome.
 - `stats` — bundle/object/Japanese-field counts.
 
-The inventory preserves original manifest-relative path and CDN pool token separately from the manifest MD5 and locally calculated hashes. Same basename at different paths is not one bundle. Schema v4 uses `object_index` as the per-bundle object identity because Path IDs are scoped to SerializedFiles; Path ID remains searchable metadata. Schema v5 adds `manifest_content_md5`, `actual_size`, `local_md5`, and `local_sha256`; it migrates the legacy `content_hash` value to `pool_token` because that legacy value was the CDN URL token. The actual local hashes describe the exact file inspected at index time and are provenance snapshots, not permanent guarantees that the file has not changed since. Re-indexing uses the transactional `index_bundle()` operation to replace object/text rows and update `text_scan_version`. Current manifest MD5 changes make an old index stale; the indexer verifies the local file against the active manifest before replacing stored rows.
+The inventory preserves original manifest-relative path and CDN pool token separately from the manifest MD5 and locally calculated hashes. Same basename at different paths is not one bundle. Schema v4 uses `object_index` as the per-bundle object identity because Path IDs are scoped to SerializedFiles; Path ID remains searchable metadata. Schema v5 adds `manifest_content_md5`, `actual_size`, `local_md5`, and `local_sha256`; schema v6 adds parser identity/status/error fields to `unity_objects`. The legacy `content_hash` value is migrated to `pool_token` because it was the CDN URL token. Scanner version 2 makes older scans stale so selected bundles are re-inspected for Story payload text. The actual local hashes describe the exact file inspected at index time and are provenance snapshots, not permanent guarantees that the file has not changed since. Re-indexing uses transactional `index_bundle()` to replace object/text rows and update `text_scan_version`. Current manifest MD5 changes make an old index stale; the indexer verifies the local file against the active manifest before replacing stored rows.
 
 Do not write raw Unity payloads into this inventory. It is a metadata/text index, not an asset archive.
 
@@ -52,7 +52,7 @@ For the documented skill icon relation, `skill_data.icon_type` produces the `ico
 
 For Story metadata, story_id candidates are scoped to storydata2_assetmanifest, the documented manifest for the storydata_<story_id>.unity3d family. This limits filename discovery to the relevant Story family; it does not prove that the matching bundle contains the selected Story text. The acquired bundle must still be inspected for internal TextAsset/container/object evidence. Character-story requirement_id and its linked Unit/prefab/background/still queries remain separate typed candidates and are not forced into the Story manifest.
 
-The manifest-name allowlist is an additional exact scope, not a semantic-ownership claim. Queries without a manifest-name allowlist preserve their previous manifest search behavior.
+The manifest-name allowlist is an additional exact scope, not a semantic-ownership claim. The local Unity identifier search applies the same allowlist to indexed bundle manifests; queries without a manifest-name allowlist preserve their previous cross-manifest behavior.
 
 A numeric collision is possible: `1209003` may exist in both `story_id` and `skill_id` namespaces. Preserve the originating role. Never reinterpret an ID's role from a matching bundle filename.
 
@@ -81,7 +81,19 @@ The search:
 - does not match a numeric suffix embedded in a longer alphanumeric token (`1209003` must not match `12090030`);
 - retains role, value, matched field/value, Path ID, type, object/container, script metadata, and bundle identity.
 
-A name such as `storydata_1209003` can match DB query role `skill_id=1209003`. The report must preserve `skill_id` as the originating role, not relabel it as `story_id`. Numeric namespaces may collide.
+A name such as `storydata_1209003` can match DB query role `skill_id=1209003` when that query is unscoped; preserve the originating role, not the filename's apparent namespace. Story-ID queries are scoped to `storydata2_assetmanifest` in both CDN candidate discovery and local inventory search. Numeric namespaces may collide.
+
+### Binary Story TextAsset inspection
+
+When a TextAsset is classified as Story data (by its internal object name or the selected Story bundle name), `src/asset_bundle.py` uses the existing `deserialize_story_raw()` parser and extracts Japanese-bearing command arguments into the ordinary text inventory. It deliberately stores raw command argument values rather than display-normalized `deserialize_story()` output, so placeholders and escape sequences remain available for exact source comparison.
+
+Each Story TextAsset records:
+- `content_parser = story_deserializer_raw_v1`;
+- `content_parse_status`: `parsed`, `no_commands`, or `failed`;
+- a bounded `content_parse_error` where applicable;
+- extracted field paths such as `story.commands[0].arguments[1]` and exact Japanese source strings.
+
+Only Story-ID object-identifier matches expose these indexed Story TextAsset fields in the DB↔Unity result. The raw Story bundle bytes are never stored in the inventory or modified by inspection. A failed/no-command parse remains an explicit outcome; it does not erase the object row or raw download. Synthetic tests cover valid and truncated payloads, but real-bundle semantic ownership remains unverified until an acquired Story sample is inspected.
 
 ### Evidence levels
 
