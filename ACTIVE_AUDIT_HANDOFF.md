@@ -41,7 +41,7 @@ Kyouka owns discovery, datamining, raw acquisition, inspection, indexing, parsin
 ## Immediate next steps
 
 1. PR #108 remains merged; its Story CDN candidate lookup is scoped to `storydata2_assetmanifest`.
-2. Candidate PR #111 / branch `fix/story-payload-inventory-1.0.69` adds the same manifest scoping to local Unity ID matches and indexes Japanese-bearing raw Story command arguments from Story TextAssets (schema v6, scanner v2). Its tests are synthetic; exact real Story-bundle validation is still required. Current branch head and push CI must be rechecked before PR merge.
+2. Candidate PR #112 / branch `fix/story-payload-inventory-1.0.69` adds the same manifest scoping to local Unity ID matches and indexes Japanese-bearing raw Story command arguments from Story TextAssets (schema v6, scanner v2). Its tests are synthetic; exact real Story-bundle validation is still required. Current branch head and push CI must be rechecked before PR merge.
 3. Continue Issue #96 by inspecting an acquired Story raw bundle, confirming its internal TextAsset naming/payload, comparing source strings to Master DB fields, and keeping semantic ownership separate from ID-token evidence.
 4. Keep Issue #100 as the mandatory read-only CDB reader/security reproduction gate. Read [CDB_PHASE_B_STATUS.md](CDB_PHASE_B_STATUS.md) and the linked full synthesis; do not add CDB integration before all independent Phase B gates pass.
 5. Keep outputs downstream-ready through raw paths, optional parsed/converted derivatives, stable identifiers, and provenance reports. Do not add CAT, Story editing, asset swap, or game deployment to Kyouka.
