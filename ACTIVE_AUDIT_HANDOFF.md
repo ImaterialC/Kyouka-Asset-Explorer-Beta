@@ -3,13 +3,13 @@
 **Last source verification:** 2026-12-04 (Asia/Jakarta)  
 **Repository:** https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta  
 **Verified code baseline:** application **1.0.76**, commit `eec4103506d1eb38b22f844449c2f0ff37017156`  
-**Proposed PR #120:** documentation-only patch release to application version **1.0.77**; code behavior remains at the 1.0.76 baseline. Re-check exact-head CI and live main before merge.
+**Proposed PR #120:** narrow Guildhouse source-role explanation fix plus roadmap/status sync; patch release to application version **1.0.77**. CDN acquisition, parser, inventory, and raw-file behavior remain at the 1.0.76 baseline. Re-check exact-head CI and live main before merge.
 
 ## Current repository state
 
 - Default branch: `main`; verified code baseline: `eec4103506d1eb38b22f844449c2f0ff37017156`.
 - PR #119 is merged. It records KDB-02's bounded manifest scan and updates the 1.0.76 documentation/version homes; it contains no application-code change.
-- No open pull requests were present at the time of this audit.
+- No other open pull requests were present on main immediately before PR #120 was created.
 - Main quality workflow [47219395870](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47219395870) passed on the verified main commit.
 - Repository backup workflow [47219396027](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47219396027) succeeded.
 - The connected GitHub account has repository admin/push permissions; work is performed on a branch and proposed through a PR, not by direct edits to `main`.
