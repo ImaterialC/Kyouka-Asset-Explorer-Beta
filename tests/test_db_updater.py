@@ -136,6 +136,7 @@ def _master_db_download_process(
 
         class ActiveResponse:
             def __init__(self) -> None:
+                self.headers = headers
                 self.offset = 0
 
             def __enter__(self):
