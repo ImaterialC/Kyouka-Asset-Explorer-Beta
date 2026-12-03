@@ -626,4 +626,14 @@ No executable Python script in the inspected launch/runtime set was proven dead,
 - Validate `motion_type` and `prefab_id` from the selected Master DB as non-empty ASCII decimal filename identifiers before CYSP input resolution.
 - Resolve each constructed CYSP input and require it to remain beneath the configured CYSP asset directory, rejecting symlink escapes as well as path-component attacks.
 - Add regression coverage for POSIX traversal, Windows separators/drive prefixes, empty identifiers, and a symlink pointing outside the asset directory.
-- PR #86 is based on application version **1.0.50**; candidate patch version is **1.0.51**. Exact-head CI and merge state are pending.
+- PR #86 was based on application version **1.0.50** and released **1.0.51**. Exact-head push run [47120740799](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47120740799) and pull-request run [47120824761](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47120824761) passed on Windows and Ubuntu (404 tests per platform, one skip per platform); all three new CYSP path-safety tests passed on both platforms. PR #86 was squash-merged on 2026-12-03 as `986f9f007c9ab42207e8fac0269cf2abdcf31c29`.
+
+
+---
+
+## 55. Aggregate Story PRINT fragments with a single join (PR #87, candidate 1.0.52)
+
+- Replaced per-command immutable string concatenation in Story PRINT parsing with per-block fragment accumulation and one final `"".join(...)`.
+- Preserved the existing JSON shape, first speaker/name behavior, command order, and BUSTUP block boundaries.
+- Added tests for ordered fragmented text, independent aggregation after BUSTUP, and 10,000 one-character PRINT fragments.
+- PR #87 is based on application version **1.0.51**; candidate patch version is **1.0.52**. Exact-head CI and merge state are pending.
