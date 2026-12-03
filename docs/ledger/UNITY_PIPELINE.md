@@ -4,18 +4,18 @@
 
 ### Unity object inspection
 
-**src/asset_bundle.py** uses UnityPy.load on a local bundle. inspect_bundle_details collects supported serialized object metadata and content summaries. Supported categories include TextAsset, Texture2D, Sprite, MonoBehaviour, and ScriptableObject. The inventory stores metadata and Japanese text fields, not raw object payloads.
+**src/asset_bundle.py** uses UnityPy.load on a local bundle. `inspect_bundle_details` collects supported serialized object metadata and content summaries. Supported categories include TextAsset, Texture2D, Sprite, MonoBehaviour, and ScriptableObject. The inventory stores metadata and Japanese text fields, not raw object payloads.
 
-Bundle profiles are implemented in **src/bundle_content_index.py**. Current source defines selectable profiles for all supported content, text/story, storydata, text assets, image assets, and Spine-related content. Consult BundleContentProfile.choices() and label() for exact current labels. Unknown/unreadable bundles must be handled conservatively; do not classify an unreadable script as empty or as confirmed text-free.
+Bundle profiles are implemented in **src/bundle_content_index.py**. Current source defines selectable profiles for all supported content, text/story, storydata, text assets, image assets, and Spine-related content. Consult `BundleContentProfile.choices()` and `label()` for exact current labels. Unknown/unreadable bundles must be handled conservatively; do not classify an unreadable script as empty or as confirmed text-free.
 
 ### Unity TypeTree and TextAsset parsing
 
 **src/unity_text.py** provides:
-- extract_japanese_text_fields — bounded recursive scan of readable mappings/sequences;
-- decode_text_asset_payload — strict UTF-8 / UTF-8 BOM decode; no speculative encoding guess;
-- extract_text_asset_fields — JSON payload flattening into individual field paths, including escaped Unicode;
-- has_game_specific_typetree — distinguishes custom game TypeTree nodes from a generic MonoBehaviour header;
-- read_monoscript_metadata — reads available script class, namespace, and assembly metadata.
+- `extract_japanese_text_fields` — bounded recursive scan of readable mappings/sequences;
+- `decode_text_asset_payload` — strict UTF-8 / UTF-8 BOM decode; no speculative encoding guess;
+- `extract_text_asset_fields` — JSON payload flattening into individual field paths, including escaped Unicode;
+- `has_game_specific_typetree` — distinguishes custom game TypeTree nodes from a generic MonoBehaviour header;
+- `read_monoscript_metadata` — reads available script class, namespace, and assembly metadata.
 
 Default extraction limits:
 - maximum nesting depth: 12;
@@ -23,30 +23,26 @@ Default extraction limits:
 - maximum extracted fields: 200;
 - maximum text length: 20,000 characters.
 
-A JSON TextAsset is flattened into paths such as m_Data.labels[0].text. A non-JSON UTF-8 TextAsset remains one source field. A TypeTree may be missing or generic; the script object is explicitly kept unparsed instead of being marked as successfully parsed.
+A JSON TextAsset is flattened into paths such as `m_Data.labels[0].text`. A non-JSON UTF-8 TextAsset remains one source field. A TypeTree may be missing or generic; the script object is explicitly kept unparsed instead of being marked as successfully parsed.
 
 ### Spine
 
-Spine support is not equivalent to parsing all Unity scripts. CYSP assets and dependencies are handled by **src/cysp2skel.py** and the Spine workflow in src/dataminer.py/src/gui.py. A .skel builder depends on actual CYSP resources and Master DB Unit/prefab mappings. Do not infer skeleton membership from filename alone.
-
----
+Spine support is not equivalent to parsing all Unity scripts. CYSP assets and dependencies are handled by **src/cysp2skel.py** and the Spine workflow in `src/dataminer.py` and `src/gui.py`. A `.skel` builder depends on actual CYSP resources and Master DB Unit/prefab mappings. Do not infer skeleton membership from filename alone.
 
 ---
 
 ## Story, Spine, glossary, and conversion components
 
-- **src/story_deserializer.py** defines command IDs and decodes the binary story command stream into text-bearing command records. Unsupported/malformed payloads should be handled conservatively; preserve raw data where possible.
-- **src/cysp2skel.py** builds a Spine skeleton buffer/file using CYSP data and Master DB Unit mappings/dependencies.
+- **src/story_deserializer.py** defines command IDs and decodes the binary story command stream into text-bearing command records. Non-positive lengths act as terminators, while positive declared lengths exceeding remaining bytes raise a contextual `ValueError`; `BundleFile._extract_text()` preserves original TextAsset bytes as a `.raw` recovery file rather than emitting partial Story JSON.
+- **src/cysp2skel.py** builds a Spine skeleton buffer/file using CYSP data and Master DB Unit mappings/dependencies. Default-base cache buffers are scoped per `Cysp2Skel` instance; animation counts are bounded to 0–255 without byte-wrapping, malformed/overflowing varints are rejected, and declared animation-table offsets are checked against source file length before seeking.
 - **src/glossary.py** explains Cygames asset prefixes/codenames and decodes common Story ID / Unit ID conventions.
-- **src/files/bundle_file.py** represents supported objects inside a Unity bundle and handles story/TextAsset/image extraction.
-- **src/files/sound_file.py** and **src/files/movie_file.py** wrap raw audio/video targets and optional conversion. AWB vgmstream subsongs must map to distinct WAV outputs; duplicate output destinations are rejected before any rename.
+- **src/files/bundle_file.py** represents supported objects inside a Unity bundle and handles story/TextAsset/image extraction. Payload reads are deferred until extraction (`peek_name()` and container metadata handle naming/path resolution, Skip avoids full reads, unreadable selected objects skip before creating output directories, and image suffixes enforce the canonical `.png`/`.webp`/`.jpg` allowlist).
+- **src/files/sound_file.py** and **src/files/movie_file.py** wrap raw audio/video targets and optional conversion. AWB vgmstream subsongs map to distinct WAV outputs (`name.wav`, `name_1.wav`, ...); duplicate destination mappings fail before any rename, and Skip detects later-numbered partial outputs.
 - Optional converter binaries are external dependencies and must be detected/configured, not assumed to exist.
 
 ---
 
----
-
-## Parser Validation Lab — API and stage specification
+## Parser Validation Lab API and stage specification
 
 ### Purpose and current boundary
 

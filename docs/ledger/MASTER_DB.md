@@ -4,39 +4,36 @@
 
 ### Database lifecycle
 
-**src/db_updater.py** downloads the deobfuscated Master DB from Robo Ninon's published endpoint. Before activation, it validates:
+**src/db_updater.py** downloads the deobfuscated Master DB from the selected provider (`DatabaseUpdater.for_settings` supports Robo Ninon by default or a custom direct HTTPS URL). Before activation, it validates:
 - SQLite 3 file header and minimum plausible file size;
-- PRAGMA quick_check;
+- `PRAGMA quick_check`;
 - minimum expected full-database table count;
-- required columns for unit_data and unit_enemy_data;
-- core metadata table coverage through validate_metadata_connection.
+- required columns for `unit_data` and `unit_enemy_data`;
+- core metadata table coverage through `validate_metadata_connection`.
 
-The updater keeps local metadata/backup information and installs a validated database atomically. It may adopt an existing or bundled versioned database candidate where appropriate. A failed validation must not replace the current working DB.
+The updater keeps local metadata/backup information and installs a validated database atomically. Cached read-only SQLite handles are closed before replacing `master.db` so Windows replacement succeeds cleanly. It may adopt an existing or bundled versioned database candidate where appropriate. A failed validation must not replace the current working DB. When no local Master DB is installed, dependent Metadata controls in the GUI are disabled while CDN, manifest, local conversion, and local Unity inventory functions remain available.
 
 **Network boundary:** Master DB HEAD/GET and each HTTPS redirect hop validate destination A/AAAA addresses and reject non-public, scoped, transition, and supported NAT64 ranges. Connections are pinned to validated addresses while TLS SNI/certificate verification uses the original hostname. HTTP downgrade and URL userinfo are rejected. Environment/system proxies are intentionally refused for this path, and positive declared-size overruns are aborted before excess data is written.
 
-
-
-**src/mdb.py** opens SQLite read-only, serializes connection access with a lock, supports bounded iter_batches(), and closes cursors/connections.
+**src/mdb.py** opens SQLite read-only, serializes connection access with a lock, supports bounded `iter_batches()`, and closes cursors/connections.
 
 ### MetadataCatalog
 
 **src/metadata_catalog.py** is schema-aware. It:
-- lists table names and PRAGMA table_info columns;
+- lists table names and `PRAGMA table_info` columns;
 - audits expected tables/columns;
 - discovers likely comment fields by column names;
 - scans actual text values to discover Japanese-bearing columns, including uncurated fields;
 - caches Japanese field inventory by database object and clears it on DB replacement;
-- searches categories and returns MetadataSearchResult objects with source table, record key, title, preview, full values, and derived annotations;
+- searches categories and returns `MetadataSearchResult` objects with source table, record key, title, preview, full values, and derived annotations;
 - exports Japanese-bearing text records in bounded batches;
-- resolves Unit → skill slot → skill_data → skill_action relations;
-- resolves active level-based replacement rows through unit_skill_data_rf;
+- resolves Unit → skill slot → `skill_data` → `skill_action` relations;
+- resolves active level-based replacement rows through `unit_skill_data_rf`;
 - calculates known action formula patterns while preserving raw values for unsupported action types;
-- builds a live Unit name/ID picker from the current unit_data table;
+- builds a live Unit name/ID picker from the current `unit_data` table;
 - browses records for a selected Unit through known source relationships.
 
-**Category translation corpus export** is implemented by `src/master_db_translation.py`. It streams all Japanese-bearing cells from the selected category's actual tables rather than exporting only the GUI's first 250 search hits. `All Japanese text` remains database-wide; curated categories scan only their own tables. Skill entries preserve explicit `unit_skill_data` slot → `skill_data.skill_id` → `skill_data.action_N/depend_action_N` links, and RF replacement mappings remain explicitly labeled. `enemy_comment_override` context is enriched only when `enemy_comment_override.enemy_id = enemy_parameter.enemy_id` matches exactly; unmatched overrides remain exported and are marked as unmatched. The `Specific Unit (ID)` view is relationship-derived and should be exported from its selected search results, not treated as a table category.
-
+**Category translation corpus export** is implemented by `src/master_db_translation.py`. It streams all Japanese-bearing cells from the selected category's actual tables rather than exporting only the GUI's first 250 search hits. `All Japanese text` remains database-wide; curated categories scan only their own tables. Skill entries preserve explicit `unit_skill_data` slot → `skill_data.skill_id` → `skill_data.action_N`/`depend_action_N` links, and RF replacement mappings remain explicitly labeled. `enemy_comment_override` context is enriched only when `enemy_comment_override.enemy_id = enemy_parameter.enemy_id` matches exactly; unmatched overrides remain exported and are marked as unmatched. The `Specific Unit (ID)` view is relationship-derived and should be exported from its selected search results, not treated as a table category.
 
 ### Important Master DB source tables
 
@@ -61,13 +58,13 @@ Table existence and columns vary by DB release. Introspect schema and only query
 
 ### Story ID namespaces
 
-Current story prefix routing in src/metadata_catalog.py:
+Current story prefix routing in `src/metadata_catalog.py`:
 - 0 — system/other;
 - 1 — character story;
 - 2 — main story;
 - 3 — guild story;
 - 4 — special story;
-- 5 — event story (checks both event_story_detail and seven_story_data);
+- 5 — event story (checks both `event_story_detail` and `seven_story_data`);
 - 6 — Dear/intimacy story;
 - 7 — Luna Tower story;
 - 9 — anniversary/raid story.
@@ -76,21 +73,19 @@ Prefix 5 intentionally checks both legacy and post-seven-year event tables. Do n
 
 ### Unit relationships
 
-The Unit picker is built dynamically from the active Master DB's unit_data table, using available names from unit_name, unit_name_jp, and kana. Each choice displays the name(s) and Unit ID. The uploaded sample DB contained 465 unit_data rows at the time inspected; this is a snapshot observation, not a permanent roster size.
+The Unit picker is built dynamically from the active Master DB's `unit_data` table, using available names from `unit_name`, `unit_name_jp`, and `kana`. Each choice displays the name(s) and Unit ID. The uploaded sample DB contained 465 `unit_data` rows at the time inspected; this is a snapshot observation, not a permanent roster size.
 
 The Specific Unit (ID) category browses known related source rows:
-- unit_data and unit_profile;
-- unit_comments and Guildhouse comment tables;
+- `unit_data` and `unit_profile`;
+- `unit_comments` and Guildhouse comment tables;
 - Unit background rows;
 - selected progression/equipment/role tables when direct Unit ID columns exist;
-- voice_group_chara unit_id_01..unit_id_10 where available;
-- skills through unit_skill_data slot mappings and the existing skill resolver;
-- character story rows through story_detail.requirement_id only for story IDs in the character-story prefix (1);
-- My Page still records reached from those character stories through still.story_id and my_page_flag=1.
+- `voice_group_chara` `unit_id_01`..`unit_id_10` where available;
+- skills through `unit_skill_data` slot mappings and the existing skill resolver;
+- character story rows through `story_detail.requirement_id` only for story IDs in the character-story prefix (1);
+- My Page still records reached from those character stories through `still.story_id` and `my_page_flag=1`.
 
 No static Unit ID catalogue should be introduced. Master DB changes invalidate and rebuild the Unit choices. If an old selected Unit ID is absent in the new DB, do not silently select a different Unit.
-
----
 
 ---
 
@@ -108,8 +103,6 @@ Master DB export and Unity export are independent:
 - Export Indexed Unity Text operates on the local Unity inventory.
 - Cross-reference JSON records observations; it is not a translation merge.
 
----
-
 ### Spreadsheet output formats
 
 The GUI's **Export Category Corpus** action supports three output formats:
@@ -118,8 +111,6 @@ The GUI's **Export Category Corpus** action supports three output formats:
 - **TSV** (UTF-8 with BOM) when tabs are preferable as field separators.
 - **JSON** remains available as the structured interchange format.
 
-CSV/TSV columns retain the stable `entry_id`, source/target language, source table, record key, record title, field path, exact Japanese `source_text`, and blank `translation`. Nested DB relationship context is preserved in `context_json` as compact Unicode JSON rather than discarded or expanded into ambiguous columns. The table writer consumes an iterable and does not materialize the full corpus.
+CSV/TSV columns retain the stable `entry_id`, source/target language, source table, record key, record title, field path, exact Japanese `source_text`, and blank `translation`. Nested DB relationship context is preserved in `context_json` as compact Unicode JSON rather than discarded or expanded into ambiguous columns. The table writer consumes an iterable and does not materialize the full corpus. Scalar CSV/TSV columns neutralize ASCII/full-width formula markers (`=`, `+`, `-`, `@`, `＝`, `＋`, `－`, `＠`) and leading control prefixes with an apostrophe while leaving numeric values, `context_json`, caller dictionaries, and JSON output unchanged.
 
-Regression coverage: `tests/test_translation_export_formats.py` checks CSV/TSV round trips, Japanese text, embedded delimiters/newlines, context preservation, streaming counts, and rejected delimiters. 
-
----
+Regression coverage: `tests/test_translation_export_formats.py` checks CSV/TSV round trips, formula/control hardening, Japanese text, embedded delimiters/newlines, context preservation, streaming counts, and rejected delimiters.

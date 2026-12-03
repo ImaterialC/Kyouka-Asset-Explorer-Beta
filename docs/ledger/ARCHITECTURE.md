@@ -27,8 +27,6 @@ The application helps users discover/download selected resources, inspect local 
 
 ---
 
----
-
 ## Application entry points and runtime
 
 ### Launchers
@@ -70,14 +68,16 @@ RuntimeSettings includes:
 
 Settings persist in kyouka_config.json. Legacy config names and older working-directory state files have migration handling. Relative output paths resolve against the application root rather than the launcher's current working directory.
 
+**Configuration sanitization and image-format boundary:** `RuntimeSettings.load()` validates decoded JSON roots and individual field types independently so one malformed field does not discard unrelated valid preferences. `normalize_image_format()` enforces the canonical allowlist (`.png`, `.webp`, `.jpg`) across settings load/save, CLI configuration, GUI Settings, and `BundleFile` output naming; unsupported or traversal-like suffixes are rejected before writing config or output paths.
+
 ### Version concepts
 
 Do not confuse these version values:
 
-- **Application version:** this release line uses 1.0.x. Every accepted merge increments the patch number by exactly one. The live version is recorded in this ledger preamble; TruthVersion is a separate game-content integer.
+- **Application version:** this release line uses 1.0.x. Every accepted merge increments the patch number by exactly one. The live version is authoritative in `src/__init__.py` and synchronized with `README.md` and the `LEDGER.md` revision preamble; TruthVersion is a separate game-content integer.
 - **TruthVersion:** the game's CDN content version, a separate integer used to select the correct manifest set and bundle identity. It may be auto-detected or pinned in settings.
 
-The TruthVersion cache is stored per host in versions.json. The JP finder probes the CDN and has a fallback JSON endpoint. The GUI uses the latest result when no explicit version is pinned. Cache reads accept only a JSON object of positive integer versions; malformed roots/entries are ignored, and updates are lock-protected and atomically replaced.
+The TruthVersion cache is stored per host in versions.json. The JP finder (`src/version_finder.py`) probes the CDN with one `requests.Session` per worker thread (closing every created session after the pool exits) and has a fallback JSON endpoint. The GUI uses the latest result when no explicit version is pinned. Cache reads accept only a JSON object of positive integer versions; malformed roots/entries are ignored, and updates are lock-protected and atomically replaced.
 
 ### Splash lifecycle
 
@@ -91,8 +91,6 @@ Splash artwork convention: assets/Splash_1.jpg, Splash_2.jpg, and so on. assets/
 
 ---
 
----
-
 ## High-level architecture and source map
 
 | Area | Main files | Responsibility |
@@ -100,13 +98,16 @@ Splash artwork convention: assets/Splash_1.jpg, Splash_2.jpg, and so on. assets/
 | Launchers | priconne_asset_extractor.py, kyouka_asset_explorer.py, pae_gui.py | Dispatch GUI/CLI and preserve compatibility. |
 | GUI | src/gui.py | Tkinter tabs, controls, previews, result tables, queues, dialogs, background callbacks. |
 | CLI | src/cli.py | Interactive/non-interactive downloads, previews, presets, manifests, glossary, Spine builder, retries, and the local Parser Validation Lab entry point. |
-| Settings | src/config.py | Host/manifest enums, dependency detection, persistent settings, path migration. |
+| Pipeline orchestration | src/dataminer.py | Coordinate CDN discovery, downloads, retries, extraction, indexing, and metadata cross-checks. |
+| Settings | src/config.py | Host/manifest enums, dependency detection, persistent settings, path migration, image-format allowlist. |
+| Path safety | src/path_safety.py | Output-root containment and cross-platform Windows path-component validation. |
 | TruthVersion | src/version_finder.py | CDN version probing, fallback endpoint, per-host cache. |
 | Database update | src/db_updater.py | Fetch, validate, adopt, and atomically activate Master DB. |
 | SQLite access | src/mdb.py | Read-only SQLite wrapper, thread-safe query access, batched iteration. |
 | Metadata schema/search | src/metadata_catalog.py | Table groups, schema inspection, Japanese field discovery, audit, search, skill resolver, Unit browser. |
 | CDN metadata search | src/metadata_asset_links.py | Typed IDs, DB-derived search plans, manifest scoping, provenance-rich matches. |
 | DB/Unity correlation | src/metadata_unity_links.py | Source Japanese strings, exact text links, typed internal ID evidence, CDN cross-evidence, inspection target validation. |
+| Delta Update | src/delta_update.py | Compare CDN manifest snapshots and curated Master DB rows, persist pending delta state, and export changed DB translation entries. |
 | Manifest abstraction | src/manifests/* | Parse/download asset, sound, and movie manifests. |
 | File abstractions | src/abc/*, src/files/*, src/protocols.py | Common path/download/extract interfaces and typed file containers. |
 | HTTP | src/downloader.py | Requests sessions, retry policy, streaming, atomic replacement, size checks, cancellation. |
@@ -115,11 +116,9 @@ Splash artwork convention: assets/Splash_1.jpg, Splash_2.jpg, and so on. assets/
 | Unity text parsing | src/unity_text.py | Bounded TypeTree recursion, TextAsset decoding, JSON flattening, MonoScript metadata. |
 | Unity index | src/asset_inventory.py | Separate SQLite index for bundle/object/serialized-text provenance. |
 | Content profiles | src/bundle_content_index.py | Bundle content classification and JSON cache. |
-| Presets | src/preset_resolver.py | Resolve target presets against actual live manifest entries. |
+| Presets | src/preset_resolver.py, src/preset_store.py | Resolve target presets against live manifest entries and persist bounded user download/Delta recipes. |
 | Translation | src/translation_export.py, src/master_db_translation.py | Japanese detection, stable entry IDs, provenance/context, category-scoped streaming, and typed DB relationship enrichment. |
 | Story payload | src/story_deserializer.py | Decode binary story command streams. |
 | Spine | src/cysp2skel.py | Build skeleton buffers/files from CYSP data and Master DB mappings. |
 | Glossary | src/glossary.py | Explain CDN prefixes/codenames and decode Unit/Story IDs. |
 | Branding | assets/* | Icon, splash, and creator-support artwork/dialog. |
-
----
