@@ -15,7 +15,7 @@
 
 | Task / question | Read first | Then inspect |
 | :--- | :--- | :--- |
-| What is the user ultimately trying to achieve? | `PROJECT_BRIEF.md` | Relevant research evidence |
+| What is the end-to-end translation/datamining pipeline and each program's role? | `PROJECT_BRIEF.md` | Relevant research evidence and external project README files |
 | What does the current application actually support? | `IMPLEMENTATION_STATUS.md` | Relevant source and tests |
 | How is a module or subsystem implemented? | `LEDGER.md` | One relevant `docs/ledger/*.md` file, then source/tests |
 | What did a sample, DB, CDN, or Unity experiment establish? | `RESEARCH_NOTES.md` | Exact sample identity, data, and cited source |
@@ -57,12 +57,15 @@
 
 ## Non-negotiable project context
 
-- The long-term direction is asset-swap-oriented discovery and replacement; XUnityAutoTranslate-style search/replace is secondary.
-- Current Kyouka capabilities center on discovery, download, inspection, indexing, extraction, and correlation. Generic asset replacement/repacking is not implemented.
-- Master DB text, CDN filename candidates, and text inside local Unity bundles are distinct evidence sources.
-- Numeric IDs and filenames create candidates, not proof of semantic ownership.
+- Kyouka is the datamining stage in a larger translation/asset-swap pipeline. It tracks game/CDN updates, discovers new or changed resources, previews and selectively downloads them, retains raw originals, inspects/indexes data, and provides optional parser/conversion outputs.
+- Text-bearing files remain available as original raw downloads. A parser may additionally emit readable text or JSON where supported. Non-text resources may be converted using supported tools. Parsed/converted files are derivatives and never replace the raw source.
+- Misora-Editor is the separate Story-specific editor. It consumes Story data discovered by Kyouka; it is not a generic editor for all Kyouka downloads. See https://github.com/ImaterialC/Misora-Editor.
+- PriconneRe-TL is the separate downstream translator/runtime project. Its documented stack uses BepInEx and XUnity.AutoTranslator; the user's workflow uses an asset-swap plugin there to deploy prepared assets into the game. See https://github.com/ImaterialC/PriconneRe-TL.
+- CAT/translation automation, Story editing, asset-swap application, and in-game deployment are downstream responsibilities. Kyouka does not perform them. Do not add CAT, edit/repack, Apply/Replace, or game-deployment features to Kyouka as though they were part of its datamining role.
+- For the current Story path, Kyouka datamines storydata bundles; Misora handles subsequent Story editing. Do not attribute Misora's editing/repacking abilities to Kyouka.
+- Master DB text, CDN filename candidates, supporting media, and text inside local Unity bundles are distinct evidence sources. Numeric IDs and filenames create candidates, not proof of semantic ownership.
 - Do not download the full CDN implicitly; preview a bounded target set first.
-- Kyouka and Misora-Editor are separate repositories. Do not transfer capabilities or implementation assumptions between them.
+- Kyouka, Misora-Editor, and PriconneRe-TL are separate repositories with separate responsibilities. Never transfer capabilities between them.
 
 ## Evidence vocabulary
 
