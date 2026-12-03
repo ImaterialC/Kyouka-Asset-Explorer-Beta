@@ -8,6 +8,49 @@ Kyouka is the **datamining stage**, not the translator or asset-swap applicator.
 
 **Do not add CAT, Story editing, generic asset editing/repacking, Apply/Replace, or game deployment to Kyouka.** Kyouka should make downstream work possible through reliable raw files, optional parsed/converted derivatives, provenance, and stable handoff information. A parser/converter failure must never destroy a successful raw download.
 
+## Execution milestones — authoritative order (checkpoint: 2026-12-04)
+
+The sequence below is the current execution order. The thematic research tracks below remain useful references, but they do not override this order. Kyouka's success criterion remains **finding, downloading, verifying, inspecting, and extracting the original CDN source**. A database record or filename match alone never completes a mining task.
+
+| Milestone | Current state | Exit condition |
+| :--- | :--- | :--- |
+| **M0 — Baseline and handoff integrity** | Documentation refresh proposed in the current PR; the prior status/handoff lagged behind main 1.0.76. | Version, merged PRs, exact main baseline, open work, and current CI are accurately reflected in the status/handoff files. |
+| **M1 — Raw-data and state integrity** | **Complete for KDB-01 and KDB-03.** KDB-02 stays conditional. | Delta transactions cannot lose concurrent updates; stale content classification cannot discard an unverified raw bundle; case-sensitive CDN identity is changed only with real collision evidence and migration analysis. |
+| **M2 — Real Story parser acceptance** | **Blocked on exact sample files.** Synthetic tests and independent low-level sample decoding are not integrated application acceptance. | Run the integrated Parser Validation Lab and Unity inventory against the same three exact raw Story files; record hashes, manifest provenance, UnityPy version, SerializedFiles/objects, Path IDs, TextAsset payload lengths, parser outcomes, and bounded DB-text comparisons. |
+| **M3 — Source-aware DB → CDN map** | **In progress — Issue #96.** Existing typed candidates, Story manifest scoping, schema-v6 local inventory, and provenance checks are foundations, not complete source mapping. | Each target family is classified as Master DB text, direct CDN content, supporting asset, candidate only, or unresolved, with exact manifest/resource evidence and no guessed semantic joins. |
+| **M4 — CDB Phase B research gate** | **Open — Issue #100.** No CDB reader is implemented in Beta; research candidate remains isolated in Kyouka-Reference. | Independent certificate vector, exact Windows 0003 replay, separate RSA/GCM/SQLite/hash results, full schema + row-multiset reconciliation, and independent security review. Phase C still requires explicit authorization. |
+| **M5 — Provenance and downstream handoff** | Not started as a separate acceptance milestone. | Emit compact, reproducible source records/reports and exact raw-resource handoff while preserving original bytes. No automatic writes into Misora, PriconneRe-TL, or game deployment paths. |
+| **M6 — Measured UX and performance** | Deferred until the source/evidence model is stable. | Optimize from measured real workloads; no broad UI redesign or search feature may displace unresolved CDN source mining. |
+
+### M1 — Data integrity: completed decisions
+
+- **KDB-01: fixed in merged PR #117 (1.0.74).** Delta state transactions are locked across processes; temporary state files are unique and atomically promoted. Windows-spawn multiprocessing and Windows/Ubuntu CI passed.
+- **KDB-03: fixed in merged PR #118 (1.0.75).** Content-profile cache identity uses manifest field-2 MD5 or a local SHA-256 fallback; the local bundle is integrity-checked around inspection; a newly downloaded raw bundle is retained when classification is stale or uncertain.
+- **KDB-02: conditional.** The inspected 49-manifest / 113,428-row snapshot had no case-insensitive CDN-path collision groups. That negative scan does not justify changing the path identity rule. Wait for an actual pinned collision and analyze persisted-state migration before changing it.
+
+### M2 — Exact Story sample acceptance
+
+The three previously supplied raw samples are:
+- `1001012(1).unity3d` — MD5 `12feafa5793939ebd679dc9d85968964`, SHA-256 `c7b14c38892f811398e4a249661cff827322ff499db819c67a2c55adc031dd3a`.
+- `1209003.unity3d` — MD5 `f6513c0822d16f6c9768f24bf8d64edb`, SHA-256 `fe121177c8bda3f92df9fdec6e07d9c06a325b556c907ee257c65742805589ef`.
+- `storydata_5222005.unity3d` — MD5 `285341cf0691e190527225975a54f44a`, SHA-256 `bd0bea28e191de3d98c8d85d56d0c3e017c2028e8b1a7300fa6e36c86b605569`.
+
+The exact files were not found in the current conversation uploads or Library search. Reattach them before running integrated acceptance. Verify bytes against these hashes; do not use the separately named `1001012.unity3d` file with a different MD5. Do not add the raw files to Git. Preserve the known provenance boundary: the first two match exact rows in the pinned Story manifest snapshot; the 5222005 sample has no matching row in that snapshot and remains unresolved for CDN provenance.
+
+### M3 — Source-map order and evidence rules
+
+1. **Story first:** expand IDs/variants and TruthVersions using `storydata2_assetmanifest`; verify each acquired bundle's internal TextAsset and parser output. Keep filename candidate, object/token observation, text occurrence, and semantic ownership as separate evidence levels.
+2. **Homescreen and Guildhouse:** report the Japanese strings as Master DB text in the inspected snapshot; show `vo_cmn_*` and `vo_room_*` only as supporting audio unless direct text-bearing CDN evidence is found.
+3. **Skill/action:** report `skill_data` / `skill_action` as Master DB text; `icon_skill_*` is a supporting icon relation, never the description source.
+4. **Monster:** keep direct CDN text source unresolved until exact original resource evidence is acquired and inspected. Do not infer a bundle from matching unit/enemy/prefab numbers.
+
+All source claims must preserve DB table/key/field, TruthVersion/platform, manifest/path, pool token, expected size, manifest content MD5, actual local size/MD5/SHA-256, and Unity object/field/Path ID where available. Do not blanket-download the CDN. Do not use SQL exports, spreadsheet exports, or a filename-search result as a substitute for the original resource.
+
+### M4 — CDB stays research-only until Issue #100 closes
+
+The separate Coneshell V3 candidate in Kyouka-Reference is research material, not a Kyouka Beta feature. Complete the independent certificate vector, exact Windows 10071800 `0003.cdb` replay, cryptographic and SQLite checks, complete row-multiset reconciliation, and independent review before proposing Phase C. `0004.cdb` and its detached `.sig` remain opaque. No CDB dependency or parser integration is authorized by this roadmap checkpoint.
+
+
 ## Priority 0 — Verify the current Master Data CDB binary chain
 
 **Current research status:** The target Japanese text exists in the 10071800 SQL exports, with exact source-record matches for Homescreen, Guildhouse, Skill definition/action, and Monster. Qwen1 now reports a successful Windows 10071800 0003.cdb download, Coneshell V3 decryption, SQLite quick_check=ok, and embedded RSA signature verification. An independent GPT red-team review corroborates the source-level reader/authentication analysis but did not execute the current binaries. The project lead independently checked the pinned source and live JP version endpoint but could not download the binary in this runtime. Treat the binary result as **researcher-reported pending a rerunnable script and independent replay**, not as a Kyouka capability. The live public DB mirror index lists a 112,132,096-byte redive_jp.db (30-Nov-2026), equal to Qwen's reported decrypted output length; the mirror bytes have not been hashed or compared. Platform-specific manifest digests reportedly differ at the same TruthVersion. Full details: RESEARCH_NOTES.md Section 12 and docs/research/CDB_10071800_RESEARCH_SYNTHESIS.md.
