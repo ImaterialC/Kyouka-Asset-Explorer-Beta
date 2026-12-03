@@ -235,7 +235,7 @@ def build_metadata_unity_link_rows(
       * unity_object_identifier: a typed DB ID occurs as a complete token in an
         indexed Unity object name or container;
       * identifier_and_object_match: a CDN candidate and an internal object token
-        occur in the same exact manifest/path/hash bundle;
+        occur in the same exact manifest/path/pool-token bundle;
       * combined: a CDN candidate and exact Japanese text match the same bundle.
 
     Neither object-token matches nor the combined label proves semantic ownership.
