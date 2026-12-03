@@ -2399,7 +2399,7 @@ class Dataminer:
         if not scan_targets:
             return
 
-        scan_workers = _conversion_worker_count(settings, len(scan_targets))
+        scan_workers = _bundle_inspection_worker_count(settings, len(scan_targets))
         _emit_stage(
             callbacks,
             f"Indexing {len(scan_targets)} selected metadata bundle(s) "

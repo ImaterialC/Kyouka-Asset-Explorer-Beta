@@ -147,28 +147,54 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
         *,
         auto_download: bool = True,
         on_log: Callable[[str, str], None] | None = None,
+        max_objects: int = MAX_BUNDLE_INSPECTION_OBJECTS,
     ) -> list[BundleFile]:
         unitypy = _get_unitypy()
         if unitypy is None:
             raise RuntimeError(
                 "UnityPy is not installed. Run: python -m pip install -r requirements.txt"
             )
+        max_objects = int(max_objects)
+        if max_objects < 1:
+            raise ValueError("max_objects must be at least 1.")
         if auto_download and self._local_override is None:
             self.download()
         files: list[BundleFile] = []
         env = unitypy.load(str(self.path))
-        supported_bundle_types = {t.value for t in BundleType}
-        for obj in env.objects:
-            if obj.type.name in supported_bundle_types:
-                try:
-                    files.append(BundleFile(self, obj))
-                except Exception as exc:
-                    msg = f"Skipping corrupted object in {self.name}: {exc}"
-                    if on_log is not None:
-                        on_log("warn", msg)
-                    else:
-                        print(f"[WARN] {msg}")
-        del env
+        try:
+            objects = env.objects
+            try:
+                declared_object_count = len(objects)
+            except (TypeError, AttributeError):
+                declared_object_count = None
+            if declared_object_count is not None and declared_object_count > max_objects:
+                raise BundleInspectionLimitError(
+                    f"Bundle {self.name} contains {declared_object_count:,} Unity object(s); "
+                    f"the ordinary extraction limit is {max_objects:,}. "
+                    "Extraction was stopped before creating BundleFile wrappers."
+                )
+
+            inspected_objects = 0
+            supported_bundle_types = {t.value for t in BundleType}
+            for obj in objects:
+                inspected_objects += 1
+                if inspected_objects > max_objects:
+                    raise BundleInspectionLimitError(
+                        f"Bundle {self.name} exceeded the ordinary extraction limit of "
+                        f"{max_objects:,} Unity object(s). Extraction was stopped before "
+                        "creating more BundleFile wrappers."
+                    )
+                if obj.type.name in supported_bundle_types:
+                    try:
+                        files.append(BundleFile(self, obj))
+                    except Exception as exc:
+                        msg = f"Skipping corrupted object in {self.name}: {exc}"
+                        if on_log is not None:
+                            on_log("warn", msg)
+                        else:
+                            print(f"[WARN] {msg}")
+        finally:
+            del env
         return files
 
     def inspect_bundle_details(
@@ -292,6 +318,27 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
                         if isinstance(data, dict)
                         else getattr(data, "m_Script", None)
                     )
+                    if isinstance(raw_payload, str):
+                        if len(raw_payload) > max_japanese_text_bytes:
+                            payload_bytes = max_japanese_text_bytes + 1
+                        else:
+                            payload_bytes = len(
+                                raw_payload.encode("utf-8", errors="replace")
+                            )
+                    elif isinstance(raw_payload, memoryview):
+                        payload_bytes = raw_payload.nbytes
+                    elif isinstance(raw_payload, (bytes, bytearray)):
+                        payload_bytes = len(raw_payload)
+                    else:
+                        payload_bytes = 0
+                    extracted_text_bytes += payload_bytes
+                    if extracted_text_bytes > max_japanese_text_bytes:
+                        limit_mib = max_japanese_text_bytes / (1024 * 1024)
+                        raise BundleInspectionLimitError(
+                            f"Bundle {self.name} exceeded the ordinary raw TextAsset payload "
+                            f"budget of {limit_mib:.1f} MiB. "
+                            "The bundle was not indexed or content-classified."
+                        )
                     japanese_texts = extract_text_asset_fields(raw_payload)
 
                 if object_type in ("MonoBehaviour", "ScriptableObject") and data is not None:
