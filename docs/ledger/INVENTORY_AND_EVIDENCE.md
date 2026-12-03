@@ -48,7 +48,11 @@ Modules:
 - optional exact manifest-name allowlist (`manifest_names`, case-insensitive);
 - explanatory evidence string.
 
-For the documented skill icon relation, `skill_data.icon_type` produces the `icon_skill_<icon_type>` filename query scoped to `icon2_assetmanifest`. This resolves a supporting icon resource only; skill names/descriptions remain Master DB data and must not be reported as Unity bundle text. The manifest-name allowlist is an additional exact scope, not a semantic-ownership claim.
+For the documented skill icon relation, `skill_data.icon_type` produces the `icon_skill_<icon_type>` filename query scoped to `icon2_assetmanifest`. This resolves a supporting icon resource only; skill names/descriptions remain Master DB data and must not be reported as Unity bundle text.
+
+For Story metadata, story_id candidates are scoped to storydata2_assetmanifest, the documented manifest for the storydata_<story_id>.unity3d family. This limits filename discovery to the relevant Story family; it does not prove that the matching bundle contains the selected Story text. The acquired bundle must still be inspected for internal TextAsset/container/object evidence. Character-story requirement_id and its linked Unit/prefab/background/still queries remain separate typed candidates and are not forced into the Story manifest.
+
+The manifest-name allowlist is an additional exact scope, not a semantic-ownership claim. Queries without a manifest-name allowlist preserve their previous manifest search behavior.
 
 A numeric collision is possible: `1209003` may exist in both `story_id` and `skill_id` namespaces. Preserve the originating role. Never reinterpret an ID's role from a matching bundle filename.
 
