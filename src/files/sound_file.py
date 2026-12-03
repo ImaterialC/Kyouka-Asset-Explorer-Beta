@@ -95,12 +95,28 @@ class SoundFile(AbstractManifestFile, Extractable):
         extract_path_2 = extract_dir / (self.path.stem + "_1.wav")
 
         def _candidate_wave_outputs() -> set[Path]:
-            return {
-                *extract_dir.glob(f"{self.path.stem};*.wav"),
-                *extract_dir.glob(f"{self.path.stem}_[0-9]*.wav"),
-                *([extract_path] if extract_path.exists() else []),
-                *([extract_path_2] if extract_path_2.exists() else []),
+            # Do not interpolate the AWB stem into Path.glob(): valid filename
+            # characters such as '[' and ']' have wildcard meaning in patterns.
+            semicolon_prefix = f"{self.path.stem};"
+            indexed_prefix = f"{self.path.stem}_"
+            outputs = {
+                candidate
+                for candidate in extract_dir.iterdir()
+                if (
+                    candidate.name.startswith(semicolon_prefix)
+                    and candidate.name.endswith(".wav")
+                )
+                or (
+                    candidate.name.startswith(indexed_prefix)
+                    and candidate.name.endswith(".wav")
+                    and candidate.name[len(indexed_prefix):len(indexed_prefix) + 1]
+                    in tuple("0123456789")
+                )
             }
+            outputs.update(
+                path for path in (extract_path, extract_path_2) if path.exists()
+            )
+            return outputs
 
         # Any existing subsong output means this AWB has already produced at
         # least one track. Skip the whole conversion unless overwrite is explicit;
@@ -137,12 +153,9 @@ class SoundFile(AbstractManifestFile, Extractable):
             )
 
         matched_files = sorted(
-            {
-                *extract_dir.glob(f"{self.path.stem};*.wav"),
-                *extract_dir.glob(f"{self.path.stem}_[0-9]*.wav"),
-                *([extract_path] if extract_path.is_file() else []),
-                *([extract_path_2] if extract_path_2.is_file() else []),
-            }
+            file
+            for file in _candidate_wave_outputs()
+            if file.is_file()
         )
         matched_files = [
             file for file in matched_files

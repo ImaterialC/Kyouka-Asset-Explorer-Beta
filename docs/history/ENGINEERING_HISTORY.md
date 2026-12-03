@@ -576,3 +576,44 @@ No executable Python script in the inspected launch/runtime set was proven dead,
 - Updated the AI task router, research-note links, subsystem ledger descriptions, and archived PR chronology to match the documentation split introduced in PR #76.
 - Synchronized application version, README header, and ledger revision to **1.0.44**.
 - PR [#77](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/77) merged on 2026-12-03 at `be9f183a7b6772d2934f502a9f5876ab63601267`; exact PR head `1e7c9254a97831db4304f7c765fd9758641dcc27` passed Ubuntu and Windows in run [47030183258](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47030183258). Post-merge `main` passed both platforms in run [47032710931](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47032710931).
+
+---
+
+## 50. P1 Quick Guide construction failure (PR #83, candidate 1.0.47)
+
+- Fixed `_show_help()` passing tuple `pady=(0, 8)` to classic `tk.Label`, which rejects tuple screen distances; label padding is now scalar `pady=0`, with the intended bottom spacing applied by `body_label.pack(..., pady=(0, 8))`.
+- Repaired the headless test scrollbar fake with a compatible `set()` method. The regression test checks all seven heading/body pairs, scalar label padding, packed bottom spacing, footer construction, and Close behavior by invoking its callable and confirming the window is destroyed.
+- Red-before-green: with the fake repaired and production code unchanged, the mock test reached the first body label and failed specifically with `TclError: bad screen distance "0 8"`. After the source correction, both focused tests passed locally on Windows, including the real-Tk dialog test.
+- Application version, README header, and ledger revision are synchronized to **1.0.47**; live `main` remained at **1.0.46** when checked on 2026-12-03. The final PR #83 head passed exact-head push run [47107740685](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47107740685) and pull-request run [47107746236](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47107746236) on Windows and Ubuntu; the Windows real-Tk test passed, while Ubuntu skipped that test because no display was available. PR #83 was squash-merged on 2026-12-03 as `cd41553a779e6797969204e0ae90ad323f9a2b7d`, releasing application version **1.0.47**.
+
+
+---
+
+## 51. CLI exit status reflects conversion failures and cancellation (PR #84, candidate 1.0.48)
+
+- Fixed both non-interactive CLI completion paths (`--manifest` and `--retry-failed`) so process status reflects failed downloads, failed conversions, and cancellation rather than only download failures.
+- Exit contract: complete work returns 0; failed download or conversion returns 1; cancellation returns 130. Cancellation takes precedence when it accompanies another failure.
+- Added focused tests for the shared exit-code decision and both CLI execution paths.
+- PR #84 was based on application version **1.0.47** and released **1.0.48**. Exact-head push workflow run [47118764202](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47118764202) passed on Windows and Ubuntu (399 tests per platform, one skip per platform). PR #84 was squash-merged on 2026-12-03 as `74d521f837f632cf776e84efd42e1d24477e42f6`.
+
+
+
+---
+
+## 52. AWB output matching treats literal filename characters literally (PR #85, candidate 1.0.49)
+
+- Replaced glob patterns built from the raw AWB stem with directory-entry prefix/suffix matching. Square brackets and other glob metacharacters in valid filenames are no longer interpreted as wildcard syntax.
+- Reused the same candidate-output discovery routine before conversion (skip/overwrite checks) and after conversion (subsong discovery/renaming), preventing the two paths from disagreeing.
+- Added regression tests for converting three subsongs from a bracketed AWB basename and skipping when a later indexed WAV already exists.
+- PR #85 was based on application version **1.0.48** and released **1.0.49**. Exact-head push run [47119447944](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47119447944) and pull-request run [47119480174](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47119480174) passed on Windows and Ubuntu (401 tests per platform, one skip per platform); both bracketed-name regression tests passed on both platforms. PR #85 was squash-merged on 2026-12-03 as `5311d9c42d912a082094245b30a107b197a81c37`.
+
+
+---
+
+## 53. Consolidated source audit reports and Help proposal (PR #80, candidate 1.0.50)
+
+- Consolidates the findings-only audit reports previously submitted as PRs #80 and #81, plus the Quick Guide finding / external Help proposal from PR #82. Their original source baselines and evidence classifications remain stated inside each report.
+- Current adjudication recorded in the PR description: KSA-01 was fixed in PR #84, KSA-03 in PR #85, and H-01 in PR #83. Remaining KSA/KSB findings are audit leads, not silently treated as fixed or all dynamically reproduced. P-HELP-01 remains a separate future feature proposal.
+- No application source or tests are changed by this documentation consolidation.
+- This merge candidate increments the patch version from **1.0.49** to **1.0.50** and synchronizes application version, README header, and ledger revision.
+- Exact-head CI and merge state are pending.
