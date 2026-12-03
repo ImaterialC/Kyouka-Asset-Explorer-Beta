@@ -325,7 +325,7 @@ def build_metadata_unity_link_rows(
         identity = _normalise_bundle_identity(
             hit.get("manifest_name"),
             hit.get("raw_path"),
-            hit.get("content_hash"),
+            _bundle_pool_token(hit),
         )
         if not identity[0] or not identity[1]:
             continue
