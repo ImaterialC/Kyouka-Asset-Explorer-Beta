@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import re
 import sqlite3
 from contextlib import contextmanager
@@ -12,7 +13,7 @@ from .translation_export import build_translation_entry, contains_japanese_text
 
 
 INVENTORY_FILENAME = ".kyouka_asset_inventory.sqlite3"
-INVENTORY_SCHEMA_VERSION = 4
+INVENTORY_SCHEMA_VERSION = 5
 UNITY_TEXT_SCAN_VERSION = 1
 LEGACY_MIGRATION_BATCH_SIZE = 512
 
@@ -61,6 +62,53 @@ class AssetInventoryStats:
     japanese_text_count: int = 0
 
 
+def _local_file_integrity(
+    path: Path,
+    *,
+    expected_size: int,
+    manifest_content_md5: str,
+) -> tuple[int, str, str]:
+    """Return actual size, MD5, and SHA-256 for an indexed raw bundle.
+
+    The file is streamed so large bundles are never loaded into memory. Missing
+    local files are allowed for metadata-only fixtures, but a present file must
+    agree with manifest size and digest before its objects are indexed.
+    """
+    expected_md5 = str(manifest_content_md5 or "").strip().casefold()
+    if expected_md5 and re.fullmatch(r"[0-9a-f]{32}", expected_md5) is None:
+        raise ValueError("Manifest content MD5 must be exactly 32 hexadecimal characters.")
+    if not path.is_file():
+        return 0, "", ""
+
+    before = path.stat()
+    md5 = hashlib.md5()
+    sha256 = hashlib.sha256()
+    actual_size = 0
+    with path.open("rb") as stream:
+        while True:
+            chunk = stream.read(1024 * 1024)
+            if not chunk:
+                break
+            actual_size += len(chunk)
+            md5.update(chunk)
+            sha256.update(chunk)
+    after = path.stat()
+    if (
+        actual_size != before.st_size
+        or after.st_size != actual_size
+        or getattr(before, "st_mtime_ns", None) != getattr(after, "st_mtime_ns", None)
+    ):
+        raise RuntimeError("Local bundle changed while its integrity hashes were being calculated.")
+    if expected_size > 0 and actual_size != expected_size:
+        raise ValueError(
+            f"Local bundle size {actual_size} does not match manifest size {expected_size}."
+        )
+    actual_md5 = md5.hexdigest()
+    if expected_md5 and actual_md5 != expected_md5:
+        raise ValueError("Local bundle MD5 does not match the manifest content MD5.")
+    return actual_size, actual_md5, sha256.hexdigest()
+
+
 class AssetInventory:
     """Incremental SQLite index of Unity objects found in local AssetBundles.
 
@@ -107,12 +155,16 @@ class AssetInventory:
                     manifest_name TEXT NOT NULL DEFAULT '',
                     raw_path TEXT NOT NULL,
                     original_name TEXT NOT NULL,
-                    content_hash TEXT NOT NULL DEFAULT '',
+                    pool_token TEXT NOT NULL DEFAULT '',
+                    manifest_content_md5 TEXT NOT NULL DEFAULT '',
                     expected_size INTEGER NOT NULL DEFAULT 0,
+                    actual_size INTEGER NOT NULL DEFAULT 0,
+                    local_md5 TEXT NOT NULL DEFAULT '',
+                    local_sha256 TEXT NOT NULL DEFAULT '',
                     local_path TEXT NOT NULL,
                     indexed_at TEXT NOT NULL,
                     text_scan_version INTEGER NOT NULL DEFAULT 0,
-                    UNIQUE (truth_version, manifest_name, raw_path, content_hash)
+                    UNIQUE (truth_version, manifest_name, raw_path, pool_token)
                 );
 
                 CREATE TABLE IF NOT EXISTS unity_objects (
@@ -157,11 +209,36 @@ class AssetInventory:
                 str(row[1])
                 for row in connection.execute("PRAGMA table_info(bundles)")
             }
+            bundle_migrations: list[tuple[str, str]] = []
+            if "pool_token" not in bundle_columns:
+                if "content_hash" in bundle_columns:
+                    # Older schema stored AssetBundle.hash (the CDN pool token)
+                    # in this misleadingly named field, not manifest MD5.
+                    bundle_migrations.append(("rename_content_hash", ""))
+                else:
+                    bundle_migrations.append(("add", "pool_token TEXT NOT NULL DEFAULT ''"))
+            for column_name, declaration in (
+                ("manifest_content_md5", "TEXT NOT NULL DEFAULT ''"),
+                ("actual_size", "INTEGER NOT NULL DEFAULT 0"),
+                ("local_md5", "TEXT NOT NULL DEFAULT ''"),
+                ("local_sha256", "TEXT NOT NULL DEFAULT ''"),
+            ):
+                if column_name not in bundle_columns:
+                    bundle_migrations.append(("add", f"{column_name} {declaration}"))
             if "text_scan_version" not in bundle_columns:
-                connection.execute(
-                    "ALTER TABLE bundles ADD COLUMN text_scan_version "
-                    "INTEGER NOT NULL DEFAULT 0"
-                )
+                bundle_migrations.append(("add", "text_scan_version INTEGER NOT NULL DEFAULT 0"))
+            if bundle_migrations:
+                connection.execute("BEGIN IMMEDIATE")
+                for operation, declaration in bundle_migrations:
+                    if operation == "rename_content_hash":
+                        connection.execute(
+                            "ALTER TABLE bundles RENAME COLUMN content_hash TO pool_token"
+                        )
+                    else:
+                        connection.execute(
+                            f"ALTER TABLE bundles ADD COLUMN {declaration}"
+                        )
+                connection.commit()
 
             object_columns = {
                 str(row[1])
@@ -412,22 +489,38 @@ class AssetInventory:
         manifest_name: str,
         raw_path: str,
         original_name: str,
-        content_hash: str,
+        pool_token: str | None = None,
         expected_size: int,
         local_path: Path | str,
         objects: Iterable[UnityObjectRecord | dict[str, object]],
+        manifest_content_md5: str = "",
+        content_hash: str | None = None,
     ) -> int:
-        """Atomically replace one bundle's object rows and return object count."""
+        """Atomically index a bundle with separate CDN and local-file provenance.
+
+        pool_token is the CDN URL token (formerly accepted as content_hash).
+        manifest_content_md5 is manifest field 2. Actual local size, MD5, and
+        SHA-256 are measured from the exact file being indexed. The deprecated
+        content_hash keyword remains as a compatibility alias.
+        """
         normalized_raw_path = str(raw_path or "").replace("\\", "/").strip()
         if not normalized_raw_path:
             raise ValueError("A manifest-relative or local bundle path is required.")
 
         normalized_manifest = str(manifest_name or "").strip()
         normalized_name = str(original_name or "").strip() or Path(normalized_raw_path).name
-        normalized_hash = str(content_hash or "").strip().casefold()
-        normalized_local = str(Path(local_path).expanduser().resolve())
+        resolved_pool_token = pool_token if pool_token is not None else content_hash
+        normalized_pool_token = str(resolved_pool_token or "").strip().casefold()
+        normalized_md5 = str(manifest_content_md5 or "").strip().casefold()
+        normalized_local_path = Path(local_path).expanduser().resolve()
+        normalized_local = str(normalized_local_path)
         version = max(0, int(truth_version or 0))
         size = max(0, int(expected_size or 0))
+        actual_size, local_md5, local_sha256 = _local_file_integrity(
+            normalized_local_path,
+            expected_size=size,
+            manifest_content_md5=normalized_md5,
+        )
         timestamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
         records = list(objects)
         rows = [self._record_values(record) for record in records]
@@ -438,14 +531,19 @@ class AssetInventory:
                 """
                 INSERT INTO bundles (
                     truth_version, manifest_name, raw_path, original_name,
-                    content_hash, expected_size, local_path, indexed_at,
+                    pool_token, manifest_content_md5, expected_size, actual_size,
+                    local_md5, local_sha256, local_path, indexed_at,
                     text_scan_version
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT (truth_version, manifest_name, raw_path, content_hash)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (truth_version, manifest_name, raw_path, pool_token)
                 DO UPDATE SET
                     original_name = excluded.original_name,
+                    manifest_content_md5 = excluded.manifest_content_md5,
                     expected_size = excluded.expected_size,
+                    actual_size = excluded.actual_size,
+                    local_md5 = excluded.local_md5,
+                    local_sha256 = excluded.local_sha256,
                     local_path = excluded.local_path,
                     indexed_at = excluded.indexed_at,
                     text_scan_version = excluded.text_scan_version
@@ -455,8 +553,12 @@ class AssetInventory:
                     normalized_manifest,
                     normalized_raw_path,
                     normalized_name,
-                    normalized_hash,
+                    normalized_pool_token,
+                    normalized_md5,
                     size,
+                    actual_size,
+                    local_md5,
+                    local_sha256,
                     normalized_local,
                     timestamp,
                     UNITY_TEXT_SCAN_VERSION,
@@ -468,9 +570,9 @@ class AssetInventory:
                 WHERE truth_version = ?
                   AND manifest_name = ?
                   AND raw_path = ?
-                  AND content_hash = ?
+                  AND pool_token = ?
                 """,
-                (version, normalized_manifest, normalized_raw_path, normalized_hash),
+                (version, normalized_manifest, normalized_raw_path, normalized_pool_token),
             ).fetchone()
             if bundle_row is None:
                 raise RuntimeError("Asset inventory failed to resolve the indexed bundle.")
@@ -529,10 +631,12 @@ class AssetInventory:
         truth_version: int | None,
         manifest_name: str,
         raw_path: str,
-        content_hash: str,
+        pool_token: str | None = None,
         expected_size: int,
+        content_hash: str | None = None,
     ) -> bool:
-        """Check whether this exact CDN bundle identity and size are indexed."""
+        """Check whether this exact CDN bundle identity and expected size are indexed."""
+        resolved_pool_token = pool_token if pool_token is not None else content_hash
         with self._connection() as connection:
             row = connection.execute(
                 """
@@ -540,7 +644,7 @@ class AssetInventory:
                 WHERE truth_version = ?
                   AND manifest_name = ?
                   AND raw_path = ?
-                  AND content_hash = ?
+                  AND pool_token = ?
                   AND expected_size = ?
                 LIMIT 1
                 """,
@@ -548,7 +652,7 @@ class AssetInventory:
                     max(0, int(truth_version or 0)),
                     str(manifest_name or "").strip(),
                     str(raw_path or "").replace("\\", "/").strip(),
-                    str(content_hash or "").strip().casefold(),
+                    str(resolved_pool_token or "").strip().casefold(),
                     max(0, int(expected_size or 0)),
                 ),
             ).fetchone()
@@ -560,10 +664,12 @@ class AssetInventory:
         truth_version: int | None,
         manifest_name: str,
         raw_path: str,
-        content_hash: str,
+        pool_token: str | None = None,
         expected_size: int,
+        content_hash: str | None = None,
     ) -> bool:
-        """Return whether this exact bundle has been inspected by the current text scanner."""
+        """Return whether this exact CDN bundle has the current Unity text scan."""
+        resolved_pool_token = pool_token if pool_token is not None else content_hash
         with self._connection() as connection:
             row = connection.execute(
                 """
@@ -571,7 +677,7 @@ class AssetInventory:
                 WHERE truth_version = ?
                   AND manifest_name = ?
                   AND raw_path = ?
-                  AND content_hash = ?
+                  AND pool_token = ?
                   AND expected_size = ?
                 LIMIT 1
                 """,
@@ -579,7 +685,7 @@ class AssetInventory:
                     max(0, int(truth_version or 0)),
                     str(manifest_name or "").strip(),
                     str(raw_path or "").replace("\\", "/").strip(),
-                    str(content_hash or "").strip().casefold(),
+                    str(resolved_pool_token or "").strip().casefold(),
                     max(0, int(expected_size or 0)),
                 ),
             ).fetchone()
@@ -609,7 +715,7 @@ class AssetInventory:
                 b.manifest_name,
                 b.raw_path,
                 b.original_name,
-                b.content_hash,
+                b.pool_token, b.pool_token AS content_hash, b.manifest_content_md5, b.actual_size, b.local_md5, b.local_sha256,
                 b.expected_size,
                 b.local_path,
                 b.indexed_at,
@@ -664,7 +770,7 @@ class AssetInventory:
         sql = """
             SELECT
                 b.truth_version, b.manifest_name, b.raw_path, b.original_name,
-                b.content_hash, b.expected_size, b.local_path, b.indexed_at,
+                b.pool_token, b.pool_token AS content_hash, b.manifest_content_md5, b.expected_size, b.actual_size, b.local_md5, b.local_sha256, b.local_path, b.indexed_at,
                 o.path_id, o.object_type, o.object_name, o.container, o.name_error,
                 o.script_name, o.script_namespace, o.script_assembly,
                 (
@@ -758,7 +864,7 @@ class AssetInventory:
                         f"truth_version={values['truth_version']}; "
                         f"manifest={values['manifest_name']}; "
                         f"path={values['raw_path']}; "
-                        f"hash={values['content_hash']}; "
+                        f"pool_token={values['pool_token']}; "
                         f"path_id={values['path_id']}; "
                         f"object_type={values['object_type']}"
                     )
@@ -767,7 +873,12 @@ class AssetInventory:
                         "manifest_name": values["manifest_name"],
                         "cdn_path": values["raw_path"],
                         "bundle_name": values["original_name"],
-                        "bundle_hash": values["content_hash"],
+                        "bundle_hash": values["pool_token"],
+                        "pool_token": values["pool_token"],
+                        "manifest_content_md5": values["manifest_content_md5"],
+                        "actual_size": values["actual_size"],
+                        "local_md5": values["local_md5"],
+                        "local_sha256": values["local_sha256"],
                         "bundle_size": values["expected_size"],
                         "local_path": values["local_path"],
                         "path_id": values["path_id"],
@@ -903,7 +1014,7 @@ class AssetInventory:
                             record.get("truth_version"),
                             record.get("manifest_name"),
                             record.get("raw_path"),
-                            record.get("content_hash"),
+                            record.get("pool_token"),
                             record.get("path_id"),
                             record.get("object_type"),
                             field_name,
