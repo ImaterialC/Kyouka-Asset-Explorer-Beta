@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import multiprocessing
 import os
+import sys
 import threading
 import time
 import tempfile
@@ -18,17 +19,37 @@ from src.dataminer import (
     DatamineSummary,
     Dataminer,
     _conversion_worker_count,
+    _get_process_pool_cancel_event,
     _iter_worker_results,
     _failed_record_for_target,
     _failed_record_identity,
 )
 from src.files.movie_file import MovieFile
 from src.files.sound_file import SoundFile
+from src.process_control import ExternalProcessCancelledError, run_external_process
 
 
 def _worker_process_id(payload: int) -> tuple[int, int]:
     time.sleep(0.18)
     return os.getpid(), payload
+
+
+def _worker_run_cancellable_converter(marker_path: str) -> int:
+    cancel_event = _get_process_pool_cancel_event()
+    if cancel_event is None:
+        raise RuntimeError("Process-pool cancellation event was not initialized.")
+    marker_literal = repr(marker_path)
+    script = (
+        "from pathlib import Path; import time; "
+        f"Path({marker_literal}).write_text('started', encoding='utf-8'); "
+        "time.sleep(30)"
+    )
+    run_external_process(
+        [sys.executable, "-c", script],
+        timeout=8,
+        cancel_event=cancel_event,
+    )
+    return 0
 
 
 def _save_failed_queue_records_from_process(
@@ -87,6 +108,60 @@ class DownloadParallelismTests(unittest.TestCase):
         process_ids = {result[0] for _index, result, error in results if error is None}
         self.assertEqual(len(results), 8)
         self.assertGreaterEqual(len(process_ids), 2)
+
+    def test_cancel_stops_already_running_converter_processes_in_pool(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            markers = [root / "converter-1.started", root / "converter-2.started"]
+            cancel_event = threading.Event()
+            captured: dict[str, object] = {}
+
+            def collect_results() -> None:
+                try:
+                    captured["results"] = list(
+                        _iter_worker_results(
+                            _worker_run_cancellable_converter,
+                            [str(path) for path in markers],
+                            max_workers=2,
+                            cancel_event=cancel_event,
+                        )
+                    )
+                except BaseException as exc:
+                    captured["exception"] = exc
+
+            worker_thread = threading.Thread(target=collect_results, daemon=True)
+            started_at = time.monotonic()
+            with (
+                patch.object(Config, "disable_multiprocessing", False),
+                patch("src.dataminer.available_cpu_count", return_value=2),
+            ):
+                worker_thread.start()
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline and not all(path.exists() for path in markers):
+                    time.sleep(0.05)
+                both_converters_started = all(path.exists() for path in markers)
+                cancel_event.set()
+                worker_thread.join(timeout=7)
+
+            elapsed = time.monotonic() - started_at
+            self.assertTrue(both_converters_started, "Both converter subprocesses should have started.")
+            self.assertFalse(worker_thread.is_alive(), "Process-pool workers did not stop after cancellation.")
+            self.assertNotIn("exception", captured)
+            results = captured.get("results")
+            self.assertIsInstance(results, list)
+            assert isinstance(results, list)
+            self.assertEqual(len(results), 2)
+            self.assertTrue(
+                all(
+                    isinstance(error, ExternalProcessCancelledError)
+                    for _index, _result, error in results
+                )
+            )
+            self.assertLess(
+                elapsed,
+                7.0,
+                "Cancellation should not wait for the converter's 8-second timeout.",
+            )
 
     def test_conversion_worker_count_respects_cpu_affinity_and_task_count(self) -> None:
         settings = RuntimeSettings(max_convert_workers=8)
@@ -656,6 +731,34 @@ class ConverterFallbackTests(unittest.TestCase):
                     sound.convert(settings=settings)
             self.assertTrue(raw.is_file())
 
+    def test_successful_movie_conversion_promotes_staged_output(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            raw = root / "intro.usm"
+            raw.write_bytes(b"raw-usm")
+            old_output = root / "intro.mp4"
+            old_output.write_bytes(b"old-mp4")
+            tool = root / "UsmToolkit.exe"
+            tool.write_bytes(b"tool")
+            movie = MovieFile.from_local(raw)
+            settings = RuntimeSettings(enable_convert=True, convert_video=True)
+
+            def fake_converter(cmd, **_kwargs):
+                staging_dir = Path(cmd[-1])
+                (staging_dir / "intro.mp4").write_bytes(b"new-mp4")
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            with (
+                patch.object(settings, "resolve_usmtoolkit_path", return_value=tool),
+                patch("src.files.movie_file.run_external_process", side_effect=fake_converter),
+            ):
+                status = movie.convert(settings=settings, overwrite=True)
+
+            self.assertEqual(status, "converted")
+            self.assertEqual(old_output.read_bytes(), b"new-mp4")
+            self.assertEqual(raw.read_bytes(), b"raw-usm")
+            self.assertFalse(list(root.glob(".intro.convert-*")))
+
     def test_success_exit_without_refreshing_existing_movie_output_is_a_failure(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
@@ -691,9 +794,10 @@ class ConverterFallbackTests(unittest.TestCase):
             settings = RuntimeSettings(enable_convert=True, convert_audio=True)
 
             def fake_vgmstream(*_args, **_kwargs):
-                (root / "voice;1.wav").write_bytes(b"track-one")
-                (root / "voice;2.wav").write_bytes(b"track-two")
-                (root / "voice;3.wav").write_bytes(b"track-three")
+                output_dir = Path(_args[0][-1]).parent
+                (output_dir / "voice;1.wav").write_bytes(b"track-one")
+                (output_dir / "voice;2.wav").write_bytes(b"track-two")
+                (output_dir / "voice;3.wav").write_bytes(b"track-three")
                 return SimpleNamespace(returncode=0, stdout="", stderr="")
 
             with (
@@ -722,8 +826,9 @@ class ConverterFallbackTests(unittest.TestCase):
             settings = RuntimeSettings(enable_convert=True, convert_audio=True)
 
             def fake_vgmstream(*_args, **_kwargs):
-                (root / "voice.wav").write_bytes(b"direct-output")
-                (root / "voice;1.wav").write_bytes(b"subsong-one")
+                output_dir = Path(_args[0][-1]).parent
+                (output_dir / "voice.wav").write_bytes(b"direct-output")
+                (output_dir / "voice;1.wav").write_bytes(b"subsong-one")
                 return SimpleNamespace(returncode=0, stdout="", stderr="")
 
             with (
@@ -733,8 +838,9 @@ class ConverterFallbackTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "refusing to overwrite an AWB subsong"):
                     sound.convert(settings=settings)
 
-            self.assertEqual((root / "voice.wav").read_bytes(), b"direct-output")
-            self.assertEqual((root / "voice;1.wav").read_bytes(), b"subsong-one")
+            self.assertFalse((root / "voice.wav").exists())
+            self.assertFalse((root / "voice;1.wav").exists())
+            self.assertFalse(list(root.glob(".voice.convert-*")))
             self.assertEqual(raw.read_bytes(), b"raw-awb")
 
     def test_audio_skip_detects_existing_later_subsong_output(self) -> None:
@@ -782,6 +888,65 @@ class ConverterFallbackTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "did not refresh any existing WAV"):
                     sound.convert(settings=settings)
             self.assertEqual(stale_output.read_bytes(), b"old-wav")
+
+    def test_cancelled_audio_conversion_discards_staged_partial_wavs(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            raw = root / "voice.awb"
+            raw.write_bytes(b"raw-awb")
+            tool = root / "vgmstream-cli.exe"
+            tool.write_bytes(b"tool")
+            sound = SoundFile.from_local(raw)
+            settings = RuntimeSettings(enable_convert=True, convert_audio=True)
+
+            def cancelled_converter(cmd, **_kwargs):
+                staging_dir = Path(cmd[-1]).parent
+                (staging_dir / "voice;1.wav").write_bytes(b"partial-track")
+                raise ExternalProcessCancelledError("cancelled during vgmstream")
+
+            with (
+                patch.object(settings, "resolve_vgmstream_path", return_value=tool),
+                patch("src.files.sound_file.run_external_process", side_effect=cancelled_converter),
+            ):
+                with self.assertRaises(ExternalProcessCancelledError):
+                    sound.convert(settings=settings, cancel_event=threading.Event())
+
+            self.assertEqual(raw.read_bytes(), b"raw-awb")
+            self.assertFalse((root / "voice.wav").exists())
+            self.assertFalse((root / "voice;1.wav").exists())
+            self.assertFalse(list(root.glob(".voice.convert-*")))
+
+    def test_cancelled_movie_conversion_preserves_existing_mp4_and_discards_staging(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            raw = root / "intro.usm"
+            raw.write_bytes(b"raw-usm")
+            old_output = root / "intro.mp4"
+            old_output.write_bytes(b"previous-good-mp4")
+            tool = root / "UsmToolkit.exe"
+            tool.write_bytes(b"tool")
+            movie = MovieFile.from_local(raw)
+            settings = RuntimeSettings(enable_convert=True, convert_video=True)
+
+            def cancelled_converter(cmd, **_kwargs):
+                staging_dir = Path(cmd[-1])
+                (staging_dir / "intro.mp4").write_bytes(b"partial-mp4")
+                raise ExternalProcessCancelledError("cancelled during UsmToolkit")
+
+            with (
+                patch.object(settings, "resolve_usmtoolkit_path", return_value=tool),
+                patch("src.files.movie_file.run_external_process", side_effect=cancelled_converter),
+            ):
+                with self.assertRaises(ExternalProcessCancelledError):
+                    movie.convert(
+                        settings=settings,
+                        overwrite=True,
+                        cancel_event=threading.Event(),
+                    )
+
+            self.assertEqual(raw.read_bytes(), b"raw-usm")
+            self.assertEqual(old_output.read_bytes(), b"previous-good-mp4")
+            self.assertFalse(list(root.glob(".intro.convert-*")))
 
     def test_asset_bundle_is_released_when_extraction_raises(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
