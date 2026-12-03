@@ -21,6 +21,10 @@ class DownloadCancelledError(RuntimeError):
     """Raised when a download is interrupted by user cancellation."""
 
 
+class DownloadSizeLimitExceeded(OSError):
+    """Raised when an unknown-size media transfer crosses its configured byte ceiling."""
+
+
 class RobustDownloader:
     """
     Resilient HTTP downloader designed to prevent hangs, silent crashes,
@@ -144,7 +148,9 @@ class RobustDownloader:
 
     @staticmethod
     def _is_retryable_error(exc: Exception) -> bool:
-        """Do not retry permanent HTTP client errors; retain transient status retries."""
+        """Do not retry policy-limit or permanent HTTP errors."""
+        if isinstance(exc, DownloadSizeLimitExceeded):
+            return False
         if isinstance(exc, requests.HTTPError):
             response = getattr(exc, "response", None)
             status_code = getattr(response, "status_code", None)
@@ -196,8 +202,24 @@ class RobustDownloader:
         expected_md5: str = "",
         mode: DownloadMode | None = None,
         quiet: bool = False,
+        max_bytes: int | None = None,
     ) -> DownloadStatus:
-        """Download `url` into `dest` safely, returning 'downloaded' or 'skipped'."""
+        """Download `url` into `dest` with optional streaming byte ceiling."""
+        if max_bytes is not None:
+            if isinstance(max_bytes, bool):
+                raise ValueError("max_bytes must be a positive integer.")
+            try:
+                max_bytes = int(max_bytes)
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise ValueError("max_bytes must be a positive integer.") from exc
+            if max_bytes <= 0:
+                raise ValueError("max_bytes must be a positive integer.")
+            if expected_size > max_bytes:
+                raise DownloadSizeLimitExceeded(
+                    f"Manifest size for {dest.name} ({expected_size:,} bytes) exceeds "
+                    f"the configured transfer ceiling ({max_bytes:,} bytes)."
+                )
+
         if self._cancel_event.is_set():
             raise DownloadCancelledError("Download cancelled by user.")
 
@@ -225,6 +247,23 @@ class RobustDownloader:
                 try:
                     with self._get_session().get(url, stream=True, timeout=timeout) as resp:
                         resp.raise_for_status()
+                        if max_bytes is not None:
+                            response_headers = getattr(resp, "headers", None) or {}
+                            raw_content_length = response_headers.get("Content-Length")
+                            if raw_content_length not in (None, ""):
+                                try:
+                                    content_length = int(str(raw_content_length).strip())
+                                except (TypeError, ValueError, OverflowError) as exc:
+                                    raise DownloadSizeLimitExceeded(
+                                        f"Invalid Content-Length for unknown-size media "
+                                        f"{dest.name}: {raw_content_length!r}."
+                                    ) from exc
+                                if content_length < 0 or content_length > max_bytes:
+                                    raise DownloadSizeLimitExceeded(
+                                        f"Unknown-size media {dest.name} declares "
+                                        f"{content_length:,} bytes; configured ceiling is "
+                                        f"{max_bytes:,} bytes."
+                                    )
                         bytes_written = 0
                         digest = hashlib.md5(usedforsecurity=False) if normalized_md5 else None
                         with part_path.open("wb") as f:
@@ -233,6 +272,12 @@ class RobustDownloader:
                                     raise DownloadCancelledError("Download cancelled by user.")
                                 if chunk:
                                     next_size = bytes_written + len(chunk)
+                                    if max_bytes is not None and next_size > max_bytes:
+                                        raise DownloadSizeLimitExceeded(
+                                            f"Unknown-size media {dest.name} exceeded its "
+                                            f"configured ceiling of {max_bytes:,} bytes "
+                                            f"(received at least {next_size:,} bytes)."
+                                        )
                                     if expected_size > 0 and next_size > expected_size:
                                         raise IOError(
                                             f"Download exceeded expected size for {dest.name}: "
