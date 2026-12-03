@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import hashlib
 import ipaddress
 import json
@@ -8,12 +9,14 @@ import re
 import shutil
 import socket
 import sqlite3
+import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from http.client import HTTPSConnection
 from pathlib import Path
-from typing import Callable, Mapping
+from typing import Callable, Iterator, Mapping
 from urllib.parse import quote, unquote, urlsplit
 from urllib.request import (
     HTTPRedirectHandler,
@@ -273,6 +276,84 @@ def _raise_if_cancelled(cancel_event: threading.Event | None) -> None:
         raise DatabaseUpdateCancelledError("Master DB update cancelled.")
 
 
+_MASTER_DB_UPDATE_THREAD_LOCK = threading.RLock()
+
+
+@contextmanager
+def _master_db_update_lock(
+    db_path: Path | str,
+    cancel_event: threading.Event | None = None,
+) -> Iterator[None]:
+    """Serialize one canonical Master DB update across threads and processes."""
+    canonical_path = Path(db_path).expanduser().resolve()
+    lock_path = canonical_path.with_name(f".{canonical_path.name}.update.lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # File locks alone have platform-specific thread semantics. Keep one local
+    # RLock as well, while still using an OS lock for independent app processes.
+    while not _MASTER_DB_UPDATE_THREAD_LOCK.acquire(timeout=0.05):
+        _raise_if_cancelled(cancel_event)
+    try:
+        with lock_path.open("a+b") as lock_file:
+            acquired = False
+            if os.name == "nt":
+                import msvcrt
+
+                while not acquired:
+                    _raise_if_cancelled(cancel_event)
+                    lock_file.seek(0)
+                    try:
+                        msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
+                        acquired = True
+                    except OSError as exc:
+                        if exc.errno not in {errno.EACCES, errno.EAGAIN, errno.EDEADLK}:
+                            raise
+                        time.sleep(0.05)
+            else:
+                import fcntl
+
+                while not acquired:
+                    _raise_if_cancelled(cancel_event)
+                    try:
+                        fcntl.flock(
+                            lock_file.fileno(),
+                            fcntl.LOCK_EX | fcntl.LOCK_NB,
+                        )
+                        acquired = True
+                    except BlockingIOError:
+                        time.sleep(0.05)
+                    except OSError as exc:
+                        if exc.errno not in {errno.EACCES, errno.EAGAIN, errno.EDEADLK}:
+                            raise
+                        time.sleep(0.05)
+            try:
+                _raise_if_cancelled(cancel_event)
+                yield
+            finally:
+                if os.name == "nt":
+                    lock_file.seek(0)
+                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+    finally:
+        _MASTER_DB_UPDATE_THREAD_LOCK.release()
+
+
+def _create_unique_staging_path(destination: Path, *, suffix: str) -> Path:
+    """Create a unique staging file next to its destination for atomic promotion."""
+    descriptor, filename = tempfile.mkstemp(
+        prefix=f".{destination.name}.",
+        suffix=suffix,
+        dir=destination.parent,
+    )
+    try:
+        os.close(descriptor)
+    except Exception:
+        Path(filename).unlink(missing_ok=True)
+        raise
+    return Path(filename)
+
+
 def _enforce_master_db_download_limit(size_bytes: int, *, source: str) -> None:
     """Reject declared Master DB transfer sizes above the application safety ceiling."""
     if size_bytes > MAX_MASTER_DB_DOWNLOAD_BYTES:
@@ -507,7 +588,7 @@ class DatabaseUpdater:
             "adopted_from": str(source_path),
             "adopted_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         }
-        temporary = self.meta_path.with_name(self.meta_path.name + ".tmp")
+        temporary = _create_unique_staging_path(self.meta_path, suffix=".tmp")
         try:
             temporary.write_text(
                 json.dumps(metadata, indent=2, ensure_ascii=False),
@@ -574,6 +655,23 @@ class DatabaseUpdater:
         force: bool = False,
         cancel_event: threading.Event | None = None,
     ) -> Path:
+        """Ensure a current DB exists while serializing every update attempt."""
+        with _master_db_update_lock(self.db_path, cancel_event):
+            return self._ensure_latest_locked(
+                on_log=on_log,
+                legacy_candidates=legacy_candidates,
+                force=force,
+                cancel_event=cancel_event,
+            )
+
+    def _ensure_latest_locked(
+        self,
+        *,
+        on_log: Callable[[str, str], None] | None = None,
+        legacy_candidates: tuple[Path | str, ...] = (),
+        force: bool = False,
+        cancel_event: threading.Event | None = None,
+    ) -> Path:
         """
         Ensure an up-to-date database is available.
 
@@ -586,7 +684,6 @@ class DatabaseUpdater:
         local_validation = self.validate_database_file(self.db_path)
 
         if not local_validation.valid:
-            adopting_path = self.db_path.with_name(self.db_path.name + ".adopting")
             for candidate in legacy_candidates:
                 _raise_if_cancelled(cancel_event)
                 legacy_path = Path(candidate).expanduser()
@@ -596,7 +693,10 @@ class DatabaseUpdater:
                 if not candidate_validation.valid:
                     continue
 
-                adopting_path.unlink(missing_ok=True)
+                adopting_path = _create_unique_staging_path(
+                    self.db_path,
+                    suffix=".adopting",
+                )
                 try:
                     # Stage and validate the copy before replacing a missing or
                     # corrupt canonical DB. A failed copy never damages the active path.
@@ -667,10 +767,25 @@ class DatabaseUpdater:
             "info",
             f"Downloading {self.source_name} master.db ({reason})...",
         )
-        self.download_and_install(remote, on_log=on_log, cancel_event=cancel_event)
+        self._download_and_install_locked(remote, on_log=on_log, cancel_event=cancel_event)
         return self.db_path
 
     def download_and_install(
+        self,
+        remote: RemoteDatabaseInfo | None = None,
+        *,
+        on_log: Callable[[str, str], None] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> Path:
+        """Download and activate a Master DB under the per-database update lock."""
+        with _master_db_update_lock(self.db_path, cancel_event):
+            return self._download_and_install_locked(
+                remote,
+                on_log=on_log,
+                cancel_event=cancel_event,
+            )
+
+    def _download_and_install_locked(
         self,
         remote: RemoteDatabaseInfo | None = None,
         *,
@@ -682,18 +797,17 @@ class DatabaseUpdater:
         _validate_https_endpoint(remote.url, context="Master DB download URL")
         _raise_if_cancelled(cancel_event)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = self.db_path.with_name(self.db_path.name + ".downloading")
-        temporary.unlink(missing_ok=True)
         _enforce_master_db_download_limit(remote.size_bytes, source="remote metadata")
-        digest = hashlib.sha256()
-        downloaded = 0
-        headers: Mapping[str, str] = {}
-
         request = Request(
             remote.url,
             headers={"User-Agent": USER_AGENT},
             method="GET",
         )
+        temporary = _create_unique_staging_path(self.db_path, suffix=".downloading")
+        digest = hashlib.sha256()
+        downloaded = 0
+        headers: Mapping[str, str] = {}
+
         try:
             with _open_https_url(request, timeout=self.timeout) as response:
                 headers = response.headers
@@ -738,13 +852,6 @@ class DatabaseUpdater:
                     f"Downloaded master.db failed validation: {validation.message}"
                 )
 
-            _raise_if_cancelled(cancel_event)
-            # Keep the old, known-good database before atomic activation.
-            if self.db_path.is_file():
-                shutil.copy2(self.db_path, self.backup_path)
-            _raise_if_cancelled(cancel_event)
-            os.replace(temporary, self.db_path)
-
             effective_info = response_info
             if not effective_info.version and remote.version:
                 effective_info = RemoteDatabaseInfo(
@@ -768,13 +875,47 @@ class DatabaseUpdater:
                 "table_count": validation.table_count,
                 "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             }
-            meta_temp = self.meta_path.with_name(self.meta_path.name + ".tmp")
+            meta_temp = _create_unique_staging_path(self.meta_path, suffix=".tmp")
+            previous_database_exists = self.db_path.is_file()
             try:
+                # Complete every fallible metadata write before activating either file.
                 meta_temp.write_text(
                     json.dumps(metadata, indent=2, ensure_ascii=False),
                     encoding="utf-8",
                 )
-                os.replace(meta_temp, self.meta_path)
+                _raise_if_cancelled(cancel_event)
+                if previous_database_exists:
+                    # Keep the old, known-good database as the user's recovery backup.
+                    shutil.copy2(self.db_path, self.backup_path)
+                _raise_if_cancelled(cancel_event)
+                os.replace(temporary, self.db_path)
+                try:
+                    os.replace(meta_temp, self.meta_path)
+                except Exception as metadata_error:
+                    # The sidecar is still the old one because os.replace is atomic.
+                    # Restore the active DB so it continues to match that sidecar.
+                    try:
+                        if previous_database_exists:
+                            rollback_temp = _create_unique_staging_path(
+                                self.db_path,
+                                suffix=".rollback",
+                            )
+                            try:
+                                shutil.copy2(self.backup_path, rollback_temp)
+                                os.replace(rollback_temp, self.db_path)
+                            finally:
+                                rollback_temp.unlink(missing_ok=True)
+                        else:
+                            self.db_path.unlink(missing_ok=True)
+                    except Exception as rollback_error:
+                        raise DatabaseUpdateError(
+                            "Master DB metadata activation failed and restoring the "
+                            f"previous database also failed: {metadata_error}; {rollback_error}"
+                        ) from metadata_error
+                    raise DatabaseUpdateError(
+                        "Master DB metadata activation failed; the previous database "
+                        f"was restored: {metadata_error}"
+                    ) from metadata_error
             finally:
                 meta_temp.unlink(missing_ok=True)
 
