@@ -23,11 +23,11 @@ No production dead-code candidate was proven during this review. No code was rem
 
 ### Affected code
 
-- [sound_file.py, existing-output short circuit](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/blob/main/src/files/sound_file.py#L97-L140)
-- [movie_file.py, existing-output short circuit](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/blob/main/src/files/movie_file.py#L68-L130)
-- [dataminer.py, conversion worker result classification](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/blob/main/src/dataminer.py#L276-L335)
-- [dataminer.py, conversion retry resolution](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/blob/main/src/dataminer.py#L1963-L2004)
-- [dataminer.py, failed-record persistence](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/blob/main/src/dataminer.py#L3069-L3103)
+- [sound_file.py, existing-output short circuit](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/blob/20359c6f6011480fbd0b380a764c10cd72c5f7b5/src/files/sound_file.py#L97-L140)
+- [movie_file.py, existing-output short circuit](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/blob/20359c6f6011480fbd0b380a764c10cd72c5f7b5/src/files/movie_file.py#L68-L130)
+- [dataminer.py, conversion worker result classification](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/blob/20359c6f6011480fbd0b380a764c10cd72c5f7b5/src/dataminer.py#L276-L335)
+- [dataminer.py, conversion retry resolution](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/blob/20359c6f6011480fbd0b380a764c10cd72c5f7b5/src/dataminer.py#L1963-L2004)
+- [dataminer.py, failed-record persistence](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/blob/20359c6f6011480fbd0b380a764c10cd72c5f7b5/src/dataminer.py#L3069-L3103)
 
 ### Evidence
 
@@ -50,7 +50,7 @@ The raw source remains on disk, but an incomplete converted output can be left i
 
 ### Existing test coverage gap
 
-[The converter tests](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/blob/main/tests/test_download_reliability.py#L523-L579) cover missing tools and a successful exit that produces no output. [The later tests](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/blob/main/tests/test_download_reliability.py#L605-L706) cover multi-track output, collisions, existing tracks, and stale-output overwrite detection. They do not cover a converter that writes a partial output and then exits non-zero, followed by a retry that should remain pending.
+[The converter tests](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/blob/20359c6f6011480fbd0b380a764c10cd72c5f7b5/tests/test_download_reliability.py#L523-L579) cover missing tools and a successful exit that produces no output. [The later tests](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/blob/20359c6f6011480fbd0b380a764c10cd72c5f7b5/tests/test_download_reliability.py#L605-L706) cover multi-track output, collisions, existing tracks, and stale-output overwrite detection. They do not cover a converter that writes a partial output and then exits non-zero, followed by a retry that should remain pending.
 
 ### Recommended remediation
 
@@ -65,8 +65,8 @@ The raw source remains on disk, but an incomplete converted output can be left i
 
 ### Affected code
 
-- [db_updater.py, streamed download and size checks](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/blob/main/src/db_updater.py#L660-L720)
-- [IMPLEMENTATION_STATUS.md, Master DB validation status](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/blob/main/IMPLEMENTATION_STATUS.md)
+- [db_updater.py, streamed download and size checks](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/blob/20359c6f6011480fbd0b380a764c10cd72c5f7b5/src/db_updater.py#L660-L720)
+- [IMPLEMENTATION_STATUS.md, Master DB validation status](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/blob/20359c6f6011480fbd0b380a764c10cd72c5f7b5/IMPLEMENTATION_STATUS.md)
 
 ### Evidence
 
@@ -91,8 +91,8 @@ A selected custom HTTPS provider, compromised provider, or malfunctioning endpoi
 
 ### Affected code
 
-- [db_updater.py, database staging path](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/blob/main/src/db_updater.py#L660-L705)
-- [db_updater.py, metadata staging path](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/blob/main/src/db_updater.py#L740-L758)
+- [db_updater.py, database staging path](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/blob/20359c6f6011480fbd0b380a764c10cd72c5f7b5/src/db_updater.py#L660-L705)
+- [db_updater.py, metadata staging path](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/blob/20359c6f6011480fbd0b380a764c10cd72c5f7b5/src/db_updater.py#L740-L758)
 
 ### Evidence
 
