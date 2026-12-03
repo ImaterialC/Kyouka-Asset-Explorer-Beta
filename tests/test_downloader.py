@@ -104,7 +104,7 @@ class RobustDownloaderIsolationAndRetryTests(unittest.TestCase):
                 )
                 self.assertTrue(RobustDownloader._is_retryable_error(error))
 
-        for status_code in (400, 401, 403, 404, 405, 409, 410, 413, 422, 4290):
+        for status_code in (400, 401, 403, 404, 405, 409, 410, 413, 422, 499):
             with self.subTest(status_code=status_code):
                 error = requests.HTTPError(
                     f"HTTP {status_code}",
