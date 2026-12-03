@@ -78,6 +78,10 @@ def _local_file_integrity(
     if expected_md5 and re.fullmatch(r"[0-9a-f]{32}", expected_md5) is None:
         raise ValueError("Manifest content MD5 must be exactly 32 hexadecimal characters.")
     if not path.is_file():
+        if expected_md5:
+            raise FileNotFoundError(
+                "The local bundle is missing; manifest MD5 cannot be verified."
+            )
         return 0, "", ""
 
     before = path.stat()
