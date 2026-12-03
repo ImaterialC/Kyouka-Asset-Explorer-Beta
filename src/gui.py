@@ -7060,7 +7060,8 @@ class KyoukaAssetExplorerApp:
             return ver
 
         def _done(ver: int) -> None:
-            if self._cancel_event.is_set():
+            cancel_event = getattr(self, "_cancel_event", None)
+            if cancel_event is not None and cancel_event.is_set():
                 _err(
                     version_finder.VersionDetectionCancelled(
                         "TruthVersion detection cancelled by user."
