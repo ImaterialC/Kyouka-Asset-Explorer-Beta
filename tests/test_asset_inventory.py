@@ -1174,7 +1174,7 @@ class AssetInventoryTests(unittest.TestCase):
                     raw_path="a/storydata/assetbundle/storydata_1209003.unity3d",
                     content_hash="story-pool-token",
                     expected_size=100,
-                    content_md5="0123456789abcdef0123456789abcdef",
+                    manifest_content_md5="0123456789abcdef0123456789abcdef",
                 )
             )
             with _sqlite_connection(path) as migrated:
