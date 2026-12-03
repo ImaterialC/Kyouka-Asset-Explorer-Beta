@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import sqlite3
 import tempfile
 import unittest
@@ -86,12 +87,14 @@ class DataminerContentPreviewTests(unittest.TestCase):
             "text-hash",
             100,
             base_dir=root,
+            content_md5="1" * 32,
         )
         image_bundle = AssetBundle(
             "a/image_bundle.unity3d",
             "image-hash",
             200,
             base_dir=root,
+            content_md5="2" * 32,
         )
         return text_bundle, image_bundle
 
@@ -102,6 +105,7 @@ class DataminerContentPreviewTests(unittest.TestCase):
                 output_dir=str(root),
                 asset_content_profile=BundleContentProfile.TEXT_AND_STORY.value,
             )
+            text_bundle, image_bundle = self._build_bundles(root)
             index = BundleContentIndex(root / ".kyouka_bundle_index.json")
             index.store(
                 "text-hash",
@@ -109,6 +113,7 @@ class DataminerContentPreviewTests(unittest.TestCase):
                 "a/text_bundle.unity3d",
                 "text_bundle.unity3d",
                 BundleContentSummary(text_assets=1),
+                manifest_content_md5=text_bundle.content_md5,
             )
             index.store(
                 "image-hash",
@@ -116,8 +121,8 @@ class DataminerContentPreviewTests(unittest.TestCase):
                 "a/image_bundle.unity3d",
                 "image_bundle.unity3d",
                 BundleContentSummary(image_assets=12),
+                manifest_content_md5=image_bundle.content_md5,
             )
-            text_bundle, image_bundle = self._build_bundles(root)
             manifest = self._build_manifest(root)
             miner = Dataminer(version=123456, settings=settings)
 
@@ -232,6 +237,121 @@ class DataminerContentPreviewTests(unittest.TestCase):
             self.assertEqual(summary.content_scan_failures, 1)
             self.assertEqual(summary.content_filtered_bundles, 0)
 
+    def test_preview_never_inspects_same_size_local_bytes_with_wrong_manifest_md5(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            settings = RuntimeSettings(
+                output_dir=str(root),
+                asset_content_profile=BundleContentProfile.TEXT_AND_STORY.value,
+            )
+            manifest = self._build_manifest(root)
+            current_bytes = b"new payload"
+            stale_bytes = b"old payload"
+            self.assertEqual(len(current_bytes), len(stale_bytes))
+            bundle = AssetBundle(
+                "a/stale_same_size.unity3d",
+                "same-pool-token",
+                len(current_bytes),
+                base_dir=root,
+                manifest_name=manifest.name,
+                truth_version=123456,
+                content_md5=hashlib.md5(current_bytes).hexdigest(),
+            )
+            bundle.path.parent.mkdir(parents=True, exist_ok=True)
+            bundle.path.write_bytes(stale_bytes)
+            miner = Dataminer(version=123456, settings=settings)
+
+            with (
+                patch("src.dataminer.RobustDownloader", FakeDownloader),
+                patch("src.dataminer.HAS_UNITYPY", True),
+                patch.object(Dataminer, "get_manifests", return_value=[manifest]),
+                patch.object(Manifest, "get_files", return_value=[bundle]),
+                patch.object(
+                    AssetBundle,
+                    "inspect_bundle_details",
+                    side_effect=AssertionError("manifest-MD5 mismatch must block inspection"),
+                ) as inspect,
+            ):
+                preview = miner.preview_targets(
+                    manifest_filter="assetmanifest",
+                    settings=settings,
+                )
+
+            inspect.assert_not_called()
+            self.assertEqual(preview.bundles, [bundle])
+            self.assertEqual(preview.unknown_content_bundles, 1)
+            cached = BundleContentIndex(root / ".kyouka_bundle_index.json")
+            self.assertIsNone(
+                cached.lookup(
+                    bundle.hash,
+                    bundle.size,
+                    bundle.raw_path,
+                    manifest_content_md5=bundle.content_md5,
+                )
+            )
+
+    def test_preview_cache_miss_on_changed_manifest_md5_for_same_path_token_and_size(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            settings = RuntimeSettings(
+                output_dir=str(root),
+                asset_content_profile=BundleContentProfile.TEXT_AND_STORY.value,
+            )
+            manifest = self._build_manifest(root)
+            old_bytes = b"o" * 100
+            current_bytes = b"n" * 100
+            bundle = AssetBundle(
+                "a/revised_bundle.unity3d",
+                "unchanged-pool-token",
+                len(current_bytes),
+                base_dir=root,
+                manifest_name=manifest.name,
+                truth_version=123456,
+                content_md5=hashlib.md5(current_bytes).hexdigest(),
+            )
+            bundle.path.parent.mkdir(parents=True, exist_ok=True)
+            bundle.path.write_bytes(current_bytes)
+            content_index = BundleContentIndex(root / ".kyouka_bundle_index.json")
+            content_index.store(
+                bundle.hash,
+                bundle.size,
+                bundle.raw_path,
+                bundle.name,
+                BundleContentSummary(image_assets=1),
+                manifest_content_md5=hashlib.md5(old_bytes).hexdigest(),
+            )
+            content_index.save()
+            miner = Dataminer(version=123456, settings=settings)
+
+            with (
+                patch("src.dataminer.RobustDownloader", FakeDownloader),
+                patch("src.dataminer.HAS_UNITYPY", True),
+                patch.object(Dataminer, "get_manifests", return_value=[manifest]),
+                patch.object(Manifest, "get_files", return_value=[bundle]),
+                patch.object(
+                    AssetBundle,
+                    "inspect_bundle_details",
+                    return_value=(BundleContentSummary(text_assets=1), []),
+                ) as inspect,
+            ):
+                preview = miner.preview_targets(
+                    manifest_filter="assetmanifest",
+                    settings=settings,
+                )
+
+            inspect.assert_called_once()
+            self.assertEqual(preview.bundles, [bundle])
+            refreshed = BundleContentIndex(root / ".kyouka_bundle_index.json")
+            self.assertEqual(
+                refreshed.lookup(
+                    bundle.hash,
+                    bundle.size,
+                    bundle.raw_path,
+                    manifest_content_md5=bundle.content_md5,
+                ).text_assets,
+                1,
+            )
+
     def test_preview_reindexes_existing_bundle_after_text_scanner_upgrade(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
@@ -247,6 +367,7 @@ class DataminerContentPreviewTests(unittest.TestCase):
                 base_dir=root,
                 manifest_name=manifest.name,
                 truth_version=123456,
+                content_md5=hashlib.md5(b"x" * 100).hexdigest(),
             )
             bundle.path.parent.mkdir(parents=True, exist_ok=True)
             bundle.path.write_bytes(b"x" * bundle.size)
@@ -255,13 +376,14 @@ class DataminerContentPreviewTests(unittest.TestCase):
             # The profile cache is current, so the preview must inspect only
             # because the richer Unity text inventory's scanner version is stale.
             content_index = BundleContentIndex(root / ".kyouka_bundle_index.json")
-            cached_summary = BundleContentSummary(text_assets=1)
+            cached_summary = BundleContentSummary(image_assets=1)
             content_index.store(
                 bundle.hash,
                 bundle.size,
                 bundle.raw_path,
                 bundle.name,
                 cached_summary,
+                manifest_content_md5=bundle.content_md5,
             )
             content_index.save()
 
@@ -282,7 +404,7 @@ class DataminerContentPreviewTests(unittest.TestCase):
                 patch.object(
                     AssetBundle,
                     "inspect_bundle_details",
-                    return_value=(cached_summary, new_objects),
+                    return_value=(BundleContentSummary(text_assets=1), new_objects),
                 ) as inspect,
             ):
                 preview = miner.preview_targets(
@@ -293,12 +415,23 @@ class DataminerContentPreviewTests(unittest.TestCase):
             inspect.assert_called_once()
             self.assertEqual(preview.bundles, [bundle])
             self.assertEqual(preview.asset_inventory_indexed_bundles, 1)
+            refreshed_index = BundleContentIndex(root / ".kyouka_bundle_index.json")
+            self.assertEqual(
+                refreshed_index.lookup(
+                    bundle.hash,
+                    bundle.size,
+                    bundle.raw_path,
+                    manifest_content_md5=bundle.content_md5,
+                ).text_assets,
+                1,
+            )
             self.assertTrue(
                 inventory.has_current_text_scan(
                     truth_version=123456,
                     manifest_name=manifest.name,
                     raw_path=bundle.raw_path,
                     content_hash=bundle.hash,
+                    manifest_content_md5=bundle.content_md5,
                     expected_size=bundle.size,
                 )
             )
@@ -308,7 +441,7 @@ class DataminerContentPreviewTests(unittest.TestCase):
                 ["新しい文章"],
             )
 
-    def test_content_pipeline_reindexes_existing_bundle_after_text_scanner_upgrade(self) -> None:
+    def test_content_pipeline_replaces_stale_nonmatching_cache_and_keeps_new_download(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             settings = RuntimeSettings(
@@ -325,19 +458,21 @@ class DataminerContentPreviewTests(unittest.TestCase):
                 base_dir=root,
                 manifest_name=manifest.name,
                 truth_version=123456,
+                content_md5=hashlib.md5(b"x" * 100).hexdigest(),
             )
             bundle.path.parent.mkdir(parents=True, exist_ok=True)
             bundle.path.write_bytes(b"x" * bundle.size)
             inventory = self._seed_stale_inventory(root, bundle)
 
             content_index = BundleContentIndex(root / ".kyouka_bundle_index.json")
-            cached_summary = BundleContentSummary(text_assets=1)
+            cached_summary = BundleContentSummary(image_assets=1)
             content_index.store(
                 bundle.hash,
                 bundle.size,
                 bundle.raw_path,
                 bundle.name,
                 cached_summary,
+                manifest_content_md5=bundle.content_md5,
             )
             content_index.save()
 
@@ -352,12 +487,17 @@ class DataminerContentPreviewTests(unittest.TestCase):
 
             def fake_worker_results(_worker, jobs, **_kwargs):
                 for index, _job in enumerate(jobs):
-                    yield index, (cached_summary, new_objects), None
+                    yield index, (BundleContentSummary(text_assets=1), new_objects), None
+
+            def fake_download(item, **_kwargs):
+                item.path.parent.mkdir(parents=True, exist_ok=True)
+                item.path.write_bytes(b"x" * item.size)
+                return "downloaded"
 
             miner = Dataminer(version=123456, settings=settings)
             with (
                 patch("src.dataminer.RobustDownloader", FakeDownloader),
-                patch.object(AssetBundle, "download", return_value="skipped"),
+                patch.object(AssetBundle, "download", new=fake_download),
                 patch("src.dataminer._iter_worker_results", side_effect=fake_worker_results),
                 patch.object(Dataminer, "_save_failed_records"),
             ):
@@ -374,12 +514,26 @@ class DataminerContentPreviewTests(unittest.TestCase):
 
             self.assertEqual(summary.asset_inventory_indexed_bundles, 1)
             self.assertEqual(summary.asset_inventory_indexed_objects, 1)
+            self.assertEqual(summary.content_filtered_bundles, 0)
+            self.assertTrue(bundle.path.is_file())
+            self.assertEqual(bundle.path.read_bytes(), b"x" * bundle.size)
+            refreshed_index = BundleContentIndex(root / ".kyouka_bundle_index.json")
+            self.assertEqual(
+                refreshed_index.lookup(
+                    bundle.hash,
+                    bundle.size,
+                    bundle.raw_path,
+                    manifest_content_md5=bundle.content_md5,
+                ).text_assets,
+                1,
+            )
             self.assertTrue(
                 inventory.has_current_text_scan(
                     truth_version=123456,
                     manifest_name=manifest.name,
                     raw_path=bundle.raw_path,
                     content_hash=bundle.hash,
+                    manifest_content_md5=bundle.content_md5,
                     expected_size=bundle.size,
                 )
             )
@@ -388,6 +542,65 @@ class DataminerContentPreviewTests(unittest.TestCase):
                 [row["source_text"] for row in inventory.search_japanese_text("更新後の文章")],
                 ["更新後の文章"],
             )
+
+    def test_content_pipeline_keeps_download_when_local_md5_fails_before_removal(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            settings = RuntimeSettings(
+                output_dir=str(root),
+                asset_content_profile=BundleContentProfile.TEXT_AND_STORY.value,
+                enable_convert=False,
+                max_workers=1,
+            )
+            manifest = self._build_manifest(root)
+            current_bytes = b"current CDN payload"
+            stale_bytes = b"stale local payload"
+            self.assertEqual(len(current_bytes), len(stale_bytes))
+            bundle = AssetBundle(
+                "a/stale_download.unity3d",
+                "stable-pool-token",
+                len(current_bytes),
+                base_dir=root,
+                manifest_name=manifest.name,
+                truth_version=123456,
+                content_md5=hashlib.md5(current_bytes).hexdigest(),
+            )
+            bundle.path.parent.mkdir(parents=True, exist_ok=True)
+            bundle.path.write_bytes(stale_bytes)
+            content_index = BundleContentIndex(root / ".kyouka_bundle_index.json")
+            content_index.store(
+                bundle.hash,
+                bundle.size,
+                bundle.raw_path,
+                bundle.name,
+                BundleContentSummary(image_assets=1),
+                manifest_content_md5=bundle.content_md5,
+            )
+            content_index.save()
+            miner = Dataminer(version=123456, settings=settings)
+
+            with (
+                patch("src.dataminer.RobustDownloader", FakeDownloader),
+                patch.object(AssetBundle, "download", return_value="downloaded"),
+                patch.object(Dataminer, "get_manifests", return_value=[manifest]),
+                patch.object(Manifest, "get_files", return_value=[bundle]),
+                patch.object(Dataminer, "_save_failed_records"),
+            ):
+                summary = miner._run_pipeline(
+                    bundles=[bundle],
+                    sounds=[],
+                    movies=[],
+                    file_filter="",
+                    literal=False,
+                    settings=settings,
+                    workers=1,
+                    content_profile=BundleContentProfile.TEXT_AND_STORY.value,
+                )
+
+            self.assertTrue(bundle.path.is_file())
+            self.assertEqual(bundle.path.read_bytes(), stale_bytes)
+            self.assertEqual(summary.content_filtered_bundles, 0)
+            self.assertGreater(summary.content_scan_failures, 0)
 
     def test_first_use_preview_queues_unknown_bundles_for_one_time_scan(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

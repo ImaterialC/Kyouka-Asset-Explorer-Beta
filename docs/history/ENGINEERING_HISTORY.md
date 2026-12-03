@@ -823,3 +823,14 @@ No executable Python script in the inspected launch/runtime set was proven dead,
 - Replace thread-ID-derived temporary names with unique same-directory temporary files and atomic `os.replace`. Keep the lock file after release to avoid lock-path/inode races.
 - Add a spawn-based multiprocessing regression that verifies concurrent independent updates are not lost and that temporary files are cleaned up.
 - Candidate 1.0.74 increments the patch version and synchronizes `src/__init__.py`, `README.md`, and `LEDGER.md`. Exact-head Windows/Ubuntu CI and post-merge main validation are required before this entry can be treated as released.
+
+
+## 73. Bind Unity content-profile cache to manifest/local byte identity (PR #118 candidate, release 1.0.75)
+
+- Address KDB-03 from the 2026-12-04 source audit. A profile cache keyed only by CDN pool token/path and size could reuse a stale non-matching classification after the manifest content MD5 changed.
+- Bump `BundleContentIndex` to format v3. Cache identity now includes manifest field-2 MD5; when MD5 is absent, the exact local SHA-256 is mandatory. Pool token and size alone cannot create or retrieve a profile.
+- Invalidate legacy format-v2 entries because they lack a trustworthy freshness digest; affected local bundles are reclassified on demand.
+- Verify local size/manifest MD5 before preview and download-time inspection, then verify the same integrity tuple after scanning before updating the cache. Fresh scans replace older summaries even when a prior cache entry existed.
+- Keep raw bundles when integrity or scan results are uncertain; do not remove a newly downloaded raw file based on an unverified stale classification.
+- Add regressions for changed MD5 with unchanged path/token/size, same-size stale local bytes, missing-MD5 local SHA-256 identity, scanner refresh, and retention of a newly downloaded bundle.
+- Candidate 1.0.75 increments the patch version and synchronizes `src/__init__.py`, `README.md`, and `LEDGER.md`. Exact-head Windows/Ubuntu CI is required before merge.
