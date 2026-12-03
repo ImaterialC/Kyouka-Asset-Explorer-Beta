@@ -58,6 +58,13 @@ class MetadataAssetMatch:
     match_evidence: tuple[str, ...] = ()
     # Exact CDN/manifest identity; path remains the local output-relative path.
     raw_path: str = ""
+    # Manifest field-2 digest, distinct from hash (the CDN pool URL token).
+    content_md5: str = ""
+
+    @property
+    def pool_token(self) -> str:
+        """Return the CDN pool URL token (legacy public field: hash)."""
+        return self.hash
 
 
 def _nonempty_identifier(values: dict[str, Any], names: Iterable[str]) -> str:
@@ -604,6 +611,7 @@ def iter_manifest_asset_matches(
                 (query_role,),
                 (query_evidence,),
                 item_cdn_path,
+                str(getattr(item, "content_md5", "") or "").strip().casefold(),
             ))
             if len(results) >= active_limit:
                 return results

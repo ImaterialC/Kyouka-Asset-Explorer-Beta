@@ -1025,7 +1025,7 @@ class Dataminer:
                 "Identifier-only filename matches are candidates. Exact Japanese text matches "
                 "mean the same string exists in a serialized Unity field. A combined link specifically means "
                 "the CDN candidate and exact Japanese text match the same TruthVersion, manifest, CDN-relative path, "
-                "and equal non-empty content hash. Typed object identifiers are separately reported as complete-token "
+                "and equal non-empty CDN pool token; when manifest content MD5 values are present, they must also agree. Typed object identifiers are separately reported as complete-token "
                 "evidence from object_name/container fields only. Numeric namespaces can collide, so an identifier "
                 "token does not establish semantic ownership."
             ),
@@ -1066,7 +1066,7 @@ class Dataminer:
                     str(row.get("truth_version", "")),
                     str(row.get("manifest_name", "")),
                     str(row.get("raw_path", "")),
-                    str(row.get("content_hash", "")),
+                    str(row.get("pool_token", row.get("content_hash", ""))),
                     int(row.get("path_id", 0) or 0),
                     str(row.get("object_type", "")),
                 )
@@ -1459,7 +1459,8 @@ class Dataminer:
                                             truth_version=bundle.truth_version or self.version,
                                             manifest_name=bundle.manifest_name,
                                             raw_path=bundle.raw_path,
-                                            content_hash=bundle.hash,
+                                            pool_token=bundle.hash,
+                                            manifest_content_md5=bundle.content_md5,
                                             expected_size=bundle.size,
                                         )
                                     except Exception as inventory_exc:
@@ -1479,7 +1480,8 @@ class Dataminer:
                                             truth_version=bundle.truth_version or self.version,
                                             manifest_name=bundle.manifest_name,
                                             raw_path=bundle.raw_path,
-                                            content_hash=bundle.hash,
+                                            pool_token=bundle.hash,
+                                            manifest_content_md5=bundle.content_md5,
                                             expected_size=bundle.size,
                                         )
                                     except Exception as inventory_exc:
@@ -1533,7 +1535,8 @@ class Dataminer:
                                                 manifest_name=bundle.manifest_name,
                                                 raw_path=bundle.raw_path,
                                                 original_name=bundle.original_name,
-                                                content_hash=bundle.hash,
+                                                pool_token=bundle.hash,
+                                                manifest_content_md5=bundle.content_md5,
                                                 expected_size=bundle.size,
                                                 local_path=bundle.path,
                                                 objects=object_records,
@@ -2351,7 +2354,8 @@ class Dataminer:
                     truth_version=bundle.truth_version or getattr(self, "_version", 0),
                     manifest_name=bundle.manifest_name,
                     raw_path=bundle.raw_path,
-                    content_hash=bundle.hash,
+                    pool_token=bundle.hash,
+                    manifest_content_md5=bundle.content_md5,
                     expected_size=bundle.size,
                 )
             except Exception as exc:
@@ -2369,7 +2373,8 @@ class Dataminer:
                         truth_version=bundle.truth_version or getattr(self, "_version", 0),
                         manifest_name=bundle.manifest_name,
                         raw_path=bundle.raw_path,
-                        content_hash=bundle.hash,
+                        pool_token=bundle.hash,
+                        manifest_content_md5=bundle.content_md5,
                         expected_size=bundle.size,
                     )
                 except Exception as exc:
@@ -2458,7 +2463,8 @@ class Dataminer:
                         manifest_name=bundle.manifest_name,
                         raw_path=bundle.raw_path,
                         original_name=bundle.original_name,
-                        content_hash=bundle.hash,
+                        pool_token=bundle.hash,
+                        manifest_content_md5=bundle.content_md5,
                         expected_size=bundle.size,
                         local_path=bundle.path,
                         objects=object_records,
@@ -2726,14 +2732,16 @@ class Dataminer:
                         truth_version=item.truth_version or self.version,
                         manifest_name=item.manifest_name,
                         raw_path=item.raw_path,
-                        content_hash=item.hash,
+                        pool_token=item.hash,
+                        manifest_content_md5=item.content_md5,
                         expected_size=item.size,
                     )
                     or not inventory.has_current_text_scan(
                         truth_version=item.truth_version or self.version,
                         manifest_name=item.manifest_name,
                         raw_path=item.raw_path,
-                        content_hash=item.hash,
+                        pool_token=item.hash,
+                        manifest_content_md5=item.content_md5,
                         expected_size=item.size,
                     )
                 )
@@ -2804,7 +2812,8 @@ class Dataminer:
                                     manifest_name=item.manifest_name,
                                     raw_path=item.raw_path,
                                     original_name=item.original_name,
-                                    content_hash=item.hash,
+                                    pool_token=item.hash,
+                                    manifest_content_md5=item.content_md5,
                                     expected_size=item.size,
                                     local_path=item.path,
                                     objects=object_records,
