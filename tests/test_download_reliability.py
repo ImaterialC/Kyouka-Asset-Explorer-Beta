@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import multiprocessing
 import os
 import threading
 import time
@@ -28,6 +29,28 @@ from src.files.sound_file import SoundFile
 def _worker_process_id(payload: int) -> tuple[int, int]:
     time.sleep(0.18)
     return os.getpid(), payload
+
+
+def _save_failed_queue_records_from_process(
+    queue_path: str,
+    worker_index: int,
+    record_count: int,
+    start_barrier,
+) -> None:
+    """Spawn target: repeatedly add unique failures to one shared queue."""
+    start_barrier.wait(timeout=30)
+    for record_index in range(record_count):
+        record = {
+            "source": "cdn",
+            "failure_stage": "download",
+            "kind": "sound",
+            "raw_path": f"parallel/{worker_index}_{record_index}.awb",
+            "hash": f"worker-{worker_index}-{record_index}",
+            "size": 1024,
+            "name": f"worker-{worker_index}_{record_index}.awb",
+            "error": "simulated concurrent failure",
+        }
+        Dataminer._save_failed_records([record], queue_path=Path(queue_path))
 
 
 class _FakeDownloader:
@@ -460,6 +483,59 @@ class FailedTaskQueueTests(unittest.TestCase):
                 records = Dataminer.load_failed_records()
 
             self.assertEqual({record["name"] for record in records}, {"first.usm", "second.awb"})
+
+    def test_concurrent_process_writers_preserve_every_failed_task_record(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            failed_path = Path(temp_dir) / "failed_tasks.json"
+            context = multiprocessing.get_context("spawn")
+            worker_count = 3
+            records_per_worker = 8
+            start_barrier = context.Barrier(worker_count)
+            processes = [
+                context.Process(
+                    target=_save_failed_queue_records_from_process,
+                    args=(
+                        str(failed_path),
+                        worker_index,
+                        records_per_worker,
+                        start_barrier,
+                    ),
+                )
+                for worker_index in range(worker_count)
+            ]
+
+            try:
+                for process in processes:
+                    process.start()
+                for process in processes:
+                    process.join(timeout=45)
+                still_running = [process for process in processes if process.is_alive()]
+                for process in still_running:
+                    process.terminate()
+                    process.join(timeout=5)
+
+                self.assertFalse(
+                    still_running,
+                    "A failed-task queue writer did not finish within 45 seconds.",
+                )
+                self.assertEqual(
+                    [process.exitcode for process in processes],
+                    [0] * worker_count,
+                )
+                records = Dataminer.load_failed_records(path=failed_path)
+            finally:
+                for process in processes:
+                    if process.is_alive():
+                        process.terminate()
+                        process.join(timeout=5)
+
+            expected_count = worker_count * records_per_worker
+            self.assertEqual(len(records), expected_count)
+            self.assertEqual(
+                len({record["raw_path"] for record in records}),
+                expected_count,
+            )
+
 
     def test_resolving_download_failure_keeps_conversion_failure_for_same_file(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

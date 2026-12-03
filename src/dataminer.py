@@ -3,11 +3,13 @@ from __future__ import annotations
 import gc
 import json
 import multiprocessing
+import os
 import threading
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, ThreadPoolExecutor, wait
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from . import version_finder
 from .asset_bundle import AssetBundle
@@ -159,6 +161,38 @@ def _inventory_needs_reindex(inventory_contains: bool, text_scan_current: bool) 
 
 
 _FAILED_TASKS_LOCK = threading.RLock()
+
+
+@contextmanager
+def _failed_tasks_process_lock(path: Path) -> Iterator[None]:
+    """Serialize failed-task queue mutations across independent app processes."""
+    lock_path = path.with_name(f".{path.name}.lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a+b") as lock_file:
+        if os.name == "nt":
+            # msvcrt.locking locks a byte range at the current file position.
+            import msvcrt
+
+            lock_file.seek(0, os.SEEK_END)
+            if lock_file.tell() == 0:
+                lock_file.write(b"\0")
+                lock_file.flush()
+            lock_file.seek(0)
+            msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                lock_file.seek(0)
+                msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            # flock releases automatically when the process/file descriptor exits.
+            import fcntl
+
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
 
 def _failed_record_identity(
@@ -3070,41 +3104,43 @@ class Dataminer:
         records: list[dict[str, Any]],
         *,
         resolved_records: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
+        queue_path: Path | None = None,
     ) -> None:
-        """Merge failures; remove only the exact source/stage keys proven resolved."""
-        path = runtime_state_path("failed_tasks.json")
+        """Merge failures under thread and cross-process locks."""
+        path = Path(queue_path) if queue_path is not None else runtime_state_path("failed_tasks.json")
         with _FAILED_TASKS_LOCK:
-            existing = Dataminer.load_failed_records()
-            resolved_keys = {
-                _failed_record_identity(record) for record in resolved_records
-            }
-            merged = {
-                _failed_record_identity(record): record
-                for record in existing
-                if _failed_record_identity(record) not in resolved_keys
-            }
-            for record in records:
-                merged[_failed_record_identity(record)] = dict(record)
+            with _failed_tasks_process_lock(path):
+                existing = Dataminer.load_failed_records(path=path)
+                resolved_keys = {
+                    _failed_record_identity(record) for record in resolved_records
+                }
+                merged = {
+                    _failed_record_identity(record): record
+                    for record in existing
+                    if _failed_record_identity(record) not in resolved_keys
+                }
+                for record in records:
+                    merged[_failed_record_identity(record)] = dict(record)
 
-            if merged:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                temporary = path.with_name(
-                    f".{path.name}.{threading.get_ident()}.tmp"
-                )
-                try:
-                    temporary.write_text(
-                        json.dumps(list(merged.values()), indent=2, ensure_ascii=False),
-                        encoding="utf-8",
+                if merged:
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    temporary = path.with_name(
+                        f".{path.name}.{threading.get_ident()}.tmp"
                     )
-                    temporary.replace(path)
-                finally:
-                    temporary.unlink(missing_ok=True)
-            elif path.exists():
-                path.unlink()
+                    try:
+                        temporary.write_text(
+                            json.dumps(list(merged.values()), indent=2, ensure_ascii=False),
+                            encoding="utf-8",
+                        )
+                        temporary.replace(path)
+                    finally:
+                        temporary.unlink(missing_ok=True)
+                elif path.exists():
+                    path.unlink()
 
     @staticmethod
-    def load_failed_records() -> list[dict[str, Any]]:
-        path = runtime_state_path("failed_tasks.json")
+    def load_failed_records(*, path: Path | None = None) -> list[dict[str, Any]]:
+        path = Path(path) if path is not None else runtime_state_path("failed_tasks.json")
         with _FAILED_TASKS_LOCK:
             if not path.exists():
                 return []
@@ -3153,8 +3189,9 @@ class Dataminer:
     def clear_failed_records() -> None:
         path = runtime_state_path("failed_tasks.json")
         with _FAILED_TASKS_LOCK:
-            if path.exists():
-                path.unlink()
+            with _failed_tasks_process_lock(path):
+                if path.exists():
+                    path.unlink()
 
     def get_skel(
         self,
