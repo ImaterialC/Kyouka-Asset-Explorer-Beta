@@ -1,19 +1,19 @@
 # Active Maintainer Audit — Verified Handoff
 
-Last verified: 2026-12-03 (Asia/Jakarta)  
-Repository: https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta  
+Last verified: 2026-12-03 (Asia/Jakarta)
+Repository: https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta
 Source of truth: current main, source/tests, live PR heads, exact-head Actions, and AGENTS.md. Reports and this file are navigation aids, not implementation proof.
 
-> CURRENT MAIN: `693b09f769f08ca3d63f4e25997dbf96fd4da3f5` — application **1.0.40** (PR #73 merged).  
-> Latest merged fix: PR #73 — rejects positive truncated Story argument payloads and allows BundleFile's existing `.raw` preservation fallback to run.  
-> Active candidate: PR #74 — runtime configuration/type validation and strict Unity image-format allowlist; candidate **1.0.41**.
+> CURRENT MAIN: e4377366c460db96b152eafef42e6933f7f9417e — application 1.0.41 (PR #74 merged).
+> Latest merged fix: PR #74 — sanitizes malformed runtime configuration and enforces PNG/WebP/JPG image suffixes at settings, CLI, GUI, and BundleFile output boundaries.
+> Active candidate: PR #75 — cross-process downloader temporary-file isolation and permanent HTTP 4xx retry classification; candidate 1.0.42.
 
 ## 1. Mandatory restart
 
-1. Read `AGENTS.md`, then `AI_INDEX.md`.
-2. Read this handoff and `LEDGER.md` Section 16.
-3. Read Ledger Sections 7–9 and 33–46 for Master DB network boundaries, inventory, metadata evidence, retry, Delta, audio, GUI queues, translation export safety, lazy Unity extraction, Story parser, and config/image-format validation.
-4. Read relevant `IMPLEMENTATION_STATUS.md` rows and inspect their source/test pointers.
+1. Read AGENTS.md, then AI_INDEX.md.
+2. Read this handoff and LEDGER.md Section 16.
+3. Read Ledger Sections 7–9 and 33–47 for Master DB network safety, inventory, metadata evidence, retries, Delta, GUI queue, translation export, lazy Unity extraction, Story parsing, config, and downloader behavior.
+4. Read relevant IMPLEMENTATION_STATUS.md rows and inspect source/tests.
 5. Re-query live main, PR heads/bases, reviews, and exact-head CI before every merge.
 
 ## 2. Sequential version history
@@ -41,76 +41,74 @@ Source of truth: current main, source/tests, live PR heads, exact-head Actions, 
 | #71 | 1.0.38 | Reject CYSP count overflow, malformed varints, and truncated animation-table offsets | bbf1d91e23269e03f0b90e9a2862c8a70a59b72f |
 | #72 | 1.0.39 | Reject Windows-reserved/invalid output path components and validate no-container Unity filenames | 9ca4209f38c3e69857e351327f4284a9858d3613 |
 | #73 | 1.0.40 | Reject positive truncated Story arguments and preserve original bytes through the .raw fallback | 693b09f769f08ca3d63f4e25997dbf96fd4da3f5 |
+| #74 | 1.0.41 | Runtime config type safety and PNG/WebP/JPG output-format validation | e4377366c460db96b152eafef42e6933f7f9417e |
 
-Every merged PR, including docs-only, increments patch exactly one. The next merge may use **1.0.41 only while main remains 1.0.40**. Update `src/__init__.py`, README version header, and the Ledger preamble in the same PR. Recalculate from live main immediately before merge. Never edit main directly.
+Every merged PR, including docs-only, increments patch exactly one. The next merge may use 1.0.42 only while main remains 1.0.41. Update src/__init__.py, README version header, and Ledger preamble in the same PR. Recalculate immediately before merge. Never edit main directly.
 
-## 3. Active candidate — PR #74
+## 3. Active candidate — PR #75
 
-Branch: `fix/image-format-config-validation-current-main`  
-Base: main `693b09f769f08ca3d63f4e25997dbf96fd4da3f5`  
-Candidate version: **1.0.41**
+Branch: fix/downloader-temp-isolation-retry-policy
+Base: main e4377366c460db96b152eafef42e6933f7f9417e
+Candidate version: 1.0.42
 
 Scope:
-- Add a single `normalize_image_format()` allowlist for PNG, WebP, and JPG and reuse it in settings load/save, CLI, GUI, and the final BundleFile extension boundary.
-- Sanitize config JSON roots and field types independently; preserve unrelated valid preferences when a single field is malformed.
-- Make path resolvers and download-mode handling resilient to non-string/malformed API values.
-- Keep a prior valid CLI image format when the entered value is unsupported.
-- Add regression coverage for malformed config roots/fields, image format traversal, pre-write rejection, legacy numeric settings, and BundleFile path construction.
+- Replace destination + thread-ID .part names with a short exclusive tempfile.mkstemp() file in the destination directory. This avoids collisions between independent processes downloading the same destination and keeps os.replace() atomic.
+- Ensure the unique temp file is removed on success, retry, cancellation, permanent failure, and BaseException cleanup.
+- Stop retrying permanent HTTP client errors (400/401/403/404/405/409/410/413/etc.). Continue retrying 408, 425, 429, network errors, integrity/truncation failures, and server errors using bounded backoff.
+- Preserve existing size and MD5 validation and thread-local HTTP Sessions.
+- Regression tests cover unique temp files, one-attempt HTTP 404, retry/success after HTTP 429, and status classification.
 
 Validation gate:
-- Require exact-head Ubuntu and Windows CI for both `push` and `pull_request`.
-- Manual GUI/CLI conversion of real PNG, WebP, and JPG outputs remains recommended after merge; CI does not prove external converter acceptance.
-- Old PR #47 is a stale duplicate (base 1.0.17) and must be closed as superseded after this fresh-main PR is opened.
+- Exact-head Ubuntu and Windows push + pull_request workflows must all pass.
+- Candidate does not introduce an absolute cap for unknown-size downloads; that policy remains open pending real size-distribution measurement.
 
-## 4. Open backlog snapshot
+## 4. Open backlog / acceptance snapshot
 
 | Area | Remaining work / acceptance |
 |---|---|
-| PR #74 runtime config and image-format validation | Exact-head CI, then manual GUI/CLI PNG/WebP/JPG conversion |
-| Story parser | PR #73 merged; validate representative real Story assets and command semantics (zero-argument commands, TAG/speaker grouping, print concatenation) |
-| Lazy Unity extraction | PR #70 merged; profile representative large bundles and manually test Windows extraction/corrupt selected objects |
-| CYSP conversion | PR #71 merged; extract real game CYSP and open generated .skel in the intended viewer/runtime |
-| AWB conversion | PR #66 merged; acceptance with a real multi-subsong AWB remains desirable |
-| GUI control-event lifecycle | PR #67 merged; manual Windows success/failure/cancel and shutdown acceptance remains outstanding |
-| Windows paths | PR #72 merged; manually verify common game paths through GUI and CLI on Windows |
-| CSV/TSV spreadsheet behavior | PR #69 merged; manually open/save/reopen in Excel and LibreOffice to confirm target workflow |
-| Master DB network transfer | PR #68 blocks non-public redirect destinations and pins the validated IP; transfers without a trusted positive declared size still lack an absolute byte cap. Measure real size distributions before selecting one. |
-| Live Master DB redirect chain | PR #68 CI covers redirect and IP policy; real Robo Ninon → signed CDN redirect acceptance remains outstanding. Its HTTP proxy support is deliberately disabled pending a trusted-proxy policy. |
-| Independent multi-AI audit | After all current fixes are merged and documentation is synchronized, freeze one main SHA/version and repeat the independent five-AI debug review. Compare overlapping findings, require source/test evidence, and implement only independently verified defects. |
-
-Superseded branches: #43 was replaced by merged #67; #49 by merged #68; #48 by merged #69; #52 by merged #66; #50/#51 by merged #65/#64. Older #42/#54/#53 were closed after #60/#61/#62 merged. Original #55/#56/#57 were superseded by merged #70/#71/#72. Original #46 was superseded by merged #73. Original #47's old base is 1.0.17; PR #74 re-applies its still-relevant runtime/image-format validation on current main.
+| PR #75 downloader hardening | Exact-head CI; review concurrent same-destination process behavior and HTTP retry classification |
+| Story parser | PR #73 merged; validate representative real Story assets and command semantics (zero-argument, TAG/speaker, print concatenation) |
+| Lazy Unity extraction | PR #70 merged; profile representative large bundles and manual Windows extraction/corrupt-object checks |
+| CYSP conversion | PR #71 merged; open generated .skel from real game CYSP in target viewer/runtime |
+| AWB conversion | PR #66 merged; real multi-subsong AWB acceptance remains desirable |
+| GUI control lifecycle | PR #67 merged; manual Windows success/failure/cancel and shutdown acceptance remains outstanding |
+| Windows paths | PR #72 merged; manually verify common game paths through GUI/CLI |
+| CSV/TSV spreadsheet behavior | PR #69 merged; manually open/save/reopen in Excel and LibreOffice |
+| Master DB network | PR #68 blocks non-public redirect destinations and pins the validated IP. Real Robo Ninon to signed CDN chain acceptance remains outstanding. System HTTP proxy is disabled pending a trusted-proxy policy. |
+| Unknown-size download maximum | No absolute cap when no positive trusted declared size exists. Measure legitimate AssetBundle/Master DB sizes before choosing a cap; do not choose arbitrarily. |
+| Image conversion | PR #74 merged; manual GUI/CLI conversions using real PNG, WebP, and JPG outputs remain recommended |
+| Independent multi-AI audit | After all pending fixes are merged and docs synchronized, freeze one main SHA/version and repeat independent five-AI debugging. Cross-check duplicate findings, require source/test evidence, then implement only independently verified defects. |
 
 ## 5. Current verified fixes in main
 
-- #64: existing local AssetBundles are re-indexed when their stored text-scanner version is older, provided the local file still matches expected manifest size.
-- #65: Metadata ↔ Unity evidence retains original CDN raw path separately from local output path; exact path/hash evidence does not establish semantic ownership.
-- #66: AWB subsong outputs remain distinct; duplicate destinations fail before rename; Skip detects later-numbered partial outputs.
-- #67: done/error/version control events use a reliable queue separate from bounded progress/log traffic; Tk polling reschedules after callback errors.
-- #68: each Master DB HTTPS redirect hop is validated, non-public DNS results are rejected, and TCP is pinned to the validated public IP while TLS hostname verification is preserved.
-- #69: CSV/TSV scalar exports neutralize ASCII/full-width formula markers and leading controls without mutating caller data or changing JSON context.
-- #70: Unity object payload reads are deferred until extraction; metadata peeking avoids unnecessary full reads and unreadable selected objects are skipped before creating output files.
-- #71: CYSP animation count overflow, malformed varints, and out-of-range animation-table offsets are rejected.
-- #72: Windows reserved device names, invalid punctuation/control characters, ADS syntax, trailing dot/space, and unsafe no-container Unity filenames are rejected.
-- #73: positive truncated Story argument lengths raise a contextual error and trigger the existing .raw source-preservation fallback.
+- #64 scanner-version re-index persists refreshed Unity text inventory for existing local bundles that match manifest size.
+- #65 Metadata to Unity evidence preserves original raw CDN path separately from local output path.
+- #66 AWB subsong outputs stay distinct; duplicate destinations fail before rename and Skip recognizes later-numbered partial outputs.
+- #67 reliable GUI control events use a separate queue from bounded activity traffic; Tk polling recovers after callback errors.
+- #68 Master DB redirects are validated per hop, non-public DNS destinations are rejected, and TCP connects to the validated public IP with TLS hostname verification retained.
+- #69 CSV/TSV scalar exports neutralize ASCII/full-width formula markers and leading controls; JSON/context and caller data remain unchanged.
+- #70 Unity object payload reads are deferred until extraction; metadata peeking avoids unnecessary full reads.
+- #71 CYSP count overflow, malformed varints, and out-of-range animation-table offsets are rejected.
+- #72 Windows reserved names, invalid punctuation/control characters, ADS colon, trailing dot/space, and unsafe no-container Unity names are rejected.
+- #73 positive truncated Story argument lengths raise contextual errors and trigger .raw preservation.
+- #74 config JSON roots/fields are sanitized independently and image suffixes are allowlisted at settings, CLI, GUI, and BundleFile output boundaries.
 
 ## 6. Residual risks and acceptance boundaries
 
-- No real Story sample was tested for PR #73. The parser still needs broader real command-layout validation.
-- No real CYSP output was opened in the target runtime/viewer during this audit.
-- Real multi-subsong AWB conversion, large-bundle profiling, and manual Windows GUI/CLI workflows remain recommended acceptance tests.
-- PR #68 disables environment/system HTTP proxy settings for Master DB requests; trusted proxy support needs a separate policy. Its real provider/CDN redirect chain should be exercised outside synthetic CI.
-- Download responses without a positive trusted declared size still lack an absolute byte cap. Do not choose one arbitrarily; first measure legitimate AssetBundle and Master DB size distributions.
-- CSV/TSV safety tests cover dangerous prefixes, but Excel/LibreOffice open/save/reopen acceptance remains recommended.
-- The broader CDB writer/repack/signature path and generic asset replacement remain unimplemented; extraction and read-only analysis are not asset-swap readiness.
-- No production module was proven dead. Do not delete indirect imports, compatibility launchers, or public API paths solely because they lack direct in-repository callers.
+- Downloader responses without a positive trusted declared size still lack an absolute byte cap.
+- PR #68 disables environment/system proxy settings; trusted proxy support needs its own policy.
+- Real game Story command layout/semantics and CYSP runtime output remain unverified by synthetic tests.
+- Large AssetBundle profiling, real AWB conversion, GUI/CLI Windows acceptance, real image conversions, and spreadsheet open/save/reopen remain outstanding recommendations.
+- Generic CDB writer/repack/signature and end-to-end asset swapping remain unimplemented.
+- No production module was proven dead. Do not remove indirect imports, compatibility launchers, or public API paths only because direct references are few.
 
 ## 7. Merge checklist
 
-- [ ] Branch is based on current main, not a stale PR branch.
-- [ ] Review the full diff against main; no rollback of intervening changes.
-- [ ] Exact-head Ubuntu and Windows `push` + `pull_request` CI all pass.
-- [ ] Manual/real-game gates are complete or explicitly documented as residual.
-- [ ] `src/__init__.py`, README version header, and Ledger preamble use the next consecutive patch.
-- [ ] Verify PR merge state, then main SHA/version and post-merge CI.
+- [ ] Branch is based on live main; no stale rollback.
+- [ ] Full diff reviewed against current main.
+- [ ] Exact-head Ubuntu and Windows push + pull_request CI all pass.
+- [ ] Manual/real-game gates are passed or explicitly documented as residual.
+- [ ] src/__init__.py, README and Ledger carry next consecutive patch.
+- [ ] Verify merge state, main SHA/version, and post-merge CI.
 
-Never treat this handoff as proof that a PR is currently mergeable; query live GitHub state before each merge.
+Never treat this handoff as proof a PR is mergeable; re-query GitHub before every merge.
