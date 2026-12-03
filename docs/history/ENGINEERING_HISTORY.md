@@ -647,4 +647,14 @@ No executable Python script in the inspected launch/runtime set was proven dead,
 - Replaced the blocking parallel pool.map batch with bounded future collection that checks cancellation, cancels queued probes, and waits only for currently running requests to finish within their configured request timeout.
 - Added cancellation checks before/after the JP fallback HTTP request, before caching, and in the GUI completion callback. A cancelled detection no longer overwrites the detected version as Ready; an already available cached/configured value is retained.
 - Added tests for pre-cancel, cancellation during fallback response, cancellation during a probe batch, resource cleanup, and GUI Ready-state handling.
-- PR #88 is based on application version **1.0.52**; candidate patch version is **1.0.53**. Exact-head CI and merge state are pending.
+- PR #88 was based on application version **1.0.52** and released **1.0.53**. Exact-head PR workflow run [47123870570](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47123870570) and push run [47123856584](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47123856584) passed on Windows and Ubuntu (412 tests per platform, one skip per platform). PR #88 was squash-merged on 2026-12-03 as `9a18dd0608342a8ac6e3394bbbbb199f583ee759`; both main push workflows [47124236455](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47124236455) and [47124236457](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47124236457) passed.
+
+
+---
+
+## 57. Do not reuse unverifiable media caches in normal Skip mode (PR #89, candidate 1.0.54)
+
+- When the manifest provides neither a positive expected size nor a content MD5, normal `DownloadMode.SKIP` now re-fetches an existing non-empty file instead of treating it as valid. The downloader has no integrity evidence for such a cache.
+- Preserve `DownloadMode.SKIP_ANY` as the explicit speed-first bypass; regression tests prove it still skips an unknown-size existing cache.
+- Updated the download-pipeline specification and KSA-02 audit status. This is a **partial** mitigation: unknown-size media transfers still lack an independent absolute byte ceiling, and zero-size manifest entry frequency in production has not been established.
+- PR #89 is based on application version **1.0.53**; candidate patch version is **1.0.54**. Exact-head CI and merge state are pending.
