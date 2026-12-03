@@ -3107,7 +3107,11 @@ class Dataminer:
         queue_path: Path | None = None,
     ) -> None:
         """Merge failures under thread and cross-process locks."""
-        path = Path(queue_path) if queue_path is not None else runtime_state_path("failed_tasks.json")
+        path = (
+            Path(queue_path)
+            if queue_path is not None
+            else runtime_state_path("failed_tasks.json")
+        )
         with _FAILED_TASKS_LOCK:
             with _failed_tasks_process_lock(path):
                 existing = Dataminer.load_failed_records(path=path)
@@ -3140,7 +3144,9 @@ class Dataminer:
 
     @staticmethod
     def load_failed_records(*, path: Path | None = None) -> list[dict[str, Any]]:
-        path = Path(path) if path is not None else runtime_state_path("failed_tasks.json")
+        path = (
+            Path(path) if path is not None else runtime_state_path("failed_tasks.json")
+        )
         with _FAILED_TASKS_LOCK:
             if not path.exists():
                 return []
