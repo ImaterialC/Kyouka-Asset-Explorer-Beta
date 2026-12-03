@@ -33,6 +33,30 @@ class Cysp2Skel:
         self._default_animation_count_index: int = 0
         self.last_error: str = ""
 
+    def _resolve_cysp_input_path(
+        self, identifier: str, suffix: str, *, field_name: str
+    ) -> Path:
+        """Resolve one Master-DB-derived CYSP filename beneath the asset root."""
+        if not identifier or not identifier.isascii() or not identifier.isdecimal():
+            raise ValueError(
+                f"Master DB {field_name} must be an ASCII decimal identifier; "
+                f"got {identifier!r}."
+            )
+
+        try:
+            root = self._cysp_dir.resolve()
+            candidate = (self._cysp_dir / f"{identifier}{suffix}").resolve()
+            candidate.relative_to(root)
+        except ValueError as exc:
+            raise ValueError(
+                f"Master DB {field_name} resolves outside the CYSP asset directory."
+            ) from exc
+        except (OSError, RuntimeError) as exc:
+            raise ValueError(
+                f"Unable to resolve the CYSP path for Master DB {field_name}: {exc}"
+            ) from exc
+        return candidate
+
     def _get_base(self, str_id: str) -> RawIOBase:
         base_file = self._cysp_dir / f"{str_id}_CHARA_BASE.cysp"
         if not base_file.exists():
@@ -146,22 +170,42 @@ class Cysp2Skel:
             return None
 
         motion_type = unit.get("motion_type")
+        prefab_id = unit.get("prefab_id")
         if motion_type is None:
             self.last_error = f"motion_type is not available for Unit ID {unit_id}."
             return None
 
-        if motion_type == "0":
-            motion_type = base_unit_id
-            self._current_base = BufferedReader(self._get_base(base_unit_id))
-        else:
-            self._current_base = self.get_default_base()
+        try:
+            # These values originate in the selected Master DB and become
+            # filename components. Reject path syntax before touching the
+            # CYSP filesystem, then resolve and enforce root containment.
+            if not motion_type or not motion_type.isascii() or not motion_type.isdecimal():
+                raise ValueError(
+                    f"Master DB motion_type must be an ASCII decimal identifier; got {motion_type!r}."
+                )
+            if not prefab_id or not prefab_id.isascii() or not prefab_id.isdecimal():
+                raise ValueError(
+                    f"Master DB prefab_id must be an ASCII decimal identifier; got {prefab_id!r}."
+                )
 
-        chara_class: str = motion_type.rjust(2, "0")
-        files: list[str] = [
-            f"{chara_class}_COMMON_BATTLE.cysp",
-            f"{unit.get('prefab_id')}_BATTLE.cysp",
-        ]
-        paths: list[Path] = [self._cysp_dir / file for file in files]
+            if motion_type == "0":
+                chara_class = base_unit_id
+                self._current_base = BufferedReader(self._get_base(base_unit_id))
+            else:
+                chara_class = motion_type.rjust(2, "0")
+                self._current_base = self.get_default_base()
+
+            paths = [
+                self._resolve_cysp_input_path(
+                    chara_class, "_COMMON_BATTLE.cysp", field_name="motion_type"
+                ),
+                self._resolve_cysp_input_path(
+                    prefab_id, "_BATTLE.cysp", field_name="prefab_id"
+                ),
+            ]
+        except ValueError as exc:
+            self.last_error = f"Invalid Master DB CYSP identifier for Unit ID {unit_id}: {exc}"
+            return None
 
         missing = [str(p) for p in paths if not p.exists()]
         if missing:

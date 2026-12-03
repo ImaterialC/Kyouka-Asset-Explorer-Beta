@@ -217,5 +217,82 @@ class CyspVarintValidationTests(unittest.TestCase):
             ):
                 converter._get_base("000000")
 
+
+class CyspInputPathSafetyTests(unittest.TestCase):
+    def test_master_db_prefab_path_components_are_rejected(self) -> None:
+        invalid_ids = ("../outside", r"..\\outside", "/absolute", "C:\\outside", "")
+        for identifier in invalid_ids:
+            with self.subTest(identifier=identifier), tempfile.TemporaryDirectory() as temp_dir:
+                converter = Cysp2Skel(temp_dir, object())
+                with patch.object(
+                    Cysp2Skel,
+                    "_unit_class_data",
+                    {
+                        "100101": {
+                            "motion_type": "1",
+                            "prefab_id": identifier,
+                            "prefab_id_battle": "100101",
+                        }
+                    },
+                ):
+                    result = converter.get_skeleton_buffer(100101)
+                self.assertIsNone(result)
+                self.assertIn("prefab_id", converter.last_error)
+                self.assertFalse((Path(temp_dir) / "000000_CHARA_BASE.cysp").exists())
+
+    def test_master_db_motion_type_path_components_are_rejected(self) -> None:
+        invalid_types = ("../outside", r"..\\outside", "/absolute", "C:\\outside", "")
+        for identifier in invalid_types:
+            with self.subTest(identifier=identifier), tempfile.TemporaryDirectory() as temp_dir:
+                converter = Cysp2Skel(temp_dir, object())
+                with patch.object(
+                    Cysp2Skel,
+                    "_unit_class_data",
+                    {
+                        "100101": {
+                            "motion_type": identifier,
+                            "prefab_id": "100101",
+                            "prefab_id_battle": "100101",
+                        }
+                    },
+                ):
+                    result = converter.get_skeleton_buffer(100101)
+                self.assertIsNone(result)
+                self.assertIn("motion_type", converter.last_error)
+                self.assertFalse((Path(temp_dir) / "000000_CHARA_BASE.cysp").exists())
+
+    def test_cysp_input_symlink_cannot_escape_asset_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir) / "assets"
+            outside = Path(temp_dir) / "outside"
+            root.mkdir()
+            outside.mkdir()
+            _write_cysp(root / "000000_CHARA_BASE.cysp", 0, b"base")
+            target = outside / "01_COMMON_BATTLE.cysp"
+            _write_cysp(target, 0, b"outside")
+            link = root / "01_COMMON_BATTLE.cysp"
+            try:
+                link.symlink_to(target)
+            except (OSError, NotImplementedError) as exc:
+                self.skipTest(f"Symlink creation is unavailable: {exc}")
+
+            converter = Cysp2Skel(root, object())
+            with patch.object(
+                Cysp2Skel,
+                "_unit_class_data",
+                {
+                    "100101": {
+                        "motion_type": "1",
+                        "prefab_id": "100101",
+                        "prefab_id_battle": "100101",
+                    }
+                },
+            ):
+                result = converter.get_skeleton_buffer(100101)
+
+            self.assertIsNone(result)
+            self.assertIn("outside the CYSP asset directory", converter.last_error)
+
+
 if __name__ == "__main__":
     unittest.main()
