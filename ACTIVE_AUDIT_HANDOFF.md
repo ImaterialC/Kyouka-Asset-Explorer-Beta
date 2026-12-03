@@ -13,7 +13,7 @@
 - **PR #108 exact-head CI:** workflow [47190103612](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47190103612) passed Windows and Ubuntu with **450 unit tests per platform**. Push workflow [47189933974](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47189933974) also passed both platforms.
 - **Post-merge validation:** main quality workflow [47190424709](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47190424709) passed Windows and Ubuntu with **450 tests per platform**; repository backup workflow [47190424302](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47190424302) passed.
 - **Canonical datamining map issue:** [#96](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues/96), open. It tracks the schema-v5 provenance improvement and Story manifest scoping.
-- **CDB reader validation gate:** [#100](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues/100), open. It remains a read-only parser/security reproduction gate.
+- **CDB reader validation gate:** [#100](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues/100), open. It remains a read-only parser/security reproduction gate; start with [CDB_PHASE_B_STATUS.md](CDB_PHASE_B_STATUS.md) for the current candidate and blockers.
 - **Completed Master DB update race issue:** [#99](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues/99), closed.
 - **Duplicate issue:** #97 closed as duplicate of #96.
 - **Superseded Skill icon PR:** [#98](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/98) closed/superseded by merged [#103](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/103).
@@ -38,7 +38,7 @@ Kyouka owns discovery, datamining, raw acquisition, inspection, indexing, parsin
 1. Finish candidate PR #108. Verify Story ID lookups only search storydata2_assetmanifest while character-story requirement and linked resource queries retain independent manifest scopes.
 2. Keep Story filename matches as candidates until the acquired raw bundle is inspected for internal TextAsset/object evidence.
 3. Continue Issue #96: build the source-aware Master DB → CDN datamining map. Distinguish direct text source, supporting media, candidate, acquired raw file, inspected object, and verified semantic ownership.
-4. Keep Issue #100 as the mandatory read-only CDB reader/security reproduction gate. Do not add CDB integration before its exact input/output identity and security acceptance requirements are independently met.
+4. Keep Issue #100 as the mandatory read-only CDB reader/security reproduction gate. Read [CDB_PHASE_B_STATUS.md](CDB_PHASE_B_STATUS.md) and the linked full synthesis; do not add CDB integration before all independent Phase B gates pass.
 5. Keep outputs downstream-ready through raw paths, optional parsed/converted derivatives, stable identifiers, and provenance reports. Do not add CAT, Story editing, asset swap, or game deployment to Kyouka.
 
 ## Evidence boundaries to preserve
@@ -47,7 +47,7 @@ Kyouka owns discovery, datamining, raw acquisition, inspection, indexing, parsin
 - skill_data.icon_type yields a manifest-scoped icon_skill_<icon_type> candidate in icon2_assetmanifest. This is a supporting icon relation, not skill text.
 - Story story_id candidates are scoped to storydata2_assetmanifest; this narrows filename discovery but does not prove content. The downloaded bundle must still be inspected. Kyouka's Story datamining path must not be conflated with Misora editing.
 - Monster descriptions have no established direct CDN text mapping.
-- The CDB reader is not implemented. Issue #100's reported Windows 10071800 0003 result remains researcher-reported until the exact sample and script are independently reproduced. 0004 and .sig remain unclassified.
+- The CDB reader is not implemented. A hardened research-only V3 candidate in Kyouka-Reference PR #8 passed synthetic Windows/Ubuntu CI, but the Qwen Windows 10071800 0003 identity remains researcher-reported until the actual CDB+tally replay is independently reproduced. The independent certificate vector, full SQL export reconciliation, and separate exact-head review remain open. 0004 and .sig remain opaque. See CDB_PHASE_B_STATUS.md.
 - Unity inventory provenance semantics: CDN pool token, manifest field-2 content MD5, and actual local file MD5/SHA-256 are separate values. Never label the pool token as the byte-level digest.
 
 ## Restart procedure
@@ -56,7 +56,7 @@ Kyouka owns discovery, datamining, raw acquisition, inspection, indexing, parsin
 2. Read PROJECT_BRIEF.md to understand Kyouka/Misora/PriconneRe-TL responsibilities.
 3. Read the relevant capability row in IMPLEMENTATION_STATUS.md.
 4. Open only the relevant subsystem file linked from LEDGER.md.
-5. For reverse-engineering work, read only the relevant RESEARCH_NOTES.md section and matching issue.
+5. For Master DB CDB/Coneshell work, read root-level CDB_PHASE_B_STATUS.md first, then only the relevant research synthesis section and matching issue. Other reverse-engineering work should read only its relevant RESEARCH_NOTES.md section.
 6. Verify live main, open PRs, and exact-head CI before acting.
 
 Do not load the full technical ledger or historical archive by default. Use docs/history/ENGINEERING_HISTORY.md only for a specific historical regression or design decision.
