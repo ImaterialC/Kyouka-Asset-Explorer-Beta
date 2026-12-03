@@ -57,11 +57,18 @@ class DataminerContentPreviewTests(unittest.TestCase):
                 )
             ],
         )
-        with sqlite3.connect(inventory.path) as connection:
+        connection = sqlite3.connect(inventory.path)
+        try:
             connection.execute(
                 "UPDATE bundles SET text_scan_version = ? WHERE raw_path = ?",
                 (max(0, UNITY_TEXT_SCAN_VERSION - 1), bundle.raw_path),
             )
+            connection.commit()
+        finally:
+            # sqlite3.Connection.__exit__ commits/rolls back but does not close
+            # the handle. Windows cannot remove the TemporaryDirectory while
+            # this database connection remains open.
+            connection.close()
         return inventory
 
     def _build_manifest(self, root: Path) -> Manifest:
