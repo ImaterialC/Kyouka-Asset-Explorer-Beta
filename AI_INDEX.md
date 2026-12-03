@@ -41,6 +41,7 @@
 | `RESEARCH_NOTES.md` | Evidence, sample identities, hypotheses, uncertainty | Shipping capability claims |
 | `ROADMAP.md` | Proposed work, priority, dependencies, exit criteria | Implemented behavior |
 | `docs/history/ENGINEERING_HISTORY.md` | Fixed-defect and PR chronology | Active bug tracker or current status |
+| `docs/audits/` | Dated source-audit findings, evidence, reproduction paths, and remediation guidance | Application status claims or fixed-defect history |
 | `ACTIVE_AUDIT_HANDOFF.md` | Current maintainer snapshot and restart steps | Permanent project history |
 
 ## Authority and conflict resolution
