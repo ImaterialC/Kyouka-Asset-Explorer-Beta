@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer
 
-**Version 1.0.67** · A desktop and command-line toolkit for discovering, downloading, inspecting, and extracting Princess Connect! Re:Dive assets.
+**Version 1.0.68** · A desktop and command-line toolkit for discovering, downloading, inspecting, and extracting Princess Connect! Re:Dive assets.
 
 Kyouka brings CDN manifests, Master DB metadata, and local Unity AssetBundle inspection into one workflow. It helps you find the files behind game content and examine them locally.
 
@@ -57,6 +57,8 @@ CAT/translation automation, Story editing, asset-swap application, and game depl
 Unity AssetBundle inspection requires UnityPy. Audio/video conversion requires the corresponding external tools. Raw downloads remain available without UnityPy.
 
 ## Important boundaries
+
+For the current Master DB CDB / Coneshell research gate, AI contributors must start with [CDB_PHASE_B_STATUS.md](CDB_PHASE_B_STATUS.md). It records the current evidence, unresolved Phase B gates, and the explicit boundary that no CDB reader is integrated into Kyouka.
 
 Kyouka is currently a discovery, datamining, download, inspection, indexing, and extraction tool. **Generic asset replacement/repacking and Master DB CDB rebuilding are not implemented.** Finding a matching filename or ID does not prove that a bundle contains the target text.
 
