@@ -5,11 +5,13 @@
 
 ## Current main baseline
 
-- **Main:** `4a9423ea95f525e0dbfa874b9f6adda32b440b56`
-- **Application version:** 1.0.71.
-- **Latest merged PR:** [#114 — CDN content cache freshness audit](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/114), merged on 2026-12-04; PR #113 remains the latest application behavior fix.
+- **Main:** `a2f71004209e042cfdeeda592815e4cda7c04284`
+- **Application version:** 1.0.72.
+- **Latest merged PR:** [#115 — Port Delta state concurrency findings and retain Qwen2 CDB gate](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/115), merged on 2026-12-04 as `a2f71004209e042cfdeeda592815e4cda7c04284`.
+- **PR #115 exact-head CI:** [workflow 47211257687](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47211257687) passed on Windows and Ubuntu.
+- **PR #114 exact-head CI:** [workflow 47210332764](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47210332764) passed on Windows and Ubuntu.
 - **PR #113 exact-head CI:** workflows [47206670889](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47206670889) and [47206659089](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47206659089) passed **456 tests on Windows and 456 on Ubuntu**.
-- **Open audit PR:** [#115](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/115) ports the still-valid KDB-01/KDB-02 findings from stale PR #111 and retains the Qwen2 CDB audit pointer from stale PR #104. Exact-head Windows/Ubuntu CI is required before merge. PRs #111 and #104 are superseded and will be closed after #115 is accepted.
+- **Open PRs:** none. PR #111 and PR #104 are closed as superseded; their still-valid findings/evidence are retained in the current-main audit and CDB status documents. KDB-01 is not fixed yet; see the immediate next steps.
 - **Canonical datamining map issue:** [#96](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues/96), open. It tracks Story ID scopes, schema-v6 inventory, and real sample evidence.
 - **CDB reader validation gate:** [#100](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues/100), open. It remains a separate read-only security/reproduction gate. No CDB reader is integrated in Kyouka Beta.
 
@@ -28,9 +30,10 @@ Kyouka is the **datamining stage** in a larger Princess Connect! Re:Dive transla
 
 Kyouka owns discovery, datamining, raw acquisition, inspection, indexing, parsing where supported, conversion where supported, and evidence/provenance. It does not own CAT, Story editing, generic asset editing/repacking, Apply/Replace, or in-game deployment.
 
-## Latest merged PRs — CDN cache audit and Story byte restoration
+## Latest merged PRs — current audit status and Story byte restoration
 
-- PR #114 is merged into main as 1.0.71. It records KDB-03: stale same-size local Unity bundles and a content-index cache key that omits manifest MD5 can preserve a stale classification. Exact-head CI run [47210332764](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47210332764) passed on Windows and Ubuntu. This was a documentation-only audit; it does not fix KDB-03.
+- PR #115 is merged as 1.0.72. It ports KDB-01/KDB-02 into a current-main audit, adds the Qwen2 source/security audit route to the CDB status page, and closes the stale PRs #111 and #104 as superseded. Exact-head CI run [47211257687](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47211257687) passed on Windows and Ubuntu. KDB-01 remains an open implementation follow-up; the report does not claim it is fixed.
+- PR #114 is merged as 1.0.71 and records KDB-03: stale same-size local Unity bundles and a content-index cache key that omits manifest MD5 can preserve a stale classification. Exact-head CI run [47210332764](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47210332764) passed on Windows and Ubuntu. This was a documentation-only audit; it does not fix KDB-03.
 - PR #113 remains the latest application behavior fix. It restores UnityPy Story TextAsset string payloads to original bytes using UTF-8 with `surrogateescape` before Story parsing. Exact-head Windows/Ubuntu CI passed 456 tests on each platform.
 - Three supplied Story samples and their provenance limits remain documented in `RESEARCH_NOTES.md` Section 13. Do not conflate the manifest-listed `1001012(1).unity3d` with the separate `1001012.unity3d` Library file.
 - The automated regression simulates UnityPy's upstream string contract; the integrated Parser Validation Lab should still be run with the pinned UnityPy dependency against the exact samples.
@@ -40,7 +43,7 @@ Kyouka owns discovery, datamining, raw acquisition, inspection, indexing, parsin
 
 1. Review [KDB-01/KDB-02](docs/audits/DELTA_STATE_AND_CDN_IDENTITY_AUDIT_2026-12-04.md): plan a focused cross-process Delta state transaction fix and multiprocessing regression tests; keep case-collision claims conditional pending a pinned live manifest.
 2. Review [KDB-03](docs/audits/CDN_CONTENT_INDEX_CACHE_AUDIT_2026-12-04.md): reproduce the same path/pool token/size with changed manifest MD5 using a synthetic regression, then seek a pinned real CDN example before claiming production occurrence.
-3. Complete PR #115 exact-head Windows/Ubuntu CI, merge only the tested head, then close superseded PRs #111 and #104 with links to the port.
+3. Implement KDB-01 in a focused code PR: cross-process lock around complete Delta state read/modify/write transactions, unique atomic temp files, and multiprocessing regression tests on Windows and Ubuntu. Recheck exact current main and next patch version first.
 4. Run the integrated Kyouka Parser Validation Lab / UnityPy inventory path against the exact three Story samples in an environment with the pinned UnityPy dependency. Confirm object names, Path IDs, raw payload byte counts, manifest identity, and hashes via the application.
 5. Continue Issue #96 by checking broader Story IDs, command variants, and TruthVersions. Treat each exact sample as its own evidence; do not extrapolate to all Story assets.
 6. Keep Issue #100 as the mandatory read-only CDB reader/security reproduction gate. Read [CDB_PHASE_B_STATUS.md](CDB_PHASE_B_STATUS.md) and the linked full synthesis; do not add CDB integration before all independent Phase B gates pass.
