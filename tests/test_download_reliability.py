@@ -38,8 +38,10 @@ def _save_failed_queue_records_from_process(
     start_barrier,
 ) -> None:
     """Spawn target: repeatedly add unique failures to one shared queue."""
-    start_barrier.wait(timeout=30)
     for record_index in range(record_count):
+        # Synchronize every write round so independent processes contend on
+        # the same read/merge/replace transaction instead of running in sequence.
+        start_barrier.wait(timeout=30)
         record = {
             "source": "cdn",
             "failure_stage": "download",
