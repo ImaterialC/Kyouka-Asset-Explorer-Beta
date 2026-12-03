@@ -19,7 +19,7 @@
 | What does the current application actually support? | `IMPLEMENTATION_STATUS.md` | Relevant source and tests |
 | How is a module or subsystem implemented? | `LEDGER.md` | One relevant `docs/ledger/*.md` file, then source/tests |
 | What did a sample, DB, CDN, or Unity experiment establish? | `RESEARCH_NOTES.md` | Exact sample identity, data, and cited source |
-| How should current JP Master Data CDB research be resumed? | `docs/research/CDB_10071800_RESEARCH_SYNTHESIS.md` | `ROADMAP.md` Priority 0; obtain and independently reproduce the Qwen Windows `0003` script before implementation |
+| How should Master DB CDB / Coneshell research be resumed? | `CDB_PHASE_B_STATUS.md` | Full synthesis in `docs/research/CDB_10071800_RESEARCH_SYNTHESIS.md`; Issue #100 gates. Phase B stays open until all independent evidence passes. |
 | What should be done next? | `ROADMAP.md` | Relevant status and research entries |
 | Why was a behavior introduced or previously fixed? | Search `docs/history/ENGINEERING_HISTORY.md` for the specific PR | Live PR diff and current implementation |
 | What did the latest source audit find? | `docs/audits/SOURCE_AUDIT_2026-12-03.md` | Recheck current source and tests before remediation |
@@ -35,6 +35,7 @@
 | `README.md` | Human quick-start and product boundaries | Engineering internals |
 | `AGENTS.md` | Rules for all AI/coding agents | Full technical reference |
 | `AI_INDEX.md` | Routing, source authority, and ownership | Detailed implementation |
+| `CDB_PHASE_B_STATUS.md` | Root-level AI entry point for CDB/Coneshell purpose, current gate state, blockers, and evidence routes | Full protocol/research details |
 | `PROJECT_BRIEF.md` | User intent, long-term priority, scope | Feature status |
 | `IMPLEMENTATION_STATUS.md` | Capability matrix and current verification pointers | Deep API details or speculative findings |
 | `LEDGER.md` + `docs/ledger/` | Current technical specifications by subsystem | Wishlist, old bug narratives, open research questions |
