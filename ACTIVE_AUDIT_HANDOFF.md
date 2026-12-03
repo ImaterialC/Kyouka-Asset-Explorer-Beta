@@ -5,13 +5,14 @@
 
 ## Current main baseline
 
-- **Main:** `a2f71004209e042cfdeeda592815e4cda7c04284`
-- **Application version:** 1.0.72.
-- **Latest merged PR:** [#115 — Port Delta state concurrency findings and retain Qwen2 CDB gate](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/115), merged on 2026-12-04 as `a2f71004209e042cfdeeda592815e4cda7c04284`.
+- **Main:** `362d72677817612729f5606fd8b3b972df30cacf`
+- **Application version:** 1.0.74.
+- **Latest merged PR:** [#117 — Serialize Delta state transactions across processes](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/117), merged on 2026-12-04 as `362d72677817612729f5606fd8b3b972df30cacf` (application 1.0.74).
 - **PR #115 exact-head CI:** [workflow 47211257687](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47211257687) passed on Windows and Ubuntu.
 - **PR #114 exact-head CI:** [workflow 47210332764](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47210332764) passed on Windows and Ubuntu.
 - **PR #113 exact-head CI:** workflows [47206670889](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47206670889) and [47206659089](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47206659089) passed **456 tests on Windows and 456 on Ubuntu**.
-- **Open PRs:** none. PR #111 and PR #104 are closed as superseded; their still-valid findings/evidence are retained in the current-main audit and CDB status documents. KDB-01 is not fixed yet; see the immediate next steps.
+- **PR #117 exact-head CI:** [workflow 47214748849](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47214748849) passed 457 tests on Windows and 457 on Ubuntu (one skipped on each). Post-merge main CI [workflow 47215145471](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47215145471) also passed 457 tests on both platforms.
+- **Open PR:** candidate [#118 — Bind Unity content-profile cache to manifest/local byte identity](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/118), pending exact-head CI. PR #111 and PR #104 remain closed as superseded; their valid findings/evidence are retained in current-main audit and CDB status documents. KDB-01 is fixed in PR #117; KDB-03 is the current implementation target.
 - **Canonical datamining map issue:** [#96](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues/96), open. It tracks Story ID scopes, schema-v6 inventory, and real sample evidence.
 - **CDB reader validation gate:** [#100](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues/100), open. It remains a separate read-only security/reproduction gate. No CDB reader is integrated in Kyouka Beta.
 
@@ -32,7 +33,8 @@ Kyouka owns discovery, datamining, raw acquisition, inspection, indexing, parsin
 
 ## Latest merged PRs — current audit status and Story byte restoration
 
-- PR #115 is merged as 1.0.72. It ports KDB-01/KDB-02 into a current-main audit, adds the Qwen2 source/security audit route to the CDB status page, and closes the stale PRs #111 and #104 as superseded. Exact-head CI run [47211257687](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47211257687) passed on Windows and Ubuntu. KDB-01 remains an open implementation follow-up; the report does not claim it is fixed.
+- PR #117 is merged as 1.0.74. It fixes KDB-01 by serializing complete Delta state transactions across processes, using platform-native file locks and unique atomic temp files. A Windows-spawn multiprocessing regression passes. Exact-head CI [47214748849](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47214748849) and post-merge main CI [47215145471](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47215145471) each passed 457 tests on Windows and Ubuntu.
+- PR #115 is merged as 1.0.72. It ports KDB-01/KDB-02 into a current-main audit, adds the Qwen2 source/security audit route to the CDB status page, and closes stale PRs #111 and #104 as superseded. KDB-01 is now remediated by PR #117; KDB-02 remains conditional.
 - PR #114 is merged as 1.0.71 and records KDB-03: stale same-size local Unity bundles and a content-index cache key that omits manifest MD5 can preserve a stale classification. Exact-head CI run [47210332764](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47210332764) passed on Windows and Ubuntu. This was a documentation-only audit; it does not fix KDB-03.
 - PR #113 remains the latest application behavior fix. It restores UnityPy Story TextAsset string payloads to original bytes using UTF-8 with `surrogateescape` before Story parsing. Exact-head Windows/Ubuntu CI passed 456 tests on each platform.
 - Three supplied Story samples and their provenance limits remain documented in `RESEARCH_NOTES.md` Section 13. Do not conflate the manifest-listed `1001012(1).unity3d` with the separate `1001012.unity3d` Library file.
@@ -41,13 +43,12 @@ Kyouka owns discovery, datamining, raw acquisition, inspection, indexing, parsin
 
 ## Immediate next steps
 
-1. Review [KDB-01/KDB-02](docs/audits/DELTA_STATE_AND_CDN_IDENTITY_AUDIT_2026-12-04.md): plan a focused cross-process Delta state transaction fix and multiprocessing regression tests; keep case-collision claims conditional pending a pinned live manifest.
-2. Review [KDB-03](docs/audits/CDN_CONTENT_INDEX_CACHE_AUDIT_2026-12-04.md): reproduce the same path/pool token/size with changed manifest MD5 using a synthetic regression, then seek a pinned real CDN example before claiming production occurrence.
-3. Implement KDB-01 in a focused code PR: cross-process lock around complete Delta state read/modify/write transactions, unique atomic temp files, and multiprocessing regression tests on Windows and Ubuntu. Recheck exact current main and next patch version first.
-4. Run the integrated Kyouka Parser Validation Lab / UnityPy inventory path against the exact three Story samples in an environment with the pinned UnityPy dependency. Confirm object names, Path IDs, raw payload byte counts, manifest identity, and hashes via the application.
-5. Continue Issue #96 by checking broader Story IDs, command variants, and TruthVersions. Treat each exact sample as its own evidence; do not extrapolate to all Story assets.
-6. Keep Issue #100 as the mandatory read-only CDB reader/security reproduction gate. Read [CDB_PHASE_B_STATUS.md](CDB_PHASE_B_STATUS.md) and the linked full synthesis; do not add CDB integration before all independent Phase B gates pass.
-7. Preserve the product boundary: Kyouka handles discovery/acquisition/inspection/indexing/provenance; Misora handles Story editing; PriconneRe-TL handles downstream integration/runtime. Do not add CAT, generic editing/repacking, asset swap, or game deployment to Kyouka.
+1. Review [KDB-03](docs/audits/CDN_CONTENT_INDEX_CACHE_AUDIT_2026-12-04.md) and candidate PR #118. Verify digest-scoped cache identity, pre/post-inspection file integrity, stale-summary replacement, and raw-file retention on both platforms. Do not claim a pinned production CDN occurrence without a real manifest sample.
+2. Keep [KDB-02](docs/audits/DELTA_STATE_AND_CDN_IDENTITY_AUDIT_2026-12-04.md) conditional until a pinned case-distinct CDN manifest example is available. Do not case-fold path identity further without evidence.
+3. Run the integrated Kyouka Parser Validation Lab / UnityPy inventory path against the exact three Story samples in an environment with the pinned UnityPy dependency. Confirm object names, Path IDs, raw payload byte counts, manifest identity, and hashes via the application.
+4. Continue Issue #96 by checking broader Story IDs, command variants, and TruthVersions. Treat each exact sample as its own evidence; do not extrapolate to all Story assets.
+5. Keep Issue #100 as the mandatory read-only CDB reader/security reproduction gate. Read [CDB_PHASE_B_STATUS.md](CDB_PHASE_B_STATUS.md) and the linked full synthesis; do not add CDB integration before all independent Phase B gates pass.
+6. Preserve the product boundary: Kyouka handles discovery/acquisition/inspection/indexing/provenance; Misora handles Story editing; PriconneRe-TL handles downstream integration/runtime. Do not add CAT, generic editing/repacking, asset swap, or game deployment to Kyouka.
 
 ## Evidence boundaries to preserve
 
