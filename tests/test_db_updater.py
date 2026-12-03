@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import json
+import multiprocessing
 import socket
 import sqlite3
 import threading
 import tempfile
+import time
 import unittest
 from contextlib import contextmanager
 from pathlib import Path
@@ -28,6 +30,7 @@ from src.db_updater import (
     _HTTPSOnlyRedirectHandler,
     _PinnedHTTPSHandler,
     _resolve_public_addresses,
+    _master_db_update_lock,
     DatabaseUpdateCancelledError,
     DatabaseUpdateError,
     DatabaseUpdater,
@@ -106,6 +109,29 @@ def create_full_master_db(path: Path) -> None:
             "(5203052, 'Seven event story title', 'Opening')"
         )
         conn.commit()
+
+
+def _master_db_lock_process(
+    db_path: str,
+    start_event,
+    active_count,
+    maximum_active,
+    results,
+) -> None:
+    """Process target used to verify cross-process updater serialization."""
+    try:
+        start_event.wait(10)
+        with _master_db_update_lock(Path(db_path)):
+            with active_count.get_lock():
+                active_count.value += 1
+                maximum_active.value = max(maximum_active.value, active_count.value)
+            time.sleep(0.15)
+            with active_count.get_lock():
+                active_count.value -= 1
+        results.put(None)
+    except BaseException as exc:
+        results.put(repr(exc))
+        raise
 
 
 class FakeResponse:
@@ -541,7 +567,10 @@ class DatabaseUpdaterTests(unittest.TestCase):
                     updater.download_and_install(remote=remote)
 
             self.assertFalse(destination.exists())
-            self.assertFalse(destination.with_name("master.db.downloading").exists())
+            self.assertEqual(
+                list(destination.parent.glob(f".{destination.name}.*.downloading")),
+                [],
+            )
 
 
     def test_database_download_rejects_oversized_remote_metadata_before_get(self) -> None:
@@ -566,7 +595,12 @@ class DatabaseUpdaterTests(unittest.TestCase):
                     open_url.assert_not_called()
 
             self.assertEqual(destination.read_bytes(), original_bytes)
-            self.assertFalse(staging.exists())
+            # The implementation must never delete or reuse a legacy/shared staging path.
+            self.assertEqual(staging.read_bytes(), b"stale partial download")
+            self.assertEqual(
+                list(destination.parent.glob(f".{destination.name}.*.downloading")),
+                [],
+            )
 
     def test_database_download_rejects_oversized_get_content_length_before_staging(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -593,7 +627,10 @@ class DatabaseUpdaterTests(unittest.TestCase):
 
             self.assertEqual(response._offset, 0)
             self.assertEqual(destination.read_bytes(), original_bytes)
-            self.assertFalse(destination.with_name("master.db.downloading").exists())
+            self.assertEqual(
+                list(destination.parent.glob(f".{destination.name}.*.downloading")),
+                [],
+            )
 
     def test_database_download_caps_stream_when_content_length_is_missing(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -617,7 +654,38 @@ class DatabaseUpdaterTests(unittest.TestCase):
 
             self.assertEqual(response._offset, 33)
             self.assertEqual(destination.read_bytes(), original_bytes)
-            self.assertFalse(destination.with_name("master.db.downloading").exists())
+            self.assertEqual(
+                list(destination.parent.glob(f".{destination.name}.*.downloading")),
+                [],
+            )
+
+    def test_master_db_update_lock_serializes_independent_processes(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            db_path = str(Path(temp_dir) / "master.db")
+            context = multiprocessing.get_context("spawn")
+            start_event = context.Event()
+            active_count = context.Value("i", 0)
+            maximum_active = context.Value("i", 0)
+            results = context.Queue()
+            processes = [
+                context.Process(
+                    target=_master_db_lock_process,
+                    args=(db_path, start_event, active_count, maximum_active, results),
+                )
+                for _ in range(2)
+            ]
+            for process in processes:
+                process.start()
+            start_event.set()
+            for process in processes:
+                process.join(timeout=15)
+
+            for process in processes:
+                self.assertFalse(process.is_alive(), "Master DB lock process did not finish")
+                self.assertEqual(process.exitcode, 0)
+            self.assertEqual(results.get(timeout=2), None)
+            self.assertEqual(results.get(timeout=2), None)
+            self.assertEqual(maximum_active.value, 1)
 
     def test_downloads_and_atomically_installs_roboninon_database(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -690,7 +758,10 @@ class DatabaseUpdaterTests(unittest.TestCase):
                     )
 
             self.assertFalse(destination.exists())
-            self.assertFalse(destination.with_name("master.db.downloading").exists())
+            self.assertEqual(
+                list(destination.parent.glob(f".{destination.name}.*.downloading")),
+                [],
+            )
 
     def test_valid_local_database_is_used_when_remote_is_unreachable(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
