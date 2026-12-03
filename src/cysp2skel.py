@@ -43,13 +43,17 @@ class Cysp2Skel:
                 f"got {identifier!r}."
             )
 
-        root = self._cysp_dir.resolve()
-        candidate = (self._cysp_dir / f"{identifier}{suffix}").resolve()
         try:
+            root = self._cysp_dir.resolve()
+            candidate = (self._cysp_dir / f"{identifier}{suffix}").resolve()
             candidate.relative_to(root)
         except ValueError as exc:
             raise ValueError(
                 f"Master DB {field_name} resolves outside the CYSP asset directory."
+            ) from exc
+        except (OSError, RuntimeError) as exc:
+            raise ValueError(
+                f"Unable to resolve the CYSP path for Master DB {field_name}: {exc}"
             ) from exc
         return candidate
 
