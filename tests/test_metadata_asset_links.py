@@ -214,6 +214,12 @@ class MetadataAssetLinkTests(unittest.TestCase):
             ("1001012", "100101", "100111", "500040", "100101201"),
         )
         self.assertIn("character-story requirement Unit ID", plan.explanation)
+        story_query = next(query for query in plan.typed_queries if query.role == "story_id")
+        requirement_query = next(
+            query for query in plan.typed_queries if query.role == "requirement_unit_id"
+        )
+        self.assertEqual(story_query.manifest_names, ("storydata2_assetmanifest",))
+        self.assertEqual(requirement_query.manifest_names, ())
 
     def test_non_character_story_does_not_treat_requirement_as_unit_id(self) -> None:
         result = SimpleNamespace(
@@ -226,6 +232,7 @@ class MetadataAssetLinkTests(unittest.TestCase):
 
         self.assertEqual(plan.query, "2001001")
         self.assertEqual(plan.alternate_queries, ())
+        self.assertEqual(plan.typed_queries[0].manifest_names, ("storydata2_assetmanifest",))
 
     def test_skill_id_collision_is_explicitly_unverified_not_a_story_link(self) -> None:
         plan = build_metadata_search_plan(
@@ -411,7 +418,9 @@ class MetadataAssetLinkTests(unittest.TestCase):
 
     def test_story_metadata_uses_story_id(self) -> None:
         result = SimpleNamespace(table_name='story_detail', values={'story_id': 9080155})
-        self.assertEqual(build_metadata_search_plan(result).query, '9080155')
+        plan = build_metadata_search_plan(result)
+        self.assertEqual(plan.query, '9080155')
+        self.assertEqual(plan.typed_queries[0].manifest_names, ('storydata2_assetmanifest',))
 
     def test_batched_cdn_queries_load_manifests_once_and_merge_match_provenance(self) -> None:
         miner = Dataminer.__new__(Dataminer)
@@ -539,6 +548,54 @@ class MetadataAssetLinkTests(unittest.TestCase):
                 matches[0].match_evidence,
                 ("Homescreen voice filename convention.",),
             )
+
+    def test_story_cdn_candidate_search_is_scoped_to_story_manifest(self) -> None:
+        miner = Dataminer.__new__(Dataminer)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            story_file = AssetBundle(
+                "storydata_9080155.unity3d",
+                2048,
+                root / "a/storydata/assetbundle/storydata_9080155.unity3d",
+                "story-pool-token",
+                raw_path="a/storydata_9080155.unity3d",
+            )
+            unrelated_file = AssetBundle(
+                "storydata_9080155.unity3d",
+                2048,
+                root / "a/unit/assetbundle/storydata_9080155.unity3d",
+                "unrelated-pool-token",
+                raw_path="a/unit/storydata_9080155.unity3d",
+            )
+            story_manifest = Manifest([story_file], root)
+            story_manifest.name = "storydata2_assetmanifest"
+            unrelated_manifest = Manifest([unrelated_file], root)
+            unrelated_manifest.name = "unit2_assetmanifest"
+            plan = build_metadata_search_plan(
+                SimpleNamespace(table_name="story_detail", values={"story_id": 9080155})
+            )
+            story_query = next(query for query in plan.typed_queries if query.role == "story_id")
+
+            with (
+                patch.object(
+                    Dataminer,
+                    "get_manifests",
+                    return_value=[unrelated_manifest, story_manifest],
+                ),
+                patch("src.dataminer.RobustDownloader") as downloader_cls,
+            ):
+                matches = miner.find_cdn_asset_queries(
+                    (story_query,),
+                    limit=10,
+                    settings=RuntimeSettings(output_dir=str(root)),
+                )
+
+            downloader_cls.return_value.close.assert_called_once()
+            self.assertEqual(len(matches), 1)
+            self.assertEqual(matches[0].asset_name, "storydata_9080155.unity3d")
+            self.assertEqual(matches[0].manifest_name, "storydata2_assetmanifest")
+            self.assertEqual(matches[0].raw_path, "a/storydata_9080155.unity3d")
+            self.assertEqual(matches[0].match_roles, ("story_id",))
 
     def test_manifest_search_returns_candidate_types_and_sizes(self) -> None:
         matches = iter_manifest_asset_matches(
