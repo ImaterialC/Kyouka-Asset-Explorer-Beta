@@ -95,6 +95,26 @@ class RobustDownloaderIsolationAndRetryTests(unittest.TestCase):
                 first.unlink(missing_ok=True)
                 second.unlink(missing_ok=True)
 
+    def test_only_transient_http_client_statuses_are_retryable(self) -> None:
+        for status_code in (408, 425, 429):
+            with self.subTest(status_code=status_code):
+                error = requests.HTTPError(
+                    f"HTTP {status_code}",
+                    response=SimpleNamespace(status_code=status_code),
+                )
+                self.assertTrue(RobustDownloader._is_retryable_error(error))
+
+        for status_code in (400, 401, 403, 404, 405, 409, 410, 413, 422, 4290):
+            with self.subTest(status_code=status_code):
+                error = requests.HTTPError(
+                    f"HTTP {status_code}",
+                    response=SimpleNamespace(status_code=status_code),
+                )
+                self.assertFalse(RobustDownloader._is_retryable_error(error))
+
+        self.assertTrue(RobustDownloader._is_retryable_error(IOError("connection reset")))
+
+
     def test_permanent_http_404_is_not_retried(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             destination = Path(temp_dir) / "asset.unity3d"
