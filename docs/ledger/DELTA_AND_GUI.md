@@ -1,6 +1,6 @@
 # Delta Update, Presets, and GUI Workflows
 
-### 18.2 Delta engine design and current implementation
+### Delta engine design and current implementation
 
 New module: `src/delta_update.py`.
 
@@ -21,7 +21,7 @@ New module: `src/delta_update.py`.
 
 ---
 
-### 18.4 User-recorded presets
+### User-recorded presets
 
 New module: `src/preset_store.py`.
 
@@ -35,18 +35,18 @@ New module: `src/preset_store.py`.
 
 ---
 
-### 18.5 GUI tooltips and beginner guidance
+### GUI tooltips and beginner guidance
 
 - The GUI installs delayed hover tooltips recursively for buttons, checkboxes, radio buttons, entries, spinboxes, comboboxes, scales, tree views, notebooks, clickable labels, scrollbars, listboxes, and text widgets.
 - Common high-impact controls have specific explanations; other controls receive a contextual fallback based on their widget type and containing LabelFrame.
 - Notebook tab tooltips explain each workspace and nested Download section.
 - Delta, saved Delta recipes, saved download recipes, and built-in quick presets have distinct preset-row explanations.
 - F1 / Help → Quick Guide provides the longer workflow guide.
-- Tk Menu command rows are not child widgets and were not covered by the initial recursive installer. PR #27 later added Help-menu command hover guidance; see Section 19. Continue to audit newly added menus and dynamically created dialogs rather than assuming future controls are automatically covered.
+- Tk Menu command rows are not child widgets and were not covered by the initial recursive installer. Help-menu command rows have explicit hover guidance through their menu-index binding.
 
 ---
 
-### 18.6 Multi-core worker policy
+### Multi-core worker policy
 
 - Download concurrency and conversion/parsing concurrency are separate settings and resource pools.
 - Download threads have an application cap of 12 (network I/O bound).

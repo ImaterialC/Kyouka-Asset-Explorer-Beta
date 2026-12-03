@@ -1,6 +1,6 @@
 # Architecture and Module Map
 
-## 1. Project purpose and operating model
+## Project purpose and operating model
 
 Kyouka Asset Explorer joins three distinct data domains:
 
@@ -29,7 +29,7 @@ The application helps users discover/download selected resources, inspect local 
 
 ---
 
-## 3. Application entry points and runtime
+## Application entry points and runtime
 
 ### Launchers
 
@@ -93,7 +93,7 @@ Splash artwork convention: assets/Splash_1.jpg, Splash_2.jpg, and so on. assets/
 
 ---
 
-## 4. High-level architecture and source map
+## High-level architecture and source map
 
 | Area | Main files | Responsibility |
 | :--- | :--- | :--- |
