@@ -5,9 +5,11 @@
 
 ## Current main baseline
 
-- **Main:** 98c323c7b81f5d9ccbddd651c0204ddf8034ae38
-- **Application version:** 1.0.66
-- **Latest merged PR:** [#108 — Scope Story ID CDN candidates to the Story manifest](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/108)
+- **Main:** 465e714364d7713602578275c91914da590ea55a
+- **Application version:** 1.0.67
+- **Latest merged PR:** [#109 — Sync handoff and release history for Story scope 1.0.66](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/109), merged as `465e714364d7713602578275c91914da590ea55a`.
+- **Latest application-behavior PR:** [#108 — Scope Story ID CDN candidates to the Story manifest](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/108), release 1.0.66.
+- **PR #109 post-merge quality CI:** [workflow 47191743846](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47191743846) passed on Windows and Ubuntu.
 - **Previous documentation release:** [#107](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/107), release 1.0.65.
 - **Previous provenance release:** [#106](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/106), release 1.0.64.
 - **PR #108 exact-head CI:** workflow [47190103612](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47190103612) passed Windows and Ubuntu with **450 unit tests per platform**. Push workflow [47189933974](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47189933974) also passed both platforms.
@@ -35,7 +37,7 @@ Kyouka owns discovery, datamining, raw acquisition, inspection, indexing, parsin
 
 ## Immediate next steps
 
-1. Finish candidate PR #108. Verify Story ID lookups only search storydata2_assetmanifest while character-story requirement and linked resource queries retain independent manifest scopes.
+1. PR #108 is merged and its manifest-scoped Story lookup passed Windows/Ubuntu validation. Do not reopen it absent a new source-backed defect.
 2. Keep Story filename matches as candidates until the acquired raw bundle is inspected for internal TextAsset/object evidence.
 3. Continue Issue #96: build the source-aware Master DB → CDN datamining map. Distinguish direct text source, supporting media, candidate, acquired raw file, inspected object, and verified semantic ownership.
 4. Keep Issue #100 as the mandatory read-only CDB reader/security reproduction gate. Read [CDB_PHASE_B_STATUS.md](CDB_PHASE_B_STATUS.md) and the linked full synthesis; do not add CDB integration before all independent Phase B gates pass.
