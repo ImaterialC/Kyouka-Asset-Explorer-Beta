@@ -744,4 +744,15 @@ No executable Python script in the inspected launch/runtime set was proven dead,
 - Replaced fixed `.downloading`, `.adopting`, and metadata `.tmp` names with exclusive unique staging files in the destination directory. Each updater cleans up only its own paths and leaves legacy/shared filenames untouched.
 - Prepare and write the metadata sidecar before DB activation. If metadata activation fails after DB replacement, restore the previous active DB from the last-good backup using a unique rollback stage (or remove the new DB if no previous DB existed).
 - Added spawned-process regression coverage that drives the real updater API from two competing processes and checks serialization and sidecar version/SHA-256 consistency. Added a fault-injection test for metadata promotion rollback, and updated the stale-staging-file regression to assert that unrelated fixed staging files are preserved.
-- PR #101 was based on application version **1.0.60** at `620851f9c504ae19b9960731e078492b309aa697` and releases **1.0.61**. Exact-head commit `5f94d8995d7b2f8221e8995eb42c981f4f016566` passed [workflow 47177918080](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47177918080): all 443 unit tests passed on both Windows and Ubuntu, with one expected Tk-display skip per platform.
+- PR #101 was based on application version **1.0.60** at `620851f9c504ae19b9960731e078492b309aa697` and released **1.0.61**. Code commit `5f94d8995d7b2f8221e8995eb42c981f4f016566` passed [workflow 47177918080](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47177918080): all 443 unit tests passed on both Windows and Ubuntu, with one expected Tk-display skip per platform. Final PR head `902b2c941bfeec427ed674e44cc9be06f769d4ea` also passed both platforms in push workflow [47178579063](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47178579063) and pull-request workflow [47178588013](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47178588013). It merged as `207c641657f3ca5b03d4b467b98472c2217efbd2`; post-merge main workflow [47179226778](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47179226778) passed on Windows and Ubuntu.
+
+
+---
+
+## 65. Add manifest-scoped Skill icon candidates (PR #103, candidate 1.0.62)
+
+- Extend typed `MetadataAssetQuery` with an optional exact, case-insensitive manifest-name allowlist. Queries without an allowlist keep their previous manifest behavior.
+- Resolve distinct active/base `skill_data.icon_type` values to the documented `icon_skill_<icon_type>` filename family and scope those candidates exclusively to `icon2_assetmanifest`.
+- Preserve `skill_icon_filename` as a separate evidence role. A match represents the supporting icon resource only; skill names/descriptions/actions remain Master DB content and are not attributed to the icon bundle.
+- Add regressions for deduplicated active/base icon types, distinct active/base icon types, and exclusion of same-named candidates from unrelated manifests.
+- PR #103 is based on application version **1.0.61** at `207c641657f3ca5b03d4b467b98472c2217efbd2`; candidate version is **1.0.62**. Exact-head Windows and Ubuntu CI are pending.
