@@ -731,6 +731,34 @@ class ConverterFallbackTests(unittest.TestCase):
                     sound.convert(settings=settings)
             self.assertTrue(raw.is_file())
 
+    def test_successful_movie_conversion_promotes_staged_output(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            raw = root / "intro.usm"
+            raw.write_bytes(b"raw-usm")
+            old_output = root / "intro.mp4"
+            old_output.write_bytes(b"old-mp4")
+            tool = root / "UsmToolkit.exe"
+            tool.write_bytes(b"tool")
+            movie = MovieFile.from_local(raw)
+            settings = RuntimeSettings(enable_convert=True, convert_video=True)
+
+            def fake_converter(cmd, **_kwargs):
+                staging_dir = Path(cmd[-1])
+                (staging_dir / "intro.mp4").write_bytes(b"new-mp4")
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            with (
+                patch.object(settings, "resolve_usmtoolkit_path", return_value=tool),
+                patch("src.files.movie_file.run_external_process", side_effect=fake_converter),
+            ):
+                status = movie.convert(settings=settings, overwrite=True)
+
+            self.assertEqual(status, "converted")
+            self.assertEqual(old_output.read_bytes(), b"new-mp4")
+            self.assertEqual(raw.read_bytes(), b"raw-usm")
+            self.assertFalse(list(root.glob(".intro.convert-*")))
+
     def test_success_exit_without_refreshing_existing_movie_output_is_a_failure(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
