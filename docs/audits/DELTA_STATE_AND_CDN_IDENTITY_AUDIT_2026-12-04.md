@@ -83,6 +83,8 @@ A similar race exists between `prepare_delta_plan()` adding work and `resolve_de
 - `src/delta_update.py:104-109` — `ManifestTarget.identity` case-folds both manifest name and original CDN path.
 - `src/delta_update.py:218-259` — `build_manifest_targets()` deduplicates targets through that identity.
 - `src/delta_update.py:266-288` — `diff_manifest_targets()` builds old/current dictionaries using the same identity.
+- `src/metadata_unity_links.py:166-207` — `_normalise_bundle_identity()` also case-folds the original CDN path before correlating a DB-derived CDN candidate with an indexed local Unity bundle.
+- `src/metadata_unity_links.py:443-445` — final link de-duplication case-folds the path again.
 - `tests/test_delta_update.py` — tests cover path identity and hash/size changes, but do not establish behavior for two case-distinct raw CDN paths.
 
 ### Why this matters
@@ -93,7 +95,8 @@ The Delta identity converts both to the same case-folded key. If a manifest cont
 
 - `build_manifest_targets()` silently drops whichever entry is encountered second.
 - Delta comparison cannot independently track additions, removals, or hash changes for the two objects.
-- The application may fail to present one real CDN source to the user.
+- Metadata ↔ Unity evidence correlation also treats the two case-distinct paths as the same path. In a collision, this can associate a DB-derived candidate with indexed evidence from a different CDN object if the other identity fields also match.
+- The application may fail to present one real CDN source to the user or overstate that two observations refer to the same bundle.
 
 On Windows, the corresponding local paths may collide on a case-insensitive filesystem. That is a separate storage collision which should be surfaced explicitly, not silently treated as proof that the CDN resources are identical.
 
