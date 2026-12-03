@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import struct
 from io import BufferedReader, BytesIO, RawIOBase
 from pathlib import Path
 from typing import cast
@@ -64,8 +63,7 @@ class Cysp2Skel:
             try:
                 with file.open("rb") as f:
                     f.seek(12)
-                    count = _read_varint(f)
-                    f.seek((count + 1) * 32)
+                    count = _read_cysp_animation_table(f, source=file.name)
                     base.write(f.read())
                     if "CHARA_BASE.cysp" in file.name:
                         self._current_animation_count_index = base.tell()
@@ -75,7 +73,12 @@ class Cysp2Skel:
             except FileNotFoundError:
                 pass
         base.seek(self._current_animation_count_index)
-        base.write(bytes([self._current_base_animation_count & 0xFF]))
+        base.write(
+            _encode_animation_count(
+                self._current_base_animation_count,
+                context=f"{str_id} base skeleton",
+            )
+        )
         base.seek(0)
         return cast(RawIOBase, base)
 
@@ -173,15 +176,56 @@ class Cysp2Skel:
         for file in paths:
             with file.open("rb") as f:
                 f.seek(12)
-                count = _read_varint(f)
-                f.seek((count + 1) * 32)
+                count = _read_cysp_animation_table(f, source=file.name)
                 skel.write(f.read())
                 class_animation_count += count
         skel.seek(self._current_animation_count_index)
         anim_count = self._current_base_animation_count + class_animation_count
-        skel.write(bytes([anim_count & 0xFF]))
+        skel.write(
+            _encode_animation_count(
+                anim_count,
+                context=f"Unit {unit_id} skeleton",
+            )
+        )
         skel.seek(0)
         return BufferedReader(cast(RawIOBase, skel))
+
+
+def _encode_animation_count(count: int, *, context: str) -> bytes:
+    """Encode the game's one-byte CYSP/Skel animation allocation count safely."""
+    if not 0 <= count <= 0xFF:
+        raise ValueError(
+            f"{context} requires {count} animations, but the one-byte "
+            "CYSP/Skel animation-count field supports 0 through 255. "
+            "Select a smaller CYSP group and retry."
+        )
+    return bytes((count,))
+
+
+def _read_cysp_animation_count(input: BufferedReader, *, source: str) -> int:
+    """Read an animation count and include its source file in malformed-data errors."""
+    try:
+        count = _read_varint(input)
+        if count < 0:
+            raise ValueError(f"decoded a negative animation count ({count})")
+        return count
+    except (ValueError, OverflowError) as exc:
+        raise ValueError(f"Invalid animation count in {source}: {exc}") from exc
+
+
+def _read_cysp_animation_table(input: BufferedReader, *, source: str) -> int:
+    """Validate the declared animation table fits in the source CYSP file."""
+    count = _read_cysp_animation_count(input, source=source)
+    required_offset = (count + 1) * 32
+    input.seek(0, 2)
+    file_size = input.tell()
+    if required_offset > file_size:
+        raise ValueError(
+            f"Invalid animation table in {source}: count {count} requires "
+            f"offset {required_offset}, but the file is only {file_size} bytes."
+        )
+    input.seek(required_offset)
+    return count
 
 
 def int32(x: int) -> int:
@@ -196,7 +240,12 @@ def int32(x: int) -> int:
 
 
 def _read_byte(input: BufferedReader) -> int:
-    return struct.unpack(">B", input.read(1))[0]
+    raw = input.read(1)
+    if not raw:
+        raise ValueError(
+            "Unexpected end of CYSP data while reading an animation-count varint."
+        )
+    return raw[0]
 
 
 def _read_varint(input: BufferedReader, optimizePositive: bool = True) -> int:
@@ -212,7 +261,16 @@ def _read_varint(input: BufferedReader, optimizePositive: bool = True) -> int:
                 b = _read_byte(input)
                 value |= (b & 0x7F) << 21
                 if b & 0x80:
-                    value |= (_read_byte(input) & 0x7F) << 28
+                    last_byte = _read_byte(input)
+                    if last_byte & 0x80:
+                        raise ValueError(
+                            "CYSP animation-count varint exceeds the five-byte limit."
+                        )
+                    if last_byte & 0x70:
+                        raise ValueError(
+                            "CYSP animation-count varint exceeds the 32-bit range."
+                        )
+                    value |= (last_byte & 0x0F) << 28
     if not optimizePositive:
         value = (value >> 1) ^ -(value & 1)
     return int32(value)
