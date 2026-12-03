@@ -64,8 +64,8 @@ class UnknownSizeMediaDownloadLimitTests(unittest.TestCase):
         )
         downloader = _RecordingDownloader(settings)
         with tempfile.TemporaryDirectory() as temp_dir:
-            sound = SoundFile(Path(temp_dir) / "voice.awb", "sound-pool-token", 0)
-            movie = MovieFile(Path(temp_dir) / "intro.usm", "movie-pool-token", 0)
+            sound = SoundFile("voice.awb", "sound-pool-token", 0, base_dir=Path(temp_dir))
+            movie = MovieFile("intro.usm", "movie-pool-token", 0, base_dir=Path(temp_dir))
             sound.download(downloader=downloader, quiet=True)
             movie.download(downloader=downloader, quiet=True)
 
@@ -79,11 +79,20 @@ class UnknownSizeMediaDownloadLimitTests(unittest.TestCase):
             RuntimeSettings(max_unknown_size_sound_bytes=111_111)
         )
         with tempfile.TemporaryDirectory() as temp_dir:
-            sound = SoundFile(Path(temp_dir) / "voice.awb", "sound-pool-token", 4096)
+            sound = SoundFile("voice.awb", "sound-pool-token", 4096, base_dir=Path(temp_dir))
             sound.download(downloader=downloader, quiet=True)
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            movie_downloader = _RecordingDownloader(
+                RuntimeSettings(max_unknown_size_movie_bytes=222_222)
+            )
+            movie = MovieFile("intro.usm", "movie-pool-token", 8192, base_dir=Path(temp_dir))
+            movie.download(downloader=movie_downloader, quiet=True)
 
         self.assertEqual(downloader.calls[0]["expected_size"], 4096)
         self.assertNotIn("max_bytes", downloader.calls[0])
+        self.assertEqual(movie_downloader.calls[0]["expected_size"], 8192)
+        self.assertNotIn("max_bytes", movie_downloader.calls[0])
 
     def test_content_length_above_unknown_size_media_limit_is_rejected_before_streaming(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
