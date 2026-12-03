@@ -47,6 +47,13 @@ LEGACY_SETTINGS_PATH = APP_ROOT / "pae_config.json"
 
 SUPPORTED_IMAGE_FORMATS = frozenset({".png", ".webp", ".jpg"})
 
+# Used only for sound/movie manifest entries whose declared size is unknown.
+# The defaults include substantial headroom over the largest files observed in
+# the 2026-11-30 public JP manifest sample; users may raise them in the config.
+DEFAULT_MAX_UNKNOWN_SIZE_SOUND_BYTES = 512 * 1024 * 1024
+DEFAULT_MAX_UNKNOWN_SIZE_MOVIE_BYTES = 2 * 1024 * 1024 * 1024
+MAX_UNKNOWN_SIZE_MEDIA_DOWNLOAD_BYTES = 16 * 1024 * 1024 * 1024
+
 
 def normalize_image_format(value: object) -> str:
     """Return a canonical, allowlisted extension; never accept path components."""
@@ -244,6 +251,11 @@ class RuntimeSettings:
     max_retries: int = 4
     converter_timeout: int = 180
 
+    # Hard ceilings used only when a sound/movie manifest row declares no
+    # positive expected size. Values are editable in kyouka_config.json.
+    max_unknown_size_sound_bytes: int = DEFAULT_MAX_UNKNOWN_SIZE_SOUND_BYTES
+    max_unknown_size_movie_bytes: int = DEFAULT_MAX_UNKNOWN_SIZE_MOVIE_BYTES
+
     # Optional pinned TruthVersion (None = auto-detect latest)
     version: int | None = None
 
@@ -398,6 +410,8 @@ class RuntimeSettings:
                 "read_timeout",
                 "max_retries",
                 "converter_timeout",
+                "max_unknown_size_sound_bytes",
+                "max_unknown_size_movie_bytes",
             )
             for name in integer_fields:
                 value = filtered.get(name, getattr(defaults, name))
@@ -451,6 +465,18 @@ class RuntimeSettings:
             if not isinstance(settings.master_db_custom_url, str):
                 settings.master_db_custom_url = ""
             settings.converter_timeout = max(10, int(settings.converter_timeout))
+            for cap_name in (
+                "max_unknown_size_sound_bytes",
+                "max_unknown_size_movie_bytes",
+            ):
+                cap_value = int(getattr(settings, cap_name))
+                if cap_value <= 0:
+                    cap_value = int(getattr(defaults, cap_name))
+                setattr(
+                    settings,
+                    cap_name,
+                    min(MAX_UNKNOWN_SIZE_MEDIA_DOWNLOAD_BYTES, cap_value),
+                )
             try:
                 settings.image_format = normalize_image_format(settings.image_format)
             except ValueError:
