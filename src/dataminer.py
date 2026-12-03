@@ -480,6 +480,9 @@ def _iter_worker_results(
                     yield index, None, exc
 
 
+MAX_BUNDLE_INSPECTION_WORKERS = 2
+
+
 def _conversion_worker_count(settings: RuntimeSettings, task_count: int) -> int:
     if task_count <= 1 or Config.disable_multiprocessing:
         return 1
@@ -2739,7 +2742,10 @@ class Dataminer:
             # then released before consuming the next bundle.
             scan_results: dict[str, BundleContentSummary] = {}
             scan_errors: dict[str, str] = {}
-            scan_workers = _conversion_worker_count(settings, len(safe_scan_targets))
+            scan_workers = min(
+                MAX_BUNDLE_INSPECTION_WORKERS,
+                _conversion_worker_count(settings, len(safe_scan_targets)),
+            )
             if safe_scan_targets:
                 _emit_stage(
                     callbacks,
@@ -2887,8 +2893,13 @@ class Dataminer:
                 # object-record lists are not retained across bundles.
                 if scan_was_scheduled and (
                     inventory is None
-                    or identity in scan_errors
-                    or identity in unsafe_scan_ids
+                    or (
+                        identity in inventory_missing_ids
+                        and (
+                            identity in scan_errors
+                            or identity in unsafe_scan_ids
+                        )
+                    )
                 ):
                     summary.asset_inventory_failures += 1
 
