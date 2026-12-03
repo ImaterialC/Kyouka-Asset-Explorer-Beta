@@ -1460,6 +1460,7 @@ class Dataminer:
                                             manifest_name=bundle.manifest_name,
                                             raw_path=bundle.raw_path,
                                             pool_token=bundle.hash,
+                                            manifest_content_md5=bundle.content_md5,
                                             expected_size=bundle.size,
                                         )
                                     except Exception as inventory_exc:
@@ -1480,6 +1481,7 @@ class Dataminer:
                                             manifest_name=bundle.manifest_name,
                                             raw_path=bundle.raw_path,
                                             pool_token=bundle.hash,
+                                            manifest_content_md5=bundle.content_md5,
                                             expected_size=bundle.size,
                                         )
                                     except Exception as inventory_exc:
@@ -2353,6 +2355,7 @@ class Dataminer:
                     manifest_name=bundle.manifest_name,
                     raw_path=bundle.raw_path,
                     pool_token=bundle.hash,
+                    manifest_content_md5=bundle.content_md5,
                     expected_size=bundle.size,
                 )
             except Exception as exc:
@@ -2461,6 +2464,7 @@ class Dataminer:
                         raw_path=bundle.raw_path,
                         original_name=bundle.original_name,
                         pool_token=bundle.hash,
+                        manifest_content_md5=bundle.content_md5,
                         expected_size=bundle.size,
                         local_path=bundle.path,
                         objects=object_records,
@@ -2729,6 +2733,7 @@ class Dataminer:
                         manifest_name=item.manifest_name,
                         raw_path=item.raw_path,
                         pool_token=item.hash,
+                        manifest_content_md5=item.content_md5,
                         expected_size=item.size,
                     )
                     or not inventory.has_current_text_scan(
@@ -2736,6 +2741,7 @@ class Dataminer:
                         manifest_name=item.manifest_name,
                         raw_path=item.raw_path,
                         pool_token=item.hash,
+                        manifest_content_md5=item.content_md5,
                         expected_size=item.size,
                     )
                 )
