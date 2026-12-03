@@ -12,7 +12,7 @@
 
 | ID | Severity | Evidence | Finding |
 |---|---:|---|---|
-| KDB-03 | S2 | SOURCE-VERIFIED DESIGN GAPS; LIVE TRIGGER CONDITIONAL | Preview could inspect a stale same-size local bundle without verifying manifest MD5 and cache its old classification before inventory integrity rejected it. Separately, the content-cache key omitted manifest MD5, so an existing classification could survive a changed manifest identity. | Candidate PR #118 implements digest-scoped cache identity, pre/post-inspection integrity checks, cache refresh, and raw-file retention on uncertainty; exact-head CI pending. A pinned real CDN trigger remains unverified. |
+| KDB-03 | S2 | SOURCE-VERIFIED DESIGN GAPS; LIVE TRIGGER CONDITIONAL | Preview could inspect a stale same-size local bundle without verifying manifest MD5 and cache its old classification before inventory integrity rejected it. Separately, the content-cache key omitted manifest MD5, so an existing classification could survive a changed manifest identity. | Implemented in [PR #118](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/118), merged as 1.0.75. Exact-head Windows/Ubuntu CI passed 464 tests on each platform (one skipped each); post-merge main CI passed on both platforms. A pinned real CDN trigger remains unverified. |
 
 The dangerous outcome is not merely a stale label. In the content-filter pipeline, a stale non-matching cache entry can cause a newly downloaded raw bundle to be deleted.
 
@@ -95,7 +95,7 @@ A size match is not proof that two payloads are identical. If the CDN keeps the 
 - No UnityPy runtime scan or application test suite was executed. This PR is documentation-only and does not fix KDB-03.
 
 
-## KDB-03 remediation follow-up — candidate PR #118
+## KDB-03 remediation follow-up — PR #118 merged
 
 The source findings above remain the historical 1.0.70 audit baseline. Candidate PR #118 addresses both unsafe paths while preserving the distinction between CDN pool token, manifest field-2 MD5, and measured local bytes:
 
@@ -106,4 +106,4 @@ The source findings above remain the historical 1.0.70 audit baseline. Candidate
 - If inspection or integrity verification is uncertain, the raw bundle is retained and is not deleted based on an unverified classification.
 - Regression coverage includes changed manifest MD5 with unchanged path/token/size, same-size stale local bytes, cache identity without manifest MD5, scanner refresh replacing an image-only classification with text content, and a newly downloaded raw bundle remaining present after that refresh.
 
-This follow-up remains a candidate implementation report until exact-head Windows and Ubuntu CI passes. No pinned production CDN row demonstrating the conditional live trigger has been added; do not upgrade the production-occurrence claim.
+This follow-up records the merged implementation in PR #118. No pinned production CDN row demonstrating the conditional live trigger has been added; do not upgrade the production-occurrence claim.
