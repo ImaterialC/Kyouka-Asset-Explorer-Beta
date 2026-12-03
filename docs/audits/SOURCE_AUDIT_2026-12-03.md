@@ -3,7 +3,7 @@
 ## Audit identity
 
 - Repository: [ImaterialC/Kyouka-Asset-Explorer-Beta](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta)
-- Reviewed source baseline: \`main\` at \`20359c6f6011480fbd0b380a764c10cd72c5f7b5\` (application 1.0.45)
+- Reviewed source baseline: `main` at `20359c6f6011480fbd0b380a764c10cd72c5f7b5` (application 1.0.45)
 - Scope: read-only source review of the download, conversion, retry, Master DB update, path validation, Unity parsing, and relevant test paths.
 - Report type: findings and remediation guidance only. This report PR does not change application behavior.
 
@@ -31,17 +31,17 @@ No production dead-code candidate was proven during this review. No code was rem
 
 ### Evidence
 
-1. Audio conversion returns \`skipped\` as soon as any candidate WAV output exists (\`sound_file.py:108\`). It does not check that the output is complete or valid before taking this path.
-2. Video conversion similarly returns \`skipped\` when the expected MP4 path merely exists (\`movie_file.py:81\`). It does not require a non-empty file or validate the media.
-3. If vgmstream or UsmToolkit exits unsuccessfully, the converter raises an exception (\`sound_file.py:133-137\`, \`movie_file.py:124-129\`). The failure path does not remove output files the converter may already have created.
-4. The worker classifies every non-\`converted\` status as a skip, not an error (\`dataminer.py:311-324\`). During conversion-only retry, a result with no worker errors is added to \`resolved_records\` even when its skipped count is non-zero (\`dataminer.py:1985-2001\`). The persistence routine then removes the matching failed-task identity (\`dataminer.py:3074-3103\`).
+1. Audio conversion returns `skipped` as soon as any candidate WAV output exists (`sound_file.py:108`). It does not check that the output is complete or valid before taking this path.
+2. Video conversion similarly returns `skipped` when the expected MP4 path merely exists (`movie_file.py:81`). It does not require a non-empty file or validate the media.
+3. If vgmstream or UsmToolkit exits unsuccessfully, the converter raises an exception (`sound_file.py:133-137`, `movie_file.py:124-129`). The failure path does not remove output files the converter may already have created.
+4. The worker classifies every non-`converted` status as a skip, not an error (`dataminer.py:311-324`). During conversion-only retry, a result with no worker errors is added to `resolved_records` even when its skipped count is non-zero (`dataminer.py:1985-2001`). The persistence routine then removes the matching failed-task identity (`dataminer.py:3074-3103`).
 
 ### Reproduction scenario
 
-1. Start with a valid raw \`.awb\` or \`.usm\` file and no converted output.
-2. Run the converter so it creates a partial \`.wav\` or \`.mp4\`, then exits non-zero or times out.
-3. The first attempt correctly reports a conversion failure and records it in \`failed_tasks.json\`.
-4. Retry the conversion without overwrite. The existence check returns \`skipped\` before the converter is run again.
+1. Start with a valid raw `.awb` or `.usm` file and no converted output.
+2. Run the converter so it creates a partial `.wav` or `.mp4`, then exits non-zero or times out.
+3. The first attempt correctly reports a conversion failure and records it in `failed_tasks.json`.
+4. Retry the conversion without overwrite. The existence check returns `skipped` before the converter is run again.
 5. The worker reports no error; the retry logic marks the original record resolved and removes it from the failed-task queue.
 
 ### Impact
@@ -70,10 +70,10 @@ The raw source remains on disk, but an incomplete converted output can be left i
 
 ### Evidence
 
-- The effective expected size is taken from \`remote.size_bytes\` or the GET response's parsed \`Content-Length\` (\`db_updater.py:687\`).
-- The streaming loop rejects a body that exceeds that value only when \`expected_size\` is truthy (\`db_updater.py:695-703\`). When both sources are absent or zero, there is no byte-count ceiling.
-- SQLite validation happens after the response has finished downloading (\`db_updater.py:706-710\`), so it cannot prevent disk exhaustion during the transfer.
-- The repository already records this as unresolved: the Master DB row in \`IMPLEMENTATION_STATUS.md\` explicitly says responses without a trusted positive declared size have no absolute byte cap. This is an existing known risk, not a newly introduced regression.
+- The effective expected size is taken from `remote.size_bytes` or the GET response's parsed `Content-Length` (`db_updater.py:687`).
+- The streaming loop rejects a body that exceeds that value only when `expected_size` is truthy (`db_updater.py:695-703`). When both sources are absent or zero, there is no byte-count ceiling.
+- SQLite validation happens after the response has finished downloading (`db_updater.py:706-710`), so it cannot prevent disk exhaustion during the transfer.
+- The repository already records this as unresolved: the Master DB row in `IMPLEMENTATION_STATUS.md` explicitly says responses without a trusted positive declared size have no absolute byte cap. This is an existing known risk, not a newly introduced regression.
 
 ### Impact
 
@@ -82,7 +82,7 @@ A selected custom HTTPS provider, compromised provider, or malfunctioning endpoi
 ### Recommended remediation
 
 - Introduce an explicit application-level maximum Master DB size.
-- Reject declared sizes above the ceiling before writing, and enforce the same ceiling incrementally for every streamed chunk, including responses with no \`Content-Length\`.
+- Reject declared sizes above the ceiling before writing, and enforce the same ceiling incrementally for every streamed chunk, including responses with no `Content-Length`.
 - Add tests for missing/zero size, an oversized declared size, and a chunked response that crosses the ceiling. Confirm that the previous valid database remains untouched.
 
 ---
@@ -96,13 +96,13 @@ A selected custom HTTPS provider, compromised provider, or malfunctioning endpoi
 
 ### Evidence
 
-- Every updater instance targeting the same database constructs the same temporary path, \`<db name>.downloading\`, and unlinks it before opening it for writing (\`db_updater.py:672-688\`).
-- The metadata sidecar similarly uses the fixed \`<meta name>.tmp\` path (\`db_updater.py:747-755\`).
+- Every updater instance targeting the same database constructs the same temporary path, `<db name>.downloading`, and unlinks it before opening it for writing (`db_updater.py:672-688`).
+- The metadata sidecar similarly uses the fixed `<meta name>.tmp` path (`db_updater.py:747-755`).
 - There is no per-database process lock or exclusive unique staging-file allocation around the download/install sequence.
 
 ### Reproduction scenario
 
-Run two independent application/CLI processes, or two updater calls, against the same \`master.db\` path at the same time. Each process can unlink or open the same staging path while the other still has an active download. On POSIX systems, unlinking an open file can detach the first writer's inode while a second file is created at the same pathname; later validation or replacement can then act on the other writer's file. On Windows, the second process may instead fail when it tries to unlink or open a staging file held by the first. The fixed metadata temporary path has the same cross-process collision risk.
+Run two independent application/CLI processes, or two updater calls, against the same `master.db` path at the same time. Each process can unlink or open the same staging path while the other still has an active download. On POSIX systems, unlinking an open file can detach the first writer's inode while a second file is created at the same pathname; later validation or replacement can then act on the other writer's file. On Windows, the second process may instead fail when it tries to unlink or open a staging file held by the first. The fixed metadata temporary path has the same cross-process collision risk.
 
 ### Impact
 
@@ -119,7 +119,7 @@ Concurrent updates can fail nondeterministically, validate or promote another pr
 
 ## Dead-code assessment
 
-No production module or function was proven dead in the reviewed execution paths, so this PR proposes no deletion. The repository's engineering history also records a prior launcher/compatibility review that retained \`priconne_asset_extractor.py\`, \`kyouka_asset_explorer.py\`, \`pae_gui.py\`, \`example.py\`, and the listed launch scripts because none had been proven dead.
+No production module or function was proven dead in the reviewed execution paths, so this PR proposes no deletion. The repository's engineering history also records a prior launcher/compatibility review that retained `priconne_asset_extractor.py`, `kyouka_asset_explorer.py`, `pae_gui.py`, `example.py`, and the listed launch scripts because none had been proven dead.
 
 This is not a claim that a complete whole-program dead-code proof has been performed. Tkinter callback wiring, package exports, compatibility APIs, and dynamic imports make simple text-reference counts insufficient. A future dedicated pass should run AST-aware unused-symbol tooling with an explicit allowlist for public APIs, GUI callbacks, entry points, and compatibility modules, then verify candidates against tests and launch workflows before deletion.
 
@@ -139,9 +139,9 @@ These controls do not mitigate the three findings above.
 
 ## Validation and limitations
 
-- Source review baseline: \`main\` commit \`20359c6f6011480fbd0b380a764c10cd72c5f7b5\`.
-- The latest main validation workflow completed successfully on both \`windows-latest\` and \`ubuntu-latest\` in [run 47035605162](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47035605162). This is baseline CI, not a test run of this report branch.
-- Local test execution was not possible in this session: the runtime could not resolve \`github.com\` for a repository clone. No claim is made that the test suite was run locally or that the partial-output scenario was dynamically reproduced.
+- Source review baseline: `main` commit `20359c6f6011480fbd0b380a764c10cd72c5f7b5`.
+- The latest main validation workflow completed successfully on both `windows-latest` and `ubuntu-latest` in [run 47035605162](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47035605162). This is baseline CI, not a test run of this report branch.
+- Local test execution was not possible in this session: the runtime could not resolve `github.com` for a repository clone. No claim is made that the test suite was run locally or that the partial-output scenario was dynamically reproduced.
 - No real game asset or Master DB sample was downloaded or modified during this read-only review.
 - The audit focused on the data-safety paths and relevant callers/tests. It is not a line-by-line review of every GUI and metadata-catalog function across the entire repository.
 - This report PR changes documentation/version metadata only; application source and runtime behavior are unchanged. The PR's exact-head GitHub Actions results must be checked before merge.
