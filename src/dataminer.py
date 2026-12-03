@@ -2691,7 +2691,9 @@ class Dataminer:
                 if kind == "asset_bundle" and isinstance(item, AssetBundle)
             ]
             scan_targets: list[AssetBundle] = []
+            inventory_missing_ids: set[str] = set()
             for item in asset_bundles:
+                identity = _bundle_identity(item)
                 content_missing = (
                     content_index.lookup(item.hash, item.size, item.raw_path) is None
                 )
@@ -2711,6 +2713,8 @@ class Dataminer:
                         expected_size=item.size,
                     )
                 )
+                if inventory_missing:
+                    inventory_missing_ids.add(identity)
                 if content_missing or inventory_missing:
                     scan_targets.append(item)
 
@@ -2730,9 +2734,10 @@ class Dataminer:
                 else:
                     unsafe_scan_ids.add(identity)
 
-            scan_results: dict[
-                str, tuple[BundleContentSummary, list[dict[str, object]]]
-            ] = {}
+            # Retain only small classification summaries across bundles. The
+            # large per-object record list is indexed as each worker result arrives,
+            # then released before consuming the next bundle.
+            scan_results: dict[str, BundleContentSummary] = {}
             scan_errors: dict[str, str] = {}
             scan_workers = _conversion_worker_count(settings, len(safe_scan_targets))
             if safe_scan_targets:
@@ -2764,7 +2769,37 @@ class Dataminer:
                     if error is not None:
                         scan_errors[identity] = f"{type(error).__name__}: {error}"
                     else:
-                        scan_results[identity] = result
+                        content_summary, object_records = result
+                        scan_results[identity] = content_summary
+                        if inventory is not None and identity in inventory_missing_ids:
+                            try:
+                                object_count = inventory.index_bundle(
+                                    truth_version=item.truth_version or self.version,
+                                    manifest_name=item.manifest_name,
+                                    raw_path=item.raw_path,
+                                    original_name=item.original_name,
+                                    content_hash=item.hash,
+                                    expected_size=item.size,
+                                    local_path=item.path,
+                                    objects=object_records,
+                                )
+                                summary.asset_inventory_indexed_bundles += 1
+                                summary.asset_inventory_indexed_objects += object_count
+                                _emit_log(
+                                    callbacks,
+                                    "info",
+                                    f"[ASSET INVENTORY] Indexed {object_count} Unity object(s) "
+                                    f"from {item.name}.",
+                                )
+                            except Exception as inventory_exc:
+                                summary.asset_inventory_failures += 1
+                                _emit_log(
+                                    callbacks,
+                                    "warn",
+                                    f"[ASSET INVENTORY] Could not index {item.name}: "
+                                    f"{type(inventory_exc).__name__}: {inventory_exc}",
+                                )
+                        del object_records
 
             if cancel_event is not None and cancel_event.is_set():
                 summary.cancelled = True
@@ -2841,67 +2876,19 @@ class Dataminer:
                             )
                         continue
 
-                    content = scan_result[0]
+                    content = scan_result
                     content_index.store(
                         item.hash, item.size, item.raw_path, item.name, content,
                         persist=False,
                     )
                     summary.content_indexed_bundles += 1
 
-                # A pre-existing content-profile cache can outlive the object
-                # inventory. In that case the scan above is deliberately repeated
-                # once to populate the richer index without changing the cached
-                # classification result.
-                if scan_result is not None and inventory is not None:
-                    try:
-                        already_indexed = inventory.contains_bundle(
-                            truth_version=item.truth_version or self.version,
-                            manifest_name=item.manifest_name,
-                            raw_path=item.raw_path,
-                            content_hash=item.hash,
-                            expected_size=item.size,
-                        )
-                        text_scan_current = (
-                            inventory.has_current_text_scan(
-                                truth_version=item.truth_version or self.version,
-                                manifest_name=item.manifest_name,
-                                raw_path=item.raw_path,
-                                content_hash=item.hash,
-                                expected_size=item.size,
-                            )
-                            if already_indexed
-                            else False
-                        )
-                        if _inventory_needs_reindex(already_indexed, text_scan_current):
-                            object_count = inventory.index_bundle(
-                                truth_version=item.truth_version or self.version,
-                                manifest_name=item.manifest_name,
-                                raw_path=item.raw_path,
-                                original_name=item.original_name,
-                                content_hash=item.hash,
-                                expected_size=item.size,
-                                local_path=item.path,
-                                objects=scan_result[1],
-                            )
-                            summary.asset_inventory_indexed_bundles += 1
-                            summary.asset_inventory_indexed_objects += object_count
-                            inventory_action = "Re-indexed" if already_indexed else "Indexed"
-                            _emit_log(
-                                callbacks,
-                                "info",
-                                f"[ASSET INVENTORY] {inventory_action} {object_count} Unity object(s) "
-                                f"from {item.name}.",
-                            )
-                    except Exception as inventory_exc:
-                        summary.asset_inventory_failures += 1
-                        _emit_log(
-                            callbacks,
-                            "warn",
-                            f"[ASSET INVENTORY] Could not index {item.name}: "
-                            f"{type(inventory_exc).__name__}: {inventory_exc}",
-                        )
-                elif scan_was_scheduled and (
-                    inventory is None or identity in scan_errors or identity in unsafe_scan_ids
+                # Inventory rows are indexed as each worker result arrives, so large
+                # object-record lists are not retained across bundles.
+                if scan_was_scheduled and (
+                    inventory is None
+                    or identity in scan_errors
+                    or identity in unsafe_scan_ids
                 ):
                     summary.asset_inventory_failures += 1
 

@@ -22,6 +22,15 @@ from .unity_text import (
     read_monoscript_metadata,
 )
 
+MAX_BUNDLE_INSPECTION_OBJECTS = 100_000
+MAX_BUNDLE_JAPANESE_TEXT_FIELDS = 100_000
+MAX_BUNDLE_JAPANESE_TEXT_BYTES = 64 * 1024 * 1024
+
+
+class BundleInspectionLimitError(RuntimeError):
+    """Raised when a Unity bundle exceeds the ordinary inspection resource budget."""
+
+
 _UNITYPY_UNLOADED = object()
 _UNITYPY_LOCK = threading.Lock()
 UnityPy: Any = _UNITYPY_UNLOADED
@@ -164,6 +173,10 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
 
     def inspect_bundle_details(
         self,
+        *,
+        max_objects: int = MAX_BUNDLE_INSPECTION_OBJECTS,
+        max_japanese_text_fields: int = MAX_BUNDLE_JAPANESE_TEXT_FIELDS,
+        max_japanese_text_bytes: int = MAX_BUNDLE_JAPANESE_TEXT_BYTES,
     ) -> tuple[BundleContentSummary, list[UnityObjectRecord]]:
         """Inspect object categories and capture searchable Unity object metadata.
 
@@ -181,6 +194,16 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
         if not self.path.is_file():
             raise FileNotFoundError(f"Bundle was not found on disk: {self.path}")
 
+        max_objects = int(max_objects)
+        max_japanese_text_fields = int(max_japanese_text_fields)
+        max_japanese_text_bytes = int(max_japanese_text_bytes)
+        if max_objects < 1:
+            raise ValueError("max_objects must be at least 1.")
+        if max_japanese_text_fields < 1:
+            raise ValueError("max_japanese_text_fields must be at least 1.")
+        if max_japanese_text_bytes < 1:
+            raise ValueError("max_japanese_text_bytes must be at least 1.")
+
         counts = {
             "story_assets": 0,
             "text_assets": 0,
@@ -190,9 +213,31 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
             "parsed_script_objects": 0,
         }
         records: list[UnityObjectRecord] = []
+        inspected_objects = 0
+        extracted_text_fields = 0
+        extracted_text_bytes = 0
         env = unitypy.load(str(self.path))
         try:
-            for obj in env.objects:
+            objects = env.objects
+            try:
+                declared_object_count = len(objects)
+            except (TypeError, AttributeError):
+                declared_object_count = None
+            if declared_object_count is not None and declared_object_count > max_objects:
+                raise BundleInspectionLimitError(
+                    f"Bundle {self.name} contains {declared_object_count:,} Unity object(s); "
+                    f"the ordinary inspection limit is {max_objects:,}. "
+                    "The bundle was not indexed or content-classified."
+                )
+
+            for obj in objects:
+                inspected_objects += 1
+                if inspected_objects > max_objects:
+                    raise BundleInspectionLimitError(
+                        f"Bundle {self.name} exceeded the ordinary inspection limit "
+                        f"of {max_objects:,} Unity object(s). The bundle was not indexed "
+                        "or content-classified."
+                    )
                 object_type = str(
                     getattr(getattr(obj, "type", None), "name", "") or ""
                 )
@@ -285,6 +330,27 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
                         )
                         name_error = "; ".join(
                             item for item in (name_error, tree_error) if item
+                        )
+
+                if japanese_texts:
+                    extracted_text_fields += len(japanese_texts)
+                    if extracted_text_fields > max_japanese_text_fields:
+                        raise BundleInspectionLimitError(
+                            f"Bundle {self.name} exceeded the ordinary inspection limit of "
+                            f"{max_japanese_text_fields:,} Japanese text field(s). "
+                            "The bundle was not indexed or content-classified."
+                        )
+                    extracted_text_bytes += sum(
+                        len(field.source_text.encode("utf-8", errors="replace"))
+                        for field in japanese_texts
+                    )
+                    if extracted_text_bytes > max_japanese_text_bytes:
+                        limit_mib = max_japanese_text_bytes / (1024 * 1024)
+                        actual_mib = extracted_text_bytes / (1024 * 1024)
+                        raise BundleInspectionLimitError(
+                            f"Bundle {self.name} exceeded the ordinary aggregate Japanese-text "
+                            f"budget of {limit_mib:.1f} MiB (at least {actual_mib:.1f} MiB). "
+                            "The bundle was not indexed or content-classified."
                         )
 
                 if object_type in ("Texture2D", "Sprite"):
