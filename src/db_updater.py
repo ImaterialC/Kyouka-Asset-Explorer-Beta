@@ -684,7 +684,6 @@ class DatabaseUpdater:
         local_validation = self.validate_database_file(self.db_path)
 
         if not local_validation.valid:
-            adopting_path = _create_unique_staging_path(self.db_path, suffix=".adopting")
             for candidate in legacy_candidates:
                 _raise_if_cancelled(cancel_event)
                 legacy_path = Path(candidate).expanduser()
@@ -694,6 +693,10 @@ class DatabaseUpdater:
                 if not candidate_validation.valid:
                     continue
 
+                adopting_path = _create_unique_staging_path(
+                    self.db_path,
+                    suffix=".adopting",
+                )
                 try:
                     # Stage and validate the copy before replacing a missing or
                     # corrupt canonical DB. A failed copy never damages the active path.
@@ -794,17 +797,17 @@ class DatabaseUpdater:
         _validate_https_endpoint(remote.url, context="Master DB download URL")
         _raise_if_cancelled(cancel_event)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = _create_unique_staging_path(self.db_path, suffix=".downloading")
         _enforce_master_db_download_limit(remote.size_bytes, source="remote metadata")
-        digest = hashlib.sha256()
-        downloaded = 0
-        headers: Mapping[str, str] = {}
-
         request = Request(
             remote.url,
             headers={"User-Agent": USER_AGENT},
             method="GET",
         )
+        temporary = _create_unique_staging_path(self.db_path, suffix=".downloading")
+        digest = hashlib.sha256()
+        downloaded = 0
+        headers: Mapping[str, str] = {}
+
         try:
             with _open_https_url(request, timeout=self.timeout) as response:
                 headers = response.headers
@@ -849,13 +852,6 @@ class DatabaseUpdater:
                     f"Downloaded master.db failed validation: {validation.message}"
                 )
 
-            _raise_if_cancelled(cancel_event)
-            # Keep the old, known-good database before atomic activation.
-            if self.db_path.is_file():
-                shutil.copy2(self.db_path, self.backup_path)
-            _raise_if_cancelled(cancel_event)
-            os.replace(temporary, self.db_path)
-
             effective_info = response_info
             if not effective_info.version and remote.version:
                 effective_info = RemoteDatabaseInfo(
@@ -880,12 +876,46 @@ class DatabaseUpdater:
                 "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             }
             meta_temp = _create_unique_staging_path(self.meta_path, suffix=".tmp")
+            previous_database_exists = self.db_path.is_file()
             try:
+                # Complete every fallible metadata write before activating either file.
                 meta_temp.write_text(
                     json.dumps(metadata, indent=2, ensure_ascii=False),
                     encoding="utf-8",
                 )
-                os.replace(meta_temp, self.meta_path)
+                _raise_if_cancelled(cancel_event)
+                if previous_database_exists:
+                    # Keep the old, known-good database as the user's recovery backup.
+                    shutil.copy2(self.db_path, self.backup_path)
+                _raise_if_cancelled(cancel_event)
+                os.replace(temporary, self.db_path)
+                try:
+                    os.replace(meta_temp, self.meta_path)
+                except Exception as metadata_error:
+                    # The sidecar is still the old one because os.replace is atomic.
+                    # Restore the active DB so it continues to match that sidecar.
+                    try:
+                        if previous_database_exists:
+                            rollback_temp = _create_unique_staging_path(
+                                self.db_path,
+                                suffix=".rollback",
+                            )
+                            try:
+                                shutil.copy2(self.backup_path, rollback_temp)
+                                os.replace(rollback_temp, self.db_path)
+                            finally:
+                                rollback_temp.unlink(missing_ok=True)
+                        else:
+                            self.db_path.unlink(missing_ok=True)
+                    except Exception as rollback_error:
+                        raise DatabaseUpdateError(
+                            "Master DB metadata activation failed and restoring the "
+                            f"previous database also failed: {metadata_error}; {rollback_error}"
+                        ) from metadata_error
+                    raise DatabaseUpdateError(
+                        "Master DB metadata activation failed; the previous database "
+                        f"was restored: {metadata_error}"
+                    ) from metadata_error
             finally:
                 meta_temp.unlink(missing_ok=True)
 
