@@ -189,6 +189,59 @@ class DownloaderContentMd5Tests(unittest.TestCase):
                 downloader.close()
 
 
+    def test_unknown_size_without_digest_redownloads_non_empty_cache(self) -> None:
+        previous_payload = b"stale or corrupt cached media"
+        fresh_payload = b"fresh bytes from the configured CDN"
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            destination = Path(temp_dir) / "voice.awb"
+            destination.write_bytes(previous_payload)
+            downloader = self._downloader()
+            try:
+                with patch.object(
+                    downloader._session,
+                    "get",
+                    return_value=_Response(fresh_payload),
+                ) as get:
+                    status = downloader.download(
+                        "https://cdn.invalid/voice",
+                        destination,
+                        expected_size=0,
+                        expected_md5="",
+                    )
+
+                self.assertEqual(status, "downloaded")
+                self.assertEqual(destination.read_bytes(), fresh_payload)
+                get.assert_called_once()
+                self.assertEqual(list(Path(temp_dir).glob("*.part")), [])
+            finally:
+                downloader.close()
+
+    def test_skip_any_remains_explicit_bypass_for_unknown_size_media(self) -> None:
+        previous_payload = b"unverified cached media"
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            destination = Path(temp_dir) / "voice.awb"
+            destination.write_bytes(previous_payload)
+            downloader = self._downloader()
+            try:
+                with patch.object(downloader._session, "get") as get:
+                    status = downloader.download(
+                        "https://cdn.invalid/voice",
+                        destination,
+                        expected_size=0,
+                        expected_md5="",
+                        mode=DownloadMode.SKIP_ANY,
+                    )
+
+                self.assertEqual(status, "skipped")
+                self.assertEqual(destination.read_bytes(), previous_payload)
+                get.assert_not_called()
+            finally:
+                downloader.close()
+
+
+
 class MalformedManifestRowTests(unittest.TestCase):
     def _write_rows(self, manifest, rows: list[str]) -> None:
         manifest.path.parent.mkdir(parents=True, exist_ok=True)

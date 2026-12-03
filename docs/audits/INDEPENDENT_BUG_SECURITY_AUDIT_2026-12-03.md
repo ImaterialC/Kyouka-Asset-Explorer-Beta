@@ -96,33 +96,33 @@ Centralize the exit-code decision and return non-zero when failed_downloads > 0,
 
 parse_manifest_row() accepts a size of zero. SoundManifest._read() and MovieManifest._read() pass that size into media file objects but do not supply a byte-level content MD5. The media hash is used as a CDN object/pool token, not as a content digest. AbstractManifestFile.download() therefore passes an expected size of zero and an empty expected MD5 to RobustDownloader.download().
 
-In normal DownloadMode.SKIP, RobustDownloader.should_skip() accepts any existing non-empty destination when expected size is not positive and no expected MD5 is available. During a new download, the stream loop only enforces the expected-size limit when that size is positive; there is no independent absolute byte ceiling for this case.
+In the original audit baseline, normal DownloadMode.SKIP accepted any existing non-empty destination when expected size was not positive and no expected MD5 was available. **Partial mitigation merged in PR #89 (application 1.0.54):** this cache is no longer reused in normal SKIP; it is fetched again because neither size nor digest can establish identity. DownloadMode.SKIP_ANY remains the deliberate opt-in bypass. During a new download, the stream loop still only enforces the expected-size limit when that size is positive; there is no independent absolute byte ceiling for this case, so the resource-boundary half of this finding remains open.
 
 **Trigger / reproduction**
 
 1. Supply a valid-shaped sound or movie manifest row with a size column of 0.
 2. Pre-create the corresponding local media file with arbitrary non-empty bytes.
 3. Read the manifest and run the target using normal SKIP mode.
-4. should_skip() sees a non-empty file, has no positive size or MD5 to compare, and returns true. The corrupt/stale file is accepted without network validation.
+4. Before PR #89, should_skip() returned true and reused the unverifiable cache. After PR #89, normal SKIP returns false for this case and fetches the media again; only the explicit SKIP_ANY mode may bypass validation.
 
 For the download-side resource condition, remove the cache and serve a response larger than the intended asset size while the manifest size remains zero. The current stream loop has no maximum total byte check for that transfer.
 
 **Expected vs actual**
 
 - Expected: normal SKIP should not claim integrity when the source has no positive expected size or digest; media downloads should still have an application-level upper bound.
-- Actual: any non-empty cache file is accepted, and a transfer with size zero is not bounded by an application-level byte ceiling.
+- Actual after PR #89: normal SKIP no longer accepts an unknown-size/no-digest cache and instead re-fetches it. SKIP_ANY can still deliberately accept it. A transfer whose manifest size is zero is still not bounded by an application-level byte ceiling.
 
 **Impact and likelihood**
 
-A corrupt media cache may remain silently accepted. A malformed or unexpectedly large response can consume unbounded disk space for that transfer. The download endpoint is the configured game CDN over HTTPS, so this is not evidence of an arbitrary SSRF or of a malicious remote party being able to choose an arbitrary host. The risk is an integrity/resource-boundary gap. Likelihood depends on whether zero-size media entries or malformed responses occur in practice.
+Normal SKIP no longer silently accepts an unverifiable cached media file after PR #89. The remaining confirmed concern is that a malformed or unexpectedly large response can consume unbounded disk space for a transfer with no positive expected size. The download endpoint is the configured game CDN over HTTPS, so this is not evidence of an arbitrary SSRF or of a malicious remote party being able to choose an arbitrary host. The risk is an integrity/resource-boundary gap. Likelihood depends on whether zero-size media entries or malformed responses occur in practice.
 
 **Existing coverage / gap**
 
-tests/test_manifest_integrity.py covers positive sizes, expected MD5, wrong-digest cache invalidation, and SKIP_ANY. It verifies rejection of malformed/negative sizes but does not reject zero for audio/video, test a non-empty bogus cache with expected_size=0 and no digest, or enforce a maximum byte count for unknown-size raw media.
+tests/test_manifest_integrity.py now also verifies that a non-empty unknown-size/no-digest cache is re-downloaded in normal SKIP and remains reusable only with explicit SKIP_ANY. It still does not reject zero-size sound/movie manifest entries, and it does not enforce a maximum byte count for unknown-size raw media.
 
 **Suggested remediation**
 
-Reject zero-size AWB/USM manifest rows unless an explicit format contract proves zero is valid. Do not treat missing integrity metadata as successful normal SKIP; require redownload, a separately documented opt-in bypass, or a trusted digest. Add an application-level media transfer ceiling that is enforced incrementally even when manifest size is zero. Add regression tests for zero-size sound/movie rows, corrupt non-empty cache files, and oversized streamed responses.
+Do not reject zero-size AWB/USM manifest rows until a real format contract establishes whether zero is valid. The cache-integrity portion is partially mitigated by PR #89: normal SKIP re-downloads when both expected size and content digest are unavailable, while SKIP_ANY remains opt-in. The remaining remediation is an application-level media transfer ceiling, enforced incrementally even when manifest size is zero. Calibrate that ceiling against a representative production media-size sample before choosing defaults; then add tests for oversized streamed responses.
 
 ---
 
