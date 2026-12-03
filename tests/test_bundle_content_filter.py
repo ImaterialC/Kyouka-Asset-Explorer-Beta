@@ -516,6 +516,100 @@ class AssetBundleInspectionTests(unittest.TestCase):
                 {"ヒヨリのスキル", "物理ダメージ"},
             )
 
+    def test_inspection_parses_story_payload_into_raw_japanese_source_fields(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            bundle_path = (
+                Path(temp_dir)
+                / "a"
+                / "storydata"
+                / "assetbundle"
+                / "storydata_5001001.unity3d"
+            )
+            bundle_path.parent.mkdir(parents=True)
+            original_bundle_bytes = b"original raw bundle bytes"
+            bundle_path.write_bytes(original_bundle_bytes)
+
+            def encode_argument(value: str) -> bytes:
+                encoded = base64.b64encode(value.encode("utf-8"))
+                return struct.pack(">l", len(encoded)) + encoded
+
+            story_payload = b"".join(
+                (
+                    struct.pack(">H", CommandId.PRINT.value),
+                    encode_argument("Narrator"),
+                    encode_argument("これは{0}の物語です。"),
+                    struct.pack(">l", 0),
+                )
+            )
+            story_asset = FakeUnityObject(
+                "TextAsset",
+                "script_5001001",
+                script=story_payload,
+                path_id=501,
+            )
+            story_asset.container = "assets/resources/story/script_5001001"
+            bundle = AssetBundle.from_local(bundle_path)
+
+            with patch(
+                "src.asset_bundle.UnityPy",
+                SimpleNamespace(load=lambda _path: FakeUnityEnvironment([story_asset])),
+            ):
+                summary, records = bundle.inspect_bundle_details()
+
+            self.assertEqual(summary.story_assets, 1)
+            self.assertEqual(len(records), 1)
+            record = records[0]
+            self.assertEqual(record.content_parser, "story_deserializer_raw_v1")
+            self.assertEqual(record.content_parse_status, "parsed")
+            self.assertEqual(record.content_parse_error, "")
+            self.assertIn(
+                "これは{0}の物語です。",
+                {item.source_text for item in record.japanese_texts},
+            )
+            self.assertTrue(
+                all(item.field_path.startswith("story") for item in record.japanese_texts)
+            )
+            self.assertEqual(bundle_path.read_bytes(), original_bundle_bytes)
+
+    def test_story_payload_parse_failure_is_recorded_without_dropping_raw_bundle(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            bundle_path = (
+                Path(temp_dir)
+                / "a"
+                / "storydata"
+                / "assetbundle"
+                / "storydata_5001002.unity3d"
+            )
+            bundle_path.parent.mkdir(parents=True)
+            original_bundle_bytes = b"malformed story bundle bytes"
+            bundle_path.write_bytes(original_bundle_bytes)
+            malformed_payload = (
+                struct.pack(">H", CommandId.PRINT.value)
+                + struct.pack(">l", 5)
+                + b"hi"
+            )
+            story_asset = FakeUnityObject(
+                "TextAsset",
+                "script_5001002",
+                script=malformed_payload,
+                path_id=502,
+            )
+            bundle = AssetBundle.from_local(bundle_path)
+
+            with patch(
+                "src.asset_bundle.UnityPy",
+                SimpleNamespace(load=lambda _path: FakeUnityEnvironment([story_asset])),
+            ):
+                summary, records = bundle.inspect_bundle_details()
+
+            self.assertEqual(summary.story_assets, 1)
+            self.assertEqual(len(records), 1)
+            self.assertEqual(records[0].content_parser, "story_deserializer_raw_v1")
+            self.assertEqual(records[0].content_parse_status, "failed")
+            self.assertIn("Truncated Story command", records[0].content_parse_error)
+            self.assertEqual(records[0].japanese_texts, ())
+            self.assertEqual(bundle_path.read_bytes(), original_bundle_bytes)
+
     def test_inspection_rejects_bundle_above_object_count_budget_before_reading_objects(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             bundle_path = Path(temp_dir) / "a" / "assetbundle" / "oversized.unity3d"

@@ -13,8 +13,8 @@ from .translation_export import build_translation_entry, contains_japanese_text
 
 
 INVENTORY_FILENAME = ".kyouka_asset_inventory.sqlite3"
-INVENTORY_SCHEMA_VERSION = 5
-UNITY_TEXT_SCAN_VERSION = 1
+INVENTORY_SCHEMA_VERSION = 6
+UNITY_TEXT_SCAN_VERSION = 2
 LEGACY_MIGRATION_BATCH_SIZE = 512
 
 
@@ -53,6 +53,9 @@ class UnityObjectRecord:
     script_namespace: str = ""
     script_assembly: str = ""
     japanese_texts: tuple[UnityTextField | dict[str, object], ...] = ()
+    content_parser: str = ""
+    content_parse_status: str = ""
+    content_parse_error: str = ""
 
 
 @dataclass(frozen=True)
@@ -184,6 +187,9 @@ class AssetInventory:
                     script_name TEXT NOT NULL DEFAULT '',
                     script_namespace TEXT NOT NULL DEFAULT '',
                     script_assembly TEXT NOT NULL DEFAULT '',
+                    content_parser TEXT NOT NULL DEFAULT '',
+                    content_parse_status TEXT NOT NULL DEFAULT '',
+                    content_parse_error TEXT NOT NULL DEFAULT '',
                     UNIQUE (bundle_id, object_index)
                 );
 
@@ -252,6 +258,9 @@ class AssetInventory:
                 ("script_name", "TEXT NOT NULL DEFAULT ''"),
                 ("script_namespace", "TEXT NOT NULL DEFAULT ''"),
                 ("script_assembly", "TEXT NOT NULL DEFAULT ''"),
+                ("content_parser", "TEXT NOT NULL DEFAULT ''"),
+                ("content_parse_status", "TEXT NOT NULL DEFAULT ''"),
+                ("content_parse_error", "TEXT NOT NULL DEFAULT ''"),
             ):
                 if column_name not in object_columns:
                     connection.execute(
@@ -303,6 +312,9 @@ class AssetInventory:
                         script_name TEXT NOT NULL DEFAULT '',
                         script_namespace TEXT NOT NULL DEFAULT '',
                         script_assembly TEXT NOT NULL DEFAULT '',
+                        content_parser TEXT NOT NULL DEFAULT '',
+                        content_parse_status TEXT NOT NULL DEFAULT '',
+                        content_parse_error TEXT NOT NULL DEFAULT '',
                         UNIQUE (bundle_id, object_index)
                     )
                     """
@@ -312,9 +324,10 @@ class AssetInventory:
                     INSERT INTO unity_objects_v4 (
                         object_id, bundle_id, object_index, path_id, object_type,
                         object_name, container, name_error, script_name,
-                        script_namespace, script_assembly
+                        script_namespace, script_assembly, content_parser,
+                        content_parse_status, content_parse_error
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """
                 for batch in _iter_cursor_batches(legacy_objects_cursor):
                     object_values = []
@@ -335,6 +348,9 @@ class AssetInventory:
                                 row["script_name"],
                                 row["script_namespace"],
                                 row["script_assembly"],
+                                row["content_parser"],
+                                row["content_parse_status"],
+                                row["content_parse_error"],
                             )
                         )
                     connection.executemany(object_insert_sql, object_values)
@@ -419,6 +435,9 @@ class AssetInventory:
                 record.script_name,
                 record.script_namespace,
                 record.script_assembly,
+                record.content_parser,
+                record.content_parse_status,
+                record.content_parse_error,
             )
         else:
             values = (
@@ -430,6 +449,9 @@ class AssetInventory:
                 record.get("script_name", ""),
                 record.get("script_namespace", ""),
                 record.get("script_assembly", ""),
+                record.get("content_parser", ""),
+                record.get("content_parse_status", ""),
+                record.get("content_parse_error", ""),
             )
 
         try:
@@ -448,6 +470,9 @@ class AssetInventory:
             str(values[5] or ""),
             str(values[6] or ""),
             str(values[7] or ""),
+            str(values[8] or ""),
+            str(values[9] or ""),
+            str(values[10] or "")[:1000],
         )
 
     @staticmethod
@@ -591,9 +616,10 @@ class AssetInventory:
                     """
                     INSERT INTO unity_objects (
                         bundle_id, object_index, path_id, object_type, object_name, container, name_error,
-                        script_name, script_namespace, script_assembly
+                        script_name, script_namespace, script_assembly,
+                        content_parser, content_parse_status, content_parse_error
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     [
                         (bundle_id, object_index, *row)
@@ -739,6 +765,7 @@ class AssetInventory:
                 o.script_name,
                 o.script_namespace,
                 o.script_assembly,
+                o.content_parser, o.content_parse_status, o.content_parse_error,
                 (
                     SELECT COUNT(*)
                     FROM unity_object_texts AS t
@@ -785,6 +812,7 @@ class AssetInventory:
                 b.pool_token, b.pool_token AS content_hash, b.manifest_content_md5, b.expected_size, b.actual_size, b.local_md5, b.local_sha256, b.local_path, b.indexed_at,
                 o.path_id, o.object_type, o.object_name, o.container, o.name_error,
                 o.script_name, o.script_namespace, o.script_assembly,
+                o.content_parser, o.content_parse_status, o.content_parse_error,
                 (
                     SELECT COUNT(*)
                     FROM unity_object_texts AS t
@@ -824,6 +852,7 @@ class AssetInventory:
                 t.field_path, t.source_text,
                 o.path_id, o.object_type, o.object_name, o.container,
                 o.script_name, o.script_namespace, o.script_assembly,
+                o.content_parser, o.content_parse_status, o.content_parse_error,
                 b.truth_version, b.manifest_name, b.raw_path, b.original_name,
                 b.pool_token, b.pool_token AS content_hash, b.manifest_content_md5, b.expected_size, b.actual_size, b.local_md5, b.local_sha256, b.local_path, b.indexed_at
             FROM unity_object_texts AS t
@@ -858,6 +887,7 @@ class AssetInventory:
                     t.field_path, t.source_text,
                     o.path_id, o.object_type, o.object_name, o.container,
                     o.script_name, o.script_namespace, o.script_assembly,
+                    o.content_parser, o.content_parse_status, o.content_parse_error,
                     b.truth_version, b.manifest_name, b.raw_path, b.original_name,
                     b.pool_token, b.pool_token AS content_hash, b.manifest_content_md5, b.expected_size, b.actual_size, b.local_md5, b.local_sha256, b.local_path, b.indexed_at
                 FROM unity_object_texts AS t
@@ -900,6 +930,9 @@ class AssetInventory:
                         "script_name": values["script_name"],
                         "script_namespace": values["script_namespace"],
                         "script_assembly": values["script_assembly"],
+                        "content_parser": values["content_parser"],
+                        "content_parse_status": values["content_parse_status"],
+                        "content_parse_error": values["content_parse_error"],
                     }
                     title = (
                         str(values["object_name"] or "").strip()
@@ -929,18 +962,15 @@ class AssetInventory:
         limit: int = 2500,
         max_queries: int = 100,
     ) -> list[dict[str, object]]:
-        """Find typed DB identifiers as complete tokens in Unity object names/containers.
+        """Find typed DB identifiers as complete tokens in scoped Unity objects.
 
-        One bounded SQL pass selects possible substring hits for all supplied
-        identifiers. A Python boundary check then requires non-alphanumeric
-        separators around the identifier, so 1209003 matches 'storydata_1209003'
-        but not 'storydata_12090030'. Underscores and punctuation are separators.
-        Bundle filenames and Japanese text are intentionally excluded: this is
-        internal object/container evidence, distinct from CDN filename and
-        exact-text evidence.
+        Query manifest_names are enforced against the local inventory as well as
+        the CDN manifest search. An empty allowlist preserves the prior
+        cross-manifest behavior. Story ID hits may include their indexed Japanese
+        TextAsset fields so the report can inspect parsed Story content directly.
         """
-        queries: list[tuple[str, str, str]] = []
-        seen_queries: set[tuple[str, str]] = set()
+        queries: list[tuple[str, str, str, tuple[str, ...]]] = []
+        seen_queries: set[tuple[str, str, tuple[str, ...]]] = set()
         active_query_limit = max(1, min(100, int(max_queries)))
         for query in identifier_queries:
             if isinstance(query, Mapping):
@@ -948,22 +978,31 @@ class AssetInventory:
                 role = str(query.get("role", "") or "unclassified_identifier").strip()
                 evidence = str(query.get("evidence", "") or "")
                 kinds = query.get("manifest_kinds")
+                raw_manifest_names = query.get("manifest_names", ())
             else:
                 value = str(getattr(query, "value", "") or "").strip()
                 role = str(getattr(query, "role", "") or "unclassified_identifier").strip()
                 evidence = str(getattr(query, "evidence", "") or "")
                 kinds = getattr(query, "manifest_kinds", None)
+                raw_manifest_names = getattr(query, "manifest_names", ())
             if not value or len(value) < 3:
                 continue
             if isinstance(kinds, str):
                 kinds = (kinds,)
             if kinds is not None and "asset_bundle" not in tuple(kinds):
                 continue
-            identity = (value.casefold(), role.casefold())
+            if isinstance(raw_manifest_names, str):
+                raw_manifest_names = (raw_manifest_names,)
+            manifest_names = tuple(sorted({
+                str(name).strip().casefold()
+                for name in (raw_manifest_names or ())
+                if str(name).strip()
+            }))
+            identity = (value.casefold(), role.casefold(), manifest_names)
             if identity in seen_queries:
                 continue
             seen_queries.add(identity)
-            queries.append((value, role, evidence))
+            queries.append((value, role, evidence, manifest_names))
             if len(queries) >= active_query_limit:
                 break
 
@@ -976,14 +1015,15 @@ class AssetInventory:
                 rf"(?<![A-Za-z0-9]){re.escape(value)}(?![A-Za-z0-9])",
                 re.IGNORECASE,
             )
-            for value, _role, _evidence in queries
+            for value, _role, _evidence, _manifest_names in queries
         }
         select_sql = """
             SELECT
                 b.truth_version, b.manifest_name, b.raw_path, b.original_name,
                 b.pool_token, b.pool_token AS content_hash, b.manifest_content_md5, b.expected_size, b.actual_size, b.local_md5, b.local_sha256, b.local_path, b.indexed_at,
-                o.path_id, o.object_type, o.object_name, o.container,
-                o.name_error, o.script_name, o.script_namespace, o.script_assembly
+                o.object_id, o.path_id, o.object_type, o.object_name, o.container,
+                o.name_error, o.script_name, o.script_namespace, o.script_assembly,
+                o.content_parser, o.content_parse_status, o.content_parse_error
             FROM unity_objects AS o
             JOIN bundles AS b ON b.bundle_id = o.bundle_id
         """
@@ -993,12 +1033,17 @@ class AssetInventory:
             where_parts.append("b.truth_version = ?")
             parameters.append(max(0, int(truth_version)))
         candidate_terms: list[str] = []
-        for value, _role, _evidence in queries:
-            candidate_terms.append(
+        for value, _role, _evidence, manifest_names in queries:
+            term = (
                 "(instr(lower(o.object_name), lower(?)) > 0 "
                 "OR instr(lower(o.container), lower(?)) > 0)"
             )
             parameters.extend((value, value))
+            if manifest_names:
+                placeholders = ", ".join("?" for _name in manifest_names)
+                term = f"({term} AND lower(b.manifest_name) IN ({placeholders}))"
+                parameters.extend(manifest_names)
+            candidate_terms.append(term)
         where_parts.append("(" + " OR ".join(candidate_terms) + ")")
         sql = (
             select_sql
@@ -1011,13 +1056,16 @@ class AssetInventory:
         seen_matches: set[tuple[object, ...]] = set()
         with self._connection() as connection:
             rows = connection.execute(sql, tuple(parameters))
+            stop = False
             for row in rows:
                 record = dict(row)
                 fields = (
                     ("object_name", str(record.get("object_name", "") or "")),
                     ("container", str(record.get("container", "") or "")),
                 )
-                for value, role, evidence in queries:
+                for value, role, evidence, manifest_names in queries:
+                    if manifest_names and str(record.get("manifest_name", "")).casefold() not in manifest_names:
+                        continue
                     pattern = token_patterns[value]
                     for field_name, field_value in fields:
                         if not field_value or not pattern.search(field_value):
@@ -1032,6 +1080,7 @@ class AssetInventory:
                             field_name,
                             value.casefold(),
                             role.casefold(),
+                            manifest_names,
                         )
                         if identity in seen_matches:
                             continue
@@ -1045,7 +1094,56 @@ class AssetInventory:
                             "matched_value": field_value,
                         })
                         if len(results) >= active_limit:
-                            return results
+                            stop = True
+                            break
+                    if stop:
+                        break
+                if stop:
+                    break
+
+            # Only Story-ID TextAsset hits receive parsed payload text here.
+            # The bounded batch lookup avoids N+1 queries and keeps ordinary
+            # identifier searches metadata-only.
+            story_object_ids = list(dict.fromkeys(
+                int(item["object_id"])
+                for item in results
+                if str(item.get("match_role", "")).casefold() == "story_id"
+                and str(item.get("object_type", "")).casefold() == "textasset"
+            ))
+            story_fields_by_object: dict[int, list[dict[str, str]]] = {}
+            remaining_story_fields = 10000
+            for offset in range(0, len(story_object_ids), 200):
+                object_batch = story_object_ids[offset:offset + 200]
+                placeholders = ", ".join("?" for _object_id in object_batch)
+                text_rows = connection.execute(
+                    f"""
+                    SELECT object_id, field_path, source_text
+                    FROM unity_object_texts
+                    WHERE object_id IN ({placeholders})
+                    ORDER BY object_id, field_path
+                    """,
+                    tuple(object_batch),
+                )
+                for text_row in text_rows:
+                    object_id = int(text_row["object_id"])
+                    object_fields = story_fields_by_object.setdefault(object_id, [])
+                    if len(object_fields) >= 500 or remaining_story_fields <= 0:
+                        continue
+                    object_fields.append({
+                        "field_path": str(text_row["field_path"]),
+                        "source_text": str(text_row["source_text"]),
+                    })
+                    remaining_story_fields -= 1
+                if remaining_story_fields <= 0:
+                    break
+
+        for item in results:
+            object_id = int(item.pop("object_id"))
+            if (
+                str(item.get("match_role", "")).casefold() == "story_id"
+                and str(item.get("object_type", "")).casefold() == "textasset"
+            ):
+                item["japanese_text_fields"] = story_fields_by_object.get(object_id, [])
         return results
 
     def find_exact_japanese_texts(
@@ -1079,6 +1177,7 @@ class AssetInventory:
                 t.field_path, t.source_text,
                 o.path_id, o.object_type, o.object_name, o.container,
                 o.script_name, o.script_namespace, o.script_assembly,
+                o.content_parser, o.content_parse_status, o.content_parse_error,
                 b.truth_version, b.manifest_name, b.raw_path, b.original_name,
                 b.pool_token, b.pool_token AS content_hash, b.manifest_content_md5, b.expected_size, b.actual_size, b.local_md5, b.local_sha256, b.local_path, b.indexed_at
             FROM unity_object_texts AS t

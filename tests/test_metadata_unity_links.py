@@ -281,6 +281,51 @@ class MetadataUnityLinkTests(unittest.TestCase):
             {"unity_object_identifier", "identifier_candidate"},
         )
 
+    def test_story_identifier_link_keeps_parser_status_and_parsed_source_fields(self) -> None:
+        hit = {
+            "manifest_name": "storydata2_assetmanifest",
+            "original_name": "storydata_1209003.unity3d",
+            "raw_path": "a/storydata/assetbundle/storydata_1209003.unity3d",
+            "pool_token": "story-pool",
+            "truth_version": 777,
+            "path_id": 501,
+            "object_type": "TextAsset",
+            "object_name": "script_1209003",
+            "container": "assets/resources/story/script_1209003",
+            "matched_query": "1209003",
+            "match_role": "story_id",
+            "match_evidence": "story_detail.story_id",
+            "matched_field": "object_name",
+            "matched_value": "script_1209003",
+            "content_parser": "story_deserializer_raw_v1",
+            "content_parse_status": "parsed",
+            "content_parse_error": "",
+            "japanese_text_fields": [
+                {
+                    "field_path": "story.commands[0].arguments[1]",
+                    "source_text": "これはStoryの原文です。",
+                }
+            ],
+        }
+
+        links = build_metadata_unity_link_rows((), (), (), [hit])
+
+        self.assertEqual(len(links), 1)
+        self.assertEqual(links[0]["evidence_level"], "unity_object_identifier")
+        identifier = links[0]["unity_identifier_matches"][0]
+        self.assertEqual(identifier["content_parser"], "story_deserializer_raw_v1")
+        self.assertEqual(identifier["content_parse_status"], "parsed")
+        self.assertEqual(identifier["content_parse_error"], "")
+        self.assertEqual(
+            identifier["japanese_text_fields"],
+            [
+                {
+                    "field_path": "story.commands[0].arguments[1]",
+                    "source_text": "これはStoryの原文です。",
+                }
+            ],
+        )
+
     def test_builds_combined_exact_text_and_identifier_evidence_without_overclaiming(self) -> None:
         references = (
             MetadataJapaneseTextReference(

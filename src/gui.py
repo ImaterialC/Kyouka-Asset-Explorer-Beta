@@ -4147,6 +4147,24 @@ class KyoukaAssetExplorerApp:
                         f"  Script: {item.get('script_namespace') or ''}.{item.get('script_name') or '(not available)'}",
                         f"  DB link note: {item.get('match_evidence')}",
                     ])
+                    if item.get("content_parser"):
+                        lines.append(
+                            f"  Story payload parser: {item.get('content_parser')} · "
+                            f"status={item.get('content_parse_status') or 'unknown'}"
+                        )
+                    if item.get("content_parse_error"):
+                        lines.append(f"  Story parse note: {item.get('content_parse_error')}")
+                    story_fields = item.get("japanese_text_fields", ()) or ()
+                    if story_fields:
+                        lines.append("  Parsed Story Japanese source fields:")
+                        for field in story_fields[:20]:
+                            lines.append(
+                                f"    {field.get('field_path')}: {field.get('source_text')}"
+                            )
+                        if len(story_fields) > 20:
+                            lines.append(
+                                f"    … {len(story_fields) - 20} more Story field(s) omitted from this view"
+                            )
                 if len(link["unity_identifier_matches"]) > 30:
                     lines.append(
                         f"  … {len(link['unity_identifier_matches']) - 30} more object identifier match(es) omitted from this view"
@@ -4164,6 +4182,13 @@ class KyoukaAssetExplorerApp:
                         f"  Exact Japanese text: {item.get('source_text')}",
                         f"  Container: {item.get('container')}",
                     ])
+                    if item.get("content_parser"):
+                        lines.append(
+                            f"  Payload parser: {item.get('content_parser')} · "
+                            f"status={item.get('content_parse_status') or 'unknown'}"
+                        )
+                    if item.get("content_parse_error"):
+                        lines.append(f"  Parse note: {item.get('content_parse_error')}")
                 if len(link["unity_text_matches"]) > 20:
                     lines.append(
                         f"  … {len(link['unity_text_matches']) - 20} more Unity field match(es) omitted from this view"

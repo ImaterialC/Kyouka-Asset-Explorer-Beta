@@ -307,6 +307,9 @@ def _inspect_bundle_content_worker(
                 "script_name": record.script_name,
                 "script_namespace": record.script_namespace,
                 "script_assembly": record.script_assembly,
+                "content_parser": record.content_parser,
+                "content_parse_status": record.content_parse_status,
+                "content_parse_error": record.content_parse_error,
                 "japanese_texts": [
                     {
                         "field_path": item.field_path,

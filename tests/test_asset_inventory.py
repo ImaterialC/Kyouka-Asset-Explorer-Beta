@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from src.asset_inventory import (
     LEGACY_MIGRATION_BATCH_SIZE,
+    UNITY_TEXT_SCAN_VERSION,
     AssetInventory,
     UnityObjectRecord,
     UnityTextField,
@@ -337,7 +338,7 @@ class AssetInventoryTests(unittest.TestCase):
                 "old_label",
             )
             with _sqlite_connection(path) as upgraded:
-                self.assertEqual(upgraded.execute("PRAGMA user_version").fetchone()[0], 5)
+                self.assertEqual(upgraded.execute("PRAGMA user_version").fetchone()[0], 6)
                 columns = {
                     row[1] for row in upgraded.execute("PRAGMA table_info(unity_objects)")
                 }
@@ -347,6 +348,9 @@ class AssetInventoryTests(unittest.TestCase):
             self.assertIn("script_name", columns)
             self.assertIn("script_namespace", columns)
             self.assertIn("script_assembly", columns)
+            self.assertIn("content_parser", columns)
+            self.assertIn("content_parse_status", columns)
+            self.assertIn("content_parse_error", columns)
             self.assertIn("object_index", columns)
             self.assertIn("text_scan_version", bundle_columns)
             self.assertIn("pool_token", bundle_columns)
@@ -612,7 +616,7 @@ class AssetInventoryTests(unittest.TestCase):
             self.assertGreater(max(observed_batch_sizes), 1)
 
             with _sqlite_connection(path) as migrated:
-                self.assertEqual(migrated.execute("PRAGMA user_version").fetchone()[0], 5)
+                self.assertEqual(migrated.execute("PRAGMA user_version").fetchone()[0], 6)
                 object_groups = migrated.execute(
                     """
                     SELECT bundle_id,
@@ -771,7 +775,7 @@ class AssetInventoryTests(unittest.TestCase):
             self.assertEqual(upgraded.stats().object_count, 1)
             self.assertEqual(upgraded.stats().japanese_text_count, 1)
             with _sqlite_connection(path) as migrated:
-                self.assertEqual(migrated.execute("PRAGMA user_version").fetchone()[0], 5)
+                self.assertEqual(migrated.execute("PRAGMA user_version").fetchone()[0], 6)
                 foreign_key_errors = migrated.execute("PRAGMA foreign_key_check").fetchall()
             self.assertEqual(foreign_key_errors, [])
 
@@ -1091,6 +1095,220 @@ class AssetInventoryTests(unittest.TestCase):
             self.assertTrue(
                 all(row["raw_path"] == "a/storydata/assetbundle/storydata_1209003.unity3d"
                     for row in matches)
+            )
+
+    def test_v5_inventory_migration_adds_story_parser_columns_and_preserves_existing_rows(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "legacy_v5_inventory.sqlite3"
+            connection = sqlite3.connect(path)
+            try:
+                connection.executescript(
+                    """
+                    CREATE TABLE bundles (
+                        bundle_id INTEGER PRIMARY KEY,
+                        truth_version INTEGER NOT NULL DEFAULT 0,
+                        manifest_name TEXT NOT NULL DEFAULT '',
+                        raw_path TEXT NOT NULL,
+                        original_name TEXT NOT NULL,
+                        pool_token TEXT NOT NULL DEFAULT '',
+                        manifest_content_md5 TEXT NOT NULL DEFAULT '',
+                        expected_size INTEGER NOT NULL DEFAULT 0,
+                        actual_size INTEGER NOT NULL DEFAULT 0,
+                        local_md5 TEXT NOT NULL DEFAULT '',
+                        local_sha256 TEXT NOT NULL DEFAULT '',
+                        local_path TEXT NOT NULL,
+                        indexed_at TEXT NOT NULL,
+                        text_scan_version INTEGER NOT NULL DEFAULT 1,
+                        UNIQUE (truth_version, manifest_name, raw_path, pool_token)
+                    );
+                    CREATE TABLE unity_objects (
+                        object_id INTEGER PRIMARY KEY,
+                        bundle_id INTEGER NOT NULL REFERENCES bundles(bundle_id) ON DELETE CASCADE,
+                        object_index INTEGER NOT NULL,
+                        path_id INTEGER NOT NULL,
+                        object_type TEXT NOT NULL,
+                        object_name TEXT NOT NULL DEFAULT '',
+                        container TEXT NOT NULL DEFAULT '',
+                        name_error TEXT NOT NULL DEFAULT '',
+                        script_name TEXT NOT NULL DEFAULT '',
+                        script_namespace TEXT NOT NULL DEFAULT '',
+                        script_assembly TEXT NOT NULL DEFAULT '',
+                        UNIQUE (bundle_id, object_index)
+                    );
+                    CREATE TABLE unity_object_texts (
+                        text_id INTEGER PRIMARY KEY,
+                        object_id INTEGER NOT NULL REFERENCES unity_objects(object_id) ON DELETE CASCADE,
+                        field_path TEXT NOT NULL,
+                        source_text TEXT NOT NULL,
+                        UNIQUE (object_id, field_path, source_text)
+                    );
+                    INSERT INTO bundles VALUES
+                        (1, 100, 'storydata2_assetmanifest',
+                         'a/storydata/assetbundle/storydata_1209003.unity3d',
+                         'storydata_1209003.unity3d', 'story-pool-token',
+                         '0123456789abcdef0123456789abcdef', 100, 100,
+                         'local-md5', 'local-sha256', 'C:/assets/storydata_1209003.unity3d',
+                         '2026-12-04T00:00:00+00:00', 1);
+                    INSERT INTO unity_objects VALUES
+                        (1, 1, 0, 501, 'TextAsset', 'script_1209003',
+                         'assets/resources/story/script_1209003', '', '', '', '');
+                    INSERT INTO unity_object_texts VALUES
+                        (1, 1, 'story.commands[0].arguments[1]', 'これは保存済みの文章です。');
+                    PRAGMA user_version = 5;
+                    """
+                )
+                connection.commit()
+            finally:
+                connection.close()
+
+            inventory = AssetInventory(path)
+
+            self.assertEqual(inventory.stats().bundle_count, 1)
+            self.assertEqual(inventory.stats().object_count, 1)
+            self.assertEqual(inventory.stats().japanese_text_count, 1)
+            self.assertEqual(UNITY_TEXT_SCAN_VERSION, 2)
+            self.assertFalse(
+                inventory.has_current_text_scan(
+                    truth_version=100,
+                    manifest_name="storydata2_assetmanifest",
+                    raw_path="a/storydata/assetbundle/storydata_1209003.unity3d",
+                    content_hash="story-pool-token",
+                    expected_size=100,
+                    manifest_content_md5="0123456789abcdef0123456789abcdef",
+                )
+            )
+            with _sqlite_connection(path) as migrated:
+                self.assertEqual(migrated.execute("PRAGMA user_version").fetchone()[0], 6)
+                columns = {
+                    row["name"]
+                    for row in migrated.execute("PRAGMA table_info(unity_objects)")
+                }
+                object_row = migrated.execute(
+                    "SELECT object_name, content_parser, content_parse_status, content_parse_error "
+                    "FROM unity_objects WHERE object_id = 1"
+                ).fetchone()
+                text_row = migrated.execute(
+                    "SELECT field_path, source_text FROM unity_object_texts WHERE text_id = 1"
+                ).fetchone()
+                foreign_key_errors = migrated.execute("PRAGMA foreign_key_check").fetchall()
+
+            self.assertTrue(
+                {"content_parser", "content_parse_status", "content_parse_error"}.issubset(columns)
+            )
+            self.assertEqual(
+                (
+                    object_row["object_name"],
+                    object_row["content_parser"],
+                    object_row["content_parse_status"],
+                    object_row["content_parse_error"],
+                ),
+                ("script_1209003", "", "", ""),
+            )
+            self.assertEqual(
+                (text_row["field_path"], text_row["source_text"]),
+                ("story.commands[0].arguments[1]", "これは保存済みの文章です。"),
+            )
+            self.assertEqual(foreign_key_errors, [])
+
+    def test_story_id_identifier_matches_are_scoped_to_story_manifest_and_include_parsed_fields(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            inventory = AssetInventory(root / "inventory.sqlite3")
+            inventory.index_bundle(
+                truth_version=100,
+                manifest_name="storydata2_assetmanifest",
+                raw_path="a/storydata/assetbundle/storydata_1209003.unity3d",
+                original_name="storydata_1209003.unity3d",
+                content_hash="story-pool",
+                expected_size=100,
+                local_path=root / "storydata_1209003.unity3d",
+                objects=[
+                    UnityObjectRecord(
+                        501,
+                        "TextAsset",
+                        "script_1209003",
+                        "assets/resources/story/script_1209003",
+                        japanese_texts=(
+                            UnityTextField("story.commands[0].arguments[1]", "これはStoryの原文です。"),
+                        ),
+                        content_parser="story_deserializer_raw_v1",
+                        content_parse_status="parsed",
+                    )
+                ],
+            )
+            inventory.index_bundle(
+                truth_version=100,
+                manifest_name="unit2_assetmanifest",
+                raw_path="a/unit/assetbundle/unit_1209003.unity3d",
+                original_name="unit_1209003.unity3d",
+                content_hash="unit-pool",
+                expected_size=100,
+                local_path=root / "unit_1209003.unity3d",
+                objects=[
+                    UnityObjectRecord(
+                        601,
+                        "TextAsset",
+                        "script_1209003",
+                        "assets/resources/unit/script_1209003",
+                    )
+                ],
+            )
+
+            story_matches = inventory.find_object_identifier_matches(
+                [
+                    {
+                        "value": "1209003",
+                        "role": "story_id",
+                        "manifest_kinds": ("asset_bundle",),
+                        "manifest_names": ("STORYDATA2_ASSETMANIFEST",),
+                        "evidence": "story_detail.story_id",
+                    }
+                ],
+                truth_version=100,
+            )
+            self.assertTrue(story_matches)
+            self.assertEqual(
+                {row["manifest_name"] for row in story_matches},
+                {"storydata2_assetmanifest"},
+            )
+            self.assertEqual(
+                {row["content_parser"] for row in story_matches},
+                {"story_deserializer_raw_v1"},
+            )
+            self.assertEqual(
+                {row["content_parse_status"] for row in story_matches},
+                {"parsed"},
+            )
+            for row in story_matches:
+                self.assertNotIn("object_id", row)
+                self.assertEqual(
+                    row["japanese_text_fields"],
+                    [
+                        {
+                            "field_path": "story.commands[0].arguments[1]",
+                            "source_text": "これはStoryの原文です。",
+                        }
+                    ],
+                )
+
+            unscoped_requirement_matches = inventory.find_object_identifier_matches(
+                [
+                    {
+                        "value": "1209003",
+                        "role": "requirement_unit_id",
+                        "manifest_kinds": ("asset_bundle",),
+                        "evidence": "character story requirement",
+                    }
+                ],
+                truth_version=100,
+            )
+            self.assertEqual(
+                {row["manifest_name"] for row in unscoped_requirement_matches},
+                {"storydata2_assetmanifest", "unit2_assetmanifest"},
+            )
+            self.assertEqual(
+                {row["match_role"] for row in unscoped_requirement_matches},
+                {"requirement_unit_id"},
             )
 
     def test_rejects_a_database_created_with_a_newer_schema(self) -> None:
