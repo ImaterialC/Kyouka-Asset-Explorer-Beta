@@ -616,4 +616,14 @@ No executable Python script in the inspected launch/runtime set was proven dead,
 - Current adjudication recorded in the PR description: KSA-01 was fixed in PR #84, KSA-03 in PR #85, and H-01 in PR #83. Remaining KSA/KSB findings are audit leads, not silently treated as fixed or all dynamically reproduced. P-HELP-01 remains a separate future feature proposal.
 - No application source or tests are changed by this documentation consolidation.
 - This merge candidate increments the patch version from **1.0.49** to **1.0.50** and synchronizes application version, README header, and ledger revision.
-- Exact-head CI and merge state are pending.
+- Consolidation PR #80 passed exact-head push run [47120019229](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47120019229) and pull-request run [47120030677](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47120030677) on Windows and Ubuntu. It was squash-merged on 2026-12-03 as `598a9b6381400f1cbf4ce7c6cc0877c73a5d88c8`, releasing **1.0.50**.
+
+
+---
+
+## 54. Validate Master DB identifiers before opening CYSP inputs (PR #86, candidate 1.0.51)
+
+- Validate `motion_type` and `prefab_id` from the selected Master DB as non-empty ASCII decimal filename identifiers before CYSP input resolution.
+- Resolve each constructed CYSP input and require it to remain beneath the configured CYSP asset directory, rejecting symlink escapes as well as path-component attacks.
+- Add regression coverage for POSIX traversal, Windows separators/drive prefixes, empty identifiers, and a symlink pointing outside the asset directory.
+- PR #86 is based on application version **1.0.50**; candidate patch version is **1.0.51**. Exact-head CI and merge state are pending.
