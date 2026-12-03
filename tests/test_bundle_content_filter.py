@@ -241,6 +241,31 @@ class BundleFileLazyReadTests(unittest.TestCase):
             self.assertFalse((root / "outside.png").exists())
 
 
+    def test_normal_extraction_rejects_bundle_above_object_budget_before_wrapping(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            bundle_path = Path(temp_dir) / "a" / "assetbundle" / "too_many_objects.unity3d"
+            bundle_path.parent.mkdir(parents=True)
+            bundle_path.write_bytes(b"fake Unity bundle")
+            objects = [
+                FakeUnityObject("TextAsset", "label_one", path_id=1),
+                FakeUnityObject("Texture2D", "image_two", path_id=2),
+            ]
+            bundle = AssetBundle.from_local(bundle_path)
+
+            with (
+                patch(
+                    "src.asset_bundle.UnityPy",
+                    SimpleNamespace(load=lambda _path: FakeUnityEnvironment(objects)),
+                ),
+                patch("src.asset_bundle.BundleFile") as bundle_file,
+            ):
+                with self.assertRaisesRegex(
+                    BundleInspectionLimitError,
+                    r"contains 2 Unity object.*extraction limit is 1.*before creating BundleFile wrappers",
+                ):
+                    bundle._read(auto_download=False, max_objects=1)
+            bundle_file.assert_not_called()
+
 class BundleContentIndexTests(unittest.TestCase):
     def test_content_profiles_match_only_the_requested_object_families(self) -> None:
         summary = BundleContentSummary(
@@ -339,6 +364,29 @@ class BundleContentIndexTests(unittest.TestCase):
 
 
 class AssetBundleInspectionTests(unittest.TestCase):
+    def test_inspection_rejects_oversized_raw_textasset_payload_before_json_parse(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            bundle_path = Path(temp_dir) / "a" / "assetbundle" / "large_text_asset.unity3d"
+            bundle_path.parent.mkdir(parents=True)
+            bundle_path.write_bytes(b"fake Unity bundle")
+            obj = FakeUnityObject(
+                "TextAsset",
+                "large_labels",
+                script='{"labels": "' + ("日本語" * 20) + '"}',
+                path_id=40,
+            )
+            bundle = AssetBundle.from_local(bundle_path)
+
+            with patch(
+                "src.asset_bundle.UnityPy",
+                SimpleNamespace(load=lambda _path: FakeUnityEnvironment([obj])),
+            ):
+                with self.assertRaisesRegex(
+                    BundleInspectionLimitError,
+                    r"raw TextAsset payload budget",
+                ):
+                    bundle.inspect_bundle_details(max_japanese_text_bytes=24)
+
     def test_manifest_bundle_preserves_original_cdn_filename_in_storage_path(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
