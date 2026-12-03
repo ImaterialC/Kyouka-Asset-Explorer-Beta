@@ -75,7 +75,7 @@ Only add a parser when a real sample and a named format provide enough evidence 
 
 ### Candidate tracks
 
-- **Story .unity3d / TextAsset:** validate the real storydata sample path, identify the Story object/script, and produce optional readable text/JSON while retaining the exact raw bundle and extracted raw payloads. Keep Story editing in Misora-Editor.
+- **Story .unity3d / TextAsset:** the read-only inspection path now uses `deserialize_story_raw` for Story-classified TextAssets and indexes Japanese-bearing command arguments while preserving raw bundle bytes; Story-ID local object matches are restricted to `storydata2_assetmanifest` (candidate 1.0.69). Remaining: validate against an acquired real Story bundle, confirm internal object naming and complete command layout coverage, and compare selected DB source fields with parsed payloads before claiming semantic ownership. Keep Story editing in Misora-Editor.
 - **Master-data .cdb:** after Issue #100's reader/security gate passes, consider a read-only acquisition/decryption/SQLite inspection path. Preserve CDB and signature inputs unchanged; do not create a writer or repack workflow.
 - **MonoBehaviour/ScriptableObject:** inspect only with a usable TypeTree or a documented read-only parser. Unknown serialized fields must remain untouched and clearly reported.
 - **Other packed/media formats:** add format-specific readers or supported conversions only after exact real samples demonstrate the need. Preserve the original download.
