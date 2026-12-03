@@ -134,7 +134,7 @@ class SoundFile(AbstractManifestFile, Extractable):
 
         previous_output_signatures: dict[Path, tuple[int, int]] = {}
         if should_overwrite:
-            for output in _candidate_wave_outputs():
+            for output in _candidate_wave_outputs(extract_dir):
                 if output.is_file():
                     stat = output.stat()
                     previous_output_signatures[output.resolve()] = (
