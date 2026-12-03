@@ -7061,7 +7061,11 @@ class KyoukaAssetExplorerApp:
 
         def _done(ver: int) -> None:
             if self._cancel_event.is_set():
-                _err(version_finder.VersionDetectionCancelled("TruthVersion detection cancelled by user."))
+                _err(
+                    version_finder.VersionDetectionCancelled(
+                        "TruthVersion detection cancelled by user."
+                    )
+                )
                 return
             self._startup_ready = True
             self._startup_truth_version = int(ver)
@@ -7078,14 +7082,17 @@ class KyoukaAssetExplorerApp:
                     source = "configured" if self.settings.version is not None else "cached"
                     self.version_var.set(str(self._startup_truth_version))
                     self._startup_status = (
-                        f"Keeping {source} TruthVersion {self._startup_truth_version}; detection cancelled"
+                        f"Keeping {source} TruthVersion {self._startup_truth_version}; "
+                        "detection cancelled"
                     )
                 else:
                     self._startup_ready = False
                     self._startup_status = "TruthVersion detection cancelled"
                 self.stage_var.set(self._startup_status + ".")
                 if not silent_if_cached and self._startup_truth_version is None:
-                    messagebox.showinfo("Version Detection Cancelled", self._startup_status + ".")
+                    messagebox.showinfo(
+                        "Version Detection Cancelled", self._startup_status + "."
+                    )
                 return
 
             self._startup_status = f"TruthVersion detection failed: {exc}"

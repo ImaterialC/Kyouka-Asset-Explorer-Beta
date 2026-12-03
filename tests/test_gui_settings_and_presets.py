@@ -1219,6 +1219,7 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
 
     def test_cancelled_version_detection_does_not_mark_unverified_result_ready(self) -> None:
         app = object.__new__(KyoukaAssetExplorerApp)
+        app._busy = False
         app._cancel_event = threading.Event()
         app._cancel_event.set()
         app._startup_ready = False
