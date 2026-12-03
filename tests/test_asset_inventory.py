@@ -154,6 +154,25 @@ class AssetInventoryTests(unittest.TestCase):
                 )
             )
 
+    def test_manifest_digest_requires_local_file_bytes(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            inventory = AssetInventory(root / "inventory.sqlite3")
+            with self.assertRaisesRegex(FileNotFoundError, "local bundle is missing"):
+                inventory.index_bundle(
+                    truth_version=1,
+                    manifest_name="storydata2_assetmanifest",
+                    raw_path="a/missing.unity3d",
+                    original_name="missing.unity3d",
+                    pool_token="pool-token",
+                    manifest_content_md5="a" * 32,
+                    expected_size=10,
+                    local_path=root / "missing.unity3d",
+                    objects=[UnityObjectRecord(1, "TextAsset", "must_not_index")],
+                )
+            self.assertEqual(inventory.stats().bundle_count, 0)
+            self.assertEqual(inventory.stats().object_count, 0)
+
     def test_manifest_md5_mismatch_does_not_replace_existing_inventory_rows(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
@@ -339,6 +358,7 @@ class AssetInventoryTests(unittest.TestCase):
                 ).fetchone()
             self.assertEqual(bundle_row["pool_token"], "old-hash")
             self.assertEqual(bundle_row["manifest_content_md5"], "")
+            self.assertNotIn("content_hash", {row[1] for row in upgraded.execute("PRAGMA table_info(bundles)")})
 
             # Legacy v1 data is preserved, but it is explicitly marked for a
             # new text pass rather than considered complete after migration.
@@ -637,6 +657,18 @@ class AssetInventoryTests(unittest.TestCase):
                 (2, 599, "m_Text[1]", "日本語 legacy row 1200 field 1"),
             )
             self.assertEqual(foreign_key_errors, [])
+            with _sqlite_connection(path) as migrated:
+                bundle_row = migrated.execute(
+                    "SELECT pool_token, manifest_content_md5 FROM bundles WHERE raw_path = ?",
+                    ("a/legacy_1.unity3d",),
+                ).fetchone()
+                bundle_columns = {
+                    row[1] for row in migrated.execute("PRAGMA table_info(bundles)")
+                }
+            self.assertEqual(bundle_row["pool_token"], "hash-1")
+            self.assertEqual(bundle_row["manifest_content_md5"], "")
+            self.assertIn("local_sha256", bundle_columns)
+            self.assertNotIn("content_hash", bundle_columns)
 
     def test_v3_migration_rolls_back_temporary_schema_on_copy_failure(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
