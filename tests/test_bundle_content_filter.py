@@ -9,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from src.asset_bundle import AssetBundle
+from src.asset_bundle import AssetBundle, BundleInspectionLimitError
 from src.asset_inventory import UnityTextField
 from src.bundle_content_index import (
     BundleContentIndex,
@@ -467,6 +467,68 @@ class AssetBundleInspectionTests(unittest.TestCase):
                 {item.source_text for item in records[1].japanese_texts},
                 {"ヒヨリのスキル", "物理ダメージ"},
             )
+
+    def test_inspection_rejects_bundle_above_object_count_budget_before_reading_objects(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            bundle_path = Path(temp_dir) / "a" / "assetbundle" / "oversized.unity3d"
+            bundle_path.parent.mkdir(parents=True)
+            bundle_path.write_bytes(b"fake Unity bundle")
+            objects = [
+                FakeUnityObject("Texture2D", "image_one", path_id=1),
+                FakeUnityObject("Texture2D", "image_two", path_id=2),
+            ]
+            bundle = AssetBundle.from_local(bundle_path)
+
+            with patch(
+                "src.asset_bundle.UnityPy",
+                SimpleNamespace(load=lambda _path: FakeUnityEnvironment(objects)),
+            ):
+                with self.assertRaisesRegex(
+                    BundleInspectionLimitError,
+                    r"contains 2 Unity object.*limit is 1.*not indexed or content-classified",
+                ):
+                    bundle.inspect_bundle_details(max_objects=1)
+
+            self.assertEqual([obj.read_calls for obj in objects], [0, 0])
+
+    def test_inspection_rejects_aggregate_japanese_text_field_budget(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            bundle_path = Path(temp_dir) / "a" / "assetbundle" / "text_heavy.unity3d"
+            bundle_path.parent.mkdir(parents=True)
+            bundle_path.write_bytes(b"fake Unity bundle")
+            objects = [
+                FakeUnityObject("TextAsset", "labels_one", script="日本語の文字列", path_id=10),
+                FakeUnityObject("TextAsset", "labels_two", script="別の日本語", path_id=20),
+            ]
+            bundle = AssetBundle.from_local(bundle_path)
+
+            with patch(
+                "src.asset_bundle.UnityPy",
+                SimpleNamespace(load=lambda _path: FakeUnityEnvironment(objects)),
+            ):
+                with self.assertRaisesRegex(
+                    BundleInspectionLimitError,
+                    r"limit of 1 Japanese text field.*not indexed or content-classified",
+                ):
+                    bundle.inspect_bundle_details(max_japanese_text_fields=1)
+
+    def test_inspection_rejects_aggregate_japanese_text_byte_budget(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            bundle_path = Path(temp_dir) / "a" / "assetbundle" / "text_bytes.unity3d"
+            bundle_path.parent.mkdir(parents=True)
+            bundle_path.write_bytes(b"fake Unity bundle")
+            obj = FakeUnityObject("TextAsset", "labels_ui", script="日本語", path_id=30)
+            bundle = AssetBundle.from_local(bundle_path)
+
+            with patch(
+                "src.asset_bundle.UnityPy",
+                SimpleNamespace(load=lambda _path: FakeUnityEnvironment([obj])),
+            ):
+                with self.assertRaisesRegex(
+                    BundleInspectionLimitError,
+                    r"aggregate Japanese-text budget of 0.0 MiB.*not indexed or content-classified",
+                ):
+                    bundle.inspect_bundle_details(max_japanese_text_bytes=1)
 
     def test_inspection_counts_images_text_story_and_spine_separately(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
