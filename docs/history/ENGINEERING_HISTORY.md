@@ -658,3 +658,14 @@ No executable Python script in the inspected launch/runtime set was proven dead,
 - Preserve `DownloadMode.SKIP_ANY` as the explicit speed-first bypass; regression tests prove it still skips an unknown-size existing cache.
 - Updated the download-pipeline specification and KSA-02 audit status. This is a **partial** mitigation: unknown-size media transfers still lack an independent absolute byte ceiling, and zero-size manifest entry frequency in production has not been established.
 - PR #89 is based on application version **1.0.53**; candidate patch version is **1.0.54**. Exact-head CI and merge state are pending.
+
+---
+
+## 58. Bound Master DB downloads when size metadata is absent (PR #90, candidate 1.0.55)
+
+- Added a provider-independent **512 MiB** Master DB transfer ceiling. Positive size declarations from remote metadata and GET `Content-Length` are rejected before staging when they exceed the limit; streamed bodies are checked incrementally before each chunk is written, including responses with no `Content-Length`.
+- Oversized transfers fail closed, remove the attempt's `.downloading` file, and leave the previously installed database and its backup/metadata untouched.
+- Added regression tests for oversized remote metadata, oversized GET `Content-Length`, and an unknown-length body crossing the limit. Tests also assert that an existing valid Master DB remains byte-for-byte unchanged.
+- This addresses the separate Master DB byte-ceiling gap recorded as F-02 in `docs/audits/SOURCE_AUDIT_2026-12-03.md`. It does not change the independent media-transfer limit discussed by KSA-02.
+- The 512 MiB ceiling provides approximately 4.8× headroom over the 112,132,096-byte public mirror observation recorded for the 10071800 research snapshot. Reassess only when a newer verified upstream database size approaches the limit.
+- PR #90 is based on PR #89's candidate **1.0.54** branch and targets that branch so versions are not allocated in parallel. It must be retargeted to `main` only after PR #89 is merged; candidate version **1.0.55** assumes that dependency is merged first. Exact-head CI is tracked on PR #90.

@@ -31,6 +31,10 @@ ROBONINON_DATABASE_URL = "https://roboninon.win/db/download"
 MASTER_DB_SOURCE_ROBO_NINON = "robo_ninon"
 MASTER_DB_SOURCE_CUSTOM = "custom"
 
+# The documented 10071800 mirror snapshot is about 107 MiB; 512 MiB leaves
+# substantial growth headroom while still bounding an untrusted/malformed response.
+MAX_MASTER_DB_DOWNLOAD_BYTES = 512 * 1024 * 1024
+
 
 def _validate_https_endpoint(url: str, *, context: str) -> None:
     """Require HTTPS, a host, a valid port, and no embedded credentials."""
@@ -267,6 +271,15 @@ class DatabaseUpdateCancelledError(DatabaseUpdateError):
 def _raise_if_cancelled(cancel_event: threading.Event | None) -> None:
     if cancel_event is not None and cancel_event.is_set():
         raise DatabaseUpdateCancelledError("Master DB update cancelled.")
+
+
+def _enforce_master_db_download_limit(size_bytes: int, *, source: str) -> None:
+    """Reject declared Master DB transfer sizes above the application safety ceiling."""
+    if size_bytes > MAX_MASTER_DB_DOWNLOAD_BYTES:
+        raise DatabaseUpdateError(
+            f"Master DB {source} declares {size_bytes:,} bytes, exceeding the "
+            f"{MAX_MASTER_DB_DOWNLOAD_BYTES:,}-byte application safety limit."
+        )
 
 
 @dataclass(frozen=True)
@@ -667,6 +680,7 @@ class DatabaseUpdater:
         _raise_if_cancelled(cancel_event)
         remote = remote or self.inspect_remote()
         _validate_https_endpoint(remote.url, context="Master DB download URL")
+        _enforce_master_db_download_limit(remote.size_bytes, source="remote metadata")
         _raise_if_cancelled(cancel_event)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         temporary = self.db_path.with_name(self.db_path.name + ".downloading")
@@ -684,6 +698,10 @@ class DatabaseUpdater:
             with _open_https_url(request, timeout=self.timeout) as response:
                 headers = response.headers
                 response_info = parse_remote_database_info(headers, remote.url)
+                _enforce_master_db_download_limit(
+                    response_info.size_bytes,
+                    source="GET Content-Length",
+                )
                 expected_size = remote.size_bytes or response_info.size_bytes
                 with temporary.open("wb") as output:
                     while True:
@@ -692,6 +710,12 @@ class DatabaseUpdater:
                         if not chunk:
                             break
                         next_size = downloaded + len(chunk)
+                        if next_size > MAX_MASTER_DB_DOWNLOAD_BYTES:
+                            raise DatabaseUpdateError(
+                                "Master DB response exceeded the "
+                                f"{MAX_MASTER_DB_DOWNLOAD_BYTES:,}-byte application safety limit "
+                                f"(received at least {next_size:,} bytes)."
+                            )
                         if expected_size and next_size > expected_size:
                             raise DatabaseUpdateError(
                                 "Database response exceeded its declared size: "
