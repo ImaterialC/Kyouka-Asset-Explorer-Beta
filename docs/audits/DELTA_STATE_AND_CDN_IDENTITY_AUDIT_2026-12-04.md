@@ -12,7 +12,7 @@
 
 | ID | Severity | Evidence | Finding | Current disposition |
 |---|---:|---|---|---|
-| KDB-01 | S2 | VERIFIED BY CURRENT SOURCE | Delta state read/modify/write is protected only between threads in one process; concurrent Kyouka instances can overwrite each other's pending work. | Valid finding; requires a focused implementation and multiprocessing regression PR. |
+| KDB-01 | S2 | VERIFIED BY CURRENT SOURCE AT AUDIT BASELINE | Delta state read/modify/write was protected only between threads in one process. | Remediation implemented in candidate PR #117: cross-process transaction lock, unique atomic temp files, and a spawn-based multiprocessing regression; exact-head CI pending. |
 | KDB-02 | S3 | CONDITIONAL / NEEDS REAL CDN REPRODUCTION | Delta identity case-folds original CDN paths, so distinct case-sensitive CDN objects could collapse into one target. | Keep conditional; KDB-03 audit also records case-folded path identity in the content-index path. |
 
 This is a focused audit, not a claim that the whole application is defect-free.
@@ -113,5 +113,17 @@ This separates finding acceptance from implementation acceptance. This report re
 
 - Current source and relevant test files were inspected at main `4a9423ea95f525e0dbfa874b9f6adda32b440b56`.
 - No multiprocessing race was dynamically reproduced and no test suite was run specifically for this documentation port.
-- KDB-01 remains an implementation follow-up. KDB-02 remains conditional pending a pinned real manifest example.
+- At this 1.0.71 audit baseline, KDB-01 remained an implementation follow-up; see the candidate PR #117 remediation section below. KDB-02 remains conditional pending a pinned real manifest example.
 - Do not treat this report or documentation CI as evidence that either issue is fixed.
+
+
+## KDB-01 remediation follow-up — candidate PR #117
+
+The source finding above is historical evidence from the 1.0.71 audit baseline. Candidate PR #117 addresses it without changing the Delta state schema:
+
+- A persistent sibling lock file serializes each complete transaction. Windows uses the standard-library `msvcrt.locking`; POSIX uses `fcntl.flock`. The existing in-process `threading.RLock` remains in place for threads in the same process.
+- `prepare_delta_plan()` now holds the transaction lock while it builds the Master DB snapshot, reads the latest state, merges manifest/DB changes, and saves the result. Both queue-resolution functions use the same lock.
+- State writes use unique temporary files in the state directory followed by `os.replace()`. The lock file is intentionally persistent; deleting it after release could split waiters across different file identities.
+- A Windows-spawn-compatible multiprocessing regression has two independent processes increment the same persisted counter under the production transaction lock. It checks the final count, persistent lock file, and temporary-file cleanup.
+
+This follow-up is a candidate implementation report until PR #117 exact-head Windows and Ubuntu CI passes. The test exercises transaction serialization and does not claim a real multi-instance GUI session was manually reproduced. KDB-02 remains conditional and is not changed by this remediation.

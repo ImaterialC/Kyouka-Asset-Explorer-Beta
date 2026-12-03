@@ -813,3 +813,13 @@ No executable Python script in the inspected launch/runtime set was proven dead,
 - The real-sample investigation in `RESEARCH_NOTES.md` Section 13 records three supplied files and exact input hashes/sizes, payload byte counts, decoded command counts, Japanese-bearing command counts, DB table/record matches, and two exact manifest MD5/pool-token rows. A second same-named local 1001012 file is explicitly identified as a different byte stream and excluded from the CDN match.
 - Evidence limit: UnityPy is not installed in the research runtime; the three samples were opened with a separate read-only UnityFS/SerializedFile v22 inspection script and the same command-decoding algorithm in Kyouka's source. Candidate 1.0.70 has a targeted UnityPy str-return regression, but the integrated Kyouka inspection/Parser Validation Lab still needs to run in a UnityPy-enabled environment.
 - No raw game assets or extracted payloads are committed. Do not generalize three sample matches to all IDs/versions. Keep CDB work behind Issue #100 and Story editing in Misora-Editor.
+
+
+## 71. Serialize Delta state transactions across processes (PR #117 candidate, release 1.0.74)
+
+- Address KDB-01 from the 2026-12-04 source audit. The prior process-local `threading.RLock` did not prevent two independent Kyouka processes from overwriting each other's pending Delta work.
+- Add a persistent per-state lock file and a cross-platform transaction lock: `msvcrt.locking` on Windows and `fcntl.flock` on POSIX. Keep the existing in-process re-entrant lock.
+- Hold the lock across Master DB snapshot construction, state read/merge/write, and both pending-queue resolution paths. Locking only the final save would leave stale-snapshot overwrites possible.
+- Replace thread-ID-derived temporary names with unique same-directory temporary files and atomic `os.replace`. Keep the lock file after release to avoid lock-path/inode races.
+- Add a spawn-based multiprocessing regression that verifies concurrent independent updates are not lost and that temporary files are cleaned up.
+- Candidate 1.0.74 increments the patch version and synchronizes `src/__init__.py`, `README.md`, and `LEDGER.md`. Exact-head Windows/Ubuntu CI and post-merge main validation are required before this entry can be treated as released.
