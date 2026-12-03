@@ -209,7 +209,9 @@ Track active subprocess/process handles and define a cancellation contract. On c
 ### KSA-05 — S2: Concurrent processes can lose failed-task queue updates
 
 **Evidence classification:** STRONG HYPOTHESIS  
-**Confidence:** High that the design is not cross-process serialized; exact lost-update timing was not reproduced.
+**Confidence at original review:** High that the design was not cross-process serialized; exact lost-update timing was not reproduced.
+
+**Status update (PR #90 / candidate 1.0.55):** The read/merge/replace/delete mutation is now serialized with a per-queue OS file lock in addition to the existing in-process RLock. Windows uses `msvcrt.locking`; POSIX uses `fcntl.flock`. Read-only loads retain atomic-snapshot behavior because writers replace the queue atomically. A new spawned-multiprocessing regression starts three independent writers and verifies that all 24 unique records survive.
 
 **Exact source locations**
 
@@ -236,11 +238,11 @@ A failure record can disappear, leaving a raw download or conversion failure wit
 
 **Existing coverage / gap**
 
-tests/test_download_reliability.py verifies that sequential unrelated failures are merged and that resolved failures are removed precisely. tests/test_runtime_state_paths.py verifies state migration and sequential persistence. Neither starts multiple processes that mutate the same queue concurrently.
+tests/test_download_reliability.py verifies sequential merge/removal behavior and now also starts three spawned processes that repeatedly write distinct records to one shared queue; all 24 records must survive. This directly exercises cross-process transaction serialization on Windows and Ubuntu.
 
 **Suggested remediation**
 
-Use a cross-process lock around the full read/merge/write transaction, or move this queue to a transactional SQLite store. Use exclusive unique temporary files for atomic replacement, but do not mistake unique temporary files alone for serialization of the read/merge/write operation. Add a multiprocessing test that forces two writers to overlap and asserts both distinct records survive.
+Implemented in PR #90: a per-queue OS file lock now wraps the full read/merge/atomic-replace/delete transaction, while the existing RLock continues to serialize threads inside one process. The multiprocessing regression verifies all records from concurrent writers survive. The queue remains JSON; a SQLite migration is not needed for this focused fix.
 
 ---
 
