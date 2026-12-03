@@ -13,7 +13,7 @@
 | :--- | :--- | :--- | :--- |
 | F-01 | P1 | Partial audio/video converter output can suppress retries and clear the failed-task record | Confirmed by control-flow review |
 | F-02 | P2 | Master DB downloads have no absolute byte ceiling when no positive size is declared | Known, unresolved hardening gap |
-| F-03 | P2 | Concurrent Master DB updates share fixed staging filenames | Confirmed race condition by control-flow review |
+| F-03 | P2 | Concurrent Master DB updates share fixed staging filenames | Fix implemented in PR #101; exact-head CI pending |
 
 No production dead-code candidate was proven during this review. No code was removed.
 
@@ -114,6 +114,12 @@ Concurrent updates can fail nondeterministically, validate or promote another pr
 - Use exclusive, unique staging files in the destination directory (for both the database and metadata sidecar).
 - Bind the final database and metadata to the same update attempt and clean up only that attempt's staging files.
 - Add a concurrency regression test with two updater instances targeting the same database path.
+
+### Candidate resolution — PR #101 (1.0.61)
+
+The PR adds a per-canonical-path thread/process lock around both the complete `ensure_latest()` lifecycle and direct downloads. It replaces fixed download, adoption, and sidecar temporary names with exclusive unique staging files. Metadata is staged before DB promotion; a sidecar promotion failure restores the previous DB from its last-good backup (or removes the newly installed DB when there was no prior DB). Regression tests spawn two independent processes through the real `download_and_install()` API and assert serialization plus DB/sidecar SHA-256/version agreement, and inject a metadata-promotion failure to verify rollback.
+
+**Adjudication at this branch snapshot:** implementation and regression tests are present in PR #101; mark F-03 resolved only after exact-head Windows and Ubuntu CI pass and the PR is merged.
 
 ---
 
