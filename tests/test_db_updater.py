@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import json
+import multiprocessing
 import socket
 import sqlite3
 import threading
 import tempfile
+import time
 import unittest
 from contextlib import contextmanager
 from pathlib import Path
@@ -34,6 +36,7 @@ from src.db_updater import (
     RemoteDatabaseInfo,
     bundled_database_candidates,
     parse_remote_database_info,
+    _database_update_lock,
 )
 
 
@@ -142,7 +145,72 @@ class CancelAfterFirstReadResponse(FakeResponse):
         return chunk
 
 
+def _hold_database_update_lock(
+    lock_path: str,
+    entered_event,
+    release_event,
+    active_count,
+    max_active_count,
+    state_lock,
+) -> None:
+    with _database_update_lock(Path(lock_path)):
+        with state_lock:
+            active_count.value += 1
+            max_active_count.value = max(max_active_count.value, active_count.value)
+        entered_event.set()
+        release_event.wait(timeout=10)
+        with state_lock:
+            active_count.value -= 1
+
+
 class DatabaseUpdaterTests(unittest.TestCase):
+    def test_database_update_lock_serializes_separate_processes(self) -> None:
+        context = multiprocessing.get_context("spawn")
+        with tempfile.TemporaryDirectory() as temp_dir:
+            db_path = Path(temp_dir) / "master.db"
+            first_entered = context.Event()
+            second_entered = context.Event()
+            release = context.Event()
+            active = context.Value("i", 0)
+            maximum = context.Value("i", 0)
+            state_lock = context.Lock()
+
+            first = context.Process(
+                target=_hold_database_update_lock,
+                args=(str(db_path), first_entered, release, active, maximum, state_lock),
+            )
+            second = context.Process(
+                target=_hold_database_update_lock,
+                args=(str(db_path), second_entered, release, active, maximum, state_lock),
+            )
+            processes = (first, second)
+            try:
+                first.start()
+                self.assertTrue(first_entered.wait(timeout=8))
+                second.start()
+                time.sleep(0.35)
+                self.assertFalse(
+                    second_entered.is_set(),
+                    "A second process entered the Master DB update section before the first released it.",
+                )
+
+                release.set()
+                self.assertTrue(second_entered.wait(timeout=8))
+                first.join(timeout=8)
+                second.join(timeout=8)
+                self.assertEqual(first.exitcode, 0)
+                self.assertEqual(second.exitcode, 0)
+                self.assertEqual(maximum.value, 1)
+                self.assertEqual(active.value, 0)
+            finally:
+                release.set()
+                for process in processes:
+                    if process.pid is not None:
+                        process.join(timeout=2)
+                        if process.is_alive():
+                            process.terminate()
+                            process.join(timeout=2)
+
     def test_database_updater_rejects_direct_http_and_embedded_credentials(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             for url in (
@@ -542,6 +610,7 @@ class DatabaseUpdaterTests(unittest.TestCase):
 
             self.assertFalse(destination.exists())
             self.assertFalse(destination.with_name("master.db.downloading").exists())
+            self.assertEqual(list(destination.parent.glob("master.db.*.downloading")), [])
 
     def test_downloads_and_atomically_installs_roboninon_database(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
