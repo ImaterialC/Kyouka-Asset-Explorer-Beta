@@ -36,6 +36,9 @@ class _FakeWidget:
     def bind(self, sequence: str, func=None, add=None) -> None:
         self.bindings[sequence] = func
 
+    def set(self, _first: str, _last: str) -> None:
+        pass
+
     def configure(self, **kwargs) -> None:
         self.configured.append(dict(kwargs))
 
@@ -195,8 +198,11 @@ class QuickGuideDialogRegressionTests(unittest.TestCase):
             btn for btn in created_ttk_buttons if btn.init_kwargs.get("text") == "Close"
         ]
         self.assertEqual(len(close_buttons), 1)
-        self.assertIs(close_buttons[0].init_kwargs.get("command"), win.destroy)
+        close_callback = close_buttons[0].init_kwargs.get("command")
+        self.assertTrue(callable(close_callback))
         self.assertEqual(len(close_buttons[0].pack_calls), 1)
+        close_callback()
+        self.assertTrue(win.destroyed)
 
     def test_show_help_constructs_real_tk_dialog_when_display_available(self) -> None:
         try:

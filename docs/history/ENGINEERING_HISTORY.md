@@ -576,3 +576,12 @@ No executable Python script in the inspected launch/runtime set was proven dead,
 - Updated the AI task router, research-note links, subsystem ledger descriptions, and archived PR chronology to match the documentation split introduced in PR #76.
 - Synchronized application version, README header, and ledger revision to **1.0.44**.
 - PR [#77](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/77) merged on 2026-12-03 at `be9f183a7b6772d2934f502a9f5876ab63601267`; exact PR head `1e7c9254a97831db4304f7c765fd9758641dcc27` passed Ubuntu and Windows in run [47030183258](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47030183258). Post-merge `main` passed both platforms in run [47032710931](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47032710931).
+
+---
+
+## 50. P1 Quick Guide construction failure (PR #83, candidate 1.0.47)
+
+- Fixed `_show_help()` passing tuple `pady=(0, 8)` to classic `tk.Label`, which rejects tuple screen distances; label padding is now scalar `pady=0`, with the intended bottom spacing applied by `body_label.pack(..., pady=(0, 8))`.
+- Repaired the headless test scrollbar fake with a compatible `set()` method. The regression test checks all seven heading/body pairs, scalar label padding, packed bottom spacing, footer construction, and Close behavior by invoking its callable and confirming the window is destroyed.
+- Red-before-green: with the fake repaired and production code unchanged, the mock test reached the first body label and failed specifically with `TclError: bad screen distance "0 8"`. After the source correction, both focused tests passed locally on Windows, including the real-Tk dialog test.
+- Application version, README header, and ledger revision are synchronized to **1.0.47**; live `main` remained at **1.0.46** when checked on 2026-12-03. PR #83 remains open and Draft; exact-head GitHub Actions validation is pending.
