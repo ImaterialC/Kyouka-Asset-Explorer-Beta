@@ -166,37 +166,59 @@ def collect_metadata_japanese_texts(
 def _normalise_bundle_identity(
     manifest_name: Any,
     path: Any,
-    content_hash: Any,
+    pool_token: Any,
 ) -> tuple[str, str, str]:
     return (
         str(manifest_name or "").strip().casefold(),
         str(path or "").replace("\\", "/").strip("/").casefold(),
-        str(content_hash or "").strip().casefold(),
+        str(pool_token or "").strip().casefold(),
     )
+
+
+def _bundle_pool_token(bundle: Mapping[str, Any]) -> str:
+    """Read the explicit CDN pool token, with compatibility for schema-v4 rows."""
+    return str(
+        bundle.get("pool_token")
+        or bundle.get("content_hash")
+        or bundle.get("hash")
+        or ""
+    ).strip().casefold()
+
+
+def _manifest_md5(bundle: Mapping[str, Any]) -> str:
+    return str(
+        bundle.get("manifest_content_md5")
+        or bundle.get("content_md5")
+        or ""
+    ).strip().casefold()
 
 
 def _candidate_matches_bundle(
     candidate: Mapping[str, Any],
     bundle: Mapping[str, Any],
 ) -> bool:
-    candidate_manifest, candidate_path, candidate_hash = _normalise_bundle_identity(
+    candidate_manifest, candidate_path, candidate_token = _normalise_bundle_identity(
         candidate.get("manifest_name"),
         candidate.get("raw_path") or candidate.get("path"),
-        candidate.get("hash"),
+        _bundle_pool_token(candidate),
     )
-    bundle_manifest, bundle_path, bundle_hash = _normalise_bundle_identity(
+    bundle_manifest, bundle_path, bundle_token = _normalise_bundle_identity(
         bundle.get("manifest_name"),
         bundle.get("raw_path", bundle.get("path")),
-        bundle.get("content_hash", bundle.get("hash")),
+        _bundle_pool_token(bundle),
     )
     if not candidate_manifest or not candidate_path:
         return False
     if (candidate_manifest, candidate_path) != (bundle_manifest, bundle_path):
         return False
-    # Only call the cross-evidence "combined" when both sources carry the
-    # same non-empty manifest hash. A path match without hash provenance remains
-    # two separate observations rather than an assumed content identity.
-    return bool(candidate_hash and bundle_hash and candidate_hash == bundle_hash)
+    # The token is a CDN pool URL identity, not a byte-level digest. Require it
+    # to agree for this exact manifest/path. Where both observations also carry
+    # manifest field-2 MD5, require that independent digest to agree as well.
+    if not candidate_token or not bundle_token or candidate_token != bundle_token:
+        return False
+    candidate_md5 = _manifest_md5(candidate)
+    bundle_md5 = _manifest_md5(bundle)
+    return not (candidate_md5 and bundle_md5 and candidate_md5 != bundle_md5)
 
 
 def build_metadata_unity_link_rows(
@@ -213,7 +235,7 @@ def build_metadata_unity_link_rows(
       * unity_object_identifier: a typed DB ID occurs as a complete token in an
         indexed Unity object name or container;
       * identifier_and_object_match: a CDN candidate and an internal object token
-        occur in the same exact manifest/path/hash bundle;
+        occur in the same exact manifest/path/pool-token bundle;
       * combined: a CDN candidate and exact Japanese text match the same bundle.
 
     Neither object-token matches nor the combined label proves semantic ownership.
@@ -238,7 +260,12 @@ def build_metadata_unity_link_rows(
             "kind": "asset_bundle",
             "path": str(hit.get("raw_path", hit.get("path", "")) or ""),
             "raw_path": str(hit.get("raw_path", hit.get("path", "")) or ""),
-            "hash": str(hit.get("content_hash", hit.get("hash", "")) or ""),
+            "pool_token": _bundle_pool_token(hit),
+            "hash": _bundle_pool_token(hit),
+            "manifest_content_md5": _manifest_md5(hit),
+            "actual_size": hit.get("actual_size", 0),
+            "local_md5": str(hit.get("local_md5", "") or ""),
+            "local_sha256": str(hit.get("local_sha256", "") or ""),
             "truth_version": hit.get("truth_version"),
             "local_path": str(hit.get("local_path", "") or ""),
             "evidence_level": evidence_level,
@@ -260,7 +287,7 @@ def build_metadata_unity_link_rows(
         identity = _normalise_bundle_identity(
             hit.get("manifest_name"),
             hit.get("raw_path"),
-            hit.get("content_hash"),
+            _bundle_pool_token(hit),
         )
         if not identity[0] or not identity[1]:
             continue
@@ -298,7 +325,7 @@ def build_metadata_unity_link_rows(
         identity = _normalise_bundle_identity(
             hit.get("manifest_name"),
             hit.get("raw_path"),
-            hit.get("content_hash"),
+            _bundle_pool_token(hit),
         )
         if not identity[0] or not identity[1]:
             continue
@@ -339,7 +366,9 @@ def build_metadata_unity_link_rows(
                 "size": int(candidate.size or 0),
                 "path": str(candidate.path or ""),
                 "raw_path": str(getattr(candidate, "raw_path", "") or ""),
-                "hash": str(candidate.hash or ""),
+                "pool_token": str(candidate.pool_token or ""),
+                "hash": str(candidate.pool_token or ""),
+                "manifest_content_md5": str(candidate.content_md5 or ""),
                 "matched_queries": list(candidate.matched_queries),
                 "match_roles": list(candidate.match_roles),
                 "match_evidence": list(candidate.match_evidence),
@@ -349,9 +378,10 @@ def build_metadata_unity_link_rows(
         candidates.append(item)
 
     for candidate in candidates:
-        # Do not fall back to path-only or blank-hash identity here. A CDN
+        # Do not fall back to path-only or blank-token identity here. A CDN
         # manifest candidate merges with local Unity evidence only when both
-        # sources expose the same non-empty content hash for the same path.
+        # sources expose the same non-empty pool token for the same path, and
+        # any manifest MD5 available on both sides agrees.
         existing = next(
             (
                 link
@@ -367,7 +397,12 @@ def build_metadata_unity_link_rows(
                 "kind": str(candidate.get("kind", "") or ""),
                 "path": str(candidate.get("path", "") or ""),
                 "raw_path": str(candidate.get("raw_path", "") or ""),
-                "hash": str(candidate.get("hash", "") or ""),
+                "pool_token": _bundle_pool_token(candidate),
+                "hash": _bundle_pool_token(candidate),
+                "manifest_content_md5": _manifest_md5(candidate),
+                "actual_size": 0,
+                "local_md5": "",
+                "local_sha256": "",
                 "truth_version": None,
                 "local_path": "",
                 "evidence_level": "identifier_candidate",
@@ -417,7 +452,7 @@ def build_metadata_unity_link_rows(
         link["evidence_note"] = {
             "combined": (
                 "The DB-derived CDN candidate and an exact Japanese source string both match this same indexed bundle "
-                "by manifest, path, and equal non-empty content hash. "
+                "by manifest, path, and equal non-empty CDN pool token; manifest MD5 also agrees where available. "
                 + (
                     "Typed DB identifier tokens were also found in Unity object names/containers; "
                     "these are supporting observations, not proof of semantic ownership. "
@@ -427,7 +462,7 @@ def build_metadata_unity_link_rows(
             ),
             "identifier_and_object_match": (
                 "A DB-derived CDN filename candidate and one or more typed DB identifier tokens were observed in "
-                "the same indexed Unity bundle, with matching manifest/path and equal non-empty content hash. "
+                "the same indexed Unity bundle, with matching manifest/path and equal non-empty CDN pool token. "
                 "The token occurs in an object name or container only. It does not prove what the object represents, "
                 "and numeric namespaces may collide (for example, a skill_id can share digits with a story_id)."
             ),

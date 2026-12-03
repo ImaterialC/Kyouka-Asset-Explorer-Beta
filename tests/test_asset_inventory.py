@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import sqlite3
 import tempfile
 import unittest
@@ -93,6 +94,128 @@ class AssetInventoryTests(unittest.TestCase):
                 truth_version=123456,
             )
             self.assertEqual(len(exact_bundle), 2)
+
+    def test_stores_pool_token_manifest_md5_and_actual_local_hashes_separately(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            raw_bytes = b"storydata raw"
+            local_path = root / "storydata.unity3d"
+            local_path.write_bytes(raw_bytes)
+            inventory = AssetInventory(root / "inventory.sqlite3")
+
+            inventory.index_bundle(
+                truth_version=123456,
+                manifest_name="storydata2_assetmanifest",
+                raw_path="a/storydata.unity3d",
+                original_name="storydata.unity3d",
+                pool_token="CDN-Pool-Token",
+                manifest_content_md5=hashlib.md5(raw_bytes).hexdigest(),
+                expected_size=len(raw_bytes),
+                local_path=local_path,
+                objects=[UnityObjectRecord(77, "TextAsset", "storydata_label")],
+            )
+
+            with _sqlite_connection(inventory.path) as connection:
+                row = connection.execute("SELECT * FROM bundles").fetchone()
+
+            self.assertEqual(row["pool_token"], "cdn-pool-token")
+            self.assertEqual(row["manifest_content_md5"], hashlib.md5(raw_bytes).hexdigest())
+            self.assertEqual(row["expected_size"], len(raw_bytes))
+            self.assertEqual(row["actual_size"], len(raw_bytes))
+            self.assertEqual(row["local_md5"], hashlib.md5(raw_bytes).hexdigest())
+            self.assertEqual(row["local_sha256"], hashlib.sha256(raw_bytes).hexdigest())
+
+            # The compatibility alias remains available to older read callers,
+            # but it means the pool token, never the byte-level digest.
+            result = inventory.search_objects("storydata_label")[0]
+            self.assertEqual(result["pool_token"], "cdn-pool-token")
+            self.assertEqual(result["content_hash"], "cdn-pool-token")
+            self.assertEqual(result["manifest_content_md5"], hashlib.md5(raw_bytes).hexdigest())
+            self.assertEqual(result["local_sha256"], hashlib.sha256(raw_bytes).hexdigest())
+
+            self.assertFalse(
+                inventory.contains_bundle(
+                    truth_version=123456,
+                    manifest_name="storydata2_assetmanifest",
+                    raw_path="a/storydata.unity3d",
+                    pool_token="cdn-pool-token",
+                    manifest_content_md5="0" * 32,
+                    expected_size=len(raw_bytes),
+                )
+            )
+            self.assertFalse(
+                inventory.has_current_text_scan(
+                    truth_version=123456,
+                    manifest_name="storydata2_assetmanifest",
+                    raw_path="a/storydata.unity3d",
+                    pool_token="cdn-pool-token",
+                    manifest_content_md5="0" * 32,
+                    expected_size=len(raw_bytes),
+                )
+            )
+
+    def test_manifest_digest_requires_local_file_bytes(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            inventory = AssetInventory(root / "inventory.sqlite3")
+            with self.assertRaisesRegex(FileNotFoundError, "local bundle is missing"):
+                inventory.index_bundle(
+                    truth_version=1,
+                    manifest_name="storydata2_assetmanifest",
+                    raw_path="a/missing.unity3d",
+                    original_name="missing.unity3d",
+                    pool_token="pool-token",
+                    manifest_content_md5="a" * 32,
+                    expected_size=10,
+                    local_path=root / "missing.unity3d",
+                    objects=[UnityObjectRecord(1, "TextAsset", "must_not_index")],
+                )
+            self.assertEqual(inventory.stats().bundle_count, 0)
+            self.assertEqual(inventory.stats().object_count, 0)
+
+    def test_manifest_md5_mismatch_does_not_replace_existing_inventory_rows(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            local_path = root / "bundle.unity3d"
+            original_bytes = b"ORIGINAL"
+            changed_bytes = b"REVISED!"
+            self.assertEqual(len(original_bytes), len(changed_bytes))
+            local_path.write_bytes(original_bytes)
+            inventory = AssetInventory(root / "inventory.sqlite3")
+            manifest_md5 = hashlib.md5(original_bytes).hexdigest()
+
+            inventory.index_bundle(
+                truth_version=456,
+                manifest_name="unit2_assetmanifest",
+                raw_path="a/bundle.unity3d",
+                original_name="bundle.unity3d",
+                pool_token="same-pool-token",
+                manifest_content_md5=manifest_md5,
+                expected_size=len(original_bytes),
+                local_path=local_path,
+                objects=[UnityObjectRecord(1, "TextAsset", "original_index")],
+            )
+            local_path.write_bytes(changed_bytes)
+
+            with self.assertRaisesRegex(ValueError, "MD5 does not match"):
+                inventory.index_bundle(
+                    truth_version=456,
+                    manifest_name="unit2_assetmanifest",
+                    raw_path="a/bundle.unity3d",
+                    original_name="bundle.unity3d",
+                    pool_token="same-pool-token",
+                    manifest_content_md5=manifest_md5,
+                    expected_size=len(original_bytes),
+                    local_path=local_path,
+                    objects=[UnityObjectRecord(2, "TextAsset", "corrupted_reindex")],
+                )
+
+            # Integrity is checked before the inventory transaction replaces
+            # object rows, so the previous successful scan remains intact.
+            self.assertEqual(
+                [row["object_name"] for row in inventory.search_objects("bundle.unity3d")],
+                ["original_index"],
+            )
 
     def test_indexes_and_exports_japanese_fields_with_exact_unity_provenance(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -214,7 +337,7 @@ class AssetInventoryTests(unittest.TestCase):
                 "old_label",
             )
             with _sqlite_connection(path) as upgraded:
-                self.assertEqual(upgraded.execute("PRAGMA user_version").fetchone()[0], 4)
+                self.assertEqual(upgraded.execute("PRAGMA user_version").fetchone()[0], 5)
                 columns = {
                     row[1] for row in upgraded.execute("PRAGMA table_info(unity_objects)")
                 }
@@ -226,6 +349,16 @@ class AssetInventoryTests(unittest.TestCase):
             self.assertIn("script_assembly", columns)
             self.assertIn("object_index", columns)
             self.assertIn("text_scan_version", bundle_columns)
+            self.assertIn("pool_token", bundle_columns)
+            self.assertIn("manifest_content_md5", bundle_columns)
+            self.assertIn("local_sha256", bundle_columns)
+            with _sqlite_connection(path) as migrated:
+                bundle_row = migrated.execute(
+                    "SELECT pool_token, manifest_content_md5 FROM bundles WHERE bundle_id = 1"
+                ).fetchone()
+            self.assertEqual(bundle_row["pool_token"], "old-hash")
+            self.assertEqual(bundle_row["manifest_content_md5"], "")
+            self.assertNotIn("content_hash", bundle_columns)
 
             # Legacy v1 data is preserved, but it is explicitly marked for a
             # new text pass rather than considered complete after migration.
@@ -479,7 +612,7 @@ class AssetInventoryTests(unittest.TestCase):
             self.assertGreater(max(observed_batch_sizes), 1)
 
             with _sqlite_connection(path) as migrated:
-                self.assertEqual(migrated.execute("PRAGMA user_version").fetchone()[0], 4)
+                self.assertEqual(migrated.execute("PRAGMA user_version").fetchone()[0], 5)
                 object_groups = migrated.execute(
                     """
                     SELECT bundle_id,
@@ -524,6 +657,18 @@ class AssetInventoryTests(unittest.TestCase):
                 (2, 599, "m_Text[1]", "日本語 legacy row 1200 field 1"),
             )
             self.assertEqual(foreign_key_errors, [])
+            with _sqlite_connection(path) as migrated:
+                bundle_row = migrated.execute(
+                    "SELECT pool_token, manifest_content_md5 FROM bundles WHERE raw_path = ?",
+                    ("a/legacy_1.unity3d",),
+                ).fetchone()
+                bundle_columns = {
+                    row[1] for row in migrated.execute("PRAGMA table_info(bundles)")
+                }
+            self.assertEqual(bundle_row["pool_token"], "hash-1")
+            self.assertEqual(bundle_row["manifest_content_md5"], "")
+            self.assertIn("local_sha256", bundle_columns)
+            self.assertNotIn("content_hash", bundle_columns)
 
     def test_v3_migration_rolls_back_temporary_schema_on_copy_failure(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -626,7 +771,7 @@ class AssetInventoryTests(unittest.TestCase):
             self.assertEqual(upgraded.stats().object_count, 1)
             self.assertEqual(upgraded.stats().japanese_text_count, 1)
             with _sqlite_connection(path) as migrated:
-                self.assertEqual(migrated.execute("PRAGMA user_version").fetchone()[0], 4)
+                self.assertEqual(migrated.execute("PRAGMA user_version").fetchone()[0], 5)
                 foreign_key_errors = migrated.execute("PRAGMA foreign_key_check").fetchall()
             self.assertEqual(foreign_key_errors, [])
 

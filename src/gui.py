@@ -4104,7 +4104,12 @@ class KyoukaAssetExplorerApp:
                 "CDN / bundle provenance:",
                 f"  Manifest: {link.get('manifest_name', '')}",
                 f"  CDN path: {link.get('path', '')}",
-                f"  Hash: {link.get('hash', '')}",
+                f"  CDN pool token: {link.get('pool_token', link.get('hash', ''))}",
+                f"  Manifest content MD5: {link.get('manifest_content_md5', '')}",
+                f"  Expected size: {link.get('expected_size') or link.get('cdn_size') or ''}",
+                f"  Actual local size: {link.get('actual_size') or ''}",
+                f"  Local MD5: {link.get('local_md5', '')}",
+                f"  Local SHA-256: {link.get('local_sha256', '')}",
                 f"  TruthVersion: {link.get('truth_version') or version}",
                 f"  Local path: {link.get('local_path', '')}",
             ]
