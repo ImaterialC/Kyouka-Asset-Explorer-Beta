@@ -13,7 +13,7 @@ from src.story_deserializer import deserialize_story
 from ..config import BundleType, Config, RuntimeSettings
 from ..bundle_content_index import BundleContentProfile, classify_text_asset_name
 from ..protocols import Extractable
-from ..path_safety import resolve_output_path
+from ..path_safety import resolve_output_path, validate_output_path_component
 
 if TYPE_CHECKING:
     from ..asset_bundle import AssetBundle
@@ -168,7 +168,11 @@ class BundleFile(Extractable):
             str_path = _CONTAINER_PREFIX_RE.sub("a", self.container).lstrip("/")
             rel_parent = Path(str_path).parent
             return resolve_output_path(self._base_dir, rel_parent / self.name)
-        return self._parent_path / self.name
+        # Objects without a Unity container still receive an internal-name
+        # output filename. Validate that leaf while preserving the established
+        # parent path used by explicitly selected local bundle outputs.
+        safe_name = validate_output_path_component(self.name)
+        return self._parent_path / safe_name
 
     @property
     def is_image(self) -> bool:
