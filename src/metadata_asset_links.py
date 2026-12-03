@@ -14,6 +14,7 @@ class MetadataAssetQuery:
     role: str
     manifest_kinds: tuple[str, ...] = ("asset_bundle",)
     evidence: str = ""
+    manifest_names: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -279,6 +280,10 @@ def build_metadata_search_plan(result: Any) -> MetadataAssetSearchPlan:
             _nonempty_identifier(dict(action or {}), ("action_id",))
             for action in action_records
         ]
+        icon_type_sources = (
+            ("active skill", _nonempty_identifier(active_skill, ("icon_type",))),
+            ("base skill", _nonempty_identifier(base_skill, ("icon_type",))),
+        )
         ordered_ids = tuple(
             dict.fromkeys(
                 value for value in (*prefab_ids, *skill_ids, *action_ids)
@@ -335,6 +340,27 @@ def build_metadata_search_plan(result: Any) -> MetadataAssetSearchPlan:
                             "Numeric action_id referenced by skill_data; no direct CDN path is established by this reference alone.",
                         )
                     )
+            # The documented JP resource map links skill_data.icon_type to the
+            # icon_skill_<icon_type> family in icon2_assetmanifest. Keep this
+            # separate from skill description text, which remains in Master DB.
+            seen_icon_types: set[str] = set()
+            for source_label, icon_type in icon_type_sources:
+                if not icon_type or icon_type in seen_icon_types:
+                    continue
+                seen_icon_types.add(icon_type)
+                query_specs.append(
+                    MetadataAssetQuery(
+                        f"icon_skill_{icon_type}",
+                        "skill_icon_filename",
+                        ("asset_bundle",),
+                        (
+                            f"master.db skill_data.icon_type={icon_type} from the {source_label} "
+                            "row maps to the documented skill-icon filename family. This is "
+                            "the supporting icon asset, not the skill description text."
+                        ),
+                        ("icon2_assetmanifest",),
+                    )
+                )
             return MetadataAssetSearchPlan(
                 primary, label, explanation, alternates, tuple(query_specs)
             )
