@@ -243,7 +243,7 @@ def configure_settings_wizard(settings: RuntimeSettings) -> RuntimeSettings:
         )
         if settings.convert_images:
             fmt = (
-                input(f"        Image format (.png / .webp) [{settings.image_format}]: ").strip()
+                input(f"        Image format (.png / .webp / .jpg) [{settings.image_format}]: ").strip()
                 or settings.image_format
             )
             try:
