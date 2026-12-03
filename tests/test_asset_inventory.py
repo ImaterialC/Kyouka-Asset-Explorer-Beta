@@ -358,7 +358,7 @@ class AssetInventoryTests(unittest.TestCase):
                 ).fetchone()
             self.assertEqual(bundle_row["pool_token"], "old-hash")
             self.assertEqual(bundle_row["manifest_content_md5"], "")
-            self.assertNotIn("content_hash", {row[1] for row in upgraded.execute("PRAGMA table_info(bundles)")})
+            self.assertNotIn("content_hash", bundle_columns)
 
             # Legacy v1 data is preserved, but it is explicitly marked for a
             # new text pass rather than considered complete after migration.
