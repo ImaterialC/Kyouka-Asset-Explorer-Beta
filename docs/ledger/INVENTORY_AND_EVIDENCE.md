@@ -85,7 +85,7 @@ A name such as `storydata_1209003` can match DB query role `skill_id=1209003` wh
 
 ### Binary Story TextAsset inspection
 
-When a TextAsset is classified as Story data (by its internal object name or the selected Story bundle name), `src/asset_bundle.py` uses the existing `deserialize_story_raw()` parser and extracts Japanese-bearing command arguments into the ordinary text inventory. It deliberately stores raw command argument values rather than display-normalized `deserialize_story()` output, so placeholders and escape sequences remain available for exact source comparison.
+When a TextAsset is classified as Story data (by its internal object name or the selected Story bundle name), `src/asset_bundle.py` uses the existing `deserialize_story_raw()` parser and extracts Japanese-bearing command arguments into the ordinary text inventory. It deliberately stores raw command argument values rather than display-normalized `deserialize_story()` output, so placeholders and escape sequences remain available for exact source comparison. UnityPy exposes `TextAsset.m_Script` as a `str` decoded with UTF-8/`surrogateescape`; Kyouka re-encodes it with the same handler before parsing, restoring the exact original bytes. The same byte-preserving round trip is used when applying the cumulative raw-TextAsset byte budget. Bytes and memoryviews are passed through unchanged.
 
 Each Story TextAsset records:
 - `content_parser = story_deserializer_raw_v1`;
@@ -93,7 +93,7 @@ Each Story TextAsset records:
 - a bounded `content_parse_error` where applicable;
 - extracted field paths such as `story.commands[0].arguments[1]` and exact Japanese source strings.
 
-Only Story-ID object-identifier matches expose these indexed Story TextAsset fields in the DB↔Unity result. The raw Story bundle bytes are never stored in the inventory or modified by inspection. A failed/no-command parse remains an explicit outcome; it does not erase the object row or raw download. Synthetic tests cover valid and truncated payloads, but real-bundle semantic ownership remains unverified until an acquired Story sample is inspected.
+Only Story-ID object-identifier matches expose these indexed Story TextAsset fields in the DB↔Unity result. The raw Story bundle bytes are never stored in the inventory or modified by inspection. A failed/no-command parse remains an explicit outcome; it does not erase the object row or raw download. Synthetic tests cover valid/truncated payloads and UnityPy's surrogateescaped-string return path. Independent read-only inspection of three user-supplied real samples found matching Story TextAsset command streams and Master DB title/subtitle fields; two also match exact Story-manifest size and field-2 MD5. This is sample-level evidence, not proof for untested IDs or TruthVersions. The application integration fix is tracked in candidate 1.0.70.
 
 ### Evidence levels
 

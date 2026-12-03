@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 import threading
@@ -198,13 +199,13 @@ class StartupSplashTests(unittest.TestCase):
         parser = _build_arg_parser()
         self.assertIn(f"v{__version__}", parser.description or "")
         self.assertIn("PriconneRe:TL", parser.description or "")
-        self.assertNotIn("1.0.7", parser.description or "")
+        self.assertIsNone(re.search(r"(?<![\d.])1\.0\.7(?!\d)", parser.description or ""))
 
     def test_launchers_avoid_stale_versions_and_eager_unitypy_import_probes(self) -> None:
         for name in ("run_gui.bat", "run_cli.bat", "run_gui.sh"):
             content = (REPO_ROOT / name).read_text(encoding="utf-8")
             with self.subTest(launcher=name):
-                self.assertNotIn("1.0.7", content)
+                self.assertIsNone(re.search(r"(?<![\d.])1\.0\.7(?!\d)", content))
                 self.assertIn("find_spec", content)
                 self.assertNotIn('import requests, UnityPy', content)
 

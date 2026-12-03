@@ -33,7 +33,11 @@ During local AssetBundle inspection, TextAssets classified as Story data are pas
 
 The inventory records parser identity `story_deserializer_raw_v1`, parse status (`parsed`, `no_commands`, or `failed`), and a bounded error message. Parsed Japanese-bearing arguments are stored as field paths such as `story.commands[0].arguments[1]`. A malformed payload is reported on its object record without aborting the rest of the bundle inspection or changing the raw bundle bytes. Story ID object-token matches can return the parsed fields and parser result to the DB↔Unity report.
 
-This is an inspection/indexing path, not the Story editing/export workflow. The existing `BundleFile` Story extraction remains separate. No real game Story bundle has yet been used to prove semantic ownership; synthetic parser fixtures establish only the code path and malformed-input behavior.
+UnityPy's `TextAsset.m_Script` is exposed as `str`; its `read_aligned_string()` decodes using UTF-8 with `surrogateescape`. The inspection path therefore re-encodes string payloads with the same `surrogateescape` handler before binary Story parsing. This preserves undecodable source bytes exactly; `errors="replace"` would corrupt binary command data and can miscount the original byte budget. Plain bytes and memoryviews continue to pass through unchanged. The selected raw bundle is never modified.
+
+Independent real-sample validation (2026-12-04) located the expected Story TextAsset and decoded command streams from three user-supplied raw bundles: 1001012 (2,156 non-empty commands), 1209003 (2,243), and 5222005 (1,411). Their initial TITLE/SITUATION values matched the corresponding `story_detail` or `seven_story_data` Master DB fields. The 1001012 and 1209003 local bytes also matched exact size and field-2 MD5 rows in a pinned Story manifest snapshot. The full in-application UnityPy inspection path was not executable in that research environment; candidate 1.0.70 adds a regression for UnityPy's actual `str`/`surrogateescape` return contract.
+
+This is an inspection/indexing path, not the Story editing/export workflow. The existing `BundleFile` Story extraction remains separate. Sample-level matches establish ownership for those exact records only; do not generalize them to every Story ID, command layout, or TruthVersion.
 
 ### Spine
 

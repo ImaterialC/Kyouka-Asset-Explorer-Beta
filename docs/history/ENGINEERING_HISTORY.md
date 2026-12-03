@@ -793,12 +793,23 @@ No executable Python script in the inspected launch/runtime set was proven dead,
 
 ---
 
-## 69. Read-only Story TextAsset inventory and manifest-scoped local ID matching (PR #112, candidate 1.0.69)
+## 69. Read-only Story TextAsset inventory and manifest-scoped local ID matching (PR #112, release 1.0.69)
 
-- Enforce each typed query's optional exact `manifest_names` allowlist when searching local Unity object names and container paths. Story-ID matches therefore remain within `storydata2_assetmanifest`; independent requirement/linked-resource query roles remain unscoped unless their own query defines a scope.
-- During selected local bundle inspection, parse Story-classified TextAssets with the existing `deserialize_story_raw()` decoder. Index Japanese-bearing raw command arguments with stable field paths; do not apply display normalization or write/modify the raw bundle.
-- Add per-object parser identity, status, and bounded error provenance to Unity inventory schema v6. Bump scanner version to 2 so prior local scans are treated as stale and re-inspected. The v5→v6 migration retains existing bundle/object/text rows, and the older pre-v4 object-table rebuild copies the new metadata columns transactionally.
-- Surface bounded Story source fields and parser status in DB↔Unity identifier evidence. These remain object/token observations, not proof of semantic ownership.
-- Add tests for a valid raw Story PRINT payload, truncated argument failure with raw-bundle preservation, v5→v6 migration, Story-only local manifest matching, unscoped requirement-ID matching, and parser-evidence propagation.
-- Exact-head PR workflow [47201018653](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47201018653) passed **455 tests on Windows and 455 on Ubuntu**. The feature is proposed as application 1.0.69, based on main 1.0.68 at `7306c37f990087d761cdc1d26c08eb1842c3c4b3`.
-- Evidence limitation: all new Story fixtures are synthetic. No acquired real Story bundle has yet demonstrated its internal object naming, complete command layouts, or semantic link to a selected Master DB row. Continue Issue #96 with an exact raw sample before making that claim. Story editing remains in Misora-Editor; no CDB reader integration is made here.
+- Enforce each typed query's optional exact `manifest_names` allowlist when searching local Unity object names and container paths. Story-ID matches remain within `storydata2_assetmanifest`; independent requirement/linked-resource query roles retain their own scope behavior.
+- During selected local bundle inspection, parse Story-classified TextAssets with `deserialize_story_raw()`. Index Japanese-bearing raw command arguments with stable field paths; do not apply display normalization or modify the raw bundle.
+- Add per-object parser identity, status, and bounded error provenance to Unity inventory schema v6. Bump scanner version to 2 so previous local scans become stale and are re-inspected. The v5→v6 migration retains bundle/object/text rows.
+- Surface bounded Story source fields and parser status in DB↔Unity identifier evidence. The initial release's automated tests used synthetic payloads; it did not yet exercise UnityPy's actual string return type.
+- Exact-head PR workflow [47201490091](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47201490091) passed **455 tests on Windows and 455 on Ubuntu**. PR #112 merged from main 1.0.68 as release 1.0.69, commit `ae0d7a411987731badfdbb8ea4761c19f3c6724f`. Post-merge quality workflow [47202116871](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47202116871) and repository backup [47202116839](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47202116839) both succeeded.
+- Independent sample-level research subsequently decoded three user-supplied raw Story bundles and matched their opening TITLE/SITUATION strings against `story_detail` or `seven_story_data`; see `RESEARCH_NOTES.md` Section 13. Two samples also match exact size/MD5 rows in a pinned Story manifest. This exposed the UnityPy str/UTF-8-`surrogateescape` integration gap, addressed by candidate 1.0.70 in Section 70.
+- Scope remains inspection/indexing only. Story editing remains in Misora-Editor; no CDB reader integration is made here.
+
+---
+
+## 70. Restore UnityPy Story TextAsset bytes with surrogateescape (PR #113 candidate, 1.0.70)
+
+- UnityPy's generated `TextAsset.m_Script` is typed as `str`. Its `EndianBinaryReader.read_aligned_string()` returns UTF-8 decoded with `surrogateescape` (UnityPy source commit `21a3b6e90986db3ffa5e9c3a5f41f0669b9dc75f`). Kyouka 1.0.69's new Story inventory parser accepted only bytes/memoryview, while the established extraction path already round-tripped strings with `surrogateescape`.
+- Candidate 1.0.70 re-encodes Story TextAsset strings with UTF-8/`surrogateescape` before command parsing and uses the same reversible handler for raw-byte budget accounting. Bytes and memoryviews remain unchanged.
+- New regression `test_inspection_restores_unitypy_surrogateescaped_story_textasset_bytes` simulates UnityPy's exact string contract using a command payload containing high bytes; it verifies byte-perfect round-trip, Japanese Title/Print strings, placeholder preservation, exact raw-payload byte budget, parser status, and unchanged raw bundle bytes.
+- The real-sample investigation in `RESEARCH_NOTES.md` Section 13 records three supplied files and exact input hashes/sizes, payload byte counts, decoded command counts, Japanese-bearing command counts, DB table/record matches, and two exact manifest MD5/pool-token rows. A second same-named local 1001012 file is explicitly identified as a different byte stream and excluded from the CDN match.
+- Evidence limit: UnityPy is not installed in the research runtime; the three samples were opened with a separate read-only UnityFS/SerializedFile v22 inspection script and the same command-decoding algorithm in Kyouka's source. Candidate 1.0.70 has a targeted UnityPy str-return regression, but the integrated Kyouka inspection/Parser Validation Lab still needs to run in a UnityPy-enabled environment.
+- No raw game assets or extracted payloads are committed. Do not generalize three sample matches to all IDs/versions. Keep CDB work behind Issue #100 and Story editing in Misora-Editor.
