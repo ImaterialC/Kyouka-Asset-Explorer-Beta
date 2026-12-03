@@ -673,11 +673,24 @@ No executable Python script in the inspected launch/runtime set was proven dead,
 
 ---
 
-## 59. Bound Master DB downloads when size metadata is absent (PR #90, candidate 1.0.56)
+## 59. Bound Master DB downloads when size metadata is absent (PR #90, release 1.0.56)
 
 - Add a provider-independent **512 MiB** Master DB transfer ceiling. Positive size declarations from remote metadata and GET `Content-Length` are rejected before staging when they exceed the limit; streamed bodies are checked incrementally before each chunk is written, including responses with no `Content-Length`.
 - Oversized transfers fail closed, remove the attempt's `.downloading` file, and leave the previously installed database and its backup/metadata untouched.
 - Add regression tests for oversized remote metadata, oversized GET `Content-Length`, and an unknown-length body crossing the limit. Tests also assert that an existing valid Master DB remains byte-for-byte unchanged.
 - This addresses the separate Master DB byte-ceiling gap recorded as F-02 in `docs/audits/SOURCE_AUDIT_2026-12-03.md`. It does not change the independent sound/movie media-transfer issue tracked by KSA-02.
 - The 512 MiB ceiling provides approximately 4.8× headroom over the 112,132,096-byte public mirror observation recorded for the 10071800 research snapshot. Reassess only when a newer verified upstream database size approaches the limit.
-- PR #90 is rebased directly onto application version **1.0.55** at `cacdfe09ef10a8dab144e80986293a6396167379` and increments the patch version to **1.0.56**. Exact-head CI and merge state are pending.
+- PR #90 was rebased onto application version **1.0.55** at `cacdfe09ef10a8dab144e80986293a6396167379` and released **1.0.56**. Exact-head PR workflow run [47146188902](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47146188902) passed on Windows and Ubuntu (418 tests per platform, one skip per platform); all three Master DB ceiling tests passed on both platforms. PR #90 was squash-merged on 2026-12-03 as `3f50816c799ab1ba6febb376c7b0132bb81ab96f`.
+
+
+---
+
+## 60. Cancel active audio/video converter processes safely (PR #92, candidate 1.0.57)
+
+- Added `run_external_process()` with event polling, captured-output draining, converter timeout preservation, and process-tree termination. POSIX uses a new process group with SIGTERM followed by SIGKILL after a 1.5-second grace period; Windows uses `taskkill /T /F` with direct-process kill fallback.
+- Propagated cancellation into spawned conversion workers through a shared spawn-context event initialized per process pool; direct single-worker execution receives the original threading event.
+- Staged audio/video converter outputs in unique per-file temporary directories and promoted them only after success. Cancellation now discards partial WAV/MP4 files and preserves an existing MP4 during overwrite.
+- Changed GUI Close to keep the window alive while cancellation drains the active worker and cleanup completes.
+- Added three process-control tests, a spawned-process-pool cancellation test with two confirmed running child processes, audio/video partial-output cleanup tests, and GUI close lifecycle tests.
+- PR #90 Master DB ceiling history was reconciled with its actual merge and exact-head CI evidence; the implementation-status file records the 1.0.56 base snapshot.
+- PR #92 is based on application version **1.0.56** at `3f50816c799ab1ba6febb376c7b0132bb81ab96f`; candidate patch version is **1.0.57**. Exact-head CI and merge state are pending.

@@ -225,5 +225,58 @@ class StartupSplashTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, msg=proc.stderr or proc.stdout)
 
 
+    def test_close_while_busy_waits_for_cancelled_worker_to_finish(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app._busy = True
+        app._close_when_idle = False
+        app._cancel_event = threading.Event()
+        app.stage_var = FakeValue("Converting...")
+        app._append_log = Mock()
+        callbacks = []
+
+        class FakeRoot:
+            destroyed = False
+
+            def winfo_exists(self) -> bool:
+                return not self.destroyed
+
+            def after(self, delay: int, callback) -> None:
+                self.asserted_delay = delay
+                callbacks.append(callback)
+
+            def destroy(self) -> None:
+                self.destroyed = True
+
+        root = FakeRoot()
+        app.root = root
+
+        with patch("src.gui.messagebox.askyesno", return_value=True):
+            KyoukaAssetExplorerApp._on_close(app)
+
+        self.assertTrue(app._cancel_event.is_set())
+        self.assertTrue(app._close_when_idle)
+        self.assertFalse(root.destroyed)
+        self.assertEqual(len(callbacks), 1)
+
+        app._busy = False
+        callbacks.pop(0)()
+
+        self.assertTrue(root.destroyed)
+
+    def test_close_while_busy_can_be_declined_without_cancelling(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app._busy = True
+        app._close_when_idle = False
+        app._cancel_event = threading.Event()
+        app.root = Mock()
+
+        with patch("src.gui.messagebox.askyesno", return_value=False):
+            KyoukaAssetExplorerApp._on_close(app)
+
+        self.assertFalse(app._cancel_event.is_set())
+        self.assertFalse(app._close_when_idle)
+        app.root.destroy.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
