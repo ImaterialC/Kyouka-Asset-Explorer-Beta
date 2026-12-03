@@ -86,20 +86,24 @@ def find_version(
                     f"https://{host.value}/{ManifestType.ASSET.value % (version + (i + 1) * test_multiplier, 'manifest_assetmanifest')}"
                     for i in range(max_test_amount)
                 ]
-                pending = {pool.submit(_probe, url) for url in urls}
-                results: list[bool] = []
+                pending = {
+                    pool.submit(_probe, url): index
+                    for index, url in enumerate(urls)
+                }
+                results = [False] * len(urls)
                 while pending:
                     if cancel_event is not None and cancel_event.is_set():
                         for future in pending:
                             future.cancel()
                         raise VersionDetectionCancelled("TruthVersion detection cancelled by user.")
-                    completed, pending = wait(
-                        pending,
+                    completed, _ = wait(
+                        tuple(pending),
                         timeout=0.1,
                         return_when=FIRST_COMPLETED,
                     )
                     for future in completed:
-                        results.append(future.result())
+                        index = pending.pop(future)
+                        results[index] = future.result()
                 if cancel_event is not None and cancel_event.is_set():
                     raise VersionDetectionCancelled("TruthVersion detection cancelled by user.")
                 if not any(results):
