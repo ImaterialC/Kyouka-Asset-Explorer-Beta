@@ -571,6 +571,73 @@ class AssetBundleInspectionTests(unittest.TestCase):
             )
             self.assertEqual(bundle_path.read_bytes(), original_bundle_bytes)
 
+    def test_inspection_restores_unitypy_surrogateescaped_story_textasset_bytes(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            bundle_path = (
+                Path(temp_dir)
+                / "a"
+                / "storydata"
+                / "assetbundle"
+                / "storydata_5001003.unity3d"
+            )
+            bundle_path.parent.mkdir(parents=True)
+            original_bundle_bytes = b"original raw bundle bytes"
+            bundle_path.write_bytes(original_bundle_bytes)
+
+            def encode_argument(value: str) -> bytes:
+                encoded = base64.b64encode(value.encode("utf-8"))
+                # This is the same high-byte complement used by the real Story
+                # command payloads before deserialize_command() restores Base64.
+                encoded = bytes(255 - byte for byte in encoded)
+                return struct.pack(">l", len(encoded)) + encoded
+
+            story_payload = b"".join(
+                (
+                    struct.pack(">H", CommandId.TITLE.value),
+                    encode_argument("サロゲートエスケープ検証"),
+                    struct.pack(">l", 0),
+                    struct.pack(">H", CommandId.PRINT.value),
+                    encode_argument("Narrator"),
+                    encode_argument("元のバイト列を{0}のまま復元します。"),
+                    struct.pack(">l", 0),
+                )
+            )
+            unitypy_string = story_payload.decode("utf-8", errors="surrogateescape")
+            self.assertEqual(
+                unitypy_string.encode("utf-8", errors="surrogateescape"),
+                story_payload,
+            )
+
+            story_asset = FakeUnityObject(
+                "TextAsset",
+                "storydata_5001003",
+                script=story_payload,
+                path_id=503,
+            )
+            # UnityPy's EndianBinaryReader.read_aligned_string() returns str
+            # decoded with UTF-8/surrogateescape for TextAsset.m_Script.
+            story_asset._data.m_Script = unitypy_string
+            bundle = AssetBundle.from_local(bundle_path)
+
+            with patch(
+                "src.asset_bundle.UnityPy",
+                SimpleNamespace(load=lambda _path: FakeUnityEnvironment([story_asset])),
+            ):
+                summary, records = bundle.inspect_bundle_details(
+                    max_japanese_text_bytes=len(story_payload)
+                )
+
+            self.assertEqual(summary.story_assets, 1)
+            self.assertEqual(len(records), 1)
+            record = records[0]
+            self.assertEqual(record.content_parser, "story_deserializer_raw_v1")
+            self.assertEqual(record.content_parse_status, "parsed")
+            self.assertEqual(record.content_parse_error, "")
+            source_texts = {item.source_text for item in record.japanese_texts}
+            self.assertIn("サロゲートエスケープ検証", source_texts)
+            self.assertIn("元のバイト列を{0}のまま復元します。", source_texts)
+            self.assertEqual(bundle_path.read_bytes(), original_bundle_bytes)
+
     def test_story_payload_parse_failure_is_recorded_without_dropping_raw_bundle(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             bundle_path = (

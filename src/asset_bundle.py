@@ -325,11 +325,14 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
                         else getattr(data, "m_Script", None)
                     )
                     if isinstance(raw_payload, str):
+                        # UnityPy's TextAsset reader decodes m_Script with
+                        # UTF-8/surrogateescape. Re-encoding with the same
+                        # handler reconstructs the original binary bytes.
                         if len(raw_payload) > max_japanese_text_bytes:
                             payload_bytes = max_japanese_text_bytes + 1
                         else:
                             payload_bytes = len(
-                                raw_payload.encode("utf-8", errors="replace")
+                                raw_payload.encode("utf-8", errors="surrogateescape")
                             )
                     elif isinstance(raw_payload, memoryview):
                         payload_bytes = raw_payload.nbytes
@@ -349,13 +352,21 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
                     if text_asset_category == BundleContentProfile.STORY_ONLY.value:
                         content_parser = "story_deserializer_raw_v1"
                         try:
-                            if isinstance(raw_payload, memoryview):
+                            if isinstance(raw_payload, str):
+                                # UnityPy exposes TextAsset.m_Script as str and
+                                # decodes it with UTF-8/surrogateescape. Preserve
+                                # every original byte before binary Story parsing.
+                                story_payload = raw_payload.encode(
+                                    "utf-8",
+                                    errors="surrogateescape",
+                                )
+                            elif isinstance(raw_payload, memoryview):
                                 story_payload = raw_payload.tobytes()
                             elif isinstance(raw_payload, (bytes, bytearray)):
                                 story_payload = bytes(raw_payload)
                             else:
                                 raise TypeError(
-                                    "Story TextAsset payload is not bytes-like; binary decoding was not guessed."
+                                    "Story TextAsset payload is not a supported string or bytes-like value."
                                 )
                             raw_commands = deserialize_story_raw(story_payload)
                             story_tree = [
