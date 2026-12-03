@@ -399,6 +399,7 @@ def build_metadata_search_plan(result: Any) -> MetadataAssetSearchPlan:
                     "story_id",
                     ("asset_bundle",),
                     "Story ID from story_detail; verify the bundle's internal TextAsset/container name before classifying it.",
+                    ("storydata2_assetmanifest",),
                 )
             ]
             story_queries.append(
@@ -429,6 +430,7 @@ def build_metadata_search_plan(result: Any) -> MetadataAssetSearchPlan:
                         "story_id",
                         ("asset_bundle",),
                         "Story ID from the story_id column of a story metadata table; the filename match must still be checked against the bundle's internal content.",
+                        ("storydata2_assetmanifest",),
                     ),
                 ),
             )
