@@ -662,10 +662,22 @@ No executable Python script in the inspected launch/runtime set was proven dead,
 
 ---
 
-## 58. Serialize failed-task queue mutations across processes (PR #90, candidate 1.0.55)
+## 58. Serialize failed-task queue mutations across processes (PR #91, release 1.0.55)
 
 - Added a persistent sidecar lock file around the failed-task queue read/merge/atomic-replace/delete transaction, in addition to the existing in-process RLock. Uses `msvcrt.locking` on Windows and `fcntl.flock` on POSIX; the lock is released automatically when a process exits.
 - Added an optional explicit queue path to the internal save/load methods so a spawned-process regression can exercise a shared temporary queue without depending on the repository installation path.
 - Added a multiprocessing test with three independent spawned writers, eight unique failures each; all 24 records must survive.
 - Updated the KSA-05 audit status and the download-pipeline specification.
-- PR #90 is based on application version **1.0.54**; candidate patch version is **1.0.55**. Exact-head CI and merge state are pending.
+- PR #91 was based on application version **1.0.54** and released **1.0.55**. Exact-head PR workflow run [47145307726](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47145307726) passed on Windows and Ubuntu (415 tests per platform, one skip per platform); the concurrent multi-process regression passed on both platforms. PR #91 was squash-merged on 2026-12-03 as `cacdfe09ef10a8dab144e80986293a6396167379`.
+
+
+---
+
+## 59. Bound Master DB downloads when size metadata is absent (PR #90, candidate 1.0.56)
+
+- Add a provider-independent **512 MiB** Master DB transfer ceiling. Positive size declarations from remote metadata and GET `Content-Length` are rejected before staging when they exceed the limit; streamed bodies are checked incrementally before each chunk is written, including responses with no `Content-Length`.
+- Oversized transfers fail closed, remove the attempt's `.downloading` file, and leave the previously installed database and its backup/metadata untouched.
+- Add regression tests for oversized remote metadata, oversized GET `Content-Length`, and an unknown-length body crossing the limit. Tests also assert that an existing valid Master DB remains byte-for-byte unchanged.
+- This addresses the separate Master DB byte-ceiling gap recorded as F-02 in `docs/audits/SOURCE_AUDIT_2026-12-03.md`. It does not change the independent sound/movie media-transfer issue tracked by KSA-02.
+- The 512 MiB ceiling provides approximately 4.8× headroom over the 112,132,096-byte public mirror observation recorded for the 10071800 research snapshot. Reassess only when a newer verified upstream database size approaches the limit.
+- PR #90 is rebased directly onto application version **1.0.55** at `cacdfe09ef10a8dab144e80986293a6396167379` and increments the patch version to **1.0.56**. Exact-head CI and merge state are pending.

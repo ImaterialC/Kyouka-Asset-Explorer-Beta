@@ -543,6 +543,82 @@ class DatabaseUpdaterTests(unittest.TestCase):
             self.assertFalse(destination.exists())
             self.assertFalse(destination.with_name("master.db.downloading").exists())
 
+
+    def test_database_download_rejects_oversized_remote_metadata_before_get(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            destination = Path(temp_dir) / "app" / "master.db"
+            destination.parent.mkdir(parents=True)
+            create_full_master_db(destination)
+            original_bytes = destination.read_bytes()
+            staging = destination.with_name("master.db.downloading")
+            staging.write_bytes(b"stale partial download")
+            updater = DatabaseUpdater(destination)
+            remote = RemoteDatabaseInfo(
+                url=updater.remote_url,
+                filename="master.db",
+                size_bytes=33,
+            )
+
+            with patch("src.db_updater.MAX_MASTER_DB_DOWNLOAD_BYTES", 32):
+                with patch("src.db_updater._open_https_url") as open_url:
+                    with self.assertRaisesRegex(DatabaseUpdateError, "application safety limit"):
+                        updater.download_and_install(remote=remote)
+                    open_url.assert_not_called()
+
+            self.assertEqual(destination.read_bytes(), original_bytes)
+            self.assertFalse(staging.exists())
+
+    def test_database_download_rejects_oversized_get_content_length_before_staging(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            destination = Path(temp_dir) / "app" / "master.db"
+            destination.parent.mkdir(parents=True)
+            create_full_master_db(destination)
+            original_bytes = destination.read_bytes()
+            updater = DatabaseUpdater(destination)
+            response = FakeResponse(
+                {
+                    "Content-Disposition": 'attachment; filename="master.db"',
+                    "Content-Length": "33",
+                },
+                b"x" * 64,
+            )
+            remote = RemoteDatabaseInfo(url=updater.remote_url, filename="master.db")
+
+            with (
+                patch("src.db_updater.MAX_MASTER_DB_DOWNLOAD_BYTES", 32),
+                patch("src.db_updater._open_https_url", return_value=response),
+            ):
+                with self.assertRaisesRegex(DatabaseUpdateError, "application safety limit"):
+                    updater.download_and_install(remote=remote)
+
+            self.assertEqual(response._offset, 0)
+            self.assertEqual(destination.read_bytes(), original_bytes)
+            self.assertFalse(destination.with_name("master.db.downloading").exists())
+
+    def test_database_download_caps_stream_when_content_length_is_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            destination = Path(temp_dir) / "app" / "master.db"
+            destination.parent.mkdir(parents=True)
+            create_full_master_db(destination)
+            original_bytes = destination.read_bytes()
+            updater = DatabaseUpdater(destination)
+            response = FakeResponse(
+                {"Content-Disposition": 'attachment; filename="master.db"'},
+                b"x" * 33,
+            )
+            remote = RemoteDatabaseInfo(url=updater.remote_url, filename="master.db")
+
+            with (
+                patch("src.db_updater.MAX_MASTER_DB_DOWNLOAD_BYTES", 32),
+                patch("src.db_updater._open_https_url", return_value=response),
+            ):
+                with self.assertRaisesRegex(DatabaseUpdateError, "application safety limit"):
+                    updater.download_and_install(remote=remote)
+
+            self.assertEqual(response._offset, 33)
+            self.assertEqual(destination.read_bytes(), original_bytes)
+            self.assertFalse(destination.with_name("master.db.downloading").exists())
+
     def test_downloads_and_atomically_installs_roboninon_database(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
