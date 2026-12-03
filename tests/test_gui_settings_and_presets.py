@@ -1216,5 +1216,64 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         app._run_in_background.assert_not_called()
 
 
+
+    def test_cancelled_version_detection_does_not_mark_unverified_result_ready(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app._busy = False
+        app._cancel_event = threading.Event()
+        app._cancel_event.set()
+        app._startup_ready = False
+        app._startup_truth_version = None
+        app._startup_status = "Checking the latest TruthVersion..."
+        app.settings = RuntimeSettings(version=None)
+        app.version_var = FakeValue("Detecting...")
+        app.stage_var = FakeValue("Detecting...")
+        callbacks = {}
+
+        def capture_worker(_task_fn, *, on_done=None, on_error=None, **_kwargs) -> None:
+            callbacks["on_done"] = on_done
+            callbacks["on_error"] = on_error
+
+        app._run_in_background = capture_worker
+        with patch("src.gui.messagebox.showinfo"):
+            KyoukaAssetExplorerApp._start_version_detection(
+                app,
+                silent_if_cached=False,
+            )
+            callbacks["on_done"](12345678)
+
+        self.assertFalse(app._startup_ready)
+        self.assertIn("cancelled", app._startup_status.casefold())
+        self.assertIn("cancelled", app.stage_var.get().casefold())
+
+    def test_cancelled_version_detection_keeps_an_existing_cached_version(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app._busy = False
+        app._cancel_event = threading.Event()
+        app._cancel_event.set()
+        app._startup_ready = False
+        app._startup_truth_version = 12345678
+        app._startup_status = "Checking cached TruthVersion..."
+        app.settings = RuntimeSettings(version=None)
+        app.version_var = FakeValue("12345678")
+        app.stage_var = FakeValue("Detecting...")
+        callbacks = {}
+
+        def capture_worker(_task_fn, *, on_done=None, on_error=None, **_kwargs) -> None:
+            callbacks["on_done"] = on_done
+
+        app._run_in_background = capture_worker
+        KyoukaAssetExplorerApp._start_version_detection(
+            app,
+            silent_if_cached=True,
+        )
+        callbacks["on_done"](99999999)
+
+        self.assertTrue(app._startup_ready)
+        self.assertEqual(app.version_var.get(), "12345678")
+        self.assertIn("Keeping cached TruthVersion 12345678", app._startup_status)
+        self.assertNotIn("Ready · TruthVersion 99999999", app._startup_status)
+
+
 if __name__ == "__main__":
     unittest.main()

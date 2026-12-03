@@ -9,7 +9,13 @@ from pathlib import Path
 from unittest.mock import patch
 
 from src.config import PricoHost
-from src.version_finder import find_version, get_cached_version, get_latest_version
+from src.version_finder import (
+    VersionDetectionCancelled,
+    find_version,
+    find_version_fallback,
+    get_cached_version,
+    get_latest_version,
+)
 
 
 class _FakeSession:
@@ -77,7 +83,12 @@ class VersionFinderSessionTests(unittest.TestCase):
                 created.append(session)
             return session
 
-        def probe(session: _FakeSession, _url: str, _timeout: float) -> bool:
+        def probe(
+            session: _FakeSession,
+            _url: str,
+            _timeout: float,
+            cancel_event: threading.Event | None = None,
+        ) -> bool:
             time.sleep(0.02)
             return False
 
@@ -94,6 +105,85 @@ class VersionFinderSessionTests(unittest.TestCase):
 
         self.assertEqual(result, 10070000)
         self.assertGreaterEqual(len(created), 2)
+        self.assertTrue(all(session.closed for session in created))
+
+class VersionFinderCancellationTests(unittest.TestCase):
+    def test_pre_cancelled_detection_does_not_start_network_requests(self) -> None:
+        cancel_event = threading.Event()
+        cancel_event.set()
+        with (
+            patch("src.version_finder.find_version_fallback") as fallback,
+            patch("src.version_finder.find_version") as probe,
+        ):
+            with self.assertRaises(VersionDetectionCancelled):
+                get_latest_version(
+                    PricoHost.JP,
+                    cancel_event=cancel_event,
+                    on_log=lambda *_args: None,
+                )
+        fallback.assert_not_called()
+        probe.assert_not_called()
+
+    def test_fallback_checks_cancellation_after_http_response(self) -> None:
+        cancel_event = threading.Event()
+
+        class FakeResponse:
+            status_code = 200
+
+            def raise_for_status(self) -> None:
+                pass
+
+        class FakeSession:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args) -> None:
+                pass
+
+            def get(self, *_args, **_kwargs):
+                cancel_event.set()
+                return FakeResponse()
+
+        with patch("src.version_finder.requests.Session", return_value=FakeSession()):
+            with self.assertRaises(VersionDetectionCancelled):
+                find_version_fallback(PricoHost.JP, cancel_event=cancel_event)
+
+    def test_cancelled_probe_batch_cancels_queued_probes_and_closes_sessions(self) -> None:
+        cancel_event = threading.Event()
+        created: list[_FakeSession] = []
+        lock = threading.Lock()
+
+        def make_session() -> _FakeSession:
+            session = _FakeSession()
+            with lock:
+                created.append(session)
+            return session
+
+        def probe(
+            session: _FakeSession,
+            _url: str,
+            _timeout: float,
+            cancel_event: threading.Event | None = None,
+        ) -> bool:
+            assert cancel_event is not None
+            cancel_event.set()
+            time.sleep(0.01)
+            return False
+
+        with (
+            patch("src.version_finder.requests.Session", side_effect=make_session),
+            patch("src.version_finder._probe_url", side_effect=probe),
+        ):
+            with self.assertRaises(VersionDetectionCancelled):
+                find_version(
+                    PricoHost.JP,
+                    10070000,
+                    max_rounds=1,
+                    timeout=0.1,
+                    cancel_event=cancel_event,
+                )
+
+        self.assertTrue(created)
         self.assertTrue(all(session.closed for session in created))
 
 

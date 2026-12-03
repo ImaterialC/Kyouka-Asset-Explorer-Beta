@@ -636,4 +636,15 @@ No executable Python script in the inspected launch/runtime set was proven dead,
 - Replaced per-command immutable string concatenation in Story PRINT parsing with per-block fragment accumulation and one final `"".join(...)`.
 - Preserved the existing JSON shape, first speaker/name behavior, command order, and BUSTUP block boundaries.
 - Added tests for ordered fragmented text, independent aggregation after BUSTUP, and 10,000 one-character PRINT fragments.
-- PR #87 is based on application version **1.0.51**; candidate patch version is **1.0.52**. Exact-head CI and merge state are pending.
+- PR #87 was based on application version **1.0.51** and released **1.0.52**. Exact-head PR workflow run [47121530621](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47121530621) passed on Windows and Ubuntu (407 tests per platform, one skip per platform); all three new Story PRINT aggregation tests passed on both platforms. PR #87 was squash-merged on 2026-12-03 as `007a0152973f9d31df7748b3b07d5ff33fcad35c`.
+
+
+---
+
+## 56. TruthVersion detection honors cancellation (PR #88, candidate 1.0.53)
+
+- Added an explicit cancellation result for TruthVersion detection instead of returning a candidate version when the event is set.
+- Replaced the blocking parallel pool.map batch with bounded future collection that checks cancellation, cancels queued probes, and waits only for currently running requests to finish within their configured request timeout.
+- Added cancellation checks before/after the JP fallback HTTP request, before caching, and in the GUI completion callback. A cancelled detection no longer overwrites the detected version as Ready; an already available cached/configured value is retained.
+- Added tests for pre-cancel, cancellation during fallback response, cancellation during a probe batch, resource cleanup, and GUI Ready-state handling.
+- PR #88 is based on application version **1.0.52**; candidate patch version is **1.0.53**. Exact-head CI and merge state are pending.
