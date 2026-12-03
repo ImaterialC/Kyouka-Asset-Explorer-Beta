@@ -657,4 +657,15 @@ No executable Python script in the inspected launch/runtime set was proven dead,
 - When the manifest provides neither a positive expected size nor a content MD5, normal `DownloadMode.SKIP` now re-fetches an existing non-empty file instead of treating it as valid. The downloader has no integrity evidence for such a cache.
 - Preserve `DownloadMode.SKIP_ANY` as the explicit speed-first bypass; regression tests prove it still skips an unknown-size existing cache.
 - Updated the download-pipeline specification and KSA-02 audit status. This is a **partial** mitigation: unknown-size media transfers still lack an independent absolute byte ceiling, and zero-size manifest entry frequency in production has not been established.
-- PR #89 is based on application version **1.0.53**; candidate patch version is **1.0.54**. Exact-head CI and merge state are pending.
+- PR #89 was based on application version **1.0.53** and released **1.0.54**. Exact-head PR workflow run [47143858192](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47143858192) passed on Windows and Ubuntu (414 tests per platform, one skip per platform); both new unknown-size cache regression tests passed on both platforms. PR #89 was squash-merged on 2026-12-03 as `868ac45303a2f1a38620c1b971a0807ac5f720a7`.
+
+
+---
+
+## 58. Serialize failed-task queue mutations across processes (PR #90, candidate 1.0.55)
+
+- Added a persistent sidecar lock file around the failed-task queue read/merge/atomic-replace/delete transaction, in addition to the existing in-process RLock. Uses `msvcrt.locking` on Windows and `fcntl.flock` on POSIX; the lock is released automatically when a process exits.
+- Added an optional explicit queue path to the internal save/load methods so a spawned-process regression can exercise a shared temporary queue without depending on the repository installation path.
+- Added a multiprocessing test with three independent spawned writers, eight unique failures each; all 24 records must survive.
+- Updated the KSA-05 audit status and the download-pipeline specification.
+- PR #90 is based on application version **1.0.54**; candidate patch version is **1.0.55**. Exact-head CI and merge state are pending.

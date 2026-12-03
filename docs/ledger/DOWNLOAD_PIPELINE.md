@@ -101,3 +101,5 @@ A partial transfer is never promoted to the final destination. The CDN pool toke
 - The GUI Failed tab displays source and failed stage separately. Retry Failed covers both CDN and local conversion sources.
 - Live and final GUI activity counters report failed downloads and failed conversions separately; the final warning status considers both.
 - Queue updates are atomic and preserve unprocessed entries when a run is cancelled.
+- Queue mutations are serialized across independent application processes by a persistent per-queue OS lock file (`msvcrt.locking` on Windows, `fcntl.flock` on POSIX), in addition to the in-process RLock. The lock covers the complete read/merge/replace/delete transaction. Read-only loads rely on atomic replacement and do not take the process lock.
+
