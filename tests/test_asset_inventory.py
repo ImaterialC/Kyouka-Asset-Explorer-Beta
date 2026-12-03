@@ -434,18 +434,16 @@ class AssetInventoryTests(unittest.TestCase):
                                 "",
                             )
                         )
-                        text_rows.extend(
-                            (
+                        for field_index in (0, 1):
+                            text_rows.append(
                                 (
                                     text_id,
                                     object_id,
                                     f"m_Text[{field_index}]",
                                     f"日本語 legacy row {object_id} field {field_index}",
                                 )
-                                for field_index in (0, 1)
                             )
-                        )
-                        text_id += 2
+                            text_id += 1
                 connection.executemany(
                     "INSERT INTO unity_objects VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     object_rows,
