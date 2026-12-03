@@ -188,10 +188,10 @@ def _failed_tasks_process_lock(path: Path) -> Iterator[None]:
             # msvcrt.locking locks a byte range at the current file position.
             import msvcrt
 
-            lock_file.seek(0, os.SEEK_END)
-            if lock_file.tell() == 0:
-                lock_file.write(b"\0")
-                lock_file.flush()
+            # Lock byte zero directly. Windows byte-range locks may extend
+            # beyond EOF, so no sentinel write is required. Avoiding a shared
+            # first-write removes a race when several processes create/open the
+            # sidecar for the first time at the same time.
             lock_file.seek(0)
             msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
             try:

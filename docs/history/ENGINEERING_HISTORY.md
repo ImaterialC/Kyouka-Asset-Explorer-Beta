@@ -692,5 +692,6 @@ No executable Python script in the inspected launch/runtime set was proven dead,
 - Staged audio/video converter outputs in unique per-file temporary directories and promoted them only after success. Cancellation now discards partial WAV/MP4 files and preserves an existing MP4 during overwrite.
 - Changed GUI Close to keep the window alive while cancellation drains the active worker and cleanup completes.
 - Added three process-control tests, a spawned-process-pool cancellation test with two confirmed running child processes, audio/video partial-output cleanup tests, and GUI close lifecycle tests.
+- A full-suite Windows run also exposed a first-open race in the existing failed-task queue lock initializer: concurrent processes could contend while writing its sentinel byte before acquiring the lock. The Windows implementation now locks byte zero directly without writing a sentinel; the existing three-process/eight-record concurrency test remains the regression gate.
 - PR #90 Master DB ceiling history was reconciled with its actual merge and exact-head CI evidence; the implementation-status file records the 1.0.56 base snapshot.
 - PR #92 is based on application version **1.0.56** at `3f50816c799ab1ba6febb376c7b0132bb81ab96f`; candidate patch version is **1.0.57**. Exact-head CI and merge state are pending.
