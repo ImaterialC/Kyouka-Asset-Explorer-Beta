@@ -137,3 +137,43 @@ Pinned source: [esterTion/unity-texture-toolkit commit 138aa6a9bda38a98dc247942c
 8. Do not start production CDB editing/writing or expose Apply/Replace until a verifiable format-specific writer and separate game/runtime acceptance test exist.
 
 **Current conclusion:** The Coneshell V3 0003 reader route is supported by pinned source code, a Qwen-reported Windows 10071800 binary experiment, and an independent source-level red-team review. The maintainer has not independently reproduced the binary run. 0004/.sig remain opaque, and writer/game acceptance remain unproven.
+
+
+---
+
+## 9. Qwen2 implementation audit — Phase B remains open
+
+**Audit:** [Coneshell_V3_Qwen2_Code_Audit.md](https://github.com/ImaterialC/Kyouka-Reference/blob/main/Coneshell_V3_Qwen2_Code_Audit.md), 2026-12-03.  
+**Corrected design:** [2neon.txt](https://github.com/ImaterialC/Kyouka-Reference/blob/main/2neon.txt).  
+**Kyouka gate:** [Issue #100](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues/100).
+
+The second-pass audit source-checks the Python V3 cryptographic core against pinned LibConeshell: 316-byte raw header, key derived from the four V3 header constants, 16-byte nonce, 8-byte AAD, 16-byte GCM tag, 256-byte signature, ciphertext at byte 316, and the exact 20-byte RSA value tag[16] || LE32(ciphertext_length - 4) through the prehashed SHA-1 API. V3 AES preprocessing does not depend on tally/certificate material. The first 472 bytes of a 524-byte tally are used for RSA certificate derivation; the trailing 52 bytes are not AES inputs.
+
+This source-level match does not make Qwen's current CLI integration-ready. The audit found:
+- Expected input/output hash mismatches do not fail closed.
+- Missing certificates can silently skip RSA; invalid or explicitly skipped RSA may still return success.
+- Output is written before RSA/SQLite validation; non-SQLite or failed SQLite output may be left behind.
+- The LZ4 decoder lacks an in-loop output cap and ratio limit; the length prefix is unsigned instead of source-signed Int32.
+- File collision, symlink, overwrite, and atomic-promotion controls are incomplete.
+- Certificate-to-PEM final-byte parity and transform ordering require direct tests.
+- Eight supplied tests were inspected, but the audit did not independently rerun them and they omit most production CLI/security cases.
+
+Qwen's Windows 10071800 0003.cdb measurements (30,506,739 bytes, MD5 94cbee8de322e37c14764107de642741, input SHA-256 6d93bf48b4c8ef28bff14045c92fc056f99f786df27d6ae3d39c80f938b2a473, output SHA-256 e953afdb6397498226d1aacc4b8f8e22e09fca8f5661ca3be0250e901c2a2c8d) remain **RESEARCHER-REPORTED**. The second-pass reviewer did not have the exact binary/tally and did not replay the result. Keep Windows, iOS and Android manifest identities separate.
+
+The reported SQLite inventory is 2,024 hashed v1_* tables plus sqlite_stat1, while the 10071800 SQL export tree has 2,030 files (2,024 hashed plus six named exports). This is an export-file discrepancy, not proof that six tables are missing from 0003 or belong to 0004. Resolve by full schema and row-multiset comparisons, preserving NULLs, storage classes and duplicate multiplicity.
+
+### Separate hardened research prototype
+
+A separate research-only Python reader prototype was prepared outside the Kyouka Beta repository. The package is available as a local deliverable in this conversation; SHA-256: 7b41e6361623a3d155d8457a0276728bd01a1e539d7daed1c561cfc31335f022. It adds fail-closed expected hashes and RSA defaults, bounded LZ4/input/output/workspace limits, SQLite checks and schema inventory, path/overwrite protections, atomic output promotion, and explicit Complete/Failed/Partial/Unsupported outcomes.
+
+Its 31 synthetic tests pass on the Linux development environment (Python 3.13.5, cryptography 46.0.4, SQLite 3.46.1). These tests do **not** constitute Windows acceptance, an independent source/security audit, or reproduction of the retail Windows CDB and certificate/tally. The package is a candidate for the Phase B review, not an approved Phase C implementation and not integrated into Kyouka Beta.
+
+### Phase B acceptance gate
+
+1. Audit the exact revised prototype against pinned LibConeshell, including certificate output ordering and signature behavior.
+2. Run the exact test suite on Windows and Linux with pinned dependencies.
+3. Independently reacquire the exact Windows 0003.cdb, verify size, manifest MD5 and input SHA-256, and reproduce output SHA-256 with RSA and AES-GCM results reported separately.
+4. Validate SQLite and complete schema inventory; reconcile all six named SQL exports against the 2,024 hashed tables.
+5. GPT-6 must explicitly authorize Phase C against the then-current Kyouka main SHA and next patch version.
+
+Until those gates pass, Kyouka's CDB reader remains **Not implemented**, .cdb remains unsupported in Parser Validation Lab, 0004.cdb and detached .sig remain opaque, and no CDB writer, editing, repacking or Apply/Replace capability may be claimed.
