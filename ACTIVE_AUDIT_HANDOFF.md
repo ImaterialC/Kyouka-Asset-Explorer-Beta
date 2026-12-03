@@ -5,27 +5,32 @@
 
 ## Current repository snapshot
 
-- **Main:** `620851f9c504ae19b9960731e078492b309aa697`
-- **Application version:** `1.0.60` (`src/__init__.py`)
-- **Latest merged PR:** [#95 — Bound unknown-size sound and movie downloads (1.0.60)](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/95)
-- **Open development PR:** [#101 — Serialize Master DB updates and isolate per-attempt staging (1.0.61)](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/101), branch `fix/master-db-update-serialization-1.0.61`; exact-head CI is green and the PR is ready for final merge review.
-- **Open issues:** [#96](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues/96) and [#97](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues/97) overlap on the source-aware Master DB → CDN resource map; [#99](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues/99) tracks cross-process Master DB update races.
-- **Verified CI:** PR #95 exact-head `065340a6629d5fcb2bc40f6b2b5c7f3f3bad08c4` passed Windows and Ubuntu in [run 47175551557](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47175551557). Post-merge main `620851f9c504ae19b9960731e078492b309aa697` passed Windows and Ubuntu in [run 47175897157](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47175897157). PR #101 exact head `5f94d8995d7b2f8221e8995eb42c981f4f016566` passed 443 tests on each platform in [run 47177918080](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47177918080).
+- **Main:** `207c641657f3ca5b03d4b467b98472c2217efbd2`
+- **Application version:** `1.0.61` (`src/__init__.py`)
+- **Latest merged PR:** [#101 — Serialize Master DB updates and isolate per-attempt staging (1.0.61)](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/101)
+- **Open development PR:** [#103 — Add manifest-scoped Skill icon candidates (candidate 1.0.62)](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/103), branch `feature/manifest-scoped-skill-icons-1.0.62`, Draft; exact-head CI pending.
+- **Canonical source-map issue:** [#96](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues/96). Duplicate #97 was closed and consolidated into #96.
+- **CDB security/reproduction gate:** [#100](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues/100), open and independent. No CDB reader integration before its mandatory acceptance gates are met.
+- **Completed reliability issue:** [#99](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues/99) closed after PR #101 and post-merge CI passed.
+- **Older Skill icon PR:** [#98](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/98) is based on the 1.0.59 main snapshot and has diverged; use PR #103 as the current port. Do not merge the old branch.
+- **Verified CI:** PR #101 final head `902b2c941bfeec427ed674e44cc9be06f769d4ea` passed Windows and Ubuntu in [push run 47178579063](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47178579063) and [pull-request run 47178588013](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47178588013), 443 tests per platform with one expected Tk-display skip. Post-merge main `207c641657f3ca5b03d4b467b98472c2217efbd2` passed Windows and Ubuntu in [run 47179226778](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47179226778).
 
 This is a recovery snapshot, not a permanent technical specification. Recheck live GitHub branch, PR, issue, and CI state before acting.
 
-## Immediate next step
+## Immediate next steps
 
-1. Recheck PR #101's exact head, base, review state, and mergeability; its exact-head Windows and Ubuntu CI are currently green. Merge only that verified head.
-2. After merge, verify the new main SHA and post-merge CI, then close Issue #99 as completed.
-3. Consolidate the overlapping scope of issues #96 and #97 before building the source-aware Master DB → CDN map. Preserve evidence tiers: a filename/ID candidate is not verified semantic ownership.
+1. Finish exact-head Windows and Ubuntu CI for PR #103. Review the Skill icon mapping and keep its evidence role distinct from skill text.
+2. If exact-head tests pass, verify base/head/mergeability and merge only the verified head; the patch version is 1.0.62.
+3. Continue Issue #96 as the broader source-aware discovery graph. Keep the separate CDB reader locked behind Issue #100.
 
 ## Product priorities and boundaries
 
-- The long-term product goal is a trustworthy source-aware discovery and eventual asset-swap workflow, not simply larger CSV/TSV exports.
-- Current Master DB and Unity discovery are partial. Homescreen/Guildhouse dialogue, Skill descriptions/actions, Story scripts, and Monster descriptions have different source relationships; do not invent CDN mappings from numeric IDs.
-- Story bundle candidates must be downloaded selectively and their internal TextAsset/object content inspected before semantic ownership is claimed.
-- Master-data `.cdb` reader/rebuilder is **not implemented**. The reported 10071800 `0003` experiment still needs exact binary/hash/script reproduction; `0004` and `.sig` remain unclassified. No production writer/signature path is proven.
+- The long-term goal is a trustworthy source-aware discovery and eventual asset-swap workflow, not simply larger CSV/TSV exports.
+- Current Master DB and Unity discovery are partial. Homescreen/Guildhouse dialogue and Skill descriptions/actions are Master DB data; their voice/icon CDN assets are supporting media only.
+- Story `storydata_<story_id>.unity3d` names are candidates until the selected bundle is downloaded and its internal TextAsset/object evidence inspected.
+- Monster descriptions have no established direct CDN text mapping. Do not invent a source link.
+- Skill `skill_data.icon_type` maps to a supporting `icon_skill_<icon_type>` candidate in `icon2_assetmanifest`; this does not locate the skill's text or prove semantic ownership of bundle contents.
+- Master-data `.cdb` reader/rebuilder is **not implemented**. The reported Windows 10071800 `0003` output remains researcher-reported until Issue #100 reproduces the exact input/output identities and gates. `0004` and `.sig` remain unclassified.
 - Generic Unity TextAsset/MonoBehaviour editing, container rebuilding, and game/runtime acceptance are not implemented. Do not market extraction as asset replacement.
 - Keep the Parser Validation Lab read-only until real supplied sample acceptance is recorded.
 
@@ -33,10 +38,9 @@ This is a recovery snapshot, not a permanent technical specification. Recheck li
 
 1. Read `AGENTS.md`, then `AI_INDEX.md`.
 2. Read the relevant capability row in `IMPLEMENTATION_STATUS.md`.
-3. Open only the matching subsystem file linked from `LEDGER.md`.
-4. For data/reverse-engineering work, read only the relevant `RESEARCH_NOTES.md` section.
-5. For future-work selection, consult `ROADMAP.md` and the source-aware discovery issues.
-6. Inspect current source/tests and verify live main, open PRs, and exact-head CI.
+3. Open only the subsystem file linked from `LEDGER.md` that matches the task.
+4. For reverse-engineering work, read only the relevant `RESEARCH_NOTES.md` section and the matching issue.
+5. Inspect current source/tests and verify live main, open PRs, and exact-head CI.
 
 Do not load the full technical ledger or historical archive by default. Use `docs/history/ENGINEERING_HISTORY.md` only for a specific historical regression or design decision.
 
