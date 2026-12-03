@@ -137,3 +137,40 @@ Pinned source: [esterTion/unity-texture-toolkit commit 138aa6a9bda38a98dc247942c
 8. Do not start production CDB editing/writing or expose Apply/Replace until a verifiable format-specific writer and separate game/runtime acceptance test exist.
 
 **Current conclusion:** The Coneshell V3 0003 reader route is supported by pinned source code, a Qwen-reported Windows 10071800 binary experiment, and an independent source-level red-team review. The maintainer has not independently reproduced the binary run. 0004/.sig remain opaque, and writer/game acceptance remain unproven.
+
+
+---
+
+## 9. Qwen2 implementation audit — Phase B is required before integration
+
+**Audit source:** [Coneshell_V3_Qwen2_Code_Audit.md](https://github.com/ImaterialC/Kyouka-Reference/blob/main/Coneshell_V3_Qwen2_Code_Audit.md), dated 2026-12-03.  
+**Corrected design:** [2neon.txt](https://github.com/ImaterialC/Kyouka-Reference/blob/main/2neon.txt).  
+**Kyouka tracking:** [Issue #100 — Phase B gate](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues/100).
+
+### Source-level result
+
+The second-pass audit finds the Qwen V3 cryptographic core substantially consistent with pinned LibConeshell source: 316-byte raw header, 16-byte derived AES key, 16-byte nonce, 8-byte AAD, 16-byte GCM tag, 256-byte embedded RSA signature, and ciphertext from byte 316. The RSA check uses the exact 20-byte value GCM-tag[16] || LE32(ciphertext_length - 4) through the prehashed SHA-1 API; it must not be SHA-1 hashed again.
+
+The certificate/tally is independent of AES preprocessing. V3 AES parameters are derived from the raw file header. The certificate's first 472 bytes are used for RSA public-key derivation; a 524-byte tally contains 472-byte certificate plus 32-byte X25519 and 20-byte version-key material. Those trailing 52 bytes are not VFS AES inputs.
+
+### Why the Qwen package is not integration-ready
+
+The supplied production CLI has critical fail-open behavior: expected SHA-256 mismatch does not abort; missing certificate may silently skip RSA; invalid or skipped RSA can still return exit code 0; output is written before RSA/SQLite gates; non-SQLite or failed SQLite validation can still leave a purported output. The custom LZ4 path lacks in-loop output caps and expansion limits, reads the length prefix unsigned instead of the source's signed Int32, and does not adequately protect paths/overwrites/atomic promotion. Certificate-to-PEM final-byte parity and transform ordering also need explicit tests.
+
+Eight synthetic tests were inspected but not independently rerun by the auditor. They do not cover the production CLI matrix or most safety findings. See the linked audit for the full P0/P1 finding and test lists.
+
+### Evidence status
+
+Qwen reports Windows 10071800 0003 input size 30,506,739 bytes, MD5 94cbee8de322e37c14764107de642741, SHA-256 6d93bf48b4c8ef28bff14045c92fc056f99f786df27d6ae3d39c80f938b2a473, and decrypted output SHA-256 e953afdb6397498226d1aacc4b8f8e22e09fca8f5661ca3be0250e901c2a2c8d. RSA validity, GCM authentication, and SQLite quick_check=ok remain **RESEARCHER-REPORTED**. The second-pass auditor did not possess the exact CDB/tally and did not independently reproduce these hashes.
+
+Use the Windows manifest row only. Qwen's reported iOS/Android values differ at the same TruthVersion; never validate one platform's sample against another platform's manifest digest or pool token.
+
+### SQL inventory discrepancy
+
+The reported SQLite has 2,024 hashed v1 tables plus sqlite_stat1. The public SQL tree has 2,030 export files: 2,024 hashed plus six named SQL exports. Counts do not show whether the six named exports map to hashed tables, another source stage, or missing data. Resolve every named export by schema and full row-multiset comparison; keep unresolved results unresolved.
+
+### Gate
+
+No Kyouka CDB parser, dependency, implementation branch, or reader integration is authorized until Issue #100's Phase B requirements pass: revised fail-closed Qwen package; pinned dependencies and synthetic CLI/security tests; independent source/security review; exact Windows binary replay; complete SQLite inventory/export reconciliation; and explicit GPT-6 Phase C approval against the current main SHA and next patch version.
+
+0004.cdb and its detached .sig remain unsupported. No CDB writer, signature generation, edit/repack, or game acceptance is established. The CDB reader remains **Not implemented** in Kyouka; do not route it through UnityPy.
