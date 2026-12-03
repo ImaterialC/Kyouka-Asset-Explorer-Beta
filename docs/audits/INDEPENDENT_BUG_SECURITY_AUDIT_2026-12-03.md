@@ -36,6 +36,8 @@ This is a focused independent review of the requested risk areas, not a line-by-
 
 ### KSA-01 — S2: CLI reports success after conversion failure or cancellation
 
+**Current adjudication (2026-12-04):** RESOLVED in PR #84 (release 1.0.48, merge `74d521f837f632cf776e84efd42e1d24477e42f6`). src/cli.py::_summary_exit_code() returns 130 for cancellation and 1 for download/conversion failures; both manifest and retry CLI paths use it. tests/test_cli_exit_codes.py covers success, each failure class, and cancellation. The original source notes below describe the pre-PR baseline.
+
 **Evidence classification:** VERIFIED BY SOURCE  
 **Confidence:** High
 
@@ -78,55 +80,53 @@ Centralize the exit-code decision and return non-zero when failed_downloads > 0,
 
 ---
 
-### KSA-02 — S2: Zero-size media entries bypass normal cache integrity checks and have no absolute download ceiling
+### KSA-02 — S2: Zero-size media entries lack content digests and need an absolute transfer ceiling
 
-**Evidence classification:** VERIFIED BY SOURCE  
-**Confidence:** High for the observed branch behavior; the frequency of zero-size production media entries is not established.
+**Current adjudication (2026-12-04): APPLICATION-LEVEL TRANSFER LIMIT IMPLEMENTED in PR #95 (candidate 1.0.60), complementing the cache-integrity mitigation from PR #89 (release 1.0.54).** Sound and movie transfers with non-positive manifest size now have independent, configurable byte ceilings enforced before and during streaming. Zero-size rows are still accepted; they no longer permit an unbounded new transfer.
 
-**Exact source locations**
+**Evidence classification:** Verified by source and per-file public manifest sample. Frequency of zero-size rows in the live CDN remains unverified.
 
-- [src/manifests/abstract_manifest.py:16–48](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/blob/20359c6f6011480fbd0b380a764c10cd72c5f7b5/src/manifests/abstract_manifest.py#L16-L48)
-- [src/manifests/sound_manifest.py:25–48](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/blob/20359c6f6011480fbd0b380a764c10cd72c5f7b5/src/manifests/sound_manifest.py#L25-L48)
-- [src/manifests/movie_manifest.py:25–48](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/blob/20359c6f6011480fbd0b380a764c10cd72c5f7b5/src/manifests/movie_manifest.py#L25-L48)
-- [src/abc/abstract_manifest_file.py:45–66](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/blob/20359c6f6011480fbd0b380a764c10cd72c5f7b5/src/abc/abstract_manifest_file.py#L45-L66)
-- [src/downloader.py:155–180](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/blob/20359c6f6011480fbd0b380a764c10cd72c5f7b5/src/downloader.py#L155-L180)
-- [src/downloader.py:213–250](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/blob/20359c6f6011480fbd0b380a764c10cd72c5f7b5/src/downloader.py#L213-L250)
+**Original cause**
 
-**Affected functions and execution path**
+Sound/movie manifest rows can provide a CDN pool path token and size but no independent content MD5. The pool token must not be mistaken for a digest. PR #89 already changed normal DownloadMode.SKIP so an existing unknown-size/no-digest cache is re-downloaded rather than silently trusted; SKIP_ANY remains an explicit user-selected cache bypass.
 
-parse_manifest_row() accepts a size of zero. SoundManifest._read() and MovieManifest._read() pass that size into media file objects but do not supply a byte-level content MD5. The media hash is used as a CDN object/pool token, not as a content digest. AbstractManifestFile.download() therefore passes an expected size of zero and an empty expected MD5 to RobustDownloader.download().
+**Empirical reference sample used to select defaults**
 
-In the original audit baseline, normal DownloadMode.SKIP accepted any existing non-empty destination when expected size was not positive and no expected MD5 was available. **Partial mitigation merged in PR #89 (application 1.0.54):** this cache is no longer reused in normal SKIP; it is fetched again because neither size nor digest can establish identity. DownloadMode.SKIP_ANY remains the deliberate opt-in bypass. During a new download, the stream loop still only enforces the expected-size limit when that size is positive; there is no independent absolute byte ceiling for this case, so the resource-boundary half of this finding remains open.
+The public repository ImaterialC/PriconneAssetExtractor at commit 122eda14a390d1f7b911c2c408dd71df7ac2d64f (committed 2026-11-30 20:11 UTC) contains two parseable manifest snapshots:
 
-**Trigger / reproduction**
+- soundmanifest: 30,866 rows, no malformed or zero-size rows in this sample. Largest entry: b/bgm_EX.awb, **45,489,318 bytes**. Largest ACB entry: 7,821,344 bytes.
+- movie2manifest: 3,870 rows, no malformed or zero-size rows in this sample. Largest entry: m/t/story_221800302.usm, **480,564,768 bytes**.
 
-1. Supply a valid-shaped sound or movie manifest row with a size column of 0.
-2. Pre-create the corresponding local media file with arbitrary non-empty bytes.
-3. Read the manifest and run the target using normal SKIP mode.
-4. Before PR #89, should_skip() returned true and reused the unverifiable cache. After PR #89, normal SKIP returns false for this case and fetches the media again; only the explicit SKIP_ANY mode may bypass validation.
+Snapshot files: https://github.com/ImaterialC/PriconneAssetExtractor/blob/122eda14a390d1f7b911c2c408dd71df7ac2d64f/manifest/soundmanifest and https://github.com/ImaterialC/PriconneAssetExtractor/blob/122eda14a390d1f7b911c2c408dd71df7ac2d64f/manifest/movie2manifest.
 
-For the download-side resource condition, remove the cache and serve a response larger than the intended asset size while the manifest size remains zero. The current stream loop has no maximum total byte check for that transfer.
+**Default policy in PR #95**
 
-**Expected vs actual**
+- Unknown-size sound (.acb/.awb): **512 MiB**, about 11.8x the largest sampled sound entry.
+- Unknown-size movie (.usm): **2 GiB**, about 4.47x the largest sampled movie entry.
+- Both settings are editable in kyouka_config.json as max_unknown_size_sound_bytes and max_unknown_size_movie_bytes. Missing/invalid/non-positive values fall back to defaults; values above **16 GiB** are clamped to 16 GiB.
+- The limit is only supplied for AssetType.SOUND / AssetType.MOVIE when manifest size is not positive. AssetBundle and positive-size media continue using their existing expected-size/content-MD5 contracts.
+- An oversized Content-Length is rejected before streaming; every chunk is also checked to handle missing/inaccurate headers. DownloadSizeLimitExceeded is non-retryable. The temporary file is deleted and an existing destination is never replaced.
 
-- Expected: normal SKIP should not claim integrity when the source has no positive expected size or digest; media downloads should still have an application-level upper bound.
-- Actual after PR #89: normal SKIP no longer accepts an unknown-size/no-digest cache and instead re-fetches it. SKIP_ANY can still deliberately accept it. A transfer whose manifest size is zero is still not bounded by an application-level byte ceiling.
+**Important boundary**
 
-**Impact and likelihood**
+The manifest sample is a historical public repository snapshot, not a guaranteed maximum for the live CDN or future TruthVersions. The selected defaults are generous defensive limits, not a claim that future valid media can never exceed them. If a later verified file approaches a cap, raise the corresponding user setting (up to 16 GiB) and update the evidence sample. The cap does not add a content digest; unknown-size media remains integrity-unverified at the byte-content level.
 
-Normal SKIP no longer silently accepts an unverifiable cached media file after PR #89. The remaining confirmed concern is that a malformed or unexpectedly large response can consume unbounded disk space for a transfer with no positive expected size. The download endpoint is the configured game CDN over HTTPS, so this is not evidence of an arbitrary SSRF or of a malicious remote party being able to choose an arbitrary host. The risk is an integrity/resource-boundary gap. Likelihood depends on whether zero-size media entries or malformed responses occur in practice.
+**Regression coverage in PR #95**
 
-**Existing coverage / gap**
+- Oversized Content-Length fails before body iteration and is not retried.
+- An absent Content-Length cannot bypass the streaming byte ceiling.
+- In both cases the pre-existing destination remains byte-for-byte unchanged and all .part files are removed.
+- Sound and movie targets receive their independent configured caps only when manifest size is non-positive; positive-size targets keep the previous exact-size path.
+- Runtime settings default, JSON round-trip, malformed/non-positive fallback, and 16 GiB upper clamp are covered.
 
-tests/test_manifest_integrity.py now also verifies that a non-empty unknown-size/no-digest cache is re-downloaded in normal SKIP and remains reusable only with explicit SKIP_ANY. It still does not reject zero-size sound/movie manifest entries, and it does not enforce a maximum byte count for unknown-size raw media.
-
-**Suggested remediation**
-
-Do not reject zero-size AWB/USM manifest rows until a real format contract establishes whether zero is valid. The cache-integrity portion is partially mitigated by PR #89: normal SKIP re-downloads when both expected size and content digest are unavailable, while SKIP_ANY remains opt-in. The remaining remediation is an application-level media transfer ceiling, enforced incrementally even when manifest size is zero. Calibrate that ceiling against a representative production media-size sample before choosing defaults; then add tests for oversized streamed responses.
+**Status:** The unbounded unknown-size media transfer path is now bounded at the application download layer. Live CDN manifest refresh/monitoring remains a maintenance task.
 
 ---
 
+
 ### KSA-03 — S3: AWB output glob patterns treat square brackets in filenames as pattern syntax
+
+**Current adjudication (2026-12-04):** RESOLVED in PR #85 (release 1.0.49, merge `5311d9c42d912a082094245b30a107b197a81c37`). AWB output discovery uses literal filename prefix/suffix checks rather than interpreting filenames as glob syntax; exact-head Windows and Ubuntu workflows passed. The original source notes below describe the pre-PR baseline.
 
 **Evidence classification:** VERIFIED BY SOURCE  
 **Confidence:** High for Python glob semantics; low-to-medium likelihood because it requires a bracketed media basename and a later subsong output.
@@ -167,6 +167,8 @@ Avoid constructing glob patterns from raw filenames, or escape the basename with
 
 ### KSA-04 — S2: Cancellation does not interrupt an already-running converter subprocess
 
+**Current adjudication (2026-12-04):** RESOLVED in PR #92 (release 1.0.57, merge `7e91abcdd533fa9d66e69a78993dcc1f21ecb311`). Cancellation is propagated into spawned converter workers, active process trees are stopped, outputs are staged, and GUI Close waits for worker cleanup. Exact-head Windows/Ubuntu PR CI passed 427 tests per platform. UnityPy internal memory is separately documented under KSA-07.
+
 **Evidence classification:** VERIFIED BY SOURCE AND REGRESSION TESTS  
 **Original observation:** an active subprocess was not connected to the cancellation event; shutdown did not wait for the worker to drain.
 
@@ -197,10 +199,12 @@ The regression suite uses a real sleeping Python child process to verify process
 
 ### KSA-05 — S2: Concurrent processes can lose failed-task queue updates
 
+**Current adjudication (2026-12-04):** RESOLVED in PR #91 (release 1.0.55, merge `cacdfe09ef10a8dab144e80986293a6396167379`). Per-queue msvcrt.locking/fcntl.flock serializes read/merge/replace/delete across processes. The three-process writer regression passed on Windows and Ubuntu.
+
 **Evidence classification:** STRONG HYPOTHESIS  
 **Confidence at original review:** High that the design was not cross-process serialized; exact lost-update timing was not reproduced.
 
-**Status update (PR #90 / candidate 1.0.55):** The read/merge/replace/delete mutation is now serialized with a per-queue OS file lock in addition to the existing in-process RLock. Windows uses `msvcrt.locking`; POSIX uses `fcntl.flock`. Read-only loads retain atomic-snapshot behavior because writers replace the queue atomically. A new spawned-multiprocessing regression starts three independent writers and verifies that all 24 unique records survive.
+**Status update (PR #91, released 1.0.55):** The read/merge/replace/delete mutation is now serialized with a per-queue OS file lock in addition to the existing in-process RLock. Windows uses `msvcrt.locking`; POSIX uses `fcntl.flock`. Read-only loads retain atomic-snapshot behavior because writers replace the queue atomically. A new spawned-multiprocessing regression starts three independent writers and verifies that all 24 unique records survive.
 
 **Exact source locations**
 
@@ -238,7 +242,7 @@ Implemented in PR #90: a per-queue OS file lock now wraps the full read/merge/at
 ### KSA-06 — S2: Asset-inventory schema migration materializes all legacy rows in memory
 
 **Evidence classification:** VERIFIED BY SOURCE AND BOUNDED-BATCH REGRESSION TEST  
-**Status:** Implemented in PR #93 (candidate application 1.0.58).
+**Status:** Implemented and released in PR #93 (application 1.0.58, merge `b11b6e1e13ecbee92670906fbee1bd686ecbde5e`).
 
 **Original cause**
 
@@ -262,7 +266,7 @@ This bounds Python-side migration row materialization. It does not claim a hard 
 ### KSA-07 — S2: Ordinary Unity extraction/inspection can accumulate unbounded bundle records
 
 **Evidence classification:** Source-verified resource concern; actual process-RSS exhaustion was not independently profiled.  
-**Status:** Application-level mitigation implemented in PR #94 (candidate application 1.0.59). UnityPy-internal parser memory remains unbounded by this change.
+**Status:** Application-level mitigation implemented and released in PR #94 (application 1.0.59, merge `2e96fc5a4d7a7b402ab255a6152f97eeaddbe53e`). UnityPy-internal parser memory remains unbounded by this change.
 
 **Original cause**
 
