@@ -259,41 +259,35 @@ This bounds Python-side migration row materialization. It does not claim a hard 
 
 ---
 
-### KSA-07 — S3: Normal Unity traversal has no explicit object-count or aggregate text-memory ceiling
+### KSA-07 — S2: Ordinary Unity extraction/inspection can accumulate unbounded bundle records
 
-**Evidence classification:** NEEDS REPRODUCTION  
-**Confidence:** Medium; the absence of an application-level traversal limit is source-verified, but actual resource exhaustion requires a pathological bundle and a measured run.
+**Evidence classification:** Source-verified resource concern; actual process-RSS exhaustion was not independently profiled.  
+**Status:** Application-level mitigation implemented in PR #94 (candidate application 1.0.59). UnityPy-internal parser memory remains unbounded by this change.
 
-**Exact source locations**
+**Original cause**
 
-- [src/asset_bundle.py:136–163](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/blob/20359c6f6011480fbd0b380a764c10cd72c5f7b5/src/asset_bundle.py#L136-L163)
-- [src/asset_bundle.py:165–321](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/blob/20359c6f6011480fbd0b380a764c10cd72c5f7b5/src/asset_bundle.py#L165-L321)
-- Contrast: [src/parser_lab.py:541–555](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/blob/20359c6f6011480fbd0b380a764c10cd72c5f7b5/src/parser_lab.py#L541-L555)
+The ordinary extraction path `AssetBundle._read()` built a `BundleFile` wrapper for every supported object without a bundle-wide object ceiling. The separate content-inspection/inventory path accumulated one `UnityObjectRecord` per object and Japanese text fields before returning worker results. Per-object TypeTree traversal limits did not bound the total number of objects or the total TextAsset/Japanese text retained for one bundle.
 
-**Affected function and execution path**
+**Mitigation in PR #94**
 
-The ordinary conversion/inspection path calls UnityPy.load() and iterates the full env.objects sequence. _read() retains a BundleFile for every supported object; inspect_bundle_details() retains a UnityObjectRecord for every object and retains extracted Japanese text on those records before indexing. In contrast, the Parser Validation Lab exposes a configurable max_objects limit capped at one million. That diagnostic limit is not applied to ordinary conversion or the inventory-only scan.
+- Both `AssetBundle._read()` and `inspect_bundle_details()` now reject bundles above **100,000 Unity objects**. When `env.objects` exposes a length, the count is checked before creating wrappers or reading individual object payloads; iterable-only fallbacks enforce a running count.
+- A single inspection is limited to **100,000 extracted Japanese text fields** and **64 MiB cumulative raw TextAsset payload bytes** before JSON decoding, plus **64 MiB cumulative extracted Japanese UTF-8 text**.
+- Inspection worker concurrency is capped at **two workers**, independently from the larger configurable download/conversion worker count. Both content-profile and inventory-only scans use this cap.
+- In the content-profile pipeline, a bundle's object records are indexed as soon as its worker result arrives. The parent retains only the small `BundleContentSummary` for later filtering, and releases the large per-object record list rather than retaining results for every bundle.
+- Any over-budget bundle raises a contextual `BundleInspectionLimitError`. The worker returns no partial summary/record list, so the current scan does not write partial content classification or object inventory. The raw source file remains available for manual inspection or a later retry.
 
-**Trigger / reproduction**
+**Regression coverage**
 
-Select or download a malformed or unusually large Unity bundle with an extreme serialized-object count or very large text fields, then run ordinary conversion or inventory-only inspection. A stress fixture is required to determine the object count and text volume at which the worker's memory or execution time becomes unsafe.
+- Extraction `_read()` rejects an over-count bundle before constructing any `BundleFile` wrappers.
+- `inspect_bundle_details()` rejects an over-count bundle before object reads.
+- Aggregate Japanese field count, raw TextAsset payload bytes, and aggregate TypeTree-extracted Japanese text bytes have separate tests.
+- The worker-policy test verifies the independent two-worker cap and that lower configured concurrency remains respected.
+- Existing content-profile and inventory tests verify that ordinary successful bundles retain their previous classification/indexing behavior.
 
-**Expected vs actual**
+**Remaining boundary**
 
-- Expected: ordinary parsing of externally supplied or locally selected bundles should have an explicit resource budget, or execute under a documented per-worker memory/time limit.
-- Actual: the main path traverses and accumulates records for all objects without an explicit object-count or aggregate text-byte ceiling. Process-pool isolation alone does not impose an RSS or execution-time limit.
+These are application-level collection and concurrency budgets, **not a hard process RSS watchdog**. `UnityPy.load()` may materialize bundle/object metadata before the application can count it; a single MonoBehaviour TypeTree may also be materialized before the existing bounded field walker runs. UnityPy page caches, decompression buffers, and third-party allocations are outside these limits. A future per-worker memory/time watchdog may be justified if profiling real game bundles demonstrates a need. The chosen 100,000-object and 64 MiB limits are defensive defaults, not values derived from a measured maximum production bundle.
 
-**Impact and likelihood**
-
-A pathological bundle can consume excessive memory/CPU in a conversion worker and can degrade the machine or terminate a worker. This is a resource-exhaustion concern, not evidence of code execution or of a confirmed UnityPy vulnerability. The user normally chooses the input or downloads it from the game's CDN, which limits the threat model.
-
-**Existing coverage / gap**
-
-tests/test_parser_lab.py covers diagnostic limits and tests/test_bundle_content_filter.py covers synthetic bundle inspection and filtering. The Parser Lab's cap does not prove that the ordinary AssetBundle conversion path is bounded. No stress test was found for extreme object counts, aggregate Japanese text size, or conversion-worker memory.
-
-**Suggested remediation**
-
-Introduce an ordinary-pipeline object-count ceiling and a total extracted-text byte budget, with an explicit partial/failed result when a budget is exceeded. Consider a worker process memory/time watchdog for parsing. Add synthetic stress fixtures and measure both Windows and Ubuntu behavior before selecting default thresholds.
 
 ## Dead code and dependency assessment
 
@@ -318,7 +312,7 @@ PR #79, now merged into main as commit b6fe5f4340bb5557fd1a1c745e31fe543807be31,
 - KSA-02 concerns the raw sound/movie manifest and generic downloader path, not the Master DB stream-size gap in F-02.
 - KSA-03 concerns glob-pattern interpretation of bracketed AWB filenames. It is adjacent to the audio-converter area in F-01 but is a separate output-discovery defect.
 - KSA-05 concerns lost updates to application state files such as failed_tasks.json; it is separate from the Master DB staging-file collision in F-03.
-- KSA-04, KSA-06, and KSA-07 are additional cancellation/resource findings.
+- KSA-04, KSA-06, and KSA-07 are additional cancellation/resource findings; KSA-07 has an application-level mitigation in PR #94, while UnityPy-internal memory remains open.
 
 The repository also has separate CDB research branches named docs/cdb-reader-only-followup and docs/cdb-research-corroboration-1.0.45. This audit did not inspect or change those branches, did not implement any CDB behavior, and found no conflicting KSA finding IDs. The report uses the KSA-* namespace to remain distinct from the previous F-* IDs.
 
@@ -329,7 +323,7 @@ The repository also has separate CDB research branches named docs/cdb-reader-onl
 3. **P2 — Make cancellation truthful:** KSA-04. Terminate or visibly drain active converter subprocesses and test close behavior.
 4. **P2 — Bound upgrade cost:** KSA-06. Stream legacy inventory migration and test with large fixtures.
 5. **P3 — Correct uncommon filename handling:** KSA-03. Escape glob input or replace glob matching with literal comparisons.
-6. **P3 — Establish parser resource limits:** KSA-07. Reproduce with adversarial/stress fixtures and then add bounded traversal.
+6. **P3 — Establish parser resource limits:** KSA-07. PR #94 adds application-level object/text budgets and bounded inspection concurrency; keep UnityPy-internal RSS/time watchdog work open pending real-bundle profiling.
 
 No fixes are implemented in this PR. Each remediation should be delivered in a separate focused fix PR with regression tests.
 
