@@ -815,17 +815,17 @@ No executable Python script in the inspected launch/runtime set was proven dead,
 - No raw game assets or extracted payloads are committed. Do not generalize three sample matches to all IDs/versions. Keep CDB work behind Issue #100 and Story editing in Misora-Editor.
 
 
-## 71. Serialize Delta state transactions across processes (PR #117 candidate, release 1.0.74)
+## 71. Serialize Delta state transactions across processes (PR #117 merged, release 1.0.74)
 
 - Address KDB-01 from the 2026-12-04 source audit. The prior process-local `threading.RLock` did not prevent two independent Kyouka processes from overwriting each other's pending Delta work.
 - Add a persistent per-state lock file and a cross-platform transaction lock: `msvcrt.locking` on Windows and `fcntl.flock` on POSIX. Keep the existing in-process re-entrant lock.
 - Hold the lock across Master DB snapshot construction, state read/merge/write, and both pending-queue resolution paths. Locking only the final save would leave stale-snapshot overwrites possible.
 - Replace thread-ID-derived temporary names with unique same-directory temporary files and atomic `os.replace`. Keep the lock file after release to avoid lock-path/inode races.
 - Add a spawn-based multiprocessing regression that verifies concurrent independent updates are not lost and that temporary files are cleaned up.
-- Candidate 1.0.74 increments the patch version and synchronizes `src/__init__.py`, `README.md`, and `LEDGER.md`. Exact-head Windows/Ubuntu CI and post-merge main validation are required before this entry can be treated as released.
+- PR #117 merged as 1.0.74 and synchronized `src/__init__.py`, `README.md`, and `LEDGER.md`. Exact-head and post-merge main CI passed 457 tests on Windows and Ubuntu (one skipped each).
 
 
-## 73. Bind Unity content-profile cache to manifest/local byte identity (PR #118 candidate, release 1.0.75)
+## 73. Bind Unity content-profile cache to manifest/local byte identity (PR #118 merged, release 1.0.75)
 
 - Address KDB-03 from the 2026-12-04 source audit. A profile cache keyed only by CDN pool token/path and size could reuse a stale non-matching classification after the manifest content MD5 changed.
 - Bump `BundleContentIndex` to format v3. Cache identity now includes manifest field-2 MD5; when MD5 is absent, the exact local SHA-256 is mandatory. Pool token and size alone cannot create or retrieve a profile.
@@ -833,4 +833,13 @@ No executable Python script in the inspected launch/runtime set was proven dead,
 - Verify local size/manifest MD5 before preview and download-time inspection, then verify the same integrity tuple after scanning before updating the cache. Fresh scans replace older summaries even when a prior cache entry existed.
 - Keep raw bundles when integrity or scan results are uncertain; do not remove a newly downloaded raw file based on an unverified stale classification.
 - Add regressions for changed MD5 with unchanged path/token/size, same-size stale local bytes, missing-MD5 local SHA-256 identity, scanner refresh, and retention of a newly downloaded bundle.
-- Candidate 1.0.75 increments the patch version and synchronizes `src/__init__.py`, `README.md`, and `LEDGER.md`. Exact-head Windows/Ubuntu CI is required before merge.
+- PR #118 merged as 1.0.75 and synchronized `src/__init__.py`, `README.md`, and `LEDGER.md`. Exact-head push/PR workflows and post-merge main CI each passed 464 tests on Windows and Ubuntu (one skipped each); repository backup succeeded.
+
+
+## 74. Cross-check case-folded CDN path identity against available manifest snapshot (research only, 2026-12-04)
+
+- Scanned all 49 manifest files in the available public PriconneAssetExtractor snapshot at commit `3613f2e81a8191c873613fceee8b9931a7617f7e`.
+- Parsed 113,428 manifest rows; no malformed path rows and no case-insensitive path-collision groups were found. The Story manifest alone contains 19,384 rows and no collisions.
+- The 39-character snapshot SHA previously recorded in Issue #96 is not a valid resolvable Git commit; the scan is explicitly attributed to the actual `3613f2e...` commit.
+- KDB-02 remains conditional. No case-normalization change was made because no real collision was reproduced. A future TruthVersion may differ.
+- This research does not establish that every current CDN manifest or every platform/TruthVersion has been scanned; it is a bounded negative result for this exact snapshot.
