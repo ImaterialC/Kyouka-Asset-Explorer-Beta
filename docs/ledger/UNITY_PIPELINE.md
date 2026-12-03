@@ -1,0 +1,95 @@
+# Unity Inspection and Extraction Pipeline
+
+## 6. Content-aware Unity inspection and extraction
+
+### Unity object inspection
+
+**src/asset_bundle.py** uses UnityPy.load on a local bundle. inspect_bundle_details collects supported serialized object metadata and content summaries. Supported categories include TextAsset, Texture2D, Sprite, MonoBehaviour, and ScriptableObject. The inventory stores metadata and Japanese text fields, not raw object payloads.
+
+Bundle profiles are implemented in **src/bundle_content_index.py**. Current source defines selectable profiles for all supported content, text/story, storydata, text assets, image assets, and Spine-related content. Consult BundleContentProfile.choices() and label() for exact current labels. Unknown/unreadable bundles must be handled conservatively; do not classify an unreadable script as empty or as confirmed text-free.
+
+### Unity TypeTree and TextAsset parsing
+
+**src/unity_text.py** provides:
+- extract_japanese_text_fields — bounded recursive scan of readable mappings/sequences;
+- decode_text_asset_payload — strict UTF-8 / UTF-8 BOM decode; no speculative encoding guess;
+- extract_text_asset_fields — JSON payload flattening into individual field paths, including escaped Unicode;
+- has_game_specific_typetree — distinguishes custom game TypeTree nodes from a generic MonoBehaviour header;
+- read_monoscript_metadata — reads available script class, namespace, and assembly metadata.
+
+Default extraction limits:
+- maximum nesting depth: 12;
+- maximum visited nodes: 20,000;
+- maximum extracted fields: 200;
+- maximum text length: 20,000 characters.
+
+A JSON TextAsset is flattened into paths such as m_Data.labels[0].text. A non-JSON UTF-8 TextAsset remains one source field. A TypeTree may be missing or generic; the script object is explicitly kept unparsed instead of being marked as successfully parsed.
+
+### Spine
+
+Spine support is not equivalent to parsing all Unity scripts. CYSP assets and dependencies are handled by **src/cysp2skel.py** and the Spine workflow in src/dataminer.py/src/gui.py. A .skel builder depends on actual CYSP resources and Master DB Unit/prefab mappings. Do not infer skeleton membership from filename alone.
+
+---
+
+---
+
+## 11. Story, Spine, glossary, and conversion components
+
+- **src/story_deserializer.py** defines command IDs and decodes the binary story command stream into text-bearing command records. Unsupported/malformed payloads should be handled conservatively; preserve raw data where possible.
+- **src/cysp2skel.py** builds a Spine skeleton buffer/file using CYSP data and Master DB Unit mappings/dependencies.
+- **src/glossary.py** explains Cygames asset prefixes/codenames and decodes common Story ID / Unit ID conventions.
+- **src/files/bundle_file.py** represents supported objects inside a Unity bundle and handles story/TextAsset/image extraction.
+- **src/files/sound_file.py** and **src/files/movie_file.py** wrap raw audio/video targets and optional conversion. AWB vgmstream subsongs must map to distinct WAV outputs; duplicate output destinations are rejected before any rename (Section 39).
+- Optional converter binaries are external dependencies and must be detected/configured, not assumed to exist.
+
+---
+
+---
+
+## Parser Validation Lab — API and stage specification
+
+### Purpose and current boundary
+
+`src/parser_lab.py` provides a bounded, read-only diagnostic for one local sample. The initial implementation is exposed through `src/cli.py` and is intended to answer: what exact bytes were inspected, what integrity reference (if any) was checked, how far did UnityPy get, and which was the first failed or blocked stage?
+
+It is a diagnostic harness, **not a new file-format parser**. It does not download, modify, convert, or rebuild the selected sample. It does not implement CDB VFS decryption, publisher-signature verification, CDB writing, or game/runtime acceptance. `.cdb` and `.sig` inputs are explicitly reported as unsupported until a licensed, compatible reader and real binary evidence exist.
+
+### Public API and command line
+
+- `ParserLabReport` — structured sample identity, runtime/parser versions, stage outcomes, object counts, and bounded Japanese-text sample list.
+- `ParserLabStage` — one named stage with status `passed | partial | failed | skipped | unsupported`, a concise explanation, bounded metrics, and bounded error excerpts.
+- `run_parser_lab(path, expected_size=None, expected_md5="", max_objects=100000, max_text_samples=20)` — performs the diagnostic and returns a report.
+- `save_parser_lab_report(report, destination)` — writes JSON to a temporary sibling and atomically replaces the report destination; it refuses to overwrite the sample input.
+- `format_parser_lab_summary(report)` — produces the concise terminal view.
+
+CLI examples:
+
+```bash
+python kyouka_asset_explorer.py --validate-sample path/to/sample.unity3d
+python kyouka_asset_explorer.py --validate-sample path/to/sample.unity3d --expected-size 123456 --expected-md5 0123456789abcdef0123456789abcdef --report-json reports/sample.json
+python kyouka_asset_explorer.py --validate-sample path/to/sample.unity3d --max-objects 50000 --max-text-samples 10
+```
+
+`--expected-md5` expects the full manifest content MD5 (field 2), not the CDN pool token (field 3). Supplying the 16-character pool token is rejected as an invalid expected digest.
+
+### Stage model
+
+1. `input_read` — verify the file exists and is readable; stream byte size, MD5, and SHA-256.
+2. `manifest_integrity` — optionally compare expected byte size and full content MD5 before calling any parser.
+3. `format_dispatch` — extension selects the UnityPy diagnostic path, or explicitly reports a known/unknown unsupported format.
+4. `unitypy_load` — call the existing lazy UnityPy loader and open the file. UnityPy performs container/block processing behind its public API; this implementation does not claim separate visibility into every compressed block.
+5. `serialized_file_open` — record whether UnityPy exposes a non-empty SerializedFile inventory.
+6. `object_enumeration` — enumerate up to the configured object ceiling and record object-type counts.
+7. `object_payload_read` — read TextAsset, MonoBehaviour, and ScriptableObject payloads; count failures and mark missing game-specific TypeTrees as partial evidence.
+8. `text_decode_extraction` — decode supported UTF-8 TextAsset data and extract bounded Japanese-bearing field samples.
+
+A status of `skipped` means the stage was deliberately not applicable (for example, no TextAsset/script payload exists in an image-only bundle). A status of `partial` means some meaningful work completed but a known gap remains. Unsupported CDB is not a parser failure and must not be described as decryption failure.
+
+### Resource and report limits
+
+- Default object enumeration ceiling: 100,000. Hard ceiling: 1,000,000.
+- Default text samples in JSON: 20. Hard ceiling: 100. Full TextAsset payloads are not written to reports.
+- Individual error messages are bounded; the report keeps at most 50 error excerpts per stage while preserving total failure counts.
+- UnityPy object graph references are released after inspection; the input file remains unchanged.
+- Image objects are counted but Texture2D/Sprite pixel payloads are not decoded in this text-focused first version.
+- Normal sample identity includes exact path, file name, byte count, MD5, SHA-256, UTC inspection time, OS, Python version, application version, and UnityPy version when loaded.

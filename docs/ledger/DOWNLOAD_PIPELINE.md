@@ -1,0 +1,95 @@
+# CDN Manifest and Download Pipeline
+
+## 5. Download and manifest pipeline
+
+### Manifest types
+
+The CDN has separate manifest roots for:
+- AssetBundles (.unity3d).
+- Sound assets (.awb).
+- Movie/cutscene assets (.usm).
+
+Manifest classes:
+- **src/manifests/abstract_manifest.py** — generic manifest lifecycle and downloader binding.
+- **src/manifests/asset_manifest.py** — asset manifest wrapper.
+- **src/manifests/manifest.py** — AssetBundle entry representation.
+- **src/manifests/sound_manifest.py** — audio targets.
+- **src/manifests/movie_manifest.py** — video targets.
+
+Each target should retain its original manifest-relative path, original filename, **content MD5**, **CDN pool path token**, expected size, kind, and active TruthVersion where available. These hash-like values must not be conflated.
+
+For JP AssetBundle manifest rows in the currently inspected five/six-column format:
+- Field 2 (`content_md5` in the current `src/manifests/manifest.py`) is the full 32-hex content MD5.
+- Field 3 (`pool_token` in the current `src/manifests/manifest.py`) is the CDN pool path token used in `/pool/AssetBundles/{token[:2]}/{token}`; this is not the full content MD5.
+- The independent `esterTion/unity-texture-toolkit` updater verifies both expected byte size and field-2 MD5 after fetching via field 3.
+
+**Current implementation (merged PR #33):** `src/manifests/manifest.py` retains field 2 as `AssetBundle.content_md5` and field 3 as `AssetBundle.hash`. `AssetBundle.hash` remains the CDN pool URL token. `AbstractManifestFile.download()` passes the optional `content_md5` to `RobustDownloader`; the downloader validates exact size and a streaming MD5 before atomically replacing the destination. Normal `DownloadMode.SKIP` also hashes an existing same-size file before reusing it. `DownloadMode.SKIP_ANY` intentionally preserves its speed-first contract and accepts any existing non-empty file without validating bytes. Sound/movie targets have no `content_md5` property and retain their existing size-only behavior.
+
+**Inventory boundary:** `AssetInventory.content_hash` and the bundle-content JSON cache are still keyed by `bundle.hash`, which remains the CDN pool token. This change does not migrate the inventory schema or relabel that token as the full content MD5. A future schema change should add a separately named byte digest only if it is needed for indexed local-byte provenance.
+
+A bundle downloaded in normal Skip mode with a valid manifest MD5 can be reported as size-and-MD5 verified. A file deliberately accepted under Skip Any must not be described as integrity-verified. For research samples, keep the manifest snapshot and independently recorded file identity alongside the verification result.
+
+### Filters: do not conflate their scope
+
+| Filter | Asset manifest | Sound/movie manifest |
+| :--- | :--- | :--- |
+| Manifest Filter | Selects manifest indexes. | Selects sound/movie manifest indexes. |
+| AssetBundle Filter | Chooses .unity3d files before download. | Not applicable. |
+| File Filter | Chooses Unity objects inside downloaded bundles; does not reduce bundle network downloads. | Chooses .awb/.usm filenames before download. |
+| Except | Excludes downloadable filenames containing listed terms. | Same exclusion concept. |
+
+**src/files/file_container.py** provides literal/regex filter compilation and filename exclusion parsing.
+
+### Preset resolution
+
+**src/cli.py** owns preset definitions. **src/preset_resolver.py** validates preset patterns against the active TruthVersion and actual target entries. It returns exact manifest-name filters only where at least one matching downloadable file exists. A missing match should leave current filters unchanged and explain whether the manifest pattern or target pattern failed.
+
+Presets are discovery shortcuts, not guaranteed CDN names.
+
+### Local naming convention
+
+The actual CDN filename prefix remains part of the basename. Example:
+
+- CDN raw path: a/storydata_0000011.unity3d
+- Local category path: a/storydata/assetbundle/storydata_0000011.unity3d
+
+Keep these concepts separate:
+- original CDN filename;
+- manifest-relative CDN path;
+- local path.
+
+Do not strip the prefix from the stored basename. Older files using historical naming may remain on disk; new logic should not silently rename or delete them.
+
+### Robust downloader guarantees
+
+**src/downloader.py** provides:
+- thread-local `requests.Session` instances;
+- one explicit, bounded retry loop with exponential backoff and cancellation checks; adapter-level retries are disabled to avoid multiplying attempts;
+- exclusive per-download temporary files created with `tempfile.mkstemp()` in the destination directory, keeping final replacement on the same filesystem and preventing cross-process filename collisions;
+- cleanup of temporary files on success, retry, cancellation, permanent HTTP failure, and exceptional exit paths;
+- bounded in-flight scheduling (at most twice the configured worker count in pending futures);
+- connect/read timeouts and streaming transfer;
+- expected-size validation when manifest size is available;
+- optional streaming content-MD5 validation before atomic replacement;
+- normal Skip cache validation against expected size and expected MD5 when supplied;
+- Skip Any as an explicit integrity bypass for existing non-empty files;
+- separate treatment of transient HTTP statuses (408, 425, 429), permanent HTTP 4xx responses, network failures, integrity/truncation failures, and server-side errors;
+- atomic `os.replace()` only after a successful transfer;
+- skip, skip-any, and redownload policies.
+
+A partial transfer is never promoted to the final destination. The CDN pool token and the full manifest content MD5 remain separate values.
+
+### Persistent failed-task queue
+
+`failed_tasks.json` is a retry queue, not a report for only the most recent run.
+
+- Entries distinguish `source` (CDN/local) and `failure_stage` (download/conversion).
+- The task identity preserves kind, path/hash, stage, File Filter, literal mode, and content profile. Retry grouping must preserve those options; never silently broaden a failed filtered extraction.
+- A new unrelated run must not erase existing failures. An item is removed only when the same source/stage/scope has demonstrably succeeded or the user explicitly clears the list.
+- Enabled audio/video conversion with a missing converter, a failing process, or a successful exit that produced no non-empty output is a conversion failure. The raw source remains available.
+- Conversion disabled by the user, existing output selected by skip policy, and deliberately unsupported types are not download failures.
+- The GUI Failed tab displays source and failed stage separately. Retry Failed covers both CDN and local conversion sources.
+- Live and final GUI activity counters report failed downloads and failed conversions separately; the final warning status considers both.
+- Queue updates should be atomic and must preserve unprocessed entries when a run is cancelled.
+
+---
