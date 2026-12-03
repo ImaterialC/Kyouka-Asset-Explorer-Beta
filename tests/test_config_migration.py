@@ -4,7 +4,6 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
-from unittest.mock import patch
 from pathlib import Path
 from unittest.mock import patch
 
@@ -12,6 +11,58 @@ import src.config as config_module
 
 
 class SettingsMigrationTests(unittest.TestCase):
+    def test_non_object_config_root_falls_back_without_crashing(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "kyouka_config.json"
+            for payload in ("[]", "null", "true", '"settings"'):
+                with self.subTest(payload=payload):
+                    path.write_text(payload, encoding="utf-8")
+                    loaded = config_module.RuntimeSettings.load(path=path)
+                    self.assertEqual(loaded, config_module.RuntimeSettings())
+
+    def test_invalid_config_field_types_are_sanitized_individually(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "kyouka_config.json"
+            path.write_text(
+                json.dumps(
+                    {
+                        "output_dir": 5,
+                        "vgmstream_path": [],
+                        "usmtoolkit_path": {},
+                        "enable_convert": "false",
+                        "convert_audio": 1,
+                        "max_workers": [],
+                        "version": [],
+                        "master_db_source": [],
+                        "convert_text": False,
+                        "max_convert_workers": 3,
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            with (
+                patch("src.config.available_cpu_count", return_value=8),
+                patch.object(config_module.Config, "vgmstream_path", Path(temp_dir) / "missing-vgmstream"),
+                patch.object(config_module.Config, "usmtoolkit_path", Path(temp_dir) / "missing-usmtoolkit"),
+                patch("src.config.shutil.which", return_value=None),
+            ):
+                loaded = config_module.RuntimeSettings.load(path=path)
+                self.assertIsNone(loaded.resolve_vgmstream_path())
+                self.assertIsNone(loaded.resolve_usmtoolkit_path())
+
+            self.assertEqual(loaded.output_dir, ".")
+            self.assertEqual(loaded.vgmstream_path, "")
+            self.assertEqual(loaded.usmtoolkit_path, "")
+            self.assertFalse(loaded.enable_convert)
+            self.assertFalse(loaded.convert_audio)
+            self.assertEqual(loaded.max_workers, config_module.RuntimeSettings().max_workers)
+            self.assertIsNone(loaded.version)
+            self.assertEqual(loaded.master_db_source, "robo_ninon")
+            self.assertFalse(loaded.convert_text)
+            self.assertEqual(loaded.max_convert_workers, 3)
+            self.assertTrue(loaded.resolve_output_dir().is_absolute())
+
     def test_relative_output_path_is_anchored_to_application_root(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             app_root = Path(temp_dir)
@@ -116,6 +167,52 @@ class SettingsMigrationTests(unittest.TestCase):
                     self.assertEqual(
                         getattr(loaded, field_name), getattr(settings, field_name)
                     )
+
+    def test_invalid_saved_image_format_does_not_reset_other_settings(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "kyouka_config.json"
+            path.write_text(
+                json.dumps(
+                    {
+                        "image_format": ".png/../../../outside",
+                        "max_workers": 7,
+                        "output_dir": str(Path(temp_dir) / "chosen"),
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            loaded = config_module.RuntimeSettings.load(path=path)
+
+            self.assertEqual(loaded.image_format, ".png")
+            self.assertEqual(loaded.max_workers, 7)
+            self.assertEqual(loaded.output_dir, str(Path(temp_dir) / "chosen"))
+
+    def test_save_rejects_unsupported_image_format(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "kyouka_config.json"
+            settings = config_module.RuntimeSettings(
+                image_format=".png/../../../outside",
+                output_dir=temp_dir,
+            )
+            with self.assertRaisesRegex(ValueError, "Image format must be one of"):
+                settings.save(path=path)
+            self.assertFalse(path.exists())
+
+    def test_normalize_image_format_accepts_only_supported_extensions(self) -> None:
+        for value, expected in (
+            (".png", ".png"),
+            ("PNG", ".png"),
+            ("webp", ".webp"),
+            (".jpg", ".jpg"),
+        ):
+            with self.subTest(value=value):
+                self.assertEqual(config_module.normalize_image_format(value), expected)
+
+        for value in (".png/../../x", "../png", ".exe", ".jpeg", 7, False):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    config_module.normalize_image_format(value)
 
     def test_conversion_worker_count_is_clamped_when_loading_legacy_values(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

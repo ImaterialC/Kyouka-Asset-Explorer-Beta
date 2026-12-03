@@ -218,6 +218,29 @@ class BundleFileLazyReadTests(unittest.TestCase):
             self.assertFalse((root / "a" / "invalid_container" / "broken_texture.png").exists())
 
 
+    def test_image_format_is_allowlisted_before_bundle_output_path_creation(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            bundle_path = root / "a" / "assetbundle" / "image_bundle.unity3d"
+            bundle_path.parent.mkdir(parents=True)
+            bundle_path.write_bytes(b"bundle")
+            obj = FakeUnityObject("Texture2D", "background", path_id=505)
+            obj.container = (
+                "assets/_elementsresources/resources/a/images/background"
+            )
+            file = BundleFile(FakeParentBundle(bundle_path), obj)
+
+            for value, expected in (("WEBP", "background.webp"), (".jpg", "background.jpg")):
+                file._image_format = value
+                with self.subTest(format=value):
+                    self.assertEqual(file.name, expected)
+
+            file._image_format = ".png/../../../outside"
+            with self.assertRaisesRegex(ValueError, "Image format must be one of"):
+                _ = file.path
+            self.assertFalse((root / "outside.png").exists())
+
+
 class BundleContentIndexTests(unittest.TestCase):
     def test_content_profiles_match_only_the_requested_object_families(self) -> None:
         summary = BundleContentSummary(

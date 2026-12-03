@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — AI Engineering Ledger
 
-**Ledger revision:** 1.0.40 (PR #39/#40/#45/#41/#44/#58/#59/#60/#61/#62/#63/#64/#65/#66/#67/#68/#69/#70/#71/#72 merged; PR #73 Story truncation validation candidate; current main 1.0.39)  
+**Ledger revision:** 1.0.41 (PR #39/#40/#45/#41/#44/#58/#59/#60/#61/#62/#63/#64/#65/#66/#67/#68/#69/#70/#71/#72/#73 merged; PR #74 image-format/config validation candidate; current main 1.0.40)  
 **Repository:** ImaterialC/Kyouka-Asset-Explorer-Beta  
 **Project type:** Python desktop + CLI application  
 **Primary data target:** Japanese Princess Connect! Re:Dive  
@@ -8,7 +8,7 @@
 
 This document is the detailed engineering reference for AI agents, maintainers, researchers, and developers who want to understand, reuse, extract, clone, or independently reimplement parts of Kyouka Asset Explorer. It records architecture, data relationships, APIs, tests, evidence rules, known behavior, and historical decisions. It is intentionally more detailed than README.md. Document ownership is split: start at AI_INDEX.md; user intent lives in PROJECT_BRIEF.md; concise feature state lives in IMPLEMENTATION_STATUS.md; current research evidence lives in RESEARCH_NOTES.md; and proposed work lives in ROADMAP.md. Do not duplicate those documents here.
 
-### Current engineering snapshot (main 1.0.39 after PR #39/#40/#45/#41/#44/#58/#59/#60/#61/#62/#63/#64/#65/#66/#67/#68/#69/#70/#71/#72)
+### Current engineering snapshot (main 1.0.40 after PR #39/#40/#45/#41/#44/#58/#59/#60/#61/#62/#63/#64/#65/#66/#67/#68/#69/#70/#71/#72/#73)
 
 - Previous main application release: **1.0.13**, PR [#27](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/27), merged at `c4a0a9158a4152f59cffc445c138d66642236edb`.
 - Master DB category corpus export is implemented for Homescreen, Unit Skills, Guildhouse chirps, and Monster descriptions; see Section 10 and PR #23.
@@ -709,6 +709,7 @@ Use this index to find the relevant historical discussion. Open the smallest rel
 | [#70](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/70) | Application 1.0.37: defer Unity AssetBundle object payload reads until extraction; use peek_name/container metadata for naming and skip unreadable selected objects before creating output; merged at `68a9116` |
 | [#71](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/71) | Application 1.0.38: reject CYSP animation-count overflow, malformed varints, and truncated animation-table offsets; preserve the PR #45 per-instance base cache; merged at `bbf1d91` |
 | [#72](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/72) | Application 1.0.39: reject Windows-reserved device names, invalid path characters, ADS syntax, and trailing dot/space; validate no-container Unity filenames while preserving lazy reads; merged at `9ca4209` |
+| [#73](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/73) | Application 1.0.40: reject positive truncated Story arguments and preserve original TextAsset bytes through the .raw fallback; merged at `693b09f` |
 
 
 
@@ -1550,35 +1551,62 @@ The audit intentionally does not equate “not a direct entry point” with dead
 - PR #72 merged at 9ca4209f38c3e69857e351327f4284a9858d3613 as application 1.0.39.
 - A separate human-facing Windows GUI/CLI acceptance run with real game paths was not performed; deterministic path rules were covered on the Windows CI runner.
 
-## 45. Reject truncated positive Story argument payloads and preserve original bytes (PR #73 candidate; application 1.0.40)
+## 45. Reject truncated positive Story argument payloads and preserve original bytes (PR #73 merged in application 1.0.40)
 
 ### Confirmed parser defect
 
-- In src/story_deserializer.py::deserialize_story_raw(), the parser treated a positive argument length that extended beyond the remaining input the same as the existing non-positive terminator.
-- It broke out of the argument loop and appended the incomplete raw command. Previously parsed commands could be returned as though the Story payload were valid, allowing extraction to write an incomplete JSON document.
-- The extraction layer already has a recovery path: when Story deserialization raises, BundleFile._extract_text() preserves the original TextAsset bytes in a .raw file and reports the conversion failure. The parser's silent break prevented that recovery path from being used.
+- In `src/story_deserializer.py::deserialize_story_raw()`, a positive argument length extending beyond remaining input was treated like the existing non-positive terminator.
+- The parser could append an incomplete raw command and return previously parsed commands as a seemingly valid payload, allowing extraction to write incomplete JSON.
+- `BundleFile._extract_text()` already preserves original Story bytes in a `.raw` file when deserialization raises. The silent break prevented that recovery path from activating.
+
+### Merged correction
+
+- Preserve the existing `length <= 0` terminator behavior.
+- Raise a contextual `ValueError` when a positive declared length exceeds remaining bytes, including command ID, byte offset, declared length, and remaining bytes.
+- Route the error into the existing `.raw` preservation fallback instead of writing partial JSON.
+
+### Regression coverage and evidence boundary
+
+- Synthetic PRINT payloads with positive truncated lengths raise through both `deserialize_story_raw()` and `deserialize_story()`.
+- Complete argument followed by the existing zero-length terminator remains valid.
+- BundleFile integration verifies original bytes are written to `.raw` and no JSON is produced.
+- No real game Story binary was available for this audit. Zero-argument semantics, every command layout, speaker/TAG grouping, print concatenation, and real output correctness remain unverified.
+
+### Validation
+
+- Final PR #73 head: `b1e104b021f1776f49a4534699d84cbf3ccd2aa5`.
+- Exact-head push run `47004875783` and pull_request run `47005121299` passed compile and full unit tests on Ubuntu and Windows.
+- PR #73 merged at `693b09f769f08ca3d63f4e25997dbf96fd4da3f5` as application version **1.0.40**.
+
+## 46. Runtime configuration type safety and Unity image-format path validation (PR #74; application 1.0.41 candidate)
+
+### Confirmed defects in main
+
+- Runtime settings assumed that decoded JSON was an object. A valid JSON scalar/list root or individually malformed field values could make startup handling fragile or force the entire preference set back to defaults.
+- Tool/output path resolvers called string methods directly, so malformed non-string API/config values could raise before normal validation.
+- The CLI and persisted settings only prepended a leading dot to an image format. Unlike the GUI allowlist, those paths could accept traversal-like values such as `.png/../../../outside`.
+- `BundleFile.extention` appended the configured value directly to a Unity object name, making it the final boundary where a malformed value could become part of an output path.
 
 ### Candidate correction
 
-- Preserve the existing length <= 0 terminator behavior unchanged.
-- When a positive declared length exceeds the remaining byte count, raise ValueError with command ID, byte offset, declared length, and remaining bytes.
-- Allow the existing BundleFile Story extraction exception handler to preserve original bytes instead of producing partial JSON.
+- Add shared `normalize_image_format()` with a strict canonical allowlist of `.png`, `.webp`, and `.jpg`.
+- Apply the same helper in settings load/save, CLI configuration, GUI Settings, and the final `BundleFile.extention` boundary.
+- Reject unsupported values on save before writing the settings file. For legacy config, default only an invalid image-format field to `.png`.
+- Require a JSON object root and sanitize string, boolean, integer, and pinned-version fields independently so one bad preference does not erase unrelated valid settings.
+- Make direct output/tool path resolvers safe when API/config callers provide non-string values; treat a non-string download-mode value as the default Skip mode.
+- Keep the interactive CLI's previous valid image format when the user enters an unsupported value; list JPG alongside PNG and WebP.
 
 ### Regression coverage
 
-- A synthetic PRINT command whose positive length declares 5 bytes but supplies only 2 raises ValueError through both deserialize_story_raw() and deserialize_story().
-- A complete argument followed by the existing zero-length terminator remains valid.
-- The older six-byte synthetic truncated sample (PRINT + declared 255 bytes + no payload) now raises instead of being silently returned as an empty command list.
-- Integration test supplies malformed positive-length Story bytes through BundleFile extraction, verifies conversion raises, original bytes are saved as .raw, and no JSON file is written.
-- The standalone tests/test_story_deserializer.py covers parser-level failure and valid terminator behavior.
-
-### Evidence boundary
-
-- These fixtures prove the parser's behavior for impossible positive lengths and that the current .raw recovery path is invoked. No real game Story binary was available or tested in this audit.
-- This change does not validate every command layout, zero-argument command semantics, speaker attribution, TAG grouping, print concatenation, or correctness of Story JSON against real game output.
+- Non-object JSON roots (list, null, boolean, string) fall back without crashing.
+- Malformed string/boolean/integer/version/tool/output fields are sanitized independently while valid settings remain.
+- Legacy invalid image format falls back to PNG without resetting worker count/output folder.
+- Save rejects unsupported/traversal formats before creating the target config file.
+- PNG, WebP, JPG, and case normalization are accepted; traversal-like and non-string values are rejected.
+- BundleFile output-name/path construction rejects an unsafe image extension and accepts supported formats.
 
 ### Validation boundary
 
-- Fresh branch fix/story-parser-truncated-arguments-current-main is based on main 9ca4209f38c3e69857e351327f4284a9858d3613 (application 1.0.39).
-- Candidate version is 1.0.40. Exact-head Ubuntu and Windows push + pull_request CI must pass after source, tests, README, Ledger, handoff, and Implementation Status updates.
-- Manual validation against a representative real Story asset remains required before claiming real-game compatibility.
+- Fresh branch `fix/image-format-config-validation-current-main` is based on main `693b09f769f08ca3d63f4e25997dbf96fd4da3f5` (application 1.0.40).
+- Candidate application version is **1.0.41**. Exact-head Ubuntu and Windows push + pull_request CI must pass after the final source, tests, version, Ledger, handoff, and status commits.
+- Manual GUI and CLI image conversion with real PNG, WebP, and JPG outputs remains recommended; synthetic tests and CI do not prove external image-converter acceptance.
