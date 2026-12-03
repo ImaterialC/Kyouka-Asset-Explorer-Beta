@@ -281,8 +281,8 @@ class MetadataAssetLinkTests(unittest.TestCase):
                     "prefab_id": 100101,
                     "prefab_id_battle": 100111,
                 },
-                "active_skill_data": {"skill_id": 1001001},
-                "base_skill_data": {"skill_id": 1001001},
+                "active_skill_data": {"skill_id": 1001001, "icon_type": 1001},
+                "base_skill_data": {"skill_id": 1001001, "icon_type": 1001},
                 "skill_action_records": [
                     {"action_id": 100100101},
                     {"action_id": 100100102},
@@ -298,6 +298,99 @@ class MetadataAssetLinkTests(unittest.TestCase):
         )
         self.assertIn("Hiyori Rush", plan.entity_label)
         self.assertIn("owning Unit ID", plan.explanation)
+        icon_queries = [
+            item for item in plan.typed_queries
+            if item.role == "skill_icon_filename"
+        ]
+        self.assertEqual(len(icon_queries), 1)
+        self.assertEqual(icon_queries[0].value, "icon_skill_1001")
+        self.assertEqual(icon_queries[0].manifest_names, ("icon2_assetmanifest",))
+        self.assertIn("supporting icon asset", icon_queries[0].evidence)
+
+    def test_skill_icon_lookup_is_scoped_to_the_icon_manifest(self) -> None:
+        result = SimpleNamespace(
+            table_name="unit_skill_data → skill_data → skill_action",
+            title="Hiyori Rush",
+            values={
+                "unit_data": {"unit_id": 100101},
+                "active_skill_data": {"skill_id": 1001002, "icon_type": 1002},
+                "base_skill_data": {"skill_id": 1001001, "icon_type": 1001},
+                "skill_action_records": [],
+            },
+        )
+        plan = build_metadata_search_plan(result)
+        icon_queries = [
+            item for item in plan.typed_queries
+            if item.role == "skill_icon_filename"
+        ]
+        self.assertEqual(
+            [item.value for item in icon_queries],
+            ["icon_skill_1002", "icon_skill_1001"],
+        )
+        self.assertTrue(
+            all(item.manifest_names == ("icon2_assetmanifest",) for item in icon_queries)
+        )
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            icon_manifest = Manifest(
+                [
+                    AssetBundle(
+                        "icon_icon_skill_1001.unity3d",
+                        2048,
+                        root / "a/icon/assetbundle/icon_icon_skill_1001.unity3d",
+                        "icon-pool-1001",
+                    ),
+                    AssetBundle(
+                        "icon_icon_skill_1002.unity3d",
+                        2048,
+                        root / "a/icon/assetbundle/icon_icon_skill_1002.unity3d",
+                        "icon-pool-1002",
+                    ),
+                ],
+                root,
+            )
+            icon_manifest.name = "icon2_assetmanifest"
+            unrelated_manifest = Manifest(
+                [
+                    AssetBundle(
+                        "unit_icon_skill_1001.unity3d",
+                        2048,
+                        root / "a/unit/assetbundle/unit_icon_skill_1001.unity3d",
+                        "unrelated-pool",
+                    )
+                ],
+                root,
+            )
+            unrelated_manifest.name = "unit2_assetmanifest"
+
+            miner = Dataminer.__new__(Dataminer)
+            with (
+                patch.object(
+                    Dataminer,
+                    "get_manifests",
+                    return_value=[unrelated_manifest, icon_manifest],
+                ),
+                patch("src.dataminer.RobustDownloader") as downloader_cls,
+            ):
+                matches = miner.find_cdn_asset_queries(
+                    icon_queries,
+                    limit=20,
+                    settings=RuntimeSettings(output_dir=str(root)),
+                )
+
+            downloader_cls.return_value.close.assert_called_once()
+            self.assertEqual(
+                {item.asset_name for item in matches},
+                {"icon_icon_skill_1001.unity3d", "icon_icon_skill_1002.unity3d"},
+            )
+            self.assertEqual(
+                {item.manifest_name for item in matches},
+                {"icon2_assetmanifest"},
+            )
+            self.assertTrue(
+                all(item.match_roles == ("skill_icon_filename",) for item in matches)
+            )
 
     def test_voice_group_metadata_uses_its_actual_primary_key_columns(self) -> None:
         group = build_metadata_search_plan(
