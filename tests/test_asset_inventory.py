@@ -5,8 +5,15 @@ import tempfile
 import unittest
 from contextlib import contextmanager
 from pathlib import Path
+from unittest.mock import patch
 
-from src.asset_inventory import AssetInventory, UnityObjectRecord, UnityTextField
+from src.asset_inventory import (
+    LEGACY_MIGRATION_BATCH_SIZE,
+    AssetInventory,
+    UnityObjectRecord,
+    UnityTextField,
+    _iter_cursor_batches,
+)
 
 
 @contextmanager
@@ -340,6 +347,183 @@ class AssetInventoryTests(unittest.TestCase):
             self.assertEqual(
                 (text_row["object_name"], text_row["field_path"], text_row["source_text"]),
                 ("legacy_text", "m_Script", "古い文章"),
+            )
+            self.assertEqual(foreign_key_errors, [])
+
+    def test_v3_migration_streams_object_and_text_rows_in_bounded_batches(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "large_legacy_v3_inventory.sqlite3"
+            objects_per_bundle = 600
+            bundle_ids = (1, 2)
+            object_rows = []
+            text_rows = []
+            text_id = 1
+
+            connection = sqlite3.connect(path)
+            try:
+                connection.executescript(
+                    """
+                    CREATE TABLE bundles (
+                        bundle_id INTEGER PRIMARY KEY,
+                        truth_version INTEGER NOT NULL DEFAULT 0,
+                        manifest_name TEXT NOT NULL DEFAULT '',
+                        raw_path TEXT NOT NULL,
+                        original_name TEXT NOT NULL,
+                        content_hash TEXT NOT NULL DEFAULT '',
+                        expected_size INTEGER NOT NULL DEFAULT 0,
+                        local_path TEXT NOT NULL,
+                        indexed_at TEXT NOT NULL,
+                        text_scan_version INTEGER NOT NULL DEFAULT 1,
+                        UNIQUE (truth_version, manifest_name, raw_path, content_hash)
+                    );
+                    CREATE TABLE unity_objects (
+                        object_id INTEGER PRIMARY KEY,
+                        bundle_id INTEGER NOT NULL REFERENCES bundles(bundle_id) ON DELETE CASCADE,
+                        path_id INTEGER NOT NULL,
+                        object_type TEXT NOT NULL,
+                        object_name TEXT NOT NULL DEFAULT '',
+                        container TEXT NOT NULL DEFAULT '',
+                        name_error TEXT NOT NULL DEFAULT '',
+                        script_name TEXT NOT NULL DEFAULT '',
+                        script_namespace TEXT NOT NULL DEFAULT '',
+                        script_assembly TEXT NOT NULL DEFAULT '',
+                        UNIQUE (bundle_id, path_id, object_type)
+                    );
+                    CREATE TABLE unity_object_texts (
+                        text_id INTEGER PRIMARY KEY,
+                        object_id INTEGER NOT NULL REFERENCES unity_objects(object_id) ON DELETE CASCADE,
+                        field_path TEXT NOT NULL,
+                        source_text TEXT NOT NULL,
+                        UNIQUE (object_id, field_path, source_text)
+                    );
+                    """
+                )
+                connection.executemany(
+                    "INSERT INTO bundles VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    [
+                        (
+                            bundle_id,
+                            100,
+                            "assetmanifest",
+                            f"a/legacy_{bundle_id}.unity3d",
+                            f"legacy_{bundle_id}.unity3d",
+                            f"hash-{bundle_id}",
+                            1024,
+                            f"C:/assets/legacy_{bundle_id}.unity3d",
+                            "2026-01-01T00:00:00+00:00",
+                            1,
+                        )
+                        for bundle_id in bundle_ids
+                    ],
+                )
+                for bundle_id in bundle_ids:
+                    offset = (bundle_id - 1) * objects_per_bundle
+                    for local_index in range(objects_per_bundle):
+                        object_id = offset + local_index + 1
+                        object_rows.append(
+                            (
+                                object_id,
+                                bundle_id,
+                                local_index + 1,
+                                "TextAsset",
+                                f"legacy_text_{object_id}",
+                                f"assets/legacy_text_{object_id}",
+                                "",
+                                "",
+                                "",
+                                "",
+                            )
+                        )
+                        text_rows.extend(
+                            (
+                                (
+                                    text_id,
+                                    object_id,
+                                    f"m_Text[{field_index}]",
+                                    f"日本語 legacy row {object_id} field {field_index}",
+                                )
+                                for field_index in (0, 1)
+                            )
+                        )
+                        text_id += 2
+                connection.executemany(
+                    "INSERT INTO unity_objects VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    object_rows,
+                )
+                connection.executemany(
+                    "INSERT INTO unity_object_texts VALUES (?, ?, ?, ?)",
+                    text_rows,
+                )
+                connection.execute("PRAGMA user_version = 3")
+                connection.commit()
+            finally:
+                connection.close()
+
+            observed_batch_sizes: list[int] = []
+            real_batch_iterator = _iter_cursor_batches
+
+            def observe_batches(cursor, batch_size=LEGACY_MIGRATION_BATCH_SIZE):
+                for batch in real_batch_iterator(cursor, batch_size):
+                    observed_batch_sizes.append(len(batch))
+                    yield batch
+
+            with patch(
+                "src.asset_inventory._iter_cursor_batches",
+                side_effect=observe_batches,
+            ):
+                inventory = AssetInventory(path)
+
+            self.assertEqual(inventory.stats().object_count, 1200)
+            self.assertEqual(inventory.stats().japanese_text_count, 2400)
+            self.assertEqual(len(observed_batch_sizes), 8)
+            self.assertEqual(sum(observed_batch_sizes), 3600)
+            self.assertLessEqual(max(observed_batch_sizes), LEGACY_MIGRATION_BATCH_SIZE)
+            self.assertGreater(max(observed_batch_sizes), 1)
+
+            with _sqlite_connection(path) as migrated:
+                self.assertEqual(migrated.execute("PRAGMA user_version").fetchone()[0], 4)
+                object_groups = migrated.execute(
+                    """
+                    SELECT bundle_id,
+                           MIN(object_index) AS min_index,
+                           MAX(object_index) AS max_index,
+                           COUNT(*) AS row_count
+                    FROM unity_objects
+                    GROUP BY bundle_id
+                    ORDER BY bundle_id
+                    """
+                ).fetchall()
+                last_text = migrated.execute(
+                    """
+                    SELECT objects.bundle_id, objects.object_index,
+                           texts.field_path, texts.source_text
+                    FROM unity_object_texts AS texts
+                    JOIN unity_objects AS objects USING (object_id)
+                    WHERE objects.object_id = 1200 AND texts.field_path = 'm_Text[1]'
+                    """
+                ).fetchone()
+                foreign_key_errors = migrated.execute("PRAGMA foreign_key_check").fetchall()
+
+            self.assertEqual(
+                [
+                    (
+                        row["bundle_id"],
+                        row["min_index"],
+                        row["max_index"],
+                        row["row_count"],
+                    )
+                    for row in object_groups
+                ],
+                [(1, 0, 599, 600), (2, 0, 599, 600)],
+            )
+            self.assertEqual(
+                (
+                    last_text["bundle_id"],
+                    last_text["object_index"],
+                    last_text["field_path"],
+                    last_text["source_text"],
+                ),
+                (2, 599, "m_Text[1]", "日本語 legacy row 1200 field 1"),
             )
             self.assertEqual(foreign_key_errors, [])
 

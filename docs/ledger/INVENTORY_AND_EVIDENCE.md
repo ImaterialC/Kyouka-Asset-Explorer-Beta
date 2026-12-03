@@ -6,6 +6,8 @@
 
 Current schema version: 4. Current Unity text scanner version: 1.
 
+Legacy v1/v3 → v4 schema migration reads `unity_objects` and `unity_object_texts` through separate `fetchmany()` cursors with a maximum batch size of 512 rows. It preserves `ORDER BY bundle_id, object_id` for stable per-bundle `object_index` assignment and `ORDER BY text_id` for text identity. Both copies and the final table swap remain inside one `BEGIN IMMEDIATE` transaction; any copy error rolls back the temporary v4 tables and leaves the previous schema/data intact. Python retains one bounded batch plus the per-bundle ordinal map at a time.
+
 Logical tables:
 - **bundles** — TruthVersion, manifest name, raw CDN path, original filename, a field currently named `content_hash` (in the current AssetBundle path this receives the CDN pool token, not a verified full content MD5), expected size, local path, index timestamp, text-scan version.
 - **unity_objects** — bundle foreign key, per-bundle `object_index` identity, Unity Path ID metadata, object type/name, container path, name-read error, MonoScript class/namespace/assembly.

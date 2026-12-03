@@ -14,6 +14,21 @@ from .translation_export import build_translation_entry, contains_japanese_text
 INVENTORY_FILENAME = ".kyouka_asset_inventory.sqlite3"
 INVENTORY_SCHEMA_VERSION = 4
 UNITY_TEXT_SCAN_VERSION = 1
+LEGACY_MIGRATION_BATCH_SIZE = 512
+
+
+def _iter_cursor_batches(
+    cursor: sqlite3.Cursor,
+    batch_size: int = LEGACY_MIGRATION_BATCH_SIZE,
+) -> Iterator[list[sqlite3.Row]]:
+    """Yield bounded row batches from a legacy SQLite migration cursor."""
+    if batch_size <= 0:
+        raise ValueError("Migration batch size must be a positive integer.")
+    while True:
+        rows = cursor.fetchmany(batch_size)
+        if not rows:
+            return
+        yield rows
 
 
 @dataclass(frozen=True)
@@ -188,12 +203,9 @@ class AssetInventory:
                 # if copying legacy rows fails, leaving stale *_v4 tables that
                 # make the next startup migration fail.
                 connection.execute("BEGIN IMMEDIATE")
-                legacy_objects = connection.execute(
+                legacy_objects_cursor = connection.execute(
                     "SELECT * FROM unity_objects ORDER BY bundle_id, object_id"
-                ).fetchall()
-                legacy_texts = connection.execute(
-                    "SELECT * FROM unity_object_texts ORDER BY text_id"
-                ).fetchall()
+                )
 
                 connection.execute(
                     """
@@ -215,33 +227,37 @@ class AssetInventory:
                     """
                 )
                 next_index: dict[int, int] = {}
-                for row in legacy_objects:
-                    bundle_id = int(row["bundle_id"])
-                    object_index = next_index.get(bundle_id, 0)
-                    next_index[bundle_id] = object_index + 1
-                    connection.execute(
-                        """
-                        INSERT INTO unity_objects_v4 (
-                            object_id, bundle_id, object_index, path_id, object_type,
-                            object_name, container, name_error, script_name,
-                            script_namespace, script_assembly
-                        )
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (
-                            row["object_id"],
-                            bundle_id,
-                            object_index,
-                            row["path_id"],
-                            row["object_type"],
-                            row["object_name"],
-                            row["container"],
-                            row["name_error"],
-                            row["script_name"],
-                            row["script_namespace"],
-                            row["script_assembly"],
-                        ),
+                object_insert_sql = """
+                    INSERT INTO unity_objects_v4 (
+                        object_id, bundle_id, object_index, path_id, object_type,
+                        object_name, container, name_error, script_name,
+                        script_namespace, script_assembly
                     )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """
+                for batch in _iter_cursor_batches(legacy_objects_cursor):
+                    object_values = []
+                    for row in batch:
+                        bundle_id = int(row["bundle_id"])
+                        object_index = next_index.get(bundle_id, 0)
+                        next_index[bundle_id] = object_index + 1
+                        object_values.append(
+                            (
+                                row["object_id"],
+                                bundle_id,
+                                object_index,
+                                row["path_id"],
+                                row["object_type"],
+                                row["object_name"],
+                                row["container"],
+                                row["name_error"],
+                                row["script_name"],
+                                row["script_namespace"],
+                                row["script_assembly"],
+                            )
+                        )
+                    connection.executemany(object_insert_sql, object_values)
+                legacy_objects_cursor.close()
 
                 connection.execute(
                     """
@@ -255,21 +271,27 @@ class AssetInventory:
                     )
                     """
                 )
-                for row in legacy_texts:
-                    connection.execute(
-                        """
-                        INSERT INTO unity_object_texts_v4 (
-                            text_id, object_id, field_path, source_text
-                        )
-                        VALUES (?, ?, ?, ?)
-                        """,
+                legacy_texts_cursor = connection.execute(
+                    "SELECT * FROM unity_object_texts ORDER BY text_id"
+                )
+                text_insert_sql = """
+                    INSERT INTO unity_object_texts_v4 (
+                        text_id, object_id, field_path, source_text
+                    )
+                    VALUES (?, ?, ?, ?)
+                """
+                for batch in _iter_cursor_batches(legacy_texts_cursor):
+                    text_values = [
                         (
                             row["text_id"],
                             row["object_id"],
                             row["field_path"],
                             row["source_text"],
-                        ),
-                    )
+                        )
+                        for row in batch
+                    ]
+                    connection.executemany(text_insert_sql, text_values)
+                legacy_texts_cursor.close()
 
                 connection.execute("DROP TABLE unity_object_texts")
                 connection.execute("DROP TABLE unity_objects")
