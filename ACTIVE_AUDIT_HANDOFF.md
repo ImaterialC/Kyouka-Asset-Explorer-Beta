@@ -9,7 +9,7 @@
 - **Application version:** 1.0.64
 - **Latest merged PR:** [#106 — Separate CDN pool token, manifest MD5 and local Unity hashes](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/106)
 - **Exact-head CI:** PR workflow [47187757713](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47187757713) passed Windows and Ubuntu; each platform passed 449 unit tests. Push workflow [47187741725](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47187741725) also passed Windows and Ubuntu.
-- **Post-merge validation:** repository backup workflow [47188213771](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47188213771) passed. Python quality workflow [47188213626](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47188213626) was still in progress on Windows when this handoff was written; check its live conclusion before claiming post-merge quality CI passed.
+- **Post-merge validation:** Python quality workflow [47188213626](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47188213626) passed on Windows and Ubuntu with **449 unit tests per platform**. Repository backup workflow [47188213771](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47188213771) also passed.
 - **Canonical datamining map issue:** [#96](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues/96), open. It now includes PR #106's provenance milestone.
 - **CDB reader validation gate:** [#100](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues/100), open. It remains a read-only parser/security reproduction gate.
 - **Completed Master DB update race issue:** [#99](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues/99), closed.
