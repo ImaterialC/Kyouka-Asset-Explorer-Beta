@@ -974,9 +974,9 @@ class KyoukaAssetExplorerApp:
                 bd=0,
                 highlightthickness=0,
                 padx=0,
-                pady=(0, 8),
+                pady=0,
             )
-            body_label.pack(fill="x", anchor="w")
+            body_label.pack(fill="x", anchor="w", pady=(0, 8))
             descriptions.append(body_label)
 
         def _resize_content(event: tk.Event) -> None:
