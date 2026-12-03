@@ -620,6 +620,98 @@ class MetadataUnityLinkTests(unittest.TestCase):
             pipeline.assert_called_once()
             self.assertEqual(pipeline.call_args.kwargs["bundles"], [bundle])
 
+    def test_same_pool_token_with_conflicting_manifest_md5_stays_separate(self) -> None:
+        references = (
+            MetadataJapaneseTextReference(
+                "story_detail", "story_id=1001001", "values.title", "こんにちは。"
+            ),
+        )
+        indexed = [
+            {
+                "manifest_name": "storydata2_assetmanifest",
+                "original_name": "storydata_1001001.unity3d",
+                "raw_path": "a/storydata_1001001.unity3d",
+                "pool_token": "same-pool-token",
+                "manifest_content_md5": "a" * 32,
+                "truth_version": 777,
+                "local_path": "C:/assets/storydata_1001001.unity3d",
+                "source_text": "こんにちは。",
+                "field_path": "m_Script",
+                "path_id": 1001,
+                "object_type": "TextAsset",
+                "object_name": "storydata_1001001",
+            }
+        ]
+        candidate = MetadataAssetMatch(
+            "storydata2_assetmanifest",
+            "storydata_1001001.unity3d",
+            "asset_bundle",
+            128,
+            "a/storydata/assetbundle/storydata_1001001.unity3d",
+            "same-pool-token",
+            ("1001001",),
+            ("story_id",),
+            ("story_detail.story_id",),
+            "a/storydata_1001001.unity3d",
+            "b" * 32,
+        )
+
+        links = build_metadata_unity_link_rows(references, indexed, [candidate])
+
+        self.assertEqual(
+            {link["evidence_level"] for link in links},
+            {"exact_text_match", "identifier_candidate"},
+        )
+        self.assertNotIn(
+            "combined",
+            {link["evidence_level"] for link in links},
+            "A shared pool token cannot override contradictory manifest content digests.",
+        )
+
+    def test_same_pool_token_and_manifest_md5_can_combine(self) -> None:
+        references = (
+            MetadataJapaneseTextReference(
+                "story_detail", "story_id=1001001", "values.title", "こんにちは。"
+            ),
+        )
+        digest = "c" * 32
+        indexed = [
+            {
+                "manifest_name": "storydata2_assetmanifest",
+                "original_name": "storydata_1001001.unity3d",
+                "raw_path": "a/storydata_1001001.unity3d",
+                "pool_token": "same-pool-token",
+                "manifest_content_md5": digest,
+                "truth_version": 777,
+                "local_path": "C:/assets/storydata_1001001.unity3d",
+                "source_text": "こんにちは。",
+                "field_path": "m_Script",
+                "path_id": 1001,
+                "object_type": "TextAsset",
+                "object_name": "storydata_1001001",
+            }
+        ]
+        candidate = MetadataAssetMatch(
+            "storydata2_assetmanifest",
+            "storydata_1001001.unity3d",
+            "asset_bundle",
+            128,
+            "a/storydata/assetbundle/storydata_1001001.unity3d",
+            "same-pool-token",
+            ("1001001",),
+            ("story_id",),
+            ("story_detail.story_id",),
+            "a/storydata_1001001.unity3d",
+            digest,
+        )
+
+        links = build_metadata_unity_link_rows(references, indexed, [candidate])
+
+        self.assertEqual(len(links), 1)
+        self.assertEqual(links[0]["evidence_level"], "combined")
+        self.assertEqual(links[0]["pool_token"], "same-pool-token")
+        self.assertEqual(links[0]["manifest_content_md5"], digest)
+
     def test_keeps_exact_text_evidence_when_cdn_lookup_fails(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
