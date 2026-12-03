@@ -397,3 +397,61 @@ Qwen1 reports a successful Windows 10071800 0003.cdb download/decryption, SQLite
 The public redive_jp.db directory index now lists 112,132,096 bytes (30-Nov-2026), exactly the length Qwen reports for its decrypted SQLite output. Equal size is only a correlation: the mirror bytes have not been downloaded/hashed or compared. Qwen also reports platform-specific manifest MD5/pool-token identities; always record platform separately. 0004.cdb and its 256-byte .sig companion remain opaque. No writer or game-acceptance path is demonstrated. The full evidence table, hashes, pinned source links, licensing boundary, and required reproducibility work are recorded in [CDB 10071800 research synthesis](docs/research/CDB_10071800_RESEARCH_SYNTHESIS.md).
 
 **Evidence rule:** Qwen's binary result is researcher-reported until its exact clean-room script and dependencies are supplied and the same input SHA-256 is independently reproduced. This does not change Kyouka's implementation status: no CDB reader/writer is present in the application.
+
+## 13. Real Story bundle samples and Master DB cross-validation (2026-12-04)
+
+**Evidence label:** Exact sample-level Story content match established for three supplied raw bundles. CDN-manifest byte provenance is established for two; it is not established for the third in the pinned manifest snapshot. This is not a claim that the complete Story format or every TruthVersion is supported.
+
+### Inputs and handling
+
+- Master DB input: user-supplied `PriconneMasterDatabase_10071800.db`, 52,756,480 bytes, SHA-256 `63e814c87a842bfd940687f965fc962f0a018e867113c8a410978d039f3c288e`. Opened read-only. `PRAGMA quick_check` returned `ok`; `user_version=0` and `application_id=0`, so the file itself does not cryptographically identify TruthVersion 10071800.
+- Story inputs were materialized from the user's Library into the analysis workspace only. No game assets or extracted raw payloads were added to this repository.
+- A read-only UnityFS/SerializedFile v22 inspection script opened the UnityFS block, decompressed its LZ4 block, parsed the serialized object table and TextAsset strings, and extracted the TextAsset `m_Script` payload. The exact Story command decoding algorithm was then compared against Kyouka's `src/story_deserializer.py` (`deserialize_story_raw()` / `deserialize_command()`). Each decoded stream consumed its entire TextAsset payload. UnityPy itself was not installed in this runtime, so this is an independent sample-level parser experiment, not a full in-application UnityPy/Parser Validation Lab run.
+- The command decoder first reads the big-endian 16-bit command ID and signed 32-bit argument lengths; the argument bytes use the established high-byte complement/Base64 transformation. The initial bytes are ordinary command framing, not a separate encrypted/wrapped header.
+
+### Exact sample results
+
+| Library filename | Raw size | Raw MD5 | Raw SHA-256 | Internal TextAsset | Script payload | Non-empty commands | Commands containing Japanese |
+| :--- | ---: | --- | --- | --- | ---: | ---: | ---: |
+| `1001012(1).unity3d` | 21,354 | `12feafa5793939ebd679dc9d85968964` | `c7b14c38892f811398e4a249661cff827322ff499db819c67a2c55adc031dd3a` | `storydata_1001012` | 72,464 bytes | 2,156 | 506 |
+| `1209003.unity3d` | 24,482 | `f6513c0822d16f6c9768f24bf8d64edb` | `fe121177c8bda3f92df9fdec6e07d9c06a325b556c907ee257c65742805589ef` | `storydata_1209003` | 78,034 bytes | 2,243 | 686 |
+| `storydata_5222005.unity3d` | 17,169 | `285341cf0691e190527225975a54f44a` | `bd0bea28e191de3d98c8d85d56d0c3e017c2028e8b1a7300fa6e36c86b605569` | `storydata_5222005` | 48,746 bytes | 1,411 | 357 |
+
+- `1001012(1).unity3d` begins with TITLE `ヒヨリ 第12話` and SITUATION `ドキドキがくれるパワー`. Both exactly match `story_detail` row `story_id=1001012` in the supplied DB (`title`, `sub_title`).
+- `1209003.unity3d` begins with TITLE `イリヤ（ニューイヤー） 第3話` and SITUATION `笑う門には友来る`. Both exactly match `story_detail` row `story_id=1209003`.
+- `storydata_5222005.unity3d` begins with TITLE/SITUATION `大人ってすごい！`. The corresponding DB row is in `seven_story_data`, not `story_detail`: `story_id=5222005`, `event_id=10222`, `story_index=6`, subtitle `大人ってすごい！`, and title `ハッピーチームM.I.C！　\\n《特命》大人、“がんばる”の禁止！？ 第5話`.
+- This validates the command decoder and sample-specific DB linkage for these three records. It does not establish that every argument field is correctly classified for all command IDs, or that every Story manifest version uses identical framing.
+
+### Pinned Story manifest provenance
+
+The publicly accessible `ImaterialC/PriconneAssetExtractor` repository snapshot at commit `122eda14a390d1f7b911c2c408dd71df7ac2d64f` (2026-11-30) contains these exact rows in `manifest/storydata2_assetmanifest`:
+
+- `a/storydata_1001012.unity3d,12feafa5793939ebd679dc9d85968964,189ed01f9f9a9035,common,21354,` — exact MD5, pool token, and size match for the raw Library file named `1001012(1).unity3d`.
+- `a/storydata_1209003.unity3d,f6513c0822d16f6c9768f24bf8d64edb,391d0622e8e226ba,common,24482,` — exact MD5, pool token, and size match for `1209003.unity3d`.
+- Pinned source: [Story manifest at commit 122eda14](https://github.com/ImaterialC/PriconneAssetExtractor/blob/122eda14a390d1f7b911c2c408dd71df7ac2d64f/manifest/storydata2_assetmanifest).
+
+A second Library file named `1001012.unity3d` is 21,471 bytes with MD5 `a08c107eb1da2d1ca0a81e746be774e0`; it is not the manifest-listed 21,354-byte file. The `(1)` filename is a local duplicate suffix, not the original CDN name. This demonstrates why evidence must be keyed by the raw file's hashes/size and original manifest path, never by a local display filename alone.
+
+The pinned manifest snapshot did not contain a row for `storydata_5222005.unity3d`. Its Master DB/content relationship is observed, but exact CDN row/pool-token provenance is unresolved for that sample. Do not infer a missing row means the asset is invalid or was never distributed; it only means the pinned snapshot does not establish its manifest provenance.
+
+### UnityPy string-bridge defect and 1.0.70 candidate
+
+Inspection of upstream UnityPy source at commit `21a3b6e90986db3ffa5e9c3a5f41f0669b9dc75f` showed:
+
+- generated `TextAsset.m_Script` is typed as `str`;
+- `EndianBinaryReader.read_aligned_string()` returns `string_data.decode("utf8", "surrogateescape")`.
+
+Kyouka 1.0.69's new Story inventory path accepted only bytes/memoryview, even though the existing extraction path already converted UnityPy strings back with UTF-8/`surrogateescape`. Candidate 1.0.70 fixes both the cumulative byte-budget calculation and Story parser input conversion using the same reversible encoding. A regression test constructs a real command-shaped payload with high bytes, decodes it as UnityPy would, and verifies the original bytes, Japanese strings, placeholders, byte budget, parser status, and raw bundle remain intact.
+
+Pinned UnityPy source references:
+- [TextAsset generated type](https://github.com/K0lb3/UnityPy/blob/21a3b6e90986db3ffa5e9c3a5f41f0669b9dc75f/UnityPy/classes/generated.py)
+- [EndianBinaryReader](https://github.com/K0lb3/UnityPy/blob/21a3b6e90986db3ffa5e9c3a5f41f0669b9dc75f/UnityPy/streams/EndianBinaryReader.py)
+- [TypeTree string reader](https://github.com/K0lb3/UnityPy/blob/21a3b6e90986db3ffa5e9c3a5f41f0669b9dc75f/UnityPy/helpers/TypeTreeHelper.py)
+
+### Remaining acceptance work
+
+1. Run Kyouka's integrated inspection/Parser Validation Lab with its pinned UnityPy dependency against the exact three raw inputs in a normal UnityPy-enabled environment.
+2. Confirm per-object names, paths, Path IDs, script byte counts, and hashes are surfaced by the application itself and match this independent experiment.
+3. Compare more Story IDs and more than one TruthVersion; cover voice, choices, inserts, TAG grouping, and less common command layouts before making broad support claims.
+4. Preserve sample-level evidence only. Do not commit supplied game assets or claim a general Story editor/export feature. Story editing remains in Misora-Editor.
+
