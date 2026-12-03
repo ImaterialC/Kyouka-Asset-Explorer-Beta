@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — AI Engineering Ledger
 
-**Ledger revision:** 1.0.41 (PR #39/#40/#45/#41/#44/#58/#59/#60/#61/#62/#63/#64/#65/#66/#67/#68/#69/#70/#71/#72/#73 merged; PR #74 image-format/config validation candidate; current main 1.0.40)  
+**Ledger revision:** 1.0.42 (PR #39/#40/#45/#41/#44/#58/#59/#60/#61/#62/#63/#64/#65/#66/#67/#68/#69/#70/#71/#72/#73/#74 merged; PR #75 downloader isolation/retry candidate; current main 1.0.41)  
 **Repository:** ImaterialC/Kyouka-Asset-Explorer-Beta  
 **Project type:** Python desktop + CLI application  
 **Primary data target:** Japanese Princess Connect! Re:Dive  
@@ -8,7 +8,7 @@
 
 This document is the detailed engineering reference for AI agents, maintainers, researchers, and developers who want to understand, reuse, extract, clone, or independently reimplement parts of Kyouka Asset Explorer. It records architecture, data relationships, APIs, tests, evidence rules, known behavior, and historical decisions. It is intentionally more detailed than README.md. Document ownership is split: start at AI_INDEX.md; user intent lives in PROJECT_BRIEF.md; concise feature state lives in IMPLEMENTATION_STATUS.md; current research evidence lives in RESEARCH_NOTES.md; and proposed work lives in ROADMAP.md. Do not duplicate those documents here.
 
-### Current engineering snapshot (main 1.0.40 after PR #39/#40/#45/#41/#44/#58/#59/#60/#61/#62/#63/#64/#65/#66/#67/#68/#69/#70/#71/#72/#73)
+### Current engineering snapshot (main 1.0.41 after PR #39/#40/#45/#41/#44/#58/#59/#60/#61/#62/#63/#64/#65/#66/#67/#68/#69/#70/#71/#72/#73/#74)
 
 - Previous main application release: **1.0.13**, PR [#27](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/27), merged at `c4a0a9158a4152f59cffc445c138d66642236edb`.
 - Master DB category corpus export is implemented for Homescreen, Unit Skills, Guildhouse chirps, and Monster descriptions; see Section 10 and PR #23.
@@ -710,6 +710,7 @@ Use this index to find the relevant historical discussion. Open the smallest rel
 | [#71](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/71) | Application 1.0.38: reject CYSP animation-count overflow, malformed varints, and truncated animation-table offsets; preserve the PR #45 per-instance base cache; merged at `bbf1d91` |
 | [#72](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/72) | Application 1.0.39: reject Windows-reserved device names, invalid path characters, ADS syntax, and trailing dot/space; validate no-container Unity filenames while preserving lazy reads; merged at `9ca4209` |
 | [#73](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/73) | Application 1.0.40: reject positive truncated Story arguments and preserve original TextAsset bytes through the .raw fallback; merged at `693b09f` |
+| [#74](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/74) | Application 1.0.41: sanitize malformed runtime settings and enforce a PNG/WebP/JPG allowlist across settings, CLI, GUI, and BundleFile output naming; merged at e437736 |
 
 
 
@@ -1578,35 +1579,62 @@ The audit intentionally does not equate “not a direct entry point” with dead
 - Exact-head push run `47004875783` and pull_request run `47005121299` passed compile and full unit tests on Ubuntu and Windows.
 - PR #73 merged at `693b09f769f08ca3d63f4e25997dbf96fd4da3f5` as application version **1.0.40**.
 
-## 46. Runtime configuration type safety and Unity image-format path validation (PR #74; application 1.0.41 candidate)
+## 46. Runtime configuration type safety and Unity image-format path validation (PR #74 merged in application 1.0.41)
 
-### Confirmed defects in main
+### Confirmed defects
 
-- Runtime settings assumed that decoded JSON was an object. A valid JSON scalar/list root or individually malformed field values could make startup handling fragile or force the entire preference set back to defaults.
-- Tool/output path resolvers called string methods directly, so malformed non-string API/config values could raise before normal validation.
-- The CLI and persisted settings only prepended a leading dot to an image format. Unlike the GUI allowlist, those paths could accept traversal-like values such as `.png/../../../outside`.
-- `BundleFile.extention` appended the configured value directly to a Unity object name, making it the final boundary where a malformed value could become part of an output path.
+- Runtime settings assumed decoded JSON was an object and mostly trusted field types. Malformed roots/values could crash downstream settings/path handling or reset unrelated preferences.
+- Tool/output path resolvers called string methods directly, so non-string API/config values could raise.
+- CLI and persisted settings only prepended a leading dot to image formats. Traversal-like values could survive non-GUI paths.
+- BundleFile.extention appended the configured suffix directly to the object name and was the final output-name boundary.
 
-### Candidate correction
+### Merged correction
 
-- Add shared `normalize_image_format()` with a strict canonical allowlist of `.png`, `.webp`, and `.jpg`.
-- Apply the same helper in settings load/save, CLI configuration, GUI Settings, and the final `BundleFile.extention` boundary.
-- Reject unsupported values on save before writing the settings file. For legacy config, default only an invalid image-format field to `.png`.
-- Require a JSON object root and sanitize string, boolean, integer, and pinned-version fields independently so one bad preference does not erase unrelated valid settings.
-- Make direct output/tool path resolvers safe when API/config callers provide non-string values; treat a non-string download-mode value as the default Skip mode.
-- Keep the interactive CLI's previous valid image format when the user enters an unsupported value; list JPG alongside PNG and WebP.
+- Add shared normalize_image_format() with strict canonical allowlist .png, .webp, and .jpg.
+- Reuse it in settings load/save, CLI, GUI Settings, and final BundleFile extension handling.
+- Sanitize JSON root and string/boolean/integer/version fields independently. Preserve unrelated valid preferences if one field is malformed.
+- Reject unsupported image formats before saving. For legacy config, default only invalid image_format to PNG.
+- Guard output/tool resolvers against non-string values and invalid download-mode types.
+- Keep the previous valid CLI image format when an unsupported value is entered.
 
 ### Regression coverage
 
-- Non-object JSON roots (list, null, boolean, string) fall back without crashing.
-- Malformed string/boolean/integer/version/tool/output fields are sanitized independently while valid settings remain.
-- Legacy invalid image format falls back to PNG without resetting worker count/output folder.
-- Save rejects unsupported/traversal formats before creating the target config file.
-- PNG, WebP, JPG, and case normalization are accepted; traversal-like and non-string values are rejected.
-- BundleFile output-name/path construction rejects an unsafe image extension and accepts supported formats.
+- Non-object JSON roots, malformed field types, invalid legacy image format, save rejection, and supported/unsupported suffixes.
+- BundleFile rejects unsafe image suffixes at the final output-path boundary.
+- The CLI prompt now lists PNG, WebP, and JPG.
+
+### Validation and limits
+
+- Final PR #74 head 02bd1826f1516e43e18f67b4f144bad5c7fbe95c.
+- Exact-head push run 47012121585 and pull_request run 47012166432 passed compile and full unit tests on Ubuntu and Windows.
+- PR #74 merged at e4377366c460db96b152eafef42e6933f7f9417e as application version 1.0.41.
+- Synthetic tests and CI do not replace manual GUI/CLI conversion acceptance with real PNG, WebP, and JPG assets.
+
+## 47. Cross-process download temporary-file isolation and HTTP retry classification (PR #75; application 1.0.42 candidate)
+
+### Confirmed defects in main
+
+- Downloader temporary-file names were based on destination.name + threading.get_ident(). Thread identifiers are not globally unique across processes; independent app processes targeting the same destination could open, truncate, replace, or unlink the same .part file.
+- Retry logic caught every exception and retried it. Permanent HTTP client errors such as 400, 401, 403, 404, 405, 410, and 413 therefore incurred repeated requests and backoff despite the request being invalid or forbidden.
+
+### Candidate correction
+
+- Create a short per-download temporary file in the destination directory using tempfile.mkstemp(), whose exclusive creation avoids name collisions across threads/processes.
+- Keep the temporary file on the same filesystem as the destination so os.replace() remains atomic.
+- Clean up the temporary file on success, retry, cancellation, permanent HTTP failure, and BaseException cleanup.
+- Classify HTTP 4xx: only 408, 425, and 429 are retryable; other 4xx responses fail immediately. Network errors, integrity/truncation failures, and server-side HTTP errors retain bounded exponential retry behavior.
+- Keep expected-size and content-MD5 validation before replacing the destination.
+
+### Regression coverage
+
+- Two temporary files for the same destination are distinct and exclusively created.
+- A permanent HTTP 404 is attempted once even when max_retries is greater than zero.
+- HTTP 429 is retried and can succeed on a later attempt.
+- Retry classification explicitly keeps 408/425/429 retryable and rejects representative permanent 4xx statuses.
+- Existing thread-local Session, expected-size, content-MD5, cache integrity, and cancellation tests remain.
 
 ### Validation boundary
 
-- Fresh branch `fix/image-format-config-validation-current-main` is based on main `693b09f769f08ca3d63f4e25997dbf96fd4da3f5` (application 1.0.40).
-- Candidate application version is **1.0.41**. Exact-head Ubuntu and Windows push + pull_request CI must pass after the final source, tests, version, Ledger, handoff, and status commits.
-- Manual GUI and CLI image conversion with real PNG, WebP, and JPG outputs remains recommended; synthetic tests and CI do not prove external image-converter acceptance.
+- Fresh branch fix/downloader-temp-isolation-retry-policy is based on main e4377366c460db96b152eafef42e6933f7f9417e (application 1.0.41).
+- Candidate application version is 1.0.42. Exact-head Ubuntu and Windows push + pull_request workflows must pass after all source, test, version, Ledger, handoff, and status commits.
+- This does not add an absolute cap for responses with no trusted positive declared size; measure legitimate AssetBundle/Master DB sizes before choosing such a policy.
