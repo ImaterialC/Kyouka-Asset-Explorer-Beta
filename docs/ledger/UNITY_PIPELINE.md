@@ -6,6 +6,8 @@
 
 **src/asset_bundle.py** uses UnityPy.load on a local bundle. `inspect_bundle_details` collects supported serialized object metadata and content summaries. Supported categories include TextAsset, Texture2D, Sprite, MonoBehaviour, and ScriptableObject. The inventory stores metadata and Japanese text fields, not raw object payloads.
 
+Ordinary extraction (`AssetBundle._read`) and metadata inspection reject bundles above 100,000 serialized objects before building an unbounded wrapper/record list. Metadata inspection also caps 100,000 Japanese fields, 64 MiB of raw TextAsset payloads, and 64 MiB of extracted Japanese UTF-8 text per bundle. Content/inventory inspection is limited to two concurrent workers; each result is indexed immediately and released. Over-budget scans fail visibly without persisting partial results. These are application-layer limits; UnityPy's initial bundle load and individual TypeTree materialization remain outside a hard process-RSS ceiling.
+
 Bundle profiles are implemented in **src/bundle_content_index.py**. Current source defines selectable profiles for all supported content, text/story, storydata, text assets, image assets, and Spine-related content. Consult `BundleContentProfile.choices()` and `label()` for exact current labels. Unknown/unreadable bundles must be handled conservatively; do not classify an unreadable script as empty or as confirmed text-free.
 
 ### Unity TypeTree and TextAsset parsing

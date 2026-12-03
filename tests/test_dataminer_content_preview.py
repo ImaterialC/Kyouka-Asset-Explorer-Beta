@@ -422,12 +422,13 @@ class DataminerContentPreviewTests(unittest.TestCase):
             self.assertEqual(preview.content_filtered_bundles, 0)
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 class BundleInspectionWorkerPolicyTests(unittest.TestCase):
     def test_bundle_inspection_worker_count_has_independent_safety_cap(self) -> None:
-        from src.dataminer import MAX_BUNDLE_INSPECTION_WORKERS, _bundle_inspection_worker_count
+        from src.dataminer import (
+            MAX_BUNDLE_INSPECTION_WORKERS,
+            _bundle_inspection_worker_count,
+        )
 
         with patch("src.dataminer._conversion_worker_count", return_value=12):
             self.assertEqual(
@@ -438,3 +439,6 @@ class BundleInspectionWorkerPolicyTests(unittest.TestCase):
         with patch("src.dataminer._conversion_worker_count", return_value=1):
             self.assertEqual(_bundle_inspection_worker_count(object(), task_count=100), 1)
 
+
+if __name__ == "__main__":
+    unittest.main()
