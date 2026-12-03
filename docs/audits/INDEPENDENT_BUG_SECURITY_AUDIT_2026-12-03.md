@@ -167,42 +167,31 @@ Avoid constructing glob patterns from raw filenames, or escape the basename with
 
 ### KSA-04 — S2: Cancellation does not interrupt an already-running converter subprocess
 
-**Evidence classification:** VERIFIED BY SOURCE  
-**Confidence:** High that active subprocesses are not interrupted by the cancellation event; application shutdown timing was not dynamically measured.
+**Evidence classification:** VERIFIED BY SOURCE AND REGRESSION TESTS  
+**Original observation:** an active subprocess was not connected to the cancellation event; shutdown did not wait for the worker to drain.
 
-**Exact source locations**
+**Affected path and original cause**
 
-- [src/dataminer.py:337–406](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/blob/20359c6f6011480fbd0b380a764c10cd72c5f7b5/src/dataminer.py#L337-L406)
-- [src/files/sound_file.py:120–137](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/blob/20359c6f6011480fbd0b380a764c10cd72c5f7b5/src/files/sound_file.py#L120-L137)
-- [src/files/movie_file.py:90–127](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/blob/20359c6f6011480fbd0b380a764c10cd72c5f7b5/src/files/movie_file.py#L90-L127)
-- [src/gui.py:7899–7908](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/blob/20359c6f6011480fbd0b380a764c10cd72c5f7b5/src/gui.py#L7899-L7908)
+The original `_iter_worker_results()` only cancelled queued futures. Running process-pool tasks continued, and the audio/video converters used synchronous `subprocess.run()` without receiving the cancellation event. The GUI close handler destroyed the root immediately after setting the event.
 
-**Affected function and execution path**
+**Status update — implemented in PR #92 (candidate 1.0.57)**
 
-_iter_worker_results() checks the cancellation event between submissions and calls future.cancel() on pending futures. A future that is already running cannot be cancelled by that call; the loop continues waiting for pending work to complete, and the ProcessPoolExecutor context manager waits for its workers. Audio/video conversion calls subprocess.run() synchronously with a timeout but does not receive the cancellation event. The GUI close handler sets the event and immediately destroys the root window; it does not join the worker thread or terminate the active converter process.
+- `_iter_worker_results()` now creates a spawn-context shared event and sets it as soon as the parent cancellation event is observed. Single-worker execution passes the thread event directly; spawned conversion workers receive the shared event through the pool initializer.
+- `_convert_target_worker()` forwards that event to `SoundFile.convert()` and `MovieFile.convert()`.
+- `run_external_process()` polls cancellation while draining captured stdout/stderr. POSIX converters run in a new process group and receive SIGTERM followed by SIGKILL after a 1.5-second grace period. Windows uses `taskkill /T /F` to stop the converter process tree, with a direct-process kill fallback. The configured converter timeout remains in effect and still raises `subprocess.TimeoutExpired`.
+- Audio and video converters write into a unique staging directory on the destination filesystem. Partial outputs are discarded on cancel/failure; final WAV/MP4 files are promoted only after successful completion and validation. This also preserves an existing MP4 if an overwrite conversion is cancelled.
+- GUI Close now requests cancellation but keeps the window alive until the worker reports completion and cleanup is finished.
 
-**Trigger / reproduction**
+**Regression coverage added**
 
-1. Start a local or CDN conversion with a converter executable that sleeps for longer than a few seconds before writing output.
-2. While that converter is running, request Cancel or choose the GUI close option that says to stop the task and exit.
-3. The cancellation event is set, but the already-running worker's synchronous subprocess.run() continues until the tool exits or its configured timeout is reached.
+- A real sleeping Python child process is cancelled after it writes a start marker; the test asserts the active process stops well before its 60-second timeout.
+- A spawned process-pool integration test waits until two child converter processes are demonstrably running, sets the parent cancellation event, and verifies both worker results report cancellation and the pool drains within the test bound.
+- Audio/video staging tests simulate partial output followed by cancellation and assert the partial files/directories are removed, raw source files remain intact, and a pre-existing MP4 remains byte-for-byte unchanged.
+- GUI lifecycle tests verify that Close can be declined and that accepting Close keeps Tk alive until the worker is idle.
 
-**Expected vs actual**
+**Remaining acceptance boundary**
 
-- Expected: cancellation should stop or explicitly drain active work under a documented bounded policy, and the UI should communicate whether a converter is still running.
-- Actual: the cancellation event prevents further scheduling but cannot terminate an active converter. The converter may continue up to converter_timeout (default 180 seconds) and may still write output after the user has requested cancellation. The GUI window is destroyed without waiting for or reporting that process.
-
-**Impact and likelihood**
-
-Users can experience a long delay or apparent hang after asking the application to stop, and can observe output files being created after the GUI window has closed. The impact is most visible with slow or stuck third-party tools. This is a cancellation/lifecycle defect, not evidence that the converter can execute arbitrary commands: it is an explicitly configured external executable invoked without a shell.
-
-**Existing coverage / gap**
-
-The GUI tests verify activity/control queue ordering and callback failures. Conversion tests verify process-pool spawning and parallel conversion. There is no regression test that cancels while an external converter is already running, asserts child-process termination or bounded drain behavior, or verifies close-window lifecycle.
-
-**Suggested remediation**
-
-Track active subprocess/process handles and define a cancellation contract. On cancel, stop submitting new work, terminate active converter processes (with a short graceful-termination window and forced kill fallback), wait for process cleanup, and only then declare the task stopped. If the intended policy is to let active conversions finish, keep the window alive and show that the active operation is draining instead of destroying it immediately. Add a deterministic sleeping-converter test on Windows and Ubuntu.
+The regression suite uses a real sleeping Python child process to verify process termination and simulated vgmstream/UsmToolkit output to verify staging behavior. A manual Windows smoke test with the actual bundled vgmstream and UsmToolkit binaries remains recommended; process trees spawned internally by those vendor binaries are not otherwise independently profiled. The exact-head Windows and Ubuntu CI runs are the required merge gate for PR #92.
 
 ---
 

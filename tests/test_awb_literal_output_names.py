@@ -26,15 +26,16 @@ class SoundFileLiteralNameTests(unittest.TestCase):
             settings, tool = self._settings_and_tool(root)
             sound = SoundFile.from_local(raw)
 
-            def fake_vgmstream(*_args, **_kwargs):
-                (root / "voice[1];1.wav").write_bytes(b"track-one")
-                (root / "voice[1];2.wav").write_bytes(b"track-two")
-                (root / "voice[1];3.wav").write_bytes(b"track-three")
+            def fake_vgmstream(cmd, **_kwargs):
+                staging_dir = Path(cmd[-1]).parent
+                (staging_dir / "voice[1];1.wav").write_bytes(b"track-one")
+                (staging_dir / "voice[1];2.wav").write_bytes(b"track-two")
+                (staging_dir / "voice[1];3.wav").write_bytes(b"track-three")
                 return SimpleNamespace(returncode=0, stdout="", stderr="")
 
             with (
                 patch.object(settings, "resolve_vgmstream_path", return_value=tool),
-                patch("src.files.sound_file.subprocess.run", side_effect=fake_vgmstream),
+                patch("src.files.sound_file.run_external_process", side_effect=fake_vgmstream),
             ):
                 result = sound.convert(settings=settings)
 
@@ -59,7 +60,7 @@ class SoundFileLiteralNameTests(unittest.TestCase):
 
             with (
                 patch.object(settings, "resolve_vgmstream_path", return_value=tool),
-                patch("src.files.sound_file.subprocess.run") as run,
+                patch("src.files.sound_file.run_external_process") as run,
             ):
                 result = sound.convert(settings=settings)
 

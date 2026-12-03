@@ -2,14 +2,16 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 from ..abc import AbstractManifestFile
 from ..config import AssetType, Config, RuntimeSettings
 from ..downloader import RobustDownloader
 from ..protocols import Extractable
 from ..path_safety import resolve_output_path
+from ..process_control import ExternalProcessCancelledError, run_external_process
 
 
 def _subprocess_creationflags() -> int:
@@ -57,6 +59,7 @@ class MovieFile(AbstractManifestFile, Extractable):
         overwrite: bool | None = None,
         settings: RuntimeSettings | None = None,
         on_log: Callable[[str, str], None] | None = None,
+        cancel_event: Any | None = None,
     ) -> str:
         """Convert downloaded .usm video into .mp4 using UsmToolkit (opt-in)."""
         if settings is not None and not settings.should_convert_video:
@@ -104,41 +107,58 @@ class MovieFile(AbstractManifestFile, Extractable):
             raise RuntimeError(msg)
 
         timeout = settings.converter_timeout if settings is not None else 180
-        cmd = [
-            str(usmtoolkit),
-            "convert",
-            "-c",
-            str(self.path.resolve()),
-            "-o",
-            str(extract_dir.resolve()),
-        ]
-        proc = subprocess.run(
-            cmd,
-            cwd=str(usmtoolkit.parent),
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
-            creationflags=_subprocess_creationflags(),
-        )
-        if proc.returncode != 0:
-            err = (proc.stderr or proc.stdout or "").strip()
-            raise RuntimeError(
-                f"UsmToolkit failed (code {proc.returncode}) for {self.name}: {err}"
+        with tempfile.TemporaryDirectory(
+            prefix=f".{self.path.stem}.convert-",
+            dir=extract_dir,
+        ) as staging_name:
+            staging_dir = Path(staging_name)
+            cmd = [
+                str(usmtoolkit),
+                "convert",
+                "-c",
+                str(self.path.resolve()),
+                "-o",
+                str(staging_dir.resolve()),
+            ]
+            proc = run_external_process(
+                cmd,
+                cwd=str(usmtoolkit.parent),
+                timeout=timeout,
+                cancel_event=cancel_event,
+                creationflags=_subprocess_creationflags(),
             )
-        if not extract_path.is_file() or extract_path.stat().st_size <= 0:
-            raise RuntimeError(
-                f"UsmToolkit returned success but did not produce a non-empty MP4 for {self.name}."
+            if proc.returncode != 0:
+                err = (proc.stderr or proc.stdout or "").strip()
+                raise RuntimeError(
+                    f"UsmToolkit failed (code {proc.returncode}) for {self.name}: {err}"
+                )
+
+            staged_output = staging_dir / extract_path.name
+            if not staged_output.is_file() or staged_output.stat().st_size <= 0:
+                if should_overwrite and previous_output_signature is not None:
+                    raise RuntimeError(
+                        f"UsmToolkit returned success but did not refresh the existing MP4 for {self.name}."
+                    )
+                raise RuntimeError(
+                    f"UsmToolkit returned success but did not produce a non-empty MP4 for {self.name}."
+                )
+            output_stat = staged_output.stat()
+            current_output_signature = (
+                output_stat.st_size,
+                output_stat.st_mtime_ns,
             )
-        output_stat = extract_path.stat()
-        current_output_signature = (
-            output_stat.st_size,
-            output_stat.st_mtime_ns,
-        )
-        if should_overwrite and previous_output_signature == current_output_signature:
-            raise RuntimeError(
-                f"UsmToolkit returned success but did not refresh the existing MP4 for {self.name}."
-            )
+            if should_overwrite and previous_output_signature == current_output_signature:
+                raise RuntimeError(
+                    f"UsmToolkit returned success but did not refresh the existing MP4 for {self.name}."
+                )
+
+            if cancel_event is not None and cancel_event.is_set():
+                raise ExternalProcessCancelledError(
+                    "Video conversion cancelled before the MP4 output was installed."
+                )
+
+            # Install only after conversion succeeds. Existing output survives cancel.
+            staged_output.replace(extract_path)
 
         msg = f"EX {self.name} -> {extract_path.absolute()}"
         if on_log:

@@ -2,14 +2,16 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 from ..abc import AbstractManifestFile
 from ..config import AssetType, Config, RuntimeSettings
 from ..downloader import RobustDownloader
 from ..protocols import Extractable
 from ..path_safety import resolve_output_path
+from ..process_control import ExternalProcessCancelledError, run_external_process
 
 
 def _subprocess_creationflags() -> int:
@@ -57,6 +59,7 @@ class SoundFile(AbstractManifestFile, Extractable):
         overwrite: bool | None = None,
         settings: RuntimeSettings | None = None,
         on_log: Callable[[str, str], None] | None = None,
+        cancel_event: Any | None = None,
     ) -> str:
         """Convert downloaded .awb audio into .wav using vgmstream-cli."""
         if settings is not None and not settings.should_convert_audio:
@@ -94,14 +97,14 @@ class SoundFile(AbstractManifestFile, Extractable):
         extract_path = extract_dir / (self.path.stem + ".wav")
         extract_path_2 = extract_dir / (self.path.stem + "_1.wav")
 
-        def _candidate_wave_outputs() -> set[Path]:
+        def _candidate_wave_outputs(directory: Path) -> set[Path]:
             # Do not interpolate the AWB stem into Path.glob(): valid filename
             # characters such as '[' and ']' have wildcard meaning in patterns.
             semicolon_prefix = f"{self.path.stem};"
             indexed_prefix = f"{self.path.stem}_"
             outputs = {
                 candidate
-                for candidate in extract_dir.iterdir()
+                for candidate in directory.iterdir()
                 if (
                     candidate.name.startswith(semicolon_prefix)
                     and candidate.name.endswith(".wav")
@@ -114,19 +117,24 @@ class SoundFile(AbstractManifestFile, Extractable):
                 )
             }
             outputs.update(
-                path for path in (extract_path, extract_path_2) if path.exists()
+                path
+                for path in (
+                    directory / (self.path.stem + ".wav"),
+                    directory / (self.path.stem + "_1.wav"),
+                )
+                if path.exists()
             )
             return outputs
 
         # Any existing subsong output means this AWB has already produced at
         # least one track. Skip the whole conversion unless overwrite is explicit;
         # checking only the first two names can overwrite a later partial track.
-        if not should_overwrite and _candidate_wave_outputs():
+        if not should_overwrite and _candidate_wave_outputs(extract_dir):
             return "skipped"
 
         previous_output_signatures: dict[Path, tuple[int, int]] = {}
         if should_overwrite:
-            for output in _candidate_wave_outputs():
+            for output in _candidate_wave_outputs(extract_dir):
                 if output.is_file():
                     stat = output.stat()
                     previous_output_signatures[output.resolve()] = (
@@ -135,90 +143,103 @@ class SoundFile(AbstractManifestFile, Extractable):
                     )
 
         timeout = settings.converter_timeout if settings is not None else 180
-        output_pattern = str(extract_dir.resolve() / "?n_?s.wav")
-        cmd = [str(vgmstream), "-S", "0", str(self.path.resolve()), "-o", output_pattern]
+        with tempfile.TemporaryDirectory(
+            prefix=f".{self.path.stem}.convert-",
+            dir=extract_dir,
+        ) as staging_name:
+            staging_dir = Path(staging_name)
+            output_pattern = str(staging_dir.resolve() / "?n_?s.wav")
+            cmd = [
+                str(vgmstream),
+                "-S",
+                "0",
+                str(self.path.resolve()),
+                "-o",
+                output_pattern,
+            ]
 
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
-            creationflags=_subprocess_creationflags(),
-        )
-        if proc.returncode != 0:
-            err = (proc.stderr or proc.stdout or "").strip()
-            raise RuntimeError(
-                f"vgmstream failed (code {proc.returncode}) for {self.name}: {err}"
+            proc = run_external_process(
+                cmd,
+                timeout=timeout,
+                cancel_event=cancel_event,
+                creationflags=_subprocess_creationflags(),
             )
-
-        matched_files = sorted(
-            file
-            for file in _candidate_wave_outputs()
-            if file.is_file()
-        )
-        matched_files = [
-            file for file in matched_files
-            if file.is_file() and file.stat().st_size > 0
-        ]
-        if not matched_files:
-            raise RuntimeError(
-                f"vgmstream returned success but did not produce a non-empty WAV for {self.name}."
-            )
-        if should_overwrite:
-            refreshed_files = []
-            for file in matched_files:
-                stat = file.stat()
-                signature = (stat.st_size, stat.st_mtime_ns)
-                if previous_output_signatures.get(file.resolve()) != signature:
-                    refreshed_files.append(file)
-            if not refreshed_files:
+            if proc.returncode != 0:
+                err = (proc.stderr or proc.stdout or "").strip()
                 raise RuntimeError(
-                    f"vgmstream returned success but did not refresh any existing WAV output for {self.name}."
+                    f"vgmstream failed (code {proc.returncode}) for {self.name}: {err}"
                 )
-            matched_files = refreshed_files
 
-        planned_outputs: list[tuple[Path, Path]] = []
-        target_sources: dict[str, Path] = {}
-        for file in matched_files:
-            base_stem, separator, subsong_text = file.stem.rpartition(";")
-            rename = file.stem
-            if separator and base_stem and subsong_text.isascii() and subsong_text.isdecimal():
-                try:
-                    subsong_index = int(subsong_text)
-                except ValueError:
-                    subsong_index = 0
-                if subsong_index >= 1:
-                    # vgmstream numbers subsongs from 1: track 1 keeps the
-                    # unsuffixed name; tracks 2+ map to _1, _2, ... .
-                    rename = (
-                        base_stem
-                        if subsong_index == 1
-                        else f"{base_stem}_{subsong_index - 1}"
+            matched_files = sorted(
+                file
+                for file in _candidate_wave_outputs(staging_dir)
+                if file.is_file() and file.stat().st_size > 0
+            )
+            if not matched_files:
+                if should_overwrite and previous_output_signatures:
+                    raise RuntimeError(
+                        f"vgmstream returned success but did not refresh any existing WAV output for {self.name}."
                     )
-            target = file.with_stem(rename).resolve()
-            source = file.resolve()
-            target_key = target.as_posix().casefold()
-            previous_source = target_sources.get(target_key)
-            if previous_source is not None and previous_source != source:
                 raise RuntimeError(
-                    f"vgmstream produced multiple WAV files that map to "
-                    f"'{target.name}' for {self.name}; refusing to overwrite an AWB subsong."
+                    f"vgmstream returned success but did not produce a non-empty WAV for {self.name}."
                 )
-            target_sources[target_key] = source
-            planned_outputs.append((file, target))
 
-        # Validate all destinations before moving any file so a collision cannot
-        # leave a partially renamed/overwritten set of subsongs.
-        for source, target in planned_outputs:
-            output_file = source
-            if source.resolve() != target:
+            planned_outputs: list[tuple[Path, Path]] = []
+            target_sources: dict[str, Path] = {}
+            for file in matched_files:
+                base_stem, separator, subsong_text = file.stem.rpartition(";")
+                rename = file.stem
+                if separator and base_stem and subsong_text.isascii() and subsong_text.isdecimal():
+                    try:
+                        subsong_index = int(subsong_text)
+                    except ValueError:
+                        subsong_index = 0
+                    if subsong_index >= 1:
+                        # vgmstream numbers subsongs from 1: track 1 keeps the
+                        # unsuffixed name; tracks 2+ map to _1, _2, ... .
+                        rename = (
+                            base_stem
+                            if subsong_index == 1
+                            else f"{base_stem}_{subsong_index - 1}"
+                        )
+                target = (extract_dir / f"{rename}.wav").resolve()
+                source = file.resolve()
+                target_key = target.as_posix().casefold()
+                previous_source = target_sources.get(target_key)
+                if previous_source is not None and previous_source != source:
+                    raise RuntimeError(
+                        f"vgmstream produced multiple WAV files that map to "
+                        f"'{target.name}' for {self.name}; refusing to overwrite an AWB subsong."
+                    )
+                target_sources[target_key] = source
+                planned_outputs.append((file, target))
+
+            if should_overwrite and previous_output_signatures:
+                refreshed_outputs = [
+                    (source, target)
+                    for source, target in planned_outputs
+                    if previous_output_signatures.get(target.resolve())
+                    != (source.stat().st_size, source.stat().st_mtime_ns)
+                ]
+                if not refreshed_outputs:
+                    raise RuntimeError(
+                        f"vgmstream returned success but did not refresh any existing WAV output for {self.name}."
+                    )
+                planned_outputs = refreshed_outputs
+
+            if cancel_event is not None and cancel_event.is_set():
+                raise ExternalProcessCancelledError(
+                    "Audio conversion cancelled before WAV outputs were installed."
+                )
+
+            # Keep partial subsongs private until the full output set is validated.
+            for source, target in planned_outputs:
                 output_file = source.replace(target)
-            msg = f"EX {self.name} -> {output_file.absolute()}"
-            if on_log:
-                on_log("success", msg)
-            else:
-                print(msg)
+                msg = f"EX {self.name} -> {output_file.absolute()}"
+                if on_log:
+                    on_log("success", msg)
+                else:
+                    print(msg)
         return "converted"
 
     def extract(

@@ -7925,13 +7925,37 @@ class KyoukaAssetExplorerApp:
 
     def _on_close(self) -> None:
         if self._busy:
+            if getattr(self, "_close_when_idle", False):
+                return
             if not messagebox.askyesno(
                 "Task Still Running",
                 "A download or conversion is still running. Stop the task and exit?",
             ):
                 return
-            self._cancel_event.set()
+            # Keep Tk alive while the worker observes cancellation, terminates
+            # any converter process tree, and flushes its final queue state.
+            self._close_when_idle = True
+            self._request_cancel()
+            self._wait_for_cancelled_task_before_close()
+            return
         self.root.destroy()
+
+    def _wait_for_cancelled_task_before_close(self) -> None:
+        """Destroy the window only after the cancelled background task has drained."""
+        try:
+            if not self.root.winfo_exists():
+                return
+        except tk.TclError:
+            return
+
+        if not self._busy:
+            self.root.destroy()
+            return
+
+        try:
+            self.root.after(100, self._wait_for_cancelled_task_before_close)
+        except tk.TclError:
+            return
 
 
 SPLASH_STARTUP_TIMEOUT_SECONDS = 12.0
