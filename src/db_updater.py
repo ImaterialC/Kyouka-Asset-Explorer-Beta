@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import hashlib
 import ipaddress
 import json
@@ -8,8 +9,10 @@ import re
 import shutil
 import socket
 import sqlite3
+import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from http.client import HTTPSConnection
 from pathlib import Path
@@ -269,6 +272,105 @@ def _raise_if_cancelled(cancel_event: threading.Event | None) -> None:
         raise DatabaseUpdateCancelledError("Master DB update cancelled.")
 
 
+_DATABASE_UPDATE_LOCAL_LOCKS: dict[str, threading.RLock] = {}
+_DATABASE_UPDATE_LOCAL_LOCKS_GUARD = threading.Lock()
+
+
+@contextmanager
+def _database_update_lock(
+    db_path: Path,
+    cancel_event: threading.Event | None = None,
+):
+    """Serialize one database's adoption/download/activation across threads and processes."""
+    lock_path = db_path.with_name(db_path.name + ".update.lock")
+    key = os.path.normcase(str(lock_path.resolve()))
+    with _DATABASE_UPDATE_LOCAL_LOCKS_GUARD:
+        local_lock = _DATABASE_UPDATE_LOCAL_LOCKS.setdefault(key, threading.RLock())
+
+    while not local_lock.acquire(timeout=0.1):
+        _raise_if_cancelled(cancel_event)
+
+    descriptor: int | None = None
+    file_locked = False
+    unlock_file = None
+    try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        descriptor = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+
+        if os.name == "nt":
+            import msvcrt
+
+            # Windows byte-range locking requires the locked byte to exist.
+            if os.fstat(descriptor).st_size == 0:
+                os.write(descriptor, b"\0")
+                os.fsync(descriptor)
+
+            def unlock_file() -> None:
+                os.lseek(descriptor, 0, os.SEEK_SET)
+                msvcrt.locking(descriptor, msvcrt.LK_UNLCK, 1)
+
+            while True:
+                _raise_if_cancelled(cancel_event)
+                os.lseek(descriptor, 0, os.SEEK_SET)
+                try:
+                    msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
+                    file_locked = True
+                    break
+                except OSError as exc:
+                    retryable_codes = {
+                        errno.EACCES,
+                        errno.EAGAIN,
+                        getattr(errno, "EDEADLK", errno.EACCES),
+                    }
+                    if exc.errno not in retryable_codes:
+                        raise
+                    time.sleep(0.1)
+        else:
+            import fcntl
+
+            def unlock_file() -> None:
+                fcntl.flock(descriptor, fcntl.LOCK_UN)
+
+            while True:
+                _raise_if_cancelled(cancel_event)
+                try:
+                    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    file_locked = True
+                    break
+                except BlockingIOError:
+                    time.sleep(0.1)
+
+        try:
+            yield
+        finally:
+            if file_locked and unlock_file is not None:
+                unlock_file()
+                file_locked = False
+    finally:
+        try:
+            if file_locked and unlock_file is not None:
+                unlock_file()
+        finally:
+            if descriptor is not None:
+                os.close(descriptor)
+            local_lock.release()
+
+
+def _create_staging_path(target: Path, suffix: str) -> Path:
+    """Create a short unique staging path beside a target for atomic activation."""
+    descriptor, filename = tempfile.mkstemp(
+        prefix=f"{target.name}.",
+        suffix=suffix,
+        dir=target.parent,
+    )
+    try:
+        os.close(descriptor)
+    except Exception:
+        Path(filename).unlink(missing_ok=True)
+        raise
+    return Path(filename)
+
+
 @dataclass(frozen=True)
 class RemoteDatabaseInfo:
     url: str
@@ -494,7 +596,7 @@ class DatabaseUpdater:
             "adopted_from": str(source_path),
             "adopted_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         }
-        temporary = self.meta_path.with_name(self.meta_path.name + ".tmp")
+        temporary = _create_staging_path(self.meta_path, ".tmp")
         try:
             temporary.write_text(
                 json.dumps(metadata, indent=2, ensure_ascii=False),
@@ -561,6 +663,23 @@ class DatabaseUpdater:
         force: bool = False,
         cancel_event: threading.Event | None = None,
     ) -> Path:
+        """Check and activate a Master DB while holding its cross-process update lock."""
+        with _database_update_lock(self.db_path, cancel_event):
+            return self._ensure_latest_unlocked(
+                on_log=on_log,
+                legacy_candidates=legacy_candidates,
+                force=force,
+                cancel_event=cancel_event,
+            )
+
+    def _ensure_latest_unlocked(
+        self,
+        *,
+        on_log: Callable[[str, str], None] | None = None,
+        legacy_candidates: tuple[Path | str, ...] = (),
+        force: bool = False,
+        cancel_event: threading.Event | None = None,
+    ) -> Path:
         """
         Ensure an up-to-date database is available.
 
@@ -583,7 +702,7 @@ class DatabaseUpdater:
                 if not candidate_validation.valid:
                     continue
 
-                adopting_path.unlink(missing_ok=True)
+                adopting_path = _create_staging_path(self.db_path, ".adopting")
                 try:
                     # Stage and validate the copy before replacing a missing or
                     # corrupt canonical DB. A failed copy never damages the active path.
@@ -654,10 +773,25 @@ class DatabaseUpdater:
             "info",
             f"Downloading {self.source_name} master.db ({reason})...",
         )
-        self.download_and_install(remote, on_log=on_log, cancel_event=cancel_event)
+        self._download_and_install_unlocked(remote, on_log=on_log, cancel_event=cancel_event)
         return self.db_path
 
     def download_and_install(
+        self,
+        remote: RemoteDatabaseInfo | None = None,
+        *,
+        on_log: Callable[[str, str], None] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> Path:
+        """Serialize direct Master DB install requests for this database path."""
+        with _database_update_lock(self.db_path, cancel_event):
+            return self._download_and_install_unlocked(
+                remote=remote,
+                on_log=on_log,
+                cancel_event=cancel_event,
+            )
+
+    def _download_and_install_unlocked(
         self,
         remote: RemoteDatabaseInfo | None = None,
         *,
@@ -669,8 +803,7 @@ class DatabaseUpdater:
         _validate_https_endpoint(remote.url, context="Master DB download URL")
         _raise_if_cancelled(cancel_event)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = self.db_path.with_name(self.db_path.name + ".downloading")
-        temporary.unlink(missing_ok=True)
+        temporary = _create_staging_path(self.db_path, ".downloading")
         digest = hashlib.sha256()
         downloaded = 0
         headers: Mapping[str, str] = {}
@@ -717,7 +850,12 @@ class DatabaseUpdater:
             _raise_if_cancelled(cancel_event)
             # Keep the old, known-good database before atomic activation.
             if self.db_path.is_file():
-                shutil.copy2(self.db_path, self.backup_path)
+                backup_temp = _create_staging_path(self.backup_path, ".tmp")
+                try:
+                    shutil.copy2(self.db_path, backup_temp)
+                    os.replace(backup_temp, self.backup_path)
+                finally:
+                    backup_temp.unlink(missing_ok=True)
             _raise_if_cancelled(cancel_event)
             os.replace(temporary, self.db_path)
 
@@ -744,7 +882,7 @@ class DatabaseUpdater:
                 "table_count": validation.table_count,
                 "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             }
-            meta_temp = self.meta_path.with_name(self.meta_path.name + ".tmp")
+            meta_temp = _create_staging_path(self.meta_path, ".tmp")
             try:
                 meta_temp.write_text(
                     json.dumps(metadata, indent=2, ensure_ascii=False),
