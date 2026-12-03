@@ -2,12 +2,16 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import sqlite3
+import tempfile
 import threading
+import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Iterator, Mapping
 from urllib.parse import quote
 
 from .metadata_asset_links import MetadataAssetMatch
@@ -19,6 +23,49 @@ STATE_FILENAME = ".kyouka_delta_state.json"
 MAX_MASTER_ROWS_PER_TABLE = 250_000
 MAX_RECENT_MASTER_CHANGES = 5_000
 _STATE_LOCK = threading.RLock()
+
+
+@contextmanager
+def _state_transaction_lock(path: Path) -> Iterator[None]:
+    """Serialize a complete Delta state transaction across threads and processes.
+
+    The lock file is deliberately persistent: unlinking it after release can
+    let another process lock a different inode at the same path.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = path.with_name(f"{path.name}.lock")
+    with _STATE_LOCK:
+        with lock_path.open("a+b") as lock_file:
+            if os.name == "nt":
+                import msvcrt
+
+                lock_file.seek(0, os.SEEK_END)
+                if lock_file.tell() == 0:
+                    lock_file.write(b"\0")
+                    lock_file.flush()
+                lock_file.seek(0)
+                while True:
+                    try:
+                        msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
+                        break
+                    except OSError:
+                        # LK_LOCK has a finite retry window on Windows. Poll
+                        # non-blocking instead so long DB snapshots cannot make
+                        # a healthy competing process fail after ten seconds.
+                        time.sleep(0.05)
+                try:
+                    yield
+                finally:
+                    lock_file.seek(0)
+                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+                try:
+                    yield
+                finally:
+                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
 UNIT_RECORD_FIELDS: dict[str, tuple[str, ...]] = {
     "unit_data": ("unit_id", "prefab_id", "prefab_id_battle"),
@@ -771,13 +818,18 @@ def _load_state(path: Path) -> dict[str, Any]:
 
 def _save_state(path: Path, state: Mapping[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f".{path.name}.{threading.get_ident()}.tmp")
+    payload = json.dumps(dict(state), ensure_ascii=False, indent=2)
+    descriptor, temporary_name = tempfile.mkstemp(
+        prefix=f".{path.name}.",
+        suffix=".tmp",
+        dir=path.parent,
+    )
+    temporary = Path(temporary_name)
     try:
-        temporary.write_text(
-            json.dumps(dict(state), ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
-        temporary.replace(path)
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\\n") as stream:
+            stream.write(payload)
+            stream.flush()
+        os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -796,13 +848,15 @@ def prepare_delta_plan(
     path = _state_path(output_dir)
     current_list = list(current_targets)
     current_by_key = {_target_state_key(item): item for item in current_list}
-    current_master = (
-        build_master_record_snapshot(master_db_path)
-        if master_db_path is not None
-        else {}
-    )
-
-    with _STATE_LOCK:
+    with _state_transaction_lock(path):
+        # Snapshot construction belongs inside the transaction. Otherwise a
+        # second process can commit a newer state while this process is still
+        # building its snapshot, then have that newer state overwritten.
+        current_master = (
+            build_master_record_snapshot(master_db_path)
+            if master_db_path is not None
+            else {}
+        )
         state = _load_state(path)
         old_version = state.get("truth_version")
         try:
@@ -1122,7 +1176,7 @@ def resolve_master_translation_records(
     selected_keys = {(record.table, record.row_key) for record in records}
     if not selected_keys:
         return 0
-    with _STATE_LOCK:
+    with _state_transaction_lock(plan.state_path):
         state = _load_state(plan.state_path)
         if not state:
             return 0
@@ -1157,7 +1211,7 @@ def resolve_delta_targets(
     if not successful or plan.state_path is None:
         return 0
     selected_keys = {_target_state_key(item) for item in selected_targets}
-    with _STATE_LOCK:
+    with _state_transaction_lock(plan.state_path):
         state = _load_state(plan.state_path)
         if not state:
             return 0

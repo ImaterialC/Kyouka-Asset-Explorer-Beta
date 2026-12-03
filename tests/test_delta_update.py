@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import multiprocessing
 import sqlite3
 import tempfile
 import unittest
@@ -20,6 +21,37 @@ from src.delta_update import (
     resolve_delta_targets,
     resolve_master_translation_records,
 )
+
+
+
+def _increment_delta_state_counter(
+    state_path: str,
+    ready_queue: object,
+    start_event: object,
+    result_queue: object,
+    iterations: int,
+) -> None:
+    """Spawn-safe worker that exercises the same transaction lock as production."""
+    import time
+
+    from src.delta_update import _load_state, _save_state, _state_transaction_lock
+
+    try:
+        ready_queue.put("ready")
+        if not start_event.wait(timeout=20):
+            raise TimeoutError("concurrent state test did not receive its start signal")
+        path = Path(state_path)
+        for _ in range(iterations):
+            with _state_transaction_lock(path):
+                state = _load_state(path)
+                current = int(state.get("test_counter", 0))
+                time.sleep(0.005)
+                state["test_counter"] = current + 1
+                _save_state(path, state)
+        result_queue.put("ok")
+    except BaseException as exc:
+        result_queue.put(f"{type(exc).__name__}: {exc}")
+        raise
 
 
 def target(
@@ -638,6 +670,70 @@ class DeltaQueueTests(unittest.TestCase):
             connection.commit()
         finally:
             connection.close()
+
+    def test_delta_state_transactions_are_serialized_across_processes(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            state_path = root / ".kyouka_delta_state.json"
+            state_path.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "truth_version": 100,
+                        "manifest_targets": [],
+                        "master_records": {},
+                        "pending_master_records": [],
+                        "recent_master_changes": [],
+                        "pending_master_translation_records": [],
+                        "pending_targets": [],
+                        "test_counter": 0,
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            context = multiprocessing.get_context("spawn")
+            ready_queue = context.Queue()
+            result_queue = context.Queue()
+            start_event = context.Event()
+            iterations = 20
+            processes = [
+                context.Process(
+                    target=_increment_delta_state_counter,
+                    args=(str(state_path), ready_queue, start_event, result_queue, iterations),
+                )
+                for _ in range(2)
+            ]
+            try:
+                for process in processes:
+                    process.start()
+                for _ in processes:
+                    self.assertEqual(ready_queue.get(timeout=20), "ready")
+                start_event.set()
+                for process in processes:
+                    process.join(timeout=40)
+                    if process.is_alive():
+                        process.terminate()
+                        process.join(timeout=5)
+                        self.fail("Delta state worker did not finish")
+                    self.assertEqual(process.exitcode, 0)
+
+                self.assertEqual(
+                    [result_queue.get(timeout=5) for _ in processes],
+                    ["ok", "ok"],
+                )
+                saved = json.loads(state_path.read_text(encoding="utf-8"))
+                self.assertEqual(saved["test_counter"], iterations * len(processes))
+                self.assertTrue(state_path.with_name(state_path.name + ".lock").is_file())
+                self.assertEqual(list(root.glob(f".{state_path.name}.*.tmp")), [])
+            finally:
+                start_event.set()
+                for process in processes:
+                    if process.is_alive():
+                        process.terminate()
+                        process.join(timeout=5)
+                ready_queue.close()
+                result_queue.close()
 
     def test_initial_run_sets_baseline_without_claiming_everything_is_new(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
