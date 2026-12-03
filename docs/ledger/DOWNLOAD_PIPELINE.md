@@ -23,7 +23,7 @@ For JP AssetBundle manifest rows in the currently inspected five/six-column form
 - Field 3 (`pool_token` in the current `src/manifests/manifest.py`) is the CDN pool path token used in `/pool/AssetBundles/{token[:2]}/{token}`; this is not the full content MD5.
 - The independent `esterTion/unity-texture-toolkit` updater verifies both expected byte size and field-2 MD5 after fetching via field 3.
 
-**Current implementation:** `src/manifests/manifest.py` retains field 2 as `AssetBundle.content_md5` and field 3 as `AssetBundle.hash`. `AssetBundle.hash` remains the CDN pool URL token. `AbstractManifestFile.download()` passes the optional `content_md5` to `RobustDownloader`; the downloader validates exact size and a streaming MD5 before atomically replacing the destination. Normal `DownloadMode.SKIP` hashes an existing same-size file when a content MD5 is available. When neither a positive expected size nor a content MD5 is available (the current sound/movie manifest case), normal `SKIP` re-downloads rather than accepting an unverifiable non-empty cache. `DownloadMode.SKIP_ANY` intentionally preserves its speed-first contract and accepts any existing non-empty file without validating bytes. **Unknown-size transfers still have no independent absolute byte ceiling; this remains an open KSA-02 item.**
+**Current implementation:** `src/manifests/manifest.py` retains field 2 as `AssetBundle.content_md5` and field 3 as `AssetBundle.hash`. `AssetBundle.hash` remains the CDN pool URL token. `AbstractManifestFile.download()` passes the optional `content_md5` to `RobustDownloader`; the downloader validates exact size and a streaming MD5 before atomically replacing the destination. Normal `DownloadMode.SKIP` hashes an existing same-size file when a content MD5 is available. When neither a positive expected size nor a content MD5 is available (the current sound/movie manifest case), normal `SKIP` re-downloads rather than accepting an unverifiable non-empty cache. `DownloadMode.SKIP_ANY` intentionally preserves its speed-first contract and accepts any existing non-empty file without validating bytes. Unknown-size media transfers now receive a configurable per-kind absolute byte ceiling (see below); this does not create or imply a byte-level content digest.
 
 **Inventory boundary:** `AssetInventory.content_hash` and the bundle-content JSON cache are still keyed by `bundle.hash`, which remains the CDN pool token. The current inventory schema retains that token without relabeling it as the full content MD5. A future schema change should add a separately named byte digest only if it is needed for indexed local-byte provenance.
 
@@ -68,6 +68,21 @@ Do not strip the prefix from the stored basename. Older files using historical n
 - rejects Windows reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `COM1`–`COM9`, `LPT1`–`LPT9`, and superscript variants), including when paired with extensions or used as directory components;
 - rejects trailing ASCII spaces/periods, Win32-invalid punctuation/control characters, and Alternate Data Stream (`:`) syntax;
 - validates Unity no-container internal fallback filenames in `src/files/bundle_file.py` while preserving the established parent directory and explicit user-selected `from_local()` inputs.
+
+### Unknown-size media transfer ceiling
+
+Sound and movie manifest rows with no positive declared size have no content MD5: the manifest hash is a CDN pool-path token, not a digest of downloaded bytes. Normal `SKIP` therefore re-downloads an unverifiable cached file (PR #89), and new transfers are now bounded separately by media kind (PR #95):
+
+| Media kind | Default ceiling | Largest observed file in the public reference snapshot |
+| :--- | ---: | ---: |
+| Sound (.acb/.awb) | **512 MiB** | 45,489,318 bytes — `b/bgm_EX.awb` |
+| Movie (.usm) | **2 GiB** | 480,564,768 bytes — `m/t/story_221800302.usm` |
+
+The reference sample is the public repository [ImaterialC/PriconneAssetExtractor](https://github.com/ImaterialC/PriconneAssetExtractor) at commit [`122eda14a390d1f7b911c2c408dd71df7ac2d64f`](https://github.com/ImaterialC/PriconneAssetExtractor/commit/122eda14a390d1f7b911c2c408dd71df7ac2d64f), committed 2026-11-30 20:11 UTC. Its checked-in [soundmanifest](https://github.com/ImaterialC/PriconneAssetExtractor/blob/122eda14a390d1f7b911c2c408dd71df7ac2d64f/manifest/soundmanifest) has 30,866 rows (maximum 45,489,318 bytes); its [movie2manifest](https://github.com/ImaterialC/PriconneAssetExtractor/blob/122eda14a390d1f7b911c2c408dd71df7ac2d64f/manifest/movie2manifest) has 3,870 rows (maximum 480,564,768 bytes). The default ceilings provide approximately 11.8× and 4.47× headroom over those observed maxima.
+
+**This is a historical public manifest sample, not a guarantee of the maximum size in the live CDN or every later TruthVersion.** The defaults are intentionally generous and adjustable. In `kyouka_config.json`, advanced users may set `max_unknown_size_sound_bytes` and `max_unknown_size_movie_bytes`; each positive value is clamped to a hard configuration maximum of 16 GiB. Missing, zero, negative, or malformed values fall back to the defaults.
+
+The limit applies only when the target is a SoundFile/MovieFile and its manifest size is not positive. Positive manifest sizes continue to use exact expected-size verification. The downloader rejects an oversized `Content-Length` before reading the body and checks every streamed chunk as a second line of defense if the header is absent, inaccurate, or omitted. A limit error is non-retryable, the temporary `.part` file is removed, and `os.replace` is never reached, so an existing destination is preserved. `SKIP_ANY` can still intentionally reuse an existing non-empty cache, but it does not bypass the ceiling for a new network transfer.
 
 ### Robust downloader guarantees
 

@@ -34,6 +34,8 @@ This remains a focused audit, not a formal proof over all runtime behavior, all 
 
 ### KSB-01 — S3: Master DB values used as CYSP filenames can escape the Spine asset directory
 
+**Current adjudication (2026-12-04):** RESOLVED in PR #86 (release 1.0.51, merge `986f9f007c9ab42207e8fac0269cf2abdcf31c29`). CYSP path components derived from Master DB are restricted to expected identifiers, then resolved and checked beneath the allowed asset root. Regression tests cover traversal components and a symlink escape.
+
 **Evidence classification:** VERIFIED BY SOURCE  
 **Confidence:** High that unvalidated database strings reach path construction and file opening. The availability of a usable external CYSP-shaped file depends on the host filesystem and input database.
 
@@ -92,6 +94,8 @@ The CYSP tests cover animation-count boundaries, varint validation, and valid nu
 
 ### KSB-02 — S3: TruthVersion detection does not promptly honor cancellation
 
+**Current adjudication (2026-12-04):** RESOLVED in PR #88 (release 1.0.53, merge `9a18dd0608342a8ac6e3394bbbbb199f583ee759`). TruthVersion probes and fallback honor cancellation; the GUI completion handler rechecks the cancellation event and reports Cancelled/retained cached version instead of transitioning to Ready. Cancellation-specific version-finder tests passed in exact-head Windows/Ubuntu CI.
+
 **Evidence classification:** VERIFIED BY SOURCE  
 **Confidence:** High for the cancellation flow and GUI completion behavior. No live network-latency experiment was performed.
 
@@ -143,6 +147,8 @@ The user-facing impact is a Cancel action that does not stop version detection p
 ---
 
 ### KSB-03 — S3: Storydata PRINT accumulation has quadratic cost for highly fragmented text
+
+**Current adjudication (2026-12-04):** RESOLVED in PR #87 (release 1.0.52, merge `007a0152973f9d31df7748b3b07d5ff33fcad35c`). PRINT fragments are accumulated in lists and joined once per block, avoiding repeated immutable-string concatenation. Fragment-order and many-small-fragment regression tests cover the behavior.
 
 **Evidence classification:** VERIFIED BY SOURCE for the repeated immutable-string concatenation; performance impact microbenchmarked on that exact expression pattern.  
 **Confidence:** High for the algorithmic behavior. A full parser stress test using a generated game-format Storydata asset remains outstanding.

@@ -4,7 +4,7 @@ from abc import ABCMeta
 from pathlib import Path
 from typing import Generic, TypeVar
 
-from ..config import Config, DownloadMode, ManifestType
+from ..config import AssetType, Config, DownloadMode, ManifestType
 from ..downloader import DownloadStatus, RobustDownloader
 from ..protocols import Downloadable
 from .abstract_file import AbstractFile
@@ -53,13 +53,25 @@ class AbstractManifestFile(
         owns_downloader = downloader is None
         dl = downloader or RobustDownloader()
         try:
+            download_options: dict[str, object] = {
+                "expected_size": self.size,
+                "expected_md5": str(getattr(self, "content_md5", "") or ""),
+                "mode": mode,
+                "quiet": quiet,
+            }
+            if self.size <= 0:
+                if self._type == AssetType.SOUND:
+                    download_options["max_bytes"] = (
+                        dl.settings.max_unknown_size_sound_bytes
+                    )
+                elif self._type == AssetType.MOVIE:
+                    download_options["max_bytes"] = (
+                        dl.settings.max_unknown_size_movie_bytes
+                    )
             return dl.download(
                 self.url,
                 self.path,
-                expected_size=self.size,
-                expected_md5=str(getattr(self, "content_md5", "") or ""),
-                mode=mode,
-                quiet=quiet,
+                **download_options,
             )
         finally:
             if owns_downloader:

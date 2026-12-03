@@ -711,7 +711,7 @@ No executable Python script in the inspected launch/runtime set was proven dead,
 
 ---
 
-## 62. Bound ordinary Unity extraction and inspection budgets (PR #94, candidate 1.0.59)
+## 62. Bound ordinary Unity extraction and inspection budgets (PR #94, release 1.0.59)
 
 - Added a 100,000 serialized-object ceiling to both `AssetBundle._read()` (ordinary extraction wrapper creation) and `inspect_bundle_details()`. Known object counts are rejected before per-object processing; running counters enforce the limit where collection length is unavailable.
 - Added 100,000 Japanese text fields, 64 MiB cumulative raw TextAsset payload bytes before JSON decoding, and 64 MiB aggregate extracted Japanese UTF-8 text limits for metadata inspection.
@@ -719,4 +719,18 @@ No executable Python script in the inspected launch/runtime set was proven dead,
 - Over-budget scans raise a contextual error and return no partial content/inventory result; raw files remain available.
 - Added regression coverage for ordinary extraction preflight, inspection preflight, aggregate field/payload/text limits, and independent worker-count policy.
 - Documented the remaining boundary: UnityPy initial load, internal decompression/page caches, and one TypeTree materialization are not covered by an application-level RSS watchdog.
-- PR #94 is based on application version **1.0.58** at `b11b6e1e13ecbee92670906fbee1bd686ecbde5e`; candidate patch version is **1.0.59**. Exact-head CI and merge state are pending.
+- PR #94 was based on application version **1.0.58** at `b11b6e1e13ecbee92670906fbee1bd686ecbde5e` and released **1.0.59**. Exact-head PR workflow [47163828139](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47163828139) and push workflow [47163814577](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47163814577) passed on Windows and Ubuntu (434 tests per platform, one skip per platform). PR #94 was squash-merged as `2e96fc5a4d7a7b402ab255a6152f97eeaddbe53e`; post-merge main workflows [47164538228](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47164538228) and [47164538054](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47164538054) passed on Windows and Ubuntu.
+
+
+---
+
+## 63. Bound unknown-size sound and movie media transfers (PR #95, candidate 1.0.60)
+
+- Added configurable default transfer ceilings for manifest entries whose expected size is not positive: **512 MiB for sound** and **2 GiB for movie**. These values have approximately 11.8× and 4.47× headroom over the largest entries in a 2026-11-30 public manifest snapshot.
+- The reference snapshot is `ImaterialC/PriconneAssetExtractor` commit `122eda14a390d1f7b911c2c408dd71df7ac2d64f`: soundmanifest 30,866 rows, maximum 45,489,318 bytes (`b/bgm_EX.awb`); movie2manifest 3,870 rows, maximum 480,564,768 bytes (`m/t/story_221800302.usm`). This is sample evidence, not a guarantee for future live CDN versions.
+- Added editable `kyouka_config.json` fields `max_unknown_size_sound_bytes` and `max_unknown_size_movie_bytes`; each is sanitized and capped at 16 GiB.
+- The downloader rejects an oversized Content-Length before streaming and enforces the cap incrementally for every chunk. Limit errors are non-retryable, partial `.part` files are deleted, and the prior destination is preserved.
+- The cap is passed only to sound/movie targets with non-positive manifest size. Positive-size targets and AssetBundles retain their existing verification paths.
+- Added regressions for header preflight, missing-header streamed overrun, destination/temporary-file preservation, media-kind cap routing, positive-size behavior, settings defaults/round-trip/sanitization.
+- Reconciled KSA-01/03/04/05/06/07 and KSB-01/02/03 audit status with merged PRs #84–#94. KSA-07 remains a partial application-level mitigation because UnityPy internal RSS is outside the inspection budgets.
+- PR #95 is based on application version **1.0.59** at `2e96fc5a4d7a7b402ab255a6152f97eeaddbe53e`; candidate patch version is **1.0.60**. Exact-head CI and merge state are pending.
