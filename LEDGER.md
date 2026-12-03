@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — AI Engineering Ledger
 
-**Ledger revision:** 1.0.37 (PR #39/#40/#45/#41/#44/#58/#59/#60/#61/#62/#63/#64/#65/#66/#67/#68/#69 merged; PR #70 lazy Unity payload candidate; current main 1.0.36)  
+**Ledger revision:** 1.0.38 (PR #39/#40/#45/#41/#44/#58/#59/#60/#61/#62/#63/#64/#65/#66/#67/#68/#69/#70 merged; PR #71 CYSP count/table validation candidate; current main 1.0.37)  
 **Repository:** ImaterialC/Kyouka-Asset-Explorer-Beta  
 **Project type:** Python desktop + CLI application  
 **Primary data target:** Japanese Princess Connect! Re:Dive  
@@ -8,7 +8,7 @@
 
 This document is the detailed engineering reference for AI agents, maintainers, researchers, and developers who want to understand, reuse, extract, clone, or independently reimplement parts of Kyouka Asset Explorer. It records architecture, data relationships, APIs, tests, evidence rules, known behavior, and historical decisions. It is intentionally more detailed than README.md. Document ownership is split: start at AI_INDEX.md; user intent lives in PROJECT_BRIEF.md; concise feature state lives in IMPLEMENTATION_STATUS.md; current research evidence lives in RESEARCH_NOTES.md; and proposed work lives in ROADMAP.md. Do not duplicate those documents here.
 
-### Current engineering snapshot (main 1.0.36 after PR #39/#40/#45/#41/#44/#58/#59/#60/#61/#62/#63/#64/#65/#66/#67/#68/#69)
+### Current engineering snapshot (main 1.0.37 after PR #39/#40/#45/#41/#44/#58/#59/#60/#61/#62/#63/#64/#65/#66/#67/#68/#69/#70)
 
 - Previous main application release: **1.0.13**, PR [#27](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/27), merged at `c4a0a9158a4152f59cffc445c138d66642236edb`.
 - Master DB category corpus export is implemented for Homescreen, Unit Skills, Guildhouse chirps, and Monster descriptions; see Section 10 and PR #23.
@@ -706,6 +706,7 @@ Use this index to find the relevant historical discussion. Open the smallest rel
 | [#67](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/67) | Application 1.0.34: protect done/error/version GUI control events from activity-queue backpressure and keep Tk polling alive after callback errors; merged at `c6a3006` |
 | [#68](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/68) | Application 1.0.35: validate each Master DB HTTPS redirect destination, reject non-public DNS results, and pin TCP connections to the validated IP while preserving TLS hostname verification; merged at `0652d2e` |
 | [#69](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/69) | Application 1.0.36: harden translation CSV/TSV export against ASCII/full-width formula markers and leading control prefixes across scalar columns; preserve numeric values, JSON context, and caller data; merged at `57db125` |
+| [#70](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/70) | Application 1.0.37: defer Unity AssetBundle object payload reads until extraction; use peek_name/container metadata for naming and skip unreadable selected objects before creating output; merged at `68a9116` |
 
 
 
@@ -1446,38 +1447,70 @@ The audit intentionally does not equate “not a direct entry point” with dead
 - Apostrophe-prefix is a common mitigation, not a universal guarantee. Excel may remove escape characters during save/reopen; manual Excel/LibreOffice open/save/reopen acceptance remains recommended.
 - References: OWASP WSTG CSV Injection (WSTG-INJT-20) and OWASP CSV Injection guidance.
 
-## 42. Defer Unity AssetBundle payload reads until extraction (PR #70 candidate; application 1.0.37)
+## 42. Defer Unity AssetBundle payload reads until extraction (PR #70 merged in application 1.0.37)
 
 ### Confirmed performance defect
 
-- `BundleFile.__init__()` eagerly cached `self.name`, `self.path`, and `self.size`.
-- Name resolution for TextAsset called `self.data`, which invoked UnityPy `ObjectReader.read()` and materialized the complete serialized object payload.
-- Path resolution also called `self.data` to populate the Unity container path.
-- As a result, wrapper creation could parse supported TextAsset/image payloads before the content-profile, filename, output-exists, or extraction decision selected the object. Large mixed AssetBundles could pay parse/memory cost for objects that are never extracted.
-- The current metadata-inventory scanner in `AssetBundle.inspect_bundle_details()` remains a separate, intentionally eager metadata/text scan path; PR #70 targets the extraction `BundleFile` path only.
+- BundleFile.__init__() eagerly cached name, path, and size.
+- Name resolution for TextAsset called self.data, invoking UnityPy ObjectReader.read() and materializing the complete serialized object payload.
+- Path resolution also called self.data to populate Unity container metadata.
+- Wrapper creation could therefore parse supported TextAsset/image payloads before content-profile, filename, existing-output, or extraction selection. Mixed AssetBundles paid read/memory cost for objects that might never be extracted.
+- AssetBundle.inspect_bundle_details() remains a separate metadata/text inventory path and still reads object metadata for classification/indexing. PR #70 only changes the extraction BundleFile lifecycle.
 
-### Candidate correction
+### Merged correction
 
-- Remove constructor-time name/path/size caching. The File protocol only requires lazy `name` and `path` properties.
-- Capture UnityPy `obj.container` metadata independently, without reading the full payload.
-- Use optional `ObjectReader.peek_name()` to resolve `m_Name` without parsing the object when available.
-- Retain a lazy full-read fallback if `peek_name` is absent, returns no name, or raises, preserving compatibility with older UnityPy objects/formats.
-- Invoke `obj.read()` only when extraction processing needs the payload.
-- If a selected object fails to read, record the exception, log a warning, and skip it before creating an output directory.
-- Because filename/path resolution is now lazy, malicious container path validation occurs when `BundleFile.path` is requested rather than during wrapper construction; the existing path-containment guard remains in place.
+- Remove constructor-time name/path/size caching and capture obj.container independently from full payload parsing.
+- Use optional UnityPy ObjectReader.peek_name() for lightweight name resolution; fall back to lazy obj.read() when unavailable, empty, or failing.
+- Read selected object payloads from process_data() only after extraction selection.
+- Existing-output Skip resolves path/name and returns without reading the payload.
+- If a selected object fails to read, log and skip before creating its output directory.
+- Keep output path containment enforcement when the lazy path is resolved.
 
 ### Regression coverage
 
-- BundleFile name/path can use peek_name and container metadata without full payload read.
-- Missing and failing peek_name use the compatible lazy full-read fallback.
-- AssetBundle.files wrapper creation does not parse image object payloads.
-- An existing output file is skipped without reading the corresponding object payload.
-- A corrupted object is warned and skipped only when selected, without leaving an empty output directory.
-- An untrusted Unity container is rejected when its path is resolved.
+- Name/container path use peek metadata without full read.
+- Missing/failing peek_name fallback is tested.
+- BundleFile wrapper creation does not read all image payloads.
+- Existing output is skipped without payload read.
+- Corrupt selected object is warned/skipped without creating an empty output directory.
+- Untrusted container traversal still fails when path is requested.
+- Windows stale-inventory tests explicitly close the SQLite fixture connection before TemporaryDirectory cleanup; sqlite3 connection context manager alone does not close it.
+
+### Validation and limits
+
+- Final PR #70 head 885767d5917f82d371ee583d3eab85b29e6d2914.
+- Exact-head push run 47000574484 and pull_request run 47000580783 passed compile and full unit tests on Ubuntu and Windows.
+- PR #70 merged at 68a91168e4f0bd9026093a9fd2d292e07b82544d as application 1.0.37.
+- No representative large live game bundle was profiled; do not claim a measured speed or memory improvement. UnityPy version coverage and manual Windows extraction/corrupt-object acceptance remain recommended.
+
+## 43. CYSP animation-count, varint, and animation-table bounds (PR #71 candidate; application 1.0.38)
+
+### Evidence boundary and confirmed failure mode
+
+- The Princess Connect-specific CYSP-to-Skel Q&A, Section 05, describes the .skel animation allocation field as one byte (0–255) and warns groups exceeding 255 can fail. The same source explicitly says behavior above 255 was not fully characterized. This is game/tool-specific evidence, not a universal Spine-format statement.
+- The converter previously wrote count & 0xFF for both base and combined skeleton counts. Values above 255 silently wrapped (for example 256 became 0).
+- The hand-written varint reader could leak low-level errors on truncated bytes and did not reject a continuation bit on its fifth byte or high bits outside the 32-bit range.
+- After decoding a count, the converter sought to (count + 1) * 32 without checking the declared animation table offset against the actual CYSP file length. A syntactically valid count paired with truncated table data could silently append an incomplete payload.
+
+### Candidate correction
+
+- Replace one-byte masking with a checked encoder that accepts only 0–255 and raises a contextual ValueError for negative or over-limit counts.
+- Reject truncated varints, a continuation bit on byte five, decoded values outside the 32-bit range, and negative animation counts.
+- Include the source CYSP filename in malformed-count diagnostics.
+- Before seeking past the animation table, verify the required (count + 1) * 32 offset does not exceed the source file size; reject truncated tables instead of producing a partial skeleton.
+- Preserve PR #45's already-merged per-instance default-base cache; no changes to that behavior are included here.
+
+### Regression coverage
+
+- Base and combined counts accept 255 and reject 256 instead of wrapping.
+- Empty/truncated varints, fifth-byte continuation, 32-bit overflow, and negative decoded counts are rejected.
+- Error messages include the offending CYSP filename.
+- A valid count whose animation table extends beyond the file length is rejected with a source-specific error.
+- Existing instance-scoped default-base cache regression remains in the same test suite.
 
 ### Validation boundary
 
-- Fresh branch `fix/lazy-unity-object-metadata-current-main` is based on main `57db12563d105b95157465bf40fd6e24006f56bb` (application 1.0.36).
-- Candidate version is 1.0.37. Exact-head Ubuntu/Windows push and pull_request CI must pass after source, tests, README, Ledger, handoff, and Implementation Status updates.
-- No representative large live game bundle has been profiled in this environment. Do not claim a measured performance improvement until that acceptance test is performed.
-- Synthetic tests establish the read lifecycle, not compatibility with every supported UnityPy version or real game bundle. Manual Windows extraction/corrupt-object and large-bundle profiling remain recommended.
+- Fresh branch fix/cysp-animation-count-validation-current-main is based on main 68a91168e4f0bd9026093a9fd2d292e07b82544d (application 1.0.37).
+- Candidate version is 1.0.38. Exact-head Ubuntu and Windows push + pull_request CI must all pass after source, tests, README, Ledger, handoff, and implementation-status updates.
+- The count limit is supported by the game-specific Q&A but the source itself says behavior above 255 was not fully characterized. Synthetic tests validate converter bounds; real game CYSP extraction and opening a generated .skel in the target viewer/runtime remain acceptance tests.
+- Do not claim complete CYSP format compatibility based on synthetic fixtures alone.

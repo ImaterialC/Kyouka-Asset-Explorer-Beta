@@ -4,15 +4,15 @@ Last verified: 2026-12-03 (Asia/Jakarta)
 Repository: https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta
 Source of truth: current main, source/tests, live PR heads, exact-head Actions, and AGENTS.md. Reports and this file are navigation aids, not implementation proof.
 
-> CURRENT MAIN: 57db12563d105b95157465bf40fd6e24006f56bb — application 1.0.36 (PR #69 merged).
-> Latest merged fix: PR #69 — harden translation CSV/TSV formula/control-prefix handling across every scalar output field.
-> Current candidate: PR #70 — defer Unity AssetBundle object payload reads until extraction; candidate 1.0.37.
+> CURRENT MAIN: 68a91168e4f0bd9026093a9fd2d292e07b82544d — application 1.0.37 (PR #70 merged).
+> Latest merged fix: PR #70 — defer Unity AssetBundle object payload reads until extraction using peek_name/container metadata and lazy selected-object reads.
+> Current candidate: PR #71 — CYSP animation-count, varint, and animation-table bounds; candidate 1.0.38.
 
 ## 1. Mandatory restart
 
 1. Read AGENTS.md, then AI_INDEX.md.
 2. Read this handoff and LEDGER.md Section 16.
-3. Read Ledger Sections 7–9 and 33–42 for Master DB network boundaries, inventory, metadata evidence, retry, Delta, audio conversion, GUI queue reliability, translation export safety, and lazy Unity extraction.
+3. Read Ledger Sections 7–9 and 33–43 for Master DB network boundaries, inventory, metadata evidence, retry, Delta, audio conversion, GUI queue reliability, translation export safety, and lazy Unity extraction.
 4. Read relevant IMPLEMENTATION_STATUS.md rows and inspect their source/test pointers.
 5. Re-query live main, PR heads/bases, reviews, and exact-head CI before every merge.
 
@@ -37,35 +37,30 @@ Source of truth: current main, source/tests, live PR heads, exact-head Actions, 
 | #67 | 1.0.34 | Reliable GUI control-event delivery and resilient Tk polling | c6a30067e95bb0f86e03750ae7461317ebe07c7f |
 | #68 | 1.0.35 | Validate Master DB HTTPS redirect destinations and pin connections to public IPs while retaining TLS hostname verification | 0652d2ed8ee40b7b0ea80b28c8ef1e3727d991ea |
 | #69 | 1.0.36 | Harden translation CSV/TSV export against formula/control-prefix injection | 57db12563d105b95157465bf40fd6e24006f56bb |
+| #70 | 1.0.37 | Defer Unity AssetBundle payload reads until extraction | 68a91168e4f0bd9026093a9fd2d292e07b82544d |
 
-Every merged PR, including docs-only, increments patch exactly one. Next PR may use 1.0.37 only while main remains 1.0.36. Update src/__init__.py, README version header, and Ledger preamble in the same PR. Recalculate from live main before every merge. Never edit main directly.
+Every merged PR, including docs-only, increments patch exactly one. Next PR may use 1.0.38 only while main remains 1.0.37. Update src/__init__.py, README version header, and Ledger preamble in the same PR. Recalculate from live main before every merge. Never edit main directly.
 
-## 3. Active candidate — PR #70
+## 3. Active candidate — PR #71
 
-Branch: fix/lazy-unity-object-metadata-current-main  
-Base: main 57db12563d105b95157465bf40fd6e24006f56bb  
-Candidate version: 1.0.37.
+Branch: fix/cysp-animation-count-validation-current-main
+Base: main 68a91168e4f0bd9026093a9fd2d292e07b82544d
+Candidate version: 1.0.38.
 
-Confirmed performance defect:
-- BundleFile.__init__() previously evaluated name and path to populate cached protocol fields.
-- Name resolution and path resolution both forced the UnityPy object reader to parse the complete serialized payload.
-- This occurs during supported-object wrapper creation before filename/content/existing-output selection. Large mixed bundles may parse payloads that are never extracted.
+Confirmed issues:
+- CYSP counts are used to find the payload after a fixed-width animation table; if the count requires an offset beyond the file length, the current parser can seek beyond EOF and append an incomplete result.
+- Base and combined .skel animation counts were silently truncated to one byte using count & 0xFF.
+- The varint reader did not fully reject truncated, overlong, or out-of-range headers.
 
-Candidate correction:
-- Remove constructor-time name/path/size reads.
-- Capture container metadata separately from payload.
-- Use optional UnityPy peek_name() for lightweight output naming.
-- Fall back to a lazy full object read when peek_name is missing, empty, or fails.
-- Only parse full payload when process_data() runs for a selected extraction.
-- If a selected object is unreadable, report it and skip before creating the destination folder.
-- Existing-output Skip can now resolve the filename/path and return without parsing the image/TextAsset payload.
+Candidate fixes:
+- Enforce 0–255 on final one-byte allocation counts rather than wrapping.
+- Reject truncated and out-of-range five-byte varints with the source CYSP filename.
+- Validate the calculated animation-table offset against the source file size before seeking.
+- Preserve the per-instance base-cache fix already merged in PR #45.
 
-Validation boundary:
-- Exact-head Ubuntu and Windows push + pull_request workflows must pass.
-- Inventory metadata/text inspection remains a separate read path and is not made lazy by this PR.
-- No representative large real game AssetBundle has been profiled here; do not claim a measured speed or memory improvement.
-- Manual Windows extraction and corrupt-object acceptance, and a large-bundle profile, remain outstanding.
-
+Evidence limitation:
+- The game-specific CYSP-to-Skel Q&A Section 05 describes the one-byte 255 limit but explicitly says behavior above 255 was not fully characterized.
+- Synthetic tests verify binary boundaries and truncation handling. No representative real game CYSP set has been extracted and opened in the target viewer/runtime during this audit; that remains a required acceptance check.
 ## 4. Open backlog snapshot
 
 | PR / area | Remaining work |
@@ -78,7 +73,7 @@ Validation boundary:
 | Master DB unknown-size maximum | Measure legitimate current Master DB size distributions before choosing an absolute cap; do not pick an arbitrary value |
 | Excel/LibreOffice CSV acceptance | Formula hardening is merged in #69; manual open/save/reopen behavior remains recommended |
 
-Superseded branches: #43 was replaced by merged #67; #49 was replaced by merged #68; #48 was replaced by merged #69; #52 was replaced by merged #66; #50/#51 were replaced by merged #65/#64. Older #42/#54/#53 were closed after #60/#61/#62 merged. Original #55 is stale and is superseded by current-main PR #70.
+Superseded branches: #43 was replaced by merged #67; #49 was replaced by merged #68; #48 was replaced by merged #69; #52 was replaced by merged #66; #50/#51 were replaced by merged #65/#64. Older #42/#54/#53 were closed after #60/#61/#62 merged. Original #55 is stale and is superseded by merged PR #70. Original #56 is stale and is superseded by current-main PR #71.
 
 ## 5. Current verified fixes in main
 
