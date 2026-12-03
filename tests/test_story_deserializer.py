@@ -33,6 +33,67 @@ class StoryDeserializerTruncationTests(unittest.TestCase):
             [(CommandId.PRINT, ["abc"])],
         )
 
+class StoryPrintAggregationTests(unittest.TestCase):
+    @staticmethod
+    def _encode_command(command_id: CommandId, *arguments: str) -> bytes:
+        parts = [struct.pack(">H", command_id.value)]
+        for argument in arguments:
+            encoded = base64.b64encode(argument.encode("utf-8"))
+            parts.append(struct.pack(">l", len(encoded)))
+            parts.append(encoded)
+        parts.append(struct.pack(">l", 0))
+        return b"".join(parts)
+
+    def test_fragmented_print_text_preserves_order_and_name(self) -> None:
+        fragments = ("First ", "second ", "third.")
+        sample = b"".join(
+            self._encode_command(CommandId.PRINT, "Narrator", fragment)
+            for fragment in fragments
+        )
+
+        result = deserialize_story(sample)
+
+        self.assertEqual(
+            result,
+            {0: {"print": {"name": "Narrator", "text": "".join(fragments)}}},
+        )
+
+    def test_print_fragments_remain_separate_between_bustup_blocks(self) -> None:
+        sample = b"".join(
+            (
+                self._encode_command(CommandId.PRINT, "Hero", "Hello "),
+                self._encode_command(CommandId.PRINT, "Hero", "there."),
+                self._encode_command(CommandId.BUSTUP, "unused"),
+                self._encode_command(CommandId.PRINT, "Enemy", "Stop!"),
+            )
+        )
+
+        result = deserialize_story(sample)
+
+        self.assertEqual(
+            result[0]["print"],
+            {"name": "Hero", "text": "Hello there."},
+        )
+        self.assertEqual(
+            result[1]["print"],
+            {"name": "Enemy", "text": "Stop!"},
+        )
+
+    def test_many_small_print_fragments_keep_exact_output(self) -> None:
+        fragment_count = 10_000
+        sample = b"".join(
+            self._encode_command(CommandId.PRINT, "Narrator", "a")
+            for _ in range(fragment_count)
+        )
+
+        result = deserialize_story(sample)
+
+        self.assertEqual(
+            result[0]["print"]["text"],
+            "a" * fragment_count,
+        )
+
+
 
 if __name__ == "__main__":
     unittest.main()
