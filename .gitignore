@@ -60,3 +60,6 @@ assets/Untitled-1.psd
 # Incomplete download / atomic-write artifacts
 *.part
 *.tmp
+
+# Persistent cross-process Master DB updater lock files
+*.update.lock

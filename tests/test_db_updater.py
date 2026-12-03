@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import hashlib
 import json
+import multiprocessing
+import os
 import socket
 import sqlite3
 import threading
 import tempfile
+import time
 import unittest
 from contextlib import contextmanager
 from pathlib import Path
@@ -28,6 +32,7 @@ from src.db_updater import (
     _HTTPSOnlyRedirectHandler,
     _PinnedHTTPSHandler,
     _resolve_public_addresses,
+    _master_db_update_lock,
     DatabaseUpdateCancelledError,
     DatabaseUpdateError,
     DatabaseUpdater,
@@ -106,6 +111,97 @@ def create_full_master_db(path: Path) -> None:
             "(5203052, 'Seven event story title', 'Opening')"
         )
         conn.commit()
+
+
+def _master_db_download_process(
+    db_path: str,
+    source_path: str,
+    version: str,
+    start_event,
+    active_count,
+    maximum_active,
+    results,
+) -> None:
+    """Perform a real updater transaction in a spawned process with a fake HTTPS body."""
+    try:
+        start_event.wait(15)
+        database_bytes = Path(source_path).read_bytes()
+        remote_url = "https://db.example.invalid/master.db"
+        filename = f"PriconneMasterDatabase_{version}.db"
+        headers = {
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Content-Length": str(len(database_bytes)),
+            "ETag": f'"{version}"',
+        }
+
+        class ActiveResponse:
+            def __init__(self) -> None:
+                self.headers = headers
+                self.offset = 0
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                with active_count.get_lock():
+                    active_count.value -= 1
+                return None
+
+            def read(self, size: int = -1) -> bytes:
+                time.sleep(0.15)
+                if size < 0:
+                    size = len(database_bytes) - self.offset
+                chunk = database_bytes[self.offset:self.offset + size]
+                self.offset += len(chunk)
+                return chunk
+
+        def fake_open(_request, timeout=30):
+            with active_count.get_lock():
+                active_count.value += 1
+                maximum_active.value = max(maximum_active.value, active_count.value)
+            return ActiveResponse()
+
+        updater = DatabaseUpdater(
+            Path(db_path),
+            remote_url=remote_url,
+            source_name=f"test-provider-{version}",
+        )
+        remote = RemoteDatabaseInfo(
+            url=remote_url,
+            filename=filename,
+            version=version,
+            size_bytes=len(database_bytes),
+            etag=f'"{version}"',
+        )
+        with patch("src.db_updater._open_https_url", side_effect=fake_open):
+            updater.download_and_install(remote=remote)
+        results.put(None)
+    except BaseException as exc:
+        results.put(repr(exc))
+        raise
+
+
+def _master_db_lock_process(
+    db_path: str,
+    start_event,
+    active_count,
+    maximum_active,
+    results,
+) -> None:
+    """Process target used to verify cross-process updater serialization."""
+    try:
+        start_event.wait(10)
+        with _master_db_update_lock(Path(db_path)):
+            with active_count.get_lock():
+                active_count.value += 1
+                maximum_active.value = max(maximum_active.value, active_count.value)
+            time.sleep(0.15)
+            with active_count.get_lock():
+                active_count.value -= 1
+        results.put(None)
+    except BaseException as exc:
+        results.put(repr(exc))
+        raise
 
 
 class FakeResponse:
@@ -541,7 +637,10 @@ class DatabaseUpdaterTests(unittest.TestCase):
                     updater.download_and_install(remote=remote)
 
             self.assertFalse(destination.exists())
-            self.assertFalse(destination.with_name("master.db.downloading").exists())
+            self.assertEqual(
+                list(destination.parent.glob(f".{destination.name}.*.downloading")),
+                [],
+            )
 
 
     def test_database_download_rejects_oversized_remote_metadata_before_get(self) -> None:
@@ -566,7 +665,12 @@ class DatabaseUpdaterTests(unittest.TestCase):
                     open_url.assert_not_called()
 
             self.assertEqual(destination.read_bytes(), original_bytes)
-            self.assertFalse(staging.exists())
+            # The implementation must never delete or reuse a legacy/shared staging path.
+            self.assertEqual(staging.read_bytes(), b"stale partial download")
+            self.assertEqual(
+                list(destination.parent.glob(f".{destination.name}.*.downloading")),
+                [],
+            )
 
     def test_database_download_rejects_oversized_get_content_length_before_staging(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -593,7 +697,10 @@ class DatabaseUpdaterTests(unittest.TestCase):
 
             self.assertEqual(response._offset, 0)
             self.assertEqual(destination.read_bytes(), original_bytes)
-            self.assertFalse(destination.with_name("master.db.downloading").exists())
+            self.assertEqual(
+                list(destination.parent.glob(f".{destination.name}.*.downloading")),
+                [],
+            )
 
     def test_database_download_caps_stream_when_content_length_is_missing(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -617,7 +724,168 @@ class DatabaseUpdaterTests(unittest.TestCase):
 
             self.assertEqual(response._offset, 33)
             self.assertEqual(destination.read_bytes(), original_bytes)
-            self.assertFalse(destination.with_name("master.db.downloading").exists())
+            self.assertEqual(
+                list(destination.parent.glob(f".{destination.name}.*.downloading")),
+                [],
+            )
+
+    def test_master_db_update_lock_serializes_independent_processes(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            db_path = str(Path(temp_dir) / "master.db")
+            context = multiprocessing.get_context("spawn")
+            start_event = context.Event()
+            active_count = context.Value("i", 0)
+            maximum_active = context.Value("i", 0)
+            results = context.Queue()
+            processes = [
+                context.Process(
+                    target=_master_db_lock_process,
+                    args=(db_path, start_event, active_count, maximum_active, results),
+                )
+                for _ in range(2)
+            ]
+            for process in processes:
+                process.start()
+            start_event.set()
+            for process in processes:
+                process.join(timeout=15)
+
+            for process in processes:
+                self.assertFalse(process.is_alive(), "Master DB lock process did not finish")
+                self.assertEqual(process.exitcode, 0)
+            self.assertEqual(results.get(timeout=2), None)
+            self.assertEqual(results.get(timeout=2), None)
+            self.assertEqual(maximum_active.value, 1)
+
+    def test_download_and_install_serializes_processes_and_keeps_db_metadata_paired(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            first_source = root / "source-10071801.db"
+            second_source = root / "source-10071802.db"
+            create_full_master_db(first_source)
+            create_full_master_db(second_source)
+            with _sqlite_connection(first_source) as connection:
+                connection.execute("PRAGMA user_version = 1")
+            with _sqlite_connection(second_source) as connection:
+                connection.execute("PRAGMA user_version = 2")
+
+            expected_hashes = {
+                "10071801": hashlib.sha256(first_source.read_bytes()).hexdigest(),
+                "10071802": hashlib.sha256(second_source.read_bytes()).hexdigest(),
+            }
+            destination = root / "app" / "master.db"
+            context = multiprocessing.get_context("spawn")
+            start_event = context.Event()
+            active_count = context.Value("i", 0)
+            maximum_active = context.Value("i", 0)
+            results = context.Queue()
+            processes = [
+                context.Process(
+                    target=_master_db_download_process,
+                    args=(
+                        str(destination),
+                        str(source_path),
+                        version,
+                        start_event,
+                        active_count,
+                        maximum_active,
+                        results,
+                    ),
+                )
+                for source_path, version in (
+                    (first_source, "10071801"),
+                    (second_source, "10071802"),
+                )
+            ]
+            for process in processes:
+                process.start()
+            start_event.set()
+            for process in processes:
+                process.join(timeout=30)
+
+            for process in processes:
+                self.assertFalse(process.is_alive(), "Master DB update process did not finish")
+                self.assertEqual(process.exitcode, 0)
+            self.assertCountEqual(
+                [results.get(timeout=2), results.get(timeout=2)],
+                [None, None],
+            )
+            self.assertEqual(maximum_active.value, 1)
+
+            metadata = json.loads(
+                destination.with_name(destination.name + ".meta.json").read_text(encoding="utf-8")
+            )
+            active_hash = hashlib.sha256(destination.read_bytes()).hexdigest()
+            self.assertIn(metadata["version"], expected_hashes)
+            self.assertEqual(active_hash, expected_hashes[metadata["version"]])
+            self.assertEqual(metadata["sha256"], active_hash)
+            self.assertEqual(
+                list(destination.parent.glob(f".{destination.name}.*.downloading")),
+                [],
+            )
+            self.assertEqual(
+                list(destination.parent.glob(f".{destination.name}.meta.json.*.tmp")),
+                [],
+            )
+
+    def test_metadata_activation_failure_restores_previous_database_and_sidecar(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source_path = root / "new-source.db"
+            create_full_master_db(source_path)
+            with _sqlite_connection(source_path) as connection:
+                connection.execute("PRAGMA user_version = 9")
+            destination = root / "app" / "master.db"
+            destination.parent.mkdir(parents=True)
+            create_full_master_db(destination)
+            previous_database = destination.read_bytes()
+            updater = DatabaseUpdater(destination)
+            previous_metadata = {"version": "10071800", "sha256": "previous-digest"}
+            updater.meta_path.write_text(
+                json.dumps(previous_metadata),
+                encoding="utf-8",
+            )
+            previous_sidecar = updater.meta_path.read_bytes()
+            database_bytes = source_path.read_bytes()
+            headers = {
+                "Content-Disposition": 'attachment; filename="PriconneMasterDatabase_10071809.db"',
+                "Content-Length": str(len(database_bytes)),
+            }
+            remote = RemoteDatabaseInfo(
+                url=updater.remote_url,
+                filename="PriconneMasterDatabase_10071809.db",
+                version="10071809",
+                size_bytes=len(database_bytes),
+            )
+            real_replace = os.replace
+
+            def fail_sidecar_replace(source, destination_path):
+                if Path(destination_path) == updater.meta_path:
+                    raise PermissionError("simulated metadata activation failure")
+                return real_replace(source, destination_path)
+
+            with (
+                patch("src.db_updater._open_https_url", return_value=FakeResponse(headers, database_bytes)),
+                patch("src.db_updater.os.replace", side_effect=fail_sidecar_replace),
+            ):
+                with self.assertRaisesRegex(DatabaseUpdateError, "previous database was restored"):
+                    updater.download_and_install(remote=remote)
+
+            self.assertEqual(destination.read_bytes(), previous_database)
+            self.assertEqual(updater.meta_path.read_bytes(), previous_sidecar)
+            self.assertTrue(DatabaseUpdater.validate_database_file(destination).valid)
+            self.assertEqual(
+                list(destination.parent.glob(f".{destination.name}.*.downloading")),
+                [],
+            )
+            self.assertEqual(
+                list(destination.parent.glob(f".{destination.name}.meta.json.*.tmp")),
+                [],
+            )
+            self.assertEqual(
+                list(destination.parent.glob(f".{destination.name}.*.rollback")),
+                [],
+            )
 
     def test_downloads_and_atomically_installs_roboninon_database(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -690,7 +958,10 @@ class DatabaseUpdaterTests(unittest.TestCase):
                     )
 
             self.assertFalse(destination.exists())
-            self.assertFalse(destination.with_name("master.db.downloading").exists())
+            self.assertEqual(
+                list(destination.parent.glob(f".{destination.name}.*.downloading")),
+                [],
+            )
 
     def test_valid_local_database_is_used_when_remote_is_unreachable(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
