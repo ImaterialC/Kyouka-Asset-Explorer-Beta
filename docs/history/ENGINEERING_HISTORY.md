@@ -783,10 +783,10 @@ No executable Python script in the inspected launch/runtime set was proven dead,
 
 ---
 
-## 68. Scope Story ID discovery to the documented Story manifest (candidate 1.0.66)
+## 68. Scope Story ID discovery to the documented Story manifest (PR #108, release 1.0.66)
 
 - Restrict only typed story_id filename candidates to storydata2_assetmanifest, the documented source manifest for storydata_<story_id>.unity3d.
 - Keep character-story requirement_id and related Unit, prefab, background, and still lookups as separate typed candidates so they continue searching their own relevant manifests.
 - Preserve the evidence boundary: a manifest-scoped filename result is still a candidate until the acquired bundle's internal TextAsset/container/object content is inspected.
 - Add plan-level regressions for character and non-character Story records, plus an end-to-end manifest lookup proving that a same-named Unit-manifest file is excluded.
-- The change is based on application version 1.0.65 at 1ade0180531a883720ddda0d652b54987df66820; candidate version is 1.0.66. Exact-head Windows/Ubuntu CI is required before merge.
+- PR #108 was based on application version 1.0.65 at 1ade0180531a883720ddda0d652b54987df66820 and merged as 98c323c7b81f5d9ccbddd651c0204ddf8034ae38 for release 1.0.66. Exact-head PR workflow [47190103612](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47190103612) passed 450 unit tests on Windows and Ubuntu. Push workflow [47189933974](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47189933974) passed both platforms. Post-merge main quality workflow [47190424709](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47190424709) passed 450 tests on Windows and Ubuntu; repository backup workflow [47190424302](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47190424302) passed.
