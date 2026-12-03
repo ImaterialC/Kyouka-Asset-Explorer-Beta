@@ -217,8 +217,6 @@ class CyspVarintValidationTests(unittest.TestCase):
             ):
                 converter._get_base("000000")
 
-if __name__ == "__main__":
-    unittest.main()
 
 class CyspInputPathSafetyTests(unittest.TestCase):
     def test_master_db_prefab_path_components_are_rejected(self) -> None:
@@ -295,3 +293,6 @@ class CyspInputPathSafetyTests(unittest.TestCase):
             self.assertIsNone(result)
             self.assertIn("outside the CYSP asset directory", converter.last_error)
 
+
+if __name__ == "__main__":
+    unittest.main()
