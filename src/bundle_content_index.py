@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 
-INDEX_FORMAT_VERSION = 2
+INDEX_FORMAT_VERSION = 3
 
 
 @dataclass(frozen=True)
@@ -106,14 +106,36 @@ class BundleContentIndex:
         self._load()
 
     @staticmethod
-    def _key(bundle_hash: str, raw_path: str) -> str:
+    def _key(
+        bundle_hash: str,
+        raw_path: str,
+        *,
+        manifest_content_md5: str = "",
+        local_sha256: str = "",
+    ) -> str | None:
         normalized_path = str(raw_path).replace("\\", "/").casefold()
-        if bundle_hash:
-            # Include the manifest path as well as the content hash. Identical
-            # bytes can be referenced with different names, and the bundle name
-            # is a fallback signal when classifying Storydata TextAssets.
-            return "sha:" + bundle_hash.casefold() + "|path:" + normalized_path
-        return "path:" + normalized_path
+        normalized_md5 = str(manifest_content_md5 or "").strip().casefold()
+        normalized_sha256 = str(local_sha256 or "").strip().casefold()
+        if normalized_md5:
+            if len(normalized_md5) != 32 or any(
+                character not in "0123456789abcdef" for character in normalized_md5
+            ):
+                return None
+            freshness = "manifest-md5:" + normalized_md5
+        elif normalized_sha256:
+            if len(normalized_sha256) != 64 or any(
+                character not in "0123456789abcdef" for character in normalized_sha256
+            ):
+                return None
+            freshness = "local-sha256:" + normalized_sha256
+        else:
+            # Pool tokens and file sizes are not byte-level content identity.
+            return None
+        return (
+            "sha:" + str(bundle_hash or "").casefold()
+            + "|path:" + normalized_path
+            + "|" + freshness
+        )
 
     def _load(self) -> None:
         if not self.path.is_file():
@@ -139,12 +161,30 @@ class BundleContentIndex:
         bundle_hash: str,
         size: int,
         raw_path: str,
+        *,
+        manifest_content_md5: str = "",
+        local_sha256: str = "",
     ) -> BundleContentSummary | None:
-        entry = self._bundles.get(self._key(bundle_hash, raw_path))
+        key = self._key(
+            bundle_hash,
+            raw_path,
+            manifest_content_md5=manifest_content_md5,
+            local_sha256=local_sha256,
+        )
+        if key is None:
+            return None
+        entry = self._bundles.get(key)
         if entry is None:
             return None
         try:
             if int(entry.get("size", -1)) != int(size):
+                return None
+            normalized_md5 = str(manifest_content_md5 or "").strip().casefold()
+            if str(entry.get("manifest_content_md5", "")).strip().casefold() != normalized_md5:
+                return None
+            if not normalized_md5 and str(entry.get("local_sha256", "")).strip().casefold() != str(
+                local_sha256 or ""
+            ).strip().casefold():
                 return None
             counts = entry["content"]
             return BundleContentSummary(
@@ -170,13 +210,25 @@ class BundleContentIndex:
         bundle_name: str,
         summary: BundleContentSummary,
         *,
+        manifest_content_md5: str = "",
+        local_sha256: str = "",
         persist: bool = True,
     ) -> None:
-        self._bundles[self._key(bundle_hash, raw_path)] = {
+        key = self._key(
+            bundle_hash,
+            raw_path,
+            manifest_content_md5=manifest_content_md5,
+            local_sha256=local_sha256,
+        )
+        if key is None:
+            return
+        self._bundles[key] = {
             "hash": bundle_hash,
             "size": int(size),
             "path": raw_path,
             "name": bundle_name,
+            "manifest_content_md5": str(manifest_content_md5 or "").strip().casefold(),
+            "local_sha256": str(local_sha256 or "").strip().casefold(),
             "content": asdict(summary),
         }
         self._dirty = True

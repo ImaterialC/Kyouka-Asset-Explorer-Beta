@@ -309,16 +309,27 @@ class BundleContentIndexTests(unittest.TestCase):
                 "a/sample_bundle.unity3d",
                 "sample_bundle.unity3d",
                 summary,
+                manifest_content_md5="a" * 32,
             )
 
             reloaded = BundleContentIndex(path)
             self.assertEqual(reloaded.indexed_bundles, 1)
             self.assertEqual(
-                reloaded.lookup("abcdef", 1234, "a/sample_bundle.unity3d"),
+                reloaded.lookup(
+                    "abcdef",
+                    1234,
+                    "a/sample_bundle.unity3d",
+                    manifest_content_md5="a" * 32,
+                ),
                 summary,
             )
             self.assertIsNone(
-                reloaded.lookup("abcdef", 1235, "a/sample_bundle.unity3d")
+                reloaded.lookup(
+                    "abcdef",
+                    1235,
+                    "a/sample_bundle.unity3d",
+                    manifest_content_md5="a" * 32,
+                )
             )
 
     def test_same_hash_on_different_bundle_paths_has_separate_classification(self) -> None:
@@ -334,6 +345,7 @@ class BundleContentIndexTests(unittest.TestCase):
                 "a/storydata_5001001.unity3d",
                 "storydata_5001001.unity3d",
                 story,
+                manifest_content_md5="b" * 32,
             )
             index.store(
                 "same-hash",
@@ -341,14 +353,25 @@ class BundleContentIndexTests(unittest.TestCase):
                 "a/other_assets.unity3d",
                 "other_assets.unity3d",
                 plain_text,
+                manifest_content_md5="c" * 32,
             )
 
             self.assertEqual(
-                index.lookup("same-hash", 100, "a/storydata_5001001.unity3d"),
+                index.lookup(
+                    "same-hash",
+                    100,
+                    "a/storydata_5001001.unity3d",
+                    manifest_content_md5="b" * 32,
+                ),
                 story,
             )
             self.assertEqual(
-                index.lookup("same-hash", 100, "a/other_assets.unity3d"),
+                index.lookup(
+                    "same-hash",
+                    100,
+                    "a/other_assets.unity3d",
+                    manifest_content_md5="c" * 32,
+                ),
                 plain_text,
             )
 
