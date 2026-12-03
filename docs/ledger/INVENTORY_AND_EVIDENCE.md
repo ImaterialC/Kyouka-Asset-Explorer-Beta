@@ -45,7 +45,13 @@ Modules:
 - value;
 - role (for example `unit_id`, `story_id`, `skill_id`, `action_id`, `prefab_id`, `homescreen_voice_filename`, `guildhouse_voice_filename`);
 - allowed manifest kinds;
+- optional exact manifest-name allowlist (manifest_names, case-insensitive);
 - explanatory evidence string.
+
+For the documented skill-icon relation, skill_data.icon_type produces the
+icon_skill_<icon_type> filename query scoped to icon2_assetmanifest. This
+resolves a supporting icon resource only; skill names/descriptions remain
+Master DB data and must not be reported as Unity bundle text.
 
 A numeric collision is possible: `1209003` may exist in both `story_id` and `skill_id` namespaces. Preserve the originating role. Never reinterpret an ID's role from a matching bundle filename.
 
