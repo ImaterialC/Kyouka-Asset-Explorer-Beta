@@ -182,7 +182,10 @@ class RobustDownloader:
                 return self._file_md5(dest) == normalized_md5
             except OSError:
                 return False
-        return True
+        # Without a positive manifest size or content digest, normal SKIP has
+        # no evidence that an existing non-empty cache is the requested asset.
+        # Re-fetch it instead of silently treating unverifiable bytes as valid.
+        return expected_size > 0
 
     def download(
         self,
