@@ -32,6 +32,9 @@ These rules apply to every AI assistant, coding agent, and automated contributor
 - Keep GUI queues, logs, caches, parser recursion, result sizes, and retained object graphs bounded.
 - Do not claim a parser works on a real game file unless that exact file was parsed successfully. Synthetic tests and CI imports are not proof of real-file compatibility.
 - Do not infer DB-to-CDN ownership from numeric ID or filename matches. Preserve provenance and evidence level.
+- Kyouka's responsibility is datamining: discover changed/new CDN resources, preview and acquire selected raw files, inspect/index them, and provide optional parser or supported conversion outputs. Preserve the original downloaded bytes.
+- Keep downstream boundaries explicit: Misora-Editor is the separate Story-only editing tool; PriconneRe-TL is the separate BepInEx/XUnity.AutoTranslator translation/runtime project, with the user's asset-swap plugin operating downstream. Kyouka does not perform CAT, edit Story content, repack/apply translated assets, or deploy files into the game.
+- For text-bearing resources, raw source retention is primary; text/JSON parser output is optional and must not replace or overwrite the raw file. Convert non-text resources only through supported converters.
 - Do not make broad downloads or destructive replacement implicit. Preview the exact target set and preserve original data.
 
 ## Validation and pull-request discipline
