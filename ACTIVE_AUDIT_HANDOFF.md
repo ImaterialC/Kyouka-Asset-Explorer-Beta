@@ -9,6 +9,7 @@
 - **Application version:** 1.0.60 (next merged PR increments to 1.0.61)
 - **Latest merged PR:** [#95 — Bound unknown-size sound and movie downloads (1.0.60)](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/95)
 - **Open PR:** [#98 — Add manifest-scoped Skill icon lookup from Master DB](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/98). Its base is the pre-#95 commit and GitHub reports it is not mergeable; carry it onto current main and rerun exact-head CI before any merge.
+- **Open documentation PR:** [#102 — Document Coneshell V3 Qwen2 audit and Phase B gate (1.0.61)](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/102). Exact-head Windows/Ubuntu CI is pending; do not merge until both jobs pass.
 - **Open research issues:** [#97 — Source-aware Master DB to CDN resource map](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues/97); [#100 — Phase B gate for Coneshell V3](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues/100).
 - **Main CI:** post-merge validation run [47175897157](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47175897157) passed Ubuntu and Windows. Repository backup run [47175897069](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47175897069) passed.
 - **Current documentation work:** branch docs/coneshell-v3-phase-b-gate-1.0.61, based on the main commit above. It updates CDB evidence, roadmap, status, research synthesis, AI routing, and version metadata. It does not implement a CDB reader.
