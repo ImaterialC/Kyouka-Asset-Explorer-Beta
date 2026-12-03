@@ -713,6 +713,15 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _summary_exit_code(summary: DatamineSummary) -> int:
+    """Return a failing process status for failed or cancelled datamine work."""
+    if summary.cancelled:
+        return 130
+    if summary.failed_downloads or summary.failed_converts:
+        return 1
+    return 0
+
+
 def _run_noninteractive(args: argparse.Namespace, settings: RuntimeSettings) -> int:
     if args.validate_sample:
         from .parser_lab import (
@@ -772,7 +781,7 @@ def _run_noninteractive(args: argparse.Namespace, settings: RuntimeSettings) -> 
     if args.retry_failed:
         summary = dm.retry_failed(settings=settings)
         _print_summary(summary)
-        return 0 if summary.failed_downloads == 0 else 1
+        return _summary_exit_code(summary)
 
     if args.manifest is not None:
         summary = dm.datamine(
@@ -784,7 +793,7 @@ def _run_noninteractive(args: argparse.Namespace, settings: RuntimeSettings) -> 
             settings=settings,
         )
         _print_summary(summary)
-        return 0 if summary.failed_downloads == 0 else 1
+        return _summary_exit_code(summary)
 
     return 0
 

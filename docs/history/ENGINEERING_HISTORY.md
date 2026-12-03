@@ -584,4 +584,15 @@ No executable Python script in the inspected launch/runtime set was proven dead,
 - Fixed `_show_help()` passing tuple `pady=(0, 8)` to classic `tk.Label`, which rejects tuple screen distances; label padding is now scalar `pady=0`, with the intended bottom spacing applied by `body_label.pack(..., pady=(0, 8))`.
 - Repaired the headless test scrollbar fake with a compatible `set()` method. The regression test checks all seven heading/body pairs, scalar label padding, packed bottom spacing, footer construction, and Close behavior by invoking its callable and confirming the window is destroyed.
 - Red-before-green: with the fake repaired and production code unchanged, the mock test reached the first body label and failed specifically with `TclError: bad screen distance "0 8"`. After the source correction, both focused tests passed locally on Windows, including the real-Tk dialog test.
-- Application version, README header, and ledger revision are synchronized to **1.0.47**; live `main` remained at **1.0.46** when checked on 2026-12-03. PR #83 remains open and Draft. Hotfix source head `df397d8ea536a9031b61098cee8e042addc436de` passed exact-head Actions run [47107304448](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47107304448) on Windows and Ubuntu; the Windows real-Tk test passed, while Ubuntu skipped that test because no display was available.
+- Application version, README header, and ledger revision are synchronized to **1.0.47**; live `main` remained at **1.0.46** when checked on 2026-12-03. The final PR #83 head passed exact-head push run [47107740685](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47107740685) and pull-request run [47107746236](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47107746236) on Windows and Ubuntu; the Windows real-Tk test passed, while Ubuntu skipped that test because no display was available. PR #83 was squash-merged on 2026-12-03 as `cd41553a779e6797969204e0ae90ad323f9a2b7d`, releasing application version **1.0.47**.
+
+
+---
+
+## 51. CLI exit status reflects conversion failures and cancellation (PR #84, candidate 1.0.48)
+
+- Fixed both non-interactive CLI completion paths (`--manifest` and `--retry-failed`) so process status reflects failed downloads, failed conversions, and cancellation rather than only download failures.
+- Exit contract: complete work returns 0; failed download or conversion returns 1; cancellation returns 130. Cancellation takes precedence when it accompanies another failure.
+- Added focused tests for the shared exit-code decision and both CLI execution paths.
+- PR #84 is based on application version **1.0.47**; candidate patch version is **1.0.48**. Exact-head CI and merge state are pending.
+
