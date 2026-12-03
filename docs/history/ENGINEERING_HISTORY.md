@@ -724,7 +724,7 @@ No executable Python script in the inspected launch/runtime set was proven dead,
 
 ---
 
-## 63. Bound unknown-size sound and movie media transfers (PR #95, candidate 1.0.60)
+## 63. Bound unknown-size sound and movie media transfers (PR #95, release 1.0.60)
 
 - Added configurable default transfer ceilings for manifest entries whose expected size is not positive: **512 MiB for sound** and **2 GiB for movie**. These values have approximately 11.8× and 4.47× headroom over the largest entries in a 2026-11-30 public manifest snapshot.
 - The reference snapshot is `ImaterialC/PriconneAssetExtractor` commit `122eda14a390d1f7b911c2c408dd71df7ac2d64f`: soundmanifest 30,866 rows, maximum 45,489,318 bytes (`b/bgm_EX.awb`); movie2manifest 3,870 rows, maximum 480,564,768 bytes (`m/t/story_221800302.usm`). This is sample evidence, not a guarantee for future live CDN versions.
@@ -733,4 +733,15 @@ No executable Python script in the inspected launch/runtime set was proven dead,
 - The cap is passed only to sound/movie targets with non-positive manifest size. Positive-size targets and AssetBundles retain their existing verification paths.
 - Added regressions for header preflight, missing-header streamed overrun, destination/temporary-file preservation, media-kind cap routing, positive-size behavior, settings defaults/round-trip/sanitization.
 - Reconciled KSA-01/03/04/05/06/07 and KSB-01/02/03 audit status with merged PRs #84–#94. KSA-07 remains a partial application-level mitigation because UnityPy internal RSS is outside the inspection budgets.
-- PR #95 is based on application version **1.0.59** at `2e96fc5a4d7a7b402ab255a6152f97eeaddbe53e`; candidate patch version is **1.0.60**. Exact-head CI and merge state are pending.
+- PR #95 was based on application version **1.0.59** at `2e96fc5a4d7a7b402ab255a6152f97eeaddbe53e` and released **1.0.60**. The failing test fixture was corrected to use relative output paths under a supplied `base_dir`, and positive-size sound/movie coverage was expanded. Exact-head workflow [47175551557](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47175551557) passed on Windows and Ubuntu. PR #95 was merged on 2026-12-03 as `620851f9c504ae19b9960731e078492b309aa697`; post-merge main workflow [47175897157](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47175897157) passed on Windows and Ubuntu.
+
+
+---
+
+## 64. Serialize Master DB updates and isolate per-attempt staging (PR #101, candidate 1.0.61)
+
+- Added a per-canonical-database thread/process lock covering the full `ensure_latest()` lifecycle and direct `download_and_install()` operations. Windows uses `msvcrt` byte-range locking; POSIX uses `flock`; cancellation is polled while waiting.
+- Replaced fixed `.downloading`, `.adopting`, and metadata `.tmp` names with exclusive unique staging files in the destination directory. Each updater cleans up only its own paths and leaves legacy/shared filenames untouched.
+- Prepare and write the metadata sidecar before DB activation. If metadata activation fails after DB replacement, restore the previous active DB from the last-good backup using a unique rollback stage (or remove the new DB if no previous DB existed).
+- Added spawned-process regression coverage that drives the real updater API from two competing processes and checks serialization and sidecar version/SHA-256 consistency. Added a fault-injection test for metadata promotion rollback, and updated the stale-staging-file regression to assert that unrelated fixed staging files are preserved.
+- PR #101 is based on application version **1.0.60** at `620851f9c504ae19b9960731e078492b309aa697`; candidate version is **1.0.61**. Exact-head Windows and Ubuntu CI are pending.
