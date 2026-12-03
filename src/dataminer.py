@@ -483,6 +483,16 @@ def _iter_worker_results(
 MAX_BUNDLE_INSPECTION_WORKERS = 2
 
 
+def _bundle_inspection_worker_count(
+    settings: RuntimeSettings, task_count: int
+) -> int:
+    """Bound concurrent per-bundle inspection independently from download/conversion."""
+    return min(
+        MAX_BUNDLE_INSPECTION_WORKERS,
+        _conversion_worker_count(settings, task_count),
+    )
+
+
 def _conversion_worker_count(settings: RuntimeSettings, task_count: int) -> int:
     if task_count <= 1 or Config.disable_multiprocessing:
         return 1
@@ -2742,9 +2752,8 @@ class Dataminer:
             # then released before consuming the next bundle.
             scan_results: dict[str, BundleContentSummary] = {}
             scan_errors: dict[str, str] = {}
-            scan_workers = min(
-                MAX_BUNDLE_INSPECTION_WORKERS,
-                _conversion_worker_count(settings, len(safe_scan_targets)),
+            scan_workers = _bundle_inspection_worker_count(
+                settings, len(safe_scan_targets)
             )
             if safe_scan_targets:
                 _emit_stage(
