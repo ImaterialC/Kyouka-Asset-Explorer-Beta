@@ -12,8 +12,8 @@
 
 | ID | Severity | Evidence | Finding | Current disposition |
 |---|---:|---|---|---|
-| KDB-01 | S2 | VERIFIED BY CURRENT SOURCE AT AUDIT BASELINE | Delta state read/modify/write was protected only between threads in one process. | Remediation implemented in candidate PR #117: cross-process transaction lock, unique atomic temp files, and a spawn-based multiprocessing regression; exact-head CI pending. |
-| KDB-02 | S3 | CONDITIONAL / NEEDS REAL CDN REPRODUCTION | Delta identity case-folds original CDN paths, so distinct case-sensitive CDN objects could collapse into one target. | Keep conditional; KDB-03 audit also records case-folded path identity in the content-index path. |
+| KDB-01 | S2 | VERIFIED BY CURRENT SOURCE AT AUDIT BASELINE | Delta state read/modify/write was protected only between threads in one process. | Fixed in [PR #117](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/117), merged as 1.0.74: cross-process transaction lock, unique atomic temp files, and a spawn-based multiprocessing regression; exact-head and post-merge CI passed 457 tests on Windows and Ubuntu (one skipped each). |
+| KDB-02 | S3 | CONDITIONAL / NEEDS REAL CDN REPRODUCTION | Delta identity case-folds original CDN paths, so distinct case-sensitive CDN objects could collapse into one target. | Keep conditional; KDB-03 audit also records case-folded path identity in the content-index path. A scan of the available 49-manifest snapshot at PriconneAssetExtractor commit `3613f2e81a8191c873613fceee8b9931a7617f7e` found no case-insensitive path collisions across 113,428 rows. |
 
 This is a focused audit, not a claim that the whole application is defect-free.
 
@@ -113,17 +113,29 @@ This separates finding acceptance from implementation acceptance. This report re
 
 - Current source and relevant test files were inspected at main `4a9423ea95f525e0dbfa874b9f6adda32b440b56`.
 - No multiprocessing race was dynamically reproduced and no test suite was run specifically for this documentation port.
-- At this 1.0.71 audit baseline, KDB-01 remained an implementation follow-up; see the candidate PR #117 remediation section below. KDB-02 remains conditional pending a pinned real manifest example.
+- At this 1.0.71 audit baseline, KDB-01 remained an implementation follow-up; see the merged PR #117 remediation section below. KDB-02 remains conditional pending a pinned real manifest example.
 - Do not treat this report or documentation CI as evidence that either issue is fixed.
 
 
-## KDB-01 remediation follow-up — candidate PR #117
+## KDB-01 remediation follow-up — PR #117 merged
 
-The source finding above is historical evidence from the 1.0.71 audit baseline. Candidate PR #117 addresses it without changing the Delta state schema:
+PR #117 is merged as application 1.0.74 at main commit `362d72677817612729f5606fd8b3b972df30cacf`.
 
-- A persistent sibling lock file serializes each complete transaction. Windows uses the standard-library `msvcrt.locking`; POSIX uses `fcntl.flock`. The existing in-process `threading.RLock` remains in place for threads in the same process.
-- `prepare_delta_plan()` now holds the transaction lock while it builds the Master DB snapshot, reads the latest state, merges manifest/DB changes, and saves the result. Both queue-resolution functions use the same lock.
-- State writes use unique temporary files in the state directory followed by `os.replace()`. The lock file is intentionally persistent; deleting it after release could split waiters across different file identities.
-- A Windows-spawn-compatible multiprocessing regression has two independent processes increment the same persisted counter under the production transaction lock. It checks the final count, persistent lock file, and temporary-file cleanup.
+- Complete Delta state read/modify/write transactions now use a persistent per-state cross-process lock: `msvcrt.locking` on Windows and `fcntl.flock` on POSIX, while retaining the in-process `threading.RLock`.
+- The lock covers Master DB snapshot construction and the full state load/merge/save or queue-resolution transaction.
+- State writes use unique same-directory temporary files followed by `os.replace()`.
+- A Windows-spawn-compatible multiprocessing regression confirms independent processes do not lose concurrent state updates.
+- Exact-head workflow [47214748849](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47214748849) and post-merge main workflow [47215145471](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47215145471) passed 457 tests on Windows and Ubuntu (one skipped each).
 
-This follow-up is a candidate implementation report until PR #117 exact-head Windows and Ubuntu CI passes. The test exercises transaction serialization and does not claim a real multi-instance GUI session was manually reproduced. KDB-02 remains conditional and is not changed by this remediation.
+## KDB-02 manifest snapshot cross-check — 2026-12-04
+
+A read-only scan was performed against the available public [PriconneAssetExtractor](https://github.com/ImaterialC/PriconneAssetExtractor) manifest snapshot at commit `3613f2e81a8191c873613fceee8b9931a7617f7e`:
+
+- 49 manifest files, 113,428 rows total.
+- Zero malformed rows in the path field.
+- Zero case-insensitive path-collision groups across all 49 manifests.
+- `storydata2_assetmanifest` contains 19,384 rows and zero case-insensitive path collisions.
+
+The 39-character commit identifier `122eda14a3901d7f911c2c408dd71df7ac2d64f` recorded in Issue #96 does not resolve as a Git commit. The scan is therefore pinned to the repository's actual available `3613f2e...` commit, not attributed to that invalid identifier.
+
+**Disposition:** KDB-02 remains conditional. This snapshot does not reproduce two distinct original CDN paths that collapse under case-folding. It does not prove that no later or other TruthVersion manifest can contain such a collision. Preserve exact source identity and do not change case-folding behavior without a pinned real collision example and an explicit migration plan for existing Delta state.
