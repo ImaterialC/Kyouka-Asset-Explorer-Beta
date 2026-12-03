@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import threading
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from threading import Lock, get_ident, local
 from typing import Callable
 
@@ -14,15 +14,34 @@ from .config import ManifestType, PricoHost, runtime_state_path
 _VERSION_CACHE_LOCK = Lock()
 
 
-def _probe_url(session: requests.Session, url: str, timeout: float = 8.0) -> bool:
+class VersionDetectionCancelled(RuntimeError):
+    """Raised when the user cancels TruthVersion detection."""
+
+
+def _probe_url(
+    session: requests.Session,
+    url: str,
+    timeout: float = 8.0,
+    cancel_event: threading.Event | None = None,
+) -> bool:
     try:
+        if cancel_event is not None and cancel_event.is_set():
+            return False
         resp = session.head(url, timeout=timeout)
+        if cancel_event is not None and cancel_event.is_set():
+            return False
         if resp.status_code == 200:
             return True
         if resp.status_code in (403, 405):
+            if cancel_event is not None and cancel_event.is_set():
+                return False
             resp_get = session.get(url, timeout=timeout, stream=True)
-            resp_get.close()
-            return resp_get.status_code == 200
+            try:
+                if cancel_event is not None and cancel_event.is_set():
+                    return False
+                return resp_get.status_code == 200
+            finally:
+                resp_get.close()
         return False
     except requests.RequestException:
         return False
@@ -47,6 +66,8 @@ def find_version(
     sessions_lock = Lock()
 
     def _probe(url: str) -> bool:
+        if cancel_event is not None and cancel_event.is_set():
+            return False
         session = getattr(thread_state, "session", None)
         if session is None:
             session = requests.Session()
@@ -54,18 +75,33 @@ def find_version(
             thread_state.session = session
             with sessions_lock:
                 sessions.append(session)
-        return _probe_url(session, url, timeout)
+        return _probe_url(session, url, timeout, cancel_event=cancel_event)
 
     try:
         with ThreadPoolExecutor(max_workers=10) as pool:
             for _ in range(max_rounds):
                 if cancel_event is not None and cancel_event.is_set():
-                    return version
+                    raise VersionDetectionCancelled("TruthVersion detection cancelled by user.")
                 urls = [
                     f"https://{host.value}/{ManifestType.ASSET.value % (version + (i + 1) * test_multiplier, 'manifest_assetmanifest')}"
                     for i in range(max_test_amount)
                 ]
-                results = list(pool.map(_probe, urls))
+                pending = {pool.submit(_probe, url) for url in urls}
+                results: list[bool] = []
+                while pending:
+                    if cancel_event is not None and cancel_event.is_set():
+                        for future in pending:
+                            future.cancel()
+                        raise VersionDetectionCancelled("TruthVersion detection cancelled by user.")
+                    completed, pending = wait(
+                        pending,
+                        timeout=0.1,
+                        return_when=FIRST_COMPLETED,
+                    )
+                    for future in completed:
+                        results.append(future.result())
+                if cancel_event is not None and cancel_event.is_set():
+                    raise VersionDetectionCancelled("TruthVersion detection cancelled by user.")
                 if not any(results):
                     return version
                 version += (max_test_amount - results[::-1].index(True)) * test_multiplier
@@ -76,7 +112,14 @@ def find_version(
     return version
 
 
-def find_version_fallback(host: PricoHost, *, timeout: float = 12.0) -> int:
+def find_version_fallback(
+    host: PricoHost,
+    *,
+    timeout: float = 12.0,
+    cancel_event: threading.Event | None = None,
+) -> int:
+    if cancel_event is not None and cancel_event.is_set():
+        raise VersionDetectionCancelled("TruthVersion detection cancelled by user.")
     if host == PricoHost.JP:
         with requests.Session() as session:
             resp = session.get(
@@ -84,7 +127,11 @@ def find_version_fallback(host: PricoHost, *, timeout: float = 12.0) -> int:
                 timeout=timeout,
             )
             resp.raise_for_status()
+            if cancel_event is not None and cancel_event.is_set():
+                raise VersionDetectionCancelled("TruthVersion detection cancelled by user.")
             latest = resp.json()
+        if cancel_event is not None and cancel_event.is_set():
+            raise VersionDetectionCancelled("TruthVersion detection cancelled by user.")
         return int(latest["TruthVersion"])
     raise RuntimeError(f"Could not find version for unsupported host: {host.name}")
 
@@ -131,6 +178,8 @@ def get_latest_version(
         else:
             print(msg)
 
+    if cancel_event is not None and cancel_event.is_set():
+        raise VersionDetectionCancelled("TruthVersion detection cancelled by user.")
     _log("info", "Detecting the latest TruthVersion from the CDN...")
     default_version = 10068510
     path = runtime_state_path("versions.json")
@@ -145,11 +194,13 @@ def get_latest_version(
     cache_verified = cached_version is not None
     version: int | None = None
     try:
-        fallback_ver = find_version_fallback(host)
+        fallback_ver = find_version_fallback(host, cancel_event=cancel_event)
         if fallback_ver >= default_version:
             default_version = fallback_ver
             cache_verified = True
         version = fallback_ver
+    except VersionDetectionCancelled:
+        raise
     except Exception:
         pass
 
@@ -159,6 +210,8 @@ def get_latest_version(
             version = probed
         if probed > default_version:
             cache_verified = True
+    except VersionDetectionCancelled:
+        raise
     except Exception as exc:
         if version is None:
             if cached_version is not None:
@@ -168,9 +221,11 @@ def get_latest_version(
                 )
                 return cached_version
             _log("warn", f"Version probe failed ({exc}); trying fallback endpoint...")
-            version = find_version_fallback(host)
+            version = find_version_fallback(host, cancel_event=cancel_event)
 
     assert version is not None
+    if cancel_event is not None and cancel_event.is_set():
+        raise VersionDetectionCancelled("TruthVersion detection cancelled by user.")
     if not cache_verified:
         _log(
             "warn",
@@ -181,6 +236,8 @@ def get_latest_version(
     # other's cache entries, and replace atomically so interruption cannot
     # leave a partially written versions.json.
     with _VERSION_CACHE_LOCK:
+        if cancel_event is not None and cancel_event.is_set():
+            raise VersionDetectionCancelled("TruthVersion detection cancelled by user.")
         versions = _load_version_cache(path)
         versions[host.value] = version
         temporary = path.with_name(f".{path.name}.{get_ident()}.tmp")
