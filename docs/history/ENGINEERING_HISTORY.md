@@ -605,4 +605,15 @@ No executable Python script in the inspected launch/runtime set was proven dead,
 - Replaced glob patterns built from the raw AWB stem with directory-entry prefix/suffix matching. Square brackets and other glob metacharacters in valid filenames are no longer interpreted as wildcard syntax.
 - Reused the same candidate-output discovery routine before conversion (skip/overwrite checks) and after conversion (subsong discovery/renaming), preventing the two paths from disagreeing.
 - Added regression tests for converting three subsongs from a bracketed AWB basename and skipping when a later indexed WAV already exists.
-- PR #85 is based on application version **1.0.48**; candidate patch version is **1.0.49**. Exact-head CI and merge state are pending.
+- PR #85 was based on application version **1.0.48** and released **1.0.49**. Exact-head push run [47119447944](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47119447944) and pull-request run [47119480174](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47119480174) passed on Windows and Ubuntu (401 tests per platform, one skip per platform); both bracketed-name regression tests passed on both platforms. PR #85 was squash-merged on 2026-12-03 as `5311d9c42d912a082094245b30a107b197a81c37`.
+
+
+---
+
+## 53. Consolidated source audit reports and Help proposal (PR #80, candidate 1.0.50)
+
+- Consolidates the findings-only audit reports previously submitted as PRs #80 and #81, plus the Quick Guide finding / external Help proposal from PR #82. Their original source baselines and evidence classifications remain stated inside each report.
+- Current adjudication recorded in the PR description: KSA-01 was fixed in PR #84, KSA-03 in PR #85, and H-01 in PR #83. Remaining KSA/KSB findings are audit leads, not silently treated as fixed or all dynamically reproduced. P-HELP-01 remains a separate future feature proposal.
+- No application source or tests are changed by this documentation consolidation.
+- This merge candidate increments the patch version from **1.0.49** to **1.0.50** and synchronizes application version, README header, and ledger revision.
+- Exact-head CI and merge state are pending.
