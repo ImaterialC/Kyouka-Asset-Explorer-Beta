@@ -45,6 +45,22 @@ APP_ROOT = Path(__file__).resolve().parents[1]
 SETTINGS_PATH = APP_ROOT / "kyouka_config.json"
 LEGACY_SETTINGS_PATH = APP_ROOT / "pae_config.json"
 
+SUPPORTED_IMAGE_FORMATS = frozenset({".png", ".webp", ".jpg"})
+
+
+def normalize_image_format(value: object) -> str:
+    """Return a canonical supported image extension; reject path-like input."""
+    if not isinstance(value, str):
+        raise ValueError("Image format must be a string.")
+    normalized = value.strip().casefold() or ".png"
+    if not normalized.startswith("."):
+        normalized = "." + normalized
+    if normalized not in SUPPORTED_IMAGE_FORMATS:
+        choices = ", ".join(sorted(SUPPORTED_IMAGE_FORMATS))
+        raise ValueError(f"Image format must be one of: {choices}.")
+    return normalized
+
+
 # Download threads are I/O-bound. Unity parsing/conversion uses separate
 # processes and is more memory intensive, so its process ceiling stays lower.
 MAX_DOWNLOAD_WORKERS = 12
@@ -243,7 +259,7 @@ class RuntimeSettings:
     def mode(self) -> DownloadMode:
         try:
             return DownloadMode(self.download_mode)
-        except ValueError:
+        except (ValueError, TypeError):
             return DownloadMode.SKIP
 
     @property
@@ -266,7 +282,7 @@ class RuntimeSettings:
 
     def resolve_output_dir(self) -> Path:
         """Resolve relative output paths against the application directory, not CWD."""
-        raw = (self.output_dir or ".").strip()
+        raw = self.output_dir.strip() if isinstance(self.output_dir, str) else "."
         target = Path(raw or ".").expanduser()
         if not target.is_absolute():
             target = APP_ROOT / target
@@ -274,7 +290,7 @@ class RuntimeSettings:
 
     def resolve_vgmstream_path(self) -> Path | None:
         candidates: list[Path] = []
-        if self.vgmstream_path.strip():
+        if isinstance(self.vgmstream_path, str) and self.vgmstream_path.strip():
             candidates.append(Path(self.vgmstream_path.strip()).expanduser())
         candidates.append(Config.vgmstream_path)
         for exe_name in ("vgmstream-cli", "vgmstream-cli.exe"):
@@ -288,7 +304,7 @@ class RuntimeSettings:
 
     def resolve_usmtoolkit_path(self) -> Path | None:
         candidates: list[Path] = []
-        if self.usmtoolkit_path.strip():
+        if isinstance(self.usmtoolkit_path, str) and self.usmtoolkit_path.strip():
             candidates.append(Path(self.usmtoolkit_path.strip()).expanduser())
         candidates.append(Config.usmtoolkit_path)
         for exe_name in ("UsmToolkit", "UsmToolkit.exe"):
@@ -303,8 +319,8 @@ class RuntimeSettings:
     def save(self, path: Path | None = None) -> None:
         """Atomically save settings to the stable application config location."""
         target = Path(path) if path is not None else SETTINGS_PATH
-        if self.image_format and not self.image_format.startswith("."):
-            self.image_format = "." + self.image_format
+        # Validate before creating directories or writing a temporary file.
+        self.image_format = normalize_image_format(self.image_format)
         target.parent.mkdir(parents=True, exist_ok=True)
         temporary = target.with_name(target.name + ".tmp")
         try:
@@ -333,9 +349,77 @@ class RuntimeSettings:
         if source is None:
             return cls()
         try:
-            raw: dict[str, Any] = json.loads(source.read_text(encoding="utf-8"))
+            raw_data = json.loads(source.read_text(encoding="utf-8"))
+            if not isinstance(raw_data, dict):
+                return cls()
+            raw: dict[str, Any] = raw_data
             valid = cls.__dataclass_fields__.keys()
             filtered = {k: v for k, v in raw.items() if k in valid}
+            defaults = cls()
+
+            # JSON is untrusted input. Sanitize fields independently so one bad
+            # value cannot crash startup or reset unrelated valid preferences.
+            string_fields = (
+                "download_mode",
+                "asset_content_profile",
+                "image_format",
+                "output_dir",
+                "vgmstream_path",
+                "usmtoolkit_path",
+                "master_db_source",
+                "master_db_custom_url",
+            )
+            for name in string_fields:
+                if not isinstance(filtered.get(name, getattr(defaults, name)), str):
+                    filtered[name] = getattr(defaults, name)
+
+            boolean_fields = (
+                "enable_convert",
+                "convert_images",
+                "convert_text",
+                "convert_storydata",
+                "convert_spine",
+                "skip_unindexed_content_bundles",
+                "convert_audio",
+                "convert_video",
+            )
+            for name in boolean_fields:
+                if not isinstance(filtered.get(name, getattr(defaults, name)), bool):
+                    filtered[name] = getattr(defaults, name)
+
+            integer_fields = (
+                "max_workers",
+                "max_convert_workers",
+                "worker_policy_version",
+                "connect_timeout",
+                "read_timeout",
+                "max_retries",
+                "converter_timeout",
+            )
+            for name in integer_fields:
+                value = filtered.get(name, getattr(defaults, name))
+                if isinstance(value, bool):
+                    filtered[name] = getattr(defaults, name)
+                elif isinstance(value, int):
+                    filtered[name] = value
+                elif isinstance(value, str) and value.strip().lstrip("+-").isdigit():
+                    filtered[name] = int(value)
+                else:
+                    filtered[name] = getattr(defaults, name)
+
+            version_value = filtered.get("version", defaults.version)
+            if version_value is None:
+                filtered["version"] = None
+            elif isinstance(version_value, bool):
+                filtered["version"] = None
+            elif isinstance(version_value, int):
+                filtered["version"] = version_value if version_value > 0 else None
+            elif isinstance(version_value, str) and version_value.strip().isdigit():
+                parsed_version = int(version_value)
+                filtered["version"] = parsed_version if parsed_version > 0 else None
+            else:
+                filtered["version"] = None
+
             if "worker_policy_version" not in raw:
                 # Upgrade the previous hard-coded default of two processes, but keep
                 # a user-selected value from older config files intact.
@@ -346,6 +430,8 @@ class RuntimeSettings:
                 if old_worker_value == 2:
                     filtered["max_convert_workers"] = default_conversion_workers()
                 filtered["worker_policy_version"] = 1
+            if filtered.get("download_mode") not in {mode.value for mode in DownloadMode}:
+                filtered["download_mode"] = defaults.download_mode
             settings = cls(**filtered)
             settings.max_workers = max(1, min(MAX_DOWNLOAD_WORKERS, int(settings.max_workers)))
             settings.max_convert_workers = max(
@@ -362,8 +448,11 @@ class RuntimeSettings:
             if not isinstance(settings.master_db_custom_url, str):
                 settings.master_db_custom_url = ""
             settings.converter_timeout = max(10, int(settings.converter_timeout))
-            if settings.image_format and not settings.image_format.startswith("."):
-                settings.image_format = "." + settings.image_format
+            try:
+                settings.image_format = normalize_image_format(settings.image_format)
+            except ValueError:
+                # A bad legacy field must not reset unrelated user preferences.
+                settings.image_format = ".png"
             return settings
         except (OSError, json.JSONDecodeError, TypeError, ValueError):
             return cls()
