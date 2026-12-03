@@ -241,6 +241,7 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
         records: list[UnityObjectRecord] = []
         inspected_objects = 0
         extracted_text_fields = 0
+        raw_text_asset_payload_bytes = 0
         extracted_text_bytes = 0
         env = unitypy.load(str(self.path))
         try:
@@ -331,8 +332,8 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
                         payload_bytes = len(raw_payload)
                     else:
                         payload_bytes = 0
-                    extracted_text_bytes += payload_bytes
-                    if extracted_text_bytes > max_japanese_text_bytes:
+                    raw_text_asset_payload_bytes += payload_bytes
+                    if raw_text_asset_payload_bytes > max_japanese_text_bytes:
                         limit_mib = max_japanese_text_bytes / (1024 * 1024)
                         raise BundleInspectionLimitError(
                             f"Bundle {self.name} exceeded the ordinary raw TextAsset payload "

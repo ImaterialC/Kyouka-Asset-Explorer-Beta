@@ -565,7 +565,13 @@ class AssetBundleInspectionTests(unittest.TestCase):
             bundle_path = Path(temp_dir) / "a" / "assetbundle" / "text_bytes.unity3d"
             bundle_path.parent.mkdir(parents=True)
             bundle_path.write_bytes(b"fake Unity bundle")
-            obj = FakeUnityObject("TextAsset", "labels_ui", script="日本語", path_id=30)
+            class FakeTypetreeObject(FakeUnityObject):
+                serialized_type = SimpleNamespace(node=[object()])
+
+                def read_typetree(self):
+                    return {"m_Name": "labels_ui", "m_Text": "日本語" * 10}
+
+            obj = FakeTypetreeObject("MonoBehaviour", "labels_ui", path_id=30)
             bundle = AssetBundle.from_local(bundle_path)
 
             with patch(

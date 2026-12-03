@@ -6,6 +6,8 @@
 
 Current schema version: 4. Current Unity text scanner version: 1.
 
+Ordinary Unity bundle extraction and inspection are bounded by an application-level ceiling of 100,000 serialized objects per bundle. The metadata-inspection path is additionally limited to 100,000 extracted Japanese text fields, 64 MiB cumulative raw TextAsset payload bytes before JSON decoding, and 64 MiB cumulative extracted Japanese UTF-8 text. Inspection concurrency is capped at two workers. When any limit is exceeded, the bundle scan fails as a whole; no partial content summary/object inventory is committed, and the raw bundle is retained. For content-profile indexing, each worker's object records are written to the SQLite inventory as soon as the result arrives, then released; only the small content summary is retained across bundles. These are application collection limits, not an RSS limit on UnityPy's internal load/decompression/TypeTree allocations.
+
 Legacy v1/v3 → v4 schema migration reads `unity_objects` and `unity_object_texts` through separate `fetchmany()` cursors with a maximum batch size of 512 rows. It preserves `ORDER BY bundle_id, object_id` for stable per-bundle `object_index` assignment and `ORDER BY text_id` for text identity. Both copies and the final table swap remain inside one `BEGIN IMMEDIATE` transaction; any copy error rolls back the temporary v4 tables and leaves the previous schema/data intact. Python retains one bounded batch plus the per-bundle ordinal map at a time.
 
 Logical tables:
