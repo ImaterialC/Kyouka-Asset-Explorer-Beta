@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — Implementation Status
 
-**Reviewed baseline snapshot:** application 1.0.65 · commit `1ade0180531a883720ddda0d652b54987df66820` · 2026-12-04 (Asia/Jakarta). This is the main revision following PR #107; verify live GitHub state before each new change.
+**Reviewed baseline snapshot:** application 1.0.66 · commit `98c323c7b81f5d9ccbddd651c0204ddf8034ae38` · 2026-12-04 (Asia/Jakarta). This is the main revision following PR #108; verify live GitHub state before each new change.
 
 **Purpose:** concise capability matrix. Verify the cited source and tests before claiming a capability.  
 **Rule:** This file is a concise status index. Verify the cited source and tests before changing or making a stronger claim.
