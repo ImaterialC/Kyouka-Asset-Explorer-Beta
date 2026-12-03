@@ -685,7 +685,7 @@ No executable Python script in the inspected launch/runtime set was proven dead,
 
 ---
 
-## 60. Cancel active audio/video converter processes safely (PR #92, candidate 1.0.57)
+## 60. Cancel active audio/video converter processes safely (PR #92, release 1.0.57)
 
 - Added `run_external_process()` with event polling, captured-output draining, converter timeout preservation, and process-tree termination. POSIX uses a new process group with SIGTERM followed by SIGKILL after a 1.5-second grace period; Windows uses `taskkill /T /F` with direct-process kill fallback.
 - Propagated cancellation into spawned conversion workers through a shared spawn-context event initialized per process pool; direct single-worker execution receives the original threading event.
@@ -694,4 +694,16 @@ No executable Python script in the inspected launch/runtime set was proven dead,
 - Added three process-control tests, a spawned-process-pool cancellation test with two confirmed running child processes, audio/video partial-output cleanup tests, and GUI close lifecycle tests.
 - A full-suite Windows run also exposed a first-open race in the existing failed-task queue lock initializer: concurrent processes could contend while writing its sentinel byte before acquiring the lock. The Windows implementation now locks byte zero directly without writing a sentinel; the existing three-process/eight-record concurrency test remains the regression gate.
 - PR #90 Master DB ceiling history was reconciled with its actual merge and exact-head CI evidence; the implementation-status file records the 1.0.56 base snapshot.
-- PR #92 is based on application version **1.0.56** at `3f50816c799ab1ba6febb376c7b0132bb81ab96f`; candidate patch version is **1.0.57**. Exact-head CI and merge state are pending.
+- PR #92 was based on application version **1.0.56** at `3f50816c799ab1ba6febb376c7b0132bb81ab96f` and released **1.0.57**. Exact-head PR workflow [47151102312](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47151102312) and push workflow [47151087882](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47151087882) passed on Windows and Ubuntu (427 tests per platform, one skip per platform); the active-process cancellation, process-pool, audio/video staging, and multi-process queue-lock regressions passed. PR #92 was squash-merged on 2026-12-03 as `7e91abcdd533fa9d66e69a78993dcc1f21ecb311`. Post-merge main workflow [47151659271](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47151659271) passed on Windows and Ubuntu.
+
+
+---
+
+## 61. Stream legacy AssetInventory schema migration in bounded batches (PR #93, candidate 1.0.58)
+
+- Replaced full-table `fetchall()` materialization of legacy `unity_objects` and `unity_object_texts` with independent cursor streams using `fetchmany()` batches capped at 512 rows.
+- Retained stable `ORDER BY bundle_id, object_id` ordinal assignment and the per-bundle next-index map; legacy text rows remain ordered by `text_id`.
+- Kept both copies and the temporary-table rename inside the existing `BEGIN IMMEDIATE` transaction. The existing rollback-on-orphan test continues to prove the old schema/data survive a failed copy.
+- Added a generated v3 inventory fixture with 1,200 objects across two bundles and 2,400 Japanese text rows. The regression observes all eight batches, enforces the 512-row maximum, and checks object ordinals, text, schema version, and foreign-key integrity.
+- KSA-06 is updated to implemented in the audit; KSA-07 remains a separate ordinary Unity bundle-inspection/resource-budget concern.
+- PR #93 is based on application version **1.0.57** at `7e91abcdd533fa9d66e69a78993dcc1f21ecb311`; candidate patch version is **1.0.58**. Exact-head CI and merge state are pending.
