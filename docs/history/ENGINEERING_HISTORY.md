@@ -897,7 +897,7 @@ The audit intentionally does not equate “not a direct entry point” with dead
 ### Validation boundary
 
 - Fresh branch fix/downloader-temp-isolation-retry-policy is based on main e4377366c460db96b152eafef42e6933f7f9417e (application 1.0.41).
-- Candidate application version is 1.0.42. Exact-head Ubuntu and Windows push + pull_request workflows must pass after all source, test, version, Ledger, handoff, and status commits.
+- Merged to main as application version 1.0.42 at `b2074c28e3e6b2dd85fb3577def5f00ca523faeb`. Both exact-main Ubuntu and Windows push validation runs passed (workflow runs 47014942095 and 47014131761).
 - This does not add an absolute cap for responses with no trusted positive declared size; measure legitimate AssetBundle/Master DB sizes before choosing such a policy.
 
 ## PR #75 — downloader temporary-file isolation and HTTP retry classification

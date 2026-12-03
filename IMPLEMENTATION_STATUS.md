@@ -2,7 +2,7 @@
 
 **Verified main snapshot:** application 1.0.42 · commit `b2074c28e3e6b2dd85fb3577def5f00ca523faeb` · 2026-12-03 (Asia/Jakarta). Verify live GitHub state before relying on this snapshot.
 
-**Status snapshot:** capability matrix for the current repository state  
+**Purpose:** concise capability matrix. Verify the cited source and tests before claiming a capability.  
 **Rule:** This file is a concise status index. Verify the cited source and tests before changing or making a stronger claim.
 
 ## 1. Capability matrix
