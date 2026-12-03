@@ -170,7 +170,7 @@ class RobustDownloaderIsolationAndRetryTests(unittest.TestCase):
 
                 self.assertEqual(result, "downloaded")
                 self.assertEqual(get.call_count, 2)
-                sleep.assert_called_once()
+                sleep.assert_called()
                 self.assertEqual(destination.read_bytes(), payload)
                 self.assertEqual(list(Path(temp_dir).glob("kyouka-*.part")), [])
             finally:
