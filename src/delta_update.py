@@ -67,6 +67,7 @@ def _state_transaction_lock(path: Path) -> Iterator[None]:
                 finally:
                     fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
+
 UNIT_RECORD_FIELDS: dict[str, tuple[str, ...]] = {
     "unit_data": ("unit_id", "prefab_id", "prefab_id_battle"),
     "unit_profile": ("unit_id", "prefab_id"),
@@ -826,7 +827,7 @@ def _save_state(path: Path, state: Mapping[str, Any]) -> None:
     )
     temporary = Path(temporary_name)
     try:
-        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\\n") as stream:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
             stream.write(payload)
             stream.flush()
         os.replace(temporary, path)

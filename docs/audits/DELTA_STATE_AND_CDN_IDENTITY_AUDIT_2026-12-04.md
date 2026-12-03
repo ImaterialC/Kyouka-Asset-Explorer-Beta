@@ -113,7 +113,7 @@ This separates finding acceptance from implementation acceptance. This report re
 
 - Current source and relevant test files were inspected at main `4a9423ea95f525e0dbfa874b9f6adda32b440b56`.
 - No multiprocessing race was dynamically reproduced and no test suite was run specifically for this documentation port.
-- KDB-01 remains an implementation follow-up. KDB-02 remains conditional pending a pinned real manifest example.
+- At this 1.0.71 audit baseline, KDB-01 remained an implementation follow-up; see the candidate PR #117 remediation section below. KDB-02 remains conditional pending a pinned real manifest example.
 - Do not treat this report or documentation CI as evidence that either issue is fixed.
 
 

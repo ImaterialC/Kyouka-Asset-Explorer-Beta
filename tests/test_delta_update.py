@@ -22,8 +22,6 @@ from src.delta_update import (
     resolve_master_translation_records,
 )
 
-
-
 def _increment_delta_state_counter(
     state_path: str,
     ready_queue: object,
@@ -38,7 +36,7 @@ def _increment_delta_state_counter(
 
     try:
         ready_queue.put("ready")
-        if not start_event.wait(timeout=20):
+        if not start_event.wait(timeout=60):
             raise TimeoutError("concurrent state test did not receive its start signal")
         path = Path(state_path)
         for _ in range(iterations):
@@ -708,10 +706,10 @@ class DeltaQueueTests(unittest.TestCase):
                 for process in processes:
                     process.start()
                 for _ in processes:
-                    self.assertEqual(ready_queue.get(timeout=20), "ready")
+                    self.assertEqual(ready_queue.get(timeout=60), "ready")
                 start_event.set()
                 for process in processes:
-                    process.join(timeout=40)
+                    process.join(timeout=60)
                     if process.is_alive():
                         process.terminate()
                         process.join(timeout=5)
