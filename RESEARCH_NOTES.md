@@ -397,3 +397,76 @@ Qwen1 reports a successful Windows 10071800 0003.cdb download/decryption, SQLite
 The public redive_jp.db directory index now lists 112,132,096 bytes (30-Nov-2026), exactly the length Qwen reports for its decrypted SQLite output. Equal size is only a correlation: the mirror bytes have not been downloaded/hashed or compared. Qwen also reports platform-specific manifest MD5/pool-token identities; always record platform separately. 0004.cdb and its 256-byte .sig companion remain opaque. No writer or game-acceptance path is demonstrated. The full evidence table, hashes, pinned source links, licensing boundary, and required reproducibility work are recorded in [CDB 10071800 research synthesis](docs/research/CDB_10071800_RESEARCH_SYNTHESIS.md).
 
 **Evidence rule:** Qwen's binary result is researcher-reported until its exact clean-room script and dependencies are supplied and the same input SHA-256 is independently reproduced. This does not change Kyouka's implementation status: no CDB reader/writer is present in the application.
+
+
+---
+
+## 13. Coneshell V3 Qwen2 implementation audit — source-valid core, unsafe CLI (2026-12-04)
+
+**Primary audit:** [Coneshell_V3_Qwen2_Code_Audit.md](https://github.com/ImaterialC/Kyouka-Reference/blob/main/Coneshell_V3_Qwen2_Code_Audit.md)  
+**Design reconciliation:** [2neon.txt — corrected Phase A and Phase B gate](https://github.com/ImaterialC/Kyouka-Reference/blob/main/2neon.txt)  
+**Disposition:** **NOT READY FOR KYOUKA INTEGRATION.** This is a static implementation audit, not an independent CDB replay.
+
+### What the audit source-verified
+
+Against pinned [LukeFZ/LibConeshell commit d73320b1183b6e6b7c5535734f0498bbcc7dc0e1](https://github.com/LukeFZ/LibConeshell/tree/d73320b1183b6e6b7c5535734f0498bbcc7dc0e1), the supplied Python implementation substantially matches the Coneshell V3 cryptographic layout:
+
+- Raw header is 316 bytes; ciphertext begins at byte 316.
+- The V3 AES-128 key is derived from the four header transform constants; it does not depend on tally/certificate material.
+- The nonce is 16 bytes and AAD is 8 bytes; the GCM tag and embedded 256-byte RSA signature have separate roles.
+- The RSA input is exactly 20 bytes: GCM tag[16] followed by LE32(ciphertext_length - 4). It is passed directly to the PKCS#1 v1.5 SHA-1 prehashed API. Do not hash those 20 bytes again and do not describe the input as SHA1(tag || length).
+
+These are source-level algorithm observations. They do not establish that the reported real CDB result is independently reproduced or that the supplied CLI is safe.
+
+### Qwen-reported Windows sample — not independently reproduced
+
+Qwen reports the Windows JP TruthVersion 10071800 a/masterdata_master_0003.cdb identity/result:
+
+| Measurement | Qwen-reported value |
+|---|---|
+| Input size | 30,506,739 bytes |
+| Input MD5 | 94cbee8de322e37c14764107de642741 |
+| Input SHA-256 | 6d93bf48b4c8ef28bff14045c92fc056f99f786df27d6ae3d39c80f938b2a473 |
+| Decrypted SQLite size | 112,132,096 bytes |
+| Output SHA-256 | e953afdb6397498226d1aacc4b8f8e22e09fca8f5661ca3be0250e901c2a2c8d |
+| RSA / GCM / SQLite | RSA reportedly valid; AES-GCM reportedly authenticated; SQLite quick_check reportedly ok |
+
+The second-pass auditor did not have the raw CDB, the 524-byte tally / 472-byte certificate, or the exact input bytes and therefore did not independently replay the run. The final cleaned-up code also was not re-run against the full sample according to the report. All values above remain **RESEARCHER-REPORTED**.
+
+Do not confuse this Windows row with the separately reported iOS manifest row (30,409,188 bytes, MD5 70030f0182609d42e5ed6981a2003c7c, pool token 09a0933e0a0055cd). Android, iOS, and Windows entries at the same TruthVersion have different hashes/pool tokens. Keep platform with every sample identity.
+
+### Integration blockers found in the supplied Python CLI
+
+The audit found fail-open behavior that blocks integration:
+
+- Expected input and output SHA-256 mismatches are recorded as booleans but do not stop execution.
+- Missing certificate silently skips RSA unless the explicit skip flag is supplied. Invalid RSA and explicit skip can still return exit code 0.
+- Output is written before RSA and SQLite validation; a failed later stage can leave a misleading artifact.
+- Non-SQLite plaintext and some SQLite validation failures can be reported without a failed exit status.
+- The decompression prefix is read as unsigned while the reference reads signed little-endian Int32.
+- The LZ4 decoder has no in-loop output ceiling or expansion-ratio limit.
+- Input/output/report/certificate/tally path collisions, symlinks, overwrite policy, and atomic promotion are not adequately protected.
+- Certificate-to-PEM derivation differs from source in final-byte handling and has no certificate-transform test. Output ordering / reversal parity remains an explicit Phase B check.
+
+The eight supplied synthetic tests are useful smoke tests, but their pass count is Qwen-reported and they do not test the production CLI failure matrix, real certificate transform, path safety, bounded decompression, real SQLite validation, or Windows filesystem behavior.
+
+### SQLite inventory discrepancy
+
+The Qwen report describes 2,024 hashed v1_* tables plus sqlite_stat1. The public 10071800 SQL export tree contains 2,030 SQL files: 2,024 hashed exports plus six named exports (visual_customize, voice_group, voice_group_chara, vote_data, vote_info, vote_unit).
+
+This is a real export-file inventory discrepancy, not proof that six tables are missing from 0003.cdb or stored in 0004.cdb. Resolve it by matching each named export to the extracted table schema and full row multiset, including duplicate multiplicity, NULLs, and SQLite storage classes. Until then, keep mappings unresolved. Qwen's reported single full-table match for unit_comments remains separate from row-count-only matches.
+
+### Phase B gate and implementation boundary
+
+Track the work in [Kyouka Issue #100](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues/100). Before any CDB source/dependency integration, require:
+
+1. A revised exact Qwen package with all P0 fail-closed, bounded-memory, SQLite, and path-safety fixes, plus pinned dependencies and complete CLI outcome tests.
+2. P1 source parity and certificate-transform fixes/tests.
+3. An independent second-pass review against the pinned LibConeshell source.
+4. Independent reacquisition and replay of the exact Windows input/output identities above, with RSA and AES-GCM statuses reported separately.
+5. Complete SQLite schema inventory and reconciliation of all six named SQL exports.
+6. Explicit GPT-6 authorization for Phase C against then-current main SHA and next patch version.
+
+Until all gates pass, Kyouka's CDB reader remains **Not implemented**, .cdb remains unsupported in Parser Validation Lab, and no CDB reader/writer, editor, repack, or Apply/Replace capability may be claimed. 0004.cdb and the detached 256-byte .sig remain opaque.
+
+No game CDB, decrypted database, tally, proprietary DLL, or private key is to be committed to the public repository without a separate rights review. Keep UnityPy and existing Unity parsing isolated from CDB work.
