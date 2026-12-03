@@ -27,6 +27,14 @@ Default extraction limits:
 
 A JSON TextAsset is flattened into paths such as `m_Data.labels[0].text`. A non-JSON UTF-8 TextAsset remains one source field. A TypeTree may be missing or generic; the script object is explicitly kept unparsed instead of being marked as successfully parsed.
 
+### Binary Story TextAsset inventory parsing
+
+During local AssetBundle inspection, TextAssets classified as Story data are passed through the existing `deserialize_story_raw()` command decoder. The decoded command IDs and raw string arguments are traversed with `extract_japanese_text_fields()`; this path intentionally avoids display cleanup (`{0}` replacement, escaped newline/quote normalization) so the inventory retains the source argument text for exact cross-reference.
+
+The inventory records parser identity `story_deserializer_raw_v1`, parse status (`parsed`, `no_commands`, or `failed`), and a bounded error message. Parsed Japanese-bearing arguments are stored as field paths such as `story.commands[0].arguments[1]`. A malformed payload is reported on its object record without aborting the rest of the bundle inspection or changing the raw bundle bytes. Story ID object-token matches can return the parsed fields and parser result to the DB↔Unity report.
+
+This is an inspection/indexing path, not the Story editing/export workflow. The existing `BundleFile` Story extraction remains separate. No real game Story bundle has yet been used to prove semantic ownership; synthetic parser fixtures establish only the code path and malformed-input behavior.
+
 ### Spine
 
 Spine support is not equivalent to parsing all Unity scripts. CYSP assets and dependencies are handled by **src/cysp2skel.py** and the Spine workflow in `src/dataminer.py` and `src/gui.py`. A `.skel` builder depends on actual CYSP resources and Master DB Unit/prefab mappings. Do not infer skeleton membership from filename alone.

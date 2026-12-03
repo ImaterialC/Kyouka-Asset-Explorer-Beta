@@ -15,6 +15,7 @@ from .config import AssetType, BundleType, Config, RuntimeSettings, configure_un
 from .files import BundleFile, FileContainer
 from .files.file_container import compile_filter
 from .path_safety import resolve_output_path
+from .story_deserializer import deserialize_story_raw
 from .unity_text import (
     extract_japanese_text_fields,
     extract_text_asset_fields,
@@ -288,6 +289,10 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
                 script_assembly = ""
                 japanese_texts = ()
                 script_tree_parsed = False
+                text_asset_category = ""
+                content_parser = ""
+                content_parse_status = ""
+                content_parse_error = ""
                 data = None
                 if object_type in {
                     "TextAsset", "Texture2D", "Sprite", "MonoBehaviour", "ScriptableObject"
@@ -340,7 +345,44 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
                             f"budget of {limit_mib:.1f} MiB. "
                             "The bundle was not indexed or content-classified."
                         )
-                    japanese_texts = extract_text_asset_fields(raw_payload)
+                    text_asset_category = classify_text_asset_name(object_name, self.name)
+                    if text_asset_category == BundleContentProfile.STORY_ONLY.value:
+                        content_parser = "story_deserializer_raw_v1"
+                        try:
+                            if isinstance(raw_payload, memoryview):
+                                story_payload = raw_payload.tobytes()
+                            elif isinstance(raw_payload, (bytes, bytearray)):
+                                story_payload = bytes(raw_payload)
+                            else:
+                                raise TypeError(
+                                    "Story TextAsset payload is not bytes-like; binary decoding was not guessed."
+                                )
+                            raw_commands = deserialize_story_raw(story_payload)
+                            story_tree = [
+                                {
+                                    "command_id": command_id.name,
+                                    "arguments": arguments,
+                                }
+                                for command_id, arguments in raw_commands
+                            ]
+                            japanese_texts = extract_japanese_text_fields(
+                                story_tree,
+                                root_path="story",
+                            )
+                            if raw_commands:
+                                content_parse_status = "parsed"
+                            else:
+                                content_parse_status = "no_commands"
+                                content_parse_error = (
+                                    "The Story parser returned no command records; "
+                                    "the payload may be empty, unsupported, or malformed."
+                                )
+                        except Exception as exc:
+                            japanese_texts = ()
+                            content_parse_status = "failed"
+                            content_parse_error = f"{type(exc).__name__}: {exc}"[:1000]
+                    else:
+                        japanese_texts = extract_text_asset_fields(raw_payload)
 
                 if object_type in ("MonoBehaviour", "ScriptableObject") and data is not None:
                     if object_type == "MonoBehaviour":
@@ -404,7 +446,7 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
                 if object_type in ("Texture2D", "Sprite"):
                     counts["image_assets"] += 1
                 elif object_type == "TextAsset":
-                    category = classify_text_asset_name(object_name, self.name)
+                    category = text_asset_category or classify_text_asset_name(object_name, self.name)
                     if category == BundleContentProfile.STORY_ONLY.value:
                         counts["story_assets"] += 1
                     elif category == BundleContentProfile.SPINE_ONLY.value:
@@ -432,6 +474,9 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
                         script_namespace=script_namespace,
                         script_assembly=script_assembly,
                         japanese_texts=tuple(japanese_texts),
+                        content_parser=content_parser,
+                        content_parse_status=content_parse_status,
+                        content_parse_error=content_parse_error,
                     )
                 )
         finally:

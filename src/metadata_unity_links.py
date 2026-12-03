@@ -316,6 +316,9 @@ def build_metadata_unity_link_rows(
             "script_name": str(hit.get("script_name", "") or ""),
             "script_namespace": str(hit.get("script_namespace", "") or ""),
             "script_assembly": str(hit.get("script_assembly", "") or ""),
+            "content_parser": str(hit.get("content_parser", "") or ""),
+            "content_parse_status": str(hit.get("content_parse_status", "") or ""),
+            "content_parse_error": str(hit.get("content_parse_error", "") or ""),
             "metadata_fields": [asdict(item) for item in matched_sources],
         }
         if unity_match not in link["unity_text_matches"]:
@@ -352,6 +355,10 @@ def build_metadata_unity_link_rows(
             "script_name": str(hit.get("script_name", "") or ""),
             "script_namespace": str(hit.get("script_namespace", "") or ""),
             "script_assembly": str(hit.get("script_assembly", "") or ""),
+            "content_parser": str(hit.get("content_parser", "") or ""),
+            "content_parse_status": str(hit.get("content_parse_status", "") or ""),
+            "content_parse_error": str(hit.get("content_parse_error", "") or ""),
+            "japanese_text_fields": list(hit.get("japanese_text_fields", ()) or ())[:50],
         }
         if identifier_match not in link["unity_identifier_matches"]:
             link["unity_identifier_matches"].append(identifier_match)
