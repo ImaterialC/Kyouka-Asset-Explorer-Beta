@@ -770,7 +770,7 @@ No executable Python script in the inspected launch/runtime set was proven dead,
 
 ---
 
-## 67. Preserve distinct CDN and local Unity bundle integrity provenance (candidate 1.0.64)
+## 67. Preserve distinct CDN and local Unity bundle integrity provenance (PR #106, release 1.0.64)
 
 - Replace the misleading Unity inventory content_hash storage column with pool_token, retaining the legacy value because it came from AssetBundle.hash and identifies the CDN pool URL, not the bytes' content digest.
 - Add manifest_content_md5, actual_size, local_md5, and local_sha256 to schema v5. Migrate existing inventories by renaming the old column and adding fields without deleting bundle, object, or Japanese-text rows.
@@ -778,4 +778,4 @@ No executable Python script in the inspected launch/runtime set was proven dead,
 - Make inventory freshness depend on the current manifest MD5 when supplied. Preserve the old content_hash read/API alias only for compatibility; new code uses the explicit pool_token field.
 - Tighten DB↔CDN↔Unity evidence matching: require matching manifest, raw CDN path, and non-empty pool token; if both sides have manifest MD5, require those digests to agree. Preserve local file hashes separately and never label the pool token as a content MD5.
 - Add regressions for schema v1/v3 migration preservation, pool-token/MD5/SHA-256 separation, manifest digest mismatch protection, missing raw-file handling when a digest is available, and conflicting digest evidence remaining separate.
-- Candidate release 1.0.64 is based on application 1.0.63 at d29db0c2b0bc597c07cb82a0309eb28b06ef8f28; exact-head Windows/Ubuntu CI is required before merge.
+- PR #106 was based on application 1.0.63 at d29db0c2b0bc597c07cb82a0309eb28b06ef8f28 and merged as f76b36b6ad3086ae2208997ec0954f6b18883f4b for release 1.0.64. Exact-head PR workflow [47187757713](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47187757713) passed 449 tests on Windows and Ubuntu; push workflow [47187741725](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47187741725) also passed both platforms. Post-merge backup workflow [47188213771](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47188213771) passed; post-merge quality run [47188213626](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47188213626) must be checked before claiming it passed.
