@@ -4,15 +4,15 @@ Last verified: 2026-12-03 (Asia/Jakarta)
 Repository: https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta
 Source of truth: current main, source/tests, live PR heads, exact-head Actions, and AGENTS.md. Reports and this file are navigation aids, not implementation proof.
 
-> CURRENT MAIN: 68a91168e4f0bd9026093a9fd2d292e07b82544d — application 1.0.37 (PR #70 merged).
-> Latest merged fix: PR #70 — defer Unity AssetBundle object payload reads until extraction using peek_name/container metadata and lazy selected-object reads.
-> Current candidate: PR #71 — CYSP animation-count, varint, and animation-table bounds; candidate 1.0.38.
+> CURRENT MAIN: bbf1d91e23269e03f0b90e9a2862c8a70a59b72f — application 1.0.38 (PR #71 merged).
+> Latest merged fix: PR #71 — validate CYSP animation counts, malformed varints, and declared animation-table bounds.
+> Current candidate: PR #72 — cross-platform Windows output-path component validation; candidate 1.0.39.
 
 ## 1. Mandatory restart
 
 1. Read AGENTS.md, then AI_INDEX.md.
 2. Read this handoff and LEDGER.md Section 16.
-3. Read Ledger Sections 7–9 and 33–43 for Master DB network boundaries, inventory, metadata evidence, retry, Delta, audio conversion, GUI queue reliability, translation export safety, and lazy Unity extraction.
+3. Read Ledger Sections 7–9 and 33–44 for Master DB network boundaries, inventory, metadata evidence, retry, Delta, audio conversion, GUI queue reliability, translation export safety, and lazy Unity extraction.
 4. Read relevant IMPLEMENTATION_STATUS.md rows and inspect their source/test pointers.
 5. Re-query live main, PR heads/bases, reviews, and exact-head CI before every merge.
 
@@ -38,29 +38,35 @@ Source of truth: current main, source/tests, live PR heads, exact-head Actions, 
 | #68 | 1.0.35 | Validate Master DB HTTPS redirect destinations and pin connections to public IPs while retaining TLS hostname verification | 0652d2ed8ee40b7b0ea80b28c8ef1e3727d991ea |
 | #69 | 1.0.36 | Harden translation CSV/TSV export against formula/control-prefix injection | 57db12563d105b95157465bf40fd6e24006f56bb |
 | #70 | 1.0.37 | Defer Unity AssetBundle payload reads until extraction | 68a91168e4f0bd9026093a9fd2d292e07b82544d |
+| #71 | 1.0.38 | Reject CYSP count overflow, malformed varints, and truncated animation-table offsets | bbf1d91e23269e03f0b90e9a2862c8a70a59b72f |
 
-Every merged PR, including docs-only, increments patch exactly one. Next PR may use 1.0.38 only while main remains 1.0.37. Update src/__init__.py, README version header, and Ledger preamble in the same PR. Recalculate from live main before every merge. Never edit main directly.
+Every merged PR, including docs-only, increments patch exactly one. Next PR may use 1.0.39 only while main remains 1.0.38. Update src/__init__.py, README version header, and Ledger preamble in the same PR. Recalculate from live main before every merge. Never edit main directly.
 
-## 3. Active candidate — PR #71
+## 3. Active candidate — PR #72
 
-Branch: fix/cysp-animation-count-validation-current-main
-Base: main 68a91168e4f0bd9026093a9fd2d292e07b82544d
-Candidate version: 1.0.38.
+Branch: fix/windows-output-path-safety-current-main
+Base: main bbf1d91e23269e03f0b90e9a2862c8a70a59b72f
+Candidate version: 1.0.39.
 
-Confirmed issues:
-- CYSP counts are used to find the payload after a fixed-width animation table; if the count requires an offset beyond the file length, the current parser can seek beyond EOF and append an incomplete result.
-- Base and combined .skel animation counts were silently truncated to one byte using count & 0xFF.
-- The varint reader did not fully reject truncated, overlong, or out-of-range headers.
+Confirmed portability gap:
+- Output-root containment already rejects traversal, absolute/drive-qualified paths, and symlink escapes, but Windows reserved device names, trailing dot/space, invalid characters, and ADS colon were not rejected.
+- Unity BundleFile objects without container metadata use the internal asset name as the output leaf; that fallback also needs Windows component validation without changing its established parent directory.
 
-Candidate fixes:
-- Enforce 0–255 on final one-byte allocation counts rather than wrapping.
-- Reject truncated and out-of-range five-byte varints with the source CYSP filename.
-- Validate the calculated animation-table offset against the source file size before seeking.
-- Preserve the per-instance base-cache fix already merged in PR #45.
+Candidate correction:
+- Validate every untrusted output path component against Windows-invalid syntax and reserved device basenames, including extensions and superscript COM/LPT variants.
+- Reject trailing dot/space, controls, Win32-invalid punctuation, and ADS colon.
+- Stop trimming path input before validation, preserving the caller's spelling instead of silently normalizing it.
+- Validate no-container BundleFile filename fallback while retaining PR #70's lazy BundleFile payload reads.
 
-Evidence limitation:
-- The game-specific CYSP-to-Skel Q&A Section 05 describes the one-byte 255 limit but explicitly says behavior above 255 was not fully characterized.
-- Synthetic tests verify binary boundaries and truncation handling. No representative real game CYSP set has been extracted and opened in the target viewer/runtime during this audit; that remains a required acceptance check.
+Regression coverage:
+- Reserved names, trailing dot/space, invalid punctuation/control characters, ADS colon, safe lookalike names, and hidden files.
+- Unity no-container fallback rejects CON and accepts a normal name.
+- Existing traversal/symlink and PR #70 lazy-read path tests remain.
+
+Validation boundary:
+- Fresh branch fix/windows-output-path-safety-current-main is based on main bbf1d91e23269e03f0b90e9a2862c8a70a59b72f, application 1.0.38.
+- Exact-head Ubuntu/Windows push + pull_request CI must pass after final code/version/docs updates.
+- Manual Windows GUI/CLI acceptance is still required; do not claim real Windows UX acceptance from CI alone.
 ## 4. Open backlog snapshot
 
 | PR / area | Remaining work |
@@ -69,11 +75,11 @@ Evidence limitation:
 | #47 Image format/config paths | Rebase; compatibility tests for old settings and Windows |
 | #70 Lazy Unity object payload reads | Fresh-main candidate 1.0.37; exact-head CI, profile representative large bundles, manual Windows extraction/corrupt-object acceptance |
 | #56 CYSP parser bounds | Rebase onto current main; real game CYSP extraction and target viewer/runtime validation |
-| #57 Windows output paths | Rebase after #70 merges; preserve its Windows path validation/tests, then exact-head CI and manual GUI/CLI checks |
+| #57 Windows output paths | Superseded by fresh-main PR #72; manual Windows GUI/CLI acceptance remains required |
 | Master DB unknown-size maximum | Measure legitimate current Master DB size distributions before choosing an absolute cap; do not pick an arbitrary value |
 | Excel/LibreOffice CSV acceptance | Formula hardening is merged in #69; manual open/save/reopen behavior remains recommended |
 
-Superseded branches: #43 was replaced by merged #67; #49 was replaced by merged #68; #48 was replaced by merged #69; #52 was replaced by merged #66; #50/#51 were replaced by merged #65/#64. Older #42/#54/#53 were closed after #60/#61/#62 merged. Original #55 is stale and is superseded by merged PR #70. Original #56 is stale and is superseded by current-main PR #71.
+Superseded branches: #43 was replaced by merged #67; #49 was replaced by merged #68; #48 was replaced by merged #69; #52 was replaced by merged #66; #50/#51 were replaced by merged #65/#64. Older #42/#54/#53 were closed after #60/#61/#62 merged. Original #55 is stale and is superseded by merged PR #70. Original #56 is stale and is superseded by merged PR #71. Original #57 is based on an obsolete PR #55 branch and is superseded by current-main PR #72.
 
 ## 5. Current verified fixes in main
 
