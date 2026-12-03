@@ -611,6 +611,7 @@ class DatabaseUpdaterTests(unittest.TestCase):
             self.assertFalse(destination.exists())
             self.assertFalse(destination.with_name("master.db.downloading").exists())
             self.assertEqual(list(destination.parent.glob("master.db.*.downloading")), [])
+            self.assertEqual(list(destination.parent.glob("master.db.*.downloading")), [])
 
     def test_downloads_and_atomically_installs_roboninon_database(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
