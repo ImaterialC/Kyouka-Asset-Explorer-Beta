@@ -20,11 +20,13 @@ This is an independent community project. It is not affiliated with, endorsed by
 
 ## Typical workflow
 
-1. Choose a target or search the available CDN manifests.
-2. Preview the exact files and filters before downloading.
-3. Download the selected assets.
+1. Choose a Quick Target Preset or search the available CDN manifests.
+2. Select **Preview Targets** and review the exact files and filters.
+3. Select **Start Download** to acquire the chosen assets.
 4. Inspect local Unity bundles and extract supported content.
 5. Use Master DB Explorer and Unity inventory to research metadata and local asset evidence.
+
+For guided help inside the application, press **F1** or open **Help → Quick Guide**.
 
 Use **Delta Update** to compare changes between CDN manifest versions and the available Master DB state.
 
