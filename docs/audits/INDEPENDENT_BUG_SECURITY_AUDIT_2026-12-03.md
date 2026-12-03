@@ -96,7 +96,7 @@ Centralize the exit-code decision and return non-zero when failed_downloads > 0,
 
 parse_manifest_row() accepts a size of zero. SoundManifest._read() and MovieManifest._read() pass that size into media file objects but do not supply a byte-level content MD5. The media hash is used as a CDN object/pool token, not as a content digest. AbstractManifestFile.download() therefore passes an expected size of zero and an empty expected MD5 to RobustDownloader.download().
 
-In normal DownloadMode.SKIP, RobustDownloader.should_skip() accepts any existing non-empty destination when expected size is not positive and no expected MD5 is available. During a new download, the stream loop only enforces the expected-size limit when that size is positive; there is no independent absolute byte ceiling for this case.
+In the original audit baseline, normal DownloadMode.SKIP accepted any existing non-empty destination when expected size was not positive and no expected MD5 was available. **Partial mitigation merged in PR #89 (application 1.0.54):** this cache is no longer reused in normal SKIP; it is fetched again because neither size nor digest can establish identity. DownloadMode.SKIP_ANY remains the deliberate opt-in bypass. During a new download, the stream loop still only enforces the expected-size limit when that size is positive; there is no independent absolute byte ceiling for this case, so the resource-boundary half of this finding remains open.
 
 **Trigger / reproduction**
 
