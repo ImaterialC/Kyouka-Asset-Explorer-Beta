@@ -19,10 +19,10 @@
 | What does the current application actually support? | `IMPLEMENTATION_STATUS.md` | Relevant source and tests |
 | How is a module or subsystem implemented? | `LEDGER.md` | One relevant `docs/ledger/*.md` file, then source/tests |
 | What did a sample, DB, CDN, or Unity experiment establish? | `RESEARCH_NOTES.md` | Exact sample identity, data, and cited source |
-| How should Master DB CDB / Coneshell research be resumed? | `CDB_PHASE_B_STATUS.md` | Full synthesis in `docs/research/CDB_10071800_RESEARCH_SYNTHESIS.md`; Issue #100 gates. Phase B stays open until all independent evidence passes. |
+| How should Master DB CDB / Coneshell research be resumed? | `CDB_PHASE_B_STATUS.md` | Full synthesis in `docs/research/CDB_10071800_RESEARCH_SYNTHESIS.md`, Qwen2 source/security audit in Kyouka-Reference, and Issue #100. Phase B stays open until all independent evidence passes. |
 | What should be done next? | `ROADMAP.md` | Relevant status and research entries |
 | Why was a behavior introduced or previously fixed? | Search `docs/history/ENGINEERING_HISTORY.md` for the specific PR | Live PR diff and current implementation |
-| What did the latest source audit find? | `docs/audits/CDN_CONTENT_INDEX_CACHE_AUDIT_2026-12-04.md` | Recheck current source and tests before remediation; earlier audit reports remain historical |
+| What did the latest source audits find? | `docs/audits/DELTA_STATE_AND_CDN_IDENTITY_AUDIT_2026-12-04.md` and `docs/audits/CDN_CONTENT_INDEX_CACHE_AUDIT_2026-12-04.md` | Recheck current source and tests before remediation |
 | How do I launch or use the app? | `README.md` | GUI Quick Guide where needed |
 | How do I diagnose one local Unity sample? | [Unity pipeline — Parser Validation Lab](docs/ledger/UNITY_PIPELINE.md#parser-validation-lab-api-and-stage-specification) | `IMPLEMENTATION_STATUS.md`, `src/parser_lab.py`, `tests/test_parser_lab.py` |
 | How should an AI session start in a client without repository instructions? | `AI_BOOTSTRAP.md` | Follow the bootstrap prompt |
@@ -34,16 +34,16 @@
 | :--- | :--- | :--- |
 | `README.md` | Human quick-start and product boundaries | Engineering internals |
 | `AGENTS.md` | Rules for all AI/coding agents | Full technical reference |
-| `AI_INDEX.md` | Routing, source authority, and ownership | Detailed implementation |
+| `AI_INDEX.md` | Navigation, source authority, and ownership | Detailed implementation |
 | `CDB_PHASE_B_STATUS.md` | Root-level AI entry point for CDB/Coneshell purpose, current gate state, blockers, and evidence routes | Full protocol/research details |
 | `PROJECT_BRIEF.md` | User intent, long-term priority, scope | Feature status |
 | `IMPLEMENTATION_STATUS.md` | Capability matrix and current verification pointers | Deep API details or speculative findings |
 | `LEDGER.md` + `docs/ledger/` | Current technical specifications by subsystem | Wishlist, old bug narratives, open research questions |
-| `RESEARCH_NOTES.md` | Evidence, sample identities, hypotheses, uncertainty | Shipping capability claims |
-| `ROADMAP.md` | Proposed work, priority, dependencies, exit criteria | Implemented behavior |
-| `docs/history/ENGINEERING_HISTORY.md` | Fixed-defect and PR chronology | Active bug tracker or current status |
+| `RESEARCH_NOTES.md` | Evidence, sample hashes, hypotheses, uncertainty | Shipping capability claims |
+| `ROADMAP.md` | Proposed priorities, dependencies, and exit criteria | Technical specification |
+| `docs/history/ENGINEERING_HISTORY.md` | Fixed defects and chronological PR decisions | Active bug tracker or current status |
 | `docs/audits/` | Dated source-audit findings, evidence, reproduction paths, and remediation guidance | Application status claims or fixed-defect history |
-| `ACTIVE_AUDIT_HANDOFF.md` | Current maintainer snapshot and restart steps | Permanent project history |
+| `ACTIVE_AUDIT_HANDOFF.md` | Current maintainer snapshot and restart steps | Permanent technical specification |
 
 ## Authority and conflict resolution
 
