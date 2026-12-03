@@ -1,6 +1,6 @@
 # Unity Inventory and Cross-Domain Evidence
 
-## 8. Unity inventory: schema and provenance
+## Unity inventory: schema and provenance
 
 **src/asset_inventory.py** owns a separate SQLite database at .kyouka_asset_inventory.sqlite3 under the selected output directory. It is distinct from master.db and the small JSON content-profile cache.
 
@@ -29,7 +29,7 @@ Do not write raw Unity payloads into this inventory. It is a metadata/text index
 
 ---
 
-## 9. DB ↔ CDN ↔ Unity evidence model
+## DB ↔ CDN ↔ Unity evidence model
 
 Modules:
 - **src/metadata_asset_links.py** creates typed DB-derived CDN query plans.

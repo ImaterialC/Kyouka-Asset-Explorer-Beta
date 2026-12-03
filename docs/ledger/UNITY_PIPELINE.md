@@ -1,6 +1,6 @@
 # Unity Inspection and Extraction Pipeline
 
-## 6. Content-aware Unity inspection and extraction
+## Content-aware Unity inspection and extraction
 
 ### Unity object inspection
 
@@ -33,13 +33,13 @@ Spine support is not equivalent to parsing all Unity scripts. CYSP assets and de
 
 ---
 
-## 11. Story, Spine, glossary, and conversion components
+## Story, Spine, glossary, and conversion components
 
 - **src/story_deserializer.py** defines command IDs and decodes the binary story command stream into text-bearing command records. Unsupported/malformed payloads should be handled conservatively; preserve raw data where possible.
 - **src/cysp2skel.py** builds a Spine skeleton buffer/file using CYSP data and Master DB Unit mappings/dependencies.
 - **src/glossary.py** explains Cygames asset prefixes/codenames and decodes common Story ID / Unit ID conventions.
 - **src/files/bundle_file.py** represents supported objects inside a Unity bundle and handles story/TextAsset/image extraction.
-- **src/files/sound_file.py** and **src/files/movie_file.py** wrap raw audio/video targets and optional conversion. AWB vgmstream subsongs must map to distinct WAV outputs; duplicate output destinations are rejected before any rename (Section 39).
+- **src/files/sound_file.py** and **src/files/movie_file.py** wrap raw audio/video targets and optional conversion. AWB vgmstream subsongs must map to distinct WAV outputs; duplicate output destinations are rejected before any rename.
 - Optional converter binaries are external dependencies and must be detected/configured, not assumed to exist.
 
 ---

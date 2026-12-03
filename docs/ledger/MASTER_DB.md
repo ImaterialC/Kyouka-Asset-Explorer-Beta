@@ -1,6 +1,6 @@
 # Master DB Lifecycle and Schema
 
-## 7. Master DB validation, schema, and source relationships
+## Master DB validation, schema, and source relationships
 
 ### Database lifecycle
 
@@ -94,7 +94,7 @@ No static Unit ID catalogue should be introduced. Master DB changes invalidate a
 
 ---
 
-## 10. Translation export
+## Translation export
 
 **src/translation_export.py**:
 - detects Hiragana, Katakana, CJK ideographs, compatibility ideographs, supplementary ideographs, and half-width Katakana;
@@ -110,7 +110,7 @@ Master DB export and Unity export are independent:
 
 ---
 
-### Spreadsheet output formats (1.0.14)
+### Spreadsheet output formats
 
 The GUI's **Export Category Corpus** action supports three output formats:
 
@@ -120,6 +120,6 @@ The GUI's **Export Category Corpus** action supports three output formats:
 
 CSV/TSV columns retain the stable `entry_id`, source/target language, source table, record key, record title, field path, exact Japanese `source_text`, and blank `translation`. Nested DB relationship context is preserved in `context_json` as compact Unicode JSON rather than discarded or expanded into ambiguous columns. The table writer consumes an iterable and does not materialize the full corpus.
 
-Regression coverage: `tests/test_translation_export_formats.py` checks CSV/TSV round trips, Japanese text, embedded delimiters/newlines, context preservation, streaming counts, and rejected delimiters. This feature was merged in PR #28 as application version **1.0.14**, with README and `src/__init__.py` updated in the same PR.
+Regression coverage: `tests/test_translation_export_formats.py` checks CSV/TSV round trips, Japanese text, embedded delimiters/newlines, context preservation, streaming counts, and rejected delimiters. 
 
 ---
