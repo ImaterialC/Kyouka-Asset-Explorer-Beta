@@ -5,14 +5,15 @@
 
 ## Current main baseline
 
-- **Main:** 1ade0180531a883720ddda0d652b54987df66820
-- **Application version:** 1.0.65
-- **Latest merged PR:** [#107 — Sync handoff and release history for Unity provenance 1.0.64](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/107)
-- **Previous feature release:** [#106 — Separate CDN pool token, manifest MD5 and local Unity hashes](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/106), release 1.0.64.
+- **Main:** 98c323c7b81f5d9ccbddd651c0204ddf8034ae38
+- **Application version:** 1.0.66
+- **Latest merged PR:** [#108 — Scope Story ID CDN candidates to the Story manifest](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/108)
+- **Previous documentation release:** [#107](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/107), release 1.0.65.
+- **Previous integrity feature release:** [#106](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/106), release 1.0.64.
 - **Exact-head CI:** PR workflow [47187757713](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47187757713) passed Windows and Ubuntu; each platform passed 449 unit tests. Push workflow [47187741725](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47187741725) also passed Windows and Ubuntu.
 - **Post-merge validation:** Python quality workflow [47188213626](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47188213626) passed on Windows and Ubuntu with **449 unit tests per platform**. Repository backup workflow [47188213771](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47188213771) also passed.
-- **Current development branch:** fix/scope-story-cdn-queries-1.0.66, candidate PR #108. It scopes typed Story ID filename searches to storydata2_assetmanifest without forcing related Unit/prefab/background/still queries into that manifest.
-- **Canonical datamining map issue:** [#96](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues/96), open. It includes PR #106's provenance milestone.
+- **Story discovery:** merged PR #108 scopes typed Story ID filename searches to storydata2_assetmanifest without forcing related Unit/prefab/background/still queries into that manifest.
+- **Canonical datamining map issue:** [#96](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues/96), open. It includes the PR #106 provenance milestone and PR #108 Story manifest-scope progress.
 - **CDB reader validation gate:** [#100](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues/100), open. It remains a read-only parser/security reproduction gate.
 - **Completed Master DB update race issue:** [#99](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues/99), closed.
 - **Duplicate issue:** #97 closed as duplicate of #96.
@@ -35,10 +36,10 @@ Kyouka owns discovery, datamining, raw acquisition, inspection, indexing, parsin
 
 ## Immediate next steps
 
-1. Finish candidate PR #108. Verify Story ID lookups only search storydata2_assetmanifest while character-story requirement and linked resource queries retain independent manifest scopes.
-2. Keep Story filename matches as candidates until the acquired raw bundle is inspected for internal TextAsset/object evidence.
-3. Continue Issue #96: build the source-aware Master DB → CDN datamining map. Distinguish direct text source, supporting media, candidate, acquired raw file, inspected object, and verified semantic ownership.
-4. Keep Issue #100 as the mandatory read-only CDB reader/security reproduction gate. Do not add CDB integration before its exact input/output identity and security acceptance requirements are independently met.
+1. Continue Issue #96: build the source-aware Master DB → CDN datamining map. Distinguish direct text source, supporting media, candidate, acquired raw file, inspected object, and verified semantic ownership.
+2. Keep Story filename matches as candidates until an acquired raw bundle is inspected for internal TextAsset/object evidence; the manifest allowlist narrows discovery only.
+3. Keep Issue #100 as the mandatory read-only CDB reader/security reproduction gate. Do not add CDB integration before its exact input/output identity and security acceptance requirements are independently met.
+4. Expand other content-family coverage based on evidence and real samples, not numeric ID guesses.
 5. Keep outputs downstream-ready through raw paths, optional parsed/converted derivatives, stable identifiers, and provenance reports. Do not add CAT, Story editing, asset swap, or game deployment to Kyouka.
 
 ## Evidence boundaries to preserve
