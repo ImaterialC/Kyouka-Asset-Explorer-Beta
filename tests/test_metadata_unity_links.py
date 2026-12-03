@@ -544,6 +544,8 @@ class MetadataUnityLinkTests(unittest.TestCase):
             candidate = candidates[0]
             self.assertEqual(candidate.path, local_relative)
             self.assertEqual(candidate.raw_path, raw_path)
+            self.assertEqual(candidate.pool_token, "pool-token-a")
+            self.assertEqual(candidate.content_md5, "content-md5-a")
 
             references = (
                 MetadataJapaneseTextReference(
