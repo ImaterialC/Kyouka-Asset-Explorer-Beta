@@ -8,16 +8,16 @@
 - **Main:** `620851f9c504ae19b9960731e078492b309aa697`
 - **Application version:** `1.0.60` (`src/__init__.py`)
 - **Latest merged PR:** [#95 — Bound unknown-size sound and movie downloads (1.0.60)](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/95)
-- **Open development PR:** [#101 — Serialize Master DB updates and isolate per-attempt staging (candidate 1.0.61)](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/101), branch `fix/master-db-update-serialization-1.0.61`, Draft at this snapshot.
+- **Open development PR:** [#101 — Serialize Master DB updates and isolate per-attempt staging (1.0.61)](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/101), branch `fix/master-db-update-serialization-1.0.61`; exact-head CI is green and the PR is ready for final merge review.
 - **Open issues:** [#96](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues/96) and [#97](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues/97) overlap on the source-aware Master DB → CDN resource map; [#99](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues/99) tracks cross-process Master DB update races.
-- **Verified CI:** PR #95 exact-head `065340a6629d5fcb2bc40f6b2b5c7f3f3bad08c4` passed Windows and Ubuntu in [run 47175551557](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47175551557). Post-merge main `620851f9c504ae19b9960731e078492b309aa697` passed Windows and Ubuntu in [run 47175897157](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47175897157). PR #101 exact-head validation must be rechecked before promotion.
+- **Verified CI:** PR #95 exact-head `065340a6629d5fcb2bc40f6b2b5c7f3f3bad08c4` passed Windows and Ubuntu in [run 47175551557](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47175551557). Post-merge main `620851f9c504ae19b9960731e078492b309aa697` passed Windows and Ubuntu in [run 47175897157](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47175897157). PR #101 exact head `5f94d8995d7b2f8221e8995eb42c981f4f016566` passed 443 tests on each platform in [run 47177918080](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47177918080).
 
 This is a recovery snapshot, not a permanent technical specification. Recheck live GitHub branch, PR, issue, and CI state before acting.
 
 ## Immediate next step
 
-1. Finish exact-head Windows and Ubuntu validation for PR #101. Inspect any failure logs; do not merge if either platform fails.
-2. If PR #101 passes, verify the exact head/base and mergeability, then release patch **1.0.61**. Recalculate the next version from live main.
+1. Recheck PR #101's exact head, base, review state, and mergeability; its exact-head Windows and Ubuntu CI are currently green. Merge only that verified head.
+2. After merge, verify the new main SHA and post-merge CI, then close Issue #99 as completed.
 3. Consolidate the overlapping scope of issues #96 and #97 before building the source-aware Master DB → CDN map. Preserve evidence tiers: a filename/ID candidate is not verified semantic ownership.
 
 ## Product priorities and boundaries
