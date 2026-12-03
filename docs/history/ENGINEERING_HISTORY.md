@@ -779,3 +779,14 @@ No executable Python script in the inspected launch/runtime set was proven dead,
 - Tighten DB↔CDN↔Unity evidence matching: require matching manifest, raw CDN path, and non-empty pool token; if both sides have manifest MD5, require those digests to agree. Preserve local file hashes separately and never label the pool token as a content MD5.
 - Add regressions for schema v1/v3 migration preservation, pool-token/MD5/SHA-256 separation, manifest digest mismatch protection, missing raw-file handling when a digest is available, and conflicting digest evidence remaining separate.
 - PR #106 was based on application 1.0.63 at d29db0c2b0bc597c07cb82a0309eb28b06ef8f28 and merged as f76b36b6ad3086ae2208997ec0954f6b18883f4b for release 1.0.64. Exact-head PR workflow [47187757713](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47187757713) passed 449 tests on Windows and Ubuntu; push workflow [47187741725](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47187741725) also passed both platforms. Post-merge main quality workflow [47188213626](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47188213626) passed 449 tests on Windows and Ubuntu, and repository backup workflow [47188213771](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47188213771) passed.
+
+
+---
+
+## 68. Scope Story ID discovery to the documented Story manifest (candidate 1.0.66)
+
+- Restrict only typed story_id filename candidates to storydata2_assetmanifest, the documented source manifest for storydata_<story_id>.unity3d.
+- Keep character-story requirement_id and related Unit, prefab, background, and still lookups as separate typed candidates so they continue searching their own relevant manifests.
+- Preserve the evidence boundary: a manifest-scoped filename result is still a candidate until the acquired bundle's internal TextAsset/container/object content is inspected.
+- Add plan-level regressions for character and non-character Story records, plus an end-to-end manifest lookup proving that a same-named Unit-manifest file is excluded.
+- The change is based on application version 1.0.65 at 1ade0180531a883720ddda0d652b54987df66820; candidate version is 1.0.66. Exact-head Windows/Ubuntu CI is required before merge.
