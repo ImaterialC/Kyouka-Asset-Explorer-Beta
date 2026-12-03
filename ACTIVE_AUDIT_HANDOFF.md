@@ -5,14 +5,14 @@
 
 ## Current main baseline
 
-- **Main:** 1ade0180531a883720ddda0d652b54987df66820
-- **Application version:** 1.0.65
-- **Latest merged PR:** [#107 — Sync handoff and release history for Unity provenance 1.0.64](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/107)
-- **Previous feature release:** [#106 — Separate CDN pool token, manifest MD5 and local Unity hashes](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/106), release 1.0.64.
-- **Exact-head CI:** PR workflow [47187757713](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47187757713) passed Windows and Ubuntu; each platform passed 449 unit tests. Push workflow [47187741725](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47187741725) also passed Windows and Ubuntu.
-- **Post-merge validation:** Python quality workflow [47188213626](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47188213626) passed on Windows and Ubuntu with **449 unit tests per platform**. Repository backup workflow [47188213771](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47188213771) also passed.
-- **Current development branch:** fix/scope-story-cdn-queries-1.0.66, candidate PR #108. It scopes typed Story ID filename searches to storydata2_assetmanifest without forcing related Unit/prefab/background/still queries into that manifest.
-- **Canonical datamining map issue:** [#96](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues/96), open. It includes PR #106's provenance milestone.
+- **Main:** 98c323c7b81f5d9ccbddd651c0204ddf8034ae38
+- **Application version:** 1.0.66
+- **Latest merged PR:** [#108 — Scope Story ID CDN candidates to the Story manifest](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/108)
+- **Previous documentation release:** [#107](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/107), release 1.0.65.
+- **Previous provenance release:** [#106](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/106), release 1.0.64.
+- **PR #108 exact-head CI:** workflow [47190103612](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47190103612) passed Windows and Ubuntu with **450 unit tests per platform**. Push workflow [47189933974](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47189933974) also passed both platforms.
+- **Post-merge validation:** main quality workflow [47190424709](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47190424709) passed Windows and Ubuntu with **450 tests per platform**; repository backup workflow [47190424302](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47190424302) passed.
+- **Canonical datamining map issue:** [#96](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues/96), open. It tracks the schema-v5 provenance improvement and Story manifest scoping.
 - **CDB reader validation gate:** [#100](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues/100), open. It remains a read-only parser/security reproduction gate.
 - **Completed Master DB update race issue:** [#99](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues/99), closed.
 - **Duplicate issue:** #97 closed as duplicate of #96.
