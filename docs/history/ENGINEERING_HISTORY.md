@@ -594,5 +594,15 @@ No executable Python script in the inspected launch/runtime set was proven dead,
 - Fixed both non-interactive CLI completion paths (`--manifest` and `--retry-failed`) so process status reflects failed downloads, failed conversions, and cancellation rather than only download failures.
 - Exit contract: complete work returns 0; failed download or conversion returns 1; cancellation returns 130. Cancellation takes precedence when it accompanies another failure.
 - Added focused tests for the shared exit-code decision and both CLI execution paths.
-- PR #84 is based on application version **1.0.47**; candidate patch version is **1.0.48**. Exact-head CI and merge state are pending.
+- PR #84 was based on application version **1.0.47** and released **1.0.48**. Exact-head push workflow run [47118764202](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47118764202) passed on Windows and Ubuntu (399 tests per platform, one skip per platform). PR #84 was squash-merged on 2026-12-03 as `74d521f837f632cf776e84efd42e1d24477e42f6`.
 
+
+
+---
+
+## 52. AWB output matching treats literal filename characters literally (PR #85, candidate 1.0.49)
+
+- Replaced glob patterns built from the raw AWB stem with directory-entry prefix/suffix matching. Square brackets and other glob metacharacters in valid filenames are no longer interpreted as wildcard syntax.
+- Reused the same candidate-output discovery routine before conversion (skip/overwrite checks) and after conversion (subsong discovery/renaming), preventing the two paths from disagreeing.
+- Added regression tests for converting three subsongs from a bracketed AWB basename and skipping when a later indexed WAV already exists.
+- PR #85 is based on application version **1.0.48**; candidate patch version is **1.0.49**. Exact-head CI and merge state are pending.
