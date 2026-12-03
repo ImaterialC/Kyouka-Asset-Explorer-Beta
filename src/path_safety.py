@@ -6,12 +6,54 @@ from pathlib import Path, PurePosixPath
 
 
 _WINDOWS_DRIVE = re.compile(r"^[A-Za-z]:")
+_INVALID_WINDOWS_COMPONENT_CHARS = re.compile(r'[<>:"|?*\x00-\x1f]')
+_WINDOWS_RESERVED_COMPONENT_NAMES = {
+    "con",
+    "prn",
+    "aux",
+    "nul",
+    "conin$",
+    "conout$",
+}
+_WINDOWS_RESERVED_NUMBERED_NAME = re.compile(r"^(?:com|lpt)[1-9¹²³]$")
+
+
+
+def _validate_windows_component(component: str) -> None:
+    """Reject names that Windows cannot safely represent as ordinary files."""
+    if component.endswith((" ", ".")):
+        raise ValueError(
+            f"Output path component cannot end with a space or period: {component!r}"
+        )
+    if _INVALID_WINDOWS_COMPONENT_CHARS.search(component):
+        raise ValueError(
+            f"Output path component contains a character not allowed on Windows: {component!r}"
+        )
+
+    # Windows reserves DOS device basenames even when an extension is present.
+    device_stem = component.split(".", 1)[0].rstrip(" .").casefold()
+    if (
+        device_stem in _WINDOWS_RESERVED_COMPONENT_NAMES
+        or _WINDOWS_RESERVED_NUMBERED_NAME.fullmatch(device_stem)
+    ):
+        raise ValueError(
+            f"Windows reserved device names cannot be used in output paths: {component!r}"
+        )
+
+
+def validate_output_path_component(component: str) -> str:
+    """Validate one output filename component without resolving its parent path."""
+    value = str(component or "")
+    if not value or value in {".", ".."} or "/" in value or chr(92) in value:
+        raise ValueError(f"Invalid output path component: {value!r}")
+    _validate_windows_component(value)
+    return value
 
 
 def resolve_output_path(base_dir: Path | str, relative_path: Path | str) -> Path:
     """Resolve an untrusted manifest/container path beneath the output directory."""
-    raw = str(relative_path or "").strip().replace(chr(92), "/")
-    if not raw or chr(0) in raw:
+    raw = str(relative_path or "").replace(chr(92), "/")
+    if not raw or not raw.strip() or chr(0) in raw:
         raise ValueError("Output path is empty or contains a NUL character.")
     if raw.startswith("/") or _WINDOWS_DRIVE.match(raw):
         raise ValueError(f"Absolute output paths are not allowed: {raw!r}")
@@ -22,6 +64,8 @@ def resolve_output_path(base_dir: Path | str, relative_path: Path | str) -> Path
     parts = tuple(part for part in parsed.parts if part not in {"", "."})
     if not parts:
         raise ValueError("Output path does not identify a file.")
+    for part in parts:
+        _validate_windows_component(part)
 
     # Keep the caller's original path spelling (notably Windows long vs short
     # aliases) while validating containment using canonical resolved paths.
@@ -38,4 +82,4 @@ def resolve_output_path(base_dir: Path | str, relative_path: Path | str) -> Path
     return candidate
 
 
-__all__ = ["resolve_output_path"]
+__all__ = ["resolve_output_path", "validate_output_path_component"]
