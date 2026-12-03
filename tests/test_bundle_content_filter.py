@@ -518,6 +518,41 @@ class AssetBundleInspectionTests(unittest.TestCase):
                 "Synthetic Story",
             )
 
+    def test_storydata_truncated_positive_argument_is_preserved_as_raw(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            parent = FakeParentBundle(
+                Path(temp_dir) / "a" / "assetbundle" / "storydata_5001001.unity3d",
+                "storydata_5001001.unity3d",
+            )
+            malformed_story = (
+                struct.pack(">H", CommandId.PRINT.value)
+                + struct.pack(">l", 5)
+                + b"hi"
+            )
+            item = BundleFile(
+                parent,
+                FakeUnityObject("TextAsset", "script_5001001", script=malformed_story),
+            )
+            settings = RuntimeSettings(
+                enable_convert=True,
+                convert_images=False,
+                convert_storydata=True,
+                convert_text=False,
+                convert_spine=False,
+            )
+
+            with self.assertRaisesRegex(
+                RuntimeError,
+                r"original bytes were preserved.*Truncated Story command 6 argument",
+            ):
+                item.extract(settings=settings, overwrite=False)
+
+            output_dir = Path(temp_dir) / "a"
+            raw_path = output_dir / "script_5001001.raw"
+            self.assertTrue(raw_path.is_file())
+            self.assertEqual(raw_path.read_bytes(), malformed_story)
+            self.assertFalse((output_dir / "script_5001001.json").exists())
+
     def test_storydata_parse_failure_preserves_raw_bytes_without_overwriting_old_backup(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             parent = FakeParentBundle(
@@ -737,9 +772,13 @@ class StoryDeserializerTests(unittest.TestCase):
             story[0]["print"]["text"], "こんにちは{player_name}！"
         )
 
-    def test_empty_and_truncated_story_data_do_not_crash(self) -> None:
+    def test_empty_story_is_accepted_but_truncated_positive_argument_is_rejected(self) -> None:
         self.assertEqual(deserialize_story_raw(b""), [])
-        self.assertEqual(deserialize_story_raw(b"\x00\x06\x00\x00\x00\xff"), [])
+        with self.assertRaisesRegex(
+            ValueError,
+            r"Truncated Story command 6 argument.*declared 255 byte\(s\), only 0 remain",
+        ):
+            deserialize_story_raw(b"\x00\x06\x00\x00\x00\xff")
 
 
 if __name__ == "__main__":
