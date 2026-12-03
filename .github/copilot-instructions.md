@@ -1,9 +1,9 @@
 # Copilot repository instructions
 
-Before any code change, follow the mandatory preflight and engineering rules in the repository-root `AGENTS.md`.
+Read `AGENTS.md` first, then use `AI_INDEX.md` to load only task-relevant context.
 
-Start with `AI_INDEX.md` and use its task-routing table. Read only the relevant project brief, implementation status, research notes, roadmap, and `LEDGER.md` sections. Do not load every document or every closed PR by default.
+`LEDGER.md` is an index; detailed current specifications live in `docs/ledger/`. Do not load the full history archive unless investigating a specific past decision or regression.
 
-Keep user intent, implemented behavior, research evidence, and proposed work separate. The user's primary long-term direction is asset-swap-oriented discovery/replacement; generic asset replacement/repacking is not currently implemented in Kyouka. Master DB text, CDN filename candidates, and Unity object text are separate evidence sources.
+Inspect current source, tests, branch, PR, and exact-head CI before making claims or edits. Keep user intent, current capability status, research evidence, proposed work, and fixed-defect history in their designated documents. Never treat a roadmap item, old PR, filename match, or numeric ID as proof of current behavior or semantic ownership.
 
-Inspect current source and tests before editing. Keep download and conversion failures separately retryable, preserve user filters on retry, bound parallel scheduling and GUI memory, release resources on all paths, and report per-item progress with two decimal places. Add regression tests and update the correct documentation files. Do not claim validation that has not run on the exact code revision.
+The long-term direction is asset-swap-oriented discovery/replacement. Generic asset replacement/repacking is not currently implemented. Add regression tests for behavior changes, validate the exact revision, and update only the owning documentation file.
