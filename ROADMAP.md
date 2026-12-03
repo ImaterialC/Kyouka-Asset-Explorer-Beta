@@ -2,6 +2,12 @@
 
 Proposed work only; nothing here is an implementation claim.
 
+## Product operating model — confirmed pipeline
+
+Kyouka is the **datamining stage**, not the translator or asset-swap applicator. After a game/CDN update, Kyouka identifies changed/new resources, lets the user preview and selectively download them, preserves exact raw originals, and optionally produces parser text/JSON or supported conversions. Story content acquired through Kyouka is edited separately in Misora-Editor, which is dedicated to Story. Prepared content is then integrated into PriconneRe-TL, the downstream BepInEx/XUnity.AutoTranslator environment where the user's asset-swap plugin operates. CAT/translation automation is also external to Kyouka.
+
+**Do not add CAT, Story editing, generic asset editing/repacking, Apply/Replace, or game deployment to Kyouka.** Kyouka should make downstream work possible through reliable raw files, optional parsed/converted derivatives, provenance, and stable handoff information. A parser/converter failure must never destroy a successful raw download.
+
 ## Priority 0 — Verify the current Master Data CDB binary chain
 
 **Current research status:** The target Japanese text exists in the 10071800 SQL exports, with exact source-record matches for Homescreen, Guildhouse, Skill definition/action, and Monster. Qwen1 now reports a successful Windows 10071800 0003.cdb download, Coneshell V3 decryption, SQLite quick_check=ok, and embedded RSA signature verification. An independent GPT red-team review corroborates the source-level reader/authentication analysis but did not execute the current binaries. The project lead independently checked the pinned source and live JP version endpoint but could not download the binary in this runtime. Treat the binary result as **researcher-reported pending a rerunnable script and independent replay**, not as a Kyouka capability. The live public DB mirror index lists a 112,132,096-byte redive_jp.db (30-Nov-2026), equal to Qwen's reported decrypted output length; the mirror bytes have not been hashed or compared. Platform-specific manifest digests reportedly differ at the same TruthVersion. Full details: RESEARCH_NOTES.md Section 12 and docs/research/CDB_10071800_RESEARCH_SYNTHESIS.md.
@@ -10,7 +16,7 @@ Proposed work only; nothing here is an implementation claim.
 
 An independent JP tool source, `esterTion/unity-texture-toolkit/redive/Coneshell_call/main.cpp`, implements only `-cdb <input> <output>`. It loads an external Cygames `coneshell.dll`, invokes `OpenCustomVFS`, and writes the plaintext MDB payload. It declares a `Pack` function pointer but does not call it in the CDB path; no CDB output/repack/signature path exists in the inspected source. The wrapper source is MIT-licensed, but that does not license the proprietary DLL. See `RESEARCH_NOTES.md` Section 7 for line-level evidence.
 
-Priority 0 may validate a reader and the identity/schema of current Master Data, but **reader success is not asset-swap readiness**. Priority 1 must independently prove a writer and signature-compatible round trip before text replacement is implemented.
+Priority 0 may validate a **read-only** reader and the identity/schema of current Master Data. Reader success improves Kyouka's datamining coverage; it does not imply that Kyouka should write, edit, repack, or apply the data. Writer/signature work is outside Kyouka's responsibility.
 
 ### Parser Validation Lab — initial CLI implementation (partial)
 
@@ -19,7 +25,7 @@ The first read-only CLI implementation now exists in `src/parser_lab.py` and is 
 - Record the exact input path/name, byte size, SHA-256, computed MD5, optional manifest expected size/content MD5, application/parser versions, operating system, and UTC test time.
 - Current Unity diagnostic stages are: input read/hash → optional manifest integrity check → format dispatch → UnityPy load → SerializedFile inventory → object enumeration → supported object/payload read → UTF-8/Japanese text decoding/extraction. UnityPy performs container/block processing behind its public load API; this lab explicitly does **not** claim separate visibility into every compressed block or low-level decompressor step. VFS/decryption, signatures, rebuild, and game acceptance remain separate future stages.
 - For Unity AssetBundles (`.unity3d`/`.asset`), reuse the current UnityPy and text-inspection helpers; report UnityPy version, SerializedFile count, object counts/types, unreadable objects, unsupported/unparsed game TypeTrees, Japanese text-field counts, and the first failed stage. Image objects are counted but their heavy pixel payloads are not decoded in this text-focused first version.
-- For CDB, distinguish format/header observations from successful VFS decryption, SQLite validation, publisher-signature verification, and writer/repack. The application has no CDB reader/writer today; report unsupported stages explicitly rather than faking a parser result.
+- For CDB, distinguish format/header observations from successful VFS decryption, SQLite validation, and publisher-signature verification. Kyouka's potential CDB capability is read-only datamining; writer/repack/edit stages are outside its scope. The application has no CDB reader today; report unsupported stages explicitly rather than faking a parser result.
 - Emit a machine-readable JSON report and concise terminal summary, including sample SHA-256, actual MD5, optional expected manifest size/MD5, application and UnityPy versions, UTC time, OS/Python, stage outcomes, and bounded text samples. Defaults are 100,000 Unity objects and 20 text samples; hard caps are 1,000,000 objects and 100 samples. Never modify/download the input sample. The optional JSON report is written atomically to a separate destination; full payloads are never dumped.
 - Synthetic fixtures may verify stage bookkeeping, integrity checks, and failure reporting. The current tests exercise the CLI contract, manifest mismatch short-circuit, UnityPy load/iteration/object failures, TypeTree gaps, invalid UTF-8, image-only skips, scan limits, CDB unsupported status, and atomic report output. A real-file success claim still requires the exact input SHA-256 and demonstrated completion of corresponding parser stages.
 
@@ -57,45 +63,42 @@ The supplied `1236001.unity3d` currently has only container/SerializedFile-heade
 - The current `0003` CDB is decrypted and its SQLite payload is compared against the 10071800 SQL exports, or a precise parser/access failure stage is recorded.
 - `0004` and the 256-byte `.sig` companion are independently classified.
 - The five matching SQL exports remain labelled **confirmed dataset-level text evidence**; do not overstate this as direct raw-CDB parsing until that path has been reproduced.
-- A valid write path is identified for CDB encryption, compression, authentication, publisher signature/certificate requirements, and companion files. Skipping signature verification is not an acceptable game-compatibility result.
-- A read-only SQLite extraction is not asset-swap support. Priority 0 covers binary-source provenance and writer feasibility; a successful edit/rebuild round trip and game/runtime acceptance remain Priority 1 work.
+- The read-only CDB acquisition/decryption/validation result is independently reproducible, or its exact failed stage is recorded. Publisher-signature verification and AES-GCM authentication remain distinct gates.
+- No CDB writer, signature generation, or game-compatibility/edit claim is required from Kyouka. Kyouka's deliverable is a verified raw/parsed datamining result and provenance.
 
 **Reference:** `RESEARCH_NOTES.md` Sections 2–10; `IMPLEMENTATION_STATUS.md`.
  
 
-## Priority 1 — Prove a format-specific edit/rebuild round trip
+## Priority 1 — Expand read-only parsing and datamining coverage
 
-Only start for a data format that Priority 0 has positively identified.
+Only add a parser when a real sample and a named format provide enough evidence to implement and validate it. The objective is to expose data for inspection and downstream translation, not to edit the source container.
 
 ### Candidate tracks
 
-- **Unity TextAsset:** preserve original bytes/encoding, replace one targeted payload, rebuild the container, and compare all unrelated serialized objects.
-- **MonoBehaviour/ScriptableObject:** require a usable game TypeTree or a documented custom parser/serializer. Never rewrite unknown serialized fields blindly.
-- **Master-data `.cdb`:** the historic SQLite-VFS extraction route is now documented, but current CDB version compatibility must first be proven. The inspected LibConeshell source offers VFS decryption for V2/V3 but no `EncryptVfs()` writer. Do not assume it can rebuild an edited CDB; identify or implement a correct writer/signing path before modifying game data.
-- **Other packed formats:** create a format-specific reader/writer only after a real sample and round-trip evidence exist.
+- **Story .unity3d / TextAsset:** validate the real storydata sample path, identify the Story object/script, and produce optional readable text/JSON while retaining the exact raw bundle and extracted raw payloads. Keep Story editing in Misora-Editor.
+- **Master-data .cdb:** after Issue #100's reader/security gate passes, consider a read-only acquisition/decryption/SQLite inspection path. Preserve CDB and signature inputs unchanged; do not create a writer or repack workflow.
+- **MonoBehaviour/ScriptableObject:** inspect only with a usable TypeTree or a documented read-only parser. Unknown serialized fields must remain untouched and clearly reported.
+- **Other packed/media formats:** add format-specific readers or supported conversions only after exact real samples demonstrate the need. Preserve the original download.
 
 ### Exit criteria
 
-- One known Japanese field can be changed and written back.
-- Reopening the result with an independent reader succeeds.
-- Non-target object/record data is preserved or every intentional change is reported.
-- Rebuild output is deterministic where the format permits it.
-- Original bytes are backed up and output hash/size/parser versions are recorded.
-- Game/runtime acceptance is tested separately from parser round-trip.
+- A named real sample has exact input size/hash and a reproducible parser version/environment.
+- Parser stages report success, partial support, unsupported content, and the first failure precisely.
+- Where text is supported, optional text and/or JSON outputs preserve stable source identifiers and provenance.
+- Original raw bytes remain available and unchanged after parsing/conversion.
+- Conversion outputs are separate derivatives with converter/tool version and per-file result.
+- Synthetic tests are not presented as proof that an untested real game sample is supported.
 
-## Priority 2 — Asset-swap workflow in Kyouka
+## Priority 2 — Improve update discovery and downstream-ready handoff
 
-After a format-specific writer is proven:
+- Continue Issue #96 as the source-aware Master DB → CDN datamining evidence map. Resolve exact table/key/field relationships and classify direct content, supporting media, candidates, and unresolved resources.
+- Keep each new or changed CDN target linked to TruthVersion/platform, manifest, CDN path, pool token, expected size/content MD5, local hashes, and inspection results.
+- Validate Delta Update and Quick Target Presets against real post-update workflows. A manifest diff or filename match alone does not prove that the resource contains the desired text.
+- Keep Story storydata discovery/acquisition separate from Story editing. Supply Misora-Editor with exact original files and provenance; do not embed Misora editing/repacking into Kyouka.
+- Make outputs easy to hand off: raw original path, optional text/JSON parser output, optional converted assets, stable source identifiers, and a compact provenance manifest/report. Do not make Kyouka write directly into PriconneRe-TL or game directories.
+- For content families with no proven CDN text relation, report that Master DB is the text source or that the CDN source is unresolved. Do not force every DB string into a bundle.
 
-- Let the user select a content family and exact record.
-- Show its true source record and verified candidate asset(s).
-- Preview evidence, raw size, current/local status, and intended replacement scope.
-- Keep source acquisition and replacement as separate explicit actions.
-- Provide dry-run, backup, cancellation, per-target result, and rollback.
-- Do not allow a weak filename-only candidate to enter a destructive replacement operation.
-- Keep extraction, conversion, editing, and repacking stages separately reported.
-
-## Priority 3 — Improve discovery and performance based on measurement
+## Priority 3 — Improve performance and datamining usability based on measurement
 
 - Validate Quick Target Presets against real current TruthVersion workflows and user feedback; a code-level manifest match is not the same as a successful user workflow.
 - Benchmark Delta Update with realistic DB/manifests and synthetic 1k/10k/100k target sets. Examine peak memory, scan duration, pending target behavior, and partial success.
@@ -107,9 +110,9 @@ After a format-specific writer is proven:
 
 ## Explicitly do not do yet
 
-- Do not implement generic asset swapping against guessed DB-to-filename links.
+- Do not implement CAT, Story editing, generic asset editing/repacking, Apply/Replace, asset-swap application, or game deployment inside Kyouka.
 - Do not treat `.cdb` as a Unity AssetBundle without format proof.
 - Do not download every current CDN bundle to search for text.
 - Do not increase the conversion worker cap based on hardware core count alone.
 - Do not make CSV/TSV export the project's terminal objective.
-- Do not promote XUnityAutoTranslate-style replacement above the user's stated asset-swap priority.
+- Do not duplicate Misora-Editor or PriconneRe-TL responsibilities; link to them as downstream stages instead.

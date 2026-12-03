@@ -749,10 +749,20 @@ No executable Python script in the inspected launch/runtime set was proven dead,
 
 ---
 
-## 65. Add manifest-scoped Skill icon candidates (PR #103, candidate 1.0.62)
+## 65. Add manifest-scoped Skill icon candidates (PR #103, release 1.0.62)
 
-- Extend typed `MetadataAssetQuery` with an optional exact, case-insensitive manifest-name allowlist. Queries without an allowlist keep their previous manifest behavior.
-- Resolve distinct active/base `skill_data.icon_type` values to the documented `icon_skill_<icon_type>` filename family and scope those candidates exclusively to `icon2_assetmanifest`.
-- Preserve `skill_icon_filename` as a separate evidence role. A match represents the supporting icon resource only; skill names/descriptions/actions remain Master DB content and are not attributed to the icon bundle.
+- Extend typed MetadataAssetQuery with an optional exact, case-insensitive manifest-name allowlist. Queries without an allowlist keep their previous manifest behavior.
+- Resolve distinct active/base skill_data.icon_type values to the documented icon_skill_<icon_type> filename family and scope those candidates exclusively to icon2_assetmanifest.
+- Preserve skill_icon_filename as a separate evidence role. A match represents the supporting icon resource only; skill names/descriptions/actions remain Master DB content and are not attributed to the icon bundle.
 - Add regressions for deduplicated active/base icon types, distinct active/base icon types, and exclusion of same-named candidates from unrelated manifests.
-- PR #103 is based on application version **1.0.61** at `207c641657f3ca5b03d4b467b98472c2217efbd2`; candidate version is **1.0.62**. Exact-head Windows and Ubuntu CI are pending.
+- PR #103 was based on application version 1.0.61 at 207c641657f3ca5b03d4b467b98472c2217efbd2; exact-head Windows and Ubuntu CI passed in workflows [47180090493](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47180090493) and [47180101632](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47180101632). It merged as 9883e5dc292a50b1f81f07f274b1c19e09fe9291 for release 1.0.62. Post-merge Windows/Ubuntu quality validation passed in [47180887808](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47180887808).
+
+---
+
+## 66. Clarify the end-to-end datamining pipeline and repository responsibilities (documentation candidate 1.0.63)
+
+- Record the user-confirmed workflow: game/CDN update → Kyouka datamining and selective raw acquisition → optional parser text/JSON or supported conversions → Misora-Editor for Story-only editing → PriconneRe-TL/BepInEx/XUnity.AutoTranslator downstream runtime and asset-swap deployment.
+- Define Kyouka as the datamining layer only. CAT/translation automation, Story editing, generic content editing/repacking, Apply/Replace, and game deployment remain outside Kyouka.
+- Make raw source retention the primary contract. Parsed text/JSON and converted files are optional derivatives and must not replace the original downloaded file.
+- Refresh AI routing, README, project brief, roadmap, implementation status, and active handoff so future agents do not confuse capabilities between the three repositories.
+- The documentation update is based on application version 1.0.62 at 9883e5dc292a50b1f81f07f274b1c19e09fe9291; the candidate docs-only release is 1.0.63.
