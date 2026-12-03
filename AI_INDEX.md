@@ -22,7 +22,7 @@
 | What should be done next? | `ROADMAP.md` | Relevant status and research entries |
 | Why was a behavior introduced or previously fixed? | Search `docs/history/ENGINEERING_HISTORY.md` for the specific PR | Live PR diff and current implementation |
 | How do I launch or use the app? | `README.md` | GUI Quick Guide where needed |
-| How do I diagnose one local Unity sample? | `README.md` CLI examples | `docs/ledger/UNITY_PIPELINE.md`, `src/parser_lab.py`, tests |
+| How do I diagnose one local Unity sample? | [Unity pipeline — Parser Validation Lab](docs/ledger/UNITY_PIPELINE.md#parser-validation-lab-api-and-stage-specification) | `IMPLEMENTATION_STATUS.md`, `src/parser_lab.py`, `tests/test_parser_lab.py` |
 | How should an AI session start in a client without repository instructions? | `AI_BOOTSTRAP.md` | Follow the bootstrap prompt |
 | How should interrupted work be resumed? | `ACTIVE_AUDIT_HANDOFF.md` | Recheck live main, open PRs, and CI |
 
