@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — AI Engineering Ledger
 
-**Ledger revision:** 1.0.38 (PR #39/#40/#45/#41/#44/#58/#59/#60/#61/#62/#63/#64/#65/#66/#67/#68/#69/#70 merged; PR #71 CYSP count/table validation candidate; current main 1.0.37)  
+**Ledger revision:** 1.0.39 (PR #39/#40/#45/#41/#44/#58/#59/#60/#61/#62/#63/#64/#65/#66/#67/#68/#69/#70/#71 merged; PR #72 Windows path component validation candidate; current main 1.0.38)  
 **Repository:** ImaterialC/Kyouka-Asset-Explorer-Beta  
 **Project type:** Python desktop + CLI application  
 **Primary data target:** Japanese Princess Connect! Re:Dive  
@@ -8,7 +8,7 @@
 
 This document is the detailed engineering reference for AI agents, maintainers, researchers, and developers who want to understand, reuse, extract, clone, or independently reimplement parts of Kyouka Asset Explorer. It records architecture, data relationships, APIs, tests, evidence rules, known behavior, and historical decisions. It is intentionally more detailed than README.md. Document ownership is split: start at AI_INDEX.md; user intent lives in PROJECT_BRIEF.md; concise feature state lives in IMPLEMENTATION_STATUS.md; current research evidence lives in RESEARCH_NOTES.md; and proposed work lives in ROADMAP.md. Do not duplicate those documents here.
 
-### Current engineering snapshot (main 1.0.37 after PR #39/#40/#45/#41/#44/#58/#59/#60/#61/#62/#63/#64/#65/#66/#67/#68/#69/#70)
+### Current engineering snapshot (main 1.0.38 after PR #39/#40/#45/#41/#44/#58/#59/#60/#61/#62/#63/#64/#65/#66/#67/#68/#69/#70/#71)
 
 - Previous main application release: **1.0.13**, PR [#27](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/27), merged at `c4a0a9158a4152f59cffc445c138d66642236edb`.
 - Master DB category corpus export is implemented for Homescreen, Unit Skills, Guildhouse chirps, and Monster descriptions; see Section 10 and PR #23.
@@ -707,6 +707,7 @@ Use this index to find the relevant historical discussion. Open the smallest rel
 | [#68](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/68) | Application 1.0.35: validate each Master DB HTTPS redirect destination, reject non-public DNS results, and pin TCP connections to the validated IP while preserving TLS hostname verification; merged at `0652d2e` |
 | [#69](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/69) | Application 1.0.36: harden translation CSV/TSV export against ASCII/full-width formula markers and leading control prefixes across scalar columns; preserve numeric values, JSON context, and caller data; merged at `57db125` |
 | [#70](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/70) | Application 1.0.37: defer Unity AssetBundle object payload reads until extraction; use peek_name/container metadata for naming and skip unreadable selected objects before creating output; merged at `68a9116` |
+| [#71](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/71) | Application 1.0.38: reject CYSP animation-count overflow, malformed varints, and truncated animation-table offsets; preserve the PR #45 per-instance base cache; merged at `bbf1d91` |
 
 
 
@@ -1483,7 +1484,7 @@ The audit intentionally does not equate “not a direct entry point” with dead
 - PR #70 merged at 68a91168e4f0bd9026093a9fd2d292e07b82544d as application 1.0.37.
 - No representative large live game bundle was profiled; do not claim a measured speed or memory improvement. UnityPy version coverage and manual Windows extraction/corrupt-object acceptance remain recommended.
 
-## 43. CYSP animation-count, varint, and animation-table bounds (PR #71 candidate; application 1.0.38)
+## 43. CYSP animation-count, varint, and animation-table bounds (PR #71 merged in application 1.0.38)
 
 ### Evidence boundary and confirmed failure mode
 
@@ -1492,13 +1493,13 @@ The audit intentionally does not equate “not a direct entry point” with dead
 - The hand-written varint reader could leak low-level errors on truncated bytes and did not reject a continuation bit on its fifth byte or high bits outside the 32-bit range.
 - After decoding a count, the converter sought to (count + 1) * 32 without checking the declared animation table offset against the actual CYSP file length. A syntactically valid count paired with truncated table data could silently append an incomplete payload.
 
-### Candidate correction
+### Merged correction
 
 - Replace one-byte masking with a checked encoder that accepts only 0–255 and raises a contextual ValueError for negative or over-limit counts.
 - Reject truncated varints, a continuation bit on byte five, decoded values outside the 32-bit range, and negative animation counts.
 - Include the source CYSP filename in malformed-count diagnostics.
 - Before seeking past the animation table, verify the required (count + 1) * 32 offset does not exceed the source file size; reject truncated tables instead of producing a partial skeleton.
-- Preserve PR #45's already-merged per-instance default-base cache; no changes to that behavior are included here.
+- Preserve PR #45's already-merged per-instance default-base cache.
 
 ### Regression coverage
 
@@ -1508,9 +1509,40 @@ The audit intentionally does not equate “not a direct entry point” with dead
 - A valid count whose animation table extends beyond the file length is rejected with a source-specific error.
 - Existing instance-scoped default-base cache regression remains in the same test suite.
 
+### Validation and limits
+
+- Final PR #71 head 996d9d36ab1c5b5474be1c7473a594b700c3a3fc.
+- Exact-head push run 47001978648 and pull_request run 47002127266 passed compile and full unit tests on Ubuntu and Windows.
+- PR #71 merged at bbf1d91e23269e03f0b90e9a2862c8a70a59b72f as application 1.0.38.
+- The count limit is supported by the game-specific Q&A but the source itself says behavior above 255 was not fully characterized. Synthetic tests validate converter bounds; real game CYSP extraction and opening a generated .skel in the target viewer/runtime remain acceptance tests.
+
+## 44. Cross-platform Windows output-path component validation (PR #72 candidate; application 1.0.39)
+
+### Confirmed portability gap
+
+- The existing output-root containment resolver rejected traversal, absolute/drive-qualified paths, and symlink escapes, but accepted path components Windows cannot safely represent as ordinary filenames.
+- Reserved DOS device names remain reserved even with extensions and when used as a directory component. Trailing spaces/periods can be normalized by Win32 and collide with other names.
+- Windows-invalid punctuation/control characters and ADS colon syntax should not be accepted as ordinary output components.
+- Unity objects without container metadata also use their internal name as the output leaf; that fallback needs the same validation while preserving the established parent directory.
+
+### Candidate correction
+
+- Validate every component in untrusted manifest/container output paths.
+- Reject reserved names CON/PRN/AUX/NUL, CONIN$/CONOUT$, COM/LPT 1–9, and superscript COM/LPT variants, including names with extensions.
+- Reject trailing ASCII spaces/periods, Win32-invalid punctuation/control characters, and ADS colon syntax.
+- Stop trimming the entire input path; reject unsafe components rather than silently rewriting their spelling.
+- Validate Unity internal-name fallback when container metadata is absent; keep the parent path and explicit local-file inputs unchanged.
+
+### Regression coverage
+
+- Reserved names are rejected as leaf and directory components, including extensions and superscript variants.
+- Trailing dot/space, invalid punctuation/control characters, and ADS colon are rejected.
+- Similar non-reserved names and hidden files remain valid.
+- Unity without container metadata rejects a reserved internal filename and retains a safe normal fallback path.
+- Existing PR #70 lazy-read path safety test remains present: unsafe container traversal is rejected when BundleFile.path is evaluated, not during lazy wrapper construction.
+
 ### Validation boundary
 
-- Fresh branch fix/cysp-animation-count-validation-current-main is based on main 68a91168e4f0bd9026093a9fd2d292e07b82544d (application 1.0.37).
-- Candidate version is 1.0.38. Exact-head Ubuntu and Windows push + pull_request CI must all pass after source, tests, README, Ledger, handoff, and implementation-status updates.
-- The count limit is supported by the game-specific Q&A but the source itself says behavior above 255 was not fully characterized. Synthetic tests validate converter bounds; real game CYSP extraction and opening a generated .skel in the target viewer/runtime remain acceptance tests.
-- Do not claim complete CYSP format compatibility based on synthetic fixtures alone.
+- Fresh branch fix/windows-output-path-safety-current-main is based on main bbf1d91e23269e03f0b90e9a2862c8a70a59b72f (application 1.0.38).
+- Candidate version is 1.0.39. Exact-head Ubuntu/Windows push and pull_request CI must pass after source, tests, README, Ledger, handoff, and Implementation Status updates.
+- Manual Windows GUI/CLI acceptance remains required: verify clear rejection messages and acceptance of common game CDN/Unity paths. Synthetic tests are not a substitute for the real Windows application path workflow.
