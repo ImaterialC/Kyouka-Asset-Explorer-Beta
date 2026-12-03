@@ -738,10 +738,10 @@ No executable Python script in the inspected launch/runtime set was proven dead,
 
 ---
 
-## 64. Serialize Master DB updates and isolate per-attempt staging (PR #101, candidate 1.0.61)
+## 64. Serialize Master DB updates and isolate per-attempt staging (PR #101, release 1.0.61)
 
 - Added a per-canonical-database thread/process lock covering the full `ensure_latest()` lifecycle and direct `download_and_install()` operations. Windows uses `msvcrt` byte-range locking; POSIX uses `flock`; cancellation is polled while waiting.
 - Replaced fixed `.downloading`, `.adopting`, and metadata `.tmp` names with exclusive unique staging files in the destination directory. Each updater cleans up only its own paths and leaves legacy/shared filenames untouched.
 - Prepare and write the metadata sidecar before DB activation. If metadata activation fails after DB replacement, restore the previous active DB from the last-good backup using a unique rollback stage (or remove the new DB if no previous DB existed).
 - Added spawned-process regression coverage that drives the real updater API from two competing processes and checks serialization and sidecar version/SHA-256 consistency. Added a fault-injection test for metadata promotion rollback, and updated the stale-staging-file regression to assert that unrelated fixed staging files are preserved.
-- PR #101 is based on application version **1.0.60** at `620851f9c504ae19b9960731e078492b309aa697`; candidate version is **1.0.61**. Exact-head Windows and Ubuntu CI are pending.
+- PR #101 was based on application version **1.0.60** at `620851f9c504ae19b9960731e078492b309aa697` and releases **1.0.61**. Exact-head commit `5f94d8995d7b2f8221e8995eb42c981f4f016566` passed [workflow 47177918080](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47177918080): all 443 unit tests passed on both Windows and Ubuntu, with one expected Tk-display skip per platform.
