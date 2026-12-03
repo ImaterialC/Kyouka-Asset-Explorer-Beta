@@ -237,38 +237,25 @@ Implemented in PR #90: a per-queue OS file lock now wraps the full read/merge/at
 
 ### KSA-06 — S2: Asset-inventory schema migration materializes all legacy rows in memory
 
-**Evidence classification:** STRONG HYPOTHESIS  
-**Confidence:** High that migration memory is proportional to the full legacy tables; actual out-of-memory threshold depends on inventory size and host memory.
+**Evidence classification:** VERIFIED BY SOURCE AND BOUNDED-BATCH REGRESSION TEST  
+**Status:** Implemented in PR #93 (candidate application 1.0.58).
 
-**Exact source locations**
+**Original cause**
 
-- [src/asset_inventory.py:183–196](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/blob/20359c6f6011480fbd0b380a764c10cd72c5f7b5/src/asset_inventory.py#L183-L196)
-- [src/asset_inventory.py:207–286](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/blob/20359c6f6011480fbd0b380a764c10cd72c5f7b5/src/asset_inventory.py#L207-L286)
+AssetInventory._initialize() previously called fetchall() on the complete legacy unity_objects and unity_object_texts tables before copying rows into schema v4. Both full Python row lists remained live at the same time, so migration memory grew with the entire legacy inventory.
 
-**Affected function and execution path**
+**Fix**
 
-AssetInventory._initialize() upgrades an inventory without object_index (the legacy schema) by fetching every row from unity_objects and every row from unity_object_texts into two Python lists. It then copies those rows into the new tables while retaining both original lists. The migration is correctly wrapped in a SQLite transaction, but it is not streamed or bounded by an application-level memory limit.
+- Added `LEGACY_MIGRATION_BATCH_SIZE = 512` and a shared cursor-batch iterator using `sqlite3.Cursor.fetchmany()`.
+- Legacy unity_objects are copied in bounded batches ordered by bundle_id and object_id. Only the per-bundle next object_index map is retained across batches.
+- Legacy unity_object_texts are copied in independent bounded batches ordered by text_id. No full legacy table is materialized as Python rows.
+- Both passes remain inside the existing `BEGIN IMMEDIATE` transaction. The temporary v4 tables are renamed only after both copies finish; copy errors and foreign-key violations continue to roll back to the original schema/data.
 
-**Trigger / reproduction**
+**Regression coverage**
 
-Create a large legacy v3 inventory containing many Unity objects and Japanese text fields, then open it with the current application so the v4 migration runs. As the row count and stored text grow, Python must hold the full object list and full text list at the same time, in addition to the source SQLite cache and migration structures.
+A generated v3 migration fixture creates 1,200 Unity objects across two bundles and 2,400 Japanese text rows. The test instruments the batch iterator and asserts eight batches, each at most 512 rows, exact per-bundle object ordinals, preserved text, schema version 4, and no foreign-key errors. The existing forced-copy-failure regression still verifies that the old v3 schema and rows survive a failed migration.
 
-**Expected vs actual**
-
-- Expected: schema migration should process legacy rows in bounded batches while preserving an all-or-nothing SQLite transaction.
-- Actual: both tables are materialized in full before the migration copies them. Large caches can cause substantial peak memory growth or MemoryError; the transaction should roll back, but startup/migration can fail.
-
-**Impact and likelihood**
-
-This is most likely on installations that have indexed many large AssetBundles and are upgrading from the legacy inventory schema. It can prevent the inventory from opening until the user frees memory or uses a more capable machine. Likelihood is low for small inventories and higher for extensive local asset libraries.
-
-**Existing coverage / gap**
-
-tests/test_asset_inventory.py covers v1 and v3 migrations, preserved Japanese text, and rollback when a copy fails. These are important correctness tests, but the fixtures are small and do not measure migration peak memory or establish a safe upper bound for large inventories.
-
-**Suggested remediation**
-
-Stream source rows in bounded batches inside the existing migration transaction. Keep only the per-bundle ordinal bookkeeping that is required, and avoid holding both full tables as Python row objects. Add a generated large-inventory stress test that verifies bounded memory behavior and confirms a forced failure leaves the old schema and rows intact.
+This bounds Python-side migration row materialization. It does not claim a hard cap on SQLite's own page cache or temporary sort storage. The ordinary Unity inspection path resource concern remains tracked separately as KSA-07.
 
 ---
 
