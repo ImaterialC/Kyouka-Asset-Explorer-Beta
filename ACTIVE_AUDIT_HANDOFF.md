@@ -28,10 +28,10 @@ Kyouka is the **datamining stage** in a larger Princess Connect! Re:Dive transla
 
 Kyouka owns discovery, datamining, raw acquisition, inspection, indexing, parsing where supported, conversion where supported, and evidence/provenance. It does not own CAT, Story editing, generic asset editing/repacking, Apply/Replace, or in-game deployment.
 
-## Latest merged implementation — CDN content cache audit (1.0.71)
+## Latest merged PRs — CDN cache audit and Story byte restoration
 
-- PR #113 is merged into main. It restores UnityPy Story TextAsset string payloads to original bytes using UTF-8 with `surrogateescape` before Story parsing.
-- Exact-head Windows/Ubuntu CI passed 456 tests on each platform. The merged implementation is present in current main.
+- PR #114 is merged into main as 1.0.71. It records KDB-03: stale same-size local Unity bundles and a content-index cache key that omits manifest MD5 can preserve a stale classification. Exact-head CI run [47210332764](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47210332764) passed on Windows and Ubuntu. This was a documentation-only audit; it does not fix KDB-03.
+- PR #113 remains the latest application behavior fix. It restores UnityPy Story TextAsset string payloads to original bytes using UTF-8 with `surrogateescape` before Story parsing. Exact-head Windows/Ubuntu CI passed 456 tests on each platform.
 - Three supplied Story samples and their provenance limits remain documented in `RESEARCH_NOTES.md` Section 13. Do not conflate the manifest-listed `1001012(1).unity3d` with the separate `1001012.unity3d` Library file.
 - The automated regression simulates UnityPy's upstream string contract; the integrated Parser Validation Lab should still be run with the pinned UnityPy dependency against the exact samples.
 - Do not commit raw game files or decoded payloads. Retain hashes, compact outcomes, and pinned manifest/source evidence.
