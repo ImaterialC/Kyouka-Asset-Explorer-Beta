@@ -1,0 +1,215 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from src.asset_bundle import AssetBundle
+from src.asset_inventory import AssetInventory
+from src.parser_lab import run_parser_lab
+
+
+# Exact rows from PriconneAssetExtractor/manifest/storydata2_assetmanifest
+# at commit 122eda14a3901d7f911c2c408dd71df7ac2d64f.
+# The DB TruthVersion is intentionally not asserted by this sample-only test.
+STORY_SAMPLES = (
+    {
+        "local_name": "1001012.unity3d",
+        "raw_path": "a/storydata_1001012.unity3d",
+        "object_name": "storydata_1001012",
+        "size": 21354,
+        "md5": "12feafa5793939ebd679dc9d85968964",
+        "pool_token": "189ed01f9f9a9035",
+    },
+    {
+        "local_name": "1209003.unity3d",
+        "raw_path": "a/storydata_1209003.unity3d",
+        "object_name": "storydata_1209003",
+        "size": 24482,
+        "md5": "f6513c0822d16f6c9768f24bf8d64edb",
+        "pool_token": "391d0622e8e226ba",
+    },
+    {
+        "local_name": "1236001.unity3d",
+        "raw_path": "a/storydata_1236001.unity3d",
+        "object_name": "storydata_1236001",
+        "size": 19623,
+        "md5": "4eae5c720b427b775882fadfd55a3b59",
+        "pool_token": "ac567b92b639e3c4",
+    },
+)
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+class RealStorySampleAcceptanceTests(unittest.TestCase):
+    """Run the real committed Story files through UnityPy, Story parser, and inventory."""
+
+    def test_three_manifest_pinned_story_samples_parse_and_index_without_modification(self) -> None:
+        repository_root = Path(__file__).resolve().parents[1]
+        for sample in STORY_SAMPLES:
+            with self.subTest(sample=sample["local_name"]):
+                sample_path = repository_root / sample["local_name"]
+                self.assertTrue(sample_path.is_file(), f"Missing committed sample: {sample_path}")
+                before_sha256 = _sha256_file(sample_path)
+
+                report = run_parser_lab(
+                    sample_path,
+                    expected_size=sample["size"],
+                    expected_md5=sample["md5"],
+                    max_objects=100_000,
+                    max_text_samples=5,
+                )
+
+                self.assertEqual(report.byte_size, sample["size"])
+                self.assertEqual(report.actual_md5, sample["md5"])
+                self.assertEqual(report.sha256, before_sha256)
+                self.assertTrue(report.unitypy_version)
+                self.assertGreater(report.serialized_file_count or 0, 0)
+                self.assertGreater(report.object_count, 0)
+                self.assertGreater(report.object_type_counts.get("TextAsset", 0), 0)
+                for stage_name in (
+                    "input_read",
+                    "manifest_integrity",
+                    "format_dispatch",
+                    "unitypy_load",
+                    "serialized_file_open",
+                    "object_enumeration",
+                    "story_command_decode",
+                ):
+                    stage = next(item for item in report.stages if item.name == stage_name)
+                    self.assertEqual(
+                        stage.status,
+                        "passed",
+                        f"{sample['local_name']} stage {stage_name}: {stage.message} {stage.errors}",
+                    )
+
+                story_records = [
+                    item for item in report.story_text_assets
+                    if item["object_name"] == sample["object_name"]
+                ]
+                self.assertTrue(
+                    story_records,
+                    f"{sample['local_name']} did not expose {sample['object_name']}",
+                )
+                story_record = story_records[0]
+                self.assertGreater(int(story_record["path_id"]), 0)
+                self.assertGreater(int(story_record["payload_bytes"]), 0)
+                self.assertGreater(int(story_record["command_count"]), 0)
+                self.assertGreater(int(story_record["japanese_command_count"]), 0)
+                self.assertEqual(story_record["parser_status"], "parsed")
+
+                bundle = AssetBundle(
+                    sample["raw_path"],
+                    sample["pool_token"],
+                    sample["size"],
+                    base_dir=repository_root,
+                    local_path=sample_path,
+                    manifest_name="storydata2_assetmanifest",
+                    truth_version=None,
+                    content_md5=sample["md5"],
+                )
+                summary, object_records = bundle.inspect_bundle_details()
+                self.assertGreater(summary.story_assets, 0)
+                inventory_story_records = [
+                    record
+                    for record in object_records
+                    if record.object_type == "TextAsset"
+                    and record.object_name == sample["object_name"]
+                ]
+                self.assertTrue(inventory_story_records)
+                inventory_story = inventory_story_records[0]
+                self.assertEqual(inventory_story.content_parser, "story_deserializer_raw_v1")
+                self.assertEqual(inventory_story.content_parse_status, "parsed")
+                self.assertGreater(len(inventory_story.japanese_texts), 0)
+
+                with tempfile.TemporaryDirectory() as temp_dir:
+                    inventory = AssetInventory(Path(temp_dir) / "story-inventory.sqlite3")
+                    indexed_objects = inventory.index_bundle(
+                        truth_version=None,
+                        manifest_name="storydata2_assetmanifest",
+                        raw_path=sample["raw_path"],
+                        original_name=Path(sample["raw_path"]).name,
+                        pool_token=sample["pool_token"],
+                        manifest_content_md5=sample["md5"],
+                        expected_size=sample["size"],
+                        local_path=sample_path,
+                        objects=object_records,
+                    )
+                    self.assertEqual(indexed_objects, len(object_records))
+                    self.assertTrue(
+                        inventory.contains_bundle(
+                            truth_version=None,
+                            manifest_name="storydata2_assetmanifest",
+                            raw_path=sample["raw_path"],
+                            pool_token=sample["pool_token"],
+                            manifest_content_md5=sample["md5"],
+                            expected_size=sample["size"],
+                        )
+                    )
+                    self.assertTrue(
+                        inventory.has_current_text_scan(
+                            truth_version=None,
+                            manifest_name="storydata2_assetmanifest",
+                            raw_path=sample["raw_path"],
+                            pool_token=sample["pool_token"],
+                            manifest_content_md5=sample["md5"],
+                            expected_size=sample["size"],
+                        )
+                    )
+                    inventory_rows = inventory.search_objects(
+                        sample["object_name"],
+                        object_type="TextAsset",
+                    )
+                    exact_rows = [
+                        row for row in inventory_rows
+                        if row["raw_path"] == sample["raw_path"]
+                        and row["manifest_content_md5"] == sample["md5"]
+                    ]
+                    self.assertEqual(len(exact_rows), 1)
+                    self.assertEqual(exact_rows[0]["path_id"], inventory_story.path_id)
+                    self.assertEqual(exact_rows[0]["content_parse_status"], "parsed")
+                    self.assertGreater(exact_rows[0]["japanese_text_count"], 0)
+                    self.assertEqual(exact_rows[0]["local_sha256"], before_sha256)
+
+                after_sha256 = _sha256_file(sample_path)
+                self.assertEqual(after_sha256, before_sha256, "Raw Story sample was modified.")
+
+                print(
+                    "[REAL_STORY_SAMPLE_ACCEPTANCE] "
+                    + json.dumps(
+                        {
+                            "file": sample["local_name"],
+                            "cdn_raw_path": sample["raw_path"],
+                            "pool_token": sample["pool_token"],
+                            "manifest_md5": report.actual_md5,
+                            "local_sha256": report.sha256,
+                            "byte_size": report.byte_size,
+                            "unitypy_version": report.unitypy_version,
+                            "serialized_file_count": report.serialized_file_count,
+                            "object_count": report.object_count,
+                            "text_asset_count": report.object_type_counts.get("TextAsset", 0),
+                            "story_text_asset": story_record,
+                            "story_command_count": report.story_command_count,
+                            "story_japanese_command_count": report.story_japanese_command_count,
+                            "inventory_object_count": len(object_records),
+                            "indexed_path_id": inventory_story.path_id,
+                            "inventory_parse_status": inventory_story.content_parse_status,
+                            "raw_preserved": before_sha256 == after_sha256,
+                        },
+                        ensure_ascii=False,
+                        sort_keys=True,
+                    )
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()
