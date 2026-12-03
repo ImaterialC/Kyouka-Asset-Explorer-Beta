@@ -176,6 +176,9 @@ def deserialize_story_raw(bytes_: bytes) -> list[tuple[CommandId, list[str]]]:
 def deserialize_story(bytes_: bytes) -> dict:
     commands = deserialize_story_raw(bytes_)
     story: dict[int, dict] = {}
+    # Keep PRINT fragments separate while parsing and join them once per block.
+    # Repeated immutable-string concatenation made highly fragmented text O(n²).
+    print_text_parts: dict[int, list[str]] = {}
     num = 0
     story[num] = {}
     block: dict[str, str | tuple | dict | list] = story[num]
@@ -186,7 +189,7 @@ def deserialize_story(bytes_: bytes) -> dict:
                     cmd = block.setdefault(command_id.name.lower(), {})
                     if isinstance(cmd, dict):
                         cmd.setdefault("name", args[0])
-                        cmd["text"] = (cmd.get("text") or "") + clean_text(args[1])
+                        print_text_parts.setdefault(num, []).append(clean_text(args[1]))
             case CommandId.CHOICE:
                 if len(args) >= 2:
                     choices = block.setdefault(command_id.name.lower(), [])
@@ -214,6 +217,10 @@ def deserialize_story(bytes_: bytes) -> dict:
                 if args:
                     val: str | list[str] = args[0] if len(args) == 1 else args
                     block[command_id.name.lower()] = val
+    for block_index, parts in print_text_parts.items():
+        print_command = story.get(block_index, {}).get("print")
+        if isinstance(print_command, dict):
+            print_command["text"] = "".join(parts)
     return story
 
 
