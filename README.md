@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer
 
-**Version 1.0.62** · A desktop and command-line toolkit for discovering, downloading, inspecting, and extracting Princess Connect! Re:Dive assets.
+**Version 1.0.63** · A desktop and command-line toolkit for discovering, downloading, inspecting, and extracting Princess Connect! Re:Dive assets.
 
 Kyouka brings CDN manifests, Master DB metadata, and local Unity AssetBundle inspection into one workflow. It helps you find the files behind game content and examine them locally.
 
@@ -29,6 +29,17 @@ This is an independent community project. It is not affiliated with, endorsed by
 For guided help inside the application, press **F1** or open **Help → Quick Guide**.
 
 Use **Delta Update** to compare changes between CDN manifest versions and the available Master DB state.
+
+## Kyouka's place in the translation workflow
+
+Kyouka is the **datamining stage**: after a game/CDN update, identify new or changed resources, preview and selectively download them, inspect/index them, and retain the original raw files. Text downloads remain raw; supported parsers may additionally emit readable text or JSON. Other resource types may be converted when supported. Parsed/converted files are derivatives and never replace the raw source.
+
+The downstream responsibilities are separate:
+
+1. [Misora-Editor](https://github.com/ImaterialC/Misora-Editor) is the dedicated Story editor. Kyouka discovers/acquires the current storydata resources; Misora handles subsequent Story editing.
+2. [PriconneRe-TL](https://github.com/ImaterialC/PriconneRe-TL) is the downstream translator/runtime project using BepInEx and XUnity.AutoTranslator. The user's asset-swap plugin operates in that environment, where prepared assets are integrated for game use.
+
+CAT/translation automation, Story editing, asset-swap application, and game deployment are not Kyouka features. Kyouka's output is reliable raw data, optional parser/conversion results, and provenance for the downstream workflow.
 
 ## What it supports
 
