@@ -699,11 +699,24 @@ No executable Python script in the inspected launch/runtime set was proven dead,
 
 ---
 
-## 61. Stream legacy AssetInventory schema migration in bounded batches (PR #93, candidate 1.0.58)
+## 61. Stream legacy AssetInventory schema migration in bounded batches (PR #93, release 1.0.58)
 
 - Replaced full-table `fetchall()` materialization of legacy `unity_objects` and `unity_object_texts` with independent cursor streams using `fetchmany()` batches capped at 512 rows.
 - Retained stable `ORDER BY bundle_id, object_id` ordinal assignment and the per-bundle next-index map; legacy text rows remain ordered by `text_id`.
 - Kept both copies and the temporary-table rename inside the existing `BEGIN IMMEDIATE` transaction. The existing rollback-on-orphan test continues to prove the old schema/data survive a failed copy.
 - Added a generated v3 inventory fixture with 1,200 objects across two bundles and 2,400 Japanese text rows. The regression observes all eight batches, enforces the 512-row maximum, and checks object ordinals, text, schema version, and foreign-key integrity.
 - KSA-06 is updated to implemented in the audit; KSA-07 remains a separate ordinary Unity bundle-inspection/resource-budget concern.
-- PR #93 is based on application version **1.0.57** at `7e91abcdd533fa9d66e69a78993dcc1f21ecb311`; candidate patch version is **1.0.58**. Exact-head CI and merge state are pending.
+- PR #93 was based on application version **1.0.57** at `7e91abcdd533fa9d66e69a78993dcc1f21ecb311` and released **1.0.58**. Exact-head PR workflow [47153790275](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47153790275) passed on Windows and Ubuntu (428 tests per platform, one skip per platform); the generated 1,200-object/2,400-text bounded-batch migration regression passed on both. PR #93 was squash-merged as `b11b6e1e13ecbee92670906fbee1bd686ecbde5e`. Post-merge main workflows [47154413820](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47154413820) and [47154413908](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47154413908) passed.
+
+
+---
+
+## 62. Bound ordinary Unity extraction and inspection budgets (PR #94, candidate 1.0.59)
+
+- Added a 100,000 serialized-object ceiling to both `AssetBundle._read()` (ordinary extraction wrapper creation) and `inspect_bundle_details()`. Known object counts are rejected before per-object processing; running counters enforce the limit where collection length is unavailable.
+- Added 100,000 Japanese text fields, 64 MiB cumulative raw TextAsset payload bytes before JSON decoding, and 64 MiB aggregate extracted Japanese UTF-8 text limits for metadata inspection.
+- Capped inspection concurrency at two workers for content-profile and inventory-only paths. For content-profile scans, the parent indexes each result immediately and keeps only the small content summary across bundles.
+- Over-budget scans raise a contextual error and return no partial content/inventory result; raw files remain available.
+- Added regression coverage for ordinary extraction preflight, inspection preflight, aggregate field/payload/text limits, and independent worker-count policy.
+- Documented the remaining boundary: UnityPy initial load, internal decompression/page caches, and one TypeTree materialization are not covered by an application-level RSS watchdog.
+- PR #94 is based on application version **1.0.58** at `b11b6e1e13ecbee92670906fbee1bd686ecbde5e`; candidate patch version is **1.0.59**. Exact-head CI and merge state are pending.
