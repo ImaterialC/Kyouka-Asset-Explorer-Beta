@@ -226,7 +226,11 @@ def build_metadata_search_plan(result: Any) -> MetadataAssetSearchPlan:
                 )
             elif table in {"room_unit_comments", "room_unit_comment"}:
                 entity_label = f"Guildhouse dialogue · Unit {unit_id}"
-                intro = f"The known Guildhouse voice filename convention is vo_room_{unit_id}."
+                intro = (
+                    f"The known Guildhouse voice filename convention is vo_room_{unit_id}; "
+                    "the chirp text itself is already stored in master.db. This query finds "
+                    "supporting audio, not the text source."
+                )
             elif table == "unit_profile":
                 entity_label = f"Character profile · Unit {unit_id}"
                 intro = "Search the character, background, and My Page still references linked by master.db."
