@@ -16,7 +16,14 @@ import sys
 
 from . import __version__
 from .bundle_content_index import BundleContentProfile
-from .config import Config, DownloadMode, RuntimeSettings, SETTINGS_PATH, LEGACY_SETTINGS_PATH
+from .config import (
+    Config,
+    DownloadMode,
+    RuntimeSettings,
+    SETTINGS_PATH,
+    LEGACY_SETTINGS_PATH,
+    normalize_image_format,
+)
 from .dataminer import DataminePreview, Dataminer, DatamineSummary
 from .glossary import (
     ASSET_GLOSSARY,
@@ -236,11 +243,18 @@ def configure_settings_wizard(settings: RuntimeSettings) -> RuntimeSettings:
         )
         if settings.convert_images:
             fmt = (
-                input(f"        Image format (.png / .webp) [{settings.image_format}]: ").strip()
+                input(f"        Image format (.png / .webp / .jpg) [{settings.image_format}]: ").strip()
                 or settings.image_format
             )
-            if not fmt.startswith("."):
-                fmt = "." + fmt
+            try:
+                fmt = normalize_image_format(fmt)
+            except ValueError as exc:
+                try:
+                    current_format = normalize_image_format(settings.image_format)
+                except ValueError:
+                    current_format = ".png"
+                print(f"        {exc} Keeping {current_format}.")
+                fmt = current_format
             settings.image_format = fmt
             Config.image_format = fmt
         settings.convert_storydata = _ask_yes_no(
