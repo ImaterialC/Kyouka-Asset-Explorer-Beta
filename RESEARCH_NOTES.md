@@ -339,7 +339,7 @@ The public reference is the mutable URL:
 ### Date and version reconciliation
 
 - The earlier listing snapshot reported by the 28 October 2026 lead showed `redive_jp.db` at **28-Oct-2026 01:30**, size **55,107,584 bytes**. This is a historical directory observation, not a retained immutable database artifact.
-- The directory index was re-opened on 2 December 2026. It now reports both `redive_jp.db` and `redive_jp.db.br` last modified **20-Nov-2026 11:01**. Their currently listed sizes are **55,889,920 bytes** and **9,336,556 bytes**, respectively.
+- The directory index was re-opened on 3 December 2026. It now reports `redive_jp.db` modified **30-Nov-2026 11:01**, size **112,132,096 bytes**, and `redive_jp.db.br` modified **30-Nov-2026 11:02**, size **18,623,597 bytes**. This newer listing is compared with the reported CDB output in Section 12.
 - The JP API endpoint currently returns `TruthVersion=10071800`, `hash=70030f0182609d42e5ed6981a2003c7c`, and `PrefabVer=10046900`.
 - The mirror's modification timestamp is not a TruthVersion. The API endpoint and directory listing are separate metadata sources; their co-existence does not prove that the mutable SQLite file is byte-for-byte derived from `masterdata_master_0003.cdb` or from the 10071800 SQL export repository.
 
@@ -388,3 +388,12 @@ The public reference is the mutable URL:
 - Tree selection must hand off to existing Download filters or Metadata search without starting a download/query unexpectedly.
 - Provide lazy-load placeholders, progress/cancel for remote manifest refresh, clear empty/error states when Master DB is absent or TruthVersion is not loaded, and a non-tree fallback.
 - Benchmark startup cost, expansion latency, memory, and readability at the minimum supported window size. Design for discovery without forcing a taller layout into every workflow.
+
+
+## 12. Current CDB 10071800 experiment and independent red-team review
+
+Qwen1 reports a successful Windows 10071800 0003.cdb download/decryption, SQLite integrity check, and embedded RSA verification. An independent GPT red-team review agrees with the source-level V2/V3 reader analysis and the distinction between RSA publisher-signature verification and AES-GCM authentication, but explicitly did not independently execute the current CDB binaries. The project lead independently inspected the pinned source code and current version endpoint but could not download the current CDB or mirror database in this runtime.
+
+The public redive_jp.db directory index now lists 112,132,096 bytes (30-Nov-2026), exactly the length Qwen reports for its decrypted SQLite output. Equal size is only a correlation: the mirror bytes have not been downloaded/hashed or compared. Qwen also reports platform-specific manifest MD5/pool-token identities; always record platform separately. 0004.cdb and its 256-byte .sig companion remain opaque. No writer or game-acceptance path is demonstrated. The full evidence table, hashes, pinned source links, licensing boundary, and required reproducibility work are recorded in [CDB 10071800 research synthesis](docs/research/CDB_10071800_RESEARCH_SYNTHESIS.md).
+
+**Evidence rule:** Qwen's binary result is researcher-reported until its exact clean-room script and dependencies are supplied and the same input SHA-256 is independently reproduced. This does not change Kyouka's implementation status: no CDB reader/writer is present in the application.
