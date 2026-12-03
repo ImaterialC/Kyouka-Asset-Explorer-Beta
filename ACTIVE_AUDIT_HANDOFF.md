@@ -5,9 +5,9 @@
 
 ## Current main baseline
 
-- **Main:** 465e714364d7713602578275c91914da590ea55a
-- **Application version:** 1.0.67
-- **Latest merged PR:** [#109 — Sync handoff and release history for Story scope 1.0.66](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/109), merged as `465e714364d7713602578275c91914da590ea55a`.
+- **Main:** 7306c37f990087d761cdc1d26c08eb1842c3c4b3
+- **Application version:** 1.0.68
+- **Latest merged PR:** [#110 — Surface current CDB Phase B status to AI agents](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/110), merged as `7306c37f990087d761cdc1d26c08eb1842c3c4b3`.
 - **Latest application-behavior PR:** [#108 — Scope Story ID CDN candidates to the Story manifest](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/108), release 1.0.66.
 - **PR #109 post-merge quality CI:** [workflow 47191743846](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47191743846) passed on Windows and Ubuntu.
 - **Previous documentation release:** [#107](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/107), release 1.0.65.
@@ -19,6 +19,8 @@
 - **Completed Master DB update race issue:** [#99](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues/99), closed.
 - **Duplicate issue:** #97 closed as duplicate of #96.
 - **Superseded Skill icon PR:** [#98](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/98) closed/superseded by merged [#103](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/103).
+
+**Open PR triage:** [#104](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/104) is the only open PR found at this snapshot. It is based on 1.0.61, is 9 commits behind and 86 ahead of current main, diverged, and reported not mergeable. Do not merge it as-is; re-review its unique content against current main 1.0.68. See `docs/audits/DELTA_STATE_AND_CDN_IDENTITY_AUDIT_2026-12-04.md` for the AI-PR drift procedure.
 
 This snapshot is a recovery aid, not permanent authority. Recheck live main, open PRs, issues, and exact-head CI before continuing.
 
