@@ -634,28 +634,32 @@ class AssetInventory:
         pool_token: str | None = None,
         expected_size: int,
         content_hash: str | None = None,
+        manifest_content_md5: str = "",
     ) -> bool:
-        """Check whether this exact CDN bundle identity and expected size are indexed."""
+        """Check whether this exact CDN identity and any supplied manifest digest are indexed."""
         resolved_pool_token = pool_token if pool_token is not None else content_hash
+        sql = """
+            SELECT 1 FROM bundles
+            WHERE truth_version = ?
+              AND manifest_name = ?
+              AND raw_path = ?
+              AND pool_token = ?
+              AND expected_size = ?
+        """
+        parameters: list[object] = [
+            max(0, int(truth_version or 0)),
+            str(manifest_name or "").strip(),
+            str(raw_path or "").replace("\\", "/").strip(),
+            str(resolved_pool_token or "").strip().casefold(),
+            max(0, int(expected_size or 0)),
+        ]
+        expected_md5 = str(manifest_content_md5 or "").strip().casefold()
+        if expected_md5:
+            sql += " AND manifest_content_md5 = ?"
+            parameters.append(expected_md5)
+        sql += " LIMIT 1"
         with self._connection() as connection:
-            row = connection.execute(
-                """
-                SELECT 1 FROM bundles
-                WHERE truth_version = ?
-                  AND manifest_name = ?
-                  AND raw_path = ?
-                  AND pool_token = ?
-                  AND expected_size = ?
-                LIMIT 1
-                """,
-                (
-                    max(0, int(truth_version or 0)),
-                    str(manifest_name or "").strip(),
-                    str(raw_path or "").replace("\\", "/").strip(),
-                    str(resolved_pool_token or "").strip().casefold(),
-                    max(0, int(expected_size or 0)),
-                ),
-            ).fetchone()
+            row = connection.execute(sql, tuple(parameters)).fetchone()
         return row is not None
 
     def has_current_text_scan(
@@ -667,28 +671,32 @@ class AssetInventory:
         pool_token: str | None = None,
         expected_size: int,
         content_hash: str | None = None,
+        manifest_content_md5: str = "",
     ) -> bool:
-        """Return whether this exact CDN bundle has the current Unity text scan."""
+        """Return whether this exact CDN identity and optional manifest digest has the current scan."""
         resolved_pool_token = pool_token if pool_token is not None else content_hash
+        sql = """
+            SELECT text_scan_version FROM bundles
+            WHERE truth_version = ?
+              AND manifest_name = ?
+              AND raw_path = ?
+              AND pool_token = ?
+              AND expected_size = ?
+        """
+        parameters: list[object] = [
+            max(0, int(truth_version or 0)),
+            str(manifest_name or "").strip(),
+            str(raw_path or "").replace("\\", "/").strip(),
+            str(resolved_pool_token or "").strip().casefold(),
+            max(0, int(expected_size or 0)),
+        ]
+        expected_md5 = str(manifest_content_md5 or "").strip().casefold()
+        if expected_md5:
+            sql += " AND manifest_content_md5 = ?"
+            parameters.append(expected_md5)
+        sql += " LIMIT 1"
         with self._connection() as connection:
-            row = connection.execute(
-                """
-                SELECT text_scan_version FROM bundles
-                WHERE truth_version = ?
-                  AND manifest_name = ?
-                  AND raw_path = ?
-                  AND pool_token = ?
-                  AND expected_size = ?
-                LIMIT 1
-                """,
-                (
-                    max(0, int(truth_version or 0)),
-                    str(manifest_name or "").strip(),
-                    str(raw_path or "").replace("\\", "/").strip(),
-                    str(resolved_pool_token or "").strip().casefold(),
-                    max(0, int(expected_size or 0)),
-                ),
-            ).fetchone()
+            row = connection.execute(sql, tuple(parameters)).fetchone()
         return (
             row is not None
             and int(row["text_scan_version"] or 0) >= UNITY_TEXT_SCAN_VERSION
