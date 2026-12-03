@@ -22,7 +22,7 @@
 | How should Master DB CDB / Coneshell research be resumed? | `CDB_PHASE_B_STATUS.md` | Full synthesis in `docs/research/CDB_10071800_RESEARCH_SYNTHESIS.md`; Issue #100 gates. Phase B stays open until all independent evidence passes. |
 | What should be done next? | `ROADMAP.md` | Relevant status and research entries |
 | Why was a behavior introduced or previously fixed? | Search `docs/history/ENGINEERING_HISTORY.md` for the specific PR | Live PR diff and current implementation |
-| What did the latest source audit find? | `docs/audits/SOURCE_AUDIT_2026-12-03.md` | Recheck current source and tests before remediation |
+| What did the latest source audit find? | `docs/audits/DELTA_STATE_AND_CDN_IDENTITY_AUDIT_2026-12-04.md` | Recheck current source and tests before remediation |
 | How do I launch or use the app? | `README.md` | GUI Quick Guide where needed |
 | How do I diagnose one local Unity sample? | [Unity pipeline — Parser Validation Lab](docs/ledger/UNITY_PIPELINE.md#parser-validation-lab-api-and-stage-specification) | `IMPLEMENTATION_STATUS.md`, `src/parser_lab.py`, `tests/test_parser_lab.py` |
 | How should an AI session start in a client without repository instructions? | `AI_BOOTSTRAP.md` | Follow the bootstrap prompt |
