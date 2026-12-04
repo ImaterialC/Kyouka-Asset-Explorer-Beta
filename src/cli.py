@@ -37,7 +37,7 @@ from .preset_resolver import resolve_preset_targets
 PRESETS: list[dict[str, str]] = [
     {
         "label": "Master Data (CDB) — Raw CDN acquisition",
-        "manifest_filter": "masterdata",
+        "manifest_filter": "assetmanifest",
         "assetbundle_filter": r"^masterdata_master_.*\.cdb(?:\.sig)?$",
         "file_filter": "",
         "target_family": "cdb",
