@@ -401,6 +401,10 @@ def _inspect_unity_bundle(
                             "UnityPy could not peek the TextAsset name after the Story payload budget."
                         )
                 except Exception as exc:
+                    if story_payload_bytes >= MAX_PARSER_LAB_STORY_PAYLOAD_BYTES:
+                        # A failed name peek after exact budget exhaustion means
+                        # we cannot prove that this remaining TextAsset is non-Story.
+                        story_payload_limit_exceeded = True
                     read_failure_count += 1
                     if len(read_errors) < 50:
                         read_errors.append(
