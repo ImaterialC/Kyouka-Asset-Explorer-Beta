@@ -401,6 +401,7 @@ class ParserLabTests(unittest.TestCase):
                 report = run_parser_lab(path, expected_size=len(payload))
 
             self.assertEqual(report.outcome, "partial")
+            self.assertTrue(report.story_payload_limit_exceeded)
             self.assertEqual(third.read_calls, 0)
             self.assertEqual(report.object_read_failures, 1)
             payload_stage = next(
