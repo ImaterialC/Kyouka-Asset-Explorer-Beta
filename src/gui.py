@@ -385,6 +385,7 @@ def _preview_display_rows(
     rows: list[tuple[str, str, str, str]] = []
     groups = (
         ("AssetBundle (.unity3d)", preview.bundles),
+        ("Master Data (CDB/.sig)", getattr(preview, "cdb_files", [])),
         ("Audio (.awb)", preview.sounds),
         ("Video (.usm)", preview.movies),
     )
@@ -7243,6 +7244,7 @@ class KyoukaAssetExplorerApp:
                     "Confirm Quick Download",
                     f"Verified targets: {preview.total_files:,}\\n"
                     f"AssetBundles: {len(preview.bundles):,}\\n"
+                    f"Master Data CDB/.sig: {len(getattr(preview, 'cdb_files', [])):,}\\n"
                     f"Audio: {len(preview.sounds):,}\\n"
                     f"Video: {len(preview.movies):,}\\n"
                     f"Excluded: {preview.excluded_targets:,}\\n"

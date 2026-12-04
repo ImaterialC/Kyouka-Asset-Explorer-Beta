@@ -540,15 +540,15 @@ Gate 3 remains OPEN because no full schema/row-multiset comparison was run again
 **Phase B remains OPEN; Phase C remains NOT AUTHORIZED.** Kyouka Beta still has no CDB reader. The CDB and decoded SQLite, proprietary DLLs, and game-derived tally/certificate material remain external unless redistribution permission is established.
 
 
-## 15. Follow-up — exact Master DB row lookup for Story 1236001 (2026-12-04)
+## 15. Follow-up — exact Master DB row and Story 1236001 payload comparison (2026-12-04)
 
-A fresh read-only lookup was performed against the Library copy `PriconneMasterDatabase_10071800.db` while refreshing the current maintainer handoff.
+A read-only lookup was performed against the Library copy PriconneMasterDatabase_10071800.db:
 
 - Database file size: **52,756,480 bytes**; SHA-256: `63e814c87a842bfd940687f965fc962f0a018e867113c8a410978d039f3c288e`.
 - Opened read-only. `PRAGMA quick_check` returned `ok`; `user_version=0` and `application_id=0`. The filename is a supplied label, not an authenticated TruthVersion marker.
 - `story_detail` contains exactly one row with `story_id=1236001`: `requirement_id=123601`, `story_group_id=1236`, title `トモ（ハロウィン） 第1話`, and subtitle `仮装少女の人助け`.
-- The separate Library bundle `1236001.unity3d` is 19,623 bytes, MD5 `4eae5c720b427b775882fadfd55a3b59`, SHA-256 `25904609e52a037e1306dc36154223b9466950827c4f9cbaa1853b19fe1ae05c`. The committed repository sample has the same recorded byte identity and its integrated Parser Lab/Unity inventory acceptance is covered by CI.
+- The committed Story bundle `1236001.unity3d` is 19,623 bytes, MD5 `4eae5c720b427b775882fadfd55a3b59`, SHA-256 `25904609e52a037e1306dc36154223b9466950827c4f9cbaa1853b19fe1ae05c`.
 
-A real-UnityPy acceptance test now loads the committed `1236001.unity3d`, reads its `storydata_1236001` TextAsset, decodes the raw Story command stream, and asserts that the first TITLE and SITUATION arguments exactly equal the row's `title` and `sub_title`. The expected values are pinned in the test alongside the database SHA-256 above. This is an exact sample-level semantic text match, not an ID/filename-only inference.
+A real-UnityPy regression in `tests/test_story_sample_acceptance.py` loads the committed bundle, reads its `storydata_1236001` TextAsset, decodes the raw Story command stream, and compares the first TITLE/SITUATION values against the pinned values from the DB row. The test also verifies the exact bundle SHA-256 and that inspection leaves its bytes unchanged.
 
-**Evidence boundary:** the supplied DB file's TruthVersion remains unauthenticated (`user_version=0`, `application_id=0`). The test proves the selected bundle's decoded text equals the selected row in this exact hashed DB copy; it does not prove that the DB copy is an authoritative game release for every platform/TruthVersion, nor does it generalize ownership to other Story IDs.
+**Automation/evidence boundary:** the SQLite database binary is not committed to the repository and is not opened or queried by GitHub Actions. CI exercises a frozen row-value oracle whose provenance is the DB filename, size, and SHA-256 above; it independently proves that the exact Story payload matches those pinned values. It does not independently re-run the SQL query or authenticate the DB TruthVersion. Therefore this is a reproducible sample-level semantic text match, not a version-certified or general DB↔CDN relation. To repeat the source-side query, reacquire a DB whose size and SHA-256 match the recorded identity, open it read-only, and query `story_detail` by `story_id=1236001`.

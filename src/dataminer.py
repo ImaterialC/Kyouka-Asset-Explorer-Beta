@@ -8,6 +8,7 @@ import threading
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
@@ -31,7 +32,7 @@ from .config import (
 from .cysp2skel import Cysp2Skel
 from .db_updater import DatabaseUpdater, MASTER_DB_PATH, bundled_database_candidates
 from .downloader import DownloadCancelledError, RobustDownloader
-from .files import MovieFile, SoundFile
+from .files import CdbFile, MovieFile, SoundFile
 from .files.file_container import (
     compile_filter,
     filter_files_by_cdn_path,
@@ -84,15 +85,18 @@ class DataminePreview:
     asset_inventory_indexed_bundles: int = 0
     asset_inventory_indexed_objects: int = 0
     asset_inventory_failures: int = 0
+    # Appended to preserve positional compatibility of the pre-existing fields.
+    cdb_files: list[CdbFile] = field(default_factory=list)
 
     @property
     def total_files(self) -> int:
-        return len(self.bundles) + len(self.sounds) + len(self.movies)
+        return len(self.bundles) + len(self.cdb_files) + len(self.sounds) + len(self.movies)
 
     @property
     def total_bytes(self) -> int:
         return (
             sum(b.size for b in self.bundles)
+            + sum(item.size for item in self.cdb_files)
             + sum(s.size for s in self.sounds)
             + sum(m.size for m in self.movies)
         )
@@ -246,7 +250,7 @@ def _conversion_enabled_for_kind(kind: str, settings: RuntimeSettings) -> bool:
 
 def _failed_record_for_target(
     kind: str,
-    item: AssetBundle | SoundFile | MovieFile,
+    item: AssetBundle | CdbFile | SoundFile | MovieFile,
     *,
     failure_stage: str,
     error: str,
@@ -255,18 +259,16 @@ def _failed_record_for_target(
     content_profile: str,
     source: str = "cdn",
 ) -> dict[str, Any]:
-    raw_path = (
-        item.raw_path if isinstance(item, AssetBundle) else item._path.as_posix()
-    )
+    raw_path = str(getattr(item, "raw_path", "") or item._path.as_posix())
     return {
         "source": source,
         "failure_stage": failure_stage,
         "kind": kind,
         "raw_path": raw_path,
         "hash": item.hash,
-        "content_md5": item.content_md5 if isinstance(item, AssetBundle) else "",
-        "manifest_name": item.manifest_name if isinstance(item, AssetBundle) else "",
-        "truth_version": item.truth_version if isinstance(item, AssetBundle) else None,
+        "content_md5": str(getattr(item, "content_md5", "") or ""),
+        "manifest_name": str(getattr(item, "manifest_name", "") or ""),
+        "truth_version": getattr(item, "truth_version", None),
         "size": item.size,
         "name": item.name,
         "file_filter": file_filter,
@@ -1373,15 +1375,6 @@ class Dataminer:
         content_profile = active.asset_content_profile
         if content_profile not in BundleContentProfile.choices():
             raise ValueError(f"Unknown AssetBundle content profile: {content_profile}")
-        if (
-            content_profile != BundleContentProfile.ALL.value
-            and not HAS_UNITYPY
-            and not active.skip_unindexed_content_bundles
-        ):
-            raise RuntimeError(
-                "Content-aware bundle filtering requires UnityPy. "
-                "Install it with: python -m pip install -r requirements.txt"
-            )
         request_key = _preview_request_key(
             manifest_filter,
             assetbundle_filter,
@@ -1449,11 +1442,23 @@ class Dataminer:
                         )
                         included, excluded = exclude_files_by_terms(selected, except_terms)
                         preview.excluded_targets += excluded
+                        cdb_targets = [
+                            item for item in included if isinstance(item, CdbFile)
+                        ]
+                        bundle_targets = [
+                            item for item in included if isinstance(item, AssetBundle)
+                        ]
+                        preview.cdb_files.extend(cdb_targets)
                         if content_profile == BundleContentProfile.ALL.value:
-                            preview.bundles.extend(included)
-                        else:
+                            preview.bundles.extend(bundle_targets)
+                        elif bundle_targets:
+                            if not HAS_UNITYPY and not active.skip_unindexed_content_bundles:
+                                raise RuntimeError(
+                                    "Content-aware bundle filtering requires UnityPy. "
+                                    "Install it with: python -m pip install -r requirements.txt"
+                                )
                             assert content_index is not None
-                            for bundle in included:
+                            for bundle in bundle_targets:
                                 if cancel_event is not None and cancel_event.is_set():
                                     break
                                 local_integrity: tuple[int, str, str] | None = None
@@ -1725,6 +1730,7 @@ class Dataminer:
             bundles=resolved.bundles,
             sounds=resolved.sounds,
             movies=resolved.movies,
+            cdb_files=resolved.cdb_files,
             file_filter=file_filter,
             literal=literal,
             settings=active,
@@ -1869,6 +1875,7 @@ class Dataminer:
 
             base_dir = active.resolve_output_dir()
             bundles: list[AssetBundle] = []
+            cdb_files: list[CdbFile] = []
             sounds: list[SoundFile] = []
             movies: list[MovieFile] = []
             for record in group:
@@ -1891,6 +1898,35 @@ class Dataminer:
                         truth_version=record.get("truth_version"),
                         content_md5=str(record.get("content_md5", "") or ""),
                     ))
+                elif kind == "cdb":
+                    try:
+                        raw_size = record.get("size", 0)
+                        if isinstance(raw_size, bool):
+                            raise ValueError(
+                                "CDB manifest entries must declare a positive exact size."
+                            )
+                        raw_truth_version = record.get("truth_version")
+                        if isinstance(raw_truth_version, bool):
+                            raise ValueError("CDB truth_version must be an integer.")
+                        cdb_files.append(
+                            CdbFile(
+                                raw_path,
+                                hash_,
+                                size,
+                                base_dir=base_dir,
+                                content_md5=str(record.get("content_md5", "") or ""),
+                                manifest_name=str(record.get("manifest_name", "") or ""),
+                                truth_version=int(raw_truth_version or self.version),
+                            )
+                        )
+                    except (ValueError, KeyError, TypeError, OverflowError) as exc:
+                        _emit_log(
+                            callbacks,
+                            "warn",
+                            "[RETRY] Skipping unretryable CDB record "
+                            f"{record.get('name') or raw_path}: {exc}",
+                        )
+                        continue
                 elif kind == "sound":
                     sounds.append(SoundFile(raw_path, hash_, size, base_dir=base_dir))
                 elif kind == "movie":
@@ -1902,7 +1938,7 @@ class Dataminer:
                         f"[RETRY] Unsupported CDN download kind '{kind}' remains queued.",
                     )
 
-            if not (bundles or sounds or movies):
+            if not (bundles or cdb_files or sounds or movies):
                 continue
 
             workers = 1 if Config.disable_multiprocessing else max(1, active.max_workers)
@@ -1910,6 +1946,7 @@ class Dataminer:
                 bundles=bundles,
                 sounds=sounds,
                 movies=movies,
+                cdb_files=cdb_files,
                 file_filter=file_filter,
                 literal=literal,
                 settings=active,
@@ -2537,6 +2574,7 @@ class Dataminer:
         literal: bool,
         settings: RuntimeSettings,
         workers: int,
+        cdb_files: list[CdbFile] | None = None,
         excluded_targets: int = 0,
         content_profile: str = BundleContentProfile.ALL.value,
         prefiltered_bundles: int = 0,
@@ -2547,8 +2585,9 @@ class Dataminer:
         callbacks: DatamineCallbacks | None = None,
         cancel_event: threading.Event | None = None,
     ) -> DatamineSummary:
+        cdb_files = list(cdb_files or ())
         summary = DatamineSummary(
-            total_targets=len(bundles) + len(sounds) + len(movies),
+            total_targets=len(bundles) + len(cdb_files) + len(sounds) + len(movies),
             excluded_targets=excluded_targets,
             content_filtered_bundles=prefiltered_bundles,
             unknown_content_skipped=unknown_content_skipped,
@@ -2559,14 +2598,16 @@ class Dataminer:
             _emit_log(callbacks, "warn", "No files matched the selected filter.")
             return summary
 
-        targets: list[tuple[str, AssetBundle | SoundFile | MovieFile]] = (
+        targets: list[tuple[str, AssetBundle | CdbFile | SoundFile | MovieFile]] = (
             [("asset_bundle", b) for b in bundles]
+            + [("cdb", item) for item in cdb_files]
             + [("sound", s) for s in sounds]
             + [("movie", m) for m in movies]
         )
 
         failed_records: list[dict[str, Any]] = []
         ready_targets: list[tuple[str, AssetBundle | SoundFile | MovieFile]] = []
+        successful_cdb_records: list[tuple[CdbFile, str, str, str]] = []
         newly_downloaded_bundles: set[str] = set()
 
         dl = RobustDownloader(
@@ -2576,10 +2617,14 @@ class Dataminer:
         )
 
         def _download_item(
-            kind: str, item: AssetBundle | SoundFile | MovieFile
-        ) -> tuple[str, AssetBundle | SoundFile | MovieFile, str, str]:
+            kind: str, item: AssetBundle | CdbFile | SoundFile | MovieFile
+        ) -> tuple[str, AssetBundle | CdbFile | SoundFile | MovieFile, str, str]:
             try:
-                status = item.download(downloader=dl, mode=settings.mode, quiet=True)
+                item_mode = settings.mode
+                if kind == "cdb" and item_mode == DownloadMode.SKIP_ANY:
+                    # CDB acquisition never permits the explicit cache-integrity bypass.
+                    item_mode = DownloadMode.SKIP
+                status = item.download(downloader=dl, mode=item_mode, quiet=True)
                 return kind, item, status, ""
             except DownloadCancelledError as exc:
                 return kind, item, "cancelled", str(exc)
@@ -2599,8 +2644,19 @@ class Dataminer:
         done = 0
         resolved_download_records: list[dict[str, Any]] = []
 
+        def _record_cdb_result(
+            kind: str,
+            item: AssetBundle | CdbFile | SoundFile | MovieFile,
+            status: str,
+            error: str,
+        ) -> None:
+            if kind == "cdb" and isinstance(item, CdbFile):
+                successful_cdb_records.append(
+                    (item, status, datetime.now(timezone.utc).isoformat(timespec="seconds"), error)
+                )
+
         def _resolve_download_failure(
-            kind: str, item: AssetBundle | SoundFile | MovieFile
+            kind: str, item: AssetBundle | CdbFile | SoundFile | MovieFile
         ) -> None:
             resolved_download_records.append(
                 _failed_record_for_target(
@@ -2623,6 +2679,7 @@ class Dataminer:
                     k, obj, status, msg = _download_item(kind, item)
                     if status == "downloaded" and isinstance(obj, AssetBundle):
                         newly_downloaded_bundles.add(_bundle_identity(obj))
+                    _record_cdb_result(k, obj, status, msg)
                     if status in {"downloaded", "skipped"}:
                         _resolve_download_failure(k, obj)
                     done += 1
@@ -2645,7 +2702,7 @@ class Dataminer:
                 # Bound queued futures instead of submitting every manifest entry.
                 # This keeps scheduler memory proportional to worker count.
                 with ThreadPoolExecutor(max_workers=workers) as pool:
-                    pending: dict[Any, tuple[str, AssetBundle | SoundFile | MovieFile]] = {}
+                    pending: dict[Any, tuple[str, AssetBundle | CdbFile | SoundFile | MovieFile]] = {}
                     next_index = 0
                     pending_limit = max(workers, workers * 2)
                     while pending or next_index < len(targets):
@@ -2684,6 +2741,7 @@ class Dataminer:
                                 msg = f"{type(exc).__name__}: {exc}"
                             if status == "downloaded" and isinstance(obj, AssetBundle):
                                 newly_downloaded_bundles.add(_bundle_identity(obj))
+                            _record_cdb_result(k, obj, status, msg)
                             if status in {"downloaded", "skipped"}:
                                 _resolve_download_failure(k, obj)
                             done += 1
@@ -2716,6 +2774,31 @@ class Dataminer:
                 failed_records,
                 resolved_records=resolved_download_records,
             )
+
+        if successful_cdb_records:
+            try:
+                from .cdb_provenance import write_cdb_provenance_report
+
+                report_path, integrity_failures = write_cdb_provenance_report(
+                    successful_cdb_records,
+                    output_dir=settings.resolve_output_dir(),
+                    truth_version=self.version,
+                )
+                _emit_log(
+                    callbacks,
+                    "success" if not integrity_failures else "error",
+                    f"[CDB PROVENANCE] Batch report: {report_path} "
+                    f"({integrity_failures} local integrity failure(s)).",
+                )
+                if integrity_failures:
+                    summary.failed_downloads += integrity_failures
+                    summary.errors.append(
+                        f"CDB provenance detected {integrity_failures} local integrity failure(s)."
+                    )
+            except Exception as exc:
+                summary.failed_downloads += 1
+                summary.errors.append(f"CDB provenance report failed: {type(exc).__name__}: {exc}")
+                _emit_log(callbacks, "error", summary.errors[-1])
 
         if summary.cancelled or (cancel_event is not None and cancel_event.is_set()):
             summary.cancelled = True
@@ -3256,7 +3339,7 @@ class Dataminer:
         done: int,
         total: int,
         kind: str,
-        obj: AssetBundle | SoundFile | MovieFile,
+        obj: AssetBundle | CdbFile | SoundFile | MovieFile,
         status: str,
         msg: str,
         file_filter: str,
@@ -3269,7 +3352,8 @@ class Dataminer:
     ) -> None:
         if status == "downloaded":
             summary.downloaded += 1
-            ready_targets.append((kind, obj))
+            if kind != "cdb":
+                ready_targets.append((kind, obj))
             _emit_log(
                 callbacks,
                 "success",
@@ -3277,7 +3361,8 @@ class Dataminer:
             )
         elif status == "skipped":
             summary.skipped += 1
-            ready_targets.append((kind, obj))
+            if kind != "cdb":
+                ready_targets.append((kind, obj))
             _emit_log(callbacks, "skip", f"  [{done}/{total}] [SKIP] {obj.name}")
         elif status == "cancelled":
             summary.cancelled = True
@@ -3289,9 +3374,7 @@ class Dataminer:
                 "error",
                 f"  [{done}/{total}] [FAIL] {obj.name} ({msg})",
             )
-            raw_path = (
-                obj.raw_path if isinstance(obj, AssetBundle) else obj._path.as_posix()
-            )
+            raw_path = str(getattr(obj, "raw_path", "") or obj._path.as_posix())
             failed_records.append(
                 {
                     "source": "cdn",
@@ -3299,9 +3382,9 @@ class Dataminer:
                     "kind": kind,
                     "raw_path": raw_path,
                     "hash": obj.hash,
-                    "content_md5": obj.content_md5 if isinstance(obj, AssetBundle) else "",
-                    "manifest_name": obj.manifest_name if isinstance(obj, AssetBundle) else "",
-                    "truth_version": obj.truth_version if isinstance(obj, AssetBundle) else None,
+                    "content_md5": str(getattr(obj, "content_md5", "") or ""),
+                    "manifest_name": str(getattr(obj, "manifest_name", "") or ""),
+                    "truth_version": getattr(obj, "truth_version", None),
                     "size": obj.size,
                     "name": obj.name,
                     "file_filter": file_filter,

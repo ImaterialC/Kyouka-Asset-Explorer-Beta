@@ -11,7 +11,7 @@ from unittest.mock import patch
 import requests
 
 from src.config import RuntimeSettings
-from src.downloader import RobustDownloader
+from src.downloader import DownloadIntegrityError, RobustDownloader
 
 
 class RobustDownloaderSessionTests(unittest.TestCase):
@@ -114,6 +114,44 @@ class RobustDownloaderIsolationAndRetryTests(unittest.TestCase):
 
         self.assertTrue(RobustDownloader._is_retryable_error(IOError("connection reset")))
 
+
+
+    def test_manifest_integrity_mismatch_is_not_retried_and_preserves_destination(self) -> None:
+        import hashlib
+
+        expected = b"correct master data"
+        incorrect = b"x" * len(expected)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            destination = Path(temp_dir) / "masterdata_master_0003.cdb"
+            previous = b"pre-existing verified destination"
+            destination.write_bytes(previous)
+            downloader = RobustDownloader(
+                settings=RuntimeSettings(max_workers=1, max_retries=4)
+            )
+            try:
+                with (
+                    patch.object(
+                        downloader._session,
+                        "get",
+                        return_value=_FakeHTTPResponse(payload=incorrect),
+                    ) as get,
+                    patch("src.downloader.time.sleep") as sleep,
+                ):
+                    with self.assertRaises(DownloadIntegrityError):
+                        downloader.download(
+                            "https://cdn.invalid/masterdata",
+                            destination,
+                            expected_size=len(expected),
+                            expected_md5=hashlib.md5(
+                                expected, usedforsecurity=False
+                            ).hexdigest(),
+                        )
+                get.assert_called_once()
+                sleep.assert_not_called()
+                self.assertEqual(destination.read_bytes(), previous)
+                self.assertEqual(list(Path(temp_dir).glob("kyouka-*.part")), [])
+            finally:
+                downloader.close()
 
     def test_permanent_http_404_is_not_retried(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
