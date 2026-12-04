@@ -483,3 +483,58 @@ The pinned reference is `ImaterialC/PriconneAssetExtractor/manifest/storydata2_a
 3. Perform bounded Master DB cross-checks for newly added sample IDs when the matching database/TruthVersion evidence is available. The current PR #120 acceptance intentionally does not claim a semantic DB match for 1236001.
 4. Preserve sample-level evidence only. Do not add new raw game files to Git unless explicitly requested; do not claim a general Story editor/export feature. Story editing remains in Misora-Editor.
 
+
+
+## 14. Parallel research adjudication — Story, Monster, secondary text, and CDB (2026-12-04)
+
+The six Task A–F reports from GPT, Mistral, and Qwen were reconciled in [docs/research/PARALLEL_RESEARCH_RECONCILIATION_2026-12-04.md](docs/research/PARALLEL_RESEARCH_RECONCILIATION_2026-12-04.md). Preserve the individual reports as independent source records; this section records adjudicated findings and corrects platform/provenance assumptions.
+
+### Story manifest platform correction
+
+Task A Qwen fetched the live Windows 10071800 storydata2 manifest and re-acquired 1001012. The live Windows rows match all three repository samples by path, field-2 MD5, field-3 pool token, and size. The 1001012 re-acquired Windows object is byte-identical to the repository sample by SHA-256. Its corresponding iOS object differs by one byte in the Unity target-platform field while the Story m_Script payload is byte-identical.
+
+Therefore, the three repository samples are Windows 10071800 objects. Earlier reports that inferred 10071600 from the esterTion manifest were comparing against an iOS snapshot and are superseded. Do not interpret the cross-platform MD5/pool-token differences as a Story content revision without recording the platform.
+
+The live Windows 10071800 manifest also contains 5222005 with MD5 285341cf0691e190527225975a54f44a, pool token 5606bb502729706d, and size 17,169 bytes. Its MD5 matches the older Library sample. This resolves that sample's Windows CDN manifest provenance; it remains a separate sample from the three repository-committed files.
+
+### Story command coverage and parser observations
+
+Task A Mistral recorded 45 distinct command IDs in 1236001, including VO, CHOICE, TAG, and MULTI_LIPSYNC. INSERT_STORY was not present in that sample. The current Parser Lab aggregate report does not persist per-command-ID histograms, so the three PR #120 sample totals do not establish which variants they exercise.
+
+Source-level risks identified across Task A:
+- Unknown numeric command IDs collapse to the generic UNKNOWN enum, losing the original numeric value.
+- Base64 decoding is permissive and UTF-8 replacement decoding can silently produce lossy text.
+- Commands with no decoded arguments are omitted from the raw command list.
+- Non-positive argument lengths terminate argument parsing; whether zero-length arguments occur in valid retail commands remains unresolved.
+- The high-level normalizer intentionally handles only a subset of command types; raw command output remains the evidence-preserving representation.
+
+These are parser robustness/observability gaps, not evidence that the three accepted files are corrupt. Prioritize per-command telemetry, unknown-ID preservation, and regression tests for zero-argument/zero-length and malformed text cases before making broader Story support claims.
+
+The exact 10071800 story_detail row for 1236001 was not directly queried by any Task A agent. Prefix-1 routing to story_detail.story_id is a DOCUMENTED RELATIONSHIP; title and requirement_id remain unresolved until the row is read from a pinned, permitted database source.
+
+### Monster text and secondary CDN resources
+
+The bounded Monster investigation continues to support Master DB text ownership:
+- unit_enemy_data contains 2,482 rows; the current export's text-relevant columns are unit_id (column 7), unit_name (column 4), and comment (column 5).
+- enemy_comment_override exists in the supplied DB sample with 261 rows and is joined by current Kyouka source only through enemy_comment_override.enemy_id = enemy_parameter.enemy_id. Its current 10071800 SQL export filename remains unresolved.
+- No dedicated enemy-text manifest family was identified. Enemy-named paths found in the bounded scans are icons, UI prefabs, or Spine/visual resources.
+
+Important platform caveat: Task B Qwen's consttext row (MD5 b4677e46e708872ed9f22d3033289fd8, pool eb262277b5d1cfc7) is the iOS identity, not Windows, despite the report's Windows label. Its four-bundle Monster negative is valid only for those acquired bytes and must not be presented as a Windows-only result. Task F Qwen separately acquired the Windows consttext object and established that it is a direct UI/system constant-text resource containing 10,092 entries; the exact Guildhouse/Skill fingerprint rerun was interrupted, and exact Monster fingerprints were not explicitly rerun in that Windows report.
+
+The selected Windows unit_chara_serif_100101 bundle is a texture/image resource, not Japanese dialogue. Keep the existing source map:
+- Homescreen: Master DB unit_comments; vo_cmn_* supporting audio.
+- Guildhouse: Master DB room_unit_comments; vo_room_* supporting audio.
+- Skill/action: Master DB skill_data / skill_action; icon_skill_* supporting icon.
+- Story: storydata2 CDN bundles.
+- UI/system constants: consttext_consttext.unity3d is a separate direct CDN text family.
+- unit_chara_serif_*: supporting image/texture.
+
+Do not claim an exhaustive cross-platform absence of Monster text. A bounded Windows rerun of the small enemy UI/icon candidates remains the appropriate next check.
+
+### CDB Phase B evidence update
+
+Task C's independent synthetic certificate-to-PEM vectors satisfy the certificate-transform golden-vector requirement (Gate 1). Task D Qwen reports a real Windows 10071800 0003.cdb acquisition and replay through two implementations, with input SHA-256 6d93bf48b4c8ef28bff14045c92fc056f99f786df27d6ae3d39c80f938b2a473, separate RSA and AES-GCM success, SQLite quick_check ok, and output SHA-256 e953afdb6397498226d1aacc4b8f8e22e09fca8f5661ca3be0250e901c2a2c8d (Gate 2). GPT/Mistral Task D attempts were blocked before acquisition by their runtime limitations; the current maintainer runtime also could not retrieve the CDN manifest, so no additional maintainer-side replay is claimed.
+
+Gate 3 remains OPEN because no full schema/row-multiset comparison was run against the exact decoded Windows SQLite output. Task E established that the pinned SQL exports are iOS-derived and that the exporter can lose SQLite storage-class distinctions (NULL/empty string, REAL/INTEGER, numeric-looking TEXT, embedded quotes, BLOB handling). A future comparison must preserve and report these differences rather than silently normalize them. Gate 4, a separate independent security review of the exact final candidate head, also remains OPEN.
+
+**Phase B remains OPEN; Phase C remains NOT AUTHORIZED.** Kyouka Beta still has no CDB reader. The CDB and decoded SQLite, proprietary DLLs, and game-derived tally/certificate material remain external unless redistribution permission is established.
