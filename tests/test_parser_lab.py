@@ -193,7 +193,7 @@ class ParserLabTests(unittest.TestCase):
                         "path_id": 98765,
                         "object_name": "storydata_1001012",
                         "payload_bytes": len(story_payload),
-                        "command_count": 2,
+                        "command_count": 3,
                         "japanese_command_count": 1,
                         "parser_status": "parsed",
                     }
@@ -205,7 +205,7 @@ class ParserLabTests(unittest.TestCase):
                 stage for stage in report.stages if stage.name == "story_command_decode"
             )
             self.assertEqual(story_stage.status, "passed")
-            self.assertEqual(story_stage.metrics["unique_command_ids"], 2)
+            self.assertEqual(story_stage.metrics["unique_command_ids"], 3)
             self.assertEqual(story_stage.metrics["unknown_commands"], 1)
 
     def test_story_command_id_telemetry_is_bounded(self) -> None:
