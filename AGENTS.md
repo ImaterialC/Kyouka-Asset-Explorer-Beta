@@ -13,11 +13,13 @@ These rules apply to every AI assistant, coding agent, and automated contributor
 
 ## Token and context discipline
 
+- Archived audit reports and raw agent reports are immutable evidence. Do not load them by default or treat their old findings as current tasks; use the active status indexes first.
+- Keep unapproved ideas out of `ROADMAP.md`. Move deferred proposals to the dated archive and list only work with an approved priority and measurable exit condition.
 - Do not load every Markdown document, every ledger module, or the full history archive by default.
 - Use targeted file reads, exact function ranges, and relevant tests instead of broad source dumps.
 - Keep user intent, implementation status, research evidence, historical decisions, and proposed work separate.
 - A user goal, research lead, old PR description, or roadmap item is not proof of an implemented capability.
-- When documents disagree with current code, report the discrepancy and correct the owning document.
+- When documents disagree with current code, report the discrepancy and correct the owning document. Treat `docs/audits/ACTIVE_FINDINGS.md` and `ROADMAP.md` as the only actionable bug/priority indexes; archived reports, raw research, old PR branches, and old wishlists are historical evidence, not active tasks.
 
 ## Engineering rules
 
@@ -60,9 +62,9 @@ Every merged PR, including documentation-only PRs, increments the `1.0.x` patch 
 | User priorities and intended workflow | `PROJECT_BRIEF.md` | Implemented-status claims |
 | Current implemented / partial / absent capabilities | `IMPLEMENTATION_STATUS.md` | Research hypotheses and PR narratives |
 | Architecture, module contracts, APIs, schema, and current behavior | Relevant `docs/ledger/*.md` file; index in `LEDGER.md` | Wishlist, bug backlog, fixed-defect narratives |
-| Research evidence, sample hashes, hypotheses, and open data questions | `RESEARCH_NOTES.md` | Current implementation claims |
-| Proposed priorities and exit criteria | `ROADMAP.md` | Technical specification |
-| Fixed defects and chronological PR decisions | `docs/history/ENGINEERING_HISTORY.md` | Current-status claims |
+| Current adjudicated research and sample evidence | `docs/research/RESEARCH_SUMMARY_2026-12-04.md`; `RESEARCH_NOTES.md` is its short entry point | Implemented capability claims or raw notebook detail |
+| Current defect disposition | `docs/audits/ACTIVE_FINDINGS.md` | Unverified or historical audit narratives |
+| Original research/audit evidence | Dated archive folders under `docs/research/archive/` and `docs/audits/archive/` | Default AI context or active backlog |
 | Current session recovery snapshot | `ACTIVE_AUDIT_HANDOFF.md` | Permanent technical specification |
 
 When updating documentation, edit the one owning document and only adjust navigation links elsewhere. Do not copy the same long explanation into multiple files.

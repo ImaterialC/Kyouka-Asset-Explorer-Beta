@@ -1,142 +1,82 @@
-# Research Summary and Adjudicated Findings
+# Kyouka — Active Research Register
 
-**Research set:** Tasks A–F, independently investigated by GPT, Mistral, and Qwen  
-**Adjudication date:** 2026-12-04  
-**Repository baseline used by the research:** Kyouka 1.0.77 / commit `275eb01ec434fbe5f70ea047c54c9b35a6a42494`  
-**Current documentation PR baseline:** main `2e6acac4b96ee36ba3ba63359bc6b13f33871c6d`  
-**Scope:** Research synthesis only. These findings do not add application capabilities.
+**Evidence snapshot:** 5 December 2026  
+**Current implementation baseline:** Kyouka 1.0.88 · `main` `fcf78317bdf5fa139b38a30c85746e42083f9024`  
+**Purpose:** This is the short, current research record. Read this first; open a detailed synthesis or archived source report only when the task requires it.
 
-> Start here for the cross-agent conclusions. Use [Research archive index](README.md) to locate the original reports. The full [parallel reconciliation](PARALLEL_RESEARCH_RECONCILIATION_2026-12-04.md) is the detailed adjudication record; original agent reports are preserved unchanged under [archive/2026-12-04](archive/2026-12-04/).
+## 1. Product objective and evidence rule
 
-## Executive summary
+Kyouka is the original-source datamining stage. Its success is discovering the actual CDN resource, previewing a bounded target set, acquiring the selected raw bytes, inspecting/indexing them, and preserving provenance for downstream use. A Master DB row, filename hit, ID correlation, SQL export, or public mirror is not a substitute for the original CDN source.
 
-The six parallel research tracks clarified Story sample provenance, parser coverage, Monster text ownership, Coneshell certificate transformation, one Windows CDB replay, SQL-export limitations, and a separate CDN text family.
+Keep these evidence levels separate: **DB relationship**, **manifest candidate**, **raw file acquired**, **object/text inspected**, and **semantic source confirmed**. Preserve TruthVersion/platform, manifest, raw CDN path, pool token, manifest content MD5, local size/MD5/SHA-256, Unity object/field/Path ID, and parser version as applicable.
 
-The central corrections are:
+## 2. Adjudicated source map
 
-- The three Story samples committed to this repository are Windows JP TruthVersion `10071800` assets. The earlier mismatch with esterTion's snapshot was a platform mismatch: that snapshot is iOS.
-- Story parsing has exercised more command IDs than aggregate acceptance totals reveal, but command-level coverage and malformed-input behavior still need explicit instrumentation and tests.
-- Monster names/comments remain Master DB-sourced on the evidence examined. The candidate-bundle negative from Task B was based on iOS manifest identities, so it is not an exhaustive Windows negative.
-- The 472-byte Coneshell V3 certificate transform has independent synthetic-vector corroboration.
-- Task D reports a successful real Windows `10071800` `0003.cdb` replay using two implementations. This is a researcher-reported, sample-specific result, not a Kyouka Beta feature.
-- Full SQL reconciliation and an independent security review of the exact final CDB reader candidate remain open.
-- `consttext_consttext.unity3d` is a direct CDN source for UI/system constants; `unit_chara_serif_*` is supporting texture data, not dialogue text.
-
-## Adjudicated findings by task
-
-### Task A — Story coverage and provenance
-
-**Verified**
-- The three repository samples map to Windows JP TruthVersion `10071800` manifest entries:
-  - `1001012`: MD5 `12feafa5793939ebd679dc9d85968964`, pool `189ed01f9f9a9035`, 21,354 bytes.
-  - `1209003`: MD5 `f6513c0822d16f6c9768f24bf8d64edb`, pool `391d0622e8e226ba`, 24,482 bytes.
-  - `1236001`: MD5 `4eae5c720b427b775882fadfd55a3b59`, pool `ac567b92b639e3c4`, 19,623 bytes.
-- Qwen's byte comparison found the corresponding iOS 1001012 object differs at a Unity target-platform byte while its Story payload is identical.
-- Mistral recorded 45 distinct command IDs in sample 1236001 (1,688 commands), including VO, CHOICE, TAG, and MULTI_LIPSYNC. INSERT_STORY was not present in that sample.
-
-**Unresolved / next**
-- Parser Lab does not yet persist per-command-ID and argument-shape coverage. A successful parse is not proof that every command semantic is supported.
-- Preserve unknown numeric command IDs; test malformed Base64, invalid UTF-8, zero-length arguments, zero-argument commands, and strict-versus-lossy decoding.
-- The exact `story_detail.story_id=1236001` row/title mapping was not directly queried.
-- Acquire an additional distinct Windows Story family, prioritizing 5222005, then tutorial 0000011 if needed.
-
-### Task B — Monster text source
-
-**Adjudicated**
-- The evidence supports Monster names/descriptions and overrides remaining Master DB text.
-- No dedicated enemy-description CDN manifest family was established in the investigated sources.
-- The four-bundle negative reported by Qwen used iOS manifest identities from esterTion's snapshot, not Windows identities. It must not be presented as a Windows-wide proof.
-- Task F later inspected Windows consttext, but did not record an exact rerun of the Monster fingerprints against that Windows object.
-
-**Next**
-- Resolve only a small set of candidate bundle identities from the live Windows 10071800 manifest, verify size/MD5/SHA-256, and inspect through the integrated UnityPy Parser Validation Lab before making stronger negative claims.
-
-### Task C — Certificate-to-PEM transform
-
-**Verified for synthetic vectors**
-- GPT, Mistral, and Qwen independently checked the 472-byte certificate transformation described by pinned LukeFZ/LibConeshell source.
-- Separate implementations and crypto tooling corroborated the transformed 451-byte PEM and RSA-2048 public-key semantics.
-- This validates the transform on synthetic test vectors; it does not prove all retail certificates or all CDB versions.
-
-### Task D — Windows 0003.cdb replay
-
-**Reported as verified for the named sample**
-- Task D Qwen reports acquisition of Windows TruthVersion 10071800 `a/masterdata_master_0003.cdb`:
-  - Size: 30,506,739 bytes.
-  - Manifest MD5: `94cbee8de322e37c14764107de642741`.
-  - Input SHA-256: `6d93bf48b4c8ef28bff14045c92fc056f99f786df27d6ae3d39c80f938b2a473`.
-  - Decrypted SQLite size: 112,132,096 bytes.
-  - Output SHA-256: `e953afdb6397498226d1aacc4b8f8e22e09fca8f5661ca3be0250e901c2a2c8d`.
-- The report describes two implementations producing matching results, separate RSA and AES-GCM success, and SQLite `PRAGMA quick_check=ok`.
-- GPT and Mistral could not acquire the binary in their environments; this is an access limitation, not contradictory evidence.
-
-**Boundary**
-- This is a report-backed, exact-sample result. It does not establish general CDB support, 0004 support, or a Kyouka Beta capability. The maintainer runtime did not independently reproduce the CDN acquisition.
-
-### Task E — SQL export inventory and reconciliation
-
-**Verified inventory / open comparison**
-- The iOS-derived SQL export set contains 2,030 files: 2,024 hash-named exports and six ordinary named exports.
-- The exporter can lose SQLite storage-class distinctions (including NULL, TEXT, BLOB, INTEGER, and REAL) and does not preserve every value safely.
-- Synthetic reconciliation tests validate a comparison method only.
-
-**Gate remains OPEN**
-- No full schema and row-multiset comparison against the exact decoded Windows SQLite output was completed.
-- Any future match is cross-platform logical reconciliation (iOS-derived SQL exports versus Windows decoded DB), not Windows self-consistency.
-- Preserve NULLs, SQLite storage classes, and duplicate row multiplicity. Do not commit proprietary game DB bytes.
-
-### Task F — Secondary CDN text and supporting assets
-
-**Verified in the inspected Windows 10071800 samples**
-- `consttext_consttext.unity3d`: 197,638 bytes; MD5 `dc64fb548d5521d203e35066c46fb7c1`; SHA-256 `3af3b95c4cb522951643dce78d8bda719d914d26a0e2398178a9bf5283bb921b`; pool `d86f65e5d9f7a393`.
-- It contains 10,092 key/string UI and system constant entries. Five selected Homescreen fingerprints were absent.
-- Exact Guildhouse and Skill fingerprint reruns were interrupted and remain pending.
-- `unit_chara_serif_100101.unity3d` is a supporting texture/image bundle, not text.
-
-**Preserve existing source map**
-- Homescreen: Master DB `unit_comments`; `vo_cmn_*` is supporting audio.
-- Guildhouse: Master DB `room_unit_comments`; `vo_room_*` is supporting audio.
-- Skill/action: Master DB `skill_data` / `skill_action`; `icon_skill_*` is supporting icon.
-- Story: `storydata2` CDN bundles.
-- UI/system constants: `consttext_consttext.unity3d` is a separate direct CDN text family.
-- `unit_chara_serif_*`: supporting texture/image, not text.
-
-## Consolidated status and gates
-
-| Area | Status | What the status means |
+| Content | Current evidence-based source | Boundary |
 |---|---|---|
-| Three repository Story samples | COMPLETE | Integrated acceptance exists and sample provenance is corrected to Windows 10071800 |
-| Story parser command coverage | IN PROGRESS | More diagnostics and edge-case tests are needed |
-| Monster text source map | BOUNDED | Master DB source remains; investigated CDN negative is not exhaustive |
-| CDB certificate transform | VERIFIED | Independent synthetic vectors; not universal retail proof |
-| Windows 0003.cdb replay | REPORTED VERIFIED | Task D dual-implementation report for one exact sample |
-| CDB Phase B Gate 3: full SQL reconciliation | OPEN | No real full schema/row-multiset comparison |
-| CDB Phase B Gate 4: independent final security review | OPEN | Exact final hardened candidate head still requires separate review |
-| CDB Phase C | NOT AUTHORIZED | Do not begin until Phase B is closed and authorization is explicit |
-| Kyouka Beta CDB reader | NOT IMPLEMENTED | Research results are not integrated application capability |
+| Homescreen dialogue | Master DB `unit_comments` | `vo_cmn_*` files are supporting audio, not the dialogue source. |
+| Guildhouse dialogue | Master DB `room_unit_comments` | `vo_room_*` files are supporting audio. Exact Windows consttext fingerprint rerun remains pending. |
+| Skill definitions/actions | Master DB `skill_data` / `skill_action` | `icon_skill_*` is a supporting icon relation, not skill text. Exact Windows consttext fingerprint rerun remains pending. |
+| Monster names/descriptions | Master DB `unit_enemy_data` and related records in the examined dataset | No direct Monster-description CDN resource has been established. Earlier four-bundle negative used iOS manifest identities and is not a Windows-wide negative. |
+| Story scripts | CDN `storydata2_assetmanifest` / `storydata_<id>.unity3d` | A filename candidate is not semantic proof; acquire and inspect the exact object. |
+| UI/system constants | Direct CDN family `consttext_consttext.unity3d` | Qwen Task F reports 10,092 key/string entries in the Windows 10071800 sample. Five selected Homescreen fingerprints were absent; Guildhouse/Skill checks were interrupted. |
+| Unit/character serif texture | Supporting visual asset | The inspected `unit_chara_serif_100101` sample is a texture/image resource, not a text source. |
 
-## Priority next actions
+## 3. Story sample evidence
 
-1. Add Parser Lab per-command-ID counts, argument-shape diagnostics, and preservation of unknown numeric IDs; add malformed/edge-case tests.
-2. Acquire one additional Windows Story family (5222005 first) and record exact manifest provenance.
-3. Rerun exact Monster and Guildhouse/Skill fingerprints against the Windows consttext sample; keep candidate bundle checks bounded.
-4. Complete Gate 3 against the externally retained decoded SQLite output using a type-preserving, duplicate-aware comparator.
-5. Complete Gate 4 as an independent review of the exact final hardened Kyouka-Reference candidate head.
-6. Keep Phase C unauthorized and do not integrate a CDB reader into Kyouka Beta while Phase B gates remain open.
+The three repository Story samples have integrated Windows/Ubuntu UnityPy, raw Story parser, and inventory acceptance. Their manifest identities are pinned in `tests/test_story_sample_acceptance.py`.
 
-## Evidence and interpretation rules
+For Story `1236001`, PR #132 restored a sample-level comparison:
+- Story bundle: 19,623 bytes; MD5 `4eae5c720b427b775882fadfd55a3b59`; SHA-256 `25904609e52a037e1306dc36154223b9466950827c4f9cbaa1853b19fe1ae05c`.
+- DB evidence source: supplied `PriconneMasterDatabase_10071800.db`, 52,756,480 bytes; SHA-256 `63e814c87a842bfd940687f965fc962f0a018e867113c8a410978d039f3c288e`.
+- Row `story_detail.story_id=1236001`: `requirement_id=123601`, `story_group_id=1236`, title `トモ（ハロウィン） 第1話`, subtitle `仮装少女の人助け`.
 
-- Always record platform, TruthVersion, manifest path, expected size, field-2 MD5, field-3 pool token, and local SHA-256 together.
-- A filename, numeric ID, or matching size is a candidate/correlation, not semantic proof.
-- A failed CDN fetch is an access limitation, not proof that a resource does not exist.
-- Separate source-code review, synthetic tests, sample-level observation, researcher-reported replay, and application integration.
-- Current source/tests and live GitHub state remain authoritative for implementation and merge status.
-- Keep proprietary game CDB/SQLite bytes, proprietary DLLs, and game-derived tally/certificate material external unless redistribution permission is established.
+**Automation boundary:** CI loads and decodes the committed Unity sample and compares TITLE/SITUATION against frozen values transcribed from the identified DB row. CI does not contain or query the SQLite database. The database reports `quick_check=ok`, `user_version=0`, and `application_id=0`; it does not authenticate its TruthVersion. This is a reproducible sample-level semantic match, not a universal DB↔CDN mapping.
 
-## Primary references
+Task A Mistral observed 45 command IDs in sample 1236001, including VO, CHOICE, TAG, and MULTI_LIPSYNC; INSERT_STORY was not present. Presence of an ID is not proof that all semantics for that command are implemented. More Story families/TruthVersions and command-specific acceptance remain open.
 
-- [Detailed parallel reconciliation](PARALLEL_RESEARCH_RECONCILIATION_2026-12-04.md)
-- [CDB 10071800 research synthesis](CDB_10071800_RESEARCH_SYNTHESIS.md)
-- [Task A–F original reports](archive/2026-12-04/)
-- [Kyouka-Reference PR #8](https://github.com/ImaterialC/Kyouka-Reference/pull/8) — research-only candidate, separate repository
-- [Issue #100](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues/100) — current CDB integration blocker
+## 4. Master Data CDB / Coneshell
+
+**Kyouka Beta:** Stage A raw `.cdb` / matching `.cdb.sig` acquisition is implemented by merged PR #130 (1.0.86). It discovers live manifest rows, previews bounded targets, downloads original bytes with exact size + field-2 content-MD5 verification, and stores SHA-256 provenance. M4A live acquisition is VERIFIED for Windows TruthVersion 10071800 at acquisition/hash scope only; exact byte digests are recorded below. Parser Lab treats CDB and .sig as unsupported/opaque.
+
+**Platform identities are different, not conflicting:** Qwen reports the iOS 10071800 `0003.cdb` row as 30,409,188 bytes / MD5 `70030f0182609d42e5ed6981a2003c7c` / pool `09a0933e0a0055cd`; the Windows row used for Task D is 30,506,739 bytes / MD5 `94cbee8de322e37c14764107de642741` / pool `d2bfbf1836a4f5bb`. Never mix platform hashes.
+
+| Gate | Adjudicated status | Boundary |
+|---|---|---|
+| 1. Certificate-to-PEM algorithm | **Verified at research/vector level** | GPT, Mistral, and Qwen independently checked the synthetic 472-byte certificate transform and 451-byte PEM semantics against pinned source. The candidate package's own self-generated round-trip fixture is not, by itself, an independent golden vector. |
+| 2. Windows 10071800 `0003.cdb` | **RESEARCHER-REPORTED (pending maintainer replay)** | Task D Qwen reports matching input/output identities, separate RSA and AES-GCM success, and SQLite quick_check. GPT/Mistral were blocked before acquisition; maintainer-side replay of the exact sample/candidate is still required by Issue #100. |
+| 3. Full SQL reconciliation | **OPEN** | No full schema + row-multiset comparison against the exact decoded Windows SQLite. The 2,024 hashed SQL exports plus six named exports are iOS-derived; the exporter can lose SQLite storage-class distinctions. |
+| 4. Independent final security review | **OPEN** | Review the exact final hardened research-candidate head after evidence and CI are complete. |
+
+The hardened reader candidate was merged into Kyouka-Reference `sandbox/coneshell-v3/` by PR #8; synchronized exact-head CI [47431118988](https://github.com/ImaterialC/Kyouka-Reference/actions/runs/47431118988) passed Windows and Ubuntu. It remains research-only and is not integrated into Beta. Issue #100 remains open; Phase B remains open; Phase C is **NOT AUTHORIZED**. `0004.cdb` and detached .sig remain opaque.
+
+## 5. Active research work
+
+1. **Stage A live acceptance:** run Kyouka against a network-capable JP Windows environment; record the actual manifest/platform/TruthVersion, target set, expected size/MD5, downloaded size/MD5/SHA-256, and byte preservation. Do not commit proprietary binaries.
+2. **Issue #96 source map:** finish only useful, bounded Windows fingerprint checks (Guildhouse/Skill against consttext; small Monster candidates only where live Windows manifest identities exist). Keep unsupported or unproven sources explicitly unresolved.
+3. **Story coverage:** select an additional distinct Windows Story family (5222005 is an identified candidate) and run integrated UnityPy/parser/inventory acceptance. Do not generalize from three samples.
+4. **Issue #100:** independently reproduce the exact Windows 0003 sample through the hardened candidate; finish Gate 3 type-preserving, duplicate-aware reconciliation; finish Gate 4 security review. Keep CDB reader out of Beta until the gate and explicit authorization are complete.
+
+## 6. Historical material
+
+- Original Task A–F GPT/Mistral/Qwen reports: [immutable source archive](archive/2026-12-04/).
+- Earlier long research notebook: [RESEARCH_NOTES_LEGACY.md](archive/2026-12-04/RESEARCH_NOTES_LEGACY.md).
+- Detailed parallel reconciliation: [PARALLEL_RESEARCH_RECONCILIATION_2026-12-04.md](archive/2026-12-04/PARALLEL_RESEARCH_RECONCILIATION_2026-12-04.md).
+- CDB-specific detailed source comparison and candidate evidence: [CDB_10071800_RESEARCH_SYNTHESIS.md](CDB_10071800_RESEARCH_SYNTHESIS.md).
+- Current Beta capability claims: [IMPLEMENTATION_STATUS.md](../../IMPLEMENTATION_STATUS.md). Technical behavior: [LEDGER.md](../../LEDGER.md).
+
+Do not load the historical notebook or all raw reports by default. Open a source report only to resolve a specific disputed fact or resume an exact experiment.
+
+
+## Sprint 0 evidence refresh (2026-12-05)
+
+M4A live acquisition is **VERIFIED for Windows JP TruthVersion 10071800 at raw-acquisition/hash scope only**. The [2026-12-04 operator report](https://github.com/ImaterialC/Kyouka-Reference/blob/ceb660cb6ad6fea183a8176bcbf4f081a3a7d8f7/comms/2026-12-04/2026-12-04_Operator_CDB-Acquisition-Stage-A.md) records:
+- `0003.cdb` SHA-256: `6d93bf48b4c8ef28bff14045c92fc056f99f786df27d6ae3d39c80f938b2a473`
+- `0004.cdb` SHA-256: `7411135dc23b90f6a5edf45c7678360ddc6c89b354aec4978480e2db6f0bd1b0`
+- detached `0004.cdb.sig` SHA-256: `2830bebdcac6fcef426979c6b0a82d229fc4cb835cd7bca790420f9deb684e60`
+
+This proves acquisition and byte identity only, not CDB decoding, RSA/GCM acceptance, SQLite validity, `0004` semantics or game/runtime acceptance.
+
+External Story fixtures resolve via `KYOUKA_STORY_SAMPLE_DIR` or sibling `Kyouka-Reference/sample/`; Beta does not commit raw game `.unity3d` binaries. Antigravity validation: Mode A **498 OK, 8 skipped**; Mode B **4 OK, 0 skipped**; raw SHA-256 preserved. Expanded local ParserLab inspection with UnityPy 1.25.0 parsed 12 Story samples/cases across prefixes `0, 1, 2, 3, 4, 5, 6, 7, 9`. `UNKNOWN_112`: 3× in `9100312`; `UNKNOWN_122`: 23× in `9100312`, 11× in `9500017` (semantics unresolved). `movie_210800901.unity3d` is a direct CDN subtitle MonoBehaviour, `Elements.SubtitleData.recordList`, with 28 Japanese lines and no `TextAsset`.
+
+**Gate status:** Gate 1 = **VERIFIED (synthetic vector only)**; Gate 2 = **RESEARCHER-REPORTED (pending maintainer replay)**; Gates 3 and 4 = **OPEN**; CDB Phase C = **NOT AUTHORIZED**. `0004.cdb`/detached `.sig` have acquired-byte hashes, but format and authenticity semantics remain **UNKNOWN**.

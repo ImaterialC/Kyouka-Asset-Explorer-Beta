@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer
 
-**Version 1.0.88** · A desktop and command-line toolkit for discovering, downloading, inspecting, and extracting Princess Connect! Re:Dive assets.
+**Version 1.0.89** · A desktop and command-line toolkit for discovering, downloading, inspecting, and extracting Princess Connect! Re:Dive assets.
 
 Kyouka brings CDN manifests, Master DB metadata, and local Unity AssetBundle inspection into one workflow. It helps you find the files behind game content and examine them locally.
 
@@ -58,11 +58,12 @@ Unity AssetBundle inspection requires UnityPy. Audio/video conversion requires t
 
 ## Documentation and research
 
-- [AI agent context index](AI_INDEX.md)
-- [Research library and multi-agent findings](docs/research/README.md)
-- [Adjudicated research summary](docs/research/RESEARCH_SUMMARY_2026-12-04.md)
-- [Implementation status](IMPLEMENTATION_STATUS.md)
-- [Roadmap](ROADMAP.md)
+- [AI context index](AI_INDEX.md)
+- [Current implementation status](IMPLEMENTATION_STATUS.md)
+- [Active research register](docs/research/RESEARCH_SUMMARY_2026-12-04.md)
+- [Approved roadmap](ROADMAP.md)
+- [Active audit findings](docs/audits/ACTIVE_FINDINGS.md)
+- [Audit archive index](docs/audits/README.md)
 
 ## Important boundaries
 
@@ -74,4 +75,7 @@ Kyouka is currently a discovery, datamining, download, inspection, indexing, and
 
 Source code is distributed under the MIT License; see [LICENSE](LICENSE). Game files, third-party artwork, and external tools may have separate ownership and licensing terms.
 
-For development and AI-agent documentation, start with [AGENTS.md](AGENTS.md) and [AI_INDEX.md](AI_INDEX.md).
+For development and AI-agent documentation, start with [AGENTS.md](AGENTS.md) and [AI_INDEX.md](AI_INDEX.md). The technical ledger is an AI/maintainer reference, split by subsystem; it should not be read in full for ordinary use.
+
+
+**Story acceptance fixtures are external:** set `KYOUKA_STORY_SAMPLE_DIR` to a local sample directory, or keep `Kyouka-Reference/sample/` as a sibling repository. Beta does not commit raw game `.unity3d` fixture binaries; acceptance tests inspect external bytes read-only and verify digests before and after parsing.

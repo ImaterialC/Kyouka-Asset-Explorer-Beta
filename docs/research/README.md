@@ -1,35 +1,25 @@
 # Research Library
 
-This directory is the compact entry point for research and reverse-engineering evidence.
+**Default reading:** [Active Research Register](RESEARCH_SUMMARY_2026-12-04.md). It is the compact source map, evidence snapshot, CDB gate status, and active research queue.
 
-## Read this first
+## Open only for a specific task
 
-1. [Adjudicated research summary — 2026-12-04](RESEARCH_SUMMARY_2026-12-04.md) — concise cross-agent conclusions, disagreements, evidence boundaries, and next actions.
-2. [Parallel research reconciliation — 2026-12-04](PARALLEL_RESEARCH_RECONCILIATION_2026-12-04.md) — detailed Task A–F adjudication.
-3. [CDB 10071800 synthesis](CDB_10071800_RESEARCH_SYNTHESIS.md) — CDB/Coneshell-specific evidence and Phase B gates.
+| Need | Read |
+|---|---|
+| Current research conclusions / where to work next | [RESEARCH_SUMMARY_2026-12-04.md](RESEARCH_SUMMARY_2026-12-04.md) |
+| Master Data CDB / Coneshell work | [CDB_PHASE_B_STATUS.md](../../CDB_PHASE_B_STATUS.md), then [CDB_10071800_RESEARCH_SYNTHESIS.md](CDB_10071800_RESEARCH_SYNTHESIS.md) |
+| Exact original Task A–F agent evidence | [archive/2026-12-04](archive/2026-12-04/) |
+| Earlier long notebook or full cross-agent adjudication | [Historical research archive](archive/2026-12-04/) |
 
-## Original independent reports
+## Historical reconciliation
 
-The original GPT, Mistral, and Qwen reports are preserved without rewriting in [archive/2026-12-04](archive/2026-12-04/).
+- [Detached three-agent reconciliation (superseded baseline)](archive/2026-12-04/AI_RESEARCH_RECONCILIATION_2026-12-04.md) is retained for provenance only; its old Story 1236001 conclusion is superseded by PR #132 and the current register.
 
-| Track | GPT | Mistral | Qwen |
-|---|---|---|---|
-| A — Story coverage / provenance | [TaskA_GPT.md](archive/2026-12-04/TaskA_GPT.md) | [TaskA_Mistral.md](archive/2026-12-04/TaskA_Mistral.md) | [TaskA_Qwen.txt](archive/2026-12-04/TaskA_Qwen.txt) |
-| B — Monster text source | [TaskB_GPT.md](archive/2026-12-04/TaskB_GPT.md) | [TaskB_Mistral.md](archive/2026-12-04/TaskB_Mistral.md) | [TaskB_Qwen.txt](archive/2026-12-04/TaskB_Qwen.txt) |
-| C — Certificate transform | [TaskC_GPT.md](archive/2026-12-04/TaskC_GPT.md) | [TaskC_Mistral.md](archive/2026-12-04/TaskC_Mistral.md) | [TaskC_Qwen.txt](archive/2026-12-04/TaskC_Qwen.txt) |
-| D — Real CDB replay | [TaskD_GPT.md](archive/2026-12-04/TaskD_GPT.md) | [TaskD_Mistral.md](archive/2026-12-04/TaskD_Mistral.md) | [TaskD_Qwen.txt](archive/2026-12-04/TaskD_Qwen.txt) |
-| E — SQL reconciliation | [TaskE_GPT.md](archive/2026-12-04/TaskE_GPT.md) | [TaskE_Mistral.md](archive/2026-12-04/TaskE_Mistral.md) | [TaskE_Qwen.txt](archive/2026-12-04/TaskE_Qwen.txt) |
-| F — Secondary CDN text/assets | [TaskF_GPT.md](archive/2026-12-04/TaskF_GPT.md) | [TaskF_Mistral.md](archive/2026-12-04/TaskF_Mistral.md) | [TaskF_Qwen.md](archive/2026-12-04/TaskF_Qwen.md) |
+## Archive policy
 
-## Evidence handling
-
-- The archive files are source reports. Do not silently edit them to match later conclusions.
-- If an adjudication changes, update the summary/reconciliation and retain the original report as historical evidence.
-- Preserve each report's limitations. A blocked fetch is not a negative result; synthetic tests are not retail sample tests; a research candidate is not an integrated Kyouka feature.
-- Record platform and TruthVersion alongside manifest hashes and pool tokens.
-- For current implementation claims, inspect source/tests and current GitHub state. Research documents do not override the implementation status.
-
-## Archive contents
-
-- 18 original reports: six tasks × three agents.
-- The curated reconciliation and CDB synthesis remain at this directory's top level for quick access.
+- Original GPT, Mistral, and Qwen Task A–F reports are preserved unchanged.
+- The former 555-line `RESEARCH_NOTES.md` is preserved as `RESEARCH_NOTES_LEGACY.md`.
+- The detailed 229-line parallel reconciliation and an unmerged three-agent reconciliation are preserved unchanged in this archive.
+- Later findings supersede earlier status claims; never edit raw agent reports to make them agree with a newer conclusion.
+- A research observation is not a Kyouka capability until the behavior exists in current source and tests.
+- A blocked fetch is an access limitation, not a negative result. Preserve platform, TruthVersion, manifest, pool token, MD5, SHA-256, tool version, and evidence level.

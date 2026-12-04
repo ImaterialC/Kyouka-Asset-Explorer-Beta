@@ -1,99 +1,90 @@
 # CDB / Coneshell Phase B — Current Status
 
-**Last updated:** 4 December 2026  
-**Project:** Kyouka Asset Explorer Beta  
-**Gate:** [Issue #100](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues/100)  
-**Full evidence:** [CDB 10071800 research synthesis](docs/research/CDB_10071800_RESEARCH_SYNTHESIS.md)  
-**Parallel-agent adjudication:** [Parallel research reconciliation](docs/research/PARALLEL_RESEARCH_RECONCILIATION_2026-12-04.md)
+**Reviewed:** 5 December 2026  
+**Issue:** [#100 — Coneshell V3 Phase B gate](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues/100)  
+**Detailed research entry:** [CDB 10071800 research gate brief](docs/research/CDB_10071800_RESEARCH_SYNTHESIS.md)
 
-> AI agents working on Master DB, CDB, Coneshell, or CDN source discovery must read this file first. Do not rely on chat history or the separate Kyouka-Reference repository as the only handoff.
+> Read this file only for CDB/Coneshell work. Do not load the historical source reports or legacy synthesis unless a specific evidence question requires them.
 
-## Product objective — preserve the actual mining task
+## Product boundary
 
-Kyouka's job is to discover and acquire the **original game resources from the CDN**, retain their raw bytes, inspect them, and establish reliable provenance for downstream translation and asset-swap work.
+Kyouka's job is original-source CDN datamining: discover exact manifest rows, preview a bounded set, download the original bytes, inspect supported formats, and retain provenance for downstream work. SQL exports, public mirrors, filename matches, and numeric correlations are comparison evidence; they do not replace acquisition and inspection of the original CDN resource.
 
-Do not replace that objective with:
-- a static SQL/database dump or table export instead of acquiring the original CDN CDB;
-- spreadsheet-style ID/filename matching presented as proof of source ownership;
-- a search/export-only shortcut that loses the original resource, its bytes, or its provenance.
+Kyouka must not replace this goal with a static DB dump/export shortcut. It also must not grow a CDB writer, signer, edit/repack, Apply/Replace, or game-deployment path. Story editing remains in Misora-Editor; translation/runtime and asset-swap application remain downstream in PriconneRe-TL.
 
-SQL exports, public database mirrors, and filename matches may be useful comparison evidence. They are not substitutes for proving what the actual CDN resource contains. Keep manifest identity, CDN pool token, content MD5, downloaded-file hashes, and decoded-output hashes distinct.
+## Current Kyouka capability
 
-## Current Kyouka status
+**Stage A — raw CDB acquisition is implemented** in merged PR #130 (application 1.0.86). The application:
+- discovers manifest-backed `.cdb` targets and matching `.cdb.sig` companions;
+- previews a bounded target set;
+- downloads original bytes with exact declared-size and manifest field-2 content-MD5 verification (the field-3 pool token remains separate);
+- records actual local size, MD5, SHA-256, and manifest provenance atomically;
+- keeps CDB/.sig opaque and does not dispatch them to UnityPy or Parser Lab.
 
-**Stage A — raw CDB acquisition is implemented in merged PR #130 (application 1.0.86).** Kyouka resolves current asset-manifest rows for the masterdata CDB naming family and matching .cdb.sig companions, previews a bounded set, downloads original bytes with exact declared-size + field-2 content-MD5 verification, and records SHA-256 + provenance atomically. Exact-head Windows/Ubuntu CI passed. This is acquisition only: no CDB dependency, decryption, SQLite parser, signature verification, or UnityPy dispatch. **Real-world acceptance remains pending:** no Kyouka-run live acquisition report and actual CDN binary SHA-256 have been recorded here. Do not confuse Stage A implementation/CI with proof of a successful live download.
+**Live acceptance remains pending:** record a Kyouka-run live download against a current platform/TruthVersion manifest, including the exact manifest name/path, pool token, expected size/MD5, actual size/MD5/SHA-256, and byte preservation. CI and Qwen's separate download report are not substitutes for this Kyouka acceptance run.
 
-**Reader/writer boundary remains unchanged.** A future, separately gated Stage B read-only reader may decrypt and verify; Kyouka still stops before editing/repacking/signature generation. Those write functions belong to a separate downstream CDB CAT/editor. Runtime CDB signature verification and the proposed replacement-swap path remain unresolved until real game/binary evidence exists.
+**CDB reader in Kyouka Beta: NOT IMPLEMENTED.** No CDB parser/decryption dependency, SQLite extraction, signature verification, writer, signer, or rebuild path is integrated.
 
-**CDB reader: NOT IMPLEMENTED in Kyouka Beta.** No CDB reader, writer, signer, rebuilder, edit/repack path, or runtime asset-swap acceptance has been integrated. Stage A is permitted because it only acquires raw files via the existing asset-manifest downloader; the reader research gate remains separate. Never route CDB through UnityPy.
+## Platform identities — keep separate
 
-0003.cdb and 0004.cdb are separate investigations. Do not infer a protocol version from the filename. 0004.cdb and its detached .sig remain opaque; no support is established.
+Qwen's reported JP 10071800 platform rows differ:
 
-**Pinned-row conflict requiring live resolution:** this handoff also supplies a JP 10071800 snapshot for a/masterdata_master_0003.cdb as 30,409,188 bytes / MD5 `70030f0182609d42e5ed6981a2003c7c` / pool token `09a0933e0a0055cd`. The Task D report below records a Windows row for the same filename/version as 30,506,739 bytes / MD5 `94cbee8de322e37c14764107de642741` / pool token `d2bfbf1836a4f5bb`. These identities conflict and must not be silently reconciled or treated as one binary. Stage A must record the actual live manifest name, platform, TruthVersion, field-2 MD5, pool token, size, and downloaded SHA-256; use the actual row returned by the live index. The 0004 and .sig identities also require live confirmation.
+| Platform | `0003.cdb` size | Manifest MD5 | Pool token |
+|---|---:|---|---|
+| iOS | 30,409,188 | `70030f0182609d42e5ed6981a2003c7c` | `09a0933e0a0055cd` |
+| Windows | 30,506,739 | `94cbee8de322e37c14764107de642741` | `d2bfbf1836a4f5bb` |
 
+These are different platform-specific resources, not an unresolved conflict. Never use iOS/Android hashes to validate a Windows download. Resolve each identity from the actual live manifest before accepting a new run.
 
-## Research-only Coneshell V3 candidate
+`0004.cdb` and its detached `.sig` are separate opaque investigations. Do not infer protocol version from filename suffix; do not route any CDB through UnityPy.
 
-The hardened candidate is isolated in [Kyouka-Reference PR #8](https://github.com/ImaterialC/Kyouka-Reference/pull/8), not in this application repository.
+## Phase B gates — adjudicated evidence
 
-- Exact candidate head: 528bbf3107b657e8790e36c8f819bb2ce73e371c.
-- Exact-head synthetic CI: [run 47189613762](https://github.com/ImaterialC/Kyouka-Reference/actions/runs/47189613762).
-- Ubuntu: 35 tests passed. Windows: 34 tests passed, 1 FIFO-only test skipped because os.mkfifo is unavailable there. Compile and all seven package SHA-256 checks passed on both platforms.
-- Four P1 hardening fixes: verify staged output bytes before promotion; preflight conservative workspace allocation; reject non-regular/FIFO and changed-identity inputs; require size + manifest MD5 + input SHA-256 before reporting a complete extraction.
-
-These CI results validate the **synthetic research candidate and its cross-platform test suite**. They do not establish a Kyouka feature. The Task D real-sample replay below is a separate sample-specific result.
-
-### Task C — independent certificate vector
-
-**Gate 1: VERIFIED for the independent synthetic certificate-to-PEM golden-vector requirement.**
-
-The three Task C reports independently agree with pinned LukeFZ/LibConeshell source on the 472-byte certificate transform, the 451-byte PEM output, and the RSA prehash semantics. Separate implementations and verification tooling were used, including C11/OpenSSL/Go and independent Python/cryptographic implementations. The synthetic vector is not a retail certificate; it proves the transform and test-signature path, not universal retail compatibility.
-
-### Task D — real Windows 10071800 0003.cdb replay
-
-**Gate 2: VERIFIED for this exact Windows sample by the Task D Qwen dual-implementation replay report.**
-
-The report records:
-- Windows manifest row: a/masterdata_master_0003.cdb, size 30,506,739 bytes, field-2 MD5 94cbee8de322e37c14764107de642741, pool token d2bfbf1836a4f5bb.
-- Input SHA-256: 6d93bf48b4c8ef28bff14045c92fc056f99f786df27d6ae3d39c80f938b2a473.
-- Decrypted SQLite size: 112,132,096 bytes; output SHA-256 e953afdb6397498226d1aacc4b8f8e22e09fca8f5661ca3be0250e901c2a2c8d.
-- RSA-2048 PKCS#1 v1.5/SHA-1 verification and AES-128-GCM authentication passed as separate checks.
-- SQLite PRAGMA quick_check returned ok; page size 4096; page count 27,376; 2,024 hashed v1_ tables plus sqlite_stat1.
-- Two implementations reportedly processed the same original CDN bytes: the hardened candidate using cryptography 42.0.5 and a separate clean-room port using pycryptodome 3.20.0, raw RSA modular exponentiation, and an independent raw-LZ4 decoder. Their cryptographic parameters and decoded output hash matched.
-
-GPT and Mistral Task D runs were blocked before acquisition by their runtime access/tool limitations. They did not produce contradictory results. The current maintainer runtime also could not independently retrieve the CDN manifest through its available web retrieval path; no maintainer-side replay is claimed here. The original CDB and game-derived tally/certificate remain external and were not committed.
-
-The reported candidate run used cryptography 42.0.5 although the candidate package pins 46.0.4. Preserve this environment deviation in any rerun.
-
-## Phase B gate table — current adjudication
-
-| Gate | Status | Evidence / remaining boundary |
+| Gate | Current status | What is established / what remains |
 |---|---|---|
-| 1. Independent certificate-to-PEM vector | **VERIFIED** | Task C independent synthetic vectors, pinned-source parity, and separate PEM/RSA verification. Retail certificate bytes are covered by Task D's real sample verification, not by the synthetic fixture. |
-| 2. Real Windows 10071800 0003.cdb replay | **VERIFIED** | Task D Qwen reports original CDN acquisition and two implementations with matching input/output identities, RSA, AES-GCM, and SQLite checks. No second GPT/Mistral replay due access blockers. |
-| 3. Full SQL export reconciliation | **OPEN** | No real schema and row-multiset reconciliation against the exact decoded Windows SQLite output. The pinned SQL exports are iOS-derived and lossy for some SQLite storage classes. |
-| 4. Independent final candidate security review | **OPEN** | Review the exact final hardened candidate head after all evidence and CI are complete; do not treat the real-sample replay as a substitute for a security audit. |
+| 1. Certificate-to-PEM algorithm/vector | **VERIFIED at research/vector level** | Task C GPT, Mistral, and Qwen independently checked the synthetic 472-byte certificate transform / 451-byte PEM semantics against pinned source using separate implementations and cryptographic checks. This is algorithm-level synthetic evidence, not universal retail-certificate compatibility. The candidate package's own reverse-transform round-trip fixture is not an independent golden vector by itself. |
+| 2. Exact Windows 10071800 `0003.cdb` replay | **RESEARCHER-REPORTED (pending maintainer replay)** | Task D Qwen reports original Windows CDN acquisition, matching input/output identities, separate RSA and AES-GCM success, and SQLite `quick_check=ok`. GPT/Mistral could not acquire the binary; the maintainer has not independently replayed the exact binary through the hardened candidate. Keep the result researcher-reported until that independent run exists. |
+| 3. Full SQL reconciliation | **OPEN** | No full schema and duplicate-aware row-multiset comparison against the exact decoded Windows SQLite. The published SQL exports are iOS-derived and lose some SQLite storage-class distinctions. |
+| 4. Independent final security review | **OPEN** | An independent reviewer must audit the exact final hardened candidate head after evidence and CI are complete. |
 
-**Phase B remains OPEN. Phase C is NOT AUTHORIZED.** Gates 1 and 2 have evidence for the stated vector/sample. Gates 3 and 4 remain mandatory before Phase B can close.
+**Phase B remains OPEN. Phase C is NOT AUTHORIZED.** Gates 3 and 4 are still mandatory; Gate 2's independent maintainer replay is also required by Issue #100 before candidate acceptance. No Phase C code or dependency may be added to Kyouka Beta.
 
-## Gate 3 — SQL export reconciliation constraints
+## Research-only candidate
 
-Task E established 2,030 SQL export files: 2,024 hash-named exports and six ordinary named exports. The six names are not proven to correspond one-to-one with six additional SQLite tables.
+The hardened Coneshell candidate was merged by PR #8 into [Kyouka-Reference `sandbox/coneshell-v3/`](https://github.com/ImaterialC/Kyouka-Reference/tree/ceb660cb6ad6fea183a8176bcbf4f081a3a7d8f7/sandbox/coneshell-v3). Synchronized exact-head synthetic CI [47431118988](https://github.com/ImaterialC/Kyouka-Reference/actions/runs/47431118988) passed Windows and Ubuntu; it remains research-only and is not integrated into Beta. The candidate includes:
+- staged SQLite output hashing before promotion;
+- conservative workspace preflight;
+- rejection of non-regular/FIFO inputs and changed file identity;
+- a complete-result requirement for expected size, manifest MD5, and input SHA-256.
 
-The exporter source fetches an iOS Master Data manifest and serializes SQLite values lossily in some cases, including NULL-to-empty-string collapse, integral REAL to integer literals, numeric-looking TEXT emitted unquoted, unescaped embedded quotes, and BLOB serialization as quoted text. sqlite_stat1 is skipped. Therefore:
-- a full comparison must state that it is Windows-decoded SQLite versus iOS-derived SQL exports;
-- a mismatch may reflect platform divergence or export serialization loss, not necessarily a decryption defect;
-- NULL, TEXT, BLOB, INTEGER, REAL, and duplicate multiplicity must not be silently normalized;
-- synthetic helper validation is not real database reconciliation.
+These synthetic checks validate the candidate's tested safety behaviors, not the retail Windows CDB replay or Kyouka Beta integration. The exact Task D Windows sample still needs independent maintainer reproduction; Gate 3 and Gate 4 remain open.
 
-The exact decoded SQLite output must be made available to a controlled reconciliation run by its SHA-256 identity. Keep the original CDB, decoded SQLite, and game-derived tally material external unless redistribution permission is established.
+## Gate 3 comparison constraints
+
+Task E identified 2,030 SQL export files (2,024 hash-named and six ordinary named exports). The exports are iOS-derived; the exporter can lose distinctions such as NULL vs empty text, integral REAL vs INTEGER, numeric-looking TEXT, embedded quotes, and BLOB handling. A proper comparison must:
+- state explicitly that it compares Windows-decoded SQLite with iOS-derived SQL exports;
+- preserve NULL, TEXT, BLOB, INTEGER, REAL and duplicate-row multiplicity;
+- separate genuine data mismatch from known exporter serialization loss;
+- report unresolved tables rather than inferring coverage from file/table counts.
+
+Keep original CDB/SQLite bytes, proprietary DLLs, and game-derived tally/certificate material external unless redistribution permission is established.
 
 ## Required read order
 
 1. This file.
-2. [Parallel research reconciliation](docs/research/PARALLEL_RESEARCH_RECONCILIATION_2026-12-04.md).
-3. [Full CDB 10071800 research synthesis](docs/research/CDB_10071800_RESEARCH_SYNTHESIS.md).
-4. [Issue #100 acceptance gates](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues/100).
-5. Review [Kyouka-Reference PR #8](https://github.com/ImaterialC/Kyouka-Reference/pull/8) and the linked Qwen2 audit only when examining the isolated candidate. Their existence does not authorize copying it into Kyouka Beta.
+2. [Issue #100](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues/100) for current acceptance wording.
+3. [Current CDB research gate brief](docs/research/CDB_10071800_RESEARCH_SYNTHESIS.md).
+4. [Legacy detailed source synthesis](docs/research/archive/2026-12-04/CDB_10071800_RESEARCH_SYNTHESIS_LEGACY_2026-12-03.md) only for source-level historical evidence.
+5. [Original Task C–E reports](docs/research/archive/2026-12-04/) only when resolving a specific report-level claim.
 
-**Decision:** Continue read-only research and independent security/reconciliation work. Do not start Phase C, add CDB reader code/dependencies to Kyouka Beta, or imply writer/repack/runtime support.
+
+## Sprint 0 evidence refresh (2026-12-05)
+
+M4A live acquisition is **VERIFIED for Windows JP TruthVersion 10071800 at raw-acquisition/hash scope only**. The [2026-12-04 operator report](https://github.com/ImaterialC/Kyouka-Reference/blob/ceb660cb6ad6fea183a8176bcbf4f081a3a7d8f7/comms/2026-12-04/2026-12-04_Operator_CDB-Acquisition-Stage-A.md) records:
+- `0003.cdb` SHA-256: `6d93bf48b4c8ef28bff14045c92fc056f99f786df27d6ae3d39c80f938b2a473`
+- `0004.cdb` SHA-256: `7411135dc23b90f6a5edf45c7678360ddc6c89b354aec4978480e2db6f0bd1b0`
+- detached `0004.cdb.sig` SHA-256: `2830bebdcac6fcef426979c6b0a82d229fc4cb835cd7bca790420f9deb684e60`
+
+This proves acquisition and byte identity only, not CDB decoding, RSA/GCM acceptance, SQLite validity, `0004` semantics or game/runtime acceptance.
+
+**Gate status:** Gate 1 = **VERIFIED (synthetic vector only)**; Gate 2 = **RESEARCHER-REPORTED (pending maintainer replay)**; Gates 3 and 4 = **OPEN**; CDB Phase C = **NOT AUTHORIZED**. `0004.cdb`/detached `.sig` have acquired-byte hashes, but format and authenticity semantics remain **UNKNOWN**.
