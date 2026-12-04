@@ -6,6 +6,8 @@
 
 ## Purpose
 
+**Audience:** AI contributors and maintainers. This is a technical reference, not a beginner guide or active work queue. Load only the one subsystem specification relevant to the task; never read every ledger file by default.
+
 This is the technical-specification index for AI agents and maintainers. Detailed specifications are split by subsystem so an agent can load only the information needed for its task.
 
 The ledger records **current implementation contracts**: architecture, module boundaries, data structures, APIs, schema relationships, processing behavior, and test ownership. It is not a general project diary.
@@ -14,9 +16,9 @@ The ledger records **current implementation contracts**: architecture, module bo
 
 - User intent and product direction belong in `PROJECT_BRIEF.md`.
 - Implemented / partial / absent capability state belongs in `IMPLEMENTATION_STATUS.md`.
-- Reverse-engineering observations, sample identities, hypotheses, and unresolved data questions belong in `RESEARCH_NOTES.md`.
-- Proposed work, priorities, and exit criteria belong in `ROADMAP.md`.
-- Fixed defects and chronological PR decisions belong in `docs/history/ENGINEERING_HISTORY.md`.
+- Current adjudicated data-source evidence belongs in `docs/research/RESEARCH_SUMMARY_2026-12-04.md`; `RESEARCH_NOTES.md` is the short entry point. Raw notebooks and original agent reports belong in the dated research archive.
+- Approved work, priorities, and exit criteria belong in `ROADMAP.md`. Deferred wishlists and old proposals do not belong in the active roadmap.
+- Current bug disposition belongs in `docs/audits/ACTIVE_FINDINGS.md`; fixed defects and chronological PR decisions belong in `docs/history/ENGINEERING_HISTORY.md`.
 - Current session recovery information belongs in `ACTIVE_AUDIT_HANDOFF.md`.
 
 Do not add wishlists, speculative ideas, current bug backlogs, or narratives of old defects to this ledger. Keep historical material in the history archive and verify current behavior against source and tests.

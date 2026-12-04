@@ -579,7 +579,7 @@ No executable Python script in the inspected launch/runtime set was proven dead,
 
 ---
 
-## 50. P1 Quick Guide construction failure (PR #83, candidate 1.0.47)
+## 50. P1 Quick Guide construction failure (PR #83 merged, release 1.0.47)
 
 - Fixed `_show_help()` passing tuple `pady=(0, 8)` to classic `tk.Label`, which rejects tuple screen distances; label padding is now scalar `pady=0`, with the intended bottom spacing applied by `body_label.pack(..., pady=(0, 8))`.
 - Repaired the headless test scrollbar fake with a compatible `set()` method. The regression test checks all seven heading/body pairs, scalar label padding, packed bottom spacing, footer construction, and Close behavior by invoking its callable and confirming the window is destroyed.
@@ -589,7 +589,7 @@ No executable Python script in the inspected launch/runtime set was proven dead,
 
 ---
 
-## 51. CLI exit status reflects conversion failures and cancellation (PR #84, candidate 1.0.48)
+## 51. CLI exit status reflects conversion failures and cancellation (PR #84 merged, release 1.0.48)
 
 - Fixed both non-interactive CLI completion paths (`--manifest` and `--retry-failed`) so process status reflects failed downloads, failed conversions, and cancellation rather than only download failures.
 - Exit contract: complete work returns 0; failed download or conversion returns 1; cancellation returns 130. Cancellation takes precedence when it accompanies another failure.
@@ -600,7 +600,7 @@ No executable Python script in the inspected launch/runtime set was proven dead,
 
 ---
 
-## 52. AWB output matching treats literal filename characters literally (PR #85, candidate 1.0.49)
+## 52. AWB output matching treats literal filename characters literally (PR #85 merged, release 1.0.49)
 
 - Replaced glob patterns built from the raw AWB stem with directory-entry prefix/suffix matching. Square brackets and other glob metacharacters in valid filenames are no longer interpreted as wildcard syntax.
 - Reused the same candidate-output discovery routine before conversion (skip/overwrite checks) and after conversion (subsong discovery/renaming), preventing the two paths from disagreeing.
@@ -610,7 +610,7 @@ No executable Python script in the inspected launch/runtime set was proven dead,
 
 ---
 
-## 53. Consolidated source audit reports and Help proposal (PR #80, candidate 1.0.50)
+## 53. Consolidated source audit reports and Help proposal (PR #80 merged, release 1.0.50)
 
 - Consolidates the findings-only audit reports previously submitted as PRs #80 and #81, plus the Quick Guide finding / external Help proposal from PR #82. Their original source baselines and evidence classifications remain stated inside each report.
 - Current adjudication recorded in the PR description: KSA-01 was fixed in PR #84, KSA-03 in PR #85, and H-01 in PR #83. Remaining KSA/KSB findings are audit leads, not silently treated as fixed or all dynamically reproduced. P-HELP-01 remains a separate future feature proposal.
@@ -621,7 +621,7 @@ No executable Python script in the inspected launch/runtime set was proven dead,
 
 ---
 
-## 54. Validate Master DB identifiers before opening CYSP inputs (PR #86, candidate 1.0.51)
+## 54. Validate Master DB identifiers before opening CYSP inputs (PR #86 merged, release 1.0.51)
 
 - Validate `motion_type` and `prefab_id` from the selected Master DB as non-empty ASCII decimal filename identifiers before CYSP input resolution.
 - Resolve each constructed CYSP input and require it to remain beneath the configured CYSP asset directory, rejecting symlink escapes as well as path-component attacks.
@@ -631,7 +631,7 @@ No executable Python script in the inspected launch/runtime set was proven dead,
 
 ---
 
-## 55. Aggregate Story PRINT fragments with a single join (PR #87, candidate 1.0.52)
+## 55. Aggregate Story PRINT fragments with a single join (PR #87 merged, release 1.0.52)
 
 - Replaced per-command immutable string concatenation in Story PRINT parsing with per-block fragment accumulation and one final `"".join(...)`.
 - Preserved the existing JSON shape, first speaker/name behavior, command order, and BUSTUP block boundaries.
@@ -641,7 +641,7 @@ No executable Python script in the inspected launch/runtime set was proven dead,
 
 ---
 
-## 56. TruthVersion detection honors cancellation (PR #88, candidate 1.0.53)
+## 56. TruthVersion detection honors cancellation (PR #88 merged, release 1.0.53)
 
 - Added an explicit cancellation result for TruthVersion detection instead of returning a candidate version when the event is set.
 - Replaced the blocking parallel pool.map batch with bounded future collection that checks cancellation, cancels queued probes, and waits only for currently running requests to finish within their configured request timeout.
@@ -652,7 +652,7 @@ No executable Python script in the inspected launch/runtime set was proven dead,
 
 ---
 
-## 57. Do not reuse unverifiable media caches in normal Skip mode (PR #89, candidate 1.0.54)
+## 57. Do not reuse unverifiable media caches in normal Skip mode (PR #89 merged, release 1.0.54)
 
 - When the manifest provides neither a positive expected size nor a content MD5, normal `DownloadMode.SKIP` now re-fetches an existing non-empty file instead of treating it as valid. The downloader has no integrity evidence for such a cache.
 - Preserve `DownloadMode.SKIP_ANY` as the explicit speed-first bypass; regression tests prove it still skips an unknown-size existing cache.
@@ -759,13 +759,13 @@ No executable Python script in the inspected launch/runtime set was proven dead,
 
 ---
 
-## 66. Clarify the end-to-end datamining pipeline and repository responsibilities (documentation candidate 1.0.63)
+## 66. Clarify the end-to-end datamining pipeline and repository responsibilities (PR #105 merged, release 1.0.63)
 
 - Record the user-confirmed workflow: game/CDN update → Kyouka datamining and selective raw acquisition → optional parser text/JSON or supported conversions → Misora-Editor for Story-only editing → PriconneRe-TL/BepInEx/XUnity.AutoTranslator downstream runtime and asset-swap deployment.
 - Define Kyouka as the datamining layer only. CAT/translation automation, Story editing, generic content editing/repacking, Apply/Replace, and game deployment remain outside Kyouka.
 - Make raw source retention the primary contract. Parsed text/JSON and converted files are optional derivatives and must not replace the original downloaded file.
 - Refresh AI routing, README, project brief, roadmap, implementation status, and active handoff so future agents do not confuse capabilities between the three repositories.
-- The documentation update is based on application version 1.0.62 at 9883e5dc292a50b1f81f07f274b1c19e09fe9291; the candidate docs-only release is 1.0.63.
+- PR #105 merged on 2026-12-03 as 1.0.63 at d29db0c2b0bc597c07cb82a0309eb28b06ef8f28. Its product-boundary guidance remains authoritative.
 
 
 ---
@@ -805,7 +805,7 @@ No executable Python script in the inspected launch/runtime set was proven dead,
 
 ---
 
-## 70. Restore UnityPy Story TextAsset bytes with surrogateescape (PR #113 candidate, 1.0.70)
+## 70. Restore UnityPy Story TextAsset bytes with surrogateescape (PR #113 merged, release 1.0.70)
 
 - UnityPy's generated `TextAsset.m_Script` is typed as `str`. Its `EndianBinaryReader.read_aligned_string()` returns UTF-8 decoded with `surrogateescape` (UnityPy source commit `21a3b6e90986db3ffa5e9c3a5f41f0669b9dc75f`). Kyouka 1.0.69's new Story inventory parser accepted only bytes/memoryview, while the established extraction path already round-tripped strings with `surrogateescape`.
 - Candidate 1.0.70 re-encodes Story TextAsset strings with UTF-8/`surrogateescape` before command parsing and uses the same reversible handler for raw-byte budget accounting. Bytes and memoryviews remain unchanged.
@@ -845,7 +845,7 @@ No executable Python script in the inspected launch/runtime set was proven dead,
 - This research does not establish that every current CDN manifest or every platform/TruthVersion has been scanned; it is a bounded negative result for this exact snapshot.
 
 
-## 75. Verify uploaded Story samples and harden Windows Delta lock initialization (PR #120 candidate, release 1.0.77)
+## 75. Verify uploaded Story samples and harden Windows Delta lock initialization (PR #120 merged, release 1.0.77)
 
 - The user added three original raw Story bundles to the repository root: `1001012.unity3d`, `1209003.unity3d`, and `1236001.unity3d`. Their exact size, field-2 manifest MD5, and field-3 pool token match the pinned Story manifest snapshot.
 - Extend Parser Validation Lab with a `story_command_decode` stage using the existing `deserialize_story_raw()`, reporting bounded Story TextAsset name, signed Path ID, script payload byte count, command count, Japanese-bearing command count, and parser status.
@@ -853,3 +853,20 @@ No executable Python script in the inspected launch/runtime set was proven dead,
 - Exact-head workflow [47233755642](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47233755642) passed 466 tests on Windows and Ubuntu (one skipped each).
 - The broader Windows run exposed a race in PR #117's persistent lockfile initialization: concurrent processes could collide on the write/flush of an initialization byte. Remove the write; `msvcrt.locking()` supports locking a byte range beyond EOF. Extend the multiprocessing test to assert that the new persistent lock file remains empty and both processes' state increments survive.
 - PR #120 also synchronizes the source-map/roadmap handoff and patch version homes to application 1.0.77. No CDB reader, Story editing, repacking, Apply/Replace, or downstream deployment work is added.
+
+
+## 76. Implement raw Master Data CDB acquisition — Stage A (PR #130 merged, release 1.0.86)
+
+- Add manifest-backed raw targets for `masterdata_master_*.cdb` and matching `.cdb.sig` companions without treating them as Unity AssetBundles.
+- Discover matching entries from the live asset-manifest index, preview the bounded set, and acquire original bytes using exact declared-size and field-2 content-MD5 verification. Keep field-3 pool token separate.
+- Write atomic batch provenance with platform/TruthVersion, manifest name, CDN path, pool token, expected and actual size/MD5, local SHA-256, and application version.
+- Keep .cdb/.sig opaque in Parser Lab. No CDB reader, decryptor, SQLite integration, signer, writer, rebuild, or game acceptance was added.
+- PR #130 merged as application 1.0.86 at `9a5fa695379e190c61f30d9e569a12b1e206c650`. Exact-head workflow [47319639037](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47319639037) passed on Windows and Ubuntu (490 tests, one skipped per platform).
+- Boundary: a Kyouka-run live CDN acquisition report with actual downloaded SHA-256 remains required for real-world Stage A acceptance.
+
+## 77. Restore Story 1236001 payload-to-DB-row sample comparison after history rewrite (PR #132 merged, release 1.0.87)
+
+- Restore a regression that loads the committed `1236001.unity3d` sample with UnityPy, reads `storydata_1236001`, decodes the raw Story command stream, and compares the first TITLE/SITUATION values with the frozen values from the identified `story_detail.story_id=1236001` DB row.
+- Pin the Story bundle SHA-256 and the supplied DB filename/size/SHA-256. The DB binary is not committed or opened by CI; the test is a frozen row-value oracle, not an automated SQLite↔Unity integration.
+- Preserve the limits: the supplied DB has no authenticated TruthVersion marker; the match is sample-specific and does not establish a universal DB↔CDN relation.
+- PR #132 merged on the rewritten main baseline at `7bc0df1beb77dd37e8123a9bf2f475de1eefcd8e`. Exact-head workflow [47353797556](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47353797556) passed 497 tests with one skip on both Windows and Ubuntu. Backup workflow [47353797506](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47353797506) succeeded.

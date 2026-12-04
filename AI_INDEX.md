@@ -1,82 +1,72 @@
 # AI Context Index — Kyouka Asset Explorer
 
-**Purpose:** Route an AI agent to the smallest reliable context set. Do not load every project document.
+**Purpose:** one entry point for every AI contributor. Read this file after `AGENTS.md`; then load only the context routed to the current task.
 
-## Start here
+## Startup workflow
 
-1. Read `AGENTS.md`.
-2. Read this index.
-3. Read only the document(s) needed for the current task.
-4. Check live GitHub state and inspect the current source/tests before making claims or edits.
+1. Read `AGENTS.md` and this index.
+2. Check live `main`, open PRs/issues, branch HEAD, and exact-head CI. The handoff and chat history are not authoritative.
+3. Identify the task class and open only its routed documents below.
+4. Read the relevant capability row, one technical specification, and the corresponding source/tests before making claims.
+5. For changes, work on a focused branch/PR. Update the owning document only; do not repeat long explanations across several files.
+6. Verify the exact PR head on Windows and Ubuntu. Never merge on a running or failing required check.
 
-**Technical ledger:** `LEDGER.md` is a short index. Detailed specifications are split into `docs/ledger/`. **Historical PR material is not routine context:** use `docs/history/ENGINEERING_HISTORY.md` only when a specific regression or decision requires it.
+**Do not load all documents, all ledger modules, historical audits, or raw agent reports by default.** Archived material is evidence, not active backlog.
 
 ## Task routing
 
-| Task / question | Read first | Then inspect |
-| :--- | :--- | :--- |
-| What is the end-to-end translation/datamining pipeline and each program's role? | `PROJECT_BRIEF.md` | Relevant research evidence and external project README files |
-| What does the current application actually support? | `IMPLEMENTATION_STATUS.md` | Relevant source and tests |
-| How is a module or subsystem implemented? | `LEDGER.md` | One relevant `docs/ledger/*.md` file, then source/tests |
-| What did a sample, DB, CDN, or Unity experiment establish? | `RESEARCH_NOTES.md` | Exact sample identity, data, and cited source |
-| What did the multi-agent research conclude? | `docs/research/README.md` | Read `RESEARCH_SUMMARY_2026-12-04.md`, then the detailed reconciliation or archived source reports only as needed |
-| How should Master DB CDB / Coneshell research be resumed? | `CDB_PHASE_B_STATUS.md` | `docs/research/CDB_10071800_RESEARCH_SYNTHESIS.md` and `docs/research/PARALLEL_RESEARCH_RECONCILIATION_2026-12-04.md`; Phase B stays open until all independent evidence passes |
-| What should be done next? | `ROADMAP.md` | Relevant status and research entries |
-| Why was a behavior introduced or previously fixed? | Search `docs/history/ENGINEERING_HISTORY.md` for the specific PR | Live PR diff and current implementation |
-| What did the latest source audits find? | `docs/audits/DELTA_STATE_AND_CDN_IDENTITY_AUDIT_2026-12-04.md` and `docs/audits/CDN_CONTENT_INDEX_CACHE_AUDIT_2026-12-04.md` | Recheck current source and tests before remediation |
-| How do I launch or use the app? | `README.md` | GUI Quick Guide where needed |
-| How do I diagnose one local Unity sample? | [Unity pipeline — Parser Validation Lab](docs/ledger/UNITY_PIPELINE.md#parser-validation-lab-api-and-stage-specification) | `IMPLEMENTATION_STATUS.md`, `src/parser_lab.py`, `tests/test_parser_lab.py` |
-| How should an AI session start in a client without repository instructions? | `AI_BOOTSTRAP.md` | Follow the bootstrap prompt |
-| How should interrupted work be resumed? | `ACTIVE_AUDIT_HANDOFF.md` | Recheck live main, open PRs, and CI |
-
-## Document ownership
-
-| File / directory | Owns | Does not own |
+| Task | Read first | Then inspect |
 |---|---|---|
-| `README.md` | Human quick-start and product boundaries | Engineering internals |
-| `AGENTS.md` | Rules for all AI/coding agents | Full technical reference |
-| `AI_INDEX.md` | Navigation, source authority, and ownership | Detailed implementation |
-| `CDB_PHASE_B_STATUS.md` | Root-level AI entry point for CDB/Coneshell purpose, current gate state, blockers, and evidence routes | Full protocol/research details |
-| `PROJECT_BRIEF.md` | User intent, long-term priority, scope | Feature status |
-| `IMPLEMENTATION_STATUS.md` | Capability matrix and current verification pointers | Deep API details or speculative findings |
-| `LEDGER.md` + `docs/ledger/` | Current technical specifications by subsystem | Wishlist, old bug narratives, open research questions |
-| `RESEARCH_NOTES.md` | Evidence, sample hashes, hypotheses, uncertainty | Shipping capability claims |
-| `docs/research/` | Research navigation, adjudicated synthesis, and immutable original reports | Current implementation claims or source-of-truth status |
-| `ROADMAP.md` | Proposed priorities, dependencies, and exit criteria | Technical specification |
-| `docs/history/ENGINEERING_HISTORY.md` | Fixed defects and chronological PR decisions | Active bug tracker or current status |
-| `docs/audits/` | Dated source-audit findings, evidence, reproduction paths, and remediation guidance | Application status claims or fixed-defect history |
-| `ACTIVE_AUDIT_HANDOFF.md` | Current maintainer snapshot and restart steps | Permanent technical specification |
+| Understand Kyouka's mission and downstream boundaries | `PROJECT_BRIEF.md` | Only relevant external project README if needed |
+| Check what is implemented today | `IMPLEMENTATION_STATUS.md` | The cited source and owning tests |
+| Change or inspect a subsystem | `LEDGER.md` | One matching `docs/ledger/*.md`, then exact source/tests |
+| Investigate a defect | `docs/audits/ACTIVE_FINDINGS.md` | Current source/tests; revalidate any archived audit finding |
+| Research DB/CDN/Unity sample provenance | `RESEARCH_NOTES.md` | `docs/research/RESEARCH_SUMMARY_2026-12-04.md`, then one exact source report if needed |
+| Resume CDB/Coneshell work | `CDB_PHASE_B_STATUS.md` | `docs/research/CDB_10071800_RESEARCH_SYNTHESIS.md`, then Issue #100 |
+| Decide the next project work | `ROADMAP.md` | Only the relevant active issue or research evidence |
+| Understand a historical fix/decision | Search `docs/history/ENGINEERING_HISTORY.md` | Exact PR, source diff, and regression test |
+| Use or install the application | `README.md` | In-app Quick Guide |
 
-## Authority and conflict resolution
+## Canonical document ownership
 
-1. Current source and relevant tests determine actual behavior.
-2. Live GitHub main/PR/CI state determines merge and validation status.
-3. `IMPLEMENTATION_STATUS.md` is a concise capability index; verify its pointers.
-4. `docs/ledger/` describes current technical contracts; verify source before editing.
-5. `RESEARCH_NOTES.md` and `docs/research/` may contain observations or hypotheses. Preserve their evidence labels.
-6. `ROADMAP.md` is proposed work, not a promise or implementation claim.
-7. `PROJECT_BRIEF.md` records user intent, not current program capability.
-8. Chat history and model memory are not repository sources of truth.
+| Document | Owns | Does not own |
+|---|---|---|
+| `README.md` | Human installation, quick-start, supported workflows | Engineering internals or backlog |
+| `PROJECT_BRIEF.md` | User intent, product mission, repository responsibilities | Implemented capability claims |
+| `AGENTS.md` | Engineering and contributor rules | Detailed technical contracts |
+| `AI_INDEX.md` | AI routing and startup flow | Full project explanations |
+| `AI_BOOTSTRAP.md` | Copyable first prompt for clients that do not load repository instructions | Duplicate technical documentation |
+| `IMPLEMENTATION_STATUS.md` | Current implemented/partial/not-implemented capability matrix | Historical narratives or speculative work |
+| `LEDGER.md` + `docs/ledger/` | AI/maintainer-only architecture, APIs, schemas, and behavior contracts | Wishlists, active bugs, or PR chronology |
+| `RESEARCH_NOTES.md` + `docs/research/RESEARCH_SUMMARY_2026-12-04.md` | Compact current data-source facts, evidence, uncertainty, and active research | Application capability claims |
+| `CDB_PHASE_B_STATUS.md` | Current CDB/Coneshell gate and safety boundary | General research diary |
+| `ROADMAP.md` | Ordered, approved next work and exit criteria | Unapproved idea backlog or fixed defects |
+| `docs/audits/ACTIVE_FINDINGS.md` | Revalidated open risks and disposition of prior audit findings | Historical report text |
+| `docs/audits/archive/` | Immutable audit reports from their original baselines | Current status or active work queue |
+| `docs/history/ENGINEERING_HISTORY.md` | Merged changes and fixed defects by chronology | Current capability or bug state |
+| `ACTIVE_AUDIT_HANDOFF.md` | Short current baseline and session recovery | Permanent specification |
 
-## Non-negotiable project context
+## Non-negotiable product context
 
-- Kyouka is the datamining stage in a larger translation/asset-swap pipeline. It tracks game/CDN updates, discovers new or changed resources, previews and selectively downloads them, retains raw originals, inspects/indexes data, and provides optional parser/conversion outputs.
-- Text-bearing files remain available as original raw downloads. A parser may additionally emit readable text or JSON where supported. Non-text resources may be converted using supported tools. Parsed/converted files are derivatives and never replace the raw source.
-- Misora-Editor is the separate Story-specific editor. It consumes Story data discovered by Kyouka; it is not a generic editor for all Kyouka downloads. See https://github.com/ImaterialC/Misora-Editor.
-- PriconneRe-TL is the separate downstream translator/runtime project. Its documented stack uses BepInEx and XUnity.AutoTranslator; the user's workflow uses an asset-swap plugin there to deploy prepared assets into the game. See https://github.com/ImaterialC/PriconneRe-TL.
-- CAT/translation automation, Story editing, asset-swap application, and in-game deployment are downstream responsibilities. Kyouka does not perform them. Do not add CAT, edit/repack, Apply/Replace, or game-deployment features to Kyouka as though they were part of its datamining role.
-- For the current Story path, Kyouka datamines storydata bundles; Misora handles subsequent Story editing. Do not attribute Misora's editing/repacking abilities to Kyouka.
-- Master DB text, CDN filename candidates, supporting media, and text inside local Unity bundles are distinct evidence sources. Numeric IDs and filenames create candidates, not proof of semantic ownership.
-- Do not download the full CDN implicitly; preview a bounded target set first.
-- Kyouka, Misora-Editor, and PriconneRe-TL are separate repositories with separate responsibilities. Never transfer capabilities between them.
+- **Kyouka is the original-source datamining tool.** It discovers changed/new CDN resources, lets users preview and selectively acquire exact raw bytes, inspects/indexes supported files, and provides provenance plus optional parser/conversion derivatives.
+- **Original raw files are the deliverable anchor.** Text remains raw by default; supported parsing can add readable output. Converted/parser output never replaces or destroys the downloaded source.
+- **Do not replace CDN mining with a DB-only shortcut.** Master DB rows, SQL exports, public mirrors, IDs, and filename matches are useful evidence/candidates, not proof of CDN ownership or substitutes for the original resource.
+- **Never blanket-download the CDN.** Resolve a bounded candidate set, preview exact targets, then let the user explicitly acquire it.
+- **Downstream responsibilities stay separate:** Story editing is Misora-Editor; translation/runtime and asset-swap application is PriconneRe-TL. Kyouka does not run CAT, edit/repack assets, Apply/Replace, or deploy into the game.
+- **CDB remains gated:** Beta has raw Stage A acquisition only. No CDB reader/writer/signature/repack integration; Issue #100 Phase B remains open and Phase C is not authorized.
 
 ## Evidence vocabulary
 
-- **Implemented:** present in current source, with relevant tests or validation.
-- **Partial:** some behavior exists, with a material boundary stated.
-- **Planned:** proposed work not yet implemented.
-- **Observed in supplied sample:** directly measured in a named sample; not automatically generalizable.
-- **Candidate:** plausible relation or filename match requiring further proof.
-- **Verified:** directly confirmed by current source, tests, live data, or a named reproducible experiment.
+- **Implemented:** present in current main and supported by relevant tests.
+- **Partial:** a bounded portion is implemented; state the tested scope and missing part.
+- **Not implemented:** absent from current Beta source.
+- **Observed / researcher-reported:** an exact experiment reported by an identified source; do not upgrade it to maintainer-reproduced without a separate run.
+- **Candidate:** a filename/ID/resource relationship that has not been semantically verified.
+- **Open:** a stated acceptance gate is incomplete. Do not treat a blocked network fetch as a negative result.
 
-Use the same terms in status, research, and implementation reports.
+## Archive discipline
+
+- A resolved bug is recorded in Engineering History and, where relevant, the resolved table in `docs/audits/ACTIVE_FINDINGS.md`; its original audit remains in the archive.
+- An idea is not a roadmap item until it is approved and prioritized. Deferred UI ideas and obsolete wishlists belong in dated research archive files.
+- Do not reactivate old reports, branches, or PR descriptions without comparing them to current main and tests.
+- Keep raw GPT/Mistral/Qwen reports immutable. Update the adjudicated summary when later evidence changes a conclusion.
