@@ -77,6 +77,8 @@ class ParserLabReport:
     story_payload_bytes: int = 0
     story_command_count: int = 0
     story_japanese_command_count: int = 0
+    story_command_id_counts: dict[str, int] = field(default_factory=dict)
+    story_command_id_counts_truncated: bool = False
     story_parse_failures: int = 0
     story_text_assets: list[dict[str, str | int]] = field(default_factory=list)
     stages: list[ParserLabStage] = field(default_factory=list)
@@ -290,6 +292,8 @@ def _inspect_unity_bundle(
     story_payload_bytes = 0
     story_command_count = 0
     story_japanese_command_count = 0
+    story_command_id_counts: dict[str, int] = {}
+    story_command_id_counts_truncated = False
     story_parse_failures = 0
     story_parse_errors: list[str] = []
     story_text_assets: list[dict[str, str | int]] = []
@@ -394,6 +398,14 @@ def _inspect_unity_bundle(
                             raw_commands = deserialize_story_raw(story_payload)
                             command_count = len(raw_commands)
                             story_command_count += command_count
+                            for command_id, _arguments in raw_commands:
+                                command_key = f"{command_id.value}:{command_id.name}"
+                                if command_key in story_command_id_counts:
+                                    story_command_id_counts[command_key] += 1
+                                elif len(story_command_id_counts) < 256:
+                                    story_command_id_counts[command_key] = 1
+                                else:
+                                    story_command_id_counts_truncated = True
                             story_tree = [
                                 {
                                     "command_id": command_id.name,
@@ -632,6 +644,8 @@ def _inspect_unity_bundle(
     report.story_payload_bytes = story_payload_bytes
     report.story_command_count = story_command_count
     report.story_japanese_command_count = story_japanese_command_count
+    report.story_command_id_counts = dict(sorted(story_command_id_counts.items()))
+    report.story_command_id_counts_truncated = story_command_id_counts_truncated
     report.story_parse_failures = story_parse_failures
     report.story_text_assets = story_text_assets
     if story_text_asset_count == 0:
@@ -652,6 +666,12 @@ def _inspect_unity_bundle(
                 "payload_bytes": story_payload_bytes,
                 "commands": story_command_count,
                 "japanese_commands": story_japanese_command_count,
+                "unique_command_ids": len(story_command_id_counts),
+                "unknown_commands": sum(
+                    count for key, count in story_command_id_counts.items()
+                    if ":UNKNOWN_" in key
+                ),
+                "command_id_counts_truncated": story_command_id_counts_truncated,
                 "parse_failures": story_parse_failures,
             },
             errors=story_parse_errors,
@@ -667,6 +687,12 @@ def _inspect_unity_bundle(
                 "payload_bytes": story_payload_bytes,
                 "commands": story_command_count,
                 "japanese_commands": story_japanese_command_count,
+                "unique_command_ids": len(story_command_id_counts),
+                "unknown_commands": sum(
+                    count for key, count in story_command_id_counts.items()
+                    if ":UNKNOWN_" in key
+                ),
+                "command_id_counts_truncated": story_command_id_counts_truncated,
                 "parse_failures": 0,
             },
         )
