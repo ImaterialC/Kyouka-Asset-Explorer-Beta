@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — Implementation Status
 
-**Reviewed application baseline:** 1.0.82 · main commit `c087badb5c80fa3ec92251f14d073e0a7ccc1e42` · 2026-12-04 (Asia/Jakarta). PR #125 is merged; it caps aggregate Parser Lab Story payload decoding at 64 MiB. This PR prevents later Story TextAssets from being fully read after that budget is exhausted, as application version 1.0.83.
+**Reviewed application baseline:** 1.0.83 · main commit `168f12bf824cc31f4293ffc94c8b2028f692d425` · 2026-12-04 (Asia/Jakarta). PR #126 is merged; it preflights oversized Story objects and skips later Story reads before full materialization. This PR makes the Story stage explicitly partial when an oversized TextAsset cannot be safely classified, as application version 1.0.84.
 
 **Purpose:** concise capability matrix. Verify the cited source and tests before claiming a capability.  
 **Rule:** This file is a concise status index. Verify the cited source and tests before changing or making a stronger claim.
