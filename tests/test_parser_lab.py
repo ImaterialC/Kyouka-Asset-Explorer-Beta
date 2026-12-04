@@ -317,6 +317,32 @@ class ParserLabTests(unittest.TestCase):
             payload_stage = next(s for s in report.stages if s.name == "object_payload_read")
             self.assertEqual(payload_stage.status, "partial")
 
+    def test_oversized_textasset_without_name_peek_is_skipped_conservatively(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path, payload = self._sample(Path(temp_dir))
+            text_asset = FakeUnityObject(
+                "TextAsset",
+                "unknown_name",
+                script=b"must not be read",
+                path_id=98778,
+                read_error=AssertionError("oversized TextAsset must not be read without name peek"),
+            )
+            text_asset.byte_size = 100
+            text_asset.peek_name = None
+            unitypy, _env = self._fake_unity([text_asset])
+
+            with (
+                patch("src.parser_lab._get_unitypy", return_value=unitypy),
+                patch("src.parser_lab.MAX_PARSER_LAB_STORY_PAYLOAD_BYTES", 5),
+            ):
+                report = run_parser_lab(path, expected_size=len(payload))
+
+            self.assertEqual(text_asset.read_calls, 0)
+            self.assertEqual(report.object_read_failures, 1)
+            payload_stage = next(s for s in report.stages if s.name == "object_payload_read")
+            self.assertEqual(payload_stage.status, "partial")
+            self.assertTrue(any("peek_name" in error for error in payload_stage.errors))
+
     def test_oversized_non_story_textasset_is_not_counted_against_story_budget(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             path, payload = self._sample(Path(temp_dir))
