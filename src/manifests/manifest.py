@@ -12,7 +12,7 @@ from .abstract_manifest import AbstractManifest, parse_manifest_row
 
 
 _CDB_RAW_TARGET = re.compile(
-    r"^masterdata_master_.*\\.cdb(?:\\.sig)?$",
+    r"^masterdata_master_.*\.cdb(?:\.sig)?$",
     re.IGNORECASE,
 )
 
