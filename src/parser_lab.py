@@ -12,7 +12,7 @@ from typing import Any, Literal, Mapping
 from uuid import uuid4
 
 from . import __version__
-from .asset_bundle import _get_unitypy
+from .asset_bundle import MAX_BUNDLE_JAPANESE_TEXT_BYTES, _get_unitypy
 from .story_deserializer import deserialize_story_raw
 from .unity_text import (
     decode_text_asset_payload,
@@ -24,6 +24,8 @@ from .unity_text import (
 
 StageStatus = Literal["passed", "partial", "failed", "skipped", "unsupported"]
 SUPPORTED_UNITY_SUFFIXES = {".unity3d", ".asset"}
+# Match the raw TextAsset byte ceiling used by the normal Unity inventory path.
+MAX_PARSER_LAB_STORY_PAYLOAD_BYTES = MAX_BUNDLE_JAPANESE_TEXT_BYTES
 UNSUPPORTED_KNOWN_SUFFIXES = {".cdb", ".sig"}
 SUPPORTED_OBJECT_TYPES = {
     "TextAsset",
@@ -75,6 +77,7 @@ class ParserLabReport:
     japanese_text_samples: list[dict[str, str | int]] = field(default_factory=list)
     story_text_asset_count: int = 0
     story_payload_bytes: int = 0
+    story_payload_limit_exceeded: bool = False
     story_command_count: int = 0
     story_japanese_command_count: int = 0
     story_command_id_counts: dict[str, int] = field(default_factory=dict)
@@ -290,6 +293,7 @@ def _inspect_unity_bundle(
     text_samples_before = report.japanese_text_field_count
     story_text_asset_count = 0
     story_payload_bytes = 0
+    story_payload_limit_exceeded = False
     story_command_count = 0
     story_japanese_command_count = 0
     story_command_id_counts: dict[str, int] = {}
@@ -373,6 +377,52 @@ def _inspect_unity_bundle(
                     raw_payload = _value(data, "m_Script", None)
                     if object_name.casefold().startswith("storydata_"):
                         story_text_asset_count += 1
+                        if story_payload_limit_exceeded:
+                            if len(story_text_assets) < 50:
+                                story_text_assets.append(
+                                    {
+                                        "path_id": path_id,
+                                        "object_name": object_name[:200],
+                                        "payload_bytes": -1,
+                                        "command_count": 0,
+                                        "japanese_command_count": 0,
+                                        "parser_status": "skipped_limit",
+                                    }
+                                )
+                            continue
+                        remaining_payload_budget = (
+                            MAX_PARSER_LAB_STORY_PAYLOAD_BYTES - story_payload_bytes
+                        )
+                        # Avoid materializing a potentially huge UTF-8 copy when
+                        # the Python string alone already exceeds the remaining cap.
+                        if isinstance(raw_payload, str) and len(raw_payload) > remaining_payload_budget:
+                            story_payload_limit_exceeded = True
+                            if len(story_text_assets) < 50:
+                                story_text_assets.append(
+                                    {
+                                        "path_id": path_id,
+                                        "object_name": object_name[:200],
+                                        "payload_bytes": -1,
+                                        "command_count": 0,
+                                        "japanese_command_count": 0,
+                                        "parser_status": "skipped_limit",
+                                    }
+                                )
+                            continue
+                        if isinstance(raw_payload, (bytes, bytearray, memoryview)) and len(raw_payload) > remaining_payload_budget:
+                            story_payload_limit_exceeded = True
+                            if len(story_text_assets) < 50:
+                                story_text_assets.append(
+                                    {
+                                        "path_id": path_id,
+                                        "object_name": object_name[:200],
+                                        "payload_bytes": len(raw_payload),
+                                        "command_count": 0,
+                                        "japanese_command_count": 0,
+                                        "parser_status": "skipped_limit",
+                                    }
+                                )
+                            continue
                         if isinstance(raw_payload, str):
                             # UnityPy returns TextAsset.m_Script as a string
                             # decoded with surrogateescape. Re-encoding with
@@ -390,6 +440,20 @@ def _inspect_unity_bundle(
                                 "Story TextAsset payload is not a string or bytes-like value."
                             )
                         payload_size = len(story_payload)
+                        if payload_size > remaining_payload_budget:
+                            story_payload_limit_exceeded = True
+                            if len(story_text_assets) < 50:
+                                story_text_assets.append(
+                                    {
+                                        "path_id": path_id,
+                                        "object_name": object_name[:200],
+                                        "payload_bytes": payload_size,
+                                        "command_count": 0,
+                                        "japanese_command_count": 0,
+                                        "parser_status": "skipped_limit",
+                                    }
+                                )
+                            continue
                         story_payload_bytes += payload_size
                         story_status = "parsed"
                         command_count = 0
@@ -642,6 +706,7 @@ def _inspect_unity_bundle(
 
     report.story_text_asset_count = story_text_asset_count
     report.story_payload_bytes = story_payload_bytes
+    report.story_payload_limit_exceeded = story_payload_limit_exceeded
     report.story_command_count = story_command_count
     report.story_japanese_command_count = story_japanese_command_count
     report.story_command_id_counts = dict(sorted(story_command_id_counts.items()))
@@ -655,12 +720,16 @@ def _inspect_unity_bundle(
             "skipped",
             "No TextAsset with a storydata_ name was found in this sample.",
         )
-    elif story_parse_failures:
+    elif story_parse_failures or story_payload_limit_exceeded:
         _add_stage(
             report,
             "story_command_decode",
             "partial",
-            "One or more Story TextAsset payloads were empty, malformed, or could not be decoded.",
+            (
+                "One or more Story TextAsset payloads were empty, malformed, or could not be decoded."
+                if story_parse_failures
+                else "The Story TextAsset byte budget was reached; remaining Story payloads were skipped."
+            ),
             metrics={
                 "story_text_assets": story_text_asset_count,
                 "payload_bytes": story_payload_bytes,
@@ -673,6 +742,8 @@ def _inspect_unity_bundle(
                 ),
                 "command_id_counts_truncated": story_command_id_counts_truncated,
                 "parse_failures": story_parse_failures,
+                "payload_limit_exceeded": story_payload_limit_exceeded,
+                "payload_budget_bytes": MAX_PARSER_LAB_STORY_PAYLOAD_BYTES,
             },
             errors=story_parse_errors,
         )
