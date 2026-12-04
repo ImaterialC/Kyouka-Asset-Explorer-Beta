@@ -1,3 +1,17 @@
+# 4 December 2026 — Parallel research adjudication update
+
+**This section supersedes the earlier Gate 1 / Gate 2 pending statements below.** The original 3 December synthesis remains as a historical record of the evidence available at that time.
+
+- **Gate 1 — VERIFIED:** Task C GPT, Mistral, and Qwen independently produced/reviewed synthetic certificate-to-PEM golden-vector evidence against pinned LukeFZ/LibConeshell source, with separate implementations and cryptographic verification. The synthetic vector proves the transform semantics, not a retail-only certificate. Task D additionally reports the actual Windows certificate-derived public key passing RSA verification in the real sample replay.
+- **Gate 2 — VERIFIED for Windows TruthVersion 10071800 0003.cdb:** Task D Qwen reports direct acquisition of the original Windows CDN object and execution through two implementations: the hardened Kyouka-Reference candidate (cryptography 42.0.5) and a separate clean-room port (pycryptodome 3.20.0, raw RSA, independent LZ4). Both report matching input SHA-256, cryptographic parameters, and decoded SQLite SHA-256. RSA and AES-GCM passed separately; SQLite quick_check returned ok. GPT and Mistral could not acquire the binary in their environments and therefore provide no contradictory result. The current maintainer runtime also could not independently fetch the CDN manifest; this update attributes the replay to the Task D report and does not claim a maintainer-side reproduction.
+- **Gate 3 — OPEN:** Task E did not execute a real row-multiset reconciliation. The SQL export pipeline is iOS-derived and lossy for some SQLite storage classes. A comparison against the Windows decoded database must be described as cross-platform logical reconciliation, not Windows self-consistency.
+- **Gate 4 — OPEN:** a separate independent source/security review of the exact final hardened candidate head is still required.
+- **Phase B remains OPEN; Phase C remains NOT AUTHORIZED.** Kyouka Beta still has no CDB reader.
+
+The current consolidated record is [PARALLEL_RESEARCH_RECONCILIATION_2026-12-04.md](PARALLEL_RESEARCH_RECONCILIATION_2026-12-04.md). Keep the original CDB, decoded SQLite, and game-derived tally/certificate external unless redistribution permission is established. Do not infer 0004.cdb or detached .sig support from the 0003 replay.
+
+---
+
 # CDB 10071800 — Research synthesis and red-team assessment
 
 **Audit date:** 3 December 2026  
