@@ -10,6 +10,7 @@ from unittest.mock import patch
 from src.asset_bundle import AssetBundle
 from src.asset_inventory import AssetInventory
 from src.parser_lab import run_parser_lab
+from src.story_deserializer import CommandId, deserialize_story_raw
 
 
 # Exact rows from PriconneAssetExtractor/manifest/storydata2_assetmanifest
@@ -212,6 +213,50 @@ class RealStorySampleAcceptanceTests(unittest.TestCase):
                     )
                 )
 
+
+    def test_story_1236001_title_and_situation_match_pinned_master_db_row(self) -> None:
+        """Compare this exact bundle's decoded fields with a hashed DB row.
+
+        Expected strings come from the supplied read-only database whose SHA-256
+        is 63e814c87a842bfd940687f965fc962f0a018e867113c8a410978d039f3c288e.
+        That file's embedded TruthVersion is not authenticated; this test proves
+        only the sample-specific text equality, not a universal DB/CDN mapping.
+        """
+        import UnityPy
+
+        repository_root = Path(__file__).resolve().parents[1]
+        sample = next(item for item in STORY_SAMPLES if item["local_name"] == "1236001.unity3d")
+        sample_path = repository_root / sample["local_name"]
+        self.assertEqual(sample_path.stat().st_size, sample["size"])
+        self.assertEqual(
+            hashlib.md5(sample_path.read_bytes(), usedforsecurity=False).hexdigest(),
+            sample["md5"],
+        )
+
+        environment = UnityPy.load(str(sample_path))
+        story_objects = [
+            obj for obj in environment.objects
+            if obj.type.name == "TextAsset"
+            and str(obj.peek_name() or "") == sample["object_name"]
+        ]
+        self.assertEqual(len(story_objects), 1)
+        raw_payload = story_objects[0].read().m_Script
+        if isinstance(raw_payload, str):
+            story_bytes = raw_payload.encode("utf-8", errors="surrogateescape")
+        else:
+            story_bytes = bytes(raw_payload)
+
+        commands = deserialize_story_raw(story_bytes)
+        title = next(
+            args[0] for command_id, args in commands
+            if command_id is CommandId.TITLE and args
+        )
+        situation = next(
+            args[0] for command_id, args in commands
+            if command_id is CommandId.SITUATION and args
+        )
+        self.assertEqual(title, "トモ（ハロウィン） 第1話")
+        self.assertEqual(situation, "仮装少女の人助け")
 
     def test_budget_uses_real_unitypy_peek_name_without_reading_story_payload(self) -> None:
         """Exercise UnityPy's real name-only path, not only the synthetic object double."""
