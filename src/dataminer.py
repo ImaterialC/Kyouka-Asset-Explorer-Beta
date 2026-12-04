@@ -71,7 +71,6 @@ def _metadata_manifest_kind(manifest: object) -> str:
 class DataminePreview:
     matched_manifests: list[str] = field(default_factory=list)
     bundles: list[AssetBundle] = field(default_factory=list)
-    cdb_files: list[CdbFile] = field(default_factory=list)
     sounds: list[SoundFile] = field(default_factory=list)
     movies: list[MovieFile] = field(default_factory=list)
     excluded_targets: int = 0
@@ -86,6 +85,8 @@ class DataminePreview:
     asset_inventory_indexed_bundles: int = 0
     asset_inventory_indexed_objects: int = 0
     asset_inventory_failures: int = 0
+    # Appended to preserve positional compatibility of the pre-existing fields.
+    cdb_files: list[CdbFile] = field(default_factory=list)
 
     @property
     def total_files(self) -> int:

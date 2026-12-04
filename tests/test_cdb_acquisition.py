@@ -105,6 +105,7 @@ class CdbRawAcquisitionTests(unittest.TestCase):
             with patch.object(Manifest, "get_files", return_value=[cdb, ordinary]):
                 result = resolve_preset_targets(PRESETS[0], [manifest])
 
+            self.assertEqual(PRESETS[0]["manifest_filter"], "assetmanifest")
             self.assertEqual(result.manifest_names, (manifest.name,))
             self.assertEqual(result.manifest_filter, "^(?:masterdata_assetmanifest)$")
             self.assertEqual(result.target_counts, (1,))
@@ -163,7 +164,7 @@ class CdbRawAcquisitionTests(unittest.TestCase):
                 patch.object(Manifest, "get_files", return_value=[cdb]),
             ):
                 preview = miner.preview_targets(
-                    manifest_filter="masterdata",
+                    manifest_filter=PRESETS[0]["manifest_filter"],
                     assetbundle_filter=PRESETS[0]["assetbundle_filter"],
                     cdn_path_filter="a/",
                     settings=settings,
