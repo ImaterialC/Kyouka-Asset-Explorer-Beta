@@ -24,7 +24,7 @@ The sequence below is the current execution order. The thematic research tracks 
 
 ### M1 — Data integrity: completed decisions
 
-- **KDB-01: fixed in merged PR #117 (1.0.74).** Delta state transactions are locked across processes; temporary state files are unique and atomically promoted. Windows-spawn multiprocessing and Windows/Ubuntu CI passed.
+- **KDB-01: fixed in merged PR #117 (1.0.74), with a Windows initialization-race follow-up in PR #120 (candidate 1.0.77).** Delta state transactions are locked across processes; temporary state files are unique and atomically promoted. A full-suite Windows run exposed concurrent writes to the persistent lockfile initialization byte; PR #120 removes the initialization write and relies on the documented Windows byte-range lock beyond EOF. The multiprocessing regression now asserts the lockfile stays empty. Latest PR #120 exact-head Windows/Ubuntu CI passed 466 tests on each platform (one skipped each).
 - **KDB-03: fixed in merged PR #118 (1.0.75).** Content-profile cache identity uses manifest field-2 MD5 or a local SHA-256 fallback; the local bundle is integrity-checked around inspection; a newly downloaded raw bundle is retained when classification is stale or uncertain.
 - **KDB-02: conditional.** The inspected 49-manifest / 113,428-row snapshot had no case-insensitive CDN-path collision groups. That negative scan does not justify changing the path identity rule. Wait for an actual pinned collision and analyze persisted-state migration before changing it.
 
