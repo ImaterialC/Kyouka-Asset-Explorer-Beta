@@ -37,5 +37,5 @@ Misora-Editor is the separate Story-only editor. PriconneRe-TL is the downstream
 - Preserve raw files on parser/converter failure. Keep reports bounded and inputs read-only.
 - A failed fetch is an access limitation, not proof a resource does not exist.
 - The raw Story decoder accepts a zero-argument command only when its non-positive length terminator is present; argument-bearing legacy records retain their existing tolerance for a missing trailing marker.
-- Parser Lab's Story payload budget limits aggregate bytes re-encoded and decoded by its Story command parser. After exhaustion, use UnityPy's name-only peek to avoid calling `obj.read()` for later Story TextAssets; if peeking fails, skip conservatively and report a partial payload-read stage.
+- Parser Lab's Story payload budget limits aggregate bytes re-encoded and decoded by its Story command parser. After exhaustion, use UnityPy's name-only peek to avoid calling `obj.read()` for later Story TextAssets; the object-payload-read stage is partial whenever the budget is exhausted; if peeking fails, skip conservatively and record a bounded read failure.
 - Refresh this handoff when the active baseline or next action materially changes.
