@@ -170,10 +170,12 @@ def deserialize_story_raw(bytes_: bytes) -> list[tuple[CommandId, list[str]]]:
         fs += 2
         args.append(index)
         num = i
+        terminator_seen = False
         while fs + 4 <= total_len:
             length = int(unpack(">l", bytes_[fs : fs + 4])[0])
             fs += 4
             if length <= 0:
+                terminator_seen = True
                 break
             if fs + length > total_len:
                 raise ValueError(
@@ -185,11 +187,13 @@ def deserialize_story_raw(bytes_: bytes) -> list[tuple[CommandId, list[str]]]:
             args.append(array)
             num += 4 + length
         i = num + 4
-        raw_commands.append(args)
+        # Preserve legacy argument-bearing records even if their trailing
+        # marker is absent, but require a terminator for argument-free records.
+        if len(args) > 1 or terminator_seen:
+            raw_commands.append(args)
         i += 2
     for raw_command in raw_commands:
-        if len(raw_command) > 1:
-            commands.append(deserialize_command(raw_command))
+        commands.append(deserialize_command(raw_command))
     return commands
 
 
