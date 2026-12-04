@@ -36,6 +36,19 @@ from .preset_resolver import resolve_preset_targets
 
 PRESETS: list[dict[str, str]] = [
     {
+        "label": "Master Data (CDB) — Raw CDN acquisition",
+        "manifest_filter": "masterdata",
+        "assetbundle_filter": r"^masterdata_master_.*\.cdb(?:\.sig)?$",
+        "file_filter": "",
+        "target_family": "cdb",
+        "cdn": "a/",
+        "desc": (
+            "Acquire only live-manifest Master Data CDB files and .sig companions as opaque raw bytes. "
+            "Preview is required; exact manifest size and content MD5 are verified. No Unity parsing, "
+            "decryption, or conversion is performed."
+        ),
+    },
+    {
         "label": "Story / Dialog Visual Novel (storydata -> .json)",
         "manifest_filter": "story",
         "assetbundle_filter": "storydata",

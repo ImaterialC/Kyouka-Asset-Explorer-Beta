@@ -567,6 +567,26 @@ class ParserLabTests(unittest.TestCase):
             self.assertEqual(report_data["outcome"], "unsupported")
             self.assertEqual(sample.read_bytes(), b"synthetic CDB bytes")
 
+
+    def test_cdb_and_signature_extensions_are_explicitly_unsupported_without_unitypy(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            for filename in ("masterdata_master_0003.cdb", "masterdata_master_0004.cdb.sig"):
+                sample = Path(temp_dir) / filename
+                sample.write_bytes(b"opaque synthetic master-data bytes")
+                with self.subTest(filename=filename):
+                    with patch(
+                        "src.parser_lab._get_unitypy",
+                        side_effect=AssertionError("opaque CDB targets must never dispatch to UnityPy"),
+                    ) as get_unitypy:
+                        report = run_parser_lab(sample)
+                    self.assertEqual(report.outcome, "unsupported")
+                    dispatch = next(stage for stage in report.stages if stage.name == "format_dispatch")
+                    self.assertEqual(dispatch.status, "unsupported")
+                    self.assertEqual(report.object_count, 0)
+                    self.assertFalse(any(stage.name == "unitypy_load" for stage in report.stages))
+                    get_unitypy.assert_not_called()
+                    self.assertEqual(sample.read_bytes(), b"opaque synthetic master-data bytes")
+
     def test_manifest_size_mismatch_stops_before_unitypy(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             path, payload = self._sample(Path(temp_dir))
