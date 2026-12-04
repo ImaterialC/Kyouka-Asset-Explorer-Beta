@@ -63,3 +63,4 @@ assets/Untitled-1.psd
 
 # Persistent cross-process Master DB updater lock files
 *.update.lock
+.failed_tasks.json.lock
