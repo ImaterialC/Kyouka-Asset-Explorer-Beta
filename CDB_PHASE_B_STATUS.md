@@ -1,6 +1,6 @@
 # CDB / Coneshell Phase B — Current Status
 
-**Reviewed:** 4 December 2026  
+**Reviewed:** 5 December 2026  
 **Issue:** [#100 — Coneshell V3 Phase B gate](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues/100)  
 **Detailed research entry:** [CDB 10071800 research gate brief](docs/research/CDB_10071800_RESEARCH_SYNTHESIS.md)
 
@@ -43,7 +43,7 @@ These are different platform-specific resources, not an unresolved conflict. Nev
 | Gate | Current status | What is established / what remains |
 |---|---|---|
 | 1. Certificate-to-PEM algorithm/vector | **VERIFIED at research/vector level** | Task C GPT, Mistral, and Qwen independently checked the synthetic 472-byte certificate transform / 451-byte PEM semantics against pinned source using separate implementations and cryptographic checks. This is algorithm-level synthetic evidence, not universal retail-certificate compatibility. The candidate package's own reverse-transform round-trip fixture is not an independent golden vector by itself. |
-| 2. Exact Windows 10071800 `0003.cdb` replay | **RESEARCHER-REPORTED reproduced by two implementations** | Task D Qwen reports original Windows CDN acquisition, matching input/output identities, separate RSA and AES-GCM success, and SQLite `quick_check=ok`. GPT/Mistral could not acquire the binary; the maintainer has not independently replayed the exact binary through the hardened candidate. Keep the result researcher-reported until that independent run exists. |
+| 2. Exact Windows 10071800 `0003.cdb` replay | **RESEARCHER-REPORTED (pending maintainer replay)** | Task D Qwen reports original Windows CDN acquisition, matching input/output identities, separate RSA and AES-GCM success, and SQLite `quick_check=ok`. GPT/Mistral could not acquire the binary; the maintainer has not independently replayed the exact binary through the hardened candidate. Keep the result researcher-reported until that independent run exists. |
 | 3. Full SQL reconciliation | **OPEN** | No full schema and duplicate-aware row-multiset comparison against the exact decoded Windows SQLite. The published SQL exports are iOS-derived and lose some SQLite storage-class distinctions. |
 | 4. Independent final security review | **OPEN** | An independent reviewer must audit the exact final hardened candidate head after evidence and CI are complete. |
 
@@ -51,7 +51,7 @@ These are different platform-specific resources, not an unresolved conflict. Nev
 
 ## Research-only candidate
 
-[Kyouka-Reference PR #8](https://github.com/ImaterialC/Kyouka-Reference/pull/8) is open and unmerged at `528bbf3107b657e8790e36c8f819bb2ce73e371c`. Its exact-head synthetic workflow [47189613762](https://github.com/ImaterialC/Kyouka-Reference/actions/runs/47189613762) passed Ubuntu (35 tests) and Windows (34 tests, one FIFO-only skip). The candidate includes:
+The hardened Coneshell candidate was merged by PR #8 into [Kyouka-Reference `sandbox/coneshell-v3/`](https://github.com/ImaterialC/Kyouka-Reference/tree/ceb660cb6ad6fea183a8176bcbf4f081a3a7d8f7/sandbox/coneshell-v3). Synchronized exact-head synthetic CI [47431118988](https://github.com/ImaterialC/Kyouka-Reference/actions/runs/47431118988) passed Windows and Ubuntu; it remains research-only and is not integrated into Beta. The candidate includes:
 - staged SQLite output hashing before promotion;
 - conservative workspace preflight;
 - rejection of non-regular/FIFO inputs and changed file identity;
@@ -76,3 +76,15 @@ Keep original CDB/SQLite bytes, proprietary DLLs, and game-derived tally/certifi
 3. [Current CDB research gate brief](docs/research/CDB_10071800_RESEARCH_SYNTHESIS.md).
 4. [Legacy detailed source synthesis](docs/research/archive/2026-12-04/CDB_10071800_RESEARCH_SYNTHESIS_LEGACY_2026-12-03.md) only for source-level historical evidence.
 5. [Original Task C–E reports](docs/research/archive/2026-12-04/) only when resolving a specific report-level claim.
+
+
+## Sprint 0 evidence refresh (2026-12-05)
+
+M4A live acquisition is **VERIFIED for Windows JP TruthVersion 10071800 at raw-acquisition/hash scope only**. The [2026-12-04 operator report](https://github.com/ImaterialC/Kyouka-Reference/blob/ceb660cb6ad6fea183a8176bcbf4f081a3a7d8f7/comms/2026-12-04/2026-12-04_Operator_CDB-Acquisition-Stage-A.md) records:
+- `0003.cdb` SHA-256: `6d93bf48b4c8ef28bff14045c92fc056f99f786df27d6ae3d39c80f938b2a473`
+- `0004.cdb` SHA-256: `7411135dc23b90f6a5edf45c7678360ddc6c89b354aec4978480e2db6f0bd1b0`
+- detached `0004.cdb.sig` SHA-256: `2830bebdcac6fcef426979c6b0a82d229fc4cb835cd7bca790420f9deb684e60`
+
+This proves acquisition and byte identity only, not CDB decoding, RSA/GCM acceptance, SQLite validity, `0004` semantics or game/runtime acceptance.
+
+**Gate status:** Gate 1 = **VERIFIED (synthetic vector only)**; Gate 2 = **RESEARCHER-REPORTED (pending maintainer replay)**; Gates 3 and 4 = **OPEN**; CDB Phase C = **NOT AUTHORIZED**. `0004.cdb`/detached `.sig` have acquired-byte hashes, but format and authenticity semantics remain **UNKNOWN**.
