@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -12,7 +13,7 @@ from src.bundle_content_index import BundleContentProfile
 from src.cdb_provenance import write_cdb_provenance_report
 from src.cli import PRESETS
 from src.config import ManifestType, RuntimeSettings, DownloadMode
-from src.dataminer import DataminePreview, Dataminer
+from src.dataminer import DatamineCallbacks, DataminePreview, Dataminer
 from src.gui import _preview_display_rows
 from src.files.cdb_file import CdbFile
 from src.manifests.manifest import Manifest
@@ -408,6 +409,264 @@ class CdbRawAcquisitionTests(unittest.TestCase):
 
     def test_datamine_cached_preview_acquires_cdb_end_to_end(self) -> None:
         self._run_datamine_cdb_case(use_cached_preview=True)
+
+    def test_retry_failed_reacquires_cdb_and_resolves_record(self) -> None:
+        payload = b"retried raw CDB payload"
+        expected_md5 = _md5(payload)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            failed_path = root / "failed_tasks.json"
+            record = {
+                "source": "cdn",
+                "failure_stage": "download",
+                "kind": "cdb",
+                "raw_path": "a/masterdata_master_0003.cdb",
+                "hash": "09a0933e0a0055cd",
+                "content_md5": expected_md5,
+                "manifest_name": "masterdata_assetmanifest",
+                "truth_version": 10071800,
+                "size": len(payload),
+                "name": "masterdata_master_0003.cdb",
+                "file_filter": "",
+                "literal": False,
+                "asset_content_profile": BundleContentProfile.ALL.value,
+                "error": "transient network timeout",
+            }
+            failed_path.write_text(json.dumps([record]), encoding="utf-8")
+
+            settings = RuntimeSettings(
+                output_dir=str(root),
+                download_mode=DownloadMode.SKIP_ANY.value,
+                enable_convert=True,
+                convert_text=True,
+                max_workers=1,
+            )
+            logs: list[tuple[str, str]] = []
+            callbacks = DatamineCallbacks(on_log=lambda level, msg: logs.append((level, msg)))
+            cancel_event = threading.Event()
+            observed_items: list[tuple[CdbFile, DownloadMode]] = []
+
+            def _fake_download(item, *, downloader, mode, quiet):
+                del downloader, quiet
+                observed_items.append((item, mode))
+                item.path.parent.mkdir(parents=True, exist_ok=True)
+                item.path.write_bytes(payload)
+                return "downloaded"
+
+            with (
+                patch("src.dataminer.runtime_state_path", return_value=failed_path),
+                patch("src.dataminer.RobustDownloader", _FakeDownloader),
+                patch.object(CdbFile, "download", new=_fake_download),
+            ):
+                summary = Dataminer(version=10071800, settings=settings).retry_failed(
+                    settings=settings,
+                    callbacks=callbacks,
+                    cancel_event=cancel_event,
+                )
+
+            self.assertEqual(len(observed_items), 1)
+            reconstructed, used_mode = observed_items[0]
+            self.assertIsInstance(reconstructed, CdbFile)
+            self.assertEqual(reconstructed.raw_path, "a/masterdata_master_0003.cdb")
+            self.assertEqual(reconstructed.hash, "09a0933e0a0055cd")
+            self.assertEqual(reconstructed.content_md5, expected_md5)
+            self.assertEqual(reconstructed.manifest_name, "masterdata_assetmanifest")
+            self.assertEqual(reconstructed.truth_version, 10071800)
+            self.assertEqual(reconstructed.size, len(payload))
+            self.assertEqual(used_mode, DownloadMode.SKIP)
+
+            self.assertEqual(summary.total_targets, 1)
+            self.assertEqual(summary.downloaded, 1)
+            self.assertEqual(summary.failed_downloads, 0)
+            self.assertEqual(summary.converted, 0)
+            self.assertEqual((root / "a" / "masterdata_master_0003.cdb").read_bytes(), payload)
+
+            reports = list((root / "reports" / "cdb-acquisition").glob("*.json"))
+            self.assertEqual(len(reports), 1)
+            report = json.loads(reports[0].read_text(encoding="utf-8"))
+            self.assertEqual(report["targets"][0]["integrity_status"], "verified")
+            self.assertEqual(report["targets"][0]["actual_local_md5"], expected_md5)
+            self.assertEqual(Dataminer.load_failed_records(path=failed_path), [])
+            self.assertFalse(failed_path.exists())
+
+    def test_retry_failed_skips_unreconstructable_cdb_record_without_crashing(self) -> None:
+        bundle_payload = b"valid unity bytes"
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            failed_path = root / "failed_tasks.json"
+            bad_cdb_record = {
+                "source": "cdn",
+                "failure_stage": "download",
+                "kind": "cdb",
+                "raw_path": "a/masterdata_master_0003.cdb",
+                "hash": "09a0933e0a0055cd",
+                "content_md5": "not-a-valid-md5",
+                "manifest_name": "masterdata_assetmanifest",
+                "truth_version": 10071800,
+                "size": 0,
+                "name": "masterdata_master_0003.cdb",
+                "file_filter": "",
+                "literal": False,
+                "asset_content_profile": BundleContentProfile.ALL.value,
+                "error": "corrupt legacy record",
+            }
+            valid_bundle_record = {
+                "source": "cdn",
+                "failure_stage": "download",
+                "kind": "asset_bundle",
+                "raw_path": "a/sample_bundle.unity3d",
+                "hash": "1122334455667788",
+                "content_md5": _md5(bundle_payload),
+                "manifest_name": "a_assetmanifest",
+                "truth_version": 10071800,
+                "size": len(bundle_payload),
+                "name": "sample_bundle.unity3d",
+                "file_filter": "",
+                "literal": False,
+                "asset_content_profile": BundleContentProfile.ALL.value,
+                "error": "network error",
+            }
+            failed_path.write_text(
+                json.dumps([bad_cdb_record, valid_bundle_record]),
+                encoding="utf-8",
+            )
+
+            settings = RuntimeSettings(
+                output_dir=str(root),
+                enable_convert=False,
+                max_workers=1,
+            )
+            logs: list[tuple[str, str]] = []
+            callbacks = DatamineCallbacks(on_log=lambda level, msg: logs.append((level, msg)))
+
+            def _fake_bundle_download(item, *, downloader, mode, quiet):
+                del downloader, mode, quiet
+                item.path.parent.mkdir(parents=True, exist_ok=True)
+                item.path.write_bytes(bundle_payload)
+                return "downloaded"
+
+            with (
+                patch("src.dataminer.runtime_state_path", return_value=failed_path),
+                patch("src.dataminer.RobustDownloader", _FakeDownloader),
+                patch.object(AssetBundle, "download", new=_fake_bundle_download),
+            ):
+                summary = Dataminer(version=10071800, settings=settings).retry_failed(
+                    settings=settings,
+                    callbacks=callbacks,
+                )
+
+            self.assertEqual(summary.total_targets, 1)
+            self.assertEqual(summary.downloaded, 1)
+            self.assertEqual(summary.failed_downloads, 0)
+            self.assertTrue(
+                any(
+                    level == "warn" and "Skipping unretryable CDB record" in msg
+                    for level, msg in logs
+                )
+            )
+            remaining = Dataminer.load_failed_records(path=failed_path)
+            self.assertEqual(len(remaining), 1)
+            self.assertEqual(remaining[0]["kind"], "cdb")
+            self.assertEqual(remaining[0]["raw_path"], "a/masterdata_master_0003.cdb")
+
+    def test_retry_failed_cdb_never_dispatches_unitypy_or_conversion(self) -> None:
+        import UnityPy
+
+        payload = b"opaque raw CDB payload"
+        expected_md5 = _md5(payload)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            failed_path = root / "failed_tasks.json"
+            download_record = {
+                "source": "cdn",
+                "failure_stage": "download",
+                "kind": "cdb",
+                "raw_path": "a/masterdata_master_0003.cdb",
+                "hash": "09a0933e0a0055cd",
+                "content_md5": expected_md5,
+                "manifest_name": "masterdata_assetmanifest",
+                "truth_version": 10071800,
+                "size": len(payload),
+                "name": "masterdata_master_0003.cdb",
+                "file_filter": "",
+                "literal": False,
+                "asset_content_profile": BundleContentProfile.TEXT_AND_STORY.value,
+                "error": "network timeout",
+            }
+            conversion_record = {
+                "source": "cdn",
+                "failure_stage": "conversion",
+                "kind": "cdb",
+                "raw_path": "a/masterdata_master_0004.cdb.sig",
+                "hash": "30abb23d2457dca9",
+                "content_md5": _md5(b"sig"),
+                "manifest_name": "masterdata_assetmanifest",
+                "truth_version": 10071800,
+                "size": 3,
+                "name": "masterdata_master_0004.cdb.sig",
+                "file_filter": "",
+                "literal": False,
+                "asset_content_profile": BundleContentProfile.TEXT_AND_STORY.value,
+                "error": "unexpected conversion record",
+            }
+            failed_path.write_text(
+                json.dumps([download_record, conversion_record]),
+                encoding="utf-8",
+            )
+
+            settings = RuntimeSettings(
+                output_dir=str(root),
+                download_mode=DownloadMode.SKIP_ANY.value,
+                enable_convert=True,
+                convert_images=True,
+                convert_text=True,
+                convert_storydata=True,
+                asset_content_profile=BundleContentProfile.TEXT_AND_STORY.value,
+                max_workers=1,
+            )
+            logs: list[tuple[str, str]] = []
+            callbacks = DatamineCallbacks(on_log=lambda level, msg: logs.append((level, msg)))
+
+            def _fake_download(item, *, downloader, mode, quiet):
+                del downloader, mode, quiet
+                item.path.parent.mkdir(parents=True, exist_ok=True)
+                item.path.write_bytes(payload)
+                return "downloaded"
+
+            with (
+                patch("src.dataminer.runtime_state_path", return_value=failed_path),
+                patch("src.dataminer.RobustDownloader", _FakeDownloader),
+                patch("src.dataminer.HAS_UNITYPY", False),
+                patch.object(
+                    UnityPy,
+                    "load",
+                    side_effect=AssertionError("UnityPy.load must never be called for CDB"),
+                ),
+                patch.object(
+                    AssetBundle,
+                    "extract_matching",
+                    side_effect=AssertionError("AssetBundle conversion must not run for CDB"),
+                ),
+                patch.object(CdbFile, "download", new=_fake_download),
+            ):
+                summary = Dataminer(version=10071800, settings=settings).retry_failed(
+                    settings=settings,
+                    callbacks=callbacks,
+                )
+
+            self.assertEqual(summary.total_targets, 1)
+            self.assertEqual(summary.downloaded, 1)
+            self.assertEqual(summary.converted, 0)
+            self.assertEqual(summary.failed_converts, 0)
+            self.assertTrue(
+                any(
+                    level == "warn" and "Unsupported CDN conversion kind 'cdb'" in msg
+                    for level, msg in logs
+                )
+            )
+            remaining = Dataminer.load_failed_records(path=failed_path)
+            self.assertEqual(len(remaining), 1)
+            self.assertEqual(remaining[0]["failure_stage"], "conversion")
 
 
 if __name__ == "__main__":
