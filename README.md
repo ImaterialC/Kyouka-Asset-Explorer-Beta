@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer
 
-**Version 1.0.88** · A desktop and command-line toolkit for discovering, downloading, inspecting, and extracting Princess Connect! Re:Dive assets.
+**Version 1.0.89** · A desktop and command-line toolkit for discovering, downloading, inspecting, and extracting Princess Connect! Re:Dive assets.
 
 Kyouka brings CDN manifests, Master DB metadata, and local Unity AssetBundle inspection into one workflow. It helps you find the files behind game content and examine them locally.
 
@@ -76,3 +76,6 @@ Kyouka is currently a discovery, datamining, download, inspection, indexing, and
 Source code is distributed under the MIT License; see [LICENSE](LICENSE). Game files, third-party artwork, and external tools may have separate ownership and licensing terms.
 
 For development and AI-agent documentation, start with [AGENTS.md](AGENTS.md) and [AI_INDEX.md](AI_INDEX.md). The technical ledger is an AI/maintainer reference, split by subsystem; it should not be read in full for ordinary use.
+
+
+**Story acceptance fixtures are external:** set `KYOUKA_STORY_SAMPLE_DIR` to a local sample directory, or keep `Kyouka-Reference/sample/` as a sibling repository. Beta does not commit raw game `.unity3d` fixture binaries; acceptance tests inspect external bytes read-only and verify digests before and after parsing.
