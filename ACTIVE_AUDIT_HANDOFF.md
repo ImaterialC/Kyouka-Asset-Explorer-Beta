@@ -4,7 +4,7 @@
 **Repository:** https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta  
 **Verified main:** application **1.0.82**, merge commit `c087badb5c80fa3ec92251f14d073e0a7ccc1e42`  
 **Merged immediately before this handoff:** PR #125 — cap Parser Lab Story payload decoding at 64 MiB.  
-**Current candidate:** after the 64 MiB budget is reached, identify later Story TextAssets with UnityPy `peek_name()` and skip their full reads; proposed version **1.0.83**.
+**Current candidate:** preflight oversized Story TextAssets against the remaining 64 MiB budget using UnityPy `peek_name()` and serialized object size, then skip later Story payloads after the cap without full reads; proposed version **1.0.83**.
 
 ## Current GitHub state
 
@@ -23,7 +23,7 @@ Misora-Editor is the separate Story-only editor. PriconneRe-TL is the downstream
 
 ## Active priorities
 
-1. **Story parser coverage and bounded inspection:** preserve unknown numeric IDs and valid zero-argument commands; report per-ID counts; cap aggregate Parser Lab Story payload decoding at 64 MiB; after the cap, skip later Story payloads before full reads using UnityPy `peek_name()`. Three committed manifest-pinned Story samples have real UnityPy Parser Lab and SQLite inventory acceptance tests. Broader command-family and TruthVersion coverage remains incomplete.
+1. **Story parser coverage and bounded inspection:** preserve unknown numeric IDs and valid zero-argument commands; report per-ID counts; cap aggregate Parser Lab Story payload decoding at 64 MiB; preflight oversized objects and skip later Story payloads before full reads using UnityPy `peek_name()`. Three committed manifest-pinned Story samples have real UnityPy Parser Lab and SQLite inventory acceptance tests. Broader command-family and TruthVersion coverage remains incomplete.
 2. **Issue #96 — source-aware DB → CDN map:** preserve the distinctions between Master DB text, direct CDN content, supporting media, filename candidate, and unresolved. A read-only lookup found `story_detail.story_id=1236001` in the supplied 52,756,480-byte database (SHA-256 `63e814c8…f3c288e`), with `requirement_id=123601`, title `トモ（ハロウィン） 第1話`, and subtitle `仮装少女の人助け`. The DB reports `user_version=0` and `application_id=0`, so its TruthVersion is not authenticated; the decoded bundle title/subtitle comparison remains a separate evidence step. Preserve DB table/key/field, platform/TruthVersion, manifest/path, pool token, expected size, manifest MD5, local hashes, and Unity object/field/Path ID.
 3. **Issue #100 — CDB research gate:** Phase B Gate 3 (full SQL reconciliation) and Gate 4 (independent security review) remain open. Phase C is not authorized. No CDB reader integration or dependency in Kyouka Beta.
 4. **Downstream provenance handoff:** stable source records and exact raw-resource handoff; no automatic writes into downstream repositories.
