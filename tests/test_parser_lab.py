@@ -137,7 +137,11 @@ class ParserLabTests(unittest.TestCase):
                     "story_command_decode",
                 ],
             )
-            self.assertTrue(all(stage.status == "passed" for stage in report.stages))
+            self.assertTrue(
+                all(stage.status == "passed" for stage in report.stages[:-1])
+            )
+            self.assertEqual(report.stages[-1].name, "story_command_decode")
+            self.assertEqual(report.stages[-1].status, "skipped")
 
     def test_story_textasset_reports_payload_bytes_commands_and_path_id(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

@@ -172,6 +172,7 @@ class RealStorySampleAcceptanceTests(unittest.TestCase):
                     exact_rows = [
                         row for row in inventory_rows
                         if row["raw_path"] == sample["raw_path"]
+                        and row["object_name"] == sample["object_name"]
                         and row["manifest_content_md5"] == sample["md5"]
                     ]
                     self.assertEqual(len(exact_rows), 1)
