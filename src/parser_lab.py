@@ -145,6 +145,40 @@ def _finalize(report: ParserLabReport) -> ParserLabReport:
     return report
 
 
+def _bounded_story_payload(
+    raw_payload: Any,
+    max_bytes: int,
+) -> tuple[bytearray | bytes | None, int]:
+    """Restore Story bytes without allocating an unbounded UTF-8 copy.
+
+    For UnityPy strings, encode in bounded chunks and stop as soon as the
+    remaining aggregate byte budget would be exceeded. A size of -1 means the
+    full encoded size was intentionally not materialized.
+    """
+    if isinstance(raw_payload, str):
+        encoded = bytearray()
+        for offset in range(0, len(raw_payload), 64 * 1024):
+            chunk = raw_payload[offset : offset + 64 * 1024].encode(
+                "utf-8",
+                errors="surrogateescape",
+            )
+            if len(encoded) + len(chunk) > max_bytes:
+                return None, -1
+            encoded.extend(chunk)
+        return encoded, len(encoded)
+    if isinstance(raw_payload, memoryview):
+        payload_size = raw_payload.nbytes
+        if payload_size > max_bytes:
+            return None, payload_size
+        return raw_payload.tobytes(), payload_size
+    if isinstance(raw_payload, (bytes, bytearray)):
+        payload_size = len(raw_payload)
+        if payload_size > max_bytes:
+            return None, payload_size
+        return bytes(raw_payload), payload_size
+    raise TypeError("Story TextAsset payload is not a string or bytes-like value.")
+
+
 def _hash_file(path: Path) -> tuple[int, str, str]:
     md5 = hashlib.md5(usedforsecurity=False)
     sha256 = hashlib.sha256()
@@ -393,60 +427,11 @@ def _inspect_unity_bundle(
                         remaining_payload_budget = (
                             MAX_PARSER_LAB_STORY_PAYLOAD_BYTES - story_payload_bytes
                         )
-                        # Avoid materializing a potentially huge UTF-8 copy when
-                        # the Python string alone already exceeds the remaining cap.
-                        if isinstance(raw_payload, str) and len(raw_payload) > remaining_payload_budget:
-                            story_payload_limit_exceeded = True
-                            if len(story_text_assets) < 50:
-                                story_text_assets.append(
-                                    {
-                                        "path_id": path_id,
-                                        "object_name": object_name[:200],
-                                        "payload_bytes": -1,
-                                        "command_count": 0,
-                                        "japanese_command_count": 0,
-                                        "parser_status": "skipped_limit",
-                                    }
-                                )
-                            continue
-                        if isinstance(raw_payload, (bytes, bytearray, memoryview)) and (
-                            raw_payload.nbytes if isinstance(raw_payload, memoryview) else len(raw_payload)
-                        ) > remaining_payload_budget:
-                            story_payload_limit_exceeded = True
-                            if len(story_text_assets) < 50:
-                                story_text_assets.append(
-                                    {
-                                        "path_id": path_id,
-                                        "object_name": object_name[:200],
-                                        "payload_bytes": (
-                                            raw_payload.nbytes
-                                            if isinstance(raw_payload, memoryview)
-                                            else len(raw_payload)
-                                        ),
-                                        "command_count": 0,
-                                        "japanese_command_count": 0,
-                                        "parser_status": "skipped_limit",
-                                    }
-                                )
-                            continue
-                        if isinstance(raw_payload, str):
-                            # UnityPy returns TextAsset.m_Script as a string
-                            # decoded with surrogateescape. Re-encoding with
-                            # the same handler restores every original byte.
-                            story_payload = raw_payload.encode(
-                                "utf-8",
-                                errors="surrogateescape",
-                            )
-                        elif isinstance(raw_payload, memoryview):
-                            story_payload = raw_payload.tobytes()
-                        elif isinstance(raw_payload, (bytes, bytearray)):
-                            story_payload = bytes(raw_payload)
-                        else:
-                            raise TypeError(
-                                "Story TextAsset payload is not a string or bytes-like value."
-                            )
-                        payload_size = len(story_payload)
-                        if payload_size > remaining_payload_budget:
+                        story_payload, payload_size = _bounded_story_payload(
+                            raw_payload,
+                            remaining_payload_budget,
+                        )
+                        if story_payload is None:
                             story_payload_limit_exceeded = True
                             if len(story_text_assets) < 50:
                                 story_text_assets.append(
