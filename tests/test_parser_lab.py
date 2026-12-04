@@ -261,7 +261,8 @@ class ParserLabTests(unittest.TestCase):
             self.assertTrue(report.story_payload_limit_exceeded)
             self.assertEqual(report.story_payload_bytes, 0)
             self.assertEqual(report.story_text_assets[0]["parser_status"], "skipped_limit")
-            self.assertEqual(report.story_text_assets[0]["payload_bytes"], 6)
+            # Full encoded size is deliberately not materialized after the cap.
+            self.assertEqual(report.story_text_assets[0]["payload_bytes"], -1)
 
     def test_story_payload_byte_budget_uses_memoryview_nbytes(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
