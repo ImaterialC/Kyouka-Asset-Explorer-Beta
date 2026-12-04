@@ -189,6 +189,14 @@ class MetadataAssetLinkTests(unittest.TestCase):
         plan = build_metadata_search_plan(result)
         self.assertEqual(plan.query, '100101')
         self.assertIn('vo_room_100101', plan.explanation)
+        self.assertIn('chirp text itself is already stored in master.db', plan.explanation)
+        self.assertIn('supporting audio, not the text source', plan.explanation)
+        voice_query = next(
+            item for item in plan.typed_queries
+            if item.role == "guildhouse_voice_filename"
+        )
+        self.assertEqual(voice_query.manifest_kinds, ("sound",))
+        self.assertIn("not the DB chirp text", voice_query.evidence)
 
     def test_character_story_search_includes_requirement_and_linked_character_assets(self) -> None:
         result = SimpleNamespace(
