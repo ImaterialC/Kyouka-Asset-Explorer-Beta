@@ -30,12 +30,24 @@ The sequence below is the current execution order. The thematic research tracks 
 
 ### M2 — Exact Story sample acceptance
 
-The three previously supplied raw samples are:
-- `1001012(1).unity3d` — MD5 `12feafa5793939ebd679dc9d85968964`, SHA-256 `c7b14c38892f811398e4a249661cff827322ff499db819c67a2c55adc031dd3a`.
-- `1209003.unity3d` — MD5 `f6513c0822d16f6c9768f24bf8d64edb`, SHA-256 `fe121177c8bda3f92df9fdec6e07d9c06a325b556c907ee257c65742805589ef`.
-- `storydata_5222005.unity3d` — MD5 `285341cf0691e190527225975a54f44a`, SHA-256 `bd0bea28e191de3d98c8d85d56d0c3e017c2028e8b1a7300fa6e36c86b605569`.
+**Status: integrated acceptance complete for the three raw files currently committed in the repository.** This closes the previous “re-attach exact sample files” blocker for this specific set. It does not establish universal Story format or all-TruthVersion support.
 
-The exact files were not found in the current conversation uploads or Library search. Reattach them before running integrated acceptance. Verify bytes against these hashes; do not use the separately named `1001012.unity3d` file with a different MD5. Do not add the raw files to Git. Preserve the known provenance boundary: the first two match exact rows in the pinned Story manifest snapshot; the 5222005 sample has no matching row in that snapshot and remains unresolved for CDN provenance.
+The current acceptance files are:
+
+| Repository file | Original CDN path | Size | Manifest MD5 | Pool token | Story payload | Commands / Japanese-bearing commands |
+| :--- | :--- | ---: | --- | --- | ---: | ---: |
+| `1001012.unity3d` | `a/storydata_1001012.unity3d` | 21,354 | `12feafa5793939ebd679dc9d85968964` | `189ed01f9f9a9035` | 72,464 bytes | 2,156 / 506 |
+| `1209003.unity3d` | `a/storydata_1209003.unity3d` | 24,482 | `f6513c0822d16f6c9768f24bf8d64edb` | `391d0622e8e226ba` | 78,034 bytes | 2,243 / 686 |
+| `1236001.unity3d` | `a/storydata_1236001.unity3d` | 19,623 | `4eae5c720b427b775882fadfd55a3b59` | `ac567b92b639e3c4` | 56,198 bytes | 1,688 / 455 |
+
+- All manifest sizes, field-2 MD5s, and field-3 pool tokens match the raw files in the current `PriconneAssetExtractor` Story manifest snapshot pinned at `122eda14a3901d7f911c2c408dd71df7ac2d64f`.
+- The integrated Parser Validation Lab and `AssetBundle.inspect_bundle_details()` both parsed each internal `storydata_<id>` TextAsset. A temporary SQLite `AssetInventory` indexed all four Unity objects in each sample and returned matching manifest/local hash provenance, Path ID, parser status, and Japanese text counts.
+- UnityPy was 1.25.4. Each bundle exposed one SerializedFile, four Unity objects, and one target Story TextAsset. The first file's Path ID is negative; Unity Path IDs are signed 64-bit integers, so nonzero negative IDs are valid and preserved.
+- Raw bytes remained unchanged before/after inspection. Exact-head CI [47233313231](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47233313231) passed 466 tests on Windows and 466 on Ubuntu (one skipped each).
+- The older Library sample `storydata_5222005.unity3d` is a separate fourth historical sample, not a substitute for repository file `1236001.unity3d`. Its known DB text relationship remains sample-specific and its pinned CDN provenance remains unresolved.
+
+**Remaining scope:** extend evidence across more Story IDs, command variants (including voice/choice/insert/TAG layouts), and more than one TruthVersion. Do not call this a general Story parser acceptance for all game content, and do not add Story editing/export to Kyouka.
+
 
 ### M3 — Source-map order and evidence rules
 
