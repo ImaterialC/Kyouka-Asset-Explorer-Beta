@@ -290,6 +290,57 @@ class ParserLabTests(unittest.TestCase):
             self.assertEqual(report.story_text_assets[0]["payload_bytes"], 6)
             self.assertEqual(report.story_text_assets[0]["parser_status"], "skipped_limit")
 
+    def test_single_oversized_story_object_is_skipped_before_unitypy_read(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path, payload = self._sample(Path(temp_dir))
+            story_asset = FakeUnityObject(
+                "TextAsset",
+                "storydata_too_large_to_read",
+                script=b"not materialized",
+                path_id=98776,
+                read_error=AssertionError("oversized Story TextAsset must not be read"),
+            )
+            story_asset.byte_size = 10
+            unitypy, _env = self._fake_unity([story_asset])
+
+            with (
+                patch("src.parser_lab._get_unitypy", return_value=unitypy),
+                patch("src.parser_lab.MAX_PARSER_LAB_STORY_PAYLOAD_BYTES", 5),
+            ):
+                report = run_parser_lab(path, expected_size=len(payload))
+
+            self.assertEqual(story_asset.read_calls, 0)
+            self.assertTrue(report.story_payload_limit_exceeded)
+            self.assertEqual(report.story_text_asset_count, 1)
+            self.assertEqual(report.story_payload_bytes, 0)
+            self.assertEqual(report.story_text_assets[0]["parser_status"], "skipped_limit")
+            payload_stage = next(s for s in report.stages if s.name == "object_payload_read")
+            self.assertEqual(payload_stage.status, "partial")
+
+    def test_oversized_non_story_textasset_is_not_counted_against_story_budget(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path, payload = self._sample(Path(temp_dir))
+            text_asset = FakeUnityObject(
+                "TextAsset",
+                "ordinary_localization_text",
+                script="small non-Story text",
+                path_id=98777,
+            )
+            text_asset.byte_size = 100
+            unitypy, _env = self._fake_unity([text_asset])
+
+            with (
+                patch("src.parser_lab._get_unitypy", return_value=unitypy),
+                patch("src.parser_lab.MAX_PARSER_LAB_STORY_PAYLOAD_BYTES", 5),
+            ):
+                report = run_parser_lab(path, expected_size=len(payload))
+
+            self.assertEqual(text_asset.read_calls, 1)
+            self.assertFalse(report.story_payload_limit_exceeded)
+            self.assertEqual(report.story_text_asset_count, 0)
+            payload_stage = next(s for s in report.stages if s.name == "object_payload_read")
+            self.assertEqual(payload_stage.status, "passed")
+
     def test_story_payload_byte_budget_applies_across_assets(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             path, payload = self._sample(Path(temp_dir))
