@@ -382,7 +382,10 @@ def _inspect_unity_bundle(
                 # Count image objects without decoding large texture payloads.
                 continue
 
-            if object_type == "TextAsset" and story_payload_limit_exceeded:
+            if object_type == "TextAsset" and (
+                story_payload_limit_exceeded
+                or story_payload_bytes >= MAX_PARSER_LAB_STORY_PAYLOAD_BYTES
+            ):
                 # Once the aggregate Story budget is exhausted, identify later
                 # Story TextAssets by name only. UnityPy's peek_name() reads the
                 # name field without materializing the complete m_Script value.
@@ -406,6 +409,7 @@ def _inspect_unity_bundle(
                     continue
 
                 if object_name.casefold().startswith("storydata_"):
+                    story_payload_limit_exceeded = True
                     story_text_asset_count += 1
                     if len(story_text_assets) < 50:
                         story_text_assets.append(
