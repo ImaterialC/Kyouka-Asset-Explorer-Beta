@@ -428,6 +428,47 @@ def _inspect_unity_bundle(
                         )
                     continue
 
+            if object_type == "TextAsset" and not story_payload_limit_exceeded:
+                # A single oversized Story TextAsset would otherwise be fully
+                # materialized by UnityPy before the byte budget can inspect m_Script.
+                # Use the serialized object size as a conservative upper bound and
+                # peek its name before reading only when that upper bound exceeds
+                # the remaining Story budget.
+                remaining_payload_budget = (
+                    MAX_PARSER_LAB_STORY_PAYLOAD_BYTES - story_payload_bytes
+                )
+                try:
+                    serialized_object_size = int(_value(obj, "byte_size", 0) or 0)
+                except (TypeError, ValueError, OverflowError):
+                    serialized_object_size = 0
+                if serialized_object_size > remaining_payload_budget:
+                    peek_name = getattr(obj, "peek_name", None)
+                    if callable(peek_name):
+                        try:
+                            peeked_name = str(peek_name() or "")
+                        except Exception as exc:
+                            read_failure_count += 1
+                            if len(read_errors) < 50:
+                                read_errors.append(
+                                    f"path_id={path_id} type=TextAsset preflight name peek: {_bounded_error(exc)}"
+                                )
+                            continue
+                        if peeked_name.casefold().startswith("storydata_"):
+                            story_payload_limit_exceeded = True
+                            story_text_asset_count += 1
+                            if len(story_text_assets) < 50:
+                                story_text_assets.append(
+                                    {
+                                        "path_id": path_id,
+                                        "object_name": peeked_name[:200],
+                                        "payload_bytes": -1,
+                                        "command_count": 0,
+                                        "japanese_command_count": 0,
+                                        "parser_status": "skipped_limit",
+                                    }
+                                )
+                            continue
+
             try:
                 if object_type in {"MonoBehaviour", "ScriptableObject"}:
                     data = obj.read(check_read=False)
