@@ -2,12 +2,12 @@
 
 **Last source verification:** 2026-12-04 (Asia/Jakarta)  
 **Repository:** https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta  
-**Verified code baseline:** application **1.0.76**, commit `eec4103506d1eb38b22f844449c2f0ff37017156`  
+**Verified code baseline:** application **1.0.76**, commit `9e6b07dddcd58527043f98237669414ac8de100a`  
 **Proposed PR #120:** narrow Guildhouse source-role explanation fix plus roadmap/status sync; patch release to application version **1.0.77**. CDN acquisition, parser, inventory, and raw-file behavior remain at the 1.0.76 baseline. Re-check exact-head CI and live main before merge.
 
 ## Current repository state
 
-- Default branch: `main`; verified code baseline: `eec4103506d1eb38b22f844449c2f0ff37017156`.
+- Default branch: `main`; verified code baseline: `9e6b07dddcd58527043f98237669414ac8de100a` (application 1.0.76). User-uploaded Story raw samples were added to this main snapshot.
 - PR #119 is merged. It records KDB-02's bounded manifest scan and updates the 1.0.76 documentation/version homes; it contains no application-code change.
 - No other open pull requests were present on main immediately before PR #120 was created.
 - Main quality workflow [47219395870](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47219395870) passed on the verified main commit.
@@ -42,7 +42,7 @@ Known boundaries:
 - Story `story_id` candidates are scoped to `storydata2_assetmanifest`; acquired bytes and internal TextAsset evidence are still required.
 - No direct CDN text source for Monster descriptions is established. Do not invent one from similar numeric IDs.
 
-Three real Story samples were decoded in an independent read-only UnityFS/SerializedFile experiment and compared with selected Master DB records. Two samples have exact pinned manifest size/MD5/pool-token provenance; the 5222005 sample has no matching row in that pinned snapshot. These results are not an integrated Kyouka/UnityPy acceptance run. The raw sample files were not present in the current conversation uploads or Library search, so the next integrated Parser Validation Lab run is blocked until the user reattaches the exact files. Do not substitute synthetic fixtures or a different same-named file.
+Three raw Story files are now committed at the repository root by the user's upload: `1001012.unity3d`, `1209003.unity3d`, and `1236001.unity3d`. PR #120 adds real-file acceptance coverage for these exact files. Integrated Parser Validation Lab + UnityPy 1.25.4 + AssetInventory acceptance passed on Windows and Ubuntu in workflow [47233313231](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47233313231): 466 tests passed per platform, one skipped each. All three bundles matched pinned Story-manifest size/field-2 MD5/pool token, exposed one SerializedFile/four Unity objects/one target TextAsset, produced parsed Story command streams and indexed SQLite metadata, and retained identical raw SHA-256 before and after inspection. The exact Path IDs and payload/command counts are in `RESEARCH_NOTES.md` Section 13. The earlier Library `storydata_5222005.unity3d` remains a distinct historical sample and is not the repository's third file. Do not overgeneralize beyond these three inputs or assume 1236001 has a DB semantic match. PR #120 also hardens the Windows Delta lock initialization race found by this full suite.
 
 ### Issue #100 — Coneshell V3/CDB Phase B gate
 
