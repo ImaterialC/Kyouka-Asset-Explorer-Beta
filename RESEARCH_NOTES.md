@@ -538,3 +538,15 @@ Task C's independent synthetic certificate-to-PEM vectors satisfy the certificat
 Gate 3 remains OPEN because no full schema/row-multiset comparison was run against the exact decoded Windows SQLite output. Task E established that the pinned SQL exports are iOS-derived and that the exporter can lose SQLite storage-class distinctions (NULL/empty string, REAL/INTEGER, numeric-looking TEXT, embedded quotes, BLOB handling). A future comparison must preserve and report these differences rather than silently normalize them. Gate 4, a separate independent security review of the exact final candidate head, also remains OPEN.
 
 **Phase B remains OPEN; Phase C remains NOT AUTHORIZED.** Kyouka Beta still has no CDB reader. The CDB and decoded SQLite, proprietary DLLs, and game-derived tally/certificate material remain external unless redistribution permission is established.
+
+
+## 15. Follow-up — exact Master DB row lookup for Story 1236001 (2026-12-04)
+
+A fresh read-only lookup was performed against the Library copy `PriconneMasterDatabase_10071800.db` while refreshing the current maintainer handoff.
+
+- Database file size: **52,756,480 bytes**; SHA-256: `63e814c87a842bfd940687f965fc962f0a018e867113c8a410978d039f3c288e`.
+- Opened read-only. `PRAGMA quick_check` returned `ok`; `user_version=0` and `application_id=0`. The filename is a supplied label, not an authenticated TruthVersion marker.
+- `story_detail` contains exactly one row with `story_id=1236001`: `requirement_id=123601`, `story_group_id=1236`, title `トモ（ハロウィン） 第1話`, and subtitle `仮装少女の人助け`.
+- The separate Library bundle `1236001.unity3d` is 19,623 bytes, MD5 `4eae5c720b427b775882fadfd55a3b59`, SHA-256 `25904609e52a037e1306dc36154223b9466950827c4f9cbaa1853b19fe1ae05c`. The committed repository sample has the same recorded byte identity and its integrated Parser Lab/Unity inventory acceptance is covered by CI.
+
+**Evidence boundary:** this confirms the row exists in the supplied database and records the candidate title/subtitle for comparison. It does not authenticate the database's TruthVersion, nor does the numeric ID/filename alone prove that the extracted Story TITLE/SITUATION payload matches this row. Keep the semantic DB↔payload comparison open until the actual decoded strings are compared against these fields using a pinned database provenance.
