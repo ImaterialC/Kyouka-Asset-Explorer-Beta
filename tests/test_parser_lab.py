@@ -147,10 +147,15 @@ class ParserLabTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             path, payload = self._sample(Path(temp_dir))
             encoded_argument = base64.b64encode("ヒヨリ 第12話".encode("utf-8"))
+            unknown_argument = base64.b64encode(b"future-command")
             story_payload = (
                 struct.pack(">H", 0)
                 + struct.pack(">i", len(encoded_argument))
                 + encoded_argument
+                + struct.pack(">i", 0)
+                + struct.pack(">H", 111)
+                + struct.pack(">i", len(unknown_argument))
+                + unknown_argument
                 + struct.pack(">i", 0)
             )
             unity_string = story_payload.decode("utf-8", errors="surrogateescape")
@@ -171,8 +176,13 @@ class ParserLabTests(unittest.TestCase):
 
             self.assertEqual(report.story_text_asset_count, 1)
             self.assertEqual(report.story_payload_bytes, len(story_payload))
-            self.assertEqual(report.story_command_count, 1)
+            self.assertEqual(report.story_command_count, 2)
             self.assertEqual(report.story_japanese_command_count, 1)
+            self.assertEqual(
+                report.story_command_id_counts,
+                {"0:TITLE": 1, "111:UNKNOWN_111": 1},
+            )
+            self.assertFalse(report.story_command_id_counts_truncated)
             self.assertEqual(report.story_parse_failures, 0)
             self.assertEqual(
                 report.story_text_assets,
@@ -193,6 +203,8 @@ class ParserLabTests(unittest.TestCase):
                 stage for stage in report.stages if stage.name == "story_command_decode"
             )
             self.assertEqual(story_stage.status, "passed")
+            self.assertEqual(story_stage.metrics["unique_command_ids"], 2)
+            self.assertEqual(story_stage.metrics["unknown_commands"], 1)
 
     def test_cli_validation_does_not_load_or_write_application_settings(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
