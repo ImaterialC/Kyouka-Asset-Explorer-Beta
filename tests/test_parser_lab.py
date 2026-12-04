@@ -153,6 +153,8 @@ class ParserLabTests(unittest.TestCase):
                 + struct.pack(">i", len(encoded_argument))
                 + encoded_argument
                 + struct.pack(">i", 0)
+                + struct.pack(">H", 58)
+                + struct.pack(">i", 0)
                 + struct.pack(">H", 111)
                 + struct.pack(">i", len(unknown_argument))
                 + unknown_argument
@@ -176,11 +178,11 @@ class ParserLabTests(unittest.TestCase):
 
             self.assertEqual(report.story_text_asset_count, 1)
             self.assertEqual(report.story_payload_bytes, len(story_payload))
-            self.assertEqual(report.story_command_count, 2)
+            self.assertEqual(report.story_command_count, 3)
             self.assertEqual(report.story_japanese_command_count, 1)
             self.assertEqual(
                 report.story_command_id_counts,
-                {"0:TITLE": 1, "111:UNKNOWN_111": 1},
+                {"0:TITLE": 1, "58:AUTO_END": 1, "111:UNKNOWN_111": 1},
             )
             self.assertFalse(report.story_command_id_counts_truncated)
             self.assertEqual(report.story_parse_failures, 0)
