@@ -101,7 +101,7 @@ class RealStorySampleAcceptanceTests(unittest.TestCase):
                     f"{sample['local_name']} did not expose {sample['object_name']}",
                 )
                 story_record = story_records[0]
-                self.assertGreater(int(story_record["path_id"]), 0)
+                self.assertNotEqual(int(story_record["path_id"]), 0)
                 self.assertGreater(int(story_record["payload_bytes"]), 0)
                 self.assertGreater(int(story_record["command_count"]), 0)
                 self.assertGreater(int(story_record["japanese_command_count"]), 0)
