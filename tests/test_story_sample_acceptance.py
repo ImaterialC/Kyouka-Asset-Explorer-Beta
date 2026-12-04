@@ -12,7 +12,7 @@ from src.parser_lab import run_parser_lab
 
 
 # Exact rows from PriconneAssetExtractor/manifest/storydata2_assetmanifest
-# at commit 122eda14a3901d7f911c2c408dd71df7ac2d64f.
+# at commit 122eda14a390d1f7b911c2c408dd71df7ac2d64f.
 # The DB TruthVersion is intentionally not asserted by this sample-only test.
 STORY_SAMPLES = (
     {
