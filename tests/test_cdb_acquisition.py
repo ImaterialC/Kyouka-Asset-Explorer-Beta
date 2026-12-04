@@ -12,7 +12,8 @@ from src.bundle_content_index import BundleContentProfile
 from src.cdb_provenance import write_cdb_provenance_report
 from src.cli import PRESETS
 from src.config import ManifestType, RuntimeSettings, DownloadMode
-from src.dataminer import Dataminer
+from src.dataminer import DataminePreview, Dataminer
+from src.gui import _preview_display_rows
 from src.files.cdb_file import CdbFile
 from src.manifests.manifest import Manifest
 from src.preset_resolver import PresetResolutionError, resolve_preset_targets
@@ -112,6 +113,16 @@ class CdbRawAcquisitionTests(unittest.TestCase):
             with patch.object(Manifest, "get_files", return_value=[ordinary]):
                 with self.assertRaises(PresetResolutionError):
                     resolve_preset_targets(PRESETS[0], [manifest])
+
+    def test_preview_gui_lists_opaque_cdb_targets(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            item = self._cdb(Path(temp_dir))
+            preview = DataminePreview(cdb_files=[item])
+            rows = _preview_display_rows(preview)
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0][0], "Master Data (CDB/.sig)")
+            self.assertEqual(rows[0][1], item.name)
+            self.assertEqual(rows[0][2], str(item.path))
 
     def test_cdb_output_path_uses_manifest_path_containment(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
