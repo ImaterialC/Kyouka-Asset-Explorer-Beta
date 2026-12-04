@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — Implementation Status
 
-**Reviewed main baseline:** 1.0.86 · main commit `bd42ab7f835f3706afad03e1d1cb996b337f8e13` · 4 December 2026. PR #130 merged the raw Master Data CDB acquisition Stage A as 1.0.86. This PR adds a sample-specific Story 1236001 payload comparison against pinned values from a hashed Master DB row, as application version 1.0.87.
+**Reviewed base-main:** 1.0.87 · commit `6b0a3382c2a3843eca52ec599170aa93d3e96475` · 4 December 2026. PR #130 (Stage A raw CDB acquisition) and PR #129 (Story 1236001 pinned row-value comparison) are merged. This metadata synchronization promotes the application and ledger to 1.0.88.
 
 **Purpose:** concise capability matrix. Verify the cited source and tests before claiming a capability.  
 **Rule:** This file is a concise status index. Verify the cited source and tests before changing or making a stronger claim.
