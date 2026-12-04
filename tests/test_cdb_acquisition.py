@@ -9,7 +9,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 from src import __version__
-
 from src.asset_bundle import AssetBundle
 from src.bundle_content_index import BundleContentProfile
 from src.cdb_provenance import write_cdb_provenance_report
