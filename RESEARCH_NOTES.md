@@ -432,7 +432,7 @@ The publicly accessible `ImaterialC/PriconneAssetExtractor` repository snapshot 
 
 A second Library file named `1001012.unity3d` is 21,471 bytes with MD5 `a08c107eb1da2d1ca0a81e746be774e0`; it is not the manifest-listed 21,354-byte file. The `(1)` filename is a local duplicate suffix, not the original CDN name. This demonstrates why evidence must be keyed by the raw file's hashes/size and original manifest path, never by a local display filename alone.
 
-The pinned manifest snapshot did not contain a row for `storydata_5222005.unity3d`. Its Master DB/content relationship is observed, but exact CDN row/pool-token provenance is unresolved for that sample. Do not infer a missing row means the asset is invalid or was never distributed; it only means the pinned snapshot does not establish its manifest provenance.
+The pinned manifest snapshot used for this earlier comparison did not contain a row for `storydata_5222005.unity3d`. A later, separately researched live Windows 10071800 manifest was found to contain the row (MD5 `285341cf0691e190527225975a54f44a`, pool token `5606bb502729706d`, size 17,169 bytes); see Section 14. Thus the earlier snapshot alone did not establish provenance, while the later live-manifest evidence resolves the Windows 10071800 byte identity. Do not conflate the two snapshots or infer that an absent row in one snapshot means the asset is invalid or was never distributed.
 
 ### UnityPy string-bridge defect and 1.0.70 candidate
 
