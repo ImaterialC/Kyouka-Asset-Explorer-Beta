@@ -448,10 +448,38 @@ Pinned UnityPy source references:
 - [EndianBinaryReader](https://github.com/K0lb3/UnityPy/blob/21a3b6e90986db3ffa5e9c3a5f41f0669b9dc75f/UnityPy/streams/EndianBinaryReader.py)
 - [TypeTree string reader](https://github.com/K0lb3/UnityPy/blob/21a3b6e90986db3ffa5e9c3a5f41f0669b9dc75f/UnityPy/helpers/TypeTreeHelper.py)
 
+### Integrated acceptance of the three repository-committed Story samples (PR #120, 2026-12-04)
+
+The user subsequently uploaded three raw Unity bundles to the Kyouka Beta repository root. These are the exact files exercised by the new `tests/test_story_sample_acceptance.py`; this integrated acceptance set is distinct from the earlier Library sample set above.
+
+The pinned reference is `ImaterialC/PriconneAssetExtractor/manifest/storydata2_assetmanifest` at commit `122eda14a3901d7f911c2c408dd71df7ac2d64f`. For all three current repository files, the manifest row matches expected byte size, field-2 content MD5, and field-3 pool token. The three identifiers remain separate values.
+
+| Repository file | Original CDN raw path | Size | Manifest MD5 | CDN pool token | Local SHA-256 | TextAsset / Path ID | Raw Story payload | Commands / Japanese-bearing commands |
+| :--- | :--- | ---: | --- | --- | --- | --- | ---: | ---: |
+| `1001012.unity3d` | `a/storydata_1001012.unity3d` | 21,354 | `12feafa5793939ebd679dc9d85968964` | `189ed01f9f9a9035` | `c7b14c38892f811398e4a249661cff827322ff499db819c67a2c55adc031dd3a` | `storydata_1001012` / `-8566578965417721430` | 72,464 bytes | 2,156 / 506 |
+| `1209003.unity3d` | `a/storydata_1209003.unity3d` | 24,482 | `f6513c0822d16f6c9768f24bf8d64edb` | `391d0622e8e226ba` | `fe121177c8bda3f92df9fdec6e07d9c06a325b556c907ee257c65742805589ef` | `storydata_1209003` / `7287338629068157305` | 78,034 bytes | 2,243 / 686 |
+| `1236001.unity3d` | `a/storydata_1236001.unity3d` | 19,623 | `4eae5c720b427b775882fadfd55a3b59` | `ac567b92b639e3c4` | `25904609e52a037e1306dc36154223b9466950827c4f9cbaa1853b19fe1ae05c` | `storydata_1236001` / `8595844536093626020` | 56,198 bytes | 1,688 / 455 |
+
+**Exact integrated results:**
+
+- UnityPy version: **1.25.4** on both CI platforms.
+- Each bundle exposed one SerializedFile, four Unity objects, and one TextAsset. The target Story TextAsset was found by its internal `storydata_<id>` object name; Path IDs are preserved as signed 64-bit values (the negative Path ID in the first sample is valid).
+- The application's Parser Validation Lab passed byte-size/MD5 verification, UnityPy load, SerializedFile/object enumeration, and the new `story_command_decode` stage for all three files. All three Story payloads returned `parser_status=parsed`; every current sample had Japanese-bearing commands.
+- `AssetBundle.inspect_bundle_details()` independently returned the existing `story_deserializer_raw_v1` parse status as `parsed`. Each full four-object set was indexed into a temporary SQLite `AssetInventory`; exact raw path, manifest MD5, local SHA-256, Path ID, parser status, and Japanese text count were then read back.
+- The test recomputed each raw file's SHA-256 after Parser Lab and inventory inspection. All three hashes were identical to the pre-inspection hashes; raw bundle bytes were not modified.
+- Exact-head workflow [47233313231](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47233313231) passed **466 tests on Windows and 466 on Ubuntu**, with one skipped on each platform. This is CI execution of the repository acceptance test on both OSes; it is not a claim that every Story command family or every TruthVersion is supported.
+
+**Do not conflate the different sample sets:**
+
+- The repository's `1001012.unity3d` is byte-identical by size/MD5/SHA-256 to the earlier Library file `1001012(1).unity3d`. The separate Library file named `1001012.unity3d` with MD5 `a08c107eb1da2d1ca0a81e746be774e0` is a different file.
+- The earlier Library sample `storydata_5222005.unity3d` remains a separate historical sample and is **not** the third repository acceptance file. The current third repository file is `1236001.unity3d`.
+- This PR validates exact manifest provenance and parsing for all three repository files. The earlier Master DB cross-check remains explicitly sample-specific: do not claim a semantic DB row match for `1236001` until its exact DB relation has been separately checked.
+- Existing earlier independent parsing results for `5222005` are retained above; the absence of its row from the pinned manifest snapshot still leaves that sample's CDN provenance unresolved.
+
 ### Remaining acceptance work
 
-1. Run Kyouka's integrated inspection/Parser Validation Lab with its pinned UnityPy dependency against the exact three raw inputs in a normal UnityPy-enabled environment.
-2. Confirm per-object names, paths, Path IDs, script byte counts, and hashes are surfaced by the application itself and match this independent experiment.
-3. Compare more Story IDs and more than one TruthVersion; cover voice, choices, inserts, TAG grouping, and less common command layouts before making broad support claims.
-4. Preserve sample-level evidence only. Do not commit supplied game assets or claim a general Story editor/export feature. Story editing remains in Misora-Editor.
+1. The three current repository files have passed integrated Parser Lab, UnityPy 1.25.4 inspection, Story command parsing, and SQLite inventory acceptance on Windows and Ubuntu in PR #120. Do not repeat this acceptance as if it were still blocked; use the recorded file hashes and outputs above as the baseline.
+2. Extend sample coverage to more Story IDs and more than one TruthVersion. Include voice, choices, inserts, TAG grouping, and less common command layouts before making broad support claims.
+3. Perform bounded Master DB cross-checks for newly added sample IDs when the matching database/TruthVersion evidence is available. The current PR #120 acceptance intentionally does not claim a semantic DB match for 1236001.
+4. Preserve sample-level evidence only. Do not add new raw game files to Git unless explicitly requested; do not claim a general Story editor/export feature. Story editing remains in Misora-Editor.
 

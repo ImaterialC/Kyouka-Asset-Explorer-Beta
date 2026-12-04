@@ -39,10 +39,10 @@ def _state_transaction_lock(path: Path) -> Iterator[None]:
             if os.name == "nt":
                 import msvcrt
 
-                lock_file.seek(0, os.SEEK_END)
-                if lock_file.tell() == 0:
-                    lock_file.write(b"\0")
-                    lock_file.flush()
+                # msvcrt.locking can lock a byte range beyond EOF. Do not
+                # write an initialization byte here: competing processes may
+                # open the persistent lock file at the same time, and Windows
+                # can deny the later flush because of the other open handle.
                 lock_file.seek(0)
                 while True:
                     try:
