@@ -8,6 +8,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from src import __version__
+
 from src.asset_bundle import AssetBundle
 from src.bundle_content_index import BundleContentProfile
 from src.cdb_provenance import write_cdb_provenance_report
@@ -233,7 +235,7 @@ class CdbRawAcquisitionTests(unittest.TestCase):
             target = report["targets"][0]
             self.assertEqual(report["truth_version"], 10071800)
             self.assertEqual(report["platform"], "JP")
-            self.assertEqual(report["application_version"], "1.0.87")
+            self.assertEqual(report["application_version"], __version__)
             self.assertEqual(target["raw_cdn_path"], "a/masterdata_master_0003.cdb")
             self.assertEqual(target["pool_token"], "09a0933e0a0055cd")
             self.assertEqual(target["expected_size"], len(payload))
