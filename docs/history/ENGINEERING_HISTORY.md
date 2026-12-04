@@ -853,3 +853,18 @@ No executable Python script in the inspected launch/runtime set was proven dead,
 - Exact-head workflow [47233755642](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47233755642) passed 466 tests on Windows and Ubuntu (one skipped each).
 - The broader Windows run exposed a race in PR #117's persistent lockfile initialization: concurrent processes could collide on the write/flush of an initialization byte. Remove the write; `msvcrt.locking()` supports locking a byte range beyond EOF. Extend the multiprocessing test to assert that the new persistent lock file remains empty and both processes' state increments survive.
 - PR #120 also synchronizes the source-map/roadmap handoff and patch version homes to application 1.0.77. No CDB reader, Story editing, repacking, Apply/Replace, or downstream deployment work is added.
+
+## 76. Restore Story 1236001 DB-row-value acceptance after history rewrite (PR #132, release 1.0.87)
+
+- Restore the sample-specific regression comparing decoded `storydata_1236001` TITLE/SITUATION values with the frozen values from the hashed `story_detail.story_id=1236001` database row.
+- Pin the exact Story bundle SHA-256 and source DB filename/size/SHA-256. The database binary is not stored in the repository and CI does not open or query it; the test is a row-value oracle, not an automated SQLite↔Unity integration.
+- PR #132 was merged directly onto the rewritten main baseline. Exact-head push workflow [47353797556](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47353797556) passed Windows and Ubuntu: 497 tests, one skip on each platform. Backup workflow [47353797506](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47353797506) succeeded.
+- This closes only the named sample comparison. It does not authenticate the DB TruthVersion or prove a universal DB↔CDN relationship. No CDB reader or production parser behavior was added.
+
+## 77. Guard the Project Lead's exact history-purge scope and synchronize post-purge status (PR #133 candidate, release 1.0.88)
+
+- The Project Lead confirmed a history rewrite targeting exactly seven paths under `sample/`; all seven paths were independently checked and are absent from the verified main tree.
+- Add exact path-scoped `.gitignore` entries for those same seven local files. Do not ignore the entire sample directory or broaden the exclusion to unrelated files.
+- Refresh the implementation matrix, roadmap, and maintainer handoff to record PR #132, the 1.0.87 main baseline, the merged Stage A CDB acquisition status, and the remaining live-CDN acceptance boundary.
+- Change the CDB acquisition regression to compare its report version with `src.__version__`, avoiding a stale hard-coded value at the next patch bump.
+- This repository change prevents accidental future commits; it does not clear cached GitHub commit views, hidden PR refs, forks, or third-party clones. Follow GitHub's separate history-purge/support process if complete server-side object removal is required.
