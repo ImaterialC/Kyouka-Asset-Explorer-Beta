@@ -206,6 +206,32 @@ class ParserLabTests(unittest.TestCase):
             self.assertEqual(story_stage.metrics["unique_command_ids"], 2)
             self.assertEqual(story_stage.metrics["unknown_commands"], 1)
 
+    def test_story_command_id_telemetry_is_bounded(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path, payload = self._sample(Path(temp_dir))
+            encoded_argument = base64.b64encode(b"x")
+            story_payload = b"".join(
+                struct.pack(">H", command_id)
+                + struct.pack(">i", len(encoded_argument))
+                + encoded_argument
+                + struct.pack(">i", 0)
+                for command_id in range(2000, 2257)
+            )
+            story_asset = FakeUnityObject(
+                "TextAsset",
+                "storydata_1001012",
+                script=story_payload.decode("utf-8", errors="surrogateescape"),
+                path_id=98766,
+            )
+            unitypy, _env = self._fake_unity([story_asset])
+
+            with patch("src.parser_lab._get_unitypy", return_value=unitypy):
+                report = run_parser_lab(path, expected_size=len(payload))
+
+            self.assertEqual(len(report.story_command_id_counts), 256)
+            self.assertTrue(report.story_command_id_counts_truncated)
+            self.assertEqual(sum(report.story_command_id_counts.values()), 256)
+
     def test_cli_validation_does_not_load_or_write_application_settings(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             sample = Path(temp_dir) / "masterdata.cdb"
