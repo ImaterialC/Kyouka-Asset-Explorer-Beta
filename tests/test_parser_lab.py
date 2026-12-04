@@ -353,12 +353,15 @@ class ParserLabTests(unittest.TestCase):
             self.assertEqual(report.story_payload_bytes, 6)
             self.assertEqual(report.story_command_count, 1)
             self.assertEqual(first.read_calls, 1)
-            self.assertEqual(second.read_calls, 1)
+            # The first payload exactly exhausted the budget, so neither the
+            # second nor third Story TextAsset may be fully read.
+            self.assertEqual(second.read_calls, 0)
             self.assertEqual(third.read_calls, 0)
             self.assertEqual(
                 [item["parser_status"] for item in report.story_text_assets],
                 ["parsed", "skipped_limit", "skipped_limit"],
             )
+            self.assertEqual(report.story_text_assets[1]["payload_bytes"], -1)
             self.assertEqual(report.story_text_assets[2]["payload_bytes"], -1)
             payload_stage = next(
                 item for item in report.stages if item.name == "object_payload_read"
