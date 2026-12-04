@@ -22,7 +22,7 @@ Misora-Editor is the separate Story-only editor. PriconneRe-TL is the downstream
 
 ## Active priorities
 
-1. **Story parser coverage:** retain unknown numeric command IDs, report per-ID counts, and preserve valid zero-argument commands. Parser Lab now needs a bounded aggregate Story payload budget and real-sample UnityPy acceptance. Three current repository samples do not establish universal compatibility.
+1. **Story parser coverage:** retain unknown numeric command IDs, report per-ID counts, preserve valid zero-argument commands, and enforce the 64 MiB Parser Lab Story payload budget. Three raw samples were recovered from the Library and their recorded byte hashes were verified; integrated UnityPy Parser Lab acceptance remains pending because UnityPy is not installed in the local runtime. Three current samples do not establish universal compatibility.
 2. **Issue #96 — source-aware DB → CDN map:** preserve the distinctions between Master DB text, direct CDN content, supporting media, filename candidate, and unresolved. A numeric/filename match is not semantic proof. Preserve DB table/key/field, platform/TruthVersion, manifest/path, pool token, expected size, manifest MD5, local hashes, and Unity object/field/Path ID.
 3. **Issue #100 — CDB research gate:** Phase B Gate 3 (full SQL reconciliation) and Gate 4 (independent security review) remain open. Phase C is not authorized. No CDB reader integration or dependency in Kyouka Beta.
 4. **Downstream provenance handoff:** stable source records and exact raw-resource handoff; no automatic writes into downstream repositories.
