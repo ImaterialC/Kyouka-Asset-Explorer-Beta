@@ -360,6 +360,10 @@ class ParserLabTests(unittest.TestCase):
                 ["parsed", "skipped_limit", "skipped_limit"],
             )
             self.assertEqual(report.story_text_assets[2]["payload_bytes"], -1)
+            payload_stage = next(
+                item for item in report.stages if item.name == "object_payload_read"
+            )
+            self.assertEqual(payload_stage.status, "partial")
 
     def test_story_command_id_telemetry_is_bounded(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
