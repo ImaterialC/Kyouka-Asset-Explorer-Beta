@@ -722,7 +722,11 @@ class DeltaQueueTests(unittest.TestCase):
                 )
                 saved = json.loads(state_path.read_text(encoding="utf-8"))
                 self.assertEqual(saved["test_counter"], iterations * len(processes))
-                self.assertTrue(state_path.with_name(state_path.name + ".lock").is_file())
+                lock_path = state_path.with_name(state_path.name + ".lock")
+                self.assertTrue(lock_path.is_file())
+                # Windows msvcrt locks byte zero beyond EOF; the persistent
+                # coordination file must not require concurrent initialization writes.
+                self.assertEqual(lock_path.stat().st_size, 0)
                 self.assertEqual(list(root.glob(f".{state_path.name}.*.tmp")), [])
             finally:
                 start_event.set()

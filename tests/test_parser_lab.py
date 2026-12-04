@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import base64
 import hashlib
+import struct
 import io
 import json
 import tempfile
@@ -132,9 +134,65 @@ class ParserLabTests(unittest.TestCase):
                     "object_enumeration",
                     "object_payload_read",
                     "text_decode_extraction",
+                    "story_command_decode",
                 ],
             )
-            self.assertTrue(all(stage.status == "passed" for stage in report.stages))
+            self.assertTrue(
+                all(stage.status == "passed" for stage in report.stages[:-1])
+            )
+            self.assertEqual(report.stages[-1].name, "story_command_decode")
+            self.assertEqual(report.stages[-1].status, "skipped")
+
+    def test_story_textasset_reports_payload_bytes_commands_and_path_id(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path, payload = self._sample(Path(temp_dir))
+            encoded_argument = base64.b64encode("ヒヨリ 第12話".encode("utf-8"))
+            story_payload = (
+                struct.pack(">H", 0)
+                + struct.pack(">i", len(encoded_argument))
+                + encoded_argument
+                + struct.pack(">i", 0)
+            )
+            unity_string = story_payload.decode("utf-8", errors="surrogateescape")
+            story_asset = FakeUnityObject(
+                "TextAsset",
+                "storydata_1001012",
+                script=unity_string,
+                path_id=98765,
+            )
+            unitypy, _env = self._fake_unity([story_asset])
+
+            with patch("src.parser_lab._get_unitypy", return_value=unitypy):
+                report = run_parser_lab(
+                    path,
+                    expected_size=len(payload),
+                    expected_md5=_md5(payload),
+                )
+
+            self.assertEqual(report.story_text_asset_count, 1)
+            self.assertEqual(report.story_payload_bytes, len(story_payload))
+            self.assertEqual(report.story_command_count, 1)
+            self.assertEqual(report.story_japanese_command_count, 1)
+            self.assertEqual(report.story_parse_failures, 0)
+            self.assertEqual(
+                report.story_text_assets,
+                [
+                    {
+                        "path_id": 98765,
+                        "object_name": "storydata_1001012",
+                        "payload_bytes": len(story_payload),
+                        "command_count": 1,
+                        "japanese_command_count": 1,
+                        "parser_status": "parsed",
+                    }
+                ],
+            )
+            self.assertEqual(report.japanese_text_field_count, 1)
+            self.assertEqual(report.japanese_text_samples[0]["source_text"], "ヒヨリ 第12話")
+            story_stage = next(
+                stage for stage in report.stages if stage.name == "story_command_decode"
+            )
+            self.assertEqual(story_stage.status, "passed")
 
     def test_cli_validation_does_not_load_or_write_application_settings(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
