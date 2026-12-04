@@ -430,6 +430,224 @@ class MetadataAssetLinkTests(unittest.TestCase):
         self.assertEqual(plan.query, '9080155')
         self.assertEqual(plan.typed_queries[0].manifest_names, ('storydata2_assetmanifest',))
 
+    def test_movie_row_emits_scoped_subtitle_supporting_video_and_story_queries(self) -> None:
+        plan = build_metadata_search_plan(
+            SimpleNamespace(
+                table_name="movie",
+                values={"movie_id": 210800901, "story_id": 2108009},
+            )
+        )
+        self.assertEqual(
+            plan.search_queries,
+            ("storydata_movie_210800901", "210800901", "storydata_2108009"),
+        )
+        by_role = {item.role: item for item in plan.typed_queries}
+        self.assertEqual(
+            set(by_role),
+            {"movie_subtitle_filename", "supporting_movie_filename", "story_id"},
+        )
+
+        subtitle = by_role["movie_subtitle_filename"]
+        self.assertEqual(subtitle.value, "storydata_movie_210800901")
+        self.assertEqual(subtitle.manifest_kinds, ("asset_bundle",))
+        self.assertEqual(subtitle.manifest_names, ("storydata2_assetmanifest",))
+        self.assertIn("Elements.SubtitleData", subtitle.evidence)
+
+        video = by_role["supporting_movie_filename"]
+        self.assertEqual(video.value, "210800901")
+        self.assertEqual(video.manifest_kinds, ("movie",))
+        self.assertEqual(video.manifest_names, ("movie2manifest",))
+        self.assertIn("not text or subtitle source", video.evidence)
+
+        story = by_role["story_id"]
+        self.assertEqual(story.value, "storydata_2108009")
+        self.assertEqual(story.manifest_kinds, ("asset_bundle",))
+        self.assertEqual(story.manifest_names, ("storydata2_assetmanifest",))
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            story_manifest = Manifest(
+                [
+                    AssetBundle(
+                        "storydata_movie_210800901.unity3d",
+                        3005,
+                        root / "a/storydata/assetbundle/storydata_movie_210800901.unity3d",
+                        "subtitle-pool",
+                        raw_path="a/storydata_movie_210800901.unity3d",
+                    ),
+                    AssetBundle(
+                        "storydata_2108009.unity3d",
+                        4096,
+                        root / "a/storydata/assetbundle/storydata_2108009.unity3d",
+                        "story-pool",
+                        raw_path="a/storydata_2108009.unity3d",
+                    ),
+                ],
+                root,
+            )
+            story_manifest.name = "storydata2_assetmanifest"
+            unrelated_bundle_manifest = Manifest(
+                [
+                    AssetBundle(
+                        "storydata_movie_210800901.unity3d",
+                        3005,
+                        root / "a/unit/assetbundle/storydata_movie_210800901.unity3d",
+                        "unrelated-subtitle-pool",
+                        raw_path="a/unit/storydata_movie_210800901.unity3d",
+                    ),
+                    AssetBundle(
+                        "storydata_2108009.unity3d",
+                        4096,
+                        root / "a/unit/assetbundle/storydata_2108009.unity3d",
+                        "unrelated-story-pool",
+                        raw_path="a/unit/storydata_2108009.unity3d",
+                    ),
+                ],
+                root,
+            )
+            unrelated_bundle_manifest.name = "unit2_assetmanifest"
+            movie_manifest = MovieManifest(
+                [
+                    MovieFile(
+                        "movie_210800901.usm",
+                        8192,
+                        root / "m/movie/usm/movie_210800901.usm",
+                        "movie-pool",
+                        raw_path="m/movie_210800901.usm",
+                    )
+                ],
+                root,
+            )
+            unrelated_movie_manifest = MovieManifest(
+                [
+                    MovieFile(
+                        "movie_210800901.usm",
+                        8192,
+                        root / "m/other/usm/movie_210800901.usm",
+                        "other-movie-pool",
+                        raw_path="m/other_210800901.usm",
+                    )
+                ],
+                root,
+            )
+            unrelated_movie_manifest.name = "other_moviemanifest"
+            sound_manifest = SoundManifest(
+                [SoundFile("vo_210800901.awb", 1024, root / "v/vo_210800901.awb", "sound-pool")],
+                root,
+            )
+
+            miner = Dataminer.__new__(Dataminer)
+            with (
+                patch.object(
+                    Dataminer,
+                    "get_manifests",
+                    return_value=[
+                        unrelated_bundle_manifest,
+                        story_manifest,
+                        unrelated_movie_manifest,
+                        movie_manifest,
+                        sound_manifest,
+                    ],
+                ),
+                patch("src.dataminer.RobustDownloader") as downloader_cls,
+            ):
+                matches = miner.find_cdn_asset_queries(
+                    plan.typed_queries,
+                    limit=20,
+                    settings=RuntimeSettings(output_dir=str(root)),
+                )
+
+            downloader_cls.return_value.close.assert_called_once()
+            self.assertEqual(
+                {(item.manifest_name, item.asset_name, item.match_roles) for item in matches},
+                {
+                    ("storydata2_assetmanifest", "storydata_movie_210800901.unity3d", ("movie_subtitle_filename",)),
+                    ("movie2manifest", "movie_210800901.usm", ("supporting_movie_filename",)),
+                    ("storydata2_assetmanifest", "storydata_2108009.unity3d", ("story_id",)),
+                },
+            )
+
+    def test_movie_row_without_positive_story_id_omits_story_query(self) -> None:
+        plan = build_metadata_search_plan(
+            SimpleNamespace(
+                table_name="movie",
+                values={"movie_id": 210800901, "story_id": 0},
+            )
+        )
+        self.assertEqual(
+            [(item.value, item.role, item.manifest_names) for item in plan.typed_queries],
+            [
+                ("storydata_movie_210800901", "movie_subtitle_filename", ("storydata2_assetmanifest",)),
+                ("210800901", "supporting_movie_filename", ("movie2manifest",)),
+            ],
+        )
+
+    def test_non_story_tables_with_explicit_story_columns_emit_scoped_storydata_candidates(self) -> None:
+        cases = (
+            ("event_top_adv", {"id": 1, "story_id": 5004408}, "storydata_5004408"),
+            (
+                "empress_sfc_special_adv",
+                {"id": 1, "princess_select_story_id": 9500017},
+                "storydata_9500017",
+            ),
+            ("tower_schedule", {"id": 25, "opening_story_id": 7025000}, "storydata_7025000"),
+            ("space_top_data", {"id": 3, "story_id": 4007003}, "storydata_4007003"),
+            ("still", {"story_id": 4007003}, "storydata_4007003"),
+        )
+        for table_name, values, expected_story_query in cases:
+            with self.subTest(table=table_name):
+                plan = build_metadata_search_plan(
+                    SimpleNamespace(table_name=table_name, values=values)
+                )
+                story_queries = [
+                    item for item in plan.typed_queries if item.role == "story_id"
+                ]
+                self.assertEqual(len(story_queries), 1)
+                self.assertEqual(story_queries[0].value, expected_story_query)
+                self.assertEqual(story_queries[0].manifest_kinds, ("asset_bundle",))
+                self.assertEqual(
+                    story_queries[0].manifest_names,
+                    ("storydata2_assetmanifest",),
+                )
+
+    def test_still_and_space_top_data_preserve_visual_queries_alongside_story_id(self) -> None:
+        still_plan = build_metadata_search_plan(
+            SimpleNamespace(
+                table_name="still",
+                values={"still_id": 400700301, "story_id": 4007003, "unit_id_1": 100111},
+            )
+        )
+        self.assertEqual(
+            [(item.value, item.role, item.manifest_names) for item in still_plan.typed_queries],
+            [
+                ("400700301", "still_id", ()),
+                ("100111", "still_unit_id", ()),
+                ("storydata_4007003", "story_id", ("storydata2_assetmanifest",)),
+            ],
+        )
+
+        still_image_only = build_metadata_search_plan(
+            SimpleNamespace(table_name="still", values={"still_id": 100101201, "story_id": 0})
+        )
+        self.assertEqual(
+            [(item.value, item.role) for item in still_image_only.typed_queries],
+            [("100101201", "still_id")],
+        )
+
+        space_plan = build_metadata_search_plan(
+            SimpleNamespace(
+                table_name="space_top_data",
+                values={"bg_id": 500400, "story_id": 4007003},
+            )
+        )
+        self.assertEqual(
+            [(item.value, item.role, item.manifest_names) for item in space_plan.typed_queries],
+            [
+                ("storydata_4007003", "story_id", ("storydata2_assetmanifest",)),
+                ("500400", "bg_id", ()),
+            ],
+        )
+
     def test_batched_cdn_queries_load_manifests_once_and_merge_match_provenance(self) -> None:
         miner = Dataminer.__new__(Dataminer)
         with tempfile.TemporaryDirectory() as temp_dir:

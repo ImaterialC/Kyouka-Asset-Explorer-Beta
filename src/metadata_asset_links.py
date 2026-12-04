@@ -75,6 +75,176 @@ def _nonempty_identifier(values: dict[str, Any], names: Iterable[str]) -> str:
     return ''
 
 
+def _positive_identifier(values: dict[str, Any], names: Iterable[str]) -> str:
+    """Return the first non-empty, positive numeric or string identifier."""
+    for name in names:
+        value = values.get(name)
+        if value in (None, "", 0, "0"):
+            continue
+        text = str(value).strip()
+        if not text:
+            continue
+        try:
+            if int(text) <= 0:
+                continue
+        except ValueError:
+            pass
+        return text
+    return ""
+
+
+_EXPLICIT_STORY_TABLE_COLUMNS: dict[str, str] = {
+    "event_top_adv": "story_id",
+    "empress_sfc_special_adv": "princess_select_story_id",
+    "tower_schedule": "opening_story_id",
+}
+
+_VISUAL_AND_STORY_TABLE_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
+    "still": (
+        ("still_id", "still_id"),
+        ("unit_id", "unit_id"),
+        ("unit_id_1", "still_unit_id"),
+    ),
+    "space_top_data": (
+        ("still_id", "still_id"),
+        ("bg_id", "bg_id"),
+        ("prefab_id", "prefab_id"),
+        ("unit_id", "unit_id"),
+    ),
+}
+
+
+def _story_bundle_query(story_id: str, source_desc: str) -> MetadataAssetQuery:
+    """Build a storydata2_assetmanifest-scoped query for storydata_<story_id>."""
+    bundle_name = f"storydata_{story_id}"
+    return MetadataAssetQuery(
+        bundle_name,
+        "story_id",
+        ("asset_bundle",),
+        (
+            f"Story ID from {source_desc}={story_id}; the filename match must still "
+            "be checked against the bundle's internal TextAsset/container content."
+        ),
+        ("storydata2_assetmanifest",),
+    )
+
+
+def _build_movie_search_plan(values: dict[str, Any]) -> MetadataAssetSearchPlan | None:
+    """Build manifest-scoped subtitle, supporting video, and story queries for movie rows."""
+    movie_id = _positive_identifier(values, ("movie_id",))
+    story_id = _positive_identifier(values, ("story_id",))
+    if not movie_id and not story_id:
+        return None
+
+    queries: list[MetadataAssetQuery] = []
+    search_ids: list[str] = []
+    label_parts: list[str] = []
+    if movie_id:
+        subtitle_name = f"storydata_movie_{movie_id}"
+        search_ids.append(subtitle_name)
+        queries.append(
+            MetadataAssetQuery(
+                subtitle_name,
+                "movie_subtitle_filename",
+                ("asset_bundle",),
+                (
+                    f"master.db movie.movie_id={movie_id} maps to the direct CDN subtitle "
+                    f"MonoBehaviour candidate {subtitle_name} (Elements.SubtitleData) in "
+                    "storydata2_assetmanifest; inspect the bundle before classifying its contents."
+                ),
+                ("storydata2_assetmanifest",),
+            )
+        )
+        search_ids.append(movie_id)
+        queries.append(
+            MetadataAssetQuery(
+                movie_id,
+                "supporting_movie_filename",
+                ("movie",),
+                (
+                    f"master.db movie.movie_id={movie_id} searches movie2manifest for "
+                    "supporting video (.usm) media only, not text or subtitle source."
+                ),
+                ("movie2manifest",),
+            )
+        )
+        label_parts.append(f"Movie {movie_id}")
+    if story_id:
+        story_query = _story_bundle_query(story_id, "movie.story_id")
+        search_ids.append(story_query.value)
+        queries.append(story_query)
+        label_parts.append(f"Story {story_id}")
+
+    return MetadataAssetSearchPlan(
+        search_ids[0],
+        "Movie · " + " · ".join(label_parts),
+        (
+            "Search storydata2_assetmanifest for the direct CDN subtitle MonoBehaviour "
+            "candidate (storydata_movie_<movie_id>) and optional storydata_<story_id>, "
+            "and search movie2manifest separately for supporting video media only (not text source)."
+        ),
+        tuple(search_ids[1:]),
+        tuple(queries),
+    )
+
+
+def _build_visual_and_story_plan(
+    table: str,
+    values: dict[str, Any],
+    visual_columns: tuple[tuple[str, str], ...],
+) -> MetadataAssetSearchPlan | None:
+    """Build visual/still queries alongside a manifest-scoped storydata_<story_id> query."""
+    visual_queries: list[MetadataAssetQuery] = []
+    seen_values: set[str] = set()
+    for column, role in visual_columns:
+        identifier = _positive_identifier(values, (column,))
+        if not identifier or identifier in seen_values:
+            continue
+        seen_values.add(identifier)
+        visual_queries.append(
+            MetadataAssetQuery(
+                identifier,
+                role,
+                ("asset_bundle",),
+                (
+                    f"master.db {table}.{column}={identifier} is a supporting visual/still "
+                    "asset candidate; inspect the bundle before classifying its contents."
+                ),
+            )
+        )
+
+    story_id = _positive_identifier(values, ("story_id",))
+    story_queries = (
+        (_story_bundle_query(story_id, f"{table}.story_id"),) if story_id else ()
+    )
+
+    ordered_queries = (
+        (*visual_queries, *story_queries)
+        if table == "still"
+        else (*story_queries, *visual_queries)
+    )
+    if not ordered_queries:
+        return None
+
+    search_ids = tuple(dict.fromkeys(item.value for item in ordered_queries))
+    label = (
+        f"Still · {search_ids[0]}"
+        if table == "still"
+        else f"{table} · {search_ids[0]}"
+    )
+    explanation = (
+        "Search AssetBundle manifests for supporting visual/still assets and search "
+        "storydata2_assetmanifest for the linked storydata_<story_id> candidate where present."
+    )
+    return MetadataAssetSearchPlan(
+        search_ids[0],
+        label,
+        explanation,
+        search_ids[1:],
+        ordered_queries,
+    )
+
+
 def _identifier_from_record_key(result: Any) -> tuple[str, str]:
     """Use a row's actual SQLite primary-key label when its column is not curated."""
     record_key = str(getattr(result, "key", "") or "")
@@ -374,6 +544,36 @@ def build_metadata_search_plan(result: Any) -> MetadataAssetSearchPlan:
             return MetadataAssetSearchPlan(
                 primary, label, explanation, alternates, tuple(query_specs)
             )
+
+    if table == "movie":
+        movie_plan = _build_movie_search_plan(values)
+        if movie_plan is not None:
+            return movie_plan
+
+    explicit_story_column = _EXPLICIT_STORY_TABLE_COLUMNS.get(table)
+    if explicit_story_column:
+        story_id = _positive_identifier(values, (explicit_story_column,))
+        if story_id:
+            story_query = _story_bundle_query(
+                story_id, f"{table}.{explicit_story_column}"
+            )
+            return MetadataAssetSearchPlan(
+                story_query.value,
+                f"Story ID {story_id}",
+                (
+                    f"Search storydata2_assetmanifest for Story candidate {story_query.value} "
+                    f"from {table}.{explicit_story_column}. Inspect the bundle's internal "
+                    "TextAsset/container names before classifying its contents."
+                ),
+                (),
+                (story_query,),
+            )
+
+    visual_columns = _VISUAL_AND_STORY_TABLE_COLUMNS.get(table)
+    if visual_columns is not None:
+        visual_story_plan = _build_visual_and_story_plan(table, values, visual_columns)
+        if visual_story_plan is not None:
+            return visual_story_plan
 
     if "story" in table:
         identifier = _nonempty_identifier(values, ("story_id",))
