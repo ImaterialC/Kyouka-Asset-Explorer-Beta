@@ -1,12 +1,12 @@
 # Active Maintainer Handoff
 
-**Verified main:** application 1.0.87 · 7bc0df1beb77dd37e8123a9bf2f475de1eefcd8e  
-**Last completed integration:** PR #132 — Story 1236001 payload/DB-row-value comparison  
+**Verified main:** application 1.0.88 · 70246bb459f02ee12bf248c0463bf4958c2fec0c · 7bc0df1beb77dd37e8123a9bf2f475de1eefcd8e  
+**Last completed integration:** PR #135 — external Story fixtures and post-purge hygiene  
 **Current issues:** [#96 source-aware DB→CDN map](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues/96) · [#100 CDB Phase B gate](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues/100)
 
 ## Current state
 
-- **PR #130 merged (1.0.86):** Stage A raw Master Data CDB/.sig acquisition is implemented. Kyouka-run live CDN acceptance and actual downloaded SHA-256 report remain pending.
+- **PR #130 merged (1.0.86):** Stage A raw Master Data CDB/.sig acquisition is implemented. M4A live acquisition is VERIFIED for Windows TruthVersion 10071800 at acquisition/hash scope only.
 - **PR #132 merged (1.0.87):** Story 1236001 regression loads the exact committed Unity sample, decodes raw TITLE/SITUATION, and compares with frozen values from a hashed Master DB row. CI does not ship/open/query the SQLite database. This is sample-level semantic evidence, not a universal DB↔CDN mapping or authenticated TruthVersion relation.
 - **Story acceptance:** 1001012, 1209003, and 1236001 pass integrated UnityPy, Story parser, and local inventory tests. Broader Story variants/TruthVersions and command semantics remain partial.
 - **CDB reader:** not implemented in Beta. Issue #100 Phase B is open; Phase C is not authorized.
@@ -64,3 +64,19 @@ Only recover a branch change when it introduces a current, independently verifie
 - Never blanket-download the CDN. Never commit proprietary game binaries without explicit redistribution permission.
 - Work on focused branches/PRs. Verify Windows and Ubuntu CI for the exact PR head before merge.
 - Every merged PR, including docs-only work, increments the patch version once and synchronizes app, README, and ledger metadata.
+
+
+## Sprint 0 evidence refresh (2026-12-05)
+
+M4A live acquisition is **VERIFIED for Windows JP TruthVersion 10071800 at raw-acquisition/hash scope only**. The [2026-12-04 operator report](https://github.com/ImaterialC/Kyouka-Reference/blob/ceb660cb6ad6fea183a8176bcbf4f081a3a7d8f7/comms/2026-12-04/2026-12-04_Operator_CDB-Acquisition-Stage-A.md) records:
+- `0003.cdb` SHA-256: `6d93bf48b4c8ef28bff14045c92fc056f99f786df27d6ae3d39c80f938b2a473`
+- `0004.cdb` SHA-256: `7411135dc23b90f6a5edf45c7678360ddc6c89b354aec4978480e2db6f0bd1b0`
+- detached `0004.cdb.sig` SHA-256: `2830bebdcac6fcef426979c6b0a82d229fc4cb835cd7bca790420f9deb684e60`
+
+This verifies acquisition and byte identity only, not CDB decoding, RSA/GCM acceptance, SQLite validity, `0004` semantics, or game/runtime acceptance.
+
+External Story fixtures resolve through `KYOUKA_STORY_SAMPLE_DIR` or the sibling `Kyouka-Reference/sample/` directory. Beta does not commit raw game `.unity3d` fixture binaries. Antigravity dual-mode results: Mode A **498 OK, 8 skipped**; Mode B **4 OK, 0 skipped**; raw SHA-256 preserved through read-only inspection.
+
+Expanded local ParserLab evidence (UnityPy 1.25.0, 2026-12-05): 12 Story samples/cases across prefixes `0, 1, 2, 3, 4, 5, 6, 7, 9` parsed. `UNKNOWN_112` appears 3 times in `9100312`; `UNKNOWN_122` appears 23 times in `9100312` and 11 times in `9500017`; both remain semantically unresolved. `movie_210800901.unity3d` is a direct CDN subtitle MonoBehaviour (`Elements.SubtitleData`, `recordList`, 28 Japanese lines), with no `TextAsset`; it is not a video asset.
+
+**Gate status:** Gate 1 = **VERIFIED (synthetic vector only)**; Gate 2 = **RESEARCHER-REPORTED (pending maintainer replay)**; Gates 3 and 4 = **OPEN**; CDB Phase C = **NOT AUTHORIZED**. `0004.cdb`/detached `.sig` byte identities are acquired, but format and authenticity semantics remain **UNKNOWN**.
