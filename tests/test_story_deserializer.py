@@ -34,6 +34,35 @@ class StoryDeserializerTruncationTests(unittest.TestCase):
             [(CommandId.PRINT, ["abc"])],
         )
 
+
+class UnknownStoryCommandIdTests(unittest.TestCase):
+    def test_unknown_numeric_ids_are_preserved_and_named(self) -> None:
+        for numeric_id in (111, 112, 65535):
+            with self.subTest(numeric_id=numeric_id):
+                encoded = base64.b64encode(b"payload")
+                sample = (
+                    struct.pack(">H", numeric_id)
+                    + struct.pack(">i", len(encoded))
+                    + encoded
+                    + struct.pack(">i", 0)
+                )
+                command_id, arguments = deserialize_story_raw(sample)[0]
+                self.assertEqual(command_id.value, numeric_id)
+                self.assertEqual(command_id.name, f"UNKNOWN_{numeric_id}")
+                self.assertEqual(arguments, ["payload"])
+                self.assertIs(command_id, deserialize_story_raw(sample)[0][0])
+
+    def test_unknown_command_does_not_break_high_level_story_parsing(self) -> None:
+        encoded = base64.b64encode(b"future")
+        sample = (
+            struct.pack(">H", 65000)
+            + struct.pack(">i", len(encoded))
+            + encoded
+            + struct.pack(">i", 0)
+        )
+        self.assertEqual(deserialize_story(sample), {0: {}})
+
+
 class StoryPrintAggregationTests(unittest.TestCase):
     @staticmethod
     def _encode_command(command_id: CommandId, *arguments: str) -> bytes:

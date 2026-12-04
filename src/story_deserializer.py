@@ -1,6 +1,10 @@
 import base64
 from enum import Enum
 from struct import unpack
+from threading import Lock
+
+
+_COMMAND_ID_LOCK = Lock()
 
 
 class CommandId(Enum):
@@ -116,7 +120,23 @@ class CommandId(Enum):
     SEASONAL_REWARD = 108
     MINI_GAME = 109
     MAX = 110
-    UNKNOWN = 112  # fallback for newer/unknown command IDs
+    UNKNOWN = -2  # sentinel; real unknown 16-bit IDs are preserved below
+
+    @classmethod
+    def _missing_(cls, value):
+        # Story command IDs are unsigned 16-bit integers. Preserve newer IDs as
+        # stable enum members instead of collapsing every one into UNKNOWN.
+        if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= 0xFFFF:
+            return None
+        with _COMMAND_ID_LOCK:
+            existing = cls._value2member_map_.get(value)
+            if existing is not None:
+                return existing
+            member = object.__new__(cls)
+            member._name_ = f"UNKNOWN_{value}"
+            member._value_ = value
+            cls._value2member_map_[value] = member
+            return member
 
 
 def deserialize_command(data) -> tuple[CommandId, list[str]]:
