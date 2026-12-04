@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — Implementation Status
 
-**Verified main baseline:** application 1.0.87 · commit `7bc0df1beb77dd37e8123a9bf2f475de1eefcd8e` · 4 December 2026.  
+**Verified main baseline:** application 1.0.88 · proposed 1.0.89 · commit `7bc0df1beb77dd37e8123a9bf2f475de1eefcd8e` · 4 December 2026.  
 **Purpose:** compact capability index. This file answers *what exists and how complete it is*. Technical contracts live in one relevant file under [LEDGER.md](LEDGER.md); approved next work lives in [ROADMAP.md](ROADMAP.md).
 
 ## Status key
@@ -28,8 +28,8 @@
 | Story raw deserialization | **Partial; three repository samples pass integrated acceptance** | `1001012`, `1209003`, and `1236001` pass UnityPy, Story parsing, and inventory tests on Windows/Ubuntu. Additional command semantics, Story families, and TruthVersions are not exhaustively validated. | `src/story_deserializer.py`, `tests/test_story_deserializer.py`, `tests/test_story_sample_acceptance.py`; [Unity pipeline spec](docs/ledger/UNITY_PIPELINE.md) |
 | Story 1236001 DB-row comparison | **Verified for this sample only** | Decoded TITLE/SITUATION match frozen values from the identified hashed `story_detail.story_id=1236001` row. CI does not contain or query the SQLite database; its TruthVersion is unauthenticated. This is not a universal DB↔CDN mapping. | `tests/test_story_sample_acceptance.py`; [active research register](docs/research/RESEARCH_SUMMARY_2026-12-04.md) |
 | DB → CDN candidate discovery | **Partial** | Typed IDs and schema-backed relations create manifest-scoped candidates; candidates remain unverified until the original raw object is acquired and inspected. Issue #96 remains open. | `src/metadata_asset_links.py`, `src/metadata_unity_links.py`; `tests/test_metadata_asset_links.py`; [Issue #96 research](docs/research/RESEARCH_SUMMARY_2026-12-04.md) |
-| Raw Master Data CDB/.sig acquisition — Stage A | **Implemented; Kyouka live acceptance pending** | Manifest-backed opaque raw targets, bounded preview, exact size + field-2 MD5 verification, Skip revalidation, and atomic SHA-256 provenance. Merged PR #130 (1.0.86). A Kyouka-run current CDN download and actual SHA-256 are still required. | `src/files/cdb_file.py`, `src/cdb_provenance.py`, `src/preset_resolver.py`; `tests/test_cdb_acquisition.py`; [CDB gate](CDB_PHASE_B_STATUS.md) |
-| CDB decryption / SQLite reader / signer / writer | **Not implemented** | Research-only Coneshell candidate remains in Kyouka-Reference PR #8. Issue #100 Phase B is open; Phase C is not authorized. CDB/.sig are unsupported in Parser Lab and must never enter UnityPy. | [CDB Phase B status](CDB_PHASE_B_STATUS.md), Issue #100 |
+| Raw Master Data CDB/.sig acquisition — Stage A | **Implemented; Kyouka live acceptance pending** | Manifest-backed opaque raw targets, bounded preview, exact size + field-2 MD5 verification, Skip revalidation, and atomic SHA-256 provenance. Merged PR #130 (1.0.86). M4A live acquisition is VERIFIED for Windows TruthVersion 10071800 at acquisition/hash scope only. | `src/files/cdb_file.py`, `src/cdb_provenance.py`, `src/preset_resolver.py`; `tests/test_cdb_acquisition.py`; [CDB gate](CDB_PHASE_B_STATUS.md) |
+| CDB decryption / SQLite reader / signer / writer | **Not implemented** | The research-only Coneshell candidate is merged in Kyouka-Reference under `sandbox/coneshell-v3/`; it is not integrated into Beta. Issue #100 Phase B is open; Phase C is not authorized. CDB/.sig are unsupported in Parser Lab and must never enter UnityPy. | [CDB Phase B status](CDB_PHASE_B_STATUS.md), Issue #100 |
 | Parser Validation Lab | **Partial; three real Story samples accepted** | Read-only CLI reports sample identity, UnityPy/SerializedFile/object/payload/text stages, bounded Story command metrics, and JSON provenance. .cdb/.sig remain unsupported. | `src/parser_lab.py`, `src/cli.py`; `tests/test_parser_lab.py`; [Parser Lab spec](docs/ledger/UNITY_PIPELINE.md#parser-validation-lab-api-and-stage-specification) |
 | CYSP-to-Skel conversion | **Implemented; runtime acceptance pending** | Validates bounded CYSP structures and produces .skel derivatives; target viewer/game runtime acceptance remains desirable. | `src/cysp2skel.py`; `tests/test_cysp2skel.py` |
 | GUI, tooltips, CLI workflows | **Implemented** | Quick Guide and control help cover core workflows; CLI reports failure/cancellation through process exit status. | `src/gui.py`, `src/cli.py`; `tests/test_gui_settings_and_presets.py`, `tests/test_startup_splash.py` |
@@ -44,3 +44,19 @@
 - **Audit history:** resolved findings are listed in [ACTIVE_FINDINGS.md](docs/audits/ACTIVE_FINDINGS.md). Archived audits are not a live bug queue.
 
 For approved priorities, read [ROADMAP.md](ROADMAP.md). For architecture, APIs, schemas, and module contracts, read only the relevant specification linked from [LEDGER.md](LEDGER.md).
+
+
+## Sprint 0 evidence refresh (2026-12-05)
+
+M4A live acquisition is **VERIFIED for Windows JP TruthVersion 10071800 at raw-acquisition/hash scope only**. The [2026-12-04 operator report](https://github.com/ImaterialC/Kyouka-Reference/blob/ceb660cb6ad6fea183a8176bcbf4f081a3a7d8f7/comms/2026-12-04/2026-12-04_Operator_CDB-Acquisition-Stage-A.md) records:
+- `0003.cdb` SHA-256: `6d93bf48b4c8ef28bff14045c92fc056f99f786df27d6ae3d39c80f938b2a473`
+- `0004.cdb` SHA-256: `7411135dc23b90f6a5edf45c7678360ddc6c89b354aec4978480e2db6f0bd1b0`
+- detached `0004.cdb.sig` SHA-256: `2830bebdcac6fcef426979c6b0a82d229fc4cb835cd7bca790420f9deb684e60`
+
+This verifies acquisition and byte identity only, not CDB decoding, RSA/GCM acceptance, SQLite validity, `0004` semantics, or game/runtime acceptance.
+
+External Story fixtures resolve through `KYOUKA_STORY_SAMPLE_DIR` or the sibling `Kyouka-Reference/sample/` directory. Beta does not commit raw game `.unity3d` fixture binaries. Antigravity dual-mode results: Mode A **498 OK, 8 skipped**; Mode B **4 OK, 0 skipped**; raw SHA-256 preserved through read-only inspection.
+
+Expanded local ParserLab evidence (UnityPy 1.25.0, 2026-12-05): 12 Story samples/cases across prefixes `0, 1, 2, 3, 4, 5, 6, 7, 9` parsed. `UNKNOWN_112` appears 3 times in `9100312`; `UNKNOWN_122` appears 23 times in `9100312` and 11 times in `9500017`; both remain semantically unresolved. `movie_210800901.unity3d` is a direct CDN subtitle MonoBehaviour (`Elements.SubtitleData`, `recordList`, 28 Japanese lines), with no `TextAsset`; it is not a video asset.
+
+**Gate status:** Gate 1 = **VERIFIED (synthetic vector only)**; Gate 2 = **RESEARCHER-REPORTED (pending maintainer replay)**; Gates 3 and 4 = **OPEN**; CDB Phase C = **NOT AUTHORIZED**. `0004.cdb`/detached `.sig` byte identities are acquired, but format and authenticity semantics remain **UNKNOWN**.
