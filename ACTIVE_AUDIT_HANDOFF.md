@@ -2,16 +2,15 @@
 
 **Last refreshed:** 2026-12-04 (Asia/Jakarta)  
 **Repository:** https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta  
-**Verified main:** application **1.0.82**, commit `c087badb5c80fa3ec92251f14d073e0a7ccc1e42`  
-**Merged immediately before this handoff:** PR #125 — cap aggregate Parser Lab Story TextAsset decoding at 64 MiB. PR #124's zero-argument command fix is also merged.  
-**Current work:** refresh repository status and continue Issue #96 source-aware mapping; next application version is **1.0.83** for this documentation/status refresh.
+**PR #127 base snapshot:** application **1.0.82**, main commit `c087badb5c80fa3ec92251f14d073e0a7ccc1e42`  
+**Recently merged:** PR #125 — cap aggregate Parser Lab Story TextAsset decoding at 64 MiB. PR #124's zero-argument command fix is also merged.  
+**Current work:** PR #127 refreshes status and records the newly located `story_detail.story_id=1236001` row with its provenance limits; proposed application version **1.0.83**.
 
 ## Current GitHub state
 
-- Main is at `c087badb5c80fa3ec92251f14d073e0a7ccc1e42`; PR #125 has been merged.
-- Post-merge Python quality checks passed on Windows and Ubuntu (run [47285301171](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47285301171)); repository backup workflow [47285301156](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47285301156) succeeded.
-- No open PRs were present when this refresh began; this documentation/version refresh is on branch `docs/refresh-1-0-82-maintainer-handoff`.
-- PR #125 exact-head and post-merge CI both passed on Windows and Ubuntu.
+- PR #127 is open from `docs/refresh-1-0-82-maintainer-handoff`, based on main commit `c087badb5c80fa3ec92251f14d073e0a7ccc1e42` (application 1.0.82).
+- PR #125 post-merge Python quality checks passed on Windows and Ubuntu (run [47285301171](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47285301171)); repository backup workflow [47285301156](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47285301156) succeeded.
+- PR #127's exact-head CI is the remaining merge gate; recheck live PR state and exact-head checks before merging.
 - Recheck the live branch, open PRs, and exact-head CI before merging.
 
 ## Product boundaries
