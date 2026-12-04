@@ -273,6 +273,142 @@ class CdbRawAcquisitionTests(unittest.TestCase):
             self.assertIn("MD5 mismatch", record["error"])
             self.assertEqual(item.path.read_bytes(), payload)
 
+    def test_malformed_cdb_row_is_skipped_without_dropping_valid_manifest_rows(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            manifest = Manifest(
+                "masterdata_assetmanifest",
+                "manifest-pool-token",
+                10071800,
+                ManifestType.ASSET,
+                base_dir=root,
+            )
+            manifest.path.parent.mkdir(parents=True)
+            valid_bundle_payload = b"unity bytes"
+            rows = [
+                f"a/masterdata_master_0003.cdb,{_md5(b'zero size')},09a0933e0a0055cd,0,0",
+                "a/masterdata_master_0004.cdb.sig,not-a-valid-md5,30abb23d2457dca9,0,16",
+                f"a/sample_bundle.unity3d,{_md5(valid_bundle_payload)},1122334455667788,0,{len(valid_bundle_payload)}",
+            ]
+            manifest.path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+
+            with (
+                patch.object(Manifest, "download", return_value="skipped"),
+                self.assertLogs("src.manifests.manifest", level="WARNING") as logs,
+            ):
+                targets = manifest._read()
+
+            self.assertEqual(len(targets), 1)
+            self.assertIsInstance(targets[0], AssetBundle)
+            self.assertEqual(targets[0].raw_path, "a/sample_bundle.unity3d")
+            self.assertFalse(any(isinstance(item, CdbFile) for item in targets))
+            self.assertEqual(len(logs.output), 2)
+
+    def _run_datamine_cdb_case(self, *, use_cached_preview: bool) -> None:
+        payload = b"opaque raw CDB payload"
+        expected_md5 = _md5(payload)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            manifest = Manifest(
+                "masterdata_assetmanifest",
+                "manifest-pool-token",
+                10071800,
+                ManifestType.ASSET,
+                base_dir=root,
+            )
+            manifest.path.parent.mkdir(parents=True)
+            rows = [
+                f"a/masterdata_master_0003.cdb,{expected_md5},09a0933e0a0055cd,0,{len(payload)}",
+                f"a/sample_bundle.unity3d,{_md5(b'unity')},1122334455667788,0,5",
+            ]
+            manifest.path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+
+            settings = RuntimeSettings(
+                output_dir=str(root),
+                download_mode=DownloadMode.SKIP_ANY.value,
+                enable_convert=True,
+                convert_text=True,
+                max_workers=1,
+                asset_content_profile=BundleContentProfile.TEXT_AND_STORY.value,
+                skip_unindexed_content_bundles=False,
+            )
+            miner = Dataminer(version=10071800, settings=settings)
+            cdb_local_path = root / "a" / "masterdata_master_0003.cdb"
+            if use_cached_preview:
+                cdb_local_path.parent.mkdir(parents=True, exist_ok=True)
+                cdb_local_path.write_bytes(payload)
+
+            observed_modes: list[DownloadMode] = []
+
+            def _fake_download(item, *, downloader, mode, quiet):
+                del downloader, quiet
+                observed_modes.append(mode)
+                if use_cached_preview:
+                    return "skipped"
+                item.path.parent.mkdir(parents=True, exist_ok=True)
+                item.path.write_bytes(payload)
+                return "downloaded"
+
+            with (
+                patch("src.dataminer.RobustDownloader", _FakeDownloader),
+                patch("src.dataminer.HAS_UNITYPY", False),
+                patch.object(Manifest, "download", return_value="skipped"),
+                patch.object(Dataminer, "get_manifests", return_value=[manifest]),
+                patch.object(CdbFile, "download", new=_fake_download),
+                patch.object(Dataminer, "_save_failed_records"),
+            ):
+                if use_cached_preview:
+                    preview = miner.preview_targets(
+                        manifest_filter=PRESETS[0]["manifest_filter"],
+                        assetbundle_filter=PRESETS[0]["assetbundle_filter"],
+                        cdn_path_filter=PRESETS[0]["cdn"],
+                        settings=settings,
+                    )
+                    with patch.object(
+                        Dataminer,
+                        "preview_targets",
+                        side_effect=AssertionError("expected cached preview to be reused"),
+                    ):
+                        summary = miner.datamine(
+                            manifest_filter=PRESETS[0]["manifest_filter"],
+                            assetbundle_filter=PRESETS[0]["assetbundle_filter"],
+                            cdn_path_filter=PRESETS[0]["cdn"],
+                            settings=settings,
+                            preview=preview,
+                        )
+                else:
+                    summary = miner.datamine(
+                        manifest_filter=PRESETS[0]["manifest_filter"],
+                        assetbundle_filter=PRESETS[0]["assetbundle_filter"],
+                        cdn_path_filter=PRESETS[0]["cdn"],
+                        settings=settings,
+                    )
+
+            self.assertEqual(observed_modes, [DownloadMode.SKIP])
+            self.assertEqual(summary.total_targets, 1)
+            self.assertEqual(summary.downloaded, 0 if use_cached_preview else 1)
+            self.assertEqual(summary.skipped, 1 if use_cached_preview else 0)
+            self.assertEqual(summary.failed_downloads, 0)
+            self.assertEqual(summary.converted, 0)
+            self.assertEqual(cdb_local_path.read_bytes(), payload)
+            reports = list((root / "reports" / "cdb-acquisition").glob("*.json"))
+            self.assertEqual(len(reports), 1)
+            report = json.loads(reports[0].read_text(encoding="utf-8"))
+            target = report["targets"][0]
+            self.assertEqual(target["raw_cdn_path"], "a/masterdata_master_0003.cdb")
+            self.assertEqual(
+                target["download_status"],
+                "skipped" if use_cached_preview else "downloaded",
+            )
+            self.assertEqual(target["integrity_status"], "verified")
+            self.assertEqual(target["actual_local_md5"], expected_md5)
+
+    def test_datamine_fresh_resolution_acquires_cdb_end_to_end(self) -> None:
+        self._run_datamine_cdb_case(use_cached_preview=False)
+
+    def test_datamine_cached_preview_acquires_cdb_end_to_end(self) -> None:
+        self._run_datamine_cdb_case(use_cached_preview=True)
+
 
 if __name__ == "__main__":
     unittest.main()
