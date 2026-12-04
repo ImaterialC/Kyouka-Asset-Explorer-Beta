@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — Implementation Status
 
-**Reviewed application baseline:** 1.0.76 · verified code commit `eec4103506d1eb38b22f844449c2f0ff37017156` · 2026-12-04 (Asia/Jakarta). PR #119 is merged and documentation-only. PR #120 proposes a narrow Guildhouse source-role clarification plus roadmap/status synchronization, with patch version 1.0.77. It does not change CDN acquisition, parser, inventory, or raw-file behavior.
+**Reviewed application baseline:** 1.0.79 · main commit `aa23cc60678f704bc34b3dd25b9e8cda16bf46f1` · 2026-12-04 (Asia/Jakarta). PR #122 is merged; it consolidates the multi-agent research library and archives the 18 original reports. This PR proposes Story command-ID preservation and bounded per-ID Parser Lab telemetry as application version 1.0.80.
 
 **Purpose:** concise capability matrix. Verify the cited source and tests before claiming a capability.  
 **Rule:** This file is a concise status index. Verify the cited source and tests before changing or making a stronger claim.
