@@ -11,7 +11,7 @@
 - PR #125 is merged; main contains application version 1.0.82.
 - PR #125 exact-head workflow [47285076054](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47285076054) passed 475 tests on Windows and 475 on Ubuntu (one skipped each); post-merge workflow [47285301171](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47285301171) passed on both platforms, and backup workflow [47285301156](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47285301156) succeeded.
 - PR #126 is the only open PR. Duplicate documentation PR #127 was closed after its unique Story 1236001 research was consolidated into #126.
-- PR #126 current exact-head workflow [47286529844](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47286529844): Ubuntu passed; Windows was still running at the last status check.
+- PR #126's exact-head Windows and Ubuntu checks are the merge gate; verify the workflow run corresponding to the current PR head before merging.
 - Current work is isolated on branch `fix/parser-lab-skip-story-read-after-budget`; do not edit main directly.
 - Recheck the live branch, open PRs, main SHA, and exact-head CI before merge.
 
