@@ -382,6 +382,44 @@ def _inspect_unity_bundle(
                 # Count image objects without decoding large texture payloads.
                 continue
 
+            if object_type == "TextAsset" and story_payload_limit_exceeded:
+                # Once the aggregate Story budget is exhausted, identify later
+                # Story TextAssets by name only. UnityPy's peek_name() reads the
+                # name field without materializing the complete m_Script value.
+                try:
+                    peek_name = getattr(obj, "peek_name", None)
+                    if not callable(peek_name):
+                        raise RuntimeError(
+                            "UnityPy TextAsset exposes no peek_name(); refusing an unbounded read."
+                        )
+                    object_name = str(peek_name() or "")
+                    if not object_name:
+                        raise RuntimeError(
+                            "UnityPy could not peek the TextAsset name after the Story payload budget."
+                        )
+                except Exception as exc:
+                    read_failure_count += 1
+                    if len(read_errors) < 50:
+                        read_errors.append(
+                            f"path_id={path_id} type=TextAsset name peek: {_bounded_error(exc)}"
+                        )
+                    continue
+
+                if object_name.casefold().startswith("storydata_"):
+                    story_text_asset_count += 1
+                    if len(story_text_assets) < 50:
+                        story_text_assets.append(
+                            {
+                                "path_id": path_id,
+                                "object_name": object_name[:200],
+                                "payload_bytes": -1,
+                                "command_count": 0,
+                                "japanese_command_count": 0,
+                                "parser_status": "skipped_limit",
+                            }
+                        )
+                    continue
+
             try:
                 if object_type in {"MonoBehaviour", "ScriptableObject"}:
                     data = obj.read(check_read=False)
