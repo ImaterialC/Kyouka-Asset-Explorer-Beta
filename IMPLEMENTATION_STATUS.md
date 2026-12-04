@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — Implementation Status
 
-**Reviewed application baseline:** 1.0.83 · main commit `168f12bf824cc31f4293ffc94c8b2028f692d425` · 2026-12-04 (Asia/Jakarta). PR #126 is merged; it preflights oversized Story objects and skips later Story reads before full materialization. This PR makes the Story stage explicitly partial when an oversized TextAsset cannot be safely classified, as application version 1.0.84.
+**Reviewed application baseline:** 1.0.84 · main commit `eeafcad1a9266763a8943049242b026a8e6188c6` · 2026-12-04 (Asia/Jakarta). PR #128 is merged; Story scans now report `partial` when a potentially oversized TextAsset cannot be safely classified. This PR adds real-bundle regression coverage proving the decoded TITLE/SITUATION fields of Story sample 1236001 match the exact row in the supplied hashed Master DB, as application version 1.0.85.
 
 **Purpose:** concise capability matrix. Verify the cited source and tests before claiming a capability.  
 **Rule:** This file is a concise status index. Verify the cited source and tests before changing or making a stronger claim.
