@@ -19,7 +19,8 @@
 | What does the current application actually support? | `IMPLEMENTATION_STATUS.md` | Relevant source and tests |
 | How is a module or subsystem implemented? | `LEDGER.md` | One relevant `docs/ledger/*.md` file, then source/tests |
 | What did a sample, DB, CDN, or Unity experiment establish? | `RESEARCH_NOTES.md` | Exact sample identity, data, and cited source |
-| How should Master DB CDB / Coneshell research be resumed? | `CDB_PHASE_B_STATUS.md` | Full synthesis in `docs/research/CDB_10071800_RESEARCH_SYNTHESIS.md`, Qwen2 source/security audit in Kyouka-Reference, and Issue #100. Phase B stays open until all independent evidence passes. |
+| What did the multi-agent research conclude? | `docs/research/README.md` | Read `RESEARCH_SUMMARY_2026-12-04.md`, then the detailed reconciliation or archived source reports only as needed |
+| How should Master DB CDB / Coneshell research be resumed? | `CDB_PHASE_B_STATUS.md` | `docs/research/CDB_10071800_RESEARCH_SYNTHESIS.md` and `docs/research/PARALLEL_RESEARCH_RECONCILIATION_2026-12-04.md`; Phase B stays open until all independent evidence passes |
 | What should be done next? | `ROADMAP.md` | Relevant status and research entries |
 | Why was a behavior introduced or previously fixed? | Search `docs/history/ENGINEERING_HISTORY.md` for the specific PR | Live PR diff and current implementation |
 | What did the latest source audits find? | `docs/audits/DELTA_STATE_AND_CDN_IDENTITY_AUDIT_2026-12-04.md` and `docs/audits/CDN_CONTENT_INDEX_CACHE_AUDIT_2026-12-04.md` | Recheck current source and tests before remediation |
@@ -31,7 +32,7 @@
 ## Document ownership
 
 | File / directory | Owns | Does not own |
-| :--- | :--- | :--- |
+|---|---|---|
 | `README.md` | Human quick-start and product boundaries | Engineering internals |
 | `AGENTS.md` | Rules for all AI/coding agents | Full technical reference |
 | `AI_INDEX.md` | Navigation, source authority, and ownership | Detailed implementation |
@@ -40,6 +41,7 @@
 | `IMPLEMENTATION_STATUS.md` | Capability matrix and current verification pointers | Deep API details or speculative findings |
 | `LEDGER.md` + `docs/ledger/` | Current technical specifications by subsystem | Wishlist, old bug narratives, open research questions |
 | `RESEARCH_NOTES.md` | Evidence, sample hashes, hypotheses, uncertainty | Shipping capability claims |
+| `docs/research/` | Research navigation, adjudicated synthesis, and immutable original reports | Current implementation claims or source-of-truth status |
 | `ROADMAP.md` | Proposed priorities, dependencies, and exit criteria | Technical specification |
 | `docs/history/ENGINEERING_HISTORY.md` | Fixed defects and chronological PR decisions | Active bug tracker or current status |
 | `docs/audits/` | Dated source-audit findings, evidence, reproduction paths, and remediation guidance | Application status claims or fixed-defect history |
@@ -51,7 +53,7 @@
 2. Live GitHub main/PR/CI state determines merge and validation status.
 3. `IMPLEMENTATION_STATUS.md` is a concise capability index; verify its pointers.
 4. `docs/ledger/` describes current technical contracts; verify source before editing.
-5. `RESEARCH_NOTES.md` may contain observations or hypotheses. Preserve their evidence labels.
+5. `RESEARCH_NOTES.md` and `docs/research/` may contain observations or hypotheses. Preserve their evidence labels.
 6. `ROADMAP.md` is proposed work, not a promise or implementation claim.
 7. `PROJECT_BRIEF.md` records user intent, not current program capability.
 8. Chat history and model memory are not repository sources of truth.
