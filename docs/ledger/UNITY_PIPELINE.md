@@ -102,5 +102,5 @@ A status of `skipped` means the stage was deliberately not applicable (for examp
 - Default text samples in JSON: 20. Hard ceiling: 100. Full TextAsset payloads are not written to reports.
 - Individual error messages are bounded; the report keeps at most 50 error excerpts per stage while preserving total failure counts.
 - UnityPy object graph references are released after inspection; the input file remains unchanged.
-- Story command summaries retain only bounded per-TextAsset metadata; raw Story payloads and complete command arguments are not written to the report. Image objects are counted but Texture2D/Sprite pixel payloads are not decoded in this text-focused version.
+- Story command summaries retain only bounded per-TextAsset metadata; raw Story payloads and complete command arguments are not written to the report. Aggregate decoded Story payload bytes are capped at 64 MiB; a skipped payload reports `payload_bytes: -1` when its complete encoded size was deliberately not materialized to enforce the cap. Image objects are counted but Texture2D/Sprite pixel payloads are not decoded in this text-focused version.
 - Normal sample identity includes exact path, file name, byte count, MD5, SHA-256, UTC inspection time, OS, Python version, application version, and UnityPy version when loaded.
