@@ -328,6 +328,7 @@ def _inspect_unity_bundle(
     story_text_asset_count = 0
     story_payload_bytes = 0
     story_payload_limit_exceeded = False
+    story_scan_incomplete = False
     story_command_count = 0
     story_japanese_command_count = 0
     story_command_id_counts: dict[str, int] = {}
@@ -401,9 +402,10 @@ def _inspect_unity_bundle(
                             "UnityPy could not peek the TextAsset name after the Story payload budget."
                         )
                 except Exception as exc:
+                    # We cannot prove this remaining TextAsset is non-Story, so
+                    # the Story scan must be reported as incomplete.
+                    story_scan_incomplete = True
                     if story_payload_bytes >= MAX_PARSER_LAB_STORY_PAYLOAD_BYTES:
-                        # A failed name peek after exact budget exhaustion means
-                        # we cannot prove that this remaining TextAsset is non-Story.
                         story_payload_limit_exceeded = True
                     read_failure_count += 1
                     if len(read_errors) < 50:
@@ -444,6 +446,7 @@ def _inspect_unity_bundle(
                 if serialized_object_size > remaining_payload_budget:
                     peek_name = getattr(obj, "peek_name", None)
                     if not callable(peek_name):
+                        story_scan_incomplete = True
                         read_failure_count += 1
                         if len(read_errors) < 50:
                             read_errors.append(
@@ -453,6 +456,7 @@ def _inspect_unity_bundle(
                     try:
                         peeked_name = str(peek_name() or "")
                     except Exception as exc:
+                        story_scan_incomplete = True
                         read_failure_count += 1
                         if len(read_errors) < 50:
                             read_errors.append(
@@ -460,6 +464,7 @@ def _inspect_unity_bundle(
                             )
                         continue
                     if not peeked_name:
+                        story_scan_incomplete = True
                         read_failure_count += 1
                         if len(read_errors) < 50:
                             read_errors.append(
@@ -805,22 +810,26 @@ def _inspect_unity_bundle(
     report.story_command_id_counts_truncated = story_command_id_counts_truncated
     report.story_parse_failures = story_parse_failures
     report.story_text_assets = story_text_assets
-    if story_text_asset_count == 0:
+    if story_text_asset_count == 0 and not story_scan_incomplete:
         _add_stage(
             report,
             "story_command_decode",
             "skipped",
             "No TextAsset with a storydata_ name was found in this sample.",
         )
-    elif story_parse_failures or story_payload_limit_exceeded:
+    elif story_parse_failures or story_payload_limit_exceeded or story_scan_incomplete:
         _add_stage(
             report,
             "story_command_decode",
             "partial",
             (
-                "One or more Story TextAsset payloads were empty, malformed, or could not be decoded."
-                if story_parse_failures
-                else "The Story TextAsset byte budget was reached; remaining Story payloads were skipped."
+                "One or more potentially oversized TextAssets could not be classified without a full read; the Story scan is incomplete."
+                if story_scan_incomplete
+                else (
+                    "One or more Story TextAsset payloads were empty, malformed, or could not be decoded."
+                    if story_parse_failures
+                    else "The Story TextAsset byte budget was reached; remaining Story payloads were skipped."
+                )
             ),
             metrics={
                 "story_text_assets": story_text_asset_count,
@@ -835,6 +844,7 @@ def _inspect_unity_bundle(
                 "command_id_counts_truncated": story_command_id_counts_truncated,
                 "parse_failures": story_parse_failures,
                 "payload_limit_exceeded": story_payload_limit_exceeded,
+                "scan_incomplete": story_scan_incomplete,
                 "payload_budget_bytes": MAX_PARSER_LAB_STORY_PAYLOAD_BYTES,
             },
             errors=story_parse_errors,
