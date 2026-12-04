@@ -233,7 +233,7 @@ class CdbRawAcquisitionTests(unittest.TestCase):
             target = report["targets"][0]
             self.assertEqual(report["truth_version"], 10071800)
             self.assertEqual(report["platform"], "JP")
-            self.assertEqual(report["application_version"], "1.0.86")
+            self.assertEqual(report["application_version"], "1.0.87")
             self.assertEqual(target["raw_cdn_path"], "a/masterdata_master_0003.cdb")
             self.assertEqual(target["pool_token"], "09a0933e0a0055cd")
             self.assertEqual(target["expected_size"], len(payload))
