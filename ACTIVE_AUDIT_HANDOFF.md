@@ -13,7 +13,6 @@
 - Duplicate documentation PR #127 was closed after its unique Story 1236001 research was consolidated into #126.
 - PR #128 is the current open candidate on branch `fix/parser-lab-report-incomplete-story-scan`; exact-head Windows and Ubuntu checks are required before merge.
 - Recheck the live main SHA, open PRs, and exact-head CI before merging.
-- Recheck the live branch, open PRs, main SHA, and exact-head CI before merge.
 
 ## Product boundaries
 
