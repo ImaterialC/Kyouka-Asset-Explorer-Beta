@@ -342,6 +342,9 @@ class ParserLabTests(unittest.TestCase):
             payload_stage = next(s for s in report.stages if s.name == "object_payload_read")
             self.assertEqual(payload_stage.status, "partial")
             self.assertTrue(any("peek_name" in error for error in payload_stage.errors))
+            story_stage = next(s for s in report.stages if s.name == "story_command_decode")
+            self.assertEqual(story_stage.status, "partial")
+            self.assertTrue(story_stage.metrics["scan_incomplete"])
 
     def test_oversized_non_story_textasset_is_not_counted_against_story_budget(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
