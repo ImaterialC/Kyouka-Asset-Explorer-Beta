@@ -2,17 +2,17 @@
 
 **Last refreshed:** 2026-12-04 (Asia/Jakarta)  
 **Repository:** https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta  
-**Verified main:** application **1.0.82**, merge commit `c087badb5c80fa3ec92251f14d073e0a7ccc1e42`  
-**Merged immediately before this handoff:** PR #125 — cap Parser Lab Story payload decoding at 64 MiB.  
-**Current candidate:** preflight oversized Story TextAssets against the remaining 64 MiB budget using UnityPy `peek_name()` and serialized object size, then skip later Story payloads after the cap without full reads; proposed version **1.0.83**.
+**Verified main:** application **1.0.83**, merge commit `168f12bf824cc31f4293ffc94c8b2028f692d425`  
+**Recently merged:** PR #126 — preflight oversized Story TextAssets and skip later Story payload reads before full materialization.  
+**Current candidate:** ensure a Story scan is marked `partial` when an oversized TextAsset cannot be safely identified by UnityPy name peeking; proposed version **1.0.84**.
 
 ## Current GitHub state
 
-- PR #125 is merged; main contains application version 1.0.82.
-- PR #125 exact-head workflow [47285076054](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47285076054) passed 475 tests on Windows and 475 on Ubuntu (one skipped each); post-merge workflow [47285301171](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47285301171) passed on both platforms, and backup workflow [47285301156](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47285301156) succeeded.
-- PR #126 is the only open PR. Duplicate documentation PR #127 was closed after its unique Story 1236001 research was consolidated into #126.
-- PR #126's exact-head Windows and Ubuntu checks are the merge gate; verify the workflow run corresponding to the current PR head before merging.
-- Current work is isolated on branch `fix/parser-lab-skip-story-read-after-budget`; do not edit main directly.
+- PR #126 is merged; main contains application version 1.0.83 at `168f12bf824cc31f4293ffc94c8b2028f692d425`.
+- PR #126 exact-head Windows and Ubuntu checks passed; the Windows run recorded 481 tests with one skipped. The three committed real Story samples passed integrated UnityPy 1.25.4 Parser Lab and SQLite inventory acceptance.
+- Duplicate documentation PR #127 was closed after its unique Story 1236001 research was consolidated into #126.
+- PR #128 is the current open candidate on branch `fix/parser-lab-report-incomplete-story-scan`; exact-head Windows and Ubuntu checks are required before merge.
+- Recheck the live main SHA, open PRs, and exact-head CI before merging.
 - Recheck the live branch, open PRs, main SHA, and exact-head CI before merge.
 
 ## Product boundaries
