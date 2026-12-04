@@ -1,0 +1,335 @@
+### ASSISTANT
+The repository is live. Note: main has already moved to `275eb01` (version 1.0.77) — I'll verify PR #120's live state against the task's stated baseline. Now let me read the task-relevant documents routed by `AI_INDEX.md`.
+The live state is ahead of the task overview — PR #120 has already been merged (main is currently `275eb01`, 1.0.77). Let me record this and continue. Next, I need the full text of the integrated document (not the summary), the Kyouka-Reference candidate package, and to verify whether the sandbox has network access for reproducible verification work.
+# TASK E — CDB / SQL-Export Schema and Row Reconciliation (Windows TruthVersion 10071800)
+
+**Milestone:** M4 — CDB Phase B (Issue #100, Gate 3) · **Priority:** Critical
+**Research date:** 2026-12-04 · **Agent:** independent research (read-only; no `main` edits, no merges, no code/dependency changes)
+**Suggested home:** `docs/research/TASK_E_CDB_SQL_EXPORT_RECONCILIATION_2026-12-04.md`
+**Status of Gate 3 after this task:** **OPEN — not closed.** Export-side inventory and schemas are established; full row-multiset reconciliation is **UNRESOLVED** because the exact decoded Windows SQLite payload is not available in this runtime.
+
+---
+
+## 1. Research objective and scope
+
+Prove or disprove that the decrypted Windows `10071800` `a/masterdata_master_0003.cdb` SQLite payload is consistent with the corresponding SQL exports — by schema **and** row multiset, not by table counts or a few Japanese strings.
+
+Scope actually covered in this run:
+
+- Live repository / PR state correction (the task's stated baseline is stale).
+- Exact identity and provenance of the SQL-export package and the six named export families.
+- Export-side schema inventory for the five known text exports (verbatim `CREATE TABLE`).
+- Source-level characterization of the exporter (`main.php`) and its **lossy** serialization transforms.
+- A deterministic, storage-class-preserving reconciliation procedure, **executed on synthetic data** to validate the method.
+- Explicit enumeration of what remains unproven and the single binary dependency that blocks completion.
+
+Out of scope (per product boundary): CDB writing/signing/repacking, editing, Apply/Replace, game deployment. None proposed.
+
+---
+
+## 2. Sources and pinned revisions
+
+| Item | Pinned identity | How confirmed |
+|---|---|---|
+| Kyouka Beta `main` (live) | `275eb01ec434fbe5f70ea047c54c9b35a6a42494`, app **1.0.77**, committed 2026-12-04T00:15:05Z | GitHub commits API |
+| PR #120 (live) | **closed / merged**; head `71e0413f02f10d9e81ebc44b8fd8e802ef0ef2c5`; base `9e6b07dddcd58527043f98237669414ac8de100a`; merge `275eb01…`; CI run **47234226169** (466 Win / 466 Ubuntu, 1 skip each) | GitHub pulls API + PR body |
+| Task-stated baseline (superseded) | main `9e6b07d…` / 1.0.76; "active PR head `b1bec8f…`", run 47233755642 | Task prompt only — **no longer live** |
+| Gate documents | `CDB_PHASE_B_STATUS.md`, `docs/research/CDB_10071800_RESEARCH_SYNTHESIS.md`, Issue #100 | read on live `main` |
+| SQL-export package | `esterTion/redive_master_db_diff` @ **`3253b6b85f1cbccc61602fba174b51f1c05b7c3f`** (2026-11-30); root tree SHA `1cd51f752df73b153cdd2864fcc35f738a32572e` | GitHub git-trees API |
+| Exporter / remap source | `esterTion/unity-texture-toolkit` @ **`138aa6a9bda38a98dc247942cfb4ab1d4026619f`** — `redive/main.php`, `redive/db-remap.php`, `redive/resource_fetch.php` | raw source read |
+| Reader candidate package | `ImaterialC/Kyouka-Reference` `Coneshell_V3_Hardened_Research_Package/` (main) and PR #8; `coneshell_v3.py` blob `7f147e7e589514693ac78b54ee804fc13f7a001b`; Qwen reports `Qwen1.txt`, `3qwen.txt`, `5qwen.txt` | API contents + raw read |
+| Pinned decoder reference | `LukeFZ/LibConeshell` @ `d73320b1183b6e6b7c5535734f0498bbcc7dc0e1` (MIT) | cited in synthesis |
+
+**Live-state correction (VERIFIED):** PR #120 is already **merged** as 1.0.77. The three Story-sample acceptance tests are merged work and are **not** re-run here. (A raw fetch of `src/__init__.py?ref=main` returned a stale `1.0.46`; the authoritative commit API shows the 1.0.76→1.0.77 change at `275eb01`. This cache artifact is immaterial to Task E.)
+
+---
+
+## 3. Methodology and tools actually used
+
+Executed in this run (no real CDB/SQLite binary was obtained or decrypted here):
+
+1. **Source/metadata reads** via web extraction of GitHub raw files and the GitHub REST API (commits, pulls, git-trees, contents).
+2. **Export-head capture**: fetched the first lines of the five known `v1_*.sql` exports at the pinned commit to obtain verbatim `CREATE TABLE` and sample `INSERT` rows.
+3. **Local arithmetic cross-checks** (Python sandbox): RSA prehash construction, ciphertext-length and page-count arithmetic.
+4. **Synthetic end-to-end reconciliation test** (Python sandbox, `sqlite3` + `hashlib`): a faithful port of `encodeValue()` exported a synthetic table; the export was re-imported and reconciled with a storage-class-preserving canonical row hash and multiset comparison. **This validates the procedure and characterizes the exporter; it is not a real-file result.**
+
+**Not executed:** any download/decryption of `0003.cdb`; any RSA/GCM replay; any full-table row comparison of real game data. The Python sandbox has **no network egress** (`Connection reset by peer`), and the proprietary decoded SQLite is deliberately absent from all repositories.
+
+---
+
+## 4. Raw evidence and hashes
+
+### 4.1 Windows CDN target identity (RESEARCHER-REPORTED by Qwen; not re-fetched live here)
+
+| Field | Value |
+|---|---|
+| TruthVersion / platform | `10071800` / **Windows** |
+| Manifest | `…/Resources/10071800/Jpn/AssetBundles/Windows/manifest/masterdata_assetmanifest` |
+| Original CDN path | `a/masterdata_master_0003.cdb` |
+| CDN pool token (field 3) | `d2bfbf1836a4f5bb` |
+| Expected byte size | `30,506,739` |
+| Manifest field-2 content MD5 | `94cbee8de322e37c14764107de642741` |
+| Input SHA-256 (reported) | `6d93bf48b4c8ef28bff14045c92fc056f99f786df27d6ae3d39c80f938b2a473` |
+| Header magic | `DA 7A 00 03` (Coneshell V3) |
+| Decoded size (reported) | `112,132,096` |
+| Decoded SHA-256 (reported) | `e953afdb6397498226d1aacc4b8f8e22e09fca8f5661ca3be0250e901c2a2c8d` |
+| SQLite (reported) | `quick_check=ok`, page_size 4096, page_count 27376, freelist 0, user_version 0, application_id 0 |
+| Schema (reported) | **2,024 `v1_<64hex>` tables + `sqlite_stat1`** (table_count 2025; `non_v1_tables=["sqlite_stat1"]`; `sqlite_stat1` = 2,310 rows) |
+| GCM params (reported) | key `3a2d8699a7b001c28b82a858ac4b855f`, IV `567a5a5fba500f7e043d8aef9743a65f`, AAD `60988d2fdc5addab`, tag `237ec07049549ecbac556a9db47a9c93`, ct_len `30,506,423` |
+| RSA prehash (reported) | `237ec07049549ecbac556a9db47a9c93b37dd101` (20 B), RSA-2048 PKCS#1 v1.5 / SHA-1 = VALID |
+
+**Arithmetic consistency cross-check (VERIFIED locally, not a crypto replay):**
+`ct_len = 30,506,739 − 316 = 30,506,423` ✓; `gcmTag ‖ LE32(ct_len−4) = 237ec070…b37dd101` ✓; `27,376 × 4,096 = 112,132,096` ✓; `gcmAdd1=797808736 → 60988d2f`, `gcmAdd2=2883410652 → dc5addab` ✓. These confirm internal consistency of the reported numbers only.
+
+### 4.2 SQL-export package identity (VERIFIED via API)
+
+- `!TruthVersion.txt` = `10071800\n`, blob `7100d6ad8c01dd1084377fc4062fceb3e33182e7`, **9 bytes**.
+- `+manifest_masterdata.txt` blob `99319cab429ccebed0d9482079ad86fce7a43024`, **284 bytes**; observed rows are the **iOS** identity: `0003.cdb,70030f0182609d42e5ed6981a2003c7c,09a0933e0a0055cd,every,30409188` (+ `0004.cdb` / `.sig`).
+- Root tree: **2,083 total entries** (GitHub UI truncation notice "1,000 shown / 1,083 omitted" — directly observed). **53 meta files directly enumerated** (1 `!TruthVersion.txt` + 52 `+manifest_*.txt`). RESEARCH_NOTES reports **2,024 hashed `v1_<64hex>.sql`** exports from the full recursive tree.
+
+### 4.3 Five known text exports — export-side identity (VERIFIED) and schema (OBSERVED IN SUPPLIED SAMPLE)
+
+| Semantic family (candidate label) | Export file `v1_<64hex>.sql` | Git blob SHA-1 | Size (B) | Cols | PK | Nullable cols | REAL cols |
+|---|---|---|---:|---:|---|---|---|
+| `unit_comments` | `2d3c80210d1a2d394afce49dd350281d0753b0a4275637e20abf6c34b27b5fff` | `2434e146d1c669f9a7bf05c5fb6790700fa6fbdf` | 1,396,269 | 16 | col 9 (`4ac556f6…`) | none | 1,6,10 |
+| `room_unit_comments` | `4277ab78772940d1077ab778228c21e6ad649b0d02b869eaed13ba88cdadc5db` | `fcc8de43d5beeb0061badca64c163378a9a31d1d` | 1,989,790 | 9 | composite cols 8,7,2,4 | none | none |
+| `skill_data` | `252418e9934d816798f32c28d29587a68f9b34003ccbaca9494d252b1669fe51` | `75495a563b4b2907b69f3ea028e0762e1d6209c2` | 2,833,987 | 48 | col 34 (`25cedf16…`) | **col 3 (`0ffb9e8b…` TEXT)** | 1,2 |
+| `skill_action` | `24a9312c7e971f8f6f2875ac8905a3947de09f104a05003207d9dc5514fe941b` | `c8b1427d2db0b29e4960145fc28be3cfe907f2e7` | 4,811,030 | 21 | col 9 (`2c4023c7…`) | none | 1,6,7,11,19,20,21 |
+| `unit_enemy_data` | `6765820aa815dae20c20c2c16a97cf9b6cd77574e674348ff3d246385b82b63e` | `424cf13c4ee81250b3ae0fb8d40a328524087eee` | 1,759,990 | 13 | col 7 (`198080fc…`) | none | 8 |
+| `enemy_comment_override` | **NOT IDENTIFIED** (package `INVENTORY` entry = `None`) | — | — | (261 rows reported) | — | — | — |
+
+Column counts match RESEARCH_NOTES §6 (16/9/48/21/13). **Column names are themselves 64-hex hashes.** Full verbatim `CREATE TABLE` statements are in Appendix B. Schema fingerprints (convention: SHA-256 over `name8:type:notnull:pk` joined by `|`; order-sensitive / order-insensitive):
+
+- `unit_comments`: `634e0103fc7b5b3c8b83f718…` / `47454aaab597592b66f828e7…`
+- `room_unit_comments`: `2587e149ae742dd95171279c…` / `20e5518e02387334e520dbfb…`
+- `unit_enemy_data`: `4c5ae474a20b128d7d70d86a…` / `17627822e8286e73762ada2f…`
+
+Illustrative **export-side** canonical row hashes (single captured rows; type-tagged encoding; *not* full-table):
+- `unit_comments` row `id=1001001`: `bb84fc3bcdcd2e28814066d736501ba1274597153128e67ff9383751dd22bc55`
+- `unit_enemy_data` row `enemy_id=200100`: `139a3dbc6ef95129ffb7f71132e555a9c73797a119da76a2d06906c9fb21535b`
+
+---
+
+## 5. Findings (with evidence classifications)
+
+**F1 — VERIFIED (source): the SQL exports are iOS-derived, not Windows-derived.**
+`main.php` (pinned `138aa6a9`) fetches `…/AssetBundles/iOS/manifest/…`, selects the `a/masterdata_master_0003.cdb` row, verifies size + field-2 MD5, runs `Coneshell_call.exe -cdb master.cdb master.mdb`, renames to `redive.db`, and exports every `sqlite_master` table. The pinned `+manifest_masterdata.txt` snapshot is the iOS row. **Consequence:** the reconciliation is inherently **Windows-decoded ↔ iOS-derived-export**. A perfect match would prove cross-platform logical equivalence, not Windows self-consistency; a mismatch could be platform divergence rather than a decode error. Cross-platform logical identity is **UNRESOLVED** (Qwen §9.7). The `redive_jp.db` mirror (listed 112,132,096 B) is produced by this same iOS pipeline; its size equaling the reported Windows decoded size is **correlation only** — mirror bytes were never downloaded/hashed.
+
+**F2 — VERIFIED (source + observed exports): the exporter is lossy; several differences are NOT irrelevant.**
+`encodeValue()` emits numeric values unquoted and everything else double-quoted with a **no-op escape** `str_replace('"','"')`. Observed/derived transforms:
+- **NULL → `""`** (collides with genuine empty string). Live where columns are nullable (e.g., `skill_data` col 3).
+- **Integral REAL → integer literal** (storage-class drift). Directly observed in real exports: `unit_enemy_data` REAL col 8 value `3`; `skill_action` REAL cols `0`, `30`; `unit_comments` REAL col 1 value `4`.
+- **Numeric-looking TEXT → unquoted number** (TEXT→INTEGER/REAL drift; leading zeros lost).
+- **Embedded double-quotes are unescaped** → breaks SQL re-import.
+- **BLOB** wrapped as a raw quoted string (binary-unsafe).
+- **`sqlite_stat1` is skipped** → it has **no SQL-export counterpart** (answers RQ8).
+These must be **reported as discrepancies**, not silently normalized. Synthetic execution (§6) confirmed each class is detectable and that NULL↔``, REAL↔INTEGER, and numeric-TEXT drift are **irreversible from the export alone**.
+
+**F3 — OBSERVED IN SUPPLIED SAMPLE: export-side schemas of the five known text exports are fully captured** (§4.3, Appendix B), including hashed column names, types, NOT NULL, and primary keys. This establishes the export half of the schema comparison; the Windows-decoded half is absent.
+
+**F4 — VERIFIED (negative): `v1_<hash>` is not `sha256(semantic_name)`.** Tested all five families (plain name, name+`\n`, `v1_`+name, MD5) — no match. Column names are also hashed. Therefore semantic↔hashed mapping **cannot** be derived by hashing names; it requires content matching.
+
+**F5 — DOCUMENTED RELATIONSHIP: semantic mapping relies on `db-remap.php` content matching against a 2024 reference.** `db-remap.php` maps `v1_` tables to normal-named tables in `!redive-10052900.db` by column count + first-row values + row count + **order-sensitive** row-by-row equality. The 2024 `nameMap.json` is stale for 10071800 (RESEARCH_NOTES). This is a documented heuristic, **not** a proven 10071800 mapping.
+
+**F6 — CANDIDATE (researcher-reported, quantified): decoy/duplicate table sets.** Qwen reports 2,024 `v1_` tables grouped by (row_count, column_count): 766 groups, 647 exactly-2, 0 singletons, 119 >2; every table has a twin; `freelist_count=0`, so the 112 MB raw vs ~55 MB deobfuscated-mirror size gap is **not** free pages. **Implication:** a 1:1 table↔export mapping is unsafe; twins must be disambiguated by content. Not independently verified.
+
+**F7 — UNRESOLVED inventory: six extra export entries beyond the 2,024 hashed + 53 meta.** 2,083 total − 53 meta − 2,024 hashed = **6**, consistent with the gate's "six named exports." Their exact filenames were **not directly observed**: the tree tail (entries sorting after `v1_0018…`) was inaccessible via available tooling (extractor truncation; jsDelivr 403 >50 MB). The candidate package defines the "six named exports" as the six semantic families (five hashed files in §4.3 + `enemy_comment_override` with **no identified filename**). Whether the six extra tree entries are alternate-name exports of existing tables, or tables absent from the Windows decode, is **UNRESOLVED** and must be settled before any count-based mapping claim.
+
+**F8 — RESEARCHER-REPORTED / UNRESOLVED: prior comparison depth.** Qwen reports `unit_comments` full-table equality TRUE (4,659 rows equal **by column name**; **column ORDER differs**, name set identical) and 13-table row-count matches: `unit_data 465, unit_comments 4659, room_unit_comments 9373, unit_skill_data 2782, unit_skill_data_rf 72, skill_data 8192, skill_action 24925, unit_enemy_data 2482, enemy_comment_override 261, unit_profile 362, unit_background 356, story_detail 3051, still 2905`. The **column-order difference** is significant: either a real Windows↔iOS schema-order divergence or a comparison artifact. It cannot be checked here (no decoded Windows schema). The reconciliation procedure must align columns **by hashed name** and report order differences explicitly.
+
+---
+
+## 6. Row-multiset reconciliation — procedure and synthetic validation
+
+**Real-file row reconciliation: UNRESOLVED / BLOCKED.** It requires the exact decoded Windows SQLite (or an independently verified byte-identical source) **and** the full export bytes. Neither is obtainable in this runtime (no sandbox network; export files 1.4–4.8 MB exceed reliable extraction; decoded DB absent by policy). No unrelated database was substituted.
+
+**Deterministic procedure (validated on synthetic data — executed):**
+1. Schema fingerprint per table, order-sensitive **and** order-insensitive (detect column-order divergence).
+2. Canonical row encoding preserving SQLite storage class: `N` (NULL), `I<int>`, `R<float64-be>` (bit-exact, distinguishes `3.0` from `3`), `T<utf8>`, `B<bytes>`; length-prefixed; SHA-256 per row.
+3. Multiset = `Counter(row_hash)`; report missing/extra/duplicate counts; per-PK type/NULL/value diff.
+4. Align export columns to source columns **by hashed name**; never silently reorder or coerce.
+
+**Synthetic result (executed, no game data):** a table with NULL/empty TEXT, REAL `3.0`/`0.0`, numeric-TEXT `00123`/`1e5`, embedded-quote TEXT, and BLOB was exported via the `encodeValue` port and re-imported. Outcome: `multiset_equal=False`, embedded-quote row **failed to parse** (unescaped `"`), NULL→``, BLOB→TEXT, and `1e5` TEXT→REAL drift were all flagged. This proves the method detects each discrepancy class and that several exporter transforms are irreversible. The reusable script is in Appendix A.
+
+---
+
+## 7. Per-table comparison results
+
+| Table / export | Export identity | Export schema | Windows-decoded schema | Row multiset | Outcome |
+|---|---|---|---|---|---|
+| `unit_comments` ↔ `v1_2d3c802…` | VERIFIED | OBSERVED (16 cols) | UNRESOLVED (binary absent) | UNRESOLVED (Qwen: 4659 equal by name; order differs — researcher-reported) | **PARTIAL / UNRESOLVED** |
+| `room_unit_comments` ↔ `v1_4277ab7…` | VERIFIED | OBSERVED (9 cols, composite PK) | UNRESOLVED | UNRESOLVED (row-count 9373 reported) | **UNRESOLVED** |
+| `skill_data` ↔ `v1_252418e…` | VERIFIED | OBSERVED (48 cols, col 3 nullable) | UNRESOLVED | UNRESOLVED (8192 reported) | **UNRESOLVED** |
+| `skill_action` ↔ `v1_24a9312…` | VERIFIED | OBSERVED (21 cols) | UNRESOLVED | UNRESOLVED (24925 reported) | **UNRESOLVED** |
+| `unit_enemy_data` ↔ `v1_6765820…` | VERIFIED | OBSERVED (13 cols) | UNRESOLVED | UNRESOLVED (2482 reported) | **UNRESOLVED** |
+| `enemy_comment_override` | **UNRESOLVED (no filename)** | — | UNRESOLVED | UNRESOLVED (261 reported) | **UNRESOLVED MAPPING** |
+| Other ~2,019 hashed tables | identities in pinned tree | not captured | UNRESOLVED | UNRESOLVED | **UNRESOLVED** |
+| `sqlite_stat1` | **no export (skipped)** | n/a | reported 2,310 rows | n/a | **NO COUNTERPART (expected)** |
+
+---
+
+## 8. Detailed discrepancy list
+
+1. **Provenance mismatch (F1):** exports iOS-derived; target Windows-decoded. Cross-platform identity unproven.
+2. **NULL↔empty-string collapse (F2):** irreversible; live in nullable columns (`skill_data` col 3).
+3. **REAL↔INTEGER storage-class drift (F2):** observed in real exports; irreversible from export alone.
+4. **Numeric-TEXT drift / leading-zero loss (F2).**
+5. **Unescaped embedded double-quotes (F2):** breaks re-import (synthetic parse failure).
+6. **BLOB serialization (F2):** binary wrapped as text.
+7. **`sqlite_stat1` has no export (F2).**
+8. **Column-order divergence claim (F8):** unresolved; align by hashed name.
+9. **Six extra export entries unaccounted (F7):** exact filenames unobserved.
+10. **`enemy_comment_override` export unmapped (F7/§7).**
+11. **Decoy/duplicate twins (F6):** 1:1 mapping unsafe; content disambiguation required.
+12. **Stale 2024 nameMap (F5):** cannot map 10071800 hashes.
+
+---
+
+## 9. Negative findings and unresolved questions
+
+- **Negative (VERIFIED):** hash ≠ sha256(name); no decoded Windows SQLite present in any repo; sandbox has no network; `sqlite_stat1` intentionally unexported; jsDelivr cannot serve the >50 MB export repo.
+- **Unresolved:** full schema equality (Windows↔export) for every table; full row-multiset equality for **any** table independently; the 2,024 ↔ 2,024(+6) mapping; the six named-export filenames; `enemy_comment_override` mapping; cross-platform logical identity; the column-order claim; the decoy hypothesis; independent reproduction of all Qwen binary hashes.
+
+---
+
+## 10. Limitations / access blockers
+
+- **Primary binary dependency:** the exact decoded Windows `10071800` `0003.cdb` SQLite (reported SHA-256 `e953afdb…`) is not available here. Full row reconciliation cannot run without it (or a byte-identical independently verified source).
+- Python sandbox: no network egress. CDN/mirror downloads blocked (consistent with the project lead's earlier failed fetches — an access limitation, **not** evidence the resource is absent).
+- Export files exceed reliable full-content extraction; only heads/schemas were captured. Full export bytes must be fetched in a network-capable environment and verified against the pinned blob SHA-1s in §4.3.
+- Proprietary game bytes/tally/cert must remain external; do not commit them.
+
+---
+
+## 11. Recommended next action and affected milestone
+
+**Milestone M4 — CDB Phase B, Issue #100 Gate 3 (remain OPEN).** In a network-capable environment, in order:
+
+1. Independently replay Windows `10071800` `0003.cdb` with the actual 524-byte tally / 472-byte cert; verify size, field-2 MD5, input SHA-256, RSA, AES-GCM, `quick_check`, and decoded SHA-256 **separately**; preserve raw bytes. (Gates 2/3 prerequisite.)
+2. Enumerate the **full export tree tail** at `3253b6b…` to resolve the six extra entries and the `enemy_comment_override` filename; verify each export blob SHA-1/size.
+3. Run Appendix A per table, aligning columns **by hashed name**; produce schema fingerprints (ordered + unordered), row counts, multiset hashes, and missing/extra/duplicate/type/NULL lists. Use content matching (not counts) to disambiguate decoy twins; keep the iOS↔Windows provenance caveat on every result.
+4. Report all §8 discrepancies explicitly; keep unresolved items unresolved. Do **not** infer equality from counts or a few Japanese strings.
+5. Only after Gate 3 (and Gates 1/2/4) pass may Phase C be proposed. **No CDB writer/editor/repacker is proposed or implied.**
+
+---
+
+## 12. Conclusion — what is proven vs not
+
+**Proven now:** export-package identity and TruthVersion (VERIFIED); export-side schemas of the five known text exports (OBSERVED); exporter format and its lossy transforms (VERIFIED source + observed + synthetic); iOS provenance of the exports (VERIFIED source); hash-naming negative (VERIFIED); arithmetic consistency of reported Windows hashes (VERIFIED arithmetic).
+
+**Not proven:** full Windows↔export schema equality; independent full row-multiset equality for any table; the 2,024↔2,024(+6) mapping; cross-platform logical identity; the decoy hypothesis; independent reproduction of Qwen's binary results. **Gate 3 remains OPEN; Phase C is not authorized.**
+
+---
+
+## 13. Concise summary for `RESEARCH_NOTES.md`
+
+> **Task E (2026-12-04, M4/CDB Phase B Gate 3).** Live main is `275eb01` (1.0.77); PR #120 merged (head `71e0413`, CI 47234226169) — Story acceptance already done. SQL-export package pinned: `esterTion/redive_master_db_diff@3253b6b8` (`!TruthVersion.txt`=10071800, blob `7100d6ad`; tree `1cd51f75`; 2,083 entries). Export-side schemas captured for the five text exports (`unit_comments`/`room_unit_comments`/`skill_data`/`skill_action`/`unit_enemy_data`; blobs `2434e146`/`fcc8de43`/`75495a56`/`c8b1427d`/`424cf13c`); `enemy_comment_override` export filename still unknown. **Key finding:** `main.php@138aa6a9` exports are **iOS-derived**, so reconciliation is Windows-decoded↔iOS-export; cross-platform identity unproven. Exporter (`encodeValue`) is lossy: NULL→``, integral REAL→INTEGER, numeric-TEXT drift, unescaped embedded quotes, BLOB-as-text; `sqlite_stat1` unexported. `v1_<hash>` ≠ sha256(name); mapping needs content-match (stale 2024 nameMap). Decoy-twin hypothesis (every table has a (rows,cols) twin; freelist 0) makes 1:1 mapping unsafe. Six extra export entries beyond 2,024 hashed + 53 meta are unaccounted (filenames unobserved). **Full row-multiset reconciliation UNRESOLVED** — decoded Windows SQLite (reported SHA-256 `e953afdb…`) unavailable; sandbox has no network. Deterministic storage-class-preserving procedure written and synthetic-validated (Appendix A). Gate 3 OPEN; no writer proposed.
+
+---
+
+## Appendix A — Reproducible reconciliation procedure (synthetic-validated)
+
+```python
+# reconcile.py — deterministic CDB-SQLite <-> SQL-export reconciliation.
+# Storage-class preserving. Align columns BY HASHED NAME. Report, do not normalize.
+import hashlib, sqlite3, re, struct
+from collections import Counter
+
+def canon_val(v):
+    if v is None: return b"N"
+    if isinstance(v, int): return b"I" + str(v).encode()
+    if isinstance(v, float): return b"R" + struct.pack(">d", v)   # bit-exact REAL
+    if isinstance(v, (bytes, bytearray)): return b"B" + bytes(v)
+    if isinstance(v, str): return b"T" + v.encode("utf-8")
+    raise TypeError(type(v))
+
+def row_hash(row):
+    h = hashlib.sha256()
+    for v in row:
+        c = canon_val(v); h.update(struct.pack(">I", len(c))); h.update(c)
+    return h.hexdigest()
+
+def multiset(rows): return Counter(row_hash(r) for r in rows)
+
+def schema_fp(cols, ordered=True):           # cols: (name, decltype, notnull, pk_idx)
+    items = [f"{n}:{t.upper()}:{int(nn)}:{int(pk)}" for n, t, nn, pk in cols]
+    if not ordered: items = sorted(items)
+    return hashlib.sha256("|".join(items).encode()).hexdigest()
+
+# Exporter port (esterTion main.php encodeValue): numeric unquoted; else "..." with NO-OP escape.
+def php_is_numeric(s):
+    return isinstance(s, str) and re.fullmatch(r"\s*[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?\s*", s) is not None
+def encode_value(row):
+    out = []
+    for v in row:
+        if v is None: out.append('""')
+        elif isinstance(v, (bytes, bytearray)): out.append('"' + v.decode("latin-1") + '"')
+        else:
+            s = str(v); out.append(s if php_is_numeric(s) else '"' + s.replace('"', '"') + '"')
+    return "INSERT INTO `t` VALUES (" + ", ".join(out) + ");"
+
+def parse_insert(line):                       # parses the encodeValue format; flags unescaped quotes
+    m = re.match(r"INSERT INTO `[^`]+` VALUES \((.*)\);\s*$", line)
+    if not m: return None
+    body = m.group(1); vals = []; i = 0; n = len(body)
+    while i < n:
+        while i < n and body[i] == ' ': i += 1
+        if i >= n: break
+        if body[i] == '"':
+            i += 1; buf = []
+            while i < n and body[i] != '"': buf.append(body[i]); i += 1
+            if i >= n: raise ValueError("unterminated quote (embedded-quote defect)")
+            i += 1; vals.append("".join(buf))
+        else:
+            j = i
+            while j < n and body[j] != ',': j += 1
+            tok = body[i:j].strip(); i = j
+            vals.append(int(tok) if re.fullmatch(r"[+-]?\d+", tok) else float(tok))
+        while i < n and body[i] == ' ': i += 1
+        if i < n and body[i] == ',': i += 1
+    return tuple(vals)
+
+def reconcile(src_rows, dst_rows, pk_idx=0):
+    ms, md = multiset(src_rows), multiset(dst_rows)
+    report = {"src": len(src_rows), "dst": len(dst_rows),
+              "multiset_equal": ms == md,
+              "missing": sum((ms - md).values()), "extra": sum((md - ms).values()),
+              "duplicates_src": {h: c for h, c in ms.items() if c > 1},
+              "diffs": []}
+    s = {r[pk_idx]: r for r in src_rows}; d = {r[pk_idx]: r for r in dst_rows}
+    for pk in sorted(s):
+        if pk not in d: report["diffs"].append((pk, "MISSING")); continue
+        for i, (x, y) in enumerate(zip(s[pk], d[pk])):
+            if canon_val(x) != canon_val(y):
+                report["diffs"].append((pk, i, type(x).__name__, repr(x), type(y).__name__, repr(y)))
+    return report
+# Real run: open decoded Windows SQLite read-only; parse each pinned export (verify blob SHA-1 first);
+# align columns by hashed name; reconcile per table; keep iOS<->Windows provenance caveat.
+```
+
+## Appendix B — Verbatim export `CREATE TABLE` (OBSERVED IN SUPPLIED SAMPLE, pinned `3253b6b8`)
+
+```sql
+-- unit_comments (blob 2434e146…, 1,396,269 B; 16 cols; PK col 9)
+CREATE TABLE 'v1_2d3c80210d1a2d394afce49dd350281d0753b0a4275637e20abf6c34b27b5fff' ('3c6ddff666fe64062fadaaf71419ed9be9c5c4170351d74871a58feb66349ed7' REAL NOT NULL, '434e53fb3be5d4558963f11c67685a96b2a13e4a6c3e4e9b731393dcdf593983' INTEGER NOT NULL, 'e1e6b0dfd9510c4928505eecb9f4c75554fddc89b57a5ae33c3e2f4ea5f99512' INTEGER NOT NULL, '76b6893d199afa38ea88a0d99cee1f76dbafa279b6fb0c6918a9c22b61872f38' INTEGER NOT NULL, '05a5937d95e7021691c36101583eb49adc816e217a1696d910a137be777f8d27' TEXT NOT NULL, 'e528ebf854a52d70de89a3e9b440ec78bd3ea4c02cf7bab01a2361f8ee1de7f7' REAL NOT NULL, '9693e42422474eb692a675ea08138bb78d41e040267ab82853c1a83dd60fd13c' INTEGER NOT NULL, '3a783322485c604b80c634b815ae59461c3a6e25ea5ae1296a75c165084c0695' INTEGER NOT NULL, '4ac556f631c38f5a0d9acd469aacfd96a93480bc9a3b1cc1c51ec13c6d74f23f' INTEGER NOT NULL, 'cdb523f38a2d0ebbc980f85f491227888fb2e60a81d24ad3647adbf6ca87295f' REAL NOT NULL, '841770ef88540efb9c36259c3919960dca48f264b08d00908107739dff9fdf83' INTEGER NOT NULL, '5f5b2b4646b957e9adf08980cce328cfac095ed0dd5f46c8e65eae82987ee5f3' INTEGER NOT NULL, 'aa44e230ee2433fb8a8b5758295ce891a02cb85ba351163581f427d7558aa223' INTEGER NOT NULL, 'f9ed0f9e7a98346fc1eb27c2ae2be2051fda400f53e283d3632857c54d354262' INTEGER NOT NULL, '1cc634d930019cb7c50e6da54761b96bb83f28eb6bc86c29823fb7b557f5d6d7' INTEGER NOT NULL, '73970df6d0965d77492148cdee10a2c994506f800a391e1ef479d8da7528aeec' INTEGER NOT NULL, PRIMARY KEY('4ac556f631c38f5a0d9acd469aacfd96a93480bc9a3b1cc1c51ec13c6d74f23f'));
+
+-- room_unit_comments (blob fcc8de43…, 1,989,790 B; 9 cols; composite PK)
+CREATE TABLE 'v1_4277ab78772940d1077ab778228c21e6ad649b0d02b869eaed13ba88cdadc5db' ('a60dde5d0af93c733a15332339ef8e1ee7a9f7740f1e14fef3a70ba626f6df2b' INTEGER NOT NULL, 'ffbaea6cf7427fa3007710648312b779c0c65fc671403e019f8f14dead7ee65f' INTEGER NOT NULL, '22a6570c97ae0ac270ea91ec593346246208a3033b8b4c0df0fbd0d395b0f734' INTEGER NOT NULL, '860bdec225e96b5d3fcfee55e02ece890c786663908f6dd6b76b172fbd2967e0' INTEGER NOT NULL, '7cf0c9f39e7a977e606e889cdbdf1f3c0d4bfcd3c8b681b48fd51e3ed5d7ad96' INTEGER NOT NULL, 'ba8da6efc454e6ebe9ad4456c83c53ace5871b323cab3baa97a3b988368bb38e' INTEGER NOT NULL, '14f9f7c13682b8321f063041dc3da16aaaec5f93cf6d664a09df40615ea36100' INTEGER NOT NULL, '0af1dcd2021e23cd89ab59bfaf96169a7e753d4e85a353031117b8fc39a69f65' INTEGER NOT NULL, '57ffa866f8887573c56986d41b7bbfe4fe8cc4cb2e22839b20545336a1eb1619' TEXT NOT NULL, PRIMARY KEY('0af1dcd2021e23cd89ab59bfaf96169a7e753d4e85a353031117b8fc39a69f65','14f9f7c13682b8321f063041dc3da16aaaec5f93cf6d664a09df40615ea36100','ffbaea6cf7427fa3007710648312b779c0c65fc671403e019f8f14dead7ee65f','860bdec225e96b5d3fcfee55e02ece890c786663908f6dd6b76b172fbd2967e0'));
+
+-- unit_enemy_data (blob 424cf13c…, 1,759,990 B; 13 cols; PK col 7; REAL col 8)
+CREATE TABLE 'v1_6765820aa815dae20c20c2c16a97cf9b6cd77574e674348ff3d246385b82b63e' ('7ffed0832b6142e3916794bde8b455b3da46c60d00a77abbef9bb78b44f70a26' INTEGER NOT NULL, '523d1091938f1111afe80685073f707576149aa04dfa7d270400de8f4acb2038' INTEGER NOT NULL, '1b440f8fa1037152eb2e863de857005d0ffb99b9b89e2f81e9d10f0eedc84d5e' INTEGER NOT NULL, '886f2bad7bdce70a8d5536b0696b0b2a00b5913fb2a3c55e6848b89a5ed64664' TEXT NOT NULL, '8f81ff3222005cf5b3a1c8cb936cd221d0cb0e1b8906c39c2a36da6541037a05' TEXT NOT NULL, '102564277c67c58eac2c2a32c75a8abf916a94ca555a7413f4dda53e90e97a17' INTEGER NOT NULL, '198080fc0abf31ccc637232775e3e9f560f7517ec4f042123baf91dccc6360fc' INTEGER NOT NULL, '3dcc6408dd9b4ecdb6c1a9c4908d5a248d0e5cdfda3160acba5aaea9fd307044' REAL NOT NULL, '5928dcc5696c75cc39d2518071baad91407cd50cf50e3ca38a3a9bcb26c6b688' INTEGER NOT NULL, '3cfccb87e65177745bfdc72c83c402263a58d3702358e0ff9648fdcd5ae91d86' INTEGER NOT NULL, 'd16be5c040317cc8dbea9e71bc143df293800dd0ae23c9502536103c94a5f9cf' INTEGER NOT NULL, '5b842c9b9eae2b7d8861a9a17fd7972f162914faf2bf87f788599bee2d67252b' INTEGER NOT NULL, '68747d8544f15ddf18f8860fd1e352e9047bb24237c94cd33d874599626e3b28' INTEGER NOT NULL, PRIMARY KEY('198080fc0abf31ccc637232775e3e9f560f7517ec4f042123baf91dccc6360fc'));
+```
+
+`skill_data` (blob `75495a56…`, 48 cols) and `skill_action` (blob `c8b1427d…`, 21 cols) full `CREATE TABLE` text was captured verbatim in this run and is retrievable at the pinned blobs; their type sequences are: `skill_data` = `REAL,REAL,TEXT(nullable),INTEGER×30,TEXT NOT NULL,INTEGER×14`, PK col 34 (`25cedf16…`); `skill_action` = `REAL,INTEGER,INTEGER,INTEGER,INTEGER,REAL,REAL,INTEGER,INTEGER,TEXT,REAL,INTEGER,INTEGER,INTEGER,INTEGER,INTEGER,TEXT,INTEGER,REAL,REAL,REAL`, PK col 9 (`2c4023c7…`).
+
+---
+
+### Supporting references
+- Live main commit API: `275eb01ec434fbe5f70ea047c54c9b35a6a42494` (parent `9e6b07d…`).
+- PR #120 API: state closed/merged, head `71e0413f02f10d9e81ebc44b8fd8e802ef0ef2c5`, merge `275eb01…`.
+- Export tree API: `esterTion/redive_master_db_diff/git/trees/1cd51f752df73b153cdd2864fcc35f738a32572e`.
+- Exporter source: `esterTion/unity-texture-toolkit@138aa6a9…/redive/main.php`, `db-remap.php`, `resource_fetch.php`.
+- Gate docs on live main: `CDB_PHASE_B_STATUS.md`, `docs/research/CDB_10071800_RESEARCH_SYNTHESIS.md`, Issue #100; `RESEARCH_NOTES.md` §6/§11.
+- Reader candidate: `ImaterialC/Kyouka-Reference` `Coneshell_V3_Hardened_Research_Package/coneshell_v3.py` (blob `7f147e7e…`), `Qwen1.txt`/`3qwen.txt`/`5qwen.txt`.
+
+*No experiment was claimed beyond what was executed: source/metadata reads, export-head capture, local arithmetic cross-checks, and a synthetic reconciliation test. No real CDB/SQLite binary was downloaded, decrypted, or row-compared in this run. No `main` edits, no merges, no scope change.*

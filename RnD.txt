@@ -1,0 +1,570 @@
+# KYOUKA ASSET EXPLORER — PARALLEL RESEARCH TASKS
+
+**Research date:** 2026-12-04  
+**Main repository:** https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta  
+**Current main baseline:** `9e6b07dddcd58527043f98237669414ac8de100a`  
+**Application version on main:** `1.0.76`  
+**Active PR:** [#120 — Roadmap, Story acceptance, and source-role improvements](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/120)  
+**PR head:** `b1bec8fd761e0d58cb12254f515e2c70a4f1c265`  
+**PR exact-head CI:** [Run 47233755642](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47233755642) — Windows and Ubuntu passed.
+
+---
+
+## SHARED INSTRUCTIONS — READ BEFORE RESEARCH
+
+You are an independent research agent working on Kyouka Asset Explorer, a Princess Connect! Re:Dive JP datamining application.
+
+Before doing anything:
+
+1. Read `AGENTS.md` from the main repository.
+2. Read `AI_INDEX.md`.
+3. Read only the documents relevant to your assigned task.
+4. Inspect the current main branch and active PR #120. Do not rely solely on old chat history or outdated documentation.
+5. Keep all findings consistent with the repository's evidence vocabulary.
+
+### Non-negotiable product objective
+
+Kyouka's primary purpose is to discover, acquire, verify, inspect, and extract **original raw game resources from the CDN**.
+
+The original CDN source is important because the project prepares authentic source material for downstream translation and future asset-swap workflows.
+
+**Do not replace original CDN mining with database exports, SQL dumps, spreadsheets, public mirrors, filename matching, numeric-ID matching, or other shortcuts.**
+
+Those sources may support an investigation, but they do not replace acquiring and inspecting the original CDN resource.
+
+A filename or numeric-ID match is only a candidate, not proof of semantic ownership.
+
+Kyouka owns:
+- CDN discovery and update tracking.
+- Targeted resource identification.
+- Bounded preview and explicit selective download.
+- Preservation of original raw bytes.
+- Integrity verification and provenance.
+- Local inspection, indexing, parsing, and supported conversion.
+- Reliable downstream handoff.
+
+Kyouka does NOT own:
+- CAT or translation automation.
+- Story editing.
+- Generic asset editing or repacking.
+- CDB writing or signing.
+- Apply/Replace operations.
+- Asset-swap application or game deployment.
+
+Story editing belongs to Misora-Editor. Downstream translation/runtime and asset-swap deployment belong to PriconneRe-TL.
+
+### Current Story acceptance — do not repeat completed work
+
+PR #120 contains an integrated acceptance test for these exact repository files:
+
+| File | Original CDN path | Size | Commands / Japanese-bearing commands |
+|---|---|---:|---:|
+| `1001012.unity3d` | `a/storydata_1001012.unity3d` | 21,354 bytes | 2,156 / 506 |
+| `1209003.unity3d` | `a/storydata_1209003.unity3d` | 24,482 bytes | 2,243 / 686 |
+| `1236001.unity3d` | `a/storydata_1236001.unity3d` | 19,623 bytes | 1,688 / 455 |
+
+All three passed the integrated Parser Validation Lab, Unity inventory inspection, Story command parsing, and raw-byte preservation checks using UnityPy 1.25.4.
+
+The exact PR head passed 466 tests on Windows and 466 on Ubuntu.
+
+This is sample-specific acceptance. It does not establish universal Story format support or support for every TruthVersion.
+
+Do not repeat these exact tests as your main research objective. Expand coverage or investigate questions that remain unanswered.
+
+### Evidence requirements
+
+Every important finding must be classified as one of:
+
+- `VERIFIED` — directly confirmed by reproducible source, raw data, or execution.
+- `OBSERVED IN SUPPLIED SAMPLE` — directly observed in a named sample only.
+- `DOCUMENTED RELATIONSHIP` — supported by source documentation or database relationships, but not yet proven through raw resource inspection.
+- `CANDIDATE` — plausible relationship requiring further proof.
+- `UNRESOLVED` — insufficient evidence or inaccessible data.
+
+For CDN evidence, record as many of the following as are available:
+
+- TruthVersion and platform.
+- Manifest name and pinned manifest revision.
+- Original CDN path.
+- CDN pool token.
+- Expected byte size.
+- Manifest field-2 content MD5.
+- Actual local byte size, MD5, and SHA-256.
+- Unity internal object name, Path ID, type, and relevant field.
+- Parser identity and parsing result.
+- Master DB table, key, and field, where relevant.
+
+Do not invent missing values.
+
+Do not perform a blanket CDN download. Use targeted, bounded investigations.
+
+Do not modify application code, introduce dependencies, or change Kyouka's product scope as part of this research assignment.
+
+### Deliverable format
+
+Produce one standalone Markdown research report ready to be reviewed and incorporated into `docs/research/`.
+
+The report must include:
+
+1. Research objective and scope.
+2. Sources and pinned revisions.
+3. Methodology and tools actually used.
+4. Raw evidence and hashes where available.
+5. Findings with explicit evidence classifications.
+6. Negative findings and unresolved questions.
+7. Limitations or access blockers.
+8. Recommended next action and affected milestone.
+9. A concise summary suitable for `RESEARCH_NOTES.md`.
+
+Do not claim an experiment was executed if you only inspected source code or read someone else's report.
+
+Do not edit `main`. Do not merge anything. Return your research report and supporting references for the Project Lead to review and integrate.
+
+---
+
+# TASK A — STORY COVERAGE EXPANSION AND DB CORRELATION
+
+**Milestone:** M3 — Source-aware DB → CDN map  
+**Priority:** High
+
+## Objective
+
+Expand the verified Story datamining evidence beyond the three currently accepted repository samples.
+
+The purpose is to establish how reliably Kyouka can identify, acquire, inspect, and parse original Story CDN resources across different Story IDs, command layouts, and TruthVersions.
+
+## Research questions
+
+1. What additional Story IDs provide meaningful coverage beyond `1001012`, `1209003`, and `1236001`?
+2. Are there materially different Story command layouts that are not represented by the current samples?
+3. How do voice, choice, insert, TAG grouping, and less-common command variants appear in actual raw Story payloads?
+4. Does the current Story command decoder handle these variants correctly?
+5. Are there differences across multiple TruthVersions?
+6. Can the actual Story TextAsset content be tied to the correct Master DB records?
+7. What exact Master DB relationship, if any, identifies the semantic record for `1236001`?
+
+## Research scope
+
+Start with:
+
+- `storydata2_assetmanifest`
+- `src/story_deserializer.py`
+- `src/parser_lab.py`
+- `src/asset_bundle.py`
+- `src/asset_inventory.py`
+- `docs/ledger/UNITY_PIPELINE.md`
+- `RESEARCH_NOTES.md`
+
+Investigate additional Story samples using targeted selection.
+
+Prefer samples that cover different Story families or command layouts rather than simply collecting many similar files.
+
+For each selected sample, verify its original CDN identity and actual bytes.
+
+If you obtain additional raw files, preserve the original bytes. Do not commit extra raw game bundles to the public repository unless the Project Lead explicitly authorizes it.
+
+## Required result
+
+Produce a Story coverage matrix containing:
+
+| Field | Required information |
+|---|---|
+| Story ID | Exact identifier |
+| Story family | Character, event, main story, or other verified category |
+| Master DB relation | Table, primary key, relevant fields |
+| TruthVersion/platform | Exact snapshot |
+| CDN manifest | Exact manifest |
+| CDN path | Original raw path |
+| Integrity | Expected size, MD5, actual SHA-256 |
+| Unity object | Internal TextAsset name, Path ID, type |
+| Parser | Parser identity and status |
+| Commands | Total and Japanese-bearing commands |
+| Coverage | Command variants observed |
+| Evidence | Verified / observed / candidate / unresolved |
+
+Explain which command variants were actually exercised and which remain untested.
+
+Do not claim that all Story layouts are supported based on a few successful samples.
+
+## Expected conclusion
+
+Recommend the smallest next set of Story samples that would materially improve parser coverage.
+
+Identify concrete parser weaknesses or missing evidence, not speculative feature requests.
+
+---
+
+# TASK B — MONSTER TEXT: ORIGINAL CDN SOURCE INVESTIGATION
+
+**Milestone:** M3 — Source-aware DB → CDN map  
+**Priority:** Very high
+
+## Objective
+
+Determine whether Monster descriptions have a direct text-bearing CDN source, whether they are Master DB-only for the inspected version, or whether the relationship remains unresolved.
+
+This is an important unanswered source-mapping question.
+
+## Known database evidence
+
+The current research identifies:
+
+- `unit_enemy_data` as the core Monster description table.
+- `enemy_comment_override` as a possible separate override table whose current-version presence and mapping remain unresolved.
+
+Do not assume that a matching Unit ID, enemy ID, prefab ID, or filename proves ownership.
+
+## Research questions
+
+1. What are the exact relevant columns and keys in `unit_enemy_data`?
+2. Does `enemy_comment_override` exist in the current inspected database schema?
+3. If it exists, what is its actual relationship to the Monster description records?
+4. Are there documented CDN resource relationships for these records?
+5. Which manifest families contain plausible resource candidates, and why?
+6. Can a small number of strong candidates be acquired and inspected for the actual Japanese source text?
+7. Does an exact text fingerprint occur inside any acquired raw Unity/CDN resource?
+8. Is there evidence of duplicate or secondary representations of Monster text?
+
+## Research procedure
+
+Start with the actual Master DB schema and relevant records.
+
+Then investigate resource relationships from documented source code, manifests, and pinned data.
+
+Build a short, evidence-based candidate list.
+
+Only acquire and inspect candidates with a defensible relationship. Do not download all Unit, Enemy, or Prefab bundles.
+
+For every candidate, distinguish:
+
+- Direct text-bearing resource.
+- Supporting visual or audio resource.
+- Filename/ID candidate only.
+- Master DB text source.
+- Unresolved.
+
+If the original source cannot be found, document the exact investigation boundary and why the result remains unresolved.
+
+## Required result
+
+Produce:
+
+1. Exact Monster DB schema and key relationship map.
+2. `enemy_comment_override` existence and role determination.
+3. A bounded DB → manifest → CDN candidate table.
+4. Exact raw evidence for any acquired candidate.
+5. Japanese text occurrence comparison, if performed.
+6. A clear conclusion on direct CDN text ownership.
+7. The next most useful targeted investigation, if unresolved.
+
+**Do not force a CDN relationship merely to make the source map look complete.**
+
+A well-supported conclusion that the text is Master DB-sourced or unresolved is preferable to a false mapping.
+
+---
+
+# TASK C — INDEPENDENT CERTIFICATE / PEM GOLDEN VECTOR
+
+**Milestone:** M4 — CDB Phase B  
+**Priority:** Very high
+
+## Objective
+
+Independently verify the CDB certificate-to-PEM derivation and public-key reconstruction.
+
+The current Coneshell V3 research candidate has synthetic test coverage, but its certificate generator and validator may share the same transformation assumptions.
+
+A round-trip test using the same algorithm is not independent proof.
+
+## Required reference
+
+Use the pinned upstream source:
+
+`LukeFZ/LibConeshell`
+
+Commit:
+
+`d73320b1183b6e6b7c5535734f0498bbcc7dc0e1`
+
+Also inspect the current research-only Coneshell V3 candidate and its existing audit documentation in Kyouka-Reference.
+
+## Research questions
+
+1. What exact transformation converts the supplied 472-byte certificate into the public-key representation?
+2. How does the 524-byte tally participate in the process?
+3. What byte ordering, offsets, padding, and integer representation are required?
+4. What is the exact relationship between the reconstructed public key and the pinned upstream implementation?
+5. Can a deterministic golden vector be created independently of the current Python generator?
+6. Can the resulting PEM be independently parsed and used to verify a known test signature?
+7. Are there differences between the upstream C# implementation and the Python research candidate?
+
+## Independence requirement
+
+Do not merely run the current certificate generator and validate its own output.
+
+Use one genuinely independent source of truth, such as:
+
+- A faithful derivation from the pinned upstream C# implementation.
+- An independently implemented transform.
+- A golden vector generated by a separate implementation and verified by another cryptographic library.
+
+Document why the verification is independent.
+
+Do not expose or redistribute actual game-derived private material. Preserve the distinction between public certificate data and private-key material.
+
+## Required result
+
+Provide:
+
+- Pinned source references and exact relevant code locations.
+- Exact input/output vector identities.
+- Certificate and tally byte-layout explanation.
+- Independent implementation or reproducible derivation.
+- PEM/public-key parsing result.
+- Signature verification result for the test vector.
+- Cross-check against the research candidate.
+- Any unresolved parity issues.
+
+The deliverable must be sufficient for another independent reviewer to reproduce the result.
+
+Do not authorize Phase C or add CDB code to Kyouka.
+
+---
+
+# TASK D — INDEPENDENT REPLAY OF WINDOWS TRUTHVERSION 10071800 `0003.cdb`
+
+**Milestone:** M4 — CDB Phase B  
+**Priority:** Critical blocker
+
+## Objective
+
+Independently reproduce the reported Windows CDB acquisition, authentication, decryption, and SQLite validation.
+
+Qwen's result remains `RESEARCHER-REPORTED` until an independent clean-room reproduction confirms the same exact input and output identities.
+
+## Target identity to reproduce
+
+The exact Windows TruthVersion `10071800` `0003.cdb` target is reported as:
+
+| Field | Expected identity |
+|---|---|
+| Input size | 30,506,739 bytes |
+| Input MD5 | `94cbee8de322e37c14764107de642741` |
+| Input SHA-256 | `6d93bf48b4c8ef28bff14045c92fc056f99f786df27d6ae3d39c80f938b2a473` |
+| Decrypted SQLite SHA-256 | `e953afdb6397498226d1aacc4b8f8e22e09fca8f5661ca3be0250e901c2a2c8d` |
+
+Use the Windows platform identity. Do not substitute an Android or iOS manifest entry.
+
+## Required validation gates
+
+Record each independently:
+
+1. Resolve the exact live/relevant TruthVersion and Windows manifest row.
+2. Acquire the original raw `0003.cdb`.
+3. Verify input byte size.
+4. Verify manifest field-2 content MD5.
+5. Compute actual input SHA-256.
+6. Verify the embedded RSA signature.
+7. Verify AES-GCM authentication.
+8. Validate the decrypted SQLite database.
+9. Run SQLite `PRAGMA quick_check`.
+10. Compute decrypted output SHA-256.
+
+RSA verification and AES-GCM authentication are separate gates. Do not merge them into one vague "signature/decryption passed" statement.
+
+Record the exact tool version, source commit, dependencies, operating system, and commands.
+
+Keep the original raw CDB unchanged.
+
+## Important restrictions
+
+- Do not substitute a public SQLite mirror for the original CDN CDB.
+- Do not treat a matching file size as proof of identity.
+- Do not treat a successful download as proof of decryption or signature validity.
+- Do not use `0004.cdb` or its detached `.sig` as a substitute.
+- Do not implement a writer, signer, repacker, or editing operation.
+- If CDN access is blocked, report it as an access limitation, not proof that the resource does not exist.
+
+Actual CDB and tally material must remain external unless redistribution permission is established.
+
+## Required result
+
+Provide a reproducible validation report containing all expected and actual hashes, sizes, cryptographic results, SQLite results, exact tool/source versions, and any discrepancies.
+
+If reproduction fails, identify the first precise failed stage. Do not claim full verification from partial success.
+
+---
+
+# TASK E — FULL CDB / SQL EXPORT SCHEMA AND ROW RECONCILIATION
+
+**Milestone:** M4 — CDB Phase B  
+**Priority:** Critical
+
+## Objective
+
+Establish whether the decrypted Windows `10071800` `0003.cdb` SQLite payload is consistent with the corresponding SQL exports.
+
+The objective is to prove or disprove the data relationship, not merely compare table counts.
+
+## Current required scope
+
+Issue #100 requires reconciliation involving:
+
+- The reported 2,024 hashed SQLite tables.
+- The corresponding 2,024 hashed SQL-export tables.
+- The six named SQL export files from the current 10071800 research package.
+
+Use the exact names and identities from:
+
+- `CDB_PHASE_B_STATUS.md`
+- `docs/research/CDB_10071800_RESEARCH_SYNTHESIS.md`
+- Issue #100
+- The current research-only Coneshell candidate package
+
+Do not invent or assume that the export set maps one-to-one to every table without inspecting the actual package.
+
+## Research questions
+
+1. Are the schemas identical?
+2. Are table names and column definitions identical?
+3. Are primary keys, indexes, constraints, and field types preserved?
+4. Are all rows equal after normalization of only demonstrably irrelevant serialization differences?
+5. Are there missing, extra, or duplicated rows?
+6. Are NULL values, empty strings, binary fields, and numeric representations handled consistently?
+7. Do any exports omit records or combine multiple database tables?
+8. Are there tables or columns that have no SQL-export counterpart?
+9. Can the five known text exports and all other named exports be reconciled without relying on table counts alone?
+
+## Method requirements
+
+Use a deterministic comparison procedure.
+
+For each table or export mapping, record:
+
+- Source table/export identity.
+- Schema fingerprint.
+- Row count.
+- Primary-key or stable row identity.
+- Canonical row hash or multiset hash.
+- Missing rows.
+- Extra rows.
+- Duplicate rows.
+- Type/NULL/value differences.
+- Comparison outcome.
+
+Do not silently normalize potentially meaningful differences.
+
+A table-count match is not proof of data equality.
+
+A few matching Japanese strings are not proof of full-table equality.
+
+## Dependency handling
+
+This task can begin with source/export inventory and schema mapping.
+
+Full row reconciliation requires the exact decoded SQLite output or another independently verified source with the same exact identity.
+
+If the CDB output is not available, do not substitute an unrelated database and claim completion. Produce the schema/export inventory and clearly identify the remaining binary dependency.
+
+## Required result
+
+Produce a complete reconciliation report with:
+
+- Exact input identities and provenance.
+- Schema inventory and mapping.
+- Per-table comparison results.
+- Row-multiset reconciliation.
+- Detailed discrepancy list.
+- Unresolved mappings.
+- Reproducible scripts or command procedures, where permitted.
+- A clear conclusion about which parts of the CDB → SQLite → SQL-export relationship are proven.
+
+Do not propose CDB writer or editing support.
+
+---
+
+# TASK F — SECONDARY CDN TEXT AND SUPPORTING-ASSET INVESTIGATION
+
+**Milestone:** M3 — Source-aware DB → CDN map  
+**Priority:** Medium–High
+
+## Objective
+
+Investigate whether any already-known Master DB text families also have duplicate or secondary text-bearing representations in original CDN resources.
+
+This is a targeted source investigation, not an attempt to force every database string into a Unity bundle.
+
+## Existing findings that must be preserved
+
+The current evidence identifies:
+
+| Content family | Current text source | Known CDN relationship |
+|---|---|---|
+| Homescreen dialogue | Master DB `unit_comments` | `vo_cmn_<unit_id>` is supporting audio |
+| Guildhouse dialogue | Master DB `room_unit_comments` | `vo_room_<unit_id>` is supporting audio |
+| Skill descriptions/actions | Master DB `skill_data` / `skill_action` | `icon_skill_<icon_type>` is a supporting icon |
+| Story scripts | Original Story CDN bundles | `storydata_<story_id>` in `storydata2_assetmanifest` |
+
+Do not reinterpret supporting audio or icons as the primary text source.
+
+## Research questions
+
+1. Does `consttext_consttext.unity3d` contain duplicated or secondary Japanese text corresponding to any of these known DB families?
+2. Are there other documented text-bearing resource families that could be relevant to Homescreen, Guildhouse, or Skill data?
+3. Are exact Japanese text fingerprints found in the actual internal Unity objects?
+4. Can those objects be linked to a precise CDN manifest identity and raw file?
+5. Is the discovered text a duplicate, a localized display resource, a supporting label, or a separate authoritative source?
+6. Does any candidate provide additional source material useful to downstream translation or asset-swap preparation?
+
+## Investigation procedure
+
+Begin from exact DB text examples and documented resource relationships.
+
+Use a small, defensible candidate set.
+
+For any acquired Unity bundle, preserve and record the raw source identity. Inspect its actual internal objects and text fields.
+
+Compare exact source strings where possible. Record normalization rules if text comparison requires them.
+
+Do not infer semantic ownership merely because a string or numeric ID appears in the same file.
+
+Do not perform a full CDN download or unbounded bundle scan.
+
+## Required result
+
+Provide:
+
+- DB text fingerprints used.
+- Candidate manifests and raw CDN paths.
+- Actual acquired-file hashes and provenance, if any.
+- Internal Unity object and text-field evidence.
+- Exact text comparison results.
+- Classification as direct content, duplicate/secondary content, supporting asset, candidate, or unresolved.
+- A recommendation on whether the discovery changes the existing source map.
+
+If no direct text resource is found, preserve the existing Master DB source classification.
+
+---
+
+## FINAL COORDINATION RULE
+
+These six tasks are designed for parallel research.
+
+Recommended assignment:
+
+| AI | Assignment | Milestone |
+|---|---|---|
+| AI 1 | Task A — Story coverage and DB correlation | M3 |
+| AI 2 | Task B — Monster direct CDN source | M3 |
+| AI 3 | Task C — Independent certificate/PEM vector | M4 |
+| AI 4 | Task D — Windows `0003.cdb` replay | M4 |
+| AI 5 | Task E — Full SQL export reconciliation | M4 |
+| AI 6 | Task F — Secondary CDN text investigation | M3 |
+
+Task E can begin with schema/export inventory while Task D works on binary reproduction. Its final full reconciliation depends on a verified SQLite output.
+
+The research reports must remain independent. Do not copy another agent's conclusions as if they were independently verified.
+
+When the reports are returned, the Project Lead will reconcile contradictory findings, accept or reject proposed conclusions, and incorporate the verified material into the authoritative Kyouka documentation.
+
+**The ultimate measure of progress is not the number of reports or features produced. It is how much more reliably Kyouka can locate, acquire, verify, inspect, and extract the original CDN resources needed by the downstream translation and asset-swap workflow.**
