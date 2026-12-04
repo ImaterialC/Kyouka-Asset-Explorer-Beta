@@ -25,6 +25,10 @@ class DownloadSizeLimitExceeded(OSError):
     """Raised when an unknown-size media transfer crosses its configured byte ceiling."""
 
 
+class DownloadIntegrityError(OSError):
+    """Raised for a deterministic manifest size or content-digest mismatch."""
+
+
 class RobustDownloader:
     """
     Resilient HTTP downloader designed to prevent hangs, silent crashes,
@@ -149,7 +153,7 @@ class RobustDownloader:
     @staticmethod
     def _is_retryable_error(exc: Exception) -> bool:
         """Do not retry policy-limit or permanent HTTP errors."""
-        if isinstance(exc, DownloadSizeLimitExceeded):
+        if isinstance(exc, (DownloadSizeLimitExceeded, DownloadIntegrityError)):
             return False
         if isinstance(exc, requests.HTTPError):
             response = getattr(exc, "response", None)
@@ -279,7 +283,7 @@ class RobustDownloader:
                                             f"(received at least {next_size:,} bytes)."
                                         )
                                     if expected_size > 0 and next_size > expected_size:
-                                        raise IOError(
+                                        raise DownloadIntegrityError(
                                             f"Download exceeded expected size for {dest.name}: "
                                             f"expected {expected_size} bytes, received at least {next_size} bytes"
                                         )
@@ -289,7 +293,7 @@ class RobustDownloader:
                                         digest.update(chunk)
 
                     if expected_size > 0 and bytes_written != expected_size:
-                        raise IOError(
+                        raise DownloadIntegrityError(
                             f"Incomplete download for {dest.name}: "
                             f"expected {expected_size} bytes, got {bytes_written} bytes"
                         )
@@ -297,7 +301,7 @@ class RobustDownloader:
                     if digest is not None:
                         actual_md5 = digest.hexdigest()
                         if actual_md5 != normalized_md5:
-                            raise IOError(
+                            raise DownloadIntegrityError(
                                 f"Content MD5 mismatch for {dest.name}: "
                                 f"expected {normalized_md5}, got {actual_md5}"
                             )

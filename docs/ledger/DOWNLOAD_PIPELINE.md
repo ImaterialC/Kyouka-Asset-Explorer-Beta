@@ -8,11 +8,13 @@ The CDN has separate manifest roots for:
 - AssetBundles (.unity3d).
 - Sound assets (.awb).
 - Movie/cutscene assets (.usm).
+- Opaque Master Data CDB and detached signature-companion resources (raw acquisition only).
 
 Manifest classes:
 - **src/manifests/abstract_manifest.py** — generic manifest lifecycle, shared `parse_manifest_row()` validation, and downloader binding.
 - **src/manifests/asset_manifest.py** — asset manifest wrapper.
-- **src/manifests/manifest.py** — AssetBundle entry representation.
+- **src/manifests/manifest.py** — AssetBundle entries plus explicit opaque CDB raw-target classification.
+- **src/files/cdb_file.py** — manifest-backed .cdb / .cdb.sig raw targets; never a Unity AssetBundle.
 - **src/manifests/sound_manifest.py** — audio targets.
 - **src/manifests/movie_manifest.py** — video targets.
 
@@ -46,6 +48,19 @@ A bundle downloaded in normal Skip mode with a valid manifest MD5 can be reporte
 **src/cli.py** owns preset definitions. **src/preset_resolver.py** validates preset patterns against the active TruthVersion and actual target entries. It returns exact manifest-name filters only where at least one matching downloadable file exists. A missing match should leave current filters unchanged and explain whether the manifest pattern or target pattern failed.
 
 Presets are discovery shortcuts, not guaranteed CDN names.
+
+### Master Data CDB raw acquisition (Stage A)
+
+The Master Data quick preset discovers the relevant asset manifest from the current manifest index and matches only basenames shaped like masterdata_master_*.cdb or the corresponding .cdb.sig companion. The preset resolver inspects real entries and emits exact manifest-name filters only for manifests with at least one matching CdbFile; a guessed or stale manifest name is never accepted as proof. A zero-target result is an explicit no-match, not a successful empty download.
+
+Manifest._read() creates CdbFile for these exact CDB name families and retains all raw CDN identity fields: original path, live manifest name, TruthVersion, field-2 content MD5, field-3 pool token, and positive declared size. CdbFile uses AbstractManifestFile and the same asset-pool downloader contract, but is distinct from AssetBundle; it is not routed through UnityPy, content-profile inspection, extraction, or conversion. The bounded Preview workflow lists CDB and companion targets before acquisition.
+
+CDB downloads always enforce a positive exact manifest size and field-2 content MD5. Normal Skip validates cached bytes; CDB deliberately overrides global Skip Any to normal Skip so this high-priority research data cannot bypass cached-file verification. A deterministic declared-size or MD5 mismatch raises a non-retryable integrity error, removes the temporary part file, and never replaces an existing destination. Other network/transient transport failures retain the ordinary downloader's bounded retry behavior. Output paths pass through path_safety.resolve_output_path().
+
+After each CDB acquisition batch, an atomic JSON report under reports/cdb-acquisition/ records active TruthVersion/platform/CDN host/application version and per-target manifest name, original raw CDN path, pool token, expected size/content MD5, actual local size/MD5/SHA-256, retrieval UTC, status, and any integrity error. The report hashes local bytes again; it does not infer decryption, database validity, or the meaning of the .sig extension. Raw CDB bytes remain unchanged.
+
+Parser Validation Lab continues to mark both .cdb and .sig as explicitly unsupported; Stage A adds no reader or parser. Read-only decryption/SQLite verification is a separately gated future milestone. Rebuild/re-encrypt/signature generation belongs to a downstream CDB CAT/editor, never this application.
+
 
 ### Local naming convention
 
@@ -101,7 +116,7 @@ The limit applies only when the target is a SoundFile/MovieFile and its manifest
 - atomic `os.replace()` only after a successful transfer;
 - skip, skip-any, and redownload policies.
 
-A partial transfer is never promoted to the final destination. The CDN pool token and the full manifest content MD5 remain separate values.
+A partial transfer is never promoted to the final destination. Manifest size/MD5 mismatches are non-retryable integrity failures. The CDN pool token and the full manifest content MD5 remain separate values.
 
 ### Persistent failed-task queue
 

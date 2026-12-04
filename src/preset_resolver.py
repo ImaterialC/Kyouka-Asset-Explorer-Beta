@@ -10,6 +10,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Iterable, Mapping
 
+from .files.cdb_file import CdbFile
 from .files.file_container import cdn_root_from_path, compile_filter, filter_files_by_cdn_path
 
 
@@ -117,6 +118,7 @@ def resolve_preset_targets(
             continue
 
         manifest_kind = type(manifest).__name__
+        target_family = str(preset.get("target_family", "")).strip().casefold()
         if manifest_kind == "Manifest":
             target_pattern = assetbundle_filter
         elif manifest_kind in {"SoundManifest", "MovieManifest"}:
@@ -127,6 +129,8 @@ def resolve_preset_targets(
         targets = filter_files_by_cdn_path(
             manifest.get_files(target_pattern), str(preset.get("cdn", "*") or "*")
         )
+        if target_family == "cdb":
+            targets = [item for item in targets if isinstance(item, CdbFile)]
         target_count = len(targets)
         checked_manifests.append((name, target_pattern, target_count))
         if target_count <= 0:
