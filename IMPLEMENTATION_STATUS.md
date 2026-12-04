@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — Implementation Status
 
-**Reviewed application baseline:** 1.0.81 · main commit `6b018297c6e5e6c6a75381e8f8f7c12ba5896f64` · 2026-12-04 (Asia/Jakarta). PR #124 is merged; it preserves valid zero-argument Story commands and adds per-ID Parser Lab telemetry. This PR proposes a bounded 64 MiB aggregate Story TextAsset payload budget in Parser Lab as application version 1.0.82.
+**Reviewed application baseline:** 1.0.82 · main commit `c087badb5c80fa3ec92251f14d073e0a7ccc1e42` · 2026-12-04 (Asia/Jakarta). PR #124 preserves valid zero-argument Story commands and adds per-ID Parser Lab telemetry; PR #125 adds the 64 MiB aggregate Story TextAsset payload budget. This PR refreshes repository status and documentation as application version 1.0.83.
 
 **Purpose:** concise capability matrix. Verify the cited source and tests before claiming a capability.  
 **Rule:** This file is a concise status index. Verify the cited source and tests before changing or making a stronger claim.
