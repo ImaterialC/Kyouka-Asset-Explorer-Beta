@@ -2,16 +2,16 @@
 
 **Last refreshed:** 2026-12-04 (Asia/Jakarta)  
 **Repository:** https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta  
-**Verified main:** application **1.0.81**, commit `6b018297c6e5e6c6a75381e8f8f7c12ba5896f64`  
-**Merged immediately before this handoff:** PR #124 — preserve valid zero-argument Story commands and count them in Parser Lab.  
-**Current candidate:** bound Parser Lab Story TextAsset parsing to the same 64 MiB raw-payload ceiling used by Unity inventory; proposed version **1.0.82**.
+**Verified main:** application **1.0.82**, commit `c087badb5c80fa3ec92251f14d073e0a7ccc1e42`  
+**Merged immediately before this handoff:** PR #125 — cap aggregate Parser Lab Story TextAsset decoding at 64 MiB. PR #124's zero-argument command fix is also merged.  
+**Current work:** refresh repository status and continue Issue #96 source-aware mapping; next application version is **1.0.83** for this documentation/status refresh.
 
 ## Current GitHub state
 
-- Main is at `6b018297c6e5e6c6a75381e8f8f7c12ba5896f64`; PR #124 has been merged.
-- Post-merge Python quality checks passed on Windows and Ubuntu.
-- No open PRs were present after PR #124 merged.
-- Work for the next change is isolated on branch `fix/parser-lab-story-payload-budget`; do not edit main directly.
+- Main is at `c087badb5c80fa3ec92251f14d073e0a7ccc1e42`; PR #125 has been merged.
+- Post-merge Python quality checks passed on Windows and Ubuntu (run [47285301171](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47285301171)); repository backup workflow [47285301156](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47285301156) succeeded.
+- No open PRs were present when this refresh began; this documentation/version refresh is on branch `docs/refresh-1-0-82-maintainer-handoff`.
+- PR #125 exact-head and post-merge CI both passed on Windows and Ubuntu.
 - Recheck the live branch, open PRs, and exact-head CI before merging.
 
 ## Product boundaries
@@ -22,7 +22,7 @@ Misora-Editor is the separate Story-only editor. PriconneRe-TL is the downstream
 
 ## Active priorities
 
-1. **Story parser coverage:** retain unknown numeric command IDs, report per-ID counts, preserve valid zero-argument commands, and enforce the 64 MiB Parser Lab Story payload budget. Three raw samples were recovered from the Library and their recorded byte hashes were verified; integrated UnityPy Parser Lab acceptance remains pending because UnityPy is not installed in the local runtime. Three current samples do not establish universal compatibility.
+1. **Story parser coverage:** retain unknown numeric command IDs, report per-ID counts, preserve valid zero-argument commands, and enforce the 64 MiB Parser Lab Story payload budget. Three committed repository samples (`1001012`, `1209003`, `1236001`) have integrated Parser Lab + Unity inventory + SQLite acceptance coverage in `tests/test_story_sample_acceptance.py`; exact-head Windows/Ubuntu CI passed. Additional Library files were byte/hash-checked, but the distinct 21,471-byte `1001012.unity3d` is not the manifest-pinned 21,354-byte sample. The additional `storydata_5222005.unity3d` remains separate from the three committed acceptance fixtures. Broader command-family and TruthVersion coverage remains incomplete.
 2. **Issue #96 — source-aware DB → CDN map:** preserve the distinctions between Master DB text, direct CDN content, supporting media, filename candidate, and unresolved. A numeric/filename match is not semantic proof. Preserve DB table/key/field, platform/TruthVersion, manifest/path, pool token, expected size, manifest MD5, local hashes, and Unity object/field/Path ID.
 3. **Issue #100 — CDB research gate:** Phase B Gate 3 (full SQL reconciliation) and Gate 4 (independent security review) remain open. Phase C is not authorized. No CDB reader integration or dependency in Kyouka Beta.
 4. **Downstream provenance handoff:** stable source records and exact raw-resource handoff; no automatic writes into downstream repositories.
