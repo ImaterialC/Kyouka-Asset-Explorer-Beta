@@ -139,3 +139,12 @@ A read-only scan was performed against the available public [PriconneAssetExtrac
 The 39-character commit identifier `122eda14a3901d7f911c2c408dd71df7ac2d64f` recorded in Issue #96 does not resolve as a Git commit. The scan is therefore pinned to the repository's actual available `3613f2e...` commit, not attributed to that invalid identifier.
 
 **Disposition:** KDB-02 remains conditional. This snapshot does not reproduce two distinct original CDN paths that collapse under case-folding. It does not prove that no later or other TruthVersion manifest can contain such a collision. Preserve exact source identity and do not change case-folding behavior without a pinned real collision example and an explicit migration plan for existing Delta state.
+
+
+## Windows lockfile initialization follow-up — PR #120 candidate (2026-12-04)
+
+The first real-sample full-suite Windows run after the PR #120 Story acceptance was added exposed a separate issue in the already-merged KDB-01 helper: two processes could open the persistent lock file concurrently and race while writing/flushing an initialization byte, causing `PermissionError` before the protected transaction started.
+
+PR #120 removes that write. Python's documented `msvcrt.locking()` contract permits locking a byte-range extending beyond EOF, so the Windows path now seeks to byte zero and locks it without modifying the persistent file. The multiprocessing regression asserts the new lock file stays at zero bytes while two spawned processes preserve all 40 increments. Existing non-empty lock files from earlier versions remain compatible because the implementation does not rewrite or truncate them.
+
+Exact-head workflow [47233755642](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47233755642) passed 466 tests on Windows and Ubuntu (one skipped each). This is a Windows lock initialization hardening follow-up, not a new claim about the KDB-02 path identity risk.

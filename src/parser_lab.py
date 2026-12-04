@@ -13,6 +13,7 @@ from uuid import uuid4
 
 from . import __version__
 from .asset_bundle import _get_unitypy
+from .story_deserializer import deserialize_story_raw
 from .unity_text import (
     decode_text_asset_payload,
     extract_japanese_text_fields,
@@ -72,6 +73,12 @@ class ParserLabReport:
     text_decode_failures: int = 0
     japanese_text_field_count: int = 0
     japanese_text_samples: list[dict[str, str | int]] = field(default_factory=list)
+    story_text_asset_count: int = 0
+    story_payload_bytes: int = 0
+    story_command_count: int = 0
+    story_japanese_command_count: int = 0
+    story_parse_failures: int = 0
+    story_text_assets: list[dict[str, str | int]] = field(default_factory=list)
     stages: list[ParserLabStage] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
@@ -279,6 +286,13 @@ def _inspect_unity_bundle(
     successfully_read_payload_objects = 0
     object_types: dict[str, int] = {}
     text_samples_before = report.japanese_text_field_count
+    story_text_asset_count = 0
+    story_payload_bytes = 0
+    story_command_count = 0
+    story_japanese_command_count = 0
+    story_parse_failures = 0
+    story_parse_errors: list[str] = []
+    story_text_assets: list[dict[str, str | int]] = []
 
     try:
         try:
@@ -353,12 +367,89 @@ def _inspect_unity_bundle(
             if object_type == "TextAsset":
                 try:
                     raw_payload = _value(data, "m_Script", None)
-                    if isinstance(raw_payload, (bytes, bytearray, memoryview)):
-                        if raw_payload and decode_text_asset_payload(raw_payload) is None:
-                            decode_failures += 1
-                    fields = extract_text_asset_fields(raw_payload)
+                    if object_name.casefold().startswith("storydata_"):
+                        story_text_asset_count += 1
+                        if isinstance(raw_payload, str):
+                            # UnityPy returns TextAsset.m_Script as a string
+                            # decoded with surrogateescape. Re-encoding with
+                            # the same handler restores every original byte.
+                            story_payload = raw_payload.encode(
+                                "utf-8",
+                                errors="surrogateescape",
+                            )
+                        elif isinstance(raw_payload, memoryview):
+                            story_payload = raw_payload.tobytes()
+                        elif isinstance(raw_payload, (bytes, bytearray)):
+                            story_payload = bytes(raw_payload)
+                        else:
+                            raise TypeError(
+                                "Story TextAsset payload is not a string or bytes-like value."
+                            )
+                        payload_size = len(story_payload)
+                        story_payload_bytes += payload_size
+                        story_status = "parsed"
+                        command_count = 0
+                        japanese_command_count = 0
+                        try:
+                            raw_commands = deserialize_story_raw(story_payload)
+                            command_count = len(raw_commands)
+                            story_command_count += command_count
+                            story_tree = [
+                                {
+                                    "command_id": command_id.name,
+                                    "arguments": arguments,
+                                }
+                                for command_id, arguments in raw_commands
+                            ]
+                            fields = extract_japanese_text_fields(
+                                story_tree,
+                                root_path="story",
+                            )
+                            japanese_command_count = sum(
+                                1
+                                for _command_id, arguments in raw_commands
+                                if extract_japanese_text_fields(arguments)
+                            )
+                            story_japanese_command_count += japanese_command_count
+                            if not raw_commands:
+                                story_status = "no_commands"
+                                story_parse_failures += 1
+                                if len(story_parse_errors) < 50:
+                                    story_parse_errors.append(
+                                        f"{object_name} (path_id={path_id}): parser returned no command records."
+                                    )
+                        except Exception as exc:
+                            story_status = "failed"
+                            story_parse_failures += 1
+                            if len(story_parse_errors) < 50:
+                                story_parse_errors.append(
+                                    f"{object_name} (path_id={path_id}): {_bounded_error(exc)}"
+                                )
+                            fields = ()
+                        if len(story_text_assets) < 50:
+                            story_text_assets.append(
+                                {
+                                    "path_id": path_id,
+                                    "object_name": object_name[:200],
+                                    "payload_bytes": payload_size,
+                                    "command_count": command_count,
+                                    "japanese_command_count": japanese_command_count,
+                                    "parser_status": story_status,
+                                }
+                            )
+                    else:
+                        if isinstance(raw_payload, (bytes, bytearray, memoryview)):
+                            if raw_payload and decode_text_asset_payload(raw_payload) is None:
+                                decode_failures += 1
+                        fields = extract_text_asset_fields(raw_payload)
                 except Exception as exc:
                     read_failure_count += 1
+                    if object_name.casefold().startswith("storydata_"):
+                        story_parse_failures += 1
+                        if len(story_parse_errors) < 50:
+                            story_parse_errors.append(
+                                f"{object_name} (path_id={path_id}): {_bounded_error(exc)}"
+                            )
                     if len(read_errors) < 50:
                         read_errors.append(
                             f"path_id={path_id} type=TextAsset payload: {_bounded_error(exc)}"
@@ -517,7 +608,7 @@ def _inspect_unity_bundle(
         "text_decode_extraction",
         extraction_status,
         (
-            "At least one TextAsset payload could not be decoded as supported UTF-8 text."
+            "At least one non-Story TextAsset payload could not be decoded as supported UTF-8 text."
             if extraction_status == "partial"
             else (
                 "Text extraction was skipped because no supported text/script payload object was available."
@@ -536,6 +627,49 @@ def _inspect_unity_bundle(
             "sampled_fields": min(extracted_count, max_text_samples),
         },
     )
+
+    report.story_text_asset_count = story_text_asset_count
+    report.story_payload_bytes = story_payload_bytes
+    report.story_command_count = story_command_count
+    report.story_japanese_command_count = story_japanese_command_count
+    report.story_parse_failures = story_parse_failures
+    report.story_text_assets = story_text_assets
+    if story_text_asset_count == 0:
+        _add_stage(
+            report,
+            "story_command_decode",
+            "skipped",
+            "No TextAsset with a storydata_ name was found in this sample.",
+        )
+    elif story_parse_failures:
+        _add_stage(
+            report,
+            "story_command_decode",
+            "partial",
+            "One or more Story TextAsset payloads were empty, malformed, or could not be decoded.",
+            metrics={
+                "story_text_assets": story_text_asset_count,
+                "payload_bytes": story_payload_bytes,
+                "commands": story_command_count,
+                "japanese_commands": story_japanese_command_count,
+                "parse_failures": story_parse_failures,
+            },
+            errors=story_parse_errors,
+        )
+    else:
+        _add_stage(
+            report,
+            "story_command_decode",
+            "passed",
+            "All discovered Story TextAsset payloads were decoded by the application's Story command parser.",
+            metrics={
+                "story_text_assets": story_text_asset_count,
+                "payload_bytes": story_payload_bytes,
+                "commands": story_command_count,
+                "japanese_commands": story_japanese_command_count,
+                "parse_failures": 0,
+            },
+        )
 
 
 def run_parser_lab(
