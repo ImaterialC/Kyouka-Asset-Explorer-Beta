@@ -21,9 +21,16 @@ SQL exports, public database mirrors, and filename matches may be useful compari
 
 ## Current Kyouka status
 
-**CDB reader: NOT IMPLEMENTED in Kyouka Beta.** No CDB reader, writer, signer, rebuilder, edit/repack path, or runtime asset-swap acceptance has been integrated. Do not add a CDB dependency or route CDB through UnityPy while Phase B remains open.
+**Stage A — raw CDB acquisition is independent and active first.** Kyouka is authorized to resolve current asset-manifest rows for the masterdata CDB naming family and matching .cdb.sig companions, preview a bounded set, download original bytes with exact declared-size + field-2 content-MD5 verification, and record SHA-256 + provenance atomically. This is acquisition only: no CDB dependency, decryption, SQLite parser, signature verification, or UnityPy dispatch. Candidate implementation is in the Stage A PR; until exact-head Windows/Ubuntu CI and real network acquisition are recorded, do not call Stage A real-world accepted.
+
+**Reader/writer boundary remains unchanged.** A future, separately gated Stage B read-only reader may decrypt and verify; Kyouka still stops before editing/repacking/signature generation. Those write functions belong to a separate downstream CDB CAT/editor. Runtime CDB signature verification and the proposed replacement-swap path remain unresolved until real game/binary evidence exists.
+
+**CDB reader: NOT IMPLEMENTED in Kyouka Beta.** No CDB reader, writer, signer, rebuilder, edit/repack path, or runtime asset-swap acceptance has been integrated. Stage A is permitted because it only acquires raw files via the existing asset-manifest downloader; the reader research gate remains separate. Never route CDB through UnityPy.
 
 0003.cdb and 0004.cdb are separate investigations. Do not infer a protocol version from the filename. 0004.cdb and its detached .sig remain opaque; no support is established.
+
+**Pinned-row conflict requiring live resolution:** this handoff also supplies a JP 10071800 snapshot for a/masterdata_master_0003.cdb as 30,409,188 bytes / MD5 `70030f0182609d42e5ed6981a2003c7c` / pool token `09a0933e0a0055cd`. The Task D report below records a Windows row for the same filename/version as 30,506,739 bytes / MD5 `94cbee8de322e37c14764107de642741` / pool token `d2bfbf1836a4f5bb`. These identities conflict and must not be silently reconciled or treated as one binary. Stage A must record the actual live manifest name, platform, TruthVersion, field-2 MD5, pool token, size, and downloaded SHA-256; use the actual row returned by the live index. The 0004 and .sig identities also require live confirmation.
+
 
 ## Research-only Coneshell V3 candidate
 
