@@ -246,7 +246,7 @@ class RealStorySampleAcceptanceTests(unittest.TestCase):
         with (
             patch.object(ObjectReader, "peek_name", tracked_peek_name),
             patch.object(ObjectReader, "read", reject_story_full_read),
-            patch("src.parser_lab.MAX_PARSER_LAB_STORY_PAYLOAD_BYTES", 0),
+            patch("src.parser_lab.MAX_PARSER_LAB_STORY_PAYLOAD_BYTES", 1),
         ):
             report = run_parser_lab(
                 sample_path,
