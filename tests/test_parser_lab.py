@@ -191,7 +191,7 @@ class ParserLabTests(unittest.TestCase):
                         "path_id": 98765,
                         "object_name": "storydata_1001012",
                         "payload_bytes": len(story_payload),
-                        "command_count": 1,
+                        "command_count": 2,
                         "japanese_command_count": 1,
                         "parser_status": "parsed",
                     }
