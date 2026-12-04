@@ -443,31 +443,44 @@ def _inspect_unity_bundle(
                     serialized_object_size = 0
                 if serialized_object_size > remaining_payload_budget:
                     peek_name = getattr(obj, "peek_name", None)
-                    if callable(peek_name):
-                        try:
-                            peeked_name = str(peek_name() or "")
-                        except Exception as exc:
-                            read_failure_count += 1
-                            if len(read_errors) < 50:
-                                read_errors.append(
-                                    f"path_id={path_id} type=TextAsset preflight name peek: {_bounded_error(exc)}"
-                                )
-                            continue
-                        if peeked_name.casefold().startswith("storydata_"):
-                            story_payload_limit_exceeded = True
-                            story_text_asset_count += 1
-                            if len(story_text_assets) < 50:
-                                story_text_assets.append(
-                                    {
-                                        "path_id": path_id,
-                                        "object_name": peeked_name[:200],
-                                        "payload_bytes": -1,
-                                        "command_count": 0,
-                                        "japanese_command_count": 0,
-                                        "parser_status": "skipped_limit",
-                                    }
-                                )
-                            continue
+                    if not callable(peek_name):
+                        read_failure_count += 1
+                        if len(read_errors) < 50:
+                            read_errors.append(
+                                f"path_id={path_id} type=TextAsset preflight: UnityPy has no peek_name(); oversized TextAsset skipped conservatively."
+                            )
+                        continue
+                    try:
+                        peeked_name = str(peek_name() or "")
+                    except Exception as exc:
+                        read_failure_count += 1
+                        if len(read_errors) < 50:
+                            read_errors.append(
+                                f"path_id={path_id} type=TextAsset preflight name peek: {_bounded_error(exc)}"
+                            )
+                        continue
+                    if not peeked_name:
+                        read_failure_count += 1
+                        if len(read_errors) < 50:
+                            read_errors.append(
+                                f"path_id={path_id} type=TextAsset preflight: UnityPy returned no name for an oversized TextAsset; skipped conservatively."
+                            )
+                        continue
+                    if peeked_name.casefold().startswith("storydata_"):
+                        story_payload_limit_exceeded = True
+                        story_text_asset_count += 1
+                        if len(story_text_assets) < 50:
+                            story_text_assets.append(
+                                {
+                                    "path_id": path_id,
+                                    "object_name": peeked_name[:200],
+                                    "payload_bytes": -1,
+                                    "command_count": 0,
+                                    "japanese_command_count": 0,
+                                    "parser_status": "skipped_limit",
+                                }
+                            )
+                        continue
 
             try:
                 if object_type in {"MonoBehaviour", "ScriptableObject"}:
