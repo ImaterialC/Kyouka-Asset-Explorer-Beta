@@ -409,14 +409,20 @@ def _inspect_unity_bundle(
                                     }
                                 )
                             continue
-                        if isinstance(raw_payload, (bytes, bytearray, memoryview)) and len(raw_payload) > remaining_payload_budget:
+                        if isinstance(raw_payload, (bytes, bytearray, memoryview)) and (
+                            raw_payload.nbytes if isinstance(raw_payload, memoryview) else len(raw_payload)
+                        ) > remaining_payload_budget:
                             story_payload_limit_exceeded = True
                             if len(story_text_assets) < 50:
                                 story_text_assets.append(
                                     {
                                         "path_id": path_id,
                                         "object_name": object_name[:200],
-                                        "payload_bytes": len(raw_payload),
+                                        "payload_bytes": (
+                                            raw_payload.nbytes
+                                            if isinstance(raw_payload, memoryview)
+                                            else len(raw_payload)
+                                        ),
                                         "command_count": 0,
                                         "japanese_command_count": 0,
                                         "parser_status": "skipped_limit",
