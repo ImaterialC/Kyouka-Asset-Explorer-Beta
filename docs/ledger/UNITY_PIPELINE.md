@@ -66,7 +66,7 @@ It is a diagnostic harness, **not a new file-format parser**. It does not downlo
 
 ### Public API and command line
 
-- `ParserLabReport` — structured sample identity, runtime/parser versions, stage outcomes, object counts, bounded Japanese-text sample list, and bounded Story TextAsset payload/command diagnostics.
+- `ParserLabReport` — structured sample identity, runtime/parser versions, stage outcomes, object counts, bounded Japanese-text sample list, and bounded Story TextAsset payload/command diagnostics, including capped per-numeric-command-ID counts and a truncation indicator.
 - `ParserLabStage` — one named stage with status `passed | partial | failed | skipped | unsupported`, a concise explanation, bounded metrics, and bounded error excerpts.
 - `run_parser_lab(path, expected_size=None, expected_md5="", max_objects=100000, max_text_samples=20)` — performs the diagnostic and returns a report.
 - `save_parser_lab_report(report, destination)` — writes JSON to a temporary sibling and atomically replaces the report destination; it refuses to overwrite the sample input.
@@ -92,7 +92,7 @@ python kyouka_asset_explorer.py --validate-sample path/to/sample.unity3d --max-o
 6. `object_enumeration` — enumerate up to the configured object ceiling and record object-type counts.
 7. `object_payload_read` — read TextAsset, MonoBehaviour, and ScriptableObject payloads; count failures and mark missing game-specific TypeTrees as partial evidence.
 8. `text_decode_extraction` — decode supported non-Story UTF-8 TextAsset data and extract bounded Japanese-bearing field samples.
-9. `story_command_decode` — for TextAssets whose internal name begins `storydata_`, restore UnityPy string payloads to original bytes with UTF-8/`surrogateescape`, call the existing `deserialize_story_raw()`, and report bounded per-TextAsset Path ID/name/payload byte count/command count/Japanese-bearing command count/parser status. This is the existing Story decoder surfaced as a diagnostic stage; it is not a new Story format parser.
+9. `story_command_decode` — for TextAssets whose internal name begins `storydata_`, restore UnityPy string payloads to original bytes with UTF-8/`surrogateescape`, call the existing `deserialize_story_raw()`, and report bounded per-TextAsset Path ID/name/payload byte count/command count/Japanese-bearing command count/parser status. The JSON report also records up to 256 distinct numeric command IDs with names/counts, preserves unknown 16-bit IDs as `UNKNOWN_<id>`, and flags when the ID-count map is truncated. This is the existing Story decoder surfaced as a diagnostic stage; it is not a new Story format parser.
 
 A status of `skipped` means the stage was deliberately not applicable (for example, no TextAsset/script payload exists in an image-only bundle). A status of `partial` means some meaningful work completed but a known gap remains. Unsupported CDB is not a parser failure and must not be described as decryption failure.
 
