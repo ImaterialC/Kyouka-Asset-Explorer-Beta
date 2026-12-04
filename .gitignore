@@ -64,3 +64,13 @@ assets/Untitled-1.psd
 # Persistent cross-process Master DB updater lock files
 *.update.lock
 .failed_tasks.json.lock
+
+# External / proprietary sample fixtures (post-purge guards)
+/sample/GameAssembly.dll
+/sample/global-metadata.dat
+/sample/masterdata_master_0003.cdb
+/sample/masterdata_master_0004.cdb.00000.fracture
+/sample/masterdata_master_0004.cdb.00001.fracture
+/sample/masterdata_master_0004.cdb.sig
+/sample/masterdata_master_0004.cdb
+/sample/story/*.unity3d

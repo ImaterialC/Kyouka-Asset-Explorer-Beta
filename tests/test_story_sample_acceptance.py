@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -71,15 +72,65 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _resolve_story_sample_path(
+    local_name: str,
+    *,
+    repository_root: Path | None = None,
+) -> Path | None:
+    """Resolve an external Story sample without silently bypassing explicit overrides."""
+    env_dir = os.environ.get("KYOUKA_STORY_SAMPLE_DIR", "").strip()
+    if env_dir:
+        candidate = Path(env_dir) / local_name
+        return candidate if candidate.is_file() else None
+
+    repo_root = repository_root or Path(__file__).resolve().parents[1]
+    candidates = (
+        repo_root.parent / "Kyouka-Reference" / "sample" / local_name,
+        repo_root / "sample" / "story" / local_name,
+        repo_root / local_name,
+    )
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
+
+
 class RealStorySampleAcceptanceTests(unittest.TestCase):
-    """Run the real committed Story files through UnityPy, Story parser, and inventory."""
+    """Run the real Story fixture files through UnityPy, Story parser, and inventory."""
+
+    def test_story_sample_resolver_returns_none_for_empty_override_or_missing_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as empty_override_dir:
+            with patch.dict(os.environ, {"KYOUKA_STORY_SAMPLE_DIR": empty_override_dir}):
+                self.assertIsNone(_resolve_story_sample_path("1001012.unity3d"))
+
+        with tempfile.TemporaryDirectory() as isolated_parent:
+            fake_repo_root = Path(isolated_parent) / "Kyouka-Asset-Explorer-Beta"
+            fake_repo_root.mkdir()
+            env_without_override = {
+                key: value
+                for key, value in os.environ.items()
+                if key != "KYOUKA_STORY_SAMPLE_DIR"
+            }
+            with patch.dict(os.environ, env_without_override, clear=True):
+                self.assertIsNone(
+                    _resolve_story_sample_path(
+                        "1001012.unity3d",
+                        repository_root=fake_repo_root,
+                    )
+                )
 
     def test_three_manifest_pinned_story_samples_parse_and_index_without_modification(self) -> None:
         repository_root = Path(__file__).resolve().parents[1]
         for sample in STORY_SAMPLES:
-            with self.subTest(sample=sample["local_name"]):
-                sample_path = repository_root / sample["local_name"]
-                self.assertTrue(sample_path.is_file(), f"Missing committed sample: {sample_path}")
+            local_name = sample["local_name"]
+            with self.subTest(sample=local_name):
+                sample_path = _resolve_story_sample_path(local_name)
+                if sample_path is None:
+                    self.skipTest(
+                        f"External Story sample not present locally: {local_name}. "
+                        "Set KYOUKA_STORY_SAMPLE_DIR or place sibling Kyouka-Reference/sample."
+                    )
+                self.assertTrue(sample_path.is_file(), f"Missing Story sample: {sample_path}")
                 before_sha256 = _sha256_file(sample_path)
 
                 report = run_parser_lab(
@@ -243,9 +294,14 @@ class RealStorySampleAcceptanceTests(unittest.TestCase):
         """
         import UnityPy
 
-        repository_root = Path(__file__).resolve().parents[1]
         sample = next(item for item in STORY_SAMPLES if item["local_name"] == "1236001.unity3d")
-        sample_path = repository_root / sample["local_name"]
+        local_name = sample["local_name"]
+        sample_path = _resolve_story_sample_path(local_name)
+        if sample_path is None:
+            self.skipTest(
+                f"External Story sample not present locally: {local_name}. "
+                "Set KYOUKA_STORY_SAMPLE_DIR or place sibling Kyouka-Reference/sample."
+            )
         self.assertEqual(sample_path.stat().st_size, sample["size"])
         self.assertEqual(
             hashlib.md5(sample_path.read_bytes(), usedforsecurity=False).hexdigest(),
@@ -297,8 +353,13 @@ class RealStorySampleAcceptanceTests(unittest.TestCase):
             self.skipTest("This UnityPy version has no ObjectReader.peek_name(); conservative fallback is covered by synthetic tests.")
 
         sample = STORY_SAMPLES[0]
-        repository_root = Path(__file__).resolve().parents[1]
-        sample_path = repository_root / sample["local_name"]
+        local_name = sample["local_name"]
+        sample_path = _resolve_story_sample_path(local_name)
+        if sample_path is None:
+            self.skipTest(
+                f"External Story sample not present locally: {local_name}. "
+                "Set KYOUKA_STORY_SAMPLE_DIR or place sibling Kyouka-Reference/sample."
+            )
         before_sha256 = _sha256_file(sample_path)
         original_peek_name = ObjectReader.peek_name
         original_read = ObjectReader.read
