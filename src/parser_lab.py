@@ -672,10 +672,11 @@ def _inspect_unity_bundle(
             },
         )
 
-    if read_failure_count or script_unparsed:
+    if read_failure_count or script_unparsed or story_payload_limit_exceeded:
         payload_status: StageStatus = "partial"
         payload_message = (
-            "One or more supported object payloads or game-specific TypeTrees could not be read."
+            "One or more supported object payloads or game-specific TypeTrees could not be read, "
+            "or the Story payload budget intentionally prevented later full reads."
         )
     elif supported_payload_objects == 0:
         payload_status = "skipped"
