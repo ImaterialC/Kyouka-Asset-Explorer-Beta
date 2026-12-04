@@ -1,16 +1,24 @@
 from __future__ import annotations
 
-from pathlib import Path
+import re
+from pathlib import Path, PurePosixPath
 
 from ..abc.abstract_manifest_file import AbstractManifestFile
 from ..asset_bundle import AssetBundle
 from ..config import DownloadMode, ManifestType
 from ..downloader import DownloadStatus, RobustDownloader
+from ..files import CdbFile
 from .abstract_manifest import AbstractManifest, parse_manifest_row
 
 
+_CDB_RAW_TARGET = re.compile(
+    r"^masterdata_master_.*\\.cdb(?:\\.sig)?$",
+    re.IGNORECASE,
+)
+
+
 class Manifest(
-    AbstractManifest[AssetBundle],
+    AbstractManifest[AssetBundle | CdbFile],
     AbstractManifestFile,
 ):
     def __init__(
@@ -47,25 +55,39 @@ class Manifest(
             self, downloader=downloader, mode=mode, quiet=quiet
         )
 
-    def _read(self) -> list[AssetBundle]:
+    def _read(self) -> list[AssetBundle | CdbFile]:
         self.download(downloader=self._downloader, mode=self._download_mode, quiet=True)
         with self.path.open("r", encoding="utf-8", errors="replace") as f:
             rows = f.readlines()
-        files: list[AssetBundle] = []
+        files: list[AssetBundle | CdbFile] = []
         for row in rows:
             parsed = parse_manifest_row(row, manifest_name=self.name)
             if parsed is None:
                 continue
             path, content_md5, pool_token, size = parsed
-            files.append(
-                AssetBundle(
-                    path,
-                    pool_token,
-                    size,
-                    content_md5=content_md5,
-                    base_dir=self._base_dir,
-                    manifest_name=self.name,
-                    truth_version=self.version,
+            basename = PurePosixPath(path.replace("\\", "/")).name
+            if _CDB_RAW_TARGET.fullmatch(basename):
+                files.append(
+                    CdbFile(
+                        path,
+                        pool_token,
+                        size,
+                        content_md5=content_md5,
+                        base_dir=self._base_dir,
+                        manifest_name=self.name,
+                        truth_version=self.version,
+                    )
                 )
-            )
+            else:
+                files.append(
+                    AssetBundle(
+                        path,
+                        pool_token,
+                        size,
+                        content_md5=content_md5,
+                        base_dir=self._base_dir,
+                        manifest_name=self.name,
+                        truth_version=self.version,
+                    )
+                )
         return files
