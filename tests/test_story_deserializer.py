@@ -34,6 +34,7 @@ class StoryDeserializerTruncationTests(unittest.TestCase):
             [(CommandId.PRINT, ["abc"])],
         )
 
+
 class UnknownStoryCommandIdTests(unittest.TestCase):
     def test_unknown_numeric_ids_are_preserved_and_named(self) -> None:
         for numeric_id in (111, 112, 65535):
@@ -52,7 +53,13 @@ class UnknownStoryCommandIdTests(unittest.TestCase):
                 self.assertIs(command_id, deserialize_story_raw(sample)[0][0])
 
     def test_unknown_command_does_not_break_high_level_story_parsing(self) -> None:
-        sample = struct.pack(">H", 65000) + struct.pack(">i", 0)
+        encoded = base64.b64encode(b"future")
+        sample = (
+            struct.pack(">H", 65000)
+            + struct.pack(">i", len(encoded))
+            + encoded
+            + struct.pack(">i", 0)
+        )
         self.assertEqual(deserialize_story(sample), {0: {}})
 
 
