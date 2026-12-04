@@ -34,6 +34,23 @@ class StoryDeserializerTruncationTests(unittest.TestCase):
             [(CommandId.PRINT, ["abc"])],
         )
 
+    def test_zero_argument_known_and_unknown_commands_are_preserved(self) -> None:
+        sample = (
+            struct.pack(">H", CommandId.BUSTUP.value)
+            + struct.pack(">i", 0)
+            + struct.pack(">H", 65001)
+            + struct.pack(">i", 0)
+        )
+        commands = deserialize_story_raw(sample)
+        self.assertEqual(commands, [(CommandId.BUSTUP, []), (CommandId(65001), [])])
+        self.assertEqual(commands[1][0].name, "UNKNOWN_65001")
+
+    def test_command_id_without_terminator_is_not_misclassified_as_zero_argument(self) -> None:
+        self.assertEqual(
+            deserialize_story_raw(struct.pack(">H", CommandId.BUSTUP.value)),
+            [],
+        )
+
 
 class UnknownStoryCommandIdTests(unittest.TestCase):
     def test_unknown_numeric_ids_are_preserved_and_named(self) -> None:

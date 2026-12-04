@@ -153,6 +153,8 @@ class ParserLabTests(unittest.TestCase):
                 + struct.pack(">i", len(encoded_argument))
                 + encoded_argument
                 + struct.pack(">i", 0)
+                + struct.pack(">H", 58)
+                + struct.pack(">i", 0)
                 + struct.pack(">H", 111)
                 + struct.pack(">i", len(unknown_argument))
                 + unknown_argument
@@ -176,11 +178,11 @@ class ParserLabTests(unittest.TestCase):
 
             self.assertEqual(report.story_text_asset_count, 1)
             self.assertEqual(report.story_payload_bytes, len(story_payload))
-            self.assertEqual(report.story_command_count, 2)
+            self.assertEqual(report.story_command_count, 3)
             self.assertEqual(report.story_japanese_command_count, 1)
             self.assertEqual(
                 report.story_command_id_counts,
-                {"0:TITLE": 1, "111:UNKNOWN_111": 1},
+                {"0:TITLE": 1, "58:AUTO_END": 1, "111:UNKNOWN_111": 1},
             )
             self.assertFalse(report.story_command_id_counts_truncated)
             self.assertEqual(report.story_parse_failures, 0)
@@ -191,7 +193,7 @@ class ParserLabTests(unittest.TestCase):
                         "path_id": 98765,
                         "object_name": "storydata_1001012",
                         "payload_bytes": len(story_payload),
-                        "command_count": 2,
+                        "command_count": 3,
                         "japanese_command_count": 1,
                         "parser_status": "parsed",
                     }
@@ -203,7 +205,7 @@ class ParserLabTests(unittest.TestCase):
                 stage for stage in report.stages if stage.name == "story_command_decode"
             )
             self.assertEqual(story_stage.status, "passed")
-            self.assertEqual(story_stage.metrics["unique_command_ids"], 2)
+            self.assertEqual(story_stage.metrics["unique_command_ids"], 3)
             self.assertEqual(story_stage.metrics["unknown_commands"], 1)
 
     def test_story_command_id_telemetry_is_bounded(self) -> None:
