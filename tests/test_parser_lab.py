@@ -365,6 +365,47 @@ class ParserLabTests(unittest.TestCase):
             )
             self.assertEqual(payload_stage.status, "partial")
 
+    def test_story_payload_budget_does_not_fall_back_when_name_peek_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path, payload = self._sample(Path(temp_dir))
+            valid_story_payload = struct.pack(">H", 58) + struct.pack(">i", 0)
+            first = FakeUnityObject(
+                "TextAsset",
+                "storydata_first",
+                script=valid_story_payload,
+                path_id=98773,
+            )
+            second = FakeUnityObject(
+                "TextAsset",
+                "storydata_over_budget",
+                script=valid_story_payload + b"x",
+                path_id=98774,
+            )
+            third = FakeUnityObject(
+                "TextAsset",
+                "storydata_name_peek_fails",
+                script=b"must not be read",
+                path_id=98775,
+                read_error=AssertionError("full read must not be attempted"),
+            )
+            third.peek_name = lambda: (_ for _ in ()).throw(ValueError("peek failed"))
+            unitypy, _env = self._fake_unity([first, second, third])
+
+            with (
+                patch("src.parser_lab._get_unitypy", return_value=unitypy),
+                patch("src.parser_lab.MAX_PARSER_LAB_STORY_PAYLOAD_BYTES", 6),
+            ):
+                report = run_parser_lab(path, expected_size=len(payload))
+
+            self.assertEqual(report.outcome, "partial")
+            self.assertEqual(third.read_calls, 0)
+            self.assertEqual(report.object_read_failures, 1)
+            payload_stage = next(
+                item for item in report.stages if item.name == "object_payload_read"
+            )
+            self.assertEqual(payload_stage.status, "partial")
+            self.assertTrue(any("peek failed" in error for error in payload_stage.errors))
+
     def test_story_command_id_telemetry_is_bounded(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             path, payload = self._sample(Path(temp_dir))
