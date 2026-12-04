@@ -2,27 +2,27 @@
 
 **Last refreshed:** 2026-12-04 (Asia/Jakarta)  
 **Repository:** https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta  
-**Verified main:** application **1.0.81**, commit `6b018297c6e5e6c6a75381e8f8f7c12ba5896f64`  
-**Merged immediately before this handoff:** PR #124 — preserve valid zero-argument Story commands and count them in Parser Lab.  
-**Current candidate:** bound Parser Lab Story TextAsset parsing to the same 64 MiB raw-payload ceiling used by Unity inventory; proposed version **1.0.82**.
+**Verified main:** application **1.0.82**, merge commit `c087badb5c80fa3ec92251f14d073e0a7ccc1e42`  
+**Merged immediately before this handoff:** PR #125 — cap Parser Lab Story payload decoding at 64 MiB.  
+**Current candidate:** after the 64 MiB budget is reached, identify later Story TextAssets with UnityPy `peek_name()` and skip their full reads; proposed version **1.0.83**.
 
 ## Current GitHub state
 
-- Main is at `6b018297c6e5e6c6a75381e8f8f7c12ba5896f64`; PR #124 has been merged.
-- Post-merge Python quality checks passed on Windows and Ubuntu.
-- No open PRs were present after PR #124 merged.
-- Work for the next change is isolated on branch `fix/parser-lab-story-payload-budget`; do not edit main directly.
-- Recheck the live branch, open PRs, and exact-head CI before merging.
+- PR #125 is merged; main contains application version 1.0.82.
+- Exact PR-head and post-merge Windows checks were still running at the last status check; Ubuntu had passed. Recheck both exact-head and post-merge workflows before treating validation as complete.
+- No other open PRs were present when this follow-up began.
+- Current work is isolated on branch `fix/parser-lab-skip-story-read-after-budget`; do not edit main directly.
+- Recheck the live branch, open PRs, main SHA, and exact-head CI before merge.
 
 ## Product boundaries
 
-Kyouka is the original-source datamining stage: discover changed/new CDN resources, preview and selectively acquire exact raw bytes, inspect/index them, and produce optional parser/conversion derivatives with provenance. Do not replace source mining with DB-only exports, filename matches, or guessed numeric relationships. Never download the entire CDN implicitly.
+Kyouka is the original-source datamining stage: discover changed/new CDN resources, preview and selectively acquire exact raw bytes, inspect/index them, and produce optional parser/conversion derivatives with provenance. Never download the entire CDN implicitly.
 
 Misora-Editor is the separate Story-only editor. PriconneRe-TL is the downstream translation/runtime and asset-swap project. Kyouka must not add CAT, Story editing, generic repacking, Apply/Replace, or game deployment.
 
 ## Active priorities
 
-1. **Story parser coverage:** retain unknown numeric command IDs, report per-ID counts, preserve valid zero-argument commands, and enforce the 64 MiB Parser Lab Story payload budget. Three raw samples were recovered from the Library and their recorded byte hashes were verified; integrated UnityPy Parser Lab acceptance remains pending because UnityPy is not installed in the local runtime. Three current samples do not establish universal compatibility.
+1. **Story parser coverage and bounded inspection:** preserve unknown numeric IDs and valid zero-argument commands; report per-ID counts; cap aggregate Parser Lab Story payload decoding at 64 MiB; after the cap, skip later Story payloads before full reads using UnityPy `peek_name()`. Three committed manifest-pinned Story samples have real UnityPy Parser Lab and SQLite inventory acceptance tests. Broader command-family and TruthVersion coverage remains incomplete.
 2. **Issue #96 — source-aware DB → CDN map:** preserve the distinctions between Master DB text, direct CDN content, supporting media, filename candidate, and unresolved. A numeric/filename match is not semantic proof. Preserve DB table/key/field, platform/TruthVersion, manifest/path, pool token, expected size, manifest MD5, local hashes, and Unity object/field/Path ID.
 3. **Issue #100 — CDB research gate:** Phase B Gate 3 (full SQL reconciliation) and Gate 4 (independent security review) remain open. Phase C is not authorized. No CDB reader integration or dependency in Kyouka Beta.
 4. **Downstream provenance handoff:** stable source records and exact raw-resource handoff; no automatic writes into downstream repositories.
@@ -37,5 +37,5 @@ Misora-Editor is the separate Story-only editor. PriconneRe-TL is the downstream
 - Preserve raw files on parser/converter failure. Keep reports bounded and inputs read-only.
 - A failed fetch is an access limitation, not proof a resource does not exist.
 - The raw Story decoder accepts a zero-argument command only when its non-positive length terminator is present; argument-bearing legacy records retain their existing tolerance for a missing trailing marker.
-- The normal Unity inventory enforces a 64 MiB aggregate raw TextAsset payload budget. This PR brings Parser Lab Story decoding under the same budget and reports partial results when the cap is reached.
+- Parser Lab's Story payload budget limits aggregate bytes re-encoded and decoded by its Story command parser. After exhaustion, use UnityPy's name-only peek to avoid calling `obj.read()` for later Story TextAssets; if peeking fails, skip conservatively and report a partial payload-read stage.
 - Refresh this handoff when the active baseline or next action materially changes.
