@@ -39,9 +39,14 @@ class FakeUnityObject:
         self.path_id = path_id
         self.read_error = read_error
         self.data = SimpleNamespace(m_Name=name, m_Script=script)
+        self.read_calls = 0
+
+    def peek_name(self):
+        return self.data.m_Name
 
     def read(self, check_read: bool = True):
         del check_read
+        self.read_calls += 1
         if self.read_error is not None:
             raise self.read_error
         return self.data
@@ -309,6 +314,52 @@ class ParserLabTests(unittest.TestCase):
                 [item["parser_status"] for item in report.story_text_assets],
                 ["parsed", "skipped_limit"],
             )
+
+    def test_story_payload_budget_avoids_reading_remaining_story_textassets(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path, payload = self._sample(Path(temp_dir))
+            valid_story_payload = struct.pack(">H", 58) + struct.pack(">i", 0)
+            oversized_story_payload = valid_story_payload + b"x"
+            first = FakeUnityObject(
+                "TextAsset",
+                "storydata_first",
+                script=valid_story_payload,
+                path_id=98770,
+            )
+            second = FakeUnityObject(
+                "TextAsset",
+                "storydata_over_budget",
+                script=oversized_story_payload,
+                path_id=98771,
+            )
+            third = FakeUnityObject(
+                "TextAsset",
+                "storydata_must_not_be_read",
+                script=b"not materialized",
+                path_id=98772,
+                read_error=AssertionError("Parser Lab must not read this Story payload"),
+            )
+            unitypy, _env = self._fake_unity([first, second, third])
+
+            with (
+                patch("src.parser_lab._get_unitypy", return_value=unitypy),
+                patch("src.parser_lab.MAX_PARSER_LAB_STORY_PAYLOAD_BYTES", 6),
+            ):
+                report = run_parser_lab(path, expected_size=len(payload))
+
+            self.assertEqual(report.outcome, "partial")
+            self.assertTrue(report.story_payload_limit_exceeded)
+            self.assertEqual(report.story_text_asset_count, 3)
+            self.assertEqual(report.story_payload_bytes, 6)
+            self.assertEqual(report.story_command_count, 1)
+            self.assertEqual(first.read_calls, 1)
+            self.assertEqual(second.read_calls, 1)
+            self.assertEqual(third.read_calls, 0)
+            self.assertEqual(
+                [item["parser_status"] for item in report.story_text_assets],
+                ["parsed", "skipped_limit", "skipped_limit"],
+            )
+            self.assertEqual(report.story_text_assets[2]["payload_bytes"], -1)
 
     def test_story_command_id_telemetry_is_bounded(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
