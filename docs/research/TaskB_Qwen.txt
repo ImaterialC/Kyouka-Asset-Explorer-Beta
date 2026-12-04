@@ -1,0 +1,232 @@
+### ASSISTANT
+I've read `AGENTS.md` and `AI_INDEX.md`. Important live-state note already: main has moved to `275eb01` (version **1.0.77**) — the task brief's baseline `9e6b07d` / 1.0.76 appears superseded, likely by a merge of PR #120. I'll verify that and then read the task-routed documents (`RESEARCH_NOTES.md`, `ROADMAP.md`, relevant research/ledger docs).
+The sandbox returned an opaque error — let me retry with smaller, faster steps.
+# Monster Text: Original CDN Source Investigation
+
+**Task B · Milestone M3 — Source-aware DB → CDN map · Priority: Very high**
+**Research date:** 2026-12-04 (UTC)
+**Suggested file:** `docs/research/MONSTER_TEXT_CDN_SOURCE_INVESTIGATION_2026-12-04.md`
+**Status:** Research report for Project Lead review. No application code, dependency, or scope change was made. `main` was not edited and nothing was merged.
+
+---
+
+## 1. Research objective and scope
+
+Determine whether **Monster descriptions** have a direct text-bearing CDN source for the inspected JP version, are Master DB-only, or remain unresolved. Specifically:
+
+1. Exact relevant columns/keys of `unit_enemy_data`.
+2. Whether `enemy_comment_override` exists in the current inspected schema and its real relationship.
+3. Documented CDN resource relationships for these records.
+4. Which manifest families contain plausible candidates, and why.
+5. Whether a small number of strong candidates can be acquired and inspected for the actual Japanese source text.
+6. Whether an exact Monster-text fingerprint occurs inside any acquired raw Unity/CDN resource.
+7. Whether duplicate/secondary representations of Monster text exist.
+
+**Scope guardrails honored:** no blanket CDN download; only four small, defensibly-related bundles were acquired (total ≈ 223 KB). SQL exports, the public mirror, and filename/ID matches were used only as supporting investigation evidence, never as a substitute for acquiring and inspecting original CDN bytes. No semantic ownership was inferred from a numeric ID or filename alone.
+
+---
+
+## 2. Sources and pinned revisions
+
+### 2.1 Live repository state (re-checked, supersedes the task brief)
+
+| Item | Value in task brief | **Live value verified 2026-12-04** |
+|---|---|---|
+| Main baseline | `9e6b07dddcd58527043f98237669414ac8de100a` (1.0.76) | **`275eb01ec434fbe5f70ea047c54c9b35a6a42494` (application 1.0.77)** |
+| PR #120 | Open, head `b1bec8fd…` | **Merged** into `main` as `275eb01`; final PR head **`71e0413f02f10d9e81ebc44b8fd8e802ef0ef2c5`** |
+| Exact-head CI | Run 47233755642 | Final exact-head run **47234226169**: 466 tests Windows + 466 Ubuntu (1 skipped each); post-merge main run 47234658714 also passed |
+
+> The task brief's baseline/PR-head/CI identifiers are stale. PR #120 ("[FIX] Integrate real Story sample acceptance and harden Delta Windows lock (1.0.77)") is already merged. All source citations below are against live `main` `275eb01`. — **VERIFIED** (live GitHub PR/commit/CI pages).
+
+### 2.2 Pinned data sources actually used
+
+| Source | Pinned revision / identity | Use |
+|---|---|---|
+| `esterTion/redive_master_db_diff` (JP manifest + SQL snapshot) | commit **`3253b6b85f1cbccc61602fba174b51f1c05b7c3f`**; `!TruthVersion.txt` = **10071800**; recursive tree 2,083 entries (not truncated) | Manifest families, manifest rows, `unit_enemy_data` SQL export |
+| `unit_enemy_data` SQL export | `v1_6765820aa815dae20c20c2c16a97cf9b6cd77574e674348ff3d246385b82b63e.sql`, blob `424cf13c4ee81250b3ae0fb8d40a328524087eee` | Exact current schema/rows |
+| `esterTion/unity-texture-toolkit` `redive/nameMap.json` | blob **`911231ec8553ed993f35e4b112f400740b6403ca`** (783,740 bytes; last updated 2024-02-20) | Cross-check of obfuscated table/column names |
+| Kyouka `main` source | `275eb01` — `src/config.py`, `src/asset_bundle.py`, `src/metadata_asset_links.py`, `src/metadata_catalog.py`, `src/db_updater.py`, `src/master_db_translation.py`, `docs/ledger/MASTER_DB.md` | CDN URL scheme; documented schema/relationships |
+| Live JP version endpoint | `redive.estertion.win/last_version_jp.json` → `TruthVersion=10071800`, `hash=70030f0182609d42e5ed6981a2003c7c`, `PrefabVer=10046900` | Re-resolved current TruthVersion |
+| JP CDN | host `prd-priconne-redive.akamaized.net` (Kyouka `PricoHost.JP`); pool URL `/dl/pool/AssetBundles/{token[:2]}/{token}` | Targeted raw acquisition |
+
+**Platform:** Windows. Kyouka `ManifestType.ASSET = "dl/Resources/%s/Jpn/AssetBundles/Windows/manifest/%s"` (VERIFIED from `src/config.py`). The pinned `redive_master_db_diff` snapshot is the Windows JP manifest set.
+
+---
+
+## 3. Methodology and tools actually used
+
+Executed in a Python 3.10.9 network-capable sandbox (stdlib only):
+
+1. **Manifest discovery (metadata-only):** fetched the pinned recursive Git tree and individual manifest blobs via the GitHub API; enumerated all 53 manifest families and grepped path names. No bundle payloads were fetched at this stage.
+2. **DB schema/record inspection:** fetched and parsed the pinned `unit_enemy_data` SQL export (`CREATE TABLE` + `INSERT` rows); counted rows, columns, primary key, and Japanese-bearing cells per column; extracted exact text fingerprints.
+3. **Name-map cross-check:** fetched `nameMap.json` and compared its table/column hashes against the current export.
+4. **Targeted CDN acquisition:** downloaded four small candidate bundles by pool token; verified **expected byte size + manifest field-2 MD5**, and independently recorded **SHA-256**.
+5. **Independent low-level Unity inspection:** a **custom pure-Python UnityFS container reader + LZ4 block decompressor** (written for this run; UnityPy was **not** installed) decompressed every data block and searched the **full decompressed payload** for exact UTF-8 Monster-text fingerprints and Japanese strings.
+6. **Source inspection (not execution):** read current Kyouka source/ledger for the documented schema, source-role logic, and override join.
+
+> **Parser identity caveat:** the bundle inspection here is an *independent container/block-level + raw-payload text search*, **not** the application's UnityPy Parser Validation Lab and **not** a full per-object SerializedFile/Path-ID inventory. It is sufficient for byte-integrity and whole-payload text-occurrence conclusions, but object-level TypeTree/Path-ID enumeration via UnityPy 1.25.4 remains a separate step. — labeled accordingly below.
+
+---
+
+## 4. Raw evidence and hashes
+
+### 4.1 `unit_enemy_data` SQL export (TruthVersion 10071800, Windows)
+
+- File: `v1_6765820aa815dae20c20c2c16a97cf9b6cd77574e674348ff3d246385b82b63e.sql`
+- Size: **1,759,990 bytes** · SHA-256: **`fe55b036eddad9b06c184d846b8cf6ddef6c2065f9a5a44bfd90bf4f33023e01`**
+- **2,482 INSERT rows · 13 columns · PRIMARY KEY = column 7** (hash `198080fc0abf31ccc637232775e3e9f560f7517ec4f042123baf91dccc6360fc`).
+- Japanese-bearing cells: **col 4 = 2,482** (every row), **col 5 = 2,183** → **total 4,665**, exactly matching the supplied `master(2).db` observation in `RESEARCH_NOTES.md` §2.
+- Exact sample record (row 1): `unit_id`(col7)=**200100**, `unit_name`(col4)=**ウキキー**, `comment`(col5)=**`【物理】遠距離攻撃\n大きな岩を投げて、遠くから\n攻撃してくるサルの魔物。`**
+
+### 4.2 Acquired CDN bundles (all size + field-2 MD5 verified against pinned manifests)
+
+| Original CDN path | Manifest | Expected size | Manifest MD5 (field 2) | Pool token (field 3) | Actual size | MD5 match | **Local SHA-256** |
+|---|---|---:|---|---|---:|:--:|---|
+| `a/consttext_consttext.unity3d` | `consttext2_assetmanifest` | 197,638 | `b4677e46e708872ed9f22d3033289fd8` | `eb262277b5d1cfc7` | 197,638 | ✅ | `d9730b667654ce5c1cc962c094828e4e2ccc17d2bb7a9f924303b4260637418b` |
+| `a/unit_icon_unit_200100.unity3d` | `unit2_assetmanifest` | 9,668 | `e7303751b2277cdbb6beabf6c7333a03` | `cc97dd74cbc8a3cf` | 9,668 | ✅ | `16eac3250d2349a28f91bd64827792dd7f7a55cd0eed10a9acb6bce3c3cfac6d` |
+| `a/bdl_partsdungeontowerenemydetailinfo.unity3d` | `bundle_assetmanifest` | 10,174 | `95ce94eb9fdb53e68a8c2738a845081c` | `3705b27a79d27ef3` | 10,174 | ✅ | `17df8eb0450300949f4f231ccd73aeeae265428a57f64a5d28e7db2381405c36` |
+| `a/bdl_partsenemytag.unity3d` | `bundle_assetmanifest` | 6,217 | `c1d5240a771aed068ea069668b0dc28d` | `fbc3e07cd3079118` | 6,217 | ✅ | `d65f1dc1a5002f416c312cdeab9e371f2e3f80ef8cbb754ab41c3dc3403d7990` |
+
+CDN reachability was directly confirmed: `HEAD …/dl/pool/AssetBundles/eb/eb262277b5d1cfc7` → **200**, `Content-Length: 197638`, `ETag: "b4677e46e708872ed9f22d3033289fd8"` (ETag equals the manifest content MD5). This runtime **can** reach the JP CDN, unlike the earlier `RESEARCH_NOTES.md` §6 environment.
+
+### 4.3 Low-level Unity container results (custom reader; UnityPy not used)
+
+| Bundle | UnityFS | Blocks | CAB node(s) | Decompressed payload | Monster fingerprint hits* |
+|---|---|---|---|---:|---|
+| `consttext_consttext` | v8, player `5.x.x`, engine `0.0.0`, flags `0x243` | 5 × LZ4HC | `CAB-ebfb14fd8811fb3faac61949e80d828e` | 567,284 B | **0 / 0** |
+| `unit_icon_unit_200100` | v8 | LZ4HC | `CAB-fa7f7780acbcd31cb1ce5ef7e3813d0e` (+ `.resS`) | 12,424 B | **0 / 0** |
+| `bdl_partsdungeontowerenemydetailinfo` | v8 | LZ4HC | `CAB-bf1eb3c001d6c9370a892fdd22c4757f` | 42,380 B | **0 / 0** |
+| `bdl_partsenemytag` | v8 | LZ4HC | `CAB-5c12ecf063a9f1f585e0ab141fce7c72` | 21,744 B | **0 / 0** |
+
+\* Fingerprints searched as exact UTF-8 byte sequences over the **entire decompressed payload**: `ウキキー`, `大きな岩を投げて`, `攻撃してくるサルの魔物`, `バルーンバード`, `ぷっくりお腹に溜めた魔力を`, `ゲートキーパー`, `地獄のトビラを開き` (from `unit_enemy_data` rows 200100/200200/200300). All returned **0** in all four bundles.
+
+---
+
+## 5. Findings (with evidence classifications)
+
+### F1 — `unit_enemy_data` is the core Monster description table; its text columns are identified — **VERIFIED** (dataset-level) + **DOCUMENTED RELATIONSHIP** (semantic names)
+
+Current 10071800 export schema (obfuscated names; 13 columns, PK col 7). Text-relevant column mapping:
+
+| Export position | Type | Semantic name | Basis |
+|---|---|---|---|
+| col 7 (PK) | INTEGER | **`unit_id`** | Unique 2,482 values (200100…912401); Kyouka `REQUIRED_TABLE_COLUMNS["unit_enemy_data"]` includes `unit_id`; `metadata_asset_links` uses `unit_enemy_data.unit_id` as the row identifier — **VERIFIED** |
+| col 4 | TEXT | **`unit_name`** | 2,482 Japanese cells (all rows); Kyouka monsters group requires `unit_name` — **VERIFIED** by JP-count + source |
+| col 5 | TEXT | **`comment`** | 2,183 Japanese cells; col4+col5 = 4,665 matches supplied DB exactly; Kyouka `required_any_columns=("comment","description")` — **VERIFIED** by JP-count + source |
+| col 3 | INTEGER | **`prefab_id`** (visual candidate) | Kyouka validates `prefab_id`; `metadata_asset_links` emits `enemy_prefab_id` as a *supporting visual* candidate — **DOCUMENTED RELATIONSHIP** (position inferred) |
+| col 8 | REAL | `move_speed` (likely) | Only REAL column; 2024 nameMap lists `move_speed` — **CANDIDATE** |
+| cols 1,2,6,9–13 | INTEGER | gameplay/visual params (e.g. `motion_type`, `se_type`, `cutin`, `cutin_star6`, `visual_change_flag`, `atk_type`) | 2024 nameMap column set; **semantic names UNRESOLVED** for the current version (see F2) |
+
+Kyouka source role (VERIFIED from `src/metadata_asset_links.py`, `main` `275eb01`): selecting `unit_enemy_data` reports *"The monster description is stored in master.db. Search CDN only for possible supporting visual bundles; unit_id/prefab_id filename hits are not semantic proof."*
+
+### F2 — The 2024 `nameMap.json` cannot deobfuscate the current schema; `enemy_comment_override` is a newer table — **VERIFIED**
+
+- `nameMap.json` contains `unit_enemy_data` (table `v1_2ea2fbd558f287f6…`, 13 columns) and `enemy_parameter` (table `v1_ce5848ef89ea…`, 43 columns incl. `enemy_id`, `unit_id`, `name`, `level`).
+- **None** of the current export's table/column hashes match the 2024 map (the obfuscation key rotated). This confirms and strengthens the `RESEARCH_NOTES.md` §6 warning: do not apply the 2024 map to 10071800.
+- **`enemy_comment_override` is ABSENT from the 2024 nameMap** → it is a table added after 2024-02-20. Its current hashed export therefore cannot be located via that map.
+
+### F3 — `enemy_comment_override` exists and is a Master DB override keyed by `enemy_id` → `enemy_parameter.enemy_id` — **OBSERVED IN SUPPLIED SAMPLE** + **VERIFIED** (source) ; current-export mapping **UNRESOLVED**
+
+- Supplied `master(2).db` (SHA-256 `63e814c87a842bfd940687f965fc962f0a018e867113c8a410978d039f3c288e`): **261 rows**, all 261 `comment` values Japanese (`RESEARCH_NOTES.md` §2). — **OBSERVED IN SUPPLIED SAMPLE**.
+- Current Kyouka source (`src/master_db_translation.py::_enemy_parameter_matches`, VERIFIED): the override is resolved **only** by exact equality **`enemy_comment_override.enemy_id = enemy_parameter.enemy_id`**; `enemy_parameter` context columns read are `enemy_id, unit_id, name, level`; unmatched overrides are exported and marked `no_exact_match` (or `source_unavailable`). The "Monster descriptions" corpus category includes both `unit_enemy_data` and `enemy_comment_override`.
+- `metadata_asset_links.py` (VERIFIED): selecting `enemy_comment_override` reports *"This override description is already stored in master.db…"* and emits only an `enemy_id` filename candidate with *"no direct CDN mapping is established by that row."*
+- **Separate 10071800 SQL export for `enemy_comment_override`: not located in this bounded run** (see §6). Its existence in the current *published SQL snapshot* therefore remains **UNRESOLVED**, exactly as flagged in `RESEARCH_NOTES.md` §6.
+
+**Key relationship map (Monster text):**
+
+```
+unit_enemy_data.unit_id (PK, col7) ── enemy unit identity
+unit_enemy_data.unit_name (col4) ─── Monster name (JP)        [Master DB text]
+unit_enemy_data.comment (col5) ──── Monster description (JP) [Master DB text]
+unit_enemy_data.prefab_id (col3) ── supporting visual candidate (NOT text)
+
+enemy_parameter.enemy_id (PK) ──┐  enemy_parameter.unit_id → unit_enemy_data.unit_id
+                                │  (exact equality join, VERIFIED in source)
+enemy_comment_override.enemy_id ┘
+enemy_comment_override.comment ── contextual override description (JP) [Master DB text]
+```
+
+### F4 — No dedicated Monster-text manifest family exists; plausible candidates are supporting visual/UI/audio — **VERIFIED** (manifest scan)
+
+All 53 manifest families in the pinned snapshot were enumerated. There is **no `enemy`/`prefab` text manifest**. Monster-related path names appear only in supporting families:
+
+| Manifest family | Rows | Monster-related content | Role |
+|---|---:|---|---|
+| `unit2_assetmanifest` | 5,466 | `unit_icon_unit_<id>` incl. **285 IDs in 200000s** (e.g. 200100, 200200); `unit_chara_serif_*` exists **only for playable units (100101–181201), zero 200000s** | Supporting **icons**; no enemy "serif"/text family |
+| `bundle_assetmanifest` | 1,941 | 11 `bdl_*enemy*` UI prefabs (e.g. `bdl_partsdungeontowerenemydetailinfo`, `bdl_partsenemytag`, `bdl_partsdialogenemytagunitlist`) | Supporting **UI layout** prefabs |
+| `spine2_assetmanifest` | 8,563 | 6 `spine_sdcolorenemy_<id>_1` (202901, 302200, 304900, 305300, 305600, 307200) | Supporting **SD animation** |
+| `icon2_assetmanifest` | ~20k | `icon_boss_icon_<id>` (300000s boss IDs) | Supporting **boss icons** |
+| `soundmanifest` | 31,261 | **zero** paths contain `enemy`; only `amb_adv_monster_*` (ambient) and `se_adv_voice_gigars_boss_*` (story-specific) | No per-monster description voice family |
+| `consttext2_assetmanifest` | 1 | `a/consttext_consttext.unity3d` | General constant-text bundle (see F5) |
+| `masterdata_assetmanifest` | 3 | `masterdata_master_0003.cdb` / `0004.cdb` / `0004.cdb.sig` | Master Data CDB (DB text container; reader gated by Issue #100) |
+
+### F5 — Acquired candidates contain **no** Monster description text; `consttext` holds unrelated monster-themed UI/minigame text — **VERIFIED** (executed acquisition + payload search)
+
+- **`consttext_consttext.unity3d`**: all seven `unit_enemy_data` fingerprints = **0**. The payload does contain Japanese (e.g. `魔物` ×27), but inspection shows it is **constant UI/tutorial/minigame text**, e.g. length-prefixed `魔物生態報告書` ("Monster Ecology Report"), `魔物生態報告書解…`, `…『魔物のパレード』` ("Monster Parade"), and tap/click instructions (`右から押し寄せる魔物を、タップで…`, `…魔物をクリックか…`). These are **distinct strings** from `unit_enemy_data.comment`; none of the per-monster description records are duplicated here. Objects include MonoBehaviour/ScriptableObject TypeTree metadata (`m_ExecutionOrder`, `m_ClassName`, `m_PropertiesHash`). → **Secondary UI text, NOT the Monster description source.**
+- **`unit_icon_unit_200100.unity3d`**: AssetBundle metadata + texture resource stream (`.resS`); `ウキキー`=0, `魔物`=0. → **Supporting visual icon, no text.**
+- **`bdl_partsdungeontowerenemydetailinfo.unity3d`**: MonoBehaviour UI prefab (`m_LocalRotation`, `m_LocalPosition`, Transform/RectTransform fields); **no Japanese strings**, all fingerprints 0. → **Supporting UI layout; the enemy-detail text is supplied at runtime from the DB, not embedded.**
+- **`bdl_partsenemytag.unity3d`**: MonoBehaviour UI prefab; monster fingerprints 0, `魔物`=0, `敵`=0. → **Supporting UI prefab, no Monster text.**
+
+### F6 — Conclusion on direct CDN text ownership — **VERIFIED negative for the inspected candidate set; Master DB-sourced**
+
+For JP TruthVersion 10071800 (Windows), **Monster descriptions (`unit_enemy_data.comment` / `unit_name`) and overrides (`enemy_comment_override.comment`) are Master DB text.** No direct text-bearing CDN AssetBundle was found among the defensible candidates. The only general text-named bundle (`consttext`) carries unrelated UI/minigame constants; the enemy-named bundles are icons, UI prefabs, and Spine animations. This matches and now *empirically supports* the existing Kyouka source-role stance and `RESEARCH_NOTES.md` §3 ("No direct text-specific CDN mapping was documented").
+
+> Boundary: this is a **bounded negative** over four acquired bundles plus a full manifest-family name scan — not a proof that *no* CDN bundle anywhere contains any Monster string. The authoritative DB text container is the Master Data CDB (`masterdata_master_0003.cdb`), whose raw binary acquisition/decryption remains gated by Issue #100 and was **not** performed here.
+
+---
+
+## 6. Negative findings and unresolved questions
+
+| # | Item | Status |
+|---|---|---|
+| N1 | Exact Monster comment fingerprints in `consttext`, `unit_icon_unit_200100`, `bdl_partsdungeontowerenemydetailinfo`, `bdl_partsenemytag` | **VERIFIED absent** (0 hits, full decompressed payload) |
+| N2 | Enemy-named rows in `unit2` `unit_chara_serif_*` family; enemy-named rows in `soundmanifest` | **VERIFIED absent** (serif family is playable-unit-only; sound has 0 `enemy` paths) |
+| N3 | `enemy_comment_override` separate 10071800 SQL export | **UNRESOLVED.** Absent from 2024 nameMap (newer table); a bounded size-band scan (370 exports in 15–60 KB; sampled candidates) did not isolate it; semantic names are obfuscated with a rotated key; the supplied deobfuscated DB and the public mirror were not available in this runtime (see §7) |
+| N4 | Full semantic deobfuscation of all 13 current `unit_enemy_data` columns | **UNRESOLVED** for non-text columns (2024 nameMap hashes do not match; current nameMap/mirror not obtained). Text columns (unit_id/unit_name/comment) are identified (F1) |
+| N5 | Raw `masterdata_master_0003.cdb` → SQLite → SQL-export byte chain | **UNRESOLVED / not executed here** (Issue #100 gate; CDB not acquired in this run) |
+| N6 | Per-object UnityPy TypeTree/Path-ID inventory of the four acquired bundles | **Not performed** (UnityPy unavailable in this runtime; container/payload-level inspection only) |
+| N7 | `enemy_comment_override` exact column count/PK in the current version | **UNRESOLVED** beyond source-documented `enemy_id` + `comment` (supplied-sample schema not re-inspected here) |
+
+---
+
+## 7. Limitations and access blockers
+
+- **Runtime parser limit:** UnityPy was not installed and could not be installed within the sandbox execution window; bundle inspection used a custom stdlib UnityFS/LZ4 reader. Results are container/block-level + whole-payload text search, **not** integrated Parser Validation Lab / UnityPy object acceptance.
+- **Public mirror not acquired:** `redive.estertion.win/db/redive_jp.db.br` (HEAD 200; 18,623,597 bytes; Last-Modified 30-Nov-2026 03:02:20) could not be fully transferred/decompressed within the sandbox's ~20 s execution window (chunked transfer reached 12.58 MB before resets). Therefore no mirror schema/row comparison was executed; the mirror remains a *listing-level lead only*, consistent with `RESEARCH_NOTES.md` §11.
+- **Sandbox state instability:** long operations intermittently timed out and reset working state; this bounded the override-export scan and prevented full mirror analysis. These are environment failures, **not** evidence that any manifest entry, table, or CDN file is missing or invalid.
+- **CDN access:** unlike the earlier research environment, the JP CDN **was reachable** here (DNS + HEAD + GET succeeded). The CDB binaries were deliberately **not** acquired (Issue #100 gate; out of Task B scope).
+- **Supplied DB:** `master(2).db` / `PriconneMasterDatabase_10071800.db` is an external user-supplied sample, not present in the repository; its schema observations are cited from `RESEARCH_NOTES.md`, not re-executed here.
+
+---
+
+## 8. Recommended next action and affected milestone
+
+**Milestone M3 — Source-aware DB → CDN map (Issue #96).** Recommended classification to record:
+
+- **Monster descriptions (`unit_enemy_data`) and overrides (`enemy_comment_override`): `Master DB text`.** Supporting CDN resources: `unit_icon_unit_<id>` / `icon_boss_icon_<id>` (icons), `bdl_*enemy*` (UI prefabs), `spine_sdcolorenemy_*` (animation) — all **supporting**, never the description source. `consttext_consttext.unity3d` = **secondary UI/constant text**, not Monster descriptions.
+
+**Next most useful targeted investigations (in order):**
+
+1. **Locate the `enemy_comment_override` 10071800 export** from a network-capable machine with the full SQL snapshot (or the deobfuscated mirror): match a 2-field (`enemy_id` INTEGER, `comment` TEXT) ~261-row table whose `enemy_id` values are a subset of `enemy_parameter.enemy_id`. This closes N3/N7 and completes the Monster DB key map. *(M3)*
+2. **Re-run the four acquired bundles through the integrated UnityPy 1.25.4 Parser Validation Lab + `AssetInventory`** to add per-object Path ID/type/TypeTree provenance (N6), reusing the recorded SHA-256s in §4.2 as the byte-identity baseline. *(M3 / Unity pipeline)*
+3. **Obtain a current deobfuscated schema source** (current nameMap or the mirror) to resolve the remaining `unit_enemy_data` column names (N4) — strictly supporting metadata, not a CDN substitute. *(M3)*
+4. **CDB chain (N5)** stays behind **Issue #100** (M4): acquire `masterdata_master_0003.cdb` (30,409,188 B, MD5 `70030f0182609d42e5ed6981a2003c7c`, pool `09a0933e0a0055cd`) with size+MD5+SHA-256 verification, then prove CDB → SQLite → SQL-export equality. Do not integrate a CDB reader before the Phase B gate closes. *(M4)*
+
+**Do not** create a Monster-text CDN bundle mapping from unit/enemy/prefab ID or filename matches; the evidence supports Master DB ownership.
+
+---
+
+## 9. Concise summary for `RESEARCH_NOTES.md`
+
+> **Monster text source — bounded CDN investigation (2026-12-04, JP TruthVersion 10071800, Windows; main `275eb01`/1.0.77, PR #120 merged).** `unit_enemy_data` (pinned export `v1_6765820…`, 1,759,990 B, SHA-256 `fe55b036…`, 2,482 rows, 13 cols, PK col7) is the core Monster description table: col4=`unit_name` (2,482 JP cells), col5=`comment` (2,183 JP cells), total 4,665 matches the supplied DB; col7=`unit_id`, col3=`prefab_id` (visual candidate). `enemy_comment_override` (261 rows in supplied sample) is a Master DB override joined **only** by `enemy_comment_override.enemy_id = enemy_parameter.enemy_id` (VERIFIED in `src/master_db_translation.py`); it is absent from the 2024 nameMap (newer table) and its separate 10071800 SQL export was **not located** (UNRESOLVED). The 2024 nameMap hashes do not match the current schema (key rotation). Full 53-manifest scan found **no Monster-text manifest family**; enemy-named paths are supporting icons (`unit_icon_unit_200100`, `icon_boss_icon_*`), UI prefabs (`bdl_*enemy*`), and Spine (`spine_sdcolorenemy_*`); `soundmanifest` has zero `enemy` paths. Four small candidates were acquired from `prd-priconne-redive.akamaized.net` with size+field-2 MD5 verified and SHA-256 recorded: `consttext_consttext.unity3d` (197,638 B, SHA-256 `d9730b66…`), `unit_icon_unit_200100.unity3d` (9,668 B, `16eac325…`), `bdl_partsdungeontowerenemydetailinfo.unity3d` (10,174 B, `17df8eb0…`), `bdl_partsenemytag.unity3d` (6,217 B, `d65f1dc1…`). A custom stdlib UnityFS/LZ4 reader (UnityPy not installed) searched the full decompressed payloads: **all `unit_enemy_data` comment/name fingerprints = 0 in every bundle**. `consttext` contains unrelated monster-themed UI/minigame constants (`魔物生態報告書`, `魔物のパレード`, tap/click instructions; `魔物`×27), not the per-monster descriptions. **Conclusion: Monster descriptions/overrides are Master DB text; no direct text-bearing CDN source found in the inspected candidate set.** Boundary: bounded negative over four bundles + manifest-name scan; CDB raw chain (Issue #100) and UnityPy object-level acceptance not performed here; mirror not acquired (sandbox transfer limit). Next: locate the override export, re-inspect the four bundles via integrated UnityPy Parser Lab, and resolve remaining column names from a current deobfuscated schema source.
+
+---
+
+### Supporting references
+
+- Live main `275eb01ec434fbe5f70ea047c54c9b35a6a42494` (1.0.77); PR #120 (merged, head `71e0413f02f10d9e81ebc44b8fd8e802ef0ef2c5`, CI 47234226169); Issue #96; Issue #100.
+- `RESEARCH_NOTES.md` §§2–3, 6, 11; `ROADMAP.md` M3/M4; `docs/ledger/MASTER_DB.md`.
+- Kyouka source: `src/config.py`, `src/asset_bundle.py`, `src/metadata_asset_links.py`, `src/metadata_catalog.py`, `src/db_updater.py`, `src/master_db_translation.py`.
+- Pinned data: `esterTion/redive_master_db_diff@3253b6b85f1cbccc61602fba174b51f1c05b7c3f`; `esterTion/unity-texture-toolkit` `redive/nameMap.json` blob `911231ec8553ed993f35e4b112f400740b6403ca`.
+
+*Evidence vocabulary used throughout: VERIFIED / OBSERVED IN SUPPLIED SAMPLE / DOCUMENTED RELATIONSHIP / CANDIDATE / UNRESOLVED. No experiment is claimed beyond what was actually executed; source-only observations are labeled as such.*

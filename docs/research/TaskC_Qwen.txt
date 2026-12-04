@@ -1,0 +1,399 @@
+
+# TASK C — Independent Certificate / PEM Golden Vector (Coneshell V3)
+
+**Research date:** 2026-12-04
+**Milestone:** M4 — CDB Phase B (Gate 1: independent certificate vector)
+**Priority:** Very high
+**Role:** Independent research agent (read-only; no application code changed)
+**Disposition:** Gate 1 evidence supplied. **Phase B remains OPEN. Phase C is NOT authorized.** No CDB code or dependency added to Kyouka.
+
+---
+
+## 1. Research objective and scope
+
+Independently verify the Coneshell V3 **certificate → public-key PEM** derivation and public-key reconstruction, without relying on the research candidate's self-generated reverse-transform fixture.
+
+Scope covered:
+- Exact transformation, byte ordering, offsets, padding, integer representation (RQ1–RQ3).
+- Relationship to the pinned upstream C# implementation (RQ4).
+- A deterministic golden vector produced independently of the Python generator (RQ5).
+- Independent PEM parsing and known-test-signature verification (RQ6).
+- C# vs Python-candidate parity differences (RQ7).
+
+Out of scope (unchanged): real Windows `0003.cdb` replay (Gate 2), SQL reconciliation (Gate 3), second independent source/security review (Gate 4), `0004.cdb`/`.sig`, any writer/signer/repack/runtime path.
+
+---
+
+## 2. Sources and pinned revisions
+
+### 2.1 Upstream reference (pinned)
+
+`LukeFZ/LibConeshell` @ **`d73320b1183b6e6b7c5535734f0498bbcc7dc0e1`** (MIT).
+
+| File | Git blob SHA-1 | Size | Relevant content |
+|---|---|---:|---|
+| `LibConeshell/ConeshellV3.cs` | `98e91366655b9c0de6da7644313305ca1f6ee959` | 8,698 | `FromTally`, `VfsCertLength=472`, `TallyLength=524`, `VersionKeyLength=20`, `DecryptVfs` certificate reading + seed derivation |
+| `LibConeshell/ConeshellV2.cs` | `156e8a6e60d363fcfc2218a3b9ff06b2db6b2a1f` | 15,424 | `TransformConstant`, `VfsCertConstants` (113 words), `DeriveVfsPublicKey`, `DecryptVfsInternal` (RSA `VerifyHash`) |
+| `LibConeshell/Coneshell.cs` | `afa1e3868d69d31e1eb523d34944daef63a98345` | 1,764 | shared helpers (not used by cert path) |
+| `LibConeshell.Test/ConeshellV3Tests.cs` | `c1fd0637e79de7d157fda33e2369c8ac08da54ea` | 4,985 | message-protocol tests only; **no VFS/cert fixture** |
+
+### 2.2 Research candidate (cross-check target, pinned)
+
+`ImaterialC/Kyouka-Reference` **PR #8 — OPEN (unmerged)**, head **`528bbf3107b657e8790e36c8f819bb2ce73e371c`**.
+
+| File | Git blob SHA-1 | Size | SHA-256 (PR-head `SHA256SUMS.txt`) |
+|---|---|---:|---|
+| `Coneshell_V3_Hardened_Research_Package/coneshell_v3.py` | `a95802b1bf305e865586e66cd48c41813c832971` | 46,618 | `ac400e71ca4cbecaf0b136908b8e34f8b95a8e46ef7b5ff9c9f099dc872f7235` |
+| `Coneshell_V3_Hardened_Research_Package/test_coneshell_v3.py` | `03b4fe70664a34c054a678208468ece302f35fed` | — | `6cf1ae4e34e840b4fa81c87d4d281c07f76572021e44ca5c1b1408027c69ed7d` |
+
+Note: Kyouka-Reference `main` HEAD `213cc58b169b1900dd80b2d7917c1529ecb0b158` carries the **original uploaded** package (`coneshell_v3.py` blob `7f147e7e589514693ac78b54ee804fc13f7a001b`, 42,212 bytes, SHA-256 `dbe20e16…`, 31 tests). The hardened 35-test candidate is the **PR #8 head**, which is what this report cross-checks.
+
+Audit documents inspected (Kyouka-Reference @ `213cc58`): `Coneshell_V3_Qwen2_Code_Audit.md`, `Coneshell_V3_Independent_RedTeam_Validation.md`, and PR-head `GPT6_REVIEW.md`.
+
+### 2.3 Kyouka application state (live correction)
+
+| Item | Brief stated | Live GitHub API (2026-12-04) |
+|---|---|---|
+| PR #120 | active, head `b1bec8fd…` | **CLOSED / MERGED** 2026-12-04T00:15:05Z; final head `71e0413f02f10d9e81ebc44b8fd8e802ef0ef2c5`; merge commit `275eb01ec434fbe5f70ea047c54c9b35a6a42494` |
+| main baseline | `9e6b07dd…`, 1.0.76 | main head now `275eb01e…`; `src/__init__.py` @ `275eb01e` = **`1.0.77`** (VERIFIED by pinned raw fetch) |
+
+PR #120 changed Story/Delta/docs files only; **no CDB/coneshell/certificate source** was added to Kyouka. (An unpinned `main` raw fetch returned a stale `1.0.46`; the pinned-commit fetch resolves the discrepancy. Treat pinned-commit reads as authoritative.)
+
+---
+
+## 3. Methodology and tools actually used
+
+**Executed** in a Python sandbox (no network egress; sources retrieved via a web-extraction tool and pasted verbatim):
+- Python 3.10.9; `cryptography` 41.0.7; `pycryptodome` 3.23.0; OpenSSL CLI **1.1.1n**; `sqlite3` lib 3.27.2.
+- No `dotnet`/`mono`/`csc` available → the pinned C# was **not compiled**. A faithful line-by-line transcription of the C# cert transform was executed instead (limitation §8).
+
+**Independence argument (why this is not a same-algorithm round trip):**
+1. My forward transform is transcribed directly from pinned C# (`DeriveVfsPublicKey` + V3 `DecryptVfs` cert reads), **not** from the Python candidate.
+2. **Upstream-data anchor (GV-A):** the 113 hardcoded `VfsCertConstants` in MIT-licensed `ConeshellV2.cs` are upstream's *own* fixture data. Deobfuscating them with the C# default seed/add yields a well-formed RSA-2048 SPKI PEM; re-obfuscating that PEM reproduces **all 113 upstream constants byte-exactly**. A wrong endianness/seed/trim assumption cannot produce a parseable PEM. This anchor is independent of both the candidate and my synthetic key.
+3. **GV-B** wraps that upstream-derived PEM into V3 format using my own inverse (the XOR inverse mathematically forced by the C# forward code), then confirms recovery with my C#-faithful derive *and* the candidate derive; the candidate's fixture generator independently produces a byte-identical certificate.
+4. **GV-C** uses a deterministic synthetic RSA key (documented DRBG; primes embedded below). PEM parsed by **three** implementations (cryptography, pycryptodome, OpenSSL). Signatures verified across libraries **plus a pure-integer EMSA-PKCS1-v1_5 reconstruction**. Negative controls fail closed.
+5. The candidate is only a cross-check target; no independent evidence depends on it.
+
+---
+
+## 4. Certificate and tally byte layout (RQ1–RQ3)
+
+### 4.1 Tally (524 bytes) — `ConeshellV3.FromTally`
+
+| Range | Len | Field | Used by VFS cert path? |
+|---|---:|---|---|
+| `[0x000,0x1D8)` | 472 | VFS certificate | **Yes** (RSA public-key derivation) |
+| `[0x1D8,0x1F8)` | 32 | X25519 server public key, **byte-reversed** before construction | No (message protocol only) |
+| `[0x1F8,0x20C)` | 20 | V3 version key | No (message `DeriveDeviceSecret` only) |
+
+Only the first 472 bytes participate in certificate derivation. The VFS AES-GCM key is derived from CDB header constants, **not** from the tally (corroborated by RedTeam §3.2 and candidate README).
+
+### 4.2 Certificate (472 bytes) — `ConeshellV3.DecryptVfs`
+
+| Offset | Len | Encoding | Meaning |
+|---|---:|---|---|
+| 0 | 4 | — | **Skipped** by C# (`Position += 4`); semantics not established (candidate test uses ASCII `CERT`) |
+| 4 | 8 | **big-endian u64** | `transformConstant1` (c1) |
+| 12 | 8 | **big-endian u64** | `transformConstant2` (c2) |
+| 20 | 452 (`0x1C4`) | **113 × little-endian u32** | obfuscated PEM words (`BinaryReader.ReadUInt32`) |
+
+Seed derivation (unchecked 64-bit, `TC = 0x5851F42D4C957F2D`):
+```
+add  = (2*c2) | 1                      (mod 2^64)   = transformMixed1
+seed = add + TC*(add + c1)             (mod 2^64)   = transformMixed2
+```
+
+### 4.3 Per-word transform — `ConeshellV2.DeriveVfsPublicKey`
+
+PCG-XSH-RR output XORed with each stored word, LCG state advance:
+```
+rg   = ((state ^ (state >> 18)) >> 27) & 0xFFFFFFFF
+rv   = rotr32(rg, state >> 59) ^ encCert[i]      # write rv as LE u32
+state = (TC*state + add) mod 2^64
+```
+Output buffer = 452 bytes; C# returns `Encoding.UTF8.GetString(result[..^1])` → **exactly 451 bytes** of PEM text. The 452nd byte is dropped unconditionally (padding/terminator).
+
+### 4.4 PEM size arithmetic (RSA-2048, e=65537)
+
+SPKI DER = 294 bytes → Base64 = 392 chars (no `=`). PEM = 27 (`-----BEGIN PUBLIC KEY-----\n`) + 392 + 7 body newlines (64-char lines) + 25 (`-----END PUBLIC KEY-----\n`) = **451 bytes**. This is why the fixed 452-byte buffer minus one trim byte fits exactly.
+
+### 4.5 Signature semantics — `ConeshellV2.DecryptVfsInternal`
+
+```
+signedData = gcmTag[16] || LE32(ciphertext_length - 4)     # 20 bytes
+rsa.ImportFromPem(publicKey)
+rsa.VerifyHash(signedData, signature[256], SHA1, Pkcs1)    # PREHASHED slot
+```
+The 20 bytes are passed **directly** as the SHA-1 digest value (`VerifyHash`, not `VerifyData`). It is **not** `SHA1(tag||length)`. Candidate uses `Prehashed(SHA1)` equivalently.
+
+---
+
+## 5. Golden vectors and raw evidence
+
+### GV-A — Upstream V2 fixture (independent anchor) — **VERIFIED**
+
+Input: the 113 `VfsCertConstants` from pinned `ConeshellV2.cs`; default `seed=0x8BE53A46A921AF07`, `add=0x031D7038E3C2AB8B`.
+
+Executed results:
+- Deobfuscated buffer = 452 bytes; **trimmed byte = `0x00`**; PEM = 451 bytes, strict UTF-8 OK.
+- Parsed by `cryptography` **and** `pycryptodome`: **RSA-2048, e=65537**, SPKI DER 294 bytes.
+- **Re-obfuscation of `PEM || 0x00` reproduces all 113 upstream constants exactly: True.**
+
+| Identity | Value |
+|---|---|
+| PEM SHA-256 | `992829a4085610461b261e3a4e15299913448d70084c1d4a36170baada599c88` |
+| SPKI DER SHA-256 | `8341da6b704d511c762bd95ac1df3514cb5c06d0cd050ab0289e2560083d1272` |
+| Modulus (hex) | `a821ed53a3c77a029c10896cc065f3db3574462159a56513ab5eeecef83b5ff6df7a6e65a57cc5c867d37b039cd6f174c13f3b2396d628af35a854f7e3a04c6026551ce97a4b9f3d005d08347a4a4dd55cc7f18fe68492d237f855b58d567ce25766266363fcd83a47344ec68af2a37c0675582d87174b5d7ffac1df6a48d93142cce6471ea84e02b9b6c6bbc6908c6ee210215167bbee13461c3bd88b392e06abefe5447a96bb803332fa34a5ea93e9e201e44b14aa35acacfbd264e65f35651981c93c185fff0b68219a0d5c87182332c04be5f103928b7239152cef078c64244b4767391da0ec4a750043848edf4fe859319421634dbf2091a58f5cbd13bb` |
+
+PEM text:
+```
+-----BEGIN PUBLIC KEY-----
+MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqCHtU6PHegKcEIlswGXz
+2zV0RiFZpWUTq17uzvg7X/bfem5lpXzFyGfTewOc1vF0wT87I5bWKK81qFT346BM
+YCZVHOl6S589AF0INHpKTdVcx/GP5oSS0jf4VbWNVnziV2YmY2P82DpHNE7GivKj
+fAZ1WC2HF0tdf/rB32pI2TFCzOZHHqhOArm2xrvGkIxu4hAhUWe77hNGHDvYizku
+Bqvv5UR6lruAMzL6NKXqk+niAeRLFKo1rKz70mTmXzVlGYHJPBhf/wtoIZoNXIcY
+IzLAS+XxA5KLcjkVLO8HjGQkS0dnOR2g7Ep1AEOEjt9P6FkxlCFjTb8gkaWPXL0T
+uwIDAQAB
+-----END PUBLIC KEY-----
+```
+Provenance: derived from MIT-licensed upstream source constants (public key only). **No game private material.** Whether this V2 fixture key equals the actual V3 publisher key is **UNRESOLVED** (§7).
+
+### GV-B — V3 certificate wrapping the upstream PEM — **VERIFIED**
+
+Parameters (chosen to match candidate fixture defaults for direct parity): `c1=0x123456789ABCDEF0`, `c2=0x0FEDCBA987654321`, magic=`CERT`, pad=`0x00`.
+Derived: **`add=0x1FDB97530ECA8643`, `seed=0x17E2B10A117A9D3A`**.
+
+| Check | Result |
+|---|---|
+| My C#-faithful V3 derive(cert) == GV-A PEM | **True** |
+| Candidate `derive_v3_public_key_pem`(cert) == GV-A PEM | **True** |
+| Candidate `make_certificate(upstream pubkey)` == my cert (byte-for-byte) | **True** |
+| Candidate tally slice (524→472) == cert | **True** |
+
+| Identity | Value |
+|---|---|
+| Cert SHA-256 | `541944033755d927be7aafa3e5a08f411d2a18a95190808ea97faaf96a3ef174` |
+| Cert MD5 | `d2a91563eec39eac629c6fc3ae69926b` |
+| Synthetic tally SHA-256 (cert + `00..33`) | `f24a64e5fcc99210871406a8b1df58e95453d27559d31b8165e06d81198bf845` |
+
+Certificate (472 bytes, hex):
+```
+43455254123456789abcdef00fedcba987654321b88a38d23a6e19cc8ef60745f4982b1e
+1c7be1df5691e27083818f1788c68877d16a961bc49003d4e99bf7e9678abe80b65a514a
+ed3919f2c33269ecb37a3e09fd4724db97aabe0f03d1027600ebcd6f025c0593ed85cfca
+df218e2db356d3d90d67774b682e71f8cffd574760d92ff9aa8a1864142d7bcc6693d83
+ca0d5326551944acbaa5be89493f9cde6e5e2e63492ddad1da6d116ac16b1606d9b346a
+f0a897f5492840e01e6cc26ec80bce726abd067ea91c4d444171ada54e88d03505647f9
+e36a7e8b8188983786dbcab59fd3829741974377a3f1573bccbe9f52160fb00a56369b9
+7d4e87b2a768a983df33447274469d41edea7d15aaadbc8c0af4fb9553a36ca09b90961
+8496aa96609b37bdec94d82997ebdb8f7bbccb79a3790bcf18993ddbb4cce08410cc45d
+3661e88ef12715a586c33d6ffe5d49e781a76c6e0b162c59789bfd0589da45592debd7f
+4af2742258689b1c9c83c82cac2fac2354f13d70b66700ae2ebc4f6b0d864ea4a3bc376
+d446e7fefff21861cad57e906993107076e8b727b1af8d284658e88b4e94d7fd360057f
+f495b29c1c83a712a42a035e8f9ae39db540509bb1a13310f1f7b395e8df00403c8a73c
+0632d3f4d8e60d7d04
+```
+(The tally is this certificate followed by synthetic filler `00 01 … 33`; filler is **not** a real X25519/version key.)
+
+### GV-C — Deterministic synthetic RSA-2048 + signatures — **VERIFIED**
+
+Key derivation (reproducible): `randfunc` = SHA-256 counter stream seeded with `SHA256(b"KAE-TaskC-GV1|" + label)`, labels `b"p"`, `b"q"`; `pycryptodome 3.23.0 getPrime(1024, randfunc)`; `e=65537`; `d = e⁻¹ mod (p−1)(q−1)`. **Synthetic test key — not game-derived.** Primes embedded for cross-version reproducibility:
+
+```
+p = e05b8ed3d5aab6dc105d7b515a6090b50dc5d9d6287900d1f2643c3c462ef8017645966cd0c0d01a4ee66296aca485a797699b358e43d47b212c68f0db64d174ccc414e5f332f77cef9ff0760928c72fc86d75337696de27a2c9d384dd6ce779a8ba0f89a52c30cd658ea989d2c08ec9d5687a5eaae63e67fe73ed5eadb0c173
+q = d7278f64534278f2bfc3371afb736665f43071831292724e495dba9a8217dd559f7f914f64fdf59557905312adb0fffe2225114ede6cd25801484f793cae39abb31d5ef27db8a640627d9c17efba66f09c1fc4d12ce9fae21d7b2cc797902c484720d929bf4947c3b6a52e27e655ae2927a5bd35c8ee4b7aa982c997ead816d7
+n = bc8f9091bc3bfc97aa8c813760f61215594e242239e2be85c394916e69bc51b2cb62fa07d15f4a01236939f17b4f6ffd390d8117bb8454d86d19f9b8b4d66d5ffa170cbea3dba20ffaec6db2c4c95a73434937f53fecc9d44aa073c4a6e570c83c8303b318abb975dc03f2e504d931010779117d7604c07108ee1beaa5e46e19abad19e749531ae4bc942f8d2889f2dad5b414bb37d257ca9413c8f0b044af2ec5fc5c5a5d99213495b006f6028338881e78d719caceb5439330b28154280b639729c98f4ca7c0e432552e8c2fd8436c9898c80d4960fa6175f69f4f6616c870a3401d958725178b62473fc9692484f871fc25796d61207adef4013c671a5995
+d = 9cfbe15e939a5587678426a8165f875aa2c93da8090d4f9549e94cd2e1d0d92bc3cc99611cdcfa5dcc3f74f028bb4fff401a90195412ae18a96c70cd6831054a5c8a08204787397b986a7241dd37cdc81c82bec5bdfcc363ace5bcbc423ecf10c5e0459a3bb5ec67c54ebc501323477b15dfa3c212198ea60ccb400eb12266ce26873574edc22c604a45342db97fad225d84aa3e9c167295a78627274e4fb7a7ac9ba980eaa90e7cb435c20bd21089d79630a65748ce39333f8820846b8f0872d2d574171305a5365e81b2aa54d2e27258fa2dbbe16da214c5be25266bd7fce75d8faae18203389620f5533a35670e6b0c9871f0aa1a73de3219da5617ce6819
+```
+
+**Serializer parity nuance (executed):** pycryptodome PEM = **450 bytes** (no trailing LF); cryptography PEM = **451 bytes**; `cryptography_PEM == pycryptodome_PEM + b"\n"` → **True**. The canonical 451-byte payload (with trailing LF) is used for the certificate.
+
+| Identity | Value |
+|---|---|
+| SPKI DER SHA-256 | `75696536c8b9c77185d6d02cbda64848fac92b0d6ccf8482bee3f902e1e462f0` |
+| PEM(451) SHA-256 | `787256141a0b6ed763b468a1db474369be15cfa683087e4458e151c4b4c18391` |
+| Cert SHA-256 | `ecb6d9e8fb35470c656fd2b8d6816729ee35e100c12716647f148ed1cb519be1` |
+| Cert MD5 | `28ec858244521644eab997c7901fae77` |
+| My derive == PEM / candidate derive == PEM | **True / True** |
+
+Certificate (472 bytes, hex):
+```
+43455254123456789abcdef00fedcba987654321b88a38d23a6e19cc8ef60745f4982b1e
+1c7be1df5691e27083818f1788c68877d16a961bc49003d4e99bf7e9678abe80b65a514a
+ed3919f2c33269ecb37a3e09fd4724db97aabe0809b2274854ccb2252f7217bcedac8fe
+4c820a72dc77ae9a6154d78242c0b12eac9f9336078c225f6a7c7364e283621e8269d9b
+3198c11a417b85439fcf1f819dabfcc793eae0f1268fd8fd5890f12fab56c978549b350
+6c5a69bf6137421e36f05a85d8036f3494ebc0574b13b663f6010c8e16791d11a12374a
+c432848b8e26a9850379958113c4726e68315f3810443e5884ebfbf50670c504b7786ac
+37933b1ae8208efa3da706c50247ab670e5f74933b18a99a27ecaeff267e52a8899bfa2
+0c4c60b95b299e78baa81dbd8b73c1a4d9a1f38f99379ebedfc7fece991ecf29717de54
+53b109fa2e21231c78fcf1944cf4b76dfd8a74f103c566f5b6aa3ee3eabdc6e790bebed
+86be2f1a1da39faec0913f96bac9e7c21e7f36cf210c1938fa8effd2b7d46eda5246a26
+9c749f5fffd804e59edfe19af37e42a09679594129192e04c1378f49f4780a0ff2b2a1d
+fd1b7b3ba9ca0e312442b913e8f9ae39db540509bb1a13310f1f7b395e8df00403c8a73
+c0632d3f4d8e60d7d04
+```
+
+**SIG1 — ordinary PKCS#1 v1.5 / SHA-1 over a fixed message**
+Message: `Kyouka Asset Explorer Task C independent golden vector message v1\n`
+Sign: pycryptodome `pkcs1_15` + SHA-1. Verify: cryptography **OK**; OpenSSL 1.1.1n `dgst -sha1 -verify` → **`Verified OK`**; `openssl pkey -pubin -text` → `RSA Public-Key: (2048 bit)`.
+```
+b11b7f58c52917d52bd2ad1ffe00cb51ba6ee227df2e052e081fa0fa26bd73734bdd9d550f5773890e74904df76e67f6463f391e2af572f6b6cd0f52264dab367e01bdfd7350e8bb7d0f1b275bba381fd965de4b50682f7c5b1a8ca7442ab357bb73e7da051ac074dd49c3ea5aa61a289bead2c11187b6fe780579d46d0f0d9dd394110f204ca403b28c4a9697ff9801b45c0a3ed8578aae18318898c4efb874a4d236ae5a59a13292d0a145419a7d906c60c8fc72b636499ef210db2cd2bd58e6b5cbc592f5488a770b91cd89d96dda3c31fb0baaa196e3d2e20c8a35999dde6761b0cab19549079c3ccdb9b969e96fe42f8640daf4b7f4e75babf4384b82a9
+```
+
+**SIG2 — game semantics (20-byte prehashed slot)**
+`tag = SHA256(b"KAE-TaskC-GV1|gcm-tag")[:16]`; `ciphertext_length = 1_000_004`; `prehash = tag || LE32(1_000_000)`:
+```
+prehash = aa15c069b9d1881d7a45092a400e81ed40420f00
+```
+Sign: cryptography `Prehashed(SHA1)`. Verify:
+- Candidate `verify_v3_rsa_signature` → **`verified`**, fingerprint `75696536…e462f0` (matches SPKI DER SHA-256).
+- **Pure-integer EMSA-PKCS1-v1_5 reconstruction** (`DigestInfo SHA1 = 3021300906052b0e03021a05000414 || prehash`, `EM = 00 01 FF…FF 00 || DigestInfo`, `s^e mod n == EM`) → **True**.
+
+```
+10505a67bf96947ae6dabc5d76d2367a4ee20796d87942ec1ec7df1046c90e4ecd75b14e17d3efb360d4b7ba2b91c0e2e107606c553011d04126d25cd986fa66164bbb1e63b12f05208a1890987943071443da7bb236dbd0cfe79a834fdc3797da9a029a1233cd00504efde8f4c7e04dbe5211e656f108e13d1ce8af386ce47899f3e28f0f0a5f0aab83365917419b4d4c2859c5c29ee145c4edd758cf231f9108d4850331fdc35f6ac583cee41fdf8bd87bcc391aa2af600c7e82a67b4b368812ba9d1b1001ea3061ed487aca3be81129561fd77e3ecba7babd4d670ce351fa82e5406370fd91c79c38966eb9934eb0575a5136ce89d55703558a0600a59d3d
+```
+
+**Negative controls (executed):**
+| Mutation | Candidate | Manual integer check |
+|---|---|---|
+| Flip signature bit 0 | `invalid` | False |
+| Sign `SHA1(prehash)` (double hash) | `invalid` | — |
+
+### Edge / parity probes (executed against candidate logic)
+
+| Probe | Result |
+|---|---|
+| cert 471 / 473 bytes | `CdbError(certificate_key_derivation)` |
+| tally 523 / 525 bytes | `CdbError` |
+| both cert+tally / neither | `CdbError` |
+| cert[0:4] = `00 00 00 00` | derive unchanged (C# skips first 4 bytes) |
+| pad byte = `0xFF` | derive unchanged; cert differs only in last byte |
+| corrupt word 0 (bit 7) | `CdbError` (non-UTF-8 output) |
+| read c1/c2 little-endian | invalid UTF-8 → **big-endian reading is required** |
+| 1024-bit key PEM | `CdbError: Derived publisher key is not RSA-2048` |
+| signature 255 / prehash 19 | `CdbError(rsa_signature_verify)` |
+
+---
+
+## 6. Findings with evidence classifications (RQ1–RQ7)
+
+| # | Finding | Classification |
+|---|---|---|
+| F1 | Cert→PEM transform = PCG-XSH-RR keystream XOR over 113 LE u32 words; LCG `TC=0x5851F42D4C957F2D`; V3 `add=(2*c2)|1`, `seed=add+TC*(add+c1)` mod 2⁶⁴; c1/c2 big-endian at offsets 4/12; words at 20; 452-byte output trimmed to 451 (`result[..^1]`). | **VERIFIED** (executed; reproduces upstream V2 constants exactly) |
+| F2 | Tally 524 = cert[0:472] + X25519[472:504] (reversed) + versionKey[504:524]; only first 472 used for VFS RSA. | **VERIFIED** by source + executed slice; real-game tally **UNRESOLVED** |
+| F3 | Reconstructed public key is a 451-byte RSA-2048 SPKI PEM (e=65537); parseable by cryptography, pycryptodome, OpenSSL. | **VERIFIED** |
+| F4 | Signature input is `tag[16] || LE32(ct_len−4)` in the **prehashed SHA-1 slot** (no second hash); PKCS#1 v1.5; 256-byte signature. | **VERIFIED** (candidate + manual EMSA + negative double-hash control) |
+| F5 | Deterministic golden vectors GV-A/B/C created independently of the candidate generator; candidate cross-check matches byte-for-byte. | **VERIFIED** |
+| F6 | Candidate `derive_v3_public_key_pem` / `_read_certificate_material` / `verify_v3_rsa_signature` at PR #8 head are operationally parity-consistent with pinned C# for the cert path. | **VERIFIED** (executed excerpt; full-file byte replay not performed — §8) |
+| F7 | The actual V3 publisher key equals the V2 fixture key, and the real Windows cert/tally derive it. | **UNRESOLVED** (no game bytes; Gate 2) |
+| F8 | cert[0:4] semantics (magic/version) and real-game pad-byte value. | **UNRESOLVED** (C# ignores; upstream V2 implicit pad observed `0x00`) |
+
+### C# vs Python-candidate differences (RQ7)
+
+| Aspect | Pinned C# | Candidate @528bbf3 | Assessment |
+|---|---|---|---|
+| Final-byte trim | `result[..^1]` | `output[:-1]` | **Parity** (original Qwen script lacked this — Qwen2 audit M-02; fixed in candidate) |
+| Invalid UTF-8 | `Encoding.UTF8.GetString` replacement fallback, fails later at `ImportFromPem` | strict decode → `CdbError` at derivation | Candidate **stricter/earlier**; benign |
+| Key type/size | `ImportFromPem` accepts any RSA size | enforces RSA-2048 | Candidate **stricter** (audit-required hardening) |
+| cert/tally selection | separate constructors | exactly-one-of, exact sizes | Parity of intent |
+| V2 default-seed path | present (hardcoded constants) | V3 only | Scope difference, not a defect |
+| Endianness / seed / rotation / 64-bit wrap | as §4 | identical | **Parity** (executed) |
+| PEM serializer | .NET `ImportFromPem` tolerant | cryptography PEM (451, trailing LF) | pycryptodome emits 450 (no LF); differs only by trailing LF (executed) |
+
+No material offset/seed/endianness/trim parity error was found in the candidate cert path.
+
+---
+
+## 7. Negative findings and unresolved questions
+
+- **No real game certificate/tally/CDB was available.** GV-A/B/C are upstream-fixture + synthetic vectors. They prove the *transform*, not the real Windows sample identity. Qwen's Windows hashes remain **RESEARCHER-REPORTED**.
+- **V2 fixture key ≠ proven V3 publisher key.** Do not assume the GV-A key is the live V3 signing key.
+- **cert[0:4] semantics unknown**; C# skips them. The candidate test's `CERT` magic is a fixture choice, not an established format field.
+- **Real pad-byte value unknown**; upstream V2 implicit pad observed `0x00`; C# trims unconditionally.
+- The pinned upstream V3 test suite contains **no VFS/cert fixture** (message-protocol tests only) — upstream itself does not ship a cert golden vector; GV-A supplies one from upstream constants.
+- `0004.cdb` / `.sig` remain opaque (out of scope).
+
+---
+
+## 8. Limitations / access blockers
+
+1. **C# not compiled/executed** (no .NET/mono in sandbox; no network for NuGet/BouncyCastle). Independence rests on faithful transcription + the upstream-constant anchor. A reviewer with .NET can run pinned `DeriveVfsPublicKey`/`DecryptVfs` against GV-B to confirm directly.
+2. **No sandbox network egress.** Sources fetched via web-extraction tool. The candidate certificate-path functions executed here were **verbatim-extracted** from the pinned PR-head raw source and compared line-by-line; **full-file byte reconstruction/hash replay was not performed**. Exact byte identity is pinned by blob SHA `a95802b1…` and PR-head SHA-256 `ac400e71…` for other reviewers.
+3. Sandbox library versions (cryptography 41.0.7 / pycryptodome 3.23.0 / OpenSSL 1.1.1n / Python 3.10.9) differ from candidate CI (Python 3.13.5 / cryptography 46.0.4). Results are algorithm-level and cross-library, **not** a rerun of candidate CI.
+4. A CDN/DNS failure is an access limitation, not proof of resource absence.
+
+---
+
+## 9. Recommended next action and affected milestone
+
+**Milestone M4 — CDB Phase B, Gate 1 (independent certificate vector): evidence supplied.**
+- Incorporate this report into `docs/research/` and add the GV-A/B/C identities to `RESEARCH_NOTES.md`; reference from `CDB_PHASE_B_STATUS.md` Gate 1.
+- Optional confirmation: a .NET-capable reviewer runs pinned C# `DeriveVfsPublicKey` on GV-B and `RSA.ImportFromPem`/`VerifyHash` on GV-C SIG2 to close the "C# not compiled" limitation.
+- **Keep Phase B OPEN.** Gates 2 (real Windows replay), 3 (SQL reconciliation), 4 (separate independent review of exact final candidate head) remain. **Do not authorize Phase C; do not add CDB code/dependencies to Kyouka.**
+- Preserve public/private distinction: GV-A is a public key from MIT upstream constants; GV-C private primes are synthetic test material. No game-derived private material is exposed.
+
+---
+
+## 10. Concise summary for `RESEARCH_NOTES.md`
+
+> **Task C — Coneshell V3 certificate/PEM golden vector (2026-12-04, M4 Phase B Gate 1).** Independent C#-faithful transform (pinned `LukeFZ/LibConeshell@d73320b`) verified by execution. **GV-A:** upstream `VfsCertConstants` (113 words, default seed `0x8BE53A46A921AF07`/add `0x031D7038E3C2AB8B`) deobfuscate to a 451-byte RSA-2048 SPKI PEM (SPKI DER SHA-256 `8341da6b…3d1272`, trim byte `0x00`); re-obfuscation reproduces all 113 constants exactly. **GV-B:** V3 wrap (c1 `0x123456789ABCDEF0`, c2 `0x0FEDCBA987654321`, add `0x1FDB97530ECA8643`, seed `0x17E2B10A117A9D3A`; cert SHA-256 `54194403…3ef174`) recovers the same PEM via my derive and candidate `derive_v3_public_key_pem` (Kyouka-Reference PR #8 head `528bbf3`, blob `a95802b1`); candidate `make_certificate` byte-identical. **GV-C:** deterministic synthetic RSA-2048 (cert SHA-256 `ecb6d9e8…519be1`); PEM parsed by cryptography/pycryptodome/OpenSSL; prehashed `tag||LE32(len−4)` signature verified by candidate + pure-integer EMSA; bit-flip and double-hash controls fail closed. Transform: BE u64 c1/c2 @4/12, 113 LE u32 words @20, PCG-XSH-RR XOR, LCG `0x5851F42D4C957F2D`, 452→451 trim. Candidate cert path parity-consistent (stricter UTF-8/RSA-2048). **UNRESOLVED:** real game cert/tally/CDB identity; V2-fixture-key vs live V3 key; cert[0:4] semantics. C# not compiled (no .NET); full candidate file byte-replay not performed. **Phase B remains OPEN; Phase C NOT authorized.**
+
+---
+
+## Appendix A — Self-contained reproduction script (executed logic)
+
+```python
+import hashlib, struct
+TC = 0x5851F42D4C957F2D; M64 = (1<<64)-1; M32 = (1<<32)-1
+# VfsCertConstants: transcribe the 113 uint values from pinned ConeshellV2.cs.
+V2C = [0xA6D3137C,0xAA02BB19,0xEF3635A3,0xA5582A32, ... ,0x1C3AF78E]  # 113 values
+def rotr32(v,r):
+    v&=M32; r&=31
+    return v if r==0 else ((v>>r)|(v<<(32-r)))&M32
+def pcg(s): return rotr32(((s^(s>>18))>>27)&M32,(s>>59)&31)
+def derive(words,seed,add):
+    s=seed; out=bytearray()
+    for w in words:
+        out+=struct.pack("<I",pcg(s)^w); s=(TC*s+add)&M64
+    return bytes(out)
+# GV-A
+pem_a = derive(V2C,0x8BE53A46A921AF07,0x031D7038E3C2AB8B)[:-1]
+assert hashlib.sha256(pem_a).hexdigest()=="992829a4085610461b261e3a4e15299913448d70084c1d4a36170baada599c88"
+# GV-B inverse wrap
+def wrap(pem,c1,c2,magic=b"CERT",pad=0):
+    t=pem+bytes([pad]); add=((2*c2)|1)&M64; s=(add+TC*((add+c1)&M64))&M64
+    c=bytearray(472); c[0:4]=magic
+    struct.pack_into(">Q",c,4,c1); struct.pack_into(">Q",c,12,c2)
+    for i in range(113):
+        w=struct.unpack_from("<I",t,4*i)[0]
+        struct.pack_into("<I",c,20+4*i,w^pcg(s)); s=(TC*s+add)&M64
+    return bytes(c)
+def v3_derive(cert):
+    c1=struct.unpack_from(">Q",cert,4)[0]; c2=struct.unpack_from(">Q",cert,12)[0]
+    add=((2*c2)|1)&M64; seed=(add+TC*((add+c1)&M64))&M64
+    return derive(list(struct.unpack_from("<113I",cert,20)),seed,add)[:-1]
+cert_b=wrap(pem_a,0x123456789ABCDEF0,0x0FEDCBA987654321)
+assert hashlib.sha256(cert_b).hexdigest()=="541944033755d927be7aafa3e5a08f411d2a18a95190808ea97faaf96a3ef174"
+assert v3_derive(cert_b)==pem_a
+# GV-C key: pycryptodome getPrime(1024, SHA256-counter DRBG seeded b"KAE-TaskC-GV1|p"/"|q");
+# e=65537; d=pow(e,-1,(p-1)*(q-1)); PEM via cryptography (451 bytes). Wrap/derive as above.
+# SIG2: prehash=SHA256(b"KAE-TaskC-GV1|gcm-tag")[:16]+struct.pack("<I",1000000)
+# sign cryptography Prehashed(SHA1); verify candidate + manual EMSA:
+#   di=bytes.fromhex("3021300906052b0e03021a05000414")+prehash
+#   em=b"\x00\x01"+b"\xff"*(256-len(di)-3)+b"\x00"+di
+#   assert pow(int.from_bytes(sig,"big"),e,n).to_bytes(256,"big")==em
+```
+
+## Appendix B — Exact upstream code locations (pinned `d73320b`)
+
+- `ConeshellV3.cs`: `FromTally` (tally slicing `tally[..0x1d8]`, `tally[0x1d8..0x1f8].Reverse()`, `tally[0x1f8..]`); `DecryptVfs` (`Position += 4`; two `ReadBigEndianULong`; `transformMixed1=(2*c2)|1`; `transformMixed2=m1+TC*(m1+c1)`; `encCert` loop `0x1c4/4` × `ReadUInt32`; `DeriveVfsPublicKey(encCert, transformMixed2, transformMixed1)`).
+- `ConeshellV2.cs`: `TransformConstant = 0x5851F42D4C957F2D`; `VfsCertConstants` (113 uints); `DeriveVfsPublicKey(uint[] encCert, ulong seed = 0x8BE53A46A921AF07, ulong add = 0x31D7038E3C2AB8B)` (PCG output XOR, `round = TC*round + add`, `Encoding.UTF8.GetString(result[..^1])`); `DecryptVfsInternal` (`signedData = gcmTag.Concat(BitConverter.GetBytes(encryptedLength - 4))`; `rsa.ImportFromPem`; `rsa.VerifyHash(signedData, signature, HashAlgorithmName.SHA1, RSASignaturePadding.Pkcs1)`).
+- Candidate `coneshell_v3.py` @`528bbf3`: `derive_v3_public_key_pem`, `_read_certificate_material`, `verify_v3_rsa_signature`, `_rotr32`; test `make_certificate` (defaults c1/c2 as GV-B, magic `CERT`, pad `0x00`, asserts PEM len 451).
+
+*End of report. No `main` edits, no merges, no Phase C authorization, no CDB code added to Kyouka.*
+
+---
+
+**Referensi pendukung (pin):** upstream `d73320b1183b6e6b7c5535734f0498bbcc7dc0e1` (blob `ConeshellV2.cs` `156e8a6e…`, `ConeshellV3.cs` `98e91366…`); kandidat Kyouka-Reference PR #8 head `528bbf3107b657e8790e36c8f819bb2ce73e371c` (`coneshell_v3.py` blob `a95802b1…`, SHA-256 `ac400e71…`); Kyouka main `275eb01ec434fbe5f70ea047c54c9b35a6a42494` (1.0.77). Jika Project Lead menghendaki, saya bisa menyiapkan versi ringkas satu halaman untuk tempel langsung ke `RESEARCH_NOTES.md`, atau skrip repro terpisah sebagai lampiran file.

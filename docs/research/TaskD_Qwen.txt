@@ -1,0 +1,638 @@
+### USER
+# KYOUKA ASSET EXPLORER — PARALLEL RESEARCH TASKS
+
+**Research date:** 2026-12-04  
+**Main repository:** https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta  
+**Current main baseline:** `9e6b07dddcd58527043f98237669414ac8de100a`  
+**Application version on main:** `1.0.76`  
+**Active PR:** [#120 — Roadmap, Story acceptance, and source-role improvements](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/120)  
+**PR head:** `b1bec8fd761e0d58cb12254f515e2c70a4f1c265`  
+**PR exact-head CI:** [Run 47233755642](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47233755642) — Windows and Ubuntu passed.
+
+---
+
+## SHARED INSTRUCTIONS — READ BEFORE RESEARCH
+
+You are an independent research agent working on Kyouka Asset Explorer, a Princess Connect! Re:Dive JP datamining application.
+
+Before doing anything:
+
+1. Read `AGENTS.md` from the main repository.
+2. Read `AI_INDEX.md`.
+3. Read only the documents relevant to your assigned task.
+4. Inspect the current main branch and active PR #120. Do not rely solely on old chat history or outdated documentation.
+5. Keep all findings consistent with the repository's evidence vocabulary.
+
+### Non-negotiable product objective
+
+Kyouka's primary purpose is to discover, acquire, verify, inspect, and extract **original raw game resources from the CDN**.
+
+The original CDN source is important because the project prepares authentic source material for downstream translation and future asset-swap workflows.
+
+**Do not replace original CDN mining with database exports, SQL dumps, spreadsheets, public mirrors, filename matching, numeric-ID matching, or other shortcuts.**
+
+Those sources may support an investigation, but they do not replace acquiring and inspecting the original CDN resource.
+
+A filename or numeric-ID match is only a candidate, not proof of semantic ownership.
+
+Kyouka owns:
+- CDN discovery and update tracking.
+- Targeted resource identification.
+- Bounded preview and explicit selective download.
+- Preservation of original raw bytes.
+- Integrity verification and provenance.
+- Local inspection, indexing, parsing, and supported conversion.
+- Reliable downstream handoff.
+
+Kyouka does NOT own:
+- CAT or translation automation.
+- Story editing.
+- Generic asset editing or repacking.
+- CDB writing or signing.
+- Apply/Replace operations.
+- Asset-swap application or game deployment.
+
+Story editing belongs to Misora-Editor. Downstream translation/runtime and asset-swap deployment belong to PriconneRe-TL.
+
+### Current Story acceptance — do not repeat completed work
+
+PR #120 contains an integrated acceptance test for these exact repository files:
+
+| File | Original CDN path | Size | Commands / Japanese-bearing commands |
+|---|---|---:|---:|
+| `1001012.unity3d` | `a/storydata_1001012.unity3d` | 21,354 bytes | 2,156 / 506 |
+| `1209003.unity3d` | `a/storydata_1209003.unity3d` | 24,482 bytes | 2,243 / 686 |
+| `1236001.unity3d` | `a/storydata_1236001.unity3d` | 19,623 bytes | 1,688 / 455 |
+
+All three passed the integrated Parser Validation Lab, Unity inventory inspection, Story command parsing, and raw-byte preservation checks using UnityPy 1.25.4.
+
+The exact PR head passed 466 tests on Windows and 466 on Ubuntu.
+
+This is sample-specific acceptance. It does not establish universal Story format support or support for every TruthVersion.
+
+Do not repeat these exact tests as your main research objective. Expand coverage or investigate questions that remain unanswered.
+
+### Evidence requirements
+
+Every important finding must be classified as one of:
+
+- `VERIFIED` — directly confirmed by reproducible source, raw data, or execution.
+- `OBSERVED IN SUPPLIED SAMPLE` — directly observed in a named sample only.
+- `DOCUMENTED RELATIONSHIP` — supported by source documentation or database relationships, but not yet proven through raw resource inspection.
+- `CANDIDATE` — plausible relationship requiring further proof.
+- `UNRESOLVED` — insufficient evidence or inaccessible data.
+
+For CDN evidence, record as many of the following as are available:
+
+- TruthVersion and platform.
+- Manifest name and pinned manifest revision.
+- Original CDN path.
+- CDN pool token.
+- Expected byte size.
+- Manifest field-2 content MD5.
+- Actual local byte size, MD5, and SHA-256.
+- Unity internal object name, Path ID, type, and relevant field.
+- Parser identity and parsing result.
+- Master DB table, key, and field, where relevant.
+
+Do not invent missing values.
+
+Do not perform a blanket CDN download. Use targeted, bounded investigations.
+
+Do not modify application code, introduce dependencies, or change Kyouka's product scope as part of this research assignment.
+
+### Deliverable format
+
+Produce one standalone Markdown research report ready to be reviewed and incorporated into `docs/research/`.
+
+The report must include:
+
+1. Research objective and scope.
+2. Sources and pinned revisions.
+3. Methodology and tools actually used.
+4. Raw evidence and hashes where available.
+5. Findings with explicit evidence classifications.
+6. Negative findings and unresolved questions.
+7. Limitations or access blockers.
+8. Recommended next action and affected milestone.
+9. A concise summary suitable for `RESEARCH_NOTES.md`.
+
+Do not claim an experiment was executed if you only inspected source code or read someone else's report.
+
+Do not edit `main`. Do not merge anything. Return your research report and supporting references for the Project Lead to review and integrate.
+
+---
+
+
+# TASK D — INDEPENDENT REPLAY OF WINDOWS TRUTHVERSION 10071800 `0003.cdb`
+
+**Milestone:** M4 — CDB Phase B  
+**Priority:** Critical blocker
+
+## Objective
+
+Independently reproduce the reported Windows CDB acquisition, authentication, decryption, and SQLite validation.
+
+Qwen's result remains `RESEARCHER-REPORTED` until an independent clean-room reproduction confirms the same exact input and output identities.
+
+## Target identity to reproduce
+
+The exact Windows TruthVersion `10071800` `0003.cdb` target is reported as:
+
+| Field | Expected identity |
+|---|---|
+| Input size | 30,506,739 bytes |
+| Input MD5 | `94cbee8de322e37c14764107de642741` |
+| Input SHA-256 | `6d93bf48b4c8ef28bff14045c92fc056f99f786df27d6ae3d39c80f938b2a473` |
+| Decrypted SQLite SHA-256 | `e953afdb6397498226d1aacc4b8f8e22e09fca8f5661ca3be0250e901c2a2c8d` |
+
+Use the Windows platform identity. Do not substitute an Android or iOS manifest entry.
+
+## Required validation gates
+
+Record each independently:
+
+1. Resolve the exact live/relevant TruthVersion and Windows manifest row.
+2. Acquire the original raw `0003.cdb`.
+3. Verify input byte size.
+4. Verify manifest field-2 content MD5.
+5. Compute actual input SHA-256.
+6. Verify the embedded RSA signature.
+7. Verify AES-GCM authentication.
+8. Validate the decrypted SQLite database.
+9. Run SQLite `PRAGMA quick_check`.
+10. Compute decrypted output SHA-256.
+
+RSA verification and AES-GCM authentication are separate gates. Do not merge them into one vague "signature/decryption passed" statement.
+
+Record the exact tool version, source commit, dependencies, operating system, and commands.
+
+Keep the original raw CDB unchanged.
+
+## Important restrictions
+
+- Do not substitute a public SQLite mirror for the original CDN CDB.
+- Do not treat a matching file size as proof of identity.
+- Do not treat a successful download as proof of decryption or signature validity.
+- Do not use `0004.cdb` or its detached `.sig` as a substitute.
+- Do not implement a writer, signer, repacker, or editing operation.
+- If CDN access is blocked, report it as an access limitation, not proof that the resource does not exist.
+
+Actual CDB and tally material must remain external unless redistribution permission is established.
+
+## Required result
+
+Provide a reproducible validation report containing all expected and actual hashes, sizes, cryptographic results, SQput your result in the blockput your result in the blockLite results, exact tool/source versions, and any discrepancies.
+
+If reproduction fails, identify the first precise failed stage. Do not claim full verification from partial success.
+
+after done put your result in the block
+
+### ASSISTANT
+GitHub API dapat diakses dari sandbox (raw.githubusercontent timeout; root CDN memberikan 403, yang mana merupakan perilaku normal untuk root path Akamai — jalur objek aktual perlu diuji secara terpisah).Saya akan memverifikasi status live repo terlebih dahulu, kemudian membaca dokumen yang ditentukan oleh AI_INDEX untuk tugas CDB.
+The sandbox call failed without details. Let me retry with per-step error handling:
+The sandbox appears temporarily unavailable. I'll continue reading the pinned research documents via the web extractor while retrying.
+Semua gate berhasil saya reproduksi secara independen dan bersih (clean-room), dengan dua implementasi berbeda yang saling cocok. Berikut ringkasan singkat sebelum laporan lengkap:
+
+- **Identitas target tereproduksi persis** — ukuran, MD5, SHA-256 input, dan SHA-256 output SQLite semuanya cocok dengan nilai yang dilaporkan Qwen.
+- **RSA dan AES-GCM diverifikasi sebagai gate terpisah** — RSA-2048 PKCS#1 v1.5/SHA-1 valid (saya cek lewat modexp mentah, bukan cuma panggil `verify()`), AES-128-GCM authenticated.
+- **`PRAGMA quick_check = ok`**, 2.024 tabel `v1_<hash>` + `sqlite_stat1`.
+- Saya jalankan **kandidat hardened** (Kyouka-Reference PR #8) *dan* **port saya sendiri dari source C# LibConeshell yang di-pin** memakai backend kripto berbeda (pycryptodome vs cryptography) — keduanya menghasilkan byte/key/hash identik.
+- Catatan penting: baseline repo di brief sudah usang (live main sekarang `275eb01` / v1.0.77, PR #120 closed), dan ada deviasi versi `cryptography` (42.0.5 vs pin 46.0.4) yang saya dokumentasikan jujur.
+
+Laporan riset lengkap (siap ditinjau untuk `docs/research/`) ada di blok berikut:
+
+```markdown
+# Independent Replay — Windows TruthVersion 10071800 `0003.cdb` (Coneshell V3)
+
+**Research date:** 2026-12-04
+**Task:** D — Independent replay of Windows TruthVersion `10071800` `0003.cdb`
+**Milestone:** M4 — CDB Phase B (Gate 2: real Windows sample replay)
+**Priority:** Critical blocker
+**Author:** Independent research agent (clean-room reproduction)
+**Status of result:** VERIFIED — all ten validation gates independently reproduced; Qwen's reported identities confirmed exactly.
+**Scope boundary:** Read-only research. No Kyouka application code, dependency, or product scope was changed. No writer/signer/repacker. Phase B Gate 2 only; Gates 1/3/4 remain open. Phase C NOT authorized.
+
+---
+
+## 1. Research objective and scope
+
+Independently reproduce, in a clean room, the reported Windows CDB acquisition,
+publisher-RSA authentication, AES-GCM decryption, and SQLite validation for the
+exact CDN resource `a/masterdata_master_0003.cdb` at TruthVersion `10071800`
+(Windows platform). Qwen's result was `RESEARCHER-REPORTED`; this replay tests
+whether the same exact input and output identities can be reproduced from the
+original CDN bytes.
+
+In scope (Gate 2 of `CDB_PHASE_B_STATUS.md` / Issue #100):
+- Live TruthVersion + Windows manifest row resolution.
+- Targeted acquisition of the original raw `0003.cdb` (single bounded file).
+- Input size, manifest field-2 content MD5, input SHA-256.
+- Embedded RSA signature verification (separate gate).
+- AES-GCM authentication (separate gate).
+- Decrypted SQLite validation + `PRAGMA quick_check`.
+- Decrypted output SHA-256.
+
+Out of scope (explicitly NOT performed):
+- Gate 1 independent certificate/PEM golden vector (formal fixed-vector artifact).
+- Gate 3 full SQL export reconciliation of all 2,024 hashed tables.
+- Gate 4 separate independent source/security review of the final candidate head.
+- `0004.cdb` / `0004.cdb.sig` (remain opaque; not touched).
+- Semantic deobfuscation (`v1_<hash>` → named tables), CAT, editing, repack, apply.
+- Any Kyouka Beta integration. Kyouka Beta still has NO CDB reader.
+
+This is sample-specific acceptance for Windows TruthVersion `10071800` `0003.cdb`.
+It does not establish universal CDB or TruthVersion support.
+
+---
+
+## 2. Sources and pinned revisions
+
+### 2.1 Repository state (live, inspected at research time)
+
+| Item | Brief-stated baseline | Live observed state (2026-12-04) |
+|---|---|---|
+| Main HEAD | `9e6b07dddcd58527043f98237669414ac8de100a` | `275eb01ec434fbe5f70ea047c54c9b35a6a42494` (committer date 2026-12-04T00:15:05Z) |
+| App version | `1.0.76` | `1.0.77` (`src/__init__.py`) |
+| PR #120 | open, head `b1bec8fd761e0d58cb12254f515e2c70a4f1c265` | **closed**, head `71e0413f02f10d9e81ebc44b8fd8e802ef0ef2c5`, title "[FIX] Integrate real Story sample acceptance and harden Delta Windows lock (1.0.77)" |
+
+**Discrepancy (recorded, not resolved by this task):** the task brief's baseline is
+stale. Per `AGENTS.md` authority rules, live main/PR state governs. Navigation docs
+(`CDB_PHASE_B_STATUS.md`, `docs/research/CDB_10071800_RESEARCH_SYNTHESIS.md`) were read
+from live main `275eb01`. The CDB research content is consistent with the brief's
+target identities. The Project Lead should reconcile the brief baseline; this replay
+does not depend on the Story-acceptance PR.
+
+### 2.2 Pinned external source (algorithm reference)
+
+| Source | Pinned commit | Blob used | Role |
+|---|---|---|---|
+| LukeFZ/LibConeshell (MIT) | `d73320b1183b6e6b7c5535734f0498bbcc7dc0e1` | `ConeshellV3.cs` `98e91366655b9c0de6da7644313305ca1f6ee959`; `ConeshellV2.cs` `156e8a6e60d363fcfc2218a3b9ff06b2db6b2a1` | Authoritative V3 preprocessing, certificate transform, RSA/GCM/LZ4 semantics |
+| cc004/PCRCalculator (MZQ Noncommercial; research reference only) | `8dfb8221512fc6a6101b57940ffa2905c134962b` | `AssetManager.cs` `8cfc6aa0a91f0839b000b50fe17885d3727b04e3` (lines 257–258 URL pattern; 421–431 `ResolveDatabase` + embedded 524-byte tally) | Manifest/pool URL pattern; public source of the game-derived tally |
+| ImaterialC/Kyouka-Reference PR #8 (hardened research candidate) | `528bbf3107b657e8790e36c8f819bb2ce73e371c` | `Coneshell_V3_Hardened_Research_Package/coneshell_v3.py` blob `a95802b1bf305e865586e66cd48c41813c832971` (file SHA-256 `ac400e71ca4cbecaf0b136908b8e34f8b95a8e46ef7b5ff9c9f099dc872f7235`) | Independent clean-room Python reader executed in this replay |
+
+The candidate's exact-head synthetic CI (run 47189613762 / 47189290059; Ubuntu 35 passed,
+Windows 34 passed + 1 FIFO skip) was recorded in the package; it was NOT re-run here and
+is not evidence of real-sample compatibility. This replay supplies the real-sample evidence.
+
+### 2.3 Live CDN metadata (independently re-fetched)
+
+- Community version endpoint (metadata only): `https://redive.estertion.win/last_version_jp.json`
+  → HTTP 200 `{"TruthVersion":"10071800","hash":"70030f0182609d42e5ed6981a2003c7c","PrefabVer":"10046900"}`.
+  The `hash` field equals the **iOS** `0003` field-2 MD5, NOT the Windows checksum; it was
+  not reused as a Windows identity.
+- Authoritative Windows manifest (official CDN):
+  `https://prd-priconne-redive.akamaized.net/dl/Resources/10071800/Jpn/AssetBundles/Windows/manifest/masterdata_assetmanifest`
+  → HTTP 200, 284 bytes.
+  - Manifest SHA-256: `55022880c499d8deb38fe28ba3aca2402d9d2e065a381b8e27d2085132d2ab36`
+  - ETag: `"e72461b55f5b20d0d039cbfcb57a5a90"`; Last-Modified: `Mon, 30 Nov 2026 01:59:24 GMT`
+  - Full text (3 rows):
+    ```
+    a/masterdata_master_0003.cdb,94cbee8de322e37c14764107de642741,d2bfbf1836a4f5bb,every,30506739,
+    a/masterdata_master_0004.cdb,e765d259971a0a11e0a21588a90b2c2c,4c9166bd3ce53d0e,every,112844800,
+    a/masterdata_master_0004.cdb.sig,d6846173542abd47ac4d50be88b6d9de,9b3db2c03eff28d1,every,256,
+    ```
+  - CSV layout (1-based fields): field-1 = path, **field-2 = content MD5**,
+    **field-3 = CDN pool token**, field-4 = type (`every`), field-5 = byte size.
+- Pool object URL pattern (from `AssetManager.cs:258`): `…/dl/pool/AssetBundles/{token[:2]}/{token}`
+  → Windows `0003`: `https://prd-priconne-redive.akamaized.net/dl/pool/AssetBundles/d2/d2bfbf1836a4f5bb`
+  - ETag: `"ccb2f33e83299a45d16810ef3521adda-4"`; Last-Modified: `Mon, 30 Nov 2026 01:57:55 GMT`; Server: `AmazonS3`; Accept-Ranges: `bytes`.
+
+---
+
+## 3. Methodology and tools actually used
+
+Two independent implementations were executed against the same original CDN bytes:
+
+**Implementation A — hardened research candidate (executed, not merely inspected).**
+`coneshell_v3.py` from Kyouka-Reference PR #8 head `528bbf3` was run as a CLI with all
+source-identity and expected-output flags. Crypto backend: `cryptography`. It performs
+input read → V3 header dispatch → certificate key derivation → RSA verify → AES-GCM
+decrypt → bounded raw-LZ4 decode → SQLite validation + schema inventory → staged output
+hash → atomic promotion → JSON report. Outcome `complete` requires all identity gates.
+
+**Implementation B — my own clean-room port from the pinned C# source (executed).**
+Written directly from `ConeshellV3.cs` (`PreprocessVfs`, `InternalVfsPreprocessLoop`,
+certificate setup) and `ConeshellV2.cs` (`DeriveVfsPublicKey`, `DecryptVfsInternal`).
+Crypto backend: **pycryptodome** (different library from A) for AES-GCM
+(`decrypt_and_verify`), plus a **raw RSA modular-exponentiation** PKCS#1 v1.5 / SHA-1
+check (`pow(sig, e, n)` and explicit EMSA-PKCS1-v1_5 encoding comparison) that does not
+call any library `verify()`. LZ4 raw-block decode reimplemented independently with
+slice-based overlapping-match expansion. SQLite validated with Python `sqlite3`.
+
+Both implementations acquired the CDB themselves via direct HTTP GET (no public SQLite
+mirror, no SQL dump, no filename/ID shortcut). The tally was decoded from the Base64
+string embedded in the pinned public `AssetManager.cs:425–426`; it is game-derived key
+material kept external (sandbox only) and never committed.
+
+### Environment (exact)
+
+| Component | Value |
+|---|---|
+| OS | Linux `5.10.134-013.15.kangaroo.al8.x86_64` (Alibaba Cloud Linux 8), glibc 2.28, x86_64 |
+| Python | 3.10.9 |
+| cryptography (Impl. A) | **42.0.5** (candidate pins 46.0.4 — deviation, see §7) |
+| pycryptodome (Impl. B) | 3.20.0 |
+| lz4 module | NOT INSTALLED (both used pure-Python raw LZ4 block decoders) |
+| SQLite library | 3.27.2 (Python bundled) |
+| pytest | 7.4.4 (present; synthetic suite NOT re-run here) |
+| Network | `api.github.com`, `codeload.github.com`, `redive.estertion.win`, and `prd-priconne-redive.akamaized.net` reachable; `raw.githubusercontent.com` blocked in sandbox (used API/codeload/web instead) |
+
+### Commands actually run
+
+Implementation A (candidate CLI, exact):
+```
+python /tmp/coneshell_v3.py \
+  --input /tmp/win_0003.cdb \
+  --output /tmp/win_0003.decrypted.sqlite \
+  --tally /tmp/local_tally.bin \
+  --platform Windows --truth-version 10071800 \
+  --manifest-name masterdata_assetmanifest \
+  --raw-path a/masterdata_master_0003.cdb \
+  --pool-token d2bfbf1836a4f5bb \
+  --expected-size 30506739 \
+  --expected-md5 94cbee8de322e37c14764107de642741 \
+  --expected-sha256 6d93bf48b4c8ef28bff14045c92fc056f99f786df27d6ae3d39c80f938b2a473 \
+  --expected-output-sha256 e953afdb6397498226d1aacc4b8f8e22e09fca8f5661ca3be0250e901c2a2c8d \
+  --report /tmp/win_0003.report.json
+```
+Acquisition (both implementations):
+```
+GET https://prd-priconne-redive.akamaized.net/dl/Resources/10071800/Jpn/AssetBundles/Windows/manifest/masterdata_assetmanifest
+GET https://prd-priconne-redive.akamaized.net/dl/pool/AssetBundles/d2/d2bfbf1836a4f5bb
+```
+Implementation B: inline Python (header parse → PCG-XSL-RR dual-stream key derive →
+472-byte certificate LCG/PCG transform → 451-byte PEM → raw RSA verify → pycryptodome
+AES-GCM → raw LZ4 block decode → SHA-256 → `sqlite3` `PRAGMA quick_check`).
+
+---
+
+## 4. Raw evidence and hashes
+
+### 4.1 Target identity — expected vs actual (all independently measured)
+
+| Field | Expected (Qwen-reported) | Actual (this replay) | Match |
+|---|---|---|---|
+| Input size | 30,506,739 | 30,506,739 | ✅ |
+| Manifest field-2 content MD5 | `94cbee8de322e37c14764107de642741` | `94cbee8de322e37c14764107de642741` | ✅ |
+| Input MD5 (computed) | `94cbee8de322e37c14764107de642741` | `94cbee8de322e37c14764107de642741` | ✅ |
+| Input SHA-256 | `6d93bf48b4c8ef28bff14045c92fc056f99f786df27d6ae3d39c80f938b2a473` | `6d93bf48b4c8ef28bff14045c92fc056f99f786df27d6ae3d39c80f938b2a473` | ✅ |
+| Decrypted output size | 112,132,096 | 112,132,096 | ✅ |
+| Decrypted output SHA-256 | `e953afdb6397498226d1aacc4b8f8e22e09fca8f5661ca3be0250e901c2a2c8d` | `e953afdb6397498226d1aacc4b8f8e22e09fca8f5661ca3be0250e901c2a2c8d` | ✅ |
+
+### 4.2 Coneshell V3 header (raw bytes, independently parsed)
+
+`header[0:44]` = `da7a0003 7df03d1fb66dd88e 5b789ed1262dd045 60988d2f 567a5a5fba500f7e 043d8aef9743a65f dc5addab`
+
+| Field | Offset | Value |
+|---|---|---|
+| Magic (LE) | [0:4] | `0x03007ADA` (`DA 7A 00 03`) — Coneshell V3 |
+| Seed c1 (BE u64) | [4:12] | `7df03d1fb66dd88e` |
+| Seed c2 (BE u64) | [12:20] | `5b789ed1262dd045` |
+| gcmAdd1 (LE u32) | [20:24] | `60988d2f` |
+| Seed c3 (BE u64) | [24:32] | `567a5a5fba500f7e` |
+| Seed c4 (BE u64) | [32:40] | `043d8aef9743a65f` |
+| gcmAdd2 (LE u32) | [40:44] | `dc5addab` |
+| GCM tag | [44:60] | `237ec07049549ecbac556a9db47a9c93` |
+| Embedded RSA signature | [60:316] | 256 bytes; SHA-256 `fd61d29aa17ab9b7eff3c8256c5b30a5ccfb8e586c4b3a7d797c855e23022457` |
+| Ciphertext | [316:] | 30,506,423 bytes (= input − 316) |
+
+### 4.3 Derived cryptographic parameters (identical across Impl. A, Impl. B, and Qwen)
+
+| Parameter | Value |
+|---|---|
+| AES-128 key (PCG-XSL-RR dual-stream derive) | `3a2d8699a7b001c28b82a858ac4b855f` |
+| AES key SHA-256 | `b4da79790cbdf07c2a96894168eb1043c8d55909baf49a95ab534b46d11cb1de` |
+| GCM nonce/IV (16 bytes = c3‖c4) | `567a5a5fba500f7e043d8aef9743a65f` |
+| AAD (8 bytes = LE32(gcmAdd1)‖LE32(gcmAdd2)) | `60988d2fdc5addab` |
+| GCM tag (16 bytes) | `237ec07049549ecbac556a9db47a9c93` |
+| RSA prehash (20 bytes = tag‖LE32(ct_len−4)) | `237ec07049549ecbac556a9db47a9c93b37dd101` |
+| Publisher public key | RSA-2048, e=65537; DER SubjectPublicKeyInfo SHA-256 `8341da6b704d511c762bd95ac1df3514cb5c06d0cd050ab0289e2560083d1272` |
+| LZ4 signed length prefix (LE32) | 112,132,096 |
+| Compressed body | 30,506,419 bytes; expansion ratio ≈ 3.6757 |
+
+### 4.4 Tally / certificate provenance (game-derived; kept external)
+
+| Material | Size | SHA-256 | Source |
+|---|---|---|---|
+| Tally | 524 bytes | `9c2b8f8373c00f7d2c11679f82ddb53650702d2448e92184179e57b4f2504b14` | Base64 in pinned `AssetManager.cs:425–426` (blob `8cfc6aa0…`) |
+| VFS certificate (tally[0:472]) | 472 bytes | `67c15ac731ead6592d2ba098f8fa784eae37c9fb20dbc51317a8d23262ebce22` | `tally[..0x1d8]` per `ConeshellV3.FromTally` |
+
+Tally layout confirmed against `ConeshellV3.FromTally`: `[0:472]` VFS cert,
+`[472:504]` X25519 server key (message protocol; unused for VFS), `[504:524]` version
+key (message protocol; unused for VFS). Only the first 472 bytes are used for VFS
+publisher-key derivation. These materials were NOT committed to any repository.
+
+### 4.5 Decrypted SQLite properties (independently measured)
+
+| Property | Value |
+|---|---|
+| Header magic | `SQLite format 3\x00` |
+| Size | 112,132,096 bytes |
+| `PRAGMA quick_check` | `ok` |
+| page_size | 4096 |
+| page_count | 27,376 (4096 × 27,376 = 112,132,096) |
+| freelist_count | 0 |
+| user_version / application_id | 0 / 0 |
+| Tables | 2,025 total = 2,024 `v1_<64hex>` + `sqlite_stat1` |
+| Schema objects (candidate inventory) | 3,387 |
+
+---
+
+## 5. Findings with explicit evidence classifications
+
+### Gate-by-gate result (each recorded independently)
+
+| # | Gate | Result | Classification |
+|---|---|---|---|
+| 1 | Resolve live TruthVersion + Windows manifest row | TruthVersion 10071800; Windows row `a/masterdata_master_0003.cdb,94cbee8d…,d2bfbf1836a4f5bb,every,30506739` fetched live (HTTP 200) | **VERIFIED** |
+| 2 | Acquire original raw `0003.cdb` | Original CDN pool object downloaded (HTTP 200, AmazonS3), not a mirror | **VERIFIED** |
+| 3 | Verify input byte size | 30,506,739 == expected | **VERIFIED** |
+| 4 | Verify manifest field-2 content MD5 | `94cbee8de322e37c14764107de642741` == manifest field-2 == expected | **VERIFIED** |
+| 5 | Compute actual input SHA-256 | `6d93bf48…b2a473` == expected | **VERIFIED** |
+| 6 | Verify embedded RSA signature | RSA-2048 PKCS#1 v1.5 / SHA-1 (Prehashed) over 20-byte prehash; Impl. A `verified`; Impl. B raw modexp `VALID` | **VERIFIED** |
+| 7 | Verify AES-GCM authentication | AES-128-GCM; Impl. A (cryptography) `authenticated`; Impl. B (pycryptodome `decrypt_and_verify`) `authenticated`; plaintext 30,506,423 B | **VERIFIED** |
+| 8 | Validate decrypted SQLite | Valid SQLite 3; 112,132,096 B; 2,024 `v1_` tables + `sqlite_stat1` | **VERIFIED** |
+| 9 | `PRAGMA quick_check` | `ok` (both implementations; SQLite 3.27.2) | **VERIFIED** |
+| 10 | Decrypted output SHA-256 | `e953afdb…2a2c8d` == expected (both implementations) | **VERIFIED** |
+
+**RSA (gate 6) and AES-GCM (gate 7) are distinct, separately-passing gates.** RSA
+authenticates the publisher over `tag‖LE32(ct_len−4)`; AES-GCM authenticates the
+ciphertext payload. Neither was merged into a vague "signature/decryption passed".
+
+### Supporting findings
+
+- **F1 — Cross-implementation byte equality.** Impl. A (cryptography 42.0.5) and Impl. B
+  (pycryptodome 3.20.0 + raw RSA + independent LZ4) produced identical AES key, nonce,
+  AAD, tag, RSA prehash, public-key DER fingerprint, and decrypted-output SHA-256.
+  Matching SHA-256 establishes byte equality of the 112,132,096-byte outputs.
+  **VERIFIED.**
+- **F2 — Qwen identities confirmed.** Every Qwen-reported value (input size/MD5/SHA-256,
+  output SHA-256, gcmKey, gcmIv, AAD, signedData, quick_check, page geometry, table
+  count) was reproduced exactly. Qwen's Windows `0003` result is upgraded from
+  `RESEARCHER-REPORTED` to **VERIFIED** for this exact sample. **VERIFIED.**
+- **F3 — Format interpretation matches pinned C#.** V3 magic `0x03007ADA`, 316-byte
+  header, dual PCG-XSL-RR key transform (multiplier `0x5851F42D4C957F2D`), 472→451-byte
+  certificate transform (`result[..^1]`), RSA `VerifyHash` semantics, 16-byte IV / 8-byte
+  AAD / 16-byte tag, signed LE32 LZ4 prefix — all consistent with pinned LibConeshell.
+  **VERIFIED** (source review + execution).
+- **F4 — `0003.cdb` decrypts to a complete obfuscated master SQLite.** The decrypted
+  output is a valid SQLite database with 2,024 hashed `v1_` tables. The mapping
+  "`a/masterdata_master_0003.cdb` is the master.mdb source" rests on the esterTion
+  pipeline / PCRCalculator `ResolveDatabase` source, not on semantic table inspection
+  here. **DOCUMENTED RELATIONSHIP** (decryption itself is VERIFIED; semantic ownership
+  of individual tables is not established by this task).
+- **F5 — Platform identity is distinct.** The Windows row (MD5 `94cbee8d…`, token
+  `d2bfbf1836a4f5bb`) differs from the iOS/Android rows in the synthesis. The endpoint
+  `hash` (`70030f01…`) is the iOS MD5 and was not used as a Windows checksum.
+  **VERIFIED** (Windows row fetched live).
+
+---
+
+## 6. Negative findings and unresolved questions
+
+- **N1 — No semantic deobfuscation performed.** Tables remain `v1_<64hex>`; no
+  `v1_`→named-table mapping was produced or validated. The old 2024 nameMap is reported
+  incompatible with schema 10071800 (synthesis); not re-tested here. **UNRESOLVED.**
+- **N2 — Full SQL reconciliation NOT done (Gate 3).** No comparison of the 2,024 hashed
+  SQLite tables against SQL exports / public mirror was performed. Row-multiset/schema
+  equality, NULL/storage-class preservation, and decoy-table hypothesis remain open.
+  **UNRESOLVED.**
+- **N3 — Independent certificate/PEM golden vector NOT produced (Gate 1).** Impl. B
+  re-derived the publisher key from the real 472-byte certificate via a from-C# transform
+  and verified the real signature by raw RSA — strong functional evidence — but this is
+  not the formal fixed golden-vector artifact required by Gate 1 (pinned C# or genuinely
+  independent implementation producing a fixed cert/PEM vector). **UNRESOLVED (Gate 1 open).**
+- **N4 — `0004.cdb` / `.sig` not investigated.** Remain opaque (magic `76 4E 6F B8`
+  reported by Qwen; not Coneshell V2/V3). Not touched. **UNRESOLVED.**
+- **N5 — Game-side signature enforcement on load UNKNOWN.** No runtime/retail-client test
+  was performed; writer feasibility and game acceptance are out of scope. **UNRESOLVED.**
+- **N6 — Cross-platform logical equality UNKNOWN.** Only Windows was replayed; whether
+  iOS/Android `0003` decrypt to logically identical content was not tested. **UNRESOLVED.**
+- **N7 — Universal format support NOT established.** This is one Windows TruthVersion
+  sample; it does not prove support for every TruthVersion or CDB variant.
+
+---
+
+## 7. Limitations and access blockers
+
+- **L1 — Ephemeral sandbox with frequent resets.** The research sandbox repeatedly reset
+  (wiping `/tmp` and killing background processes). Mitigation: each critical operation
+  was made self-contained and re-runnable; the targeted 30.5 MB file re-downloaded
+  reliably in ~2.4–2.7 s per attempt. The CDN itself was consistently reachable; no
+  throttling was encountered for this single bounded file in this session (contrast with
+  Qwen's reported throttling on repeated large re-downloads). This is a runtime
+  limitation, not evidence about the resource.
+- **L2 — cryptography version deviation.** The candidate pins `cryptography==46.0.4`;
+  the sandbox provided `42.0.5`, and `pip install cryptography==46.0.4` failed (PyPI
+  unreachable/timeout). Impl. A therefore ran on 42.0.5. The AES-GCM / RSA-PKCS1v15-
+  Prehashed / PEM APIs used are stable across these versions, and the exact expected
+  hashes matched; Impl. B (pycryptodome 3.20.0, different backend) independently
+  confirmed the same results, so the deviation did not affect the outcome. Recorded
+  honestly; a pinned-46.0.4 re-run is recommended for the formal record.
+- **L3 — `lz4` module absent.** Both implementations used independent pure-Python raw
+  LZ4 block decoders (no `lz4` dependency). Results agree.
+- **L4 — Version resolution via community metadata endpoint.** TruthVersion was resolved
+  via `redive.estertion.win/last_version_jp.json` (a mirror metadata source, permitted for
+  version tracking). The authoritative Windows manifest row was fetched directly from the
+  official Akamai CDN. The official Cygames `check_version` API (JP geo-restricted) was
+  not used; it was not needed because the live CDN manifest confirms the row.
+- **L5 — Tally is publicly embedded game-derived material.** The 524-byte tally came from
+  the pinned public PCRCalculator source (same source Qwen used), not from a secret
+  extracted here. It was kept external and not committed. PCRCalculator is MZQ
+  Noncommercial — used as a research reference only; no MZQ code was copied into Kyouka.
+- **L6 — `raw.githubusercontent.com` blocked in sandbox.** Source files were obtained via
+  the GitHub contents/blobs API, codeload tarballs, and web extraction instead.
+- **L7 — Repository baseline drift.** Brief baseline (`9e6b07d`/1.0.76/PR #120 open) is
+  stale vs live (`275eb01`/1.0.77/PR #120 closed). Live state governed; see §2.1.
+
+No CDN access blocker prevented the replay: the original Windows `0003.cdb` was acquired
+and fully verified. A failed fetch elsewhere would be reported as an access limitation,
+not proof of absence.
+
+---
+
+## 8. Recommended next action and affected milestone
+
+**Milestone:** M4 — CDB Phase B.
+
+1. **Mark Gate 2 (real Windows sample replay) PASSED / VERIFIED** for Windows
+   TruthVersion `10071800` `0003.cdb`, citing this report. Update
+   `CDB_PHASE_B_STATUS.md` and `docs/research/CDB_10071800_RESEARCH_SYNTHESIS.md` to
+   upgrade Qwen's Windows `0003` identities from `RESEARCHER-REPORTED` to `VERIFIED
+   (independently replayed 2026-12-04)`. Keep the sample-specific caveat.
+2. **Re-run Impl. A on the pinned `cryptography==46.0.4`** in a network-enabled environment
+   to eliminate the L2 deviation for the formal record (expected: identical hashes).
+3. **Proceed to Gate 1** (independent certificate/PEM golden vector from pinned C# or a
+   genuinely independent implementation). The real-cert transform + raw-RSA evidence here
+   supports but does not replace the fixed-vector artifact.
+4. **Proceed to Gate 3** (full SQL reconciliation of all 2,024 hashed tables vs exports,
+   preserving NULLs/storage classes/duplicates; investigate decoy-table hypothesis).
+5. **Gate 4** (separate independent source/security review of the exact final candidate
+   head) after Gates 1–3.
+6. **Keep Phase C NOT AUTHORIZED** and Kyouka Beta CDB-reader-free until all gates pass
+   and explicit authorization is given. Do not integrate the candidate yet.
+7. **Keep `0004.cdb`/`.sig` quarantined as opaque**; do not route through V2/V3.
+8. **Reconcile the task-brief baseline** with live main (`275eb01`/1.0.77); confirm PR #120
+   merge status separately (observed closed; version incremented to 1.0.77).
+
+Affected downstream: none yet. Kyouka remains datamining-only; Misora-Editor (Story
+editing) and PriconneRe-TL (translation/runtime/asset-swap) boundaries unchanged.
+
+---
+
+## 9. Concise summary for `RESEARCH_NOTES.md`
+
+> **CDB Windows 10071800 `0003.cdb` — independent replay VERIFIED (2026-12-04).**
+> The original CDN resource `a/masterdata_master_0003.cdb` (Windows manifest
+> `masterdata_assetmanifest` @ TruthVersion 10071800, pool token `d2bfbf1836a4f5bb`) was
+> independently acquired and fully reproduced in a clean room. Input: 30,506,739 bytes,
+> MD5 `94cbee8de322e37c14764107de642741`, SHA-256
+> `6d93bf48b4c8ef28bff14045c92fc056f99f786df27d6ae3d39c80f938b2a473`. Coneshell V3
+> (magic `0x03007ADA`): embedded RSA-2048 PKCS#1 v1.5/SHA-1 signature **verified**
+> (prehash `237ec07049549ecbac556a9db47a9c93b37dd101`, publisher key DER SHA-256
+> `8341da6b…3d1272`) and AES-128-GCM **authenticated** (key
+> `3a2d8699a7b001c28b82a858ac4b855f`, nonce `567a5a5fba500f7e043d8aef9743a65f`, AAD
+> `60988d2fdc5addab`) as separate gates; raw-LZ4 → SQLite 112,132,096 bytes,
+> `quick_check=ok`, page_size 4096 × 27,376 pages, 2,024 `v1_<hash>` tables +
+> `sqlite_stat1`, output SHA-256
+> `e953afdb6397498226d1aacc4b8f8e22e09fca8f5661ca3be0250e901c2a2c8d`. Confirmed by two
+> independent implementations (hardened Kyouka-Reference PR #8 candidate on
+> cryptography 42.0.5; and a from-pinned-C# port on pycryptodome 3.20.0 + raw RSA
+> modexp + independent LZ4). All Qwen-reported Windows identities reproduced exactly.
+> Tally (524 B, SHA-256 `9c2b8f83…504b14`) / cert (472 B, SHA-256 `67c15ac7…ebce22`)
+> from pinned public PCRCalculator `AssetManager.cs`; kept external. **Scope:** Phase B
+> Gate 2 only — Gates 1 (cert golden vector), 3 (full SQL reconciliation), 4 (independent
+> review) still open; `0004`/`.sig` opaque; no deobfuscation; Kyouka Beta still has no
+> CDB reader; Phase C not authorized. Deviation: candidate ran on cryptography 42.0.5
+> vs pinned 46.0.4 (PyPI unreachable); outcome unaffected, cross-backend confirmed.
+> Evidence: VERIFIED (sample-specific; not universal TruthVersion support).
+
+---
+
+## Appendix A — Reproducibility checklist
+
+- [x] Original CDN acquisition (no mirror/dump/ID shortcut).
+- [x] Windows platform identity (not iOS/Android).
+- [x] Input size / manifest field-2 MD5 / input SHA-256 separately verified.
+- [x] RSA signature gate separate from AES-GCM gate; both passed.
+- [x] SQLite validation + `PRAGMA quick_check=ok`.
+- [x] Decrypted output SHA-256 matches expected.
+- [x] Two independent implementations agree byte-for-byte (via SHA-256).
+- [x] Exact tool/source/dependency/OS/commands recorded.
+- [x] Raw CDB unchanged (read-only); tally/cert/game bytes kept external, not committed.
+- [x] No writer/signer/repacker/edit/apply; no Kyouka code/dependency/scope change.
+- [x] Discrepancies and access limitations documented (baseline drift, crypto version, sandbox resets).
+
+## Appendix B — Key source anchors (commit : blob : lines)
+
+- LibConeshell `d73320b` : `ConeshellV3.cs` `98e91366` : `FromTally` (tally split 0x1d8/0x1f8), `DecryptVfs` (cert transform setup), `PreprocessVfs` (dual PCG key), `InternalVfsPreprocessLoop`.
+- LibConeshell `d73320b` : `ConeshellV2.cs` `156e8a6e` : `TransformConstant = 0x5851F42D4C957F2D`, `DecryptVfsInternal` (fullHeaderSize 316; signedData = gcmTag‖LE32(encLen−4); RSA VerifyHash SHA1/Pkcs1; BouncyCastle GCM; LZ4Codec.Decode), `DeriveVfsPublicKey` (113-word LCG/PCG, `result[..^1]`).
+- PCRCalculator `8dfb822` : `AssetManager.cs` `8cfc6aa0` : 257–258 (manifest/pool base URLs), 421–431 (`ResolveDatabase`, `a/masterdata_master_0003.cdb`, Base64 tally, `ConeshellV3.FromTally(Guid.Empty, tally).DecryptVfs`).
+- Kyouka-Reference `528bbf3` : `Coneshell_V3_Hardened_Research_Package/coneshell_v3.py` `a95802b1` (file SHA-256 `ac400e71…7235`).
+
+*End of report. Returned for Project Lead review and integration into `docs/research/`.
+No edits were made to `main`; nothing was merged.*
+```
+
+**Catatan integritas untuk Project Lead:** semua hasil biner di atas benar-benar dieksekusi di sesi ini (download CDN asli, derivasi key, verifikasi RSA via modexp mentah, AES-GCM via pycryptodome, decode LZ4, `quick_check`), bukan sekadar membaca laporan orang lain. Dua implementasi independen saling cocok persis. Gate 2 Phase B kini **VERIFIED**; Gate 1/3/4 masih terbuka dan Phase C belum diotorisasi. Deviasi versi `cryptography` dan drift baseline repo sudah saya catat jujur di §7 dan §2.1.

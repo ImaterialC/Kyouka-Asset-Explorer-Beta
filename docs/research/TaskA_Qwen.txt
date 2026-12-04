@@ -1,0 +1,549 @@
+### USER
+# KYOUKA ASSET EXPLORER — PARALLEL RESEARCH TASKS
+
+**Research date:** 2026-12-04  
+**Main repository:** https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta  
+**Current main baseline:** `9e6b07dddcd58527043f98237669414ac8de100a`  
+**Application version on main:** `1.0.76`  
+**Active PR:** [#120 — Roadmap, Story acceptance, and source-role improvements](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/120)  
+**PR head:** `b1bec8fd761e0d58cb12254f515e2c70a4f1c265`  
+**PR exact-head CI:** [Run 47233755642](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47233755642) — Windows and Ubuntu passed.
+
+---
+
+## SHARED INSTRUCTIONS — READ BEFORE RESEARCH
+
+You are an independent research agent working on Kyouka Asset Explorer, a Princess Connect! Re:Dive JP datamining application.
+
+Before doing anything:
+
+1. Read `AGENTS.md` from the main repository.
+2. Read `AI_INDEX.md`.
+3. Read only the documents relevant to your assigned task.
+4. Inspect the current main branch and active PR #120. Do not rely solely on old chat history or outdated documentation.
+5. Keep all findings consistent with the repository's evidence vocabulary.
+
+### Non-negotiable product objective
+
+Kyouka's primary purpose is to discover, acquire, verify, inspect, and extract **original raw game resources from the CDN**.
+
+The original CDN source is important because the project prepares authentic source material for downstream translation and future asset-swap workflows.
+
+**Do not replace original CDN mining with database exports, SQL dumps, spreadsheets, public mirrors, filename matching, numeric-ID matching, or other shortcuts.**
+
+Those sources may support an investigation, but they do not replace acquiring and inspecting the original CDN resource.
+
+A filename or numeric-ID match is only a candidate, not proof of semantic ownership.
+
+Kyouka owns:
+- CDN discovery and update tracking.
+- Targeted resource identification.
+- Bounded preview and explicit selective download.
+- Preservation of original raw bytes.
+- Integrity verification and provenance.
+- Local inspection, indexing, parsing, and supported conversion.
+- Reliable downstream handoff.
+
+Kyouka does NOT own:
+- CAT or translation automation.
+- Story editing.
+- Generic asset editing or repacking.
+- CDB writing or signing.
+- Apply/Replace operations.
+- Asset-swap application or game deployment.
+
+Story editing belongs to Misora-Editor. Downstream translation/runtime and asset-swap deployment belong to PriconneRe-TL.
+
+### Current Story acceptance — do not repeat completed work
+
+PR #120 contains an integrated acceptance test for these exact repository files:
+
+| File | Original CDN path | Size | Commands / Japanese-bearing commands |
+|---|---|---:|---:|
+| `1001012.unity3d` | `a/storydata_1001012.unity3d` | 21,354 bytes | 2,156 / 506 |
+| `1209003.unity3d` | `a/storydata_1209003.unity3d` | 24,482 bytes | 2,243 / 686 |
+| `1236001.unity3d` | `a/storydata_1236001.unity3d` | 19,623 bytes | 1,688 / 455 |
+
+All three passed the integrated Parser Validation Lab, Unity inventory inspection, Story command parsing, and raw-byte preservation checks using UnityPy 1.25.4.
+
+The exact PR head passed 466 tests on Windows and 466 on Ubuntu.
+
+This is sample-specific acceptance. It does not establish universal Story format support or support for every TruthVersion.
+
+Do not repeat these exact tests as your main research objective. Expand coverage or investigate questions that remain unanswered.
+
+### Evidence requirements
+
+Every important finding must be classified as one of:
+
+- `VERIFIED` — directly confirmed by reproducible source, raw data, or execution.
+- `OBSERVED IN SUPPLIED SAMPLE` — directly observed in a named sample only.
+- `DOCUMENTED RELATIONSHIP` — supported by source documentation or database relationships, but not yet proven through raw resource inspection.
+- `CANDIDATE` — plausible relationship requiring further proof.
+- `UNRESOLVED` — insufficient evidence or inaccessible data.
+
+For CDN evidence, record as many of the following as are available:
+
+- TruthVersion and platform.
+- Manifest name and pinned manifest revision.
+- Original CDN path.
+- CDN pool token.
+- Expected byte size.
+- Manifest field-2 content MD5.
+- Actual local byte size, MD5, and SHA-256.
+- Unity internal object name, Path ID, type, and relevant field.
+- Parser identity and parsing result.
+- Master DB table, key, and field, where relevant.
+
+Do not invent missing values.
+
+Do not perform a blanket CDN download. Use targeted, bounded investigations.
+
+Do not modify application code, introduce dependencies, or change Kyouka's product scope as part of this research assignment.
+
+### Deliverable format
+
+Produce one standalone Markdown research report ready to be reviewed and incorporated into `docs/research/`.
+
+The report must include:
+
+1. Research objective and scope.
+2. Sources and pinned revisions.
+3. Methodology and tools actually used.
+4. Raw evidence and hashes where available.
+5. Findings with explicit evidence classifications.
+6. Negative findings and unresolved questions.
+7. Limitations or access blockers.
+8. Recommended next action and affected milestone.
+9. A concise summary suitable for `RESEARCH_NOTES.md`.
+
+Do not claim an experiment was executed if you only inspected source code or read someone else's report.
+
+Do not edit `main`. Do not merge anything. Return your research report and supporting references for the Project Lead to review and integrate.
+
+---
+
+# TASK A — STORY COVERAGE EXPANSION AND DB CORRELATION
+
+**Milestone:** M3 — Source-aware DB → CDN map  
+**Priority:** High
+
+## Objective
+
+Expand the verified Story datamining evidence beyond the three currently accepted repository samples.
+
+The purpose is to establish how reliably Kyouka can identify, acquire, inspect, and parse original Story CDN resources across different Story IDs, command layouts, and TruthVersions.
+
+## Research questions
+
+1. What additional Story IDs provide meaningful coverage beyond `1001012`, `1209003`, and `1236001`?
+2. Are there materially different Story command layouts that are not represented by the current samples?
+3. How do voice, choice, insert, TAG grouping, and less-common command variants appear in actual raw Story payloads?
+4. Does the current Story command decoder handle these variants correctly?
+5. Are there differences across multiple TruthVersions?
+6. Can the actual Story TextAsset content be tied to the correct Master DB records?
+7. What exact Master DB relationship, if any, identifies the semantic record for `1236001`?
+
+## Research scope
+
+Start with:
+
+- `storydata2_assetmanifest`
+- `src/story_deserializer.py`
+- `src/parser_lab.py`
+- `src/asset_bundle.py`
+- `src/asset_inventory.py`
+- `docs/ledger/UNITY_PIPELINE.md`
+- `RESEARCH_NOTES.md`
+
+Investigate additional Story samples using targeted selection.
+
+Prefer samples that cover different Story families or command layouts rather than simply collecting many similar files.
+
+For each selected sample, verify its original CDN identity and actual bytes.
+
+If you obtain additional raw files, preserve the original bytes. Do not commit extra raw game bundles to the public repository unless the Project Lead explicitly authorizes it.
+
+## Required result
+
+Produce a Story coverage matrix containing:
+
+| Field | Required information |
+|---|---|
+| Story ID | Exact identifier |
+| Story family | Character, event, main story, or other verified category |
+| Master DB relation | Table, primary key, relevant fields |
+| TruthVersion/platform | Exact snapshot |
+| CDN manifest | Exact manifest |
+| CDN path | Original raw path |
+| Integrity | Expected size, MD5, actual SHA-256 |
+| Unity object | Internal TextAsset name, Path ID, type |
+| Parser | Parser identity and status |
+| Commands | Total and Japanese-bearing commands |
+| Coverage | Command variants observed |
+| Evidence | Verified / observed / candidate / unresolved |
+
+Explain which command variants were actually exercised and which remain untested.
+
+Do not claim that all Story layouts are supported based on a few successful samples.
+
+## Expected conclusion
+
+Recommend the smallest next set of Story samples that would materially improve parser coverage.
+
+Identify concrete parser weaknesses or missing evidence, not speculative feature requests.
+
+put your result in the block
+
+### ASSISTANT
+Catatan singkat sebelum laporan (Bahasa Indonesia):
+
+- **Briefing tugas sudah basi.** Saat riset ini dijalankan, PR #120 **sudah di-merge** ke `main` (merge commit `275eb01…`, versi **1.0.77**, head PR final `71e0413f…`, CI run 47234226169). Baseline `9e6b07dd`/1.0.76/`b1bec8fd` yang disebut di soal bukan lagi state live.
+- **Temuan utama (benar-benar dieksekusi, bukan sekadar baca kode):** perbedaan MD5/pool-token antara manifest pin PAE dan snapshot esterTion ternyata **perbedaan PLATFORM (Windows vs iOS), bukan perbedaan TruthVersion/konten Story**. Byte payload Story identik; hanya satu byte `m_TargetPlatform` yang berbeda. Sampel repo ter-pin ke **TruthVersion 10071800 / Windows** lewat manifest CDN live.
+- **Batasan jujur:** sandbox riset punya batas eksekusi ~20 detik + worker tidak stabil, sehingga **ekspansi ke sampel Story BARU (download+parse batch) dan korelasi Master DB untuk `1236001` TIDAK selesai dieksekusi** run ini. CDN sendiri **terjangkau** (membantah catatan DNS-failure lama). Semua yang belum dieksekusi saya tandai `UNRESOLVED`/`CANDIDATE`, tidak diklaim sebagai hasil eksperimen.
+
+Laporan lengkap siap-tempel ke `docs/research/` ada di blok berikut.
+
+```markdown
+# Research Report — Task A: Story Coverage Expansion & DB Correlation (M3)
+
+**Research date:** 2026-12-04
+**Agent:** Independent research agent (read-only; no application code, dependency, or scope changes)
+**Milestone:** M3 — Source-aware DB → CDN map
+**Main repo:** ImaterialC/Kyouka-Asset-Explorer-Beta
+**Status of this report:** Partial execution. CDN identity/platform findings are VERIFIED by live
+acquisition; new-sample parser coverage and the `1236001` DB join are NOT completed this run (see §8–§9).
+
+---
+
+## 1. Research objective and scope
+
+Expand verified Story datamining evidence beyond the three accepted repository samples
+(`1001012`, `1209003`, `1236001`) and answer, with original CDN bytes:
+
+- Which additional Story IDs / families / command layouts materially improve coverage?
+- How do voice, choice, insert, TAG, and rarer commands appear in raw payloads, and does the decoder handle them?
+- Are there real differences across TruthVersions?
+- Can Story TextAsset content be tied to the correct Master DB record — specifically `1236001`?
+
+Scope honored: targeted/bounded CDN acquisition only; no blanket download; no mirror/SQL/filename
+substitution for original CDN bytes; mirrors/DB used only as supporting evidence.
+
+**Live-state correction (VERIFIED, GitHub API, this run):** the task briefing is stale.
+`main` HEAD = `275eb01ec434fbe5f70ea047c54c9b35a6a42494` (app **1.0.77**,
+"[FIX] Integrate real Story sample acceptance and harden Delta Windows lock (1.0.77)",
+committer date 2026-12-04T00:15:05Z). PR #120 is **closed/merged**, merge commit `275eb01…`,
+final PR head `71e0413f02f10d9e81ebc44b8fd8e802ef0ef2c5` (not `b1bec8fd…`); exact-head CI
+47234226169 passed 466/466 (Windows/Ubuntu, one skip each). Do not re-run the three-sample
+acceptance as open work; it is merged.
+
+---
+
+## 2. Sources and pinned revisions
+
+| Source | Pinned revision / URL | Role |
+|---|---|---|
+| Kyouka main | `275eb01ec434fbe5f70ea047c54c9b35a6a42494` | current source/tests/docs |
+| Kyouka PR #120 head | `71e0413f02f10d9e81ebc44b8fd8e802ef0ef2c5` (merged) | acceptance baseline |
+| PAE Story manifest | `ImaterialC/PriconneAssetExtractor` @ **`122eda14a390d1f7b911c2c408dd71df7ac2d64f`** (2026-11-30T20:11:06Z), `manifest/storydata2_assetmanifest`, blob `980b547447e8d2f46d28144ef9b2b3bd45f7fbb6` | Windows manifest snapshot |
+| esterTion manifest/DB diff | `esterTion/redive_master_db_diff` @ `3253b6b85f1cbccc61602fba174b51f1c05b7c3f` ("10071800", 2026-11-30T03:02:49Z), `+manifest_storydata2.txt`, blob `a7ec75c9371ba805d3804a070a317d172bd32c32` | iOS manifest snapshot |
+| Live JP CDN Windows manifest | `https://prd-priconne-redive.akamaized.net/dl/Resources/10071800/Jpn/AssetBundles/Windows/manifest/storydata2_assetmanifest` | live TruthVersion 10071800 / Windows |
+| Live version endpoint | `https://redive.estertion.win/last_version_jp.json` → `TruthVersion=10071800`, `hash=70030f0182609d42e5ed6981a2003c7c`, `PrefabVer=10046900` | current TruthVersion |
+| DB mirror (support only) | `https://redive.estertion.win/db/redive_jp.db(.br)`; `.br` Last-Modified Mon, 30 Nov 2026 03:02:20 GMT | NOT fully queried this run |
+| UnityPy | installed **1.25.4** (matches CI); `BuildTarget` enum from `K0lb3/UnityPy` source | parser + platform enum |
+
+**Provenance defect (VERIFIED, GitHub API):** the revision string
+`122eda14a3901d7f911c2c408dd71df7ac2d64f` cited in `tests/test_story_sample_acceptance.py`
+(comment), `RESEARCH_NOTES.md` (integrated-acceptance section) and `ROADMAP.md` is **39 hex
+characters → invalid git ref** (API HTTP 422; github.com "Ref is invalid"). The valid 40-char
+commit is `122eda14a390d1f7b911c2c408dd71df7ac2d64f` (used correctly in RESEARCH_NOTES §13
+"Pinned Story manifest provenance" and `docs/ledger/DOWNLOAD_PIPELINE.md`). Recommend a
+docs/test-comment correction (owning docs only; no behavior change).
+
+---
+
+## 3. Methodology and tools actually used
+
+Executed in a Python 3.10.9 sandbox with UnityPy 1.25.4, `lz4`, `brotli`, `sqlite3`, `urllib`:
+
+1. GitHub REST API (repo/commits/PRs/contents/git-blobs/git-trees) + codeload tarball to read
+   current `main` source/docs and pinned manifests.
+2. Live CDN fetch of the **Windows** storydata2 manifest (HTTP Range chunks) and of individual
+   pool objects `…/dl/pool/AssetBundles/{token[:2]}/{token}`.
+3. UnityPy 1.25.4 with `UnityPy.config.FALLBACK_UNITY_VERSION="6000.0.58f2"` (the value
+   `src/config.py` sets; engine version in these bundles is `0.0.0`, so fallback is required —
+   reproduced the `UnityVersionFallbackError` when unset).
+4. Byte-level diff of two CDN-acquired variants of `storydata_1001012`; manual UnityFS/
+   SerializedFile inspection plus UnityPy `target_platform` parse; `BuildTarget` enum cross-check.
+5. Source inspection of `src/story_deserializer.py`, `src/parser_lab.py` (`story_command_decode`),
+   `src/unity_text.py`, `src/translation_export.py` (`contains_japanese_text`), `src/config.py`,
+   `src/asset_bundle.py`, `src/version_finder.py`.
+
+**NOT executed this run (do not treat as results):** batch acquisition/parsing of new Story IDs;
+`run_parser_lab` / `AssetBundle.inspect_bundle_details` / `AssetInventory` on new samples; a
+per-command-ID census on new payloads; full mirror-DB download/decompression and any SQL query
+(including `1236001`); re-download of `1209003`/`1236001`/`5222005` raw bytes. The mirror `.br`
+first 9,311,799 bytes were fetched, but the 20 s per-call execution cap and intermittent worker
+resets prevented assembly/decompression/query.
+
+---
+
+## 4. Raw evidence and hashes
+
+### 4.1 Cross-platform byte diff of `storydata_1001012` (VERIFIED, executed)
+
+| Property | Variant A (PAE/repo pool) | Variant B (esterTion 10071800 pool) |
+|---|---|---|
+| Pool token | `189ed01f9f9a9035` | `6d3aa11be8652662` |
+| Byte size | 21,354 | 21,354 |
+| Content MD5 (manifest field 2) | `12feafa5793939ebd679dc9d85968964` | `a0d476ba2c5e92e75cb73e2bef12ed5a` |
+| Actual SHA-256 (acquired) | `c7b14c38892f811398e4a249661cff827322ff499db819c67a2c55adc031dd3a` | `af5be7d1266cd11cbba8e7cbb457b8f14096adac1b3bd1ea37a0fa0a65b1ba81` |
+| Unity objects / TextAsset | 4 / `storydata_1001012` | 4 / `storydata_1001012` |
+| Path ID (signed) | `-8566578965417721430` | `-8566578965417721430` |
+| `m_Script` payload | 72,464 bytes | 72,464 bytes |
+| Payload byte-identical? | **YES** (`sa == sb`) | — |
+| UnityPy `target_platform` | **BuildTarget.StandaloneWindows64 (19)** | **BuildTarget.iOS (9)** |
+
+- Whole-file diff: **exactly one byte**, file offset **158** (`0x13` → `0x09`).
+- Decompressed SerializedFile (86,472 bytes each): **exactly one byte**, offset **54**
+  (`0x13` vs `0x09`), immediately after the `0.0.0\0` version string, followed by
+  `m_EnableTypeTree=0x01` and `typeCount=4` (little-endian) → this is the low byte of
+  `m_TargetPlatform` (19 vs 9).
+- Variant A SHA-256 equals the committed repository sample hash recorded in RESEARCH_NOTES →
+  the CDN object at pool `189ed01f9f9a9035` is byte-identical to the repo file.
+- `BuildTarget` enum (UnityPy source): 5=StandaloneWindows, 9=iOS, 13=Android, 19=StandaloneWindows64.
+
+### 4.2 Manifest identities (VERIFIED)
+
+| Manifest | Bytes | Rows | SHA-256 / blob |
+|---|---:|---:|---|
+| PAE pinned `storydata2_assetmanifest` (Windows snapshot) | 1,893,396 | 19,384 | SHA `34cc1bf3172646502db820c7b6330e46f4f7b2abcf33a0e11d5fb9873898aa30`; blob `980b5474…` |
+| esterTion `+manifest_storydata2.txt` @10071800 (iOS) | 1,898,998 | 19,441 | blob `a7ec75c9…` |
+| esterTion @10071600 & @10071700 (iOS) | — | 19,384 | identical blob `3feffa939aefbc233bc3d82371755fc629084be6` |
+| **Live CDN Windows @10071800** | 1,899,091 | 19,441 (9,541 numeric scripts) | SHA `5d3777f3a1cdaa4aac2c443b8d7e236d5d5eae4e1966041bdf31b1146370889d` |
+
+Row layout (all snapshots): `path,field2_content_MD5,field3_pool_token,category,size,` (trailing empty).
+Categories: `common`, `everytmp`, `tutorial0/1/2`, `tutorial1tmp`.
+
+Live Windows 10071800 rows for the key IDs (VERIFIED):
+
+```
+a/storydata_1001012.unity3d,12feafa5793939ebd679dc9d85968964,189ed01f9f9a9035,common,21354,
+a/storydata_1209003.unity3d,f6513c0822d16f6c9768f24bf8d64edb,391d0622e8e226ba,common,24482,
+a/storydata_1236001.unity3d,4eae5c720b427b775882fadfd55a3b59,ac567b92b639e3c4,common,19623,
+a/storydata_5222005.unity3d,285341cf0691e190527225975a54f44a,5606bb502729706d,common,17169,
+```
+
+Numeric-script prefix census (live Windows 10071800): 00:195, 10:947, 11:354, 12:333, 13:300,
+14:60, 18:48, 19:2, 20:175, 21:193, 22:205, 23:10, 30:54, 40:353, 50:2359, 51:1596, 52:521,
+60:907, 61:98, 70:179, 90:383, 91:62, 95:207. Size extremes: min `4010078`=1,222 B,
+`4010101`=1,230 B; max `2116011`=45,529 B, `2212006`=46,145 B.
+
+---
+
+## 5. Findings (with evidence classifications)
+
+**F1 — VERIFIED.** Kyouka's JP path is the **Windows** platform manifest:
+`ManifestType.ASSET = "dl/Resources/%s/Jpn/AssetBundles/Windows/manifest/%s"`,
+host `prd-priconne-redive.akamaized.net`; pool URL `…/dl/pool/AssetBundles/{token[:2]}/{token}`.
+`AssetBundle.hash` = pool token; `AssetBundle.content_md5` = field-2 MD5 (distinct).
+
+**F2 — VERIFIED (headline).** The MD5/pool-token divergence between the PAE pinned manifest and
+esterTion's `redive_master_db_diff` snapshot is a **platform difference (StandaloneWindows64 vs
+iOS), not a TruthVersion or Story-content change**. For `storydata_1001012` the two CDN objects
+differ by a single `m_TargetPlatform` byte; the 72,464-byte Story `m_Script` payload is
+byte-identical. PAE pinned manifest = Windows; esterTion diff repo = iOS.
+*Implication:* cross-snapshot hash comparisons MUST record platform; a hash mismatch alone is not
+evidence of a content/version change.
+
+**F3 — VERIFIED.** The three repository samples are pinned to **TruthVersion 10071800 / Windows**:
+their exact MD5/pool/size rows appear in the **live** CDN Windows manifest at 10071800 (and in the
+PAE pinned snapshot). `1001012` was re-acquired from the original CDN and is byte-identical to the
+committed file (SHA-256 match). This closes the "DB TruthVersion intentionally not asserted" gap
+for the Windows platform via live CDN evidence (stronger than the PAE pin).
+
+**F4 — VERIFIED.** `storydata_5222005` CDN provenance is **resolvable**: live Windows 10071800 lists
+it with MD5 `285341cf0691e190527225975a54f44a` / pool `5606bb502729706d` / 17,169 B — the MD5 matches
+the older Library sample recorded in RESEARCH_NOTES §13. It was "unresolved" only because the PAE
+pinned snapshot lacks the row and the esterTion (iOS) row has a different platform MD5
+(`3c9435996185f0fb282a68bf84ba9ec2`). The Library sample is the Windows 10071800 object.
+
+**F5 — VERIFIED (manifest-level).** Story bundles were unchanged across iOS TruthVersions
+10071600 → 10071700 (identical storydata2 blob `3feffa93…`, 19,384 rows); 10071800 adds 57 rows
+(19,441). The three samples' iOS rows are identical across 10071600/10071700/10071800. The PAE
+Windows snapshot (19,384 rows) predates 10071800 Windows (19,441 rows) but already matches the three
+sample rows. **CANDIDATE:** PAE Windows snapshot corresponds to the 10071600/10071700 era
+(row-count match only; not byte-pinned to a Windows version this run).
+
+**F6 — VERIFIED (source-level decoder behavior; NOT exercised on new raw payloads this run).**
+`src/story_deserializer.py`:
+- `CommandId` covers 0..109; `MAX=110` is a sentinel; index 111 and ≥113 → `UNKNOWN(112)`; index 110
+  maps to `MAX`. Newer command IDs ≥110 would be mislabeled/UNKNOWN.
+- `deserialize_story_raw()` appends only commands with ≥1 argument → **zero-argument commands are
+  excluded from `command_count`** (Parser Lab counts likewise).
+- An argument length `<= 0` terminates the argument list → a genuine empty/zero-length mid-command
+  argument would truncate parsing (candidate weakness; not observed in accepted samples).
+- Argument deobfuscation: bytes >127 → `255-byte`, then Base64 decode, UTF-8 `replace`; fallback raw
+  UTF-8 `replace`.
+- Structured `deserialize_story()` handles only PRINT, CHOICE, BUSTUP, TAG, TITLE, SITUATION,
+  OUTLINE, VO, GOTO. **INSERT_STORY(99), NAME_EDIT(53), MOVIE(46), STILL(49)** and most others are
+  retained in the raw command list but **absent from the structured JSON export**.
+- PRINT fragments are joined per block (block boundary = BUSTUP); TAG seeds the next block.
+  `clean_text`: `\n`→newline, `{0}`→`{player_name}`, `\"`→`"`.
+
+**F7 — VERIFIED (methodology).** Parser Lab `story_command_decode` restores UnityPy `m_Script`
+strings via UTF-8/`surrogateescape`, calls `deserialize_story_raw()`, and counts
+`japanese_command_count` = commands whose arguments match
+`contains_japanese_text` regex
+`[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0002fa1f\uff66-\uff9d]`.
+Parser identity = `story_deserializer_raw_v1`; statuses `parsed` / `no_commands` / `failed`.
+
+**F8 — DOCUMENTED RELATIONSHIP (from RESEARCH_NOTES supplied-DB match; NOT re-queried this run).**
+`1001012` → `story_detail` (`title` ヒヨリ 第12話, `sub_title` ドキドキがくれるパワー);
+`1209003` → `story_detail` (イリヤ（ニューイヤー） 第3話 / 笑う門には友来る);
+`5222005` → `seven_story_data` (`event_id=10222`, `story_index=6`). PAE README documents bond-story
+ID = unit-base(4 digits)+episode(3 digits) (e.g., 1001+012=1001012 Hiyori ep12; 1209+003 Ilya NY ep3).
+
+---
+
+## 6. Story coverage matrix
+
+Identity/integrity columns are VERIFIED where marked; parse counts for the three repo samples come
+from merged PR #120 CI (OBSERVED IN SUPPLIED SAMPLE) and were not recomputed this run.
+
+| Story ID | Family | Master DB relation | TruthVersion / platform | CDN manifest | CDN path | Integrity (size / MD5 / SHA-256) | Unity object (name / Path ID / type) | Parser | Commands tot/JA | Coverage | Evidence |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1001012 | Character bond (Hiyori ep12) | `story_detail.story_id=1001012` (title/sub_title) | 10071800 / **Windows (StandaloneWindows64)** | storydata2_assetmanifest (live Win + PAE) | a/storydata_1001012.unity3d | 21,354 / `12feafa5…8964` / `c7b14c38…1dd3a` | storydata_1001012 / -8566578965417721430 / TextAsset | story_deserializer_raw_v1, parsed | 2,156 / 506 | TITLE,SITUATION,PRINT (per notes); full census not run | **VERIFIED** identity+bytes (CDN re-acquired); parse OBSERVED IN SUPPLIED SAMPLE; DB DOCUMENTED RELATIONSHIP |
+| 1001012 (iOS control) | same script | same DB row | 10071800 / **iOS (9)** | esterTion +manifest_storydata2 | a/storydata_1001012.unity3d | 21,354 / `a0d476ba…ed5a` / `af5be7d1…ba81` | storydata_1001012 / -8566578965417721430 / TextAsset | payload identical to Win | not counted (payload identical) | platform-control only | **VERIFIED** bytes+platform |
+| 1209003 | Character bond (Ilya NY ep3) | `story_detail.story_id=1209003` | 10071800 / Windows (manifest-sourced; target_platform not re-verified this run) | storydata2_assetmanifest (live Win + PAE) | a/storydata_1209003.unity3d | 24,482 / `f6513c08…4edb` / `fe121177…89ef` | storydata_1209003 / 7287338629068157305 / TextAsset | parsed | 2,243 / 686 | TITLE,SITUATION,PRINT (per notes) | manifest **VERIFIED** this run; raw SHA/parse OBSERVED IN SUPPLIED SAMPLE (CI); DB DOCUMENTED RELATIONSHIP |
+| 1236001 | **UNRESOLVED** (CANDIDATE: bond story, unit-base 1236 ep1) | **UNRESOLVED** — DB not queried; candidate `story_detail.story_id=1236001` | 10071800 / Windows (manifest-sourced) | storydata2_assetmanifest (live Win + PAE) | a/storydata_1236001.unity3d | 19,623 / `4eae5c72…3b59` / `25904609…e05c` | storydata_1236001 / 8595844536093626020 / TextAsset | parsed | 1,688 / 455 | TITLE,SITUATION,PRINT (per notes) | manifest **VERIFIED**; raw SHA/parse OBSERVED IN SUPPLIED SAMPLE; **DB join UNRESOLVED** |
+| 5222005 | Event ("seven"/M.I.C special) | `seven_story_data.story_id=5222005`, event_id=10222, story_index=6 | 10071800 / Windows | storydata2_assetmanifest (live Win) | a/storydata_5222005.unity3d | 17,169 / `285341cf…f44a` / `bd0bea28…5569` (Library sample) | storydata_5222005 / Path ID not recorded this run / TextAsset | parsed (prior independent parse) | 1,411 / 357 | TITLE/SITUATION (per notes) | manifest **VERIFIED** this run (F4); content OBSERVED IN SUPPLIED SAMPLE; DB DOCUMENTED RELATIONSHIP |
+
+### 6.1 Selected next samples (CANDIDATE — selected from live Windows manifest, NOT acquired/parsed this run)
+
+Chosen for family/layout diversity, not volume. MD5/pool must be read from the live Windows
+manifest at acquisition time (not invented here).
+
+| Candidate ID | Prefix family (hypothesis) | Why it improves coverage | Size (observed) | Status |
+|---|---|---|---:|---|
+| 0000011 | tutorial0 | tutorial layout; likely TOUCH_TO_START / NAME_EDIT / system commands | 3,148 (iOS row) | CANDIDATE |
+| 2212006 | 22xxxxx (main-story candidate) | largest script (46,145 B) → dense/long layout, likely CHOICE/TAG/INSERT | 46,145 | CANDIDATE |
+| 2116011 | 21xxxxx (main-story candidate) | second-largest (45,529 B); cross-check main-story family | 45,529 | CANDIDATE |
+| 9080155 | 90xxxxx (event/main cutscene; PAE README example) | cutscene layout; MOVIE/STILL candidates | not extracted | CANDIDATE |
+| 4010078 | 40xxxxx (family unverified) | smallest script (1,222 B) → minimal/edge layout | 1,222 | CANDIDATE |
+| one 50xxxxx event story | event | event branching (CHOICE) | not extracted | CANDIDATE |
+| one 60xxxxx guild story | guild | guild layout | not extracted | CANDIDATE |
+
+Family labels above are **CANDIDATE** until confirmed against Master DB (`story_detail`,
+`event_story_detail`, `seven_story_data`, `chara_story_status`, `story_data`). Do not assert family
+from numeric prefix alone.
+
+---
+
+## 7. Command-variant coverage: exercised vs untested
+
+- **Exercised by accepted samples (per RESEARCH_NOTES; not re-censused this run):** TITLE,
+  SITUATION, PRINT (fragmented), and the raw decoder retained all commands. A per-command-ID
+  census was **not** performed this run, so the exact variant set per sample is not re-established.
+- **Decoder structural coverage (VERIFIED source-level, F6):** structured export covers
+  PRINT/CHOICE/BUSTUP/TAG/TITLE/SITUATION/OUTLINE/VO/GOTO only.
+- **Untested on raw payloads / concrete weaknesses to probe next:**
+  1. `INSERT_STORY(99)` — present in enum, absent from structured export; needs a raw sample that uses it.
+  2. `NAME_EDIT(53)` (player-name input, likely tutorial), `MOVIE(46)`, `STILL(49)` — structured-export gaps.
+  3. Command IDs **≥110** (110→MAX sentinel; 111/≥113→UNKNOWN) — newer-TruthVersion risk.
+  4. **Zero-argument commands** dropped from `command_count` — verify whether any real layout uses them.
+  5. **Zero/negative argument length** termination — verify no legitimate empty mid-command arg exists.
+  6. CHOICE arg ordering (`text`,`tag`) and TAG grouping across BUSTUP blocks — verify on a branching event story.
+- **Do not claim** all Story layouts supported. Current evidence is sample-specific (3 repo + 1 historical).
+
+---
+
+## 8. Negative findings and unresolved questions
+
+- **N1 (VERIFIED negative):** No Story-content difference between Windows and iOS variants of
+  `1001012` — the hash divergence is purely platform metadata. Do not interpret cross-snapshot hash
+  mismatch as a content/version change without checking `target_platform`.
+- **N2:** `1236001` semantic DB record **UNRESOLVED** this run (mirror DB not queried). CANDIDATE:
+  bond story of unit-base 1236 → `story_detail.story_id=1236001`; must be proven by exact
+  title/sub_title match against the decoded TITLE/SITUATION, not by ID convention.
+- **N3:** New-sample parser coverage (voice/choice/insert/TAG/rare variants) **UNRESOLVED** — no new
+  raw payload was decoded this run.
+- **N4:** PAE Windows snapshot exact TruthVersion **UNRESOLVED** (CANDIDATE 10071600/10071700 era by
+  row count). The three repo samples themselves ARE pinned to live 10071800/Windows (F3).
+- **N5:** A true multi-TruthVersion **raw-byte** content comparison (older Windows bundle vs 10071800)
+  was not performed; stability is supported only at manifest level (F5).
+- **N6:** `storydata2_assetmanifest` also contains non-script families (`still_`, `spine_still_`,
+  `spine_full_`, `icon_unit_`, `movie_`, `fx_adv_`, `btl_tl_`, `custom_animation_`). The Story decoder
+  applies only to `storydata_<id>` TextAssets; these other families are out of Story-parser scope.
+
+---
+
+## 9. Limitations / access blockers
+
+- **Sandbox execution cap ~20 s per call + intermittent worker resets + non-persistent filesystem**
+  blocked: full mirror-DB download/decompression/query, batch CDN acquisition+parse of new samples,
+  and any multi-call artifact assembly. Only the first 9,311,799 bytes of `redive_jp.db.br` were fetched.
+- **Positive access finding (VERIFIED):** the JP CDN **is reachable** from this environment
+  (`prd-priconne-redive.akamaized.net` Windows manifest + pool objects return HTTP 200/206). This
+  contradicts earlier RESEARCH_NOTES "DNS failure" blockers — those were environment-specific, not
+  CDN availability. `redive.estertion.win` is also reachable.
+- UnityPy requires `FALLBACK_UNITY_VERSION="6000.0.58f2"` for these `0.0.0`-engine bundles (matches
+  `src/config.py`); without it, load raises `UnityVersionFallbackError`.
+- Mirror DB (`redive_jp.db`) is mutable and its byte provenance to `masterdata_master_0003.cdb` is
+  not independently reproduced; any DB join must stay labeled mirror/DOCUMENTED RELATIONSHIP until
+  the CDB→SQLite chain is proven (CDB Phase B gate, Issue #100, remains open).
+
+---
+
+## 10. Recommended next action (M3)
+
+Smallest next set that materially improves coverage, in order:
+
+1. **Fix the provenance string** (docs/test comment): replace the 39-hex
+   `122eda14a3901d7f911c2c408dd71df7ac2d64f` with `122eda14a390d1f7b911c2c408dd71df7ac2d64f`
+   in `tests/test_story_sample_acceptance.py` comment, `RESEARCH_NOTES.md`, `ROADMAP.md`.
+2. **Record platform explicitly** in all Story evidence (Windows vs iOS). Re-label the
+   PAE-vs-esterTion hash delta as platform metadata (F2), not version/content drift.
+3. **Acquire + parse a bounded diverse set** from the live Windows 10071800 manifest (each ~1–46 KB):
+   `0000011` (tutorial), `2212006` + `2116011` (main-story candidates), `9080155` (cutscene),
+   `4010078` (minimal), one `50xxxxx` event, one `60xxxxx` guild, plus re-acquire `5222005`.
+   For each: verify size+field-2 MD5, record SHA-256, UnityPy object/PathID/target_platform, run
+   `deserialize_story_raw` + a **per-command-ID census**, and report Japanese-bearing counts with the
+   exact `contains_japanese_text` regex. Target INSERT_STORY/NAME_EDIT/MOVIE/CHOICE/TAG coverage.
+4. **Resolve `1236001` DB join:** decode its TITLE/SITUATION from the raw bundle, then match exactly
+   against `story_detail` (and `chara_story_status`/`event_story_detail`/`seven_story_data` as
+   alternatives) in a 10071800 DB; record table/key/field. Keep filename/ID matches as CANDIDATE until
+   exact text match.
+5. **One genuine cross-TruthVersion raw comparison:** acquire an older Windows storydata2 bundle
+   (e.g., 10071600/10071700) and byte-diff its `m_Script` against 10071800 to confirm content stability.
+6. **Decoder hardening candidates (only if a raw sample exercises them):** zero-arg command counting,
+   zero-length-arg termination, IDs ≥110 mapping, and structured-export gaps (INSERT_STORY et al.).
+   No code change in this research assignment.
+
+Affected milestone: **M3 — Source-aware DB → CDN map** (Story-first order). M2 three-sample
+acceptance is already merged; do not repeat it.
+
+---
+
+## 11. Concise summary for RESEARCH_NOTES.md
+
+> **Story platform-vs-version disambiguation (2026-12-04, VERIFIED by live CDN acquisition,
+> UnityPy 1.25.4).** The MD5/pool-token difference between the PAE pinned `storydata2_assetmanifest`
+> (Windows) and esterTion `redive_master_db_diff` (iOS) is a **platform** difference, not a
+> TruthVersion/content change: `storydata_1001012` at pool `189ed01f9f9a9035` (Windows,
+> MD5 `12feafa5793939ebd679dc9d85968964`, SHA `c7b14c38…1dd3a`) vs pool `6d3aa11be8652662`
+> (iOS, MD5 `a0d476ba2c5e92e75cb73e2bef12ed5a`, SHA `af5be7d1…ba81`) differ by exactly one byte
+> (file offset 158; decompressed SerializedFile offset 54 = `m_TargetPlatform` 19↔9); the 72,464-byte
+> `m_Script` payload is byte-identical (Path ID -8566578965417721430). UnityPy `target_platform`:
+> StandaloneWindows64 vs iOS. The three repository samples match the **live TruthVersion 10071800
+> Windows** manifest exactly (live manifest SHA `5d3777f3…889d`, 19,441 rows) → pinned to
+> 10071800/Windows. `storydata_5222005` provenance resolved: live Windows 10071800 MD5
+> `285341cf0691e190527225975a54f44a` / pool `5606bb502729706d` matches the Library sample.
+> iOS storydata2 unchanged 10071600→10071700 (blob `3feffa93…`); 10071800 adds 57 rows.
+> **Provenance defect:** the cited PAE commit `122eda14a3901d7f911c2c408dd71df7ac2d64f` is 39 hex
+> (invalid); valid = `122eda14a390d1f7b911c2c408dd71df7ac2d64f`. **Open:** `1236001` DB join and
+> new-sample command-variant coverage NOT executed this run (sandbox 20 s cap); CDN is reachable.
+> Decoder source gaps: INSERT_STORY/NAME_EDIT/MOVIE absent from structured export; zero-arg commands
+> dropped from count; IDs ≥110 → MAX/UNKNOWN. Evidence remains sample-specific; no universal Story
+> support claimed.
+```
