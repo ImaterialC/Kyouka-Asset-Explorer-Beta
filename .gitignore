@@ -63,3 +63,13 @@ assets/Untitled-1.psd
 
 # Persistent cross-process Master DB updater lock files
 *.update.lock
+
+# Explicitly excluded proprietary game/runtime and Master Data sample binaries.
+# Keep these exact local paths out of every future commit; do not ignore the whole sample directory.
+/sample/GameAssembly.dll
+/sample/global-metadata.dat
+/sample/masterdata_master_0003.cdb
+/sample/masterdata_master_0004.cdb.00000.fracture
+/sample/masterdata_master_0004.cdb.00001.fracture
+/sample/masterdata_master_0004.cdb.sig
+/sample/masterdata_master_0004.cdb
