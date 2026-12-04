@@ -843,3 +843,13 @@ No executable Python script in the inspected launch/runtime set was proven dead,
 - The 39-character snapshot SHA previously recorded in Issue #96 is not a valid resolvable Git commit; the scan is explicitly attributed to the actual `3613f2e...` commit.
 - KDB-02 remains conditional. No case-normalization change was made because no real collision was reproduced. A future TruthVersion may differ.
 - This research does not establish that every current CDN manifest or every platform/TruthVersion has been scanned; it is a bounded negative result for this exact snapshot.
+
+
+## 75. Verify uploaded Story samples and harden Windows Delta lock initialization (PR #120 candidate, release 1.0.77)
+
+- The user added three original raw Story bundles to the repository root: `1001012.unity3d`, `1209003.unity3d`, and `1236001.unity3d`. Their exact size, field-2 manifest MD5, and field-3 pool token match the pinned Story manifest snapshot.
+- Extend Parser Validation Lab with a `story_command_decode` stage using the existing `deserialize_story_raw()`, reporting bounded Story TextAsset name, signed Path ID, script payload byte count, command count, Japanese-bearing command count, and parser status.
+- Add real-file acceptance coverage through Parser Lab, `AssetBundle.inspect_bundle_details()`, and a temporary SQLite `AssetInventory`. All three samples parse; their raw SHA-256 values are unchanged after inspection.
+- Exact-head workflow [47233755642](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/actions/runs/47233755642) passed 466 tests on Windows and Ubuntu (one skipped each).
+- The broader Windows run exposed a race in PR #117's persistent lockfile initialization: concurrent processes could collide on the write/flush of an initialization byte. Remove the write; `msvcrt.locking()` supports locking a byte range beyond EOF. Extend the multiprocessing test to assert that the new persistent lock file remains empty and both processes' state increments survive.
+- PR #120 also synchronizes the source-map/roadmap handoff and patch version homes to application 1.0.77. No CDB reader, Story editing, repacking, Apply/Replace, or downstream deployment work is added.

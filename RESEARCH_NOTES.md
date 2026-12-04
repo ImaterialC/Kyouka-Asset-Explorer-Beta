@@ -478,8 +478,8 @@ The pinned reference is `ImaterialC/PriconneAssetExtractor/manifest/storydata2_a
 
 ### Remaining acceptance work
 
-1. Run Kyouka's integrated inspection/Parser Validation Lab with its pinned UnityPy dependency against the exact three raw inputs in a normal UnityPy-enabled environment.
-2. Confirm per-object names, paths, Path IDs, script byte counts, and hashes are surfaced by the application itself and match this independent experiment.
-3. Compare more Story IDs and more than one TruthVersion; cover voice, choices, inserts, TAG grouping, and less common command layouts before making broad support claims.
-4. Preserve sample-level evidence only. Do not commit supplied game assets or claim a general Story editor/export feature. Story editing remains in Misora-Editor.
+1. The three current repository files have passed integrated Parser Lab, UnityPy 1.25.4 inspection, Story command parsing, and SQLite inventory acceptance on Windows and Ubuntu in PR #120. Do not repeat this acceptance as if it were still blocked; use the recorded file hashes and outputs above as the baseline.
+2. Extend sample coverage to more Story IDs and more than one TruthVersion. Include voice, choices, inserts, TAG grouping, and less common command layouts before making broad support claims.
+3. Perform bounded Master DB cross-checks for newly added sample IDs when the matching database/TruthVersion evidence is available. The current PR #120 acceptance intentionally does not claim a semantic DB match for 1236001.
+4. Preserve sample-level evidence only. Do not add new raw game files to Git unless explicitly requested; do not claim a general Story editor/export feature. Story editing remains in Misora-Editor.
 
