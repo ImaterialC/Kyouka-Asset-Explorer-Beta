@@ -10,6 +10,7 @@ from unittest.mock import patch
 from src.asset_bundle import AssetBundle
 from src.asset_inventory import AssetInventory
 from src.parser_lab import run_parser_lab
+from src.story_deserializer import CommandId, deserialize_story_raw
 
 
 # Exact rows from PriconneAssetExtractor/manifest/storydata2_assetmanifest
@@ -39,8 +40,28 @@ STORY_SAMPLES = (
         "size": 19623,
         "md5": "4eae5c720b427b775882fadfd55a3b59",
         "pool_token": "ac567b92b639e3c4",
+        "sha256": "25904609e52a037e1306dc36154223b9466950827c4f9cbaa1853b19fe1ae05c",
     },
 )
+
+
+# Frozen row values from a read-only query of the exact DB identity below.
+# CI intentionally does not vendor or open the database file.
+STORY_1236001_DB_ROW_REFERENCE = {
+    "database_filename": "PriconneMasterDatabase_10071800.db",
+    "database_size": 52_756_480,
+    "database_sha256": "63e814c87a842bfd940687f965fc962f0a018e867113c8a410978d039f3c288e",
+    "quick_check": "ok",
+    "user_version": 0,
+    "application_id": 0,
+    "table": "story_detail",
+    "key": "story_id",
+    "story_id": 1236001,
+    "requirement_id": 123601,
+    "story_group_id": 1236,
+    "title": "トモ（ハロウィン） 第1話",
+    "sub_title": "仮装少女の人助け",
+}
 
 
 def _sha256_file(path: Path) -> str:
@@ -212,6 +233,61 @@ class RealStorySampleAcceptanceTests(unittest.TestCase):
                     )
                 )
 
+
+    def test_story_1236001_payload_matches_pinned_master_db_row_values(self) -> None:
+        """Compare decoded text to a row-value oracle sourced from a hashed DB copy.
+
+        The database itself is not checked into the repository or queried by CI.
+        Its source identity and read-only query result are frozen above; this test
+        validates the exact committed Story payload against those pinned values.
+        """
+        import UnityPy
+
+        repository_root = Path(__file__).resolve().parents[1]
+        sample = next(item for item in STORY_SAMPLES if item["local_name"] == "1236001.unity3d")
+        sample_path = repository_root / sample["local_name"]
+        self.assertEqual(sample_path.stat().st_size, sample["size"])
+        self.assertEqual(
+            hashlib.md5(sample_path.read_bytes(), usedforsecurity=False).hexdigest(),
+            sample["md5"],
+        )
+        before_sha256 = _sha256_file(sample_path)
+        self.assertEqual(before_sha256, sample["sha256"])
+
+        db_row = STORY_1236001_DB_ROW_REFERENCE
+        self.assertEqual(db_row["table"], "story_detail")
+        self.assertEqual(db_row["key"], "story_id")
+        self.assertEqual(db_row["story_id"], 1236001)
+        self.assertEqual(
+            db_row["database_sha256"],
+            "63e814c87a842bfd940687f965fc962f0a018e867113c8a410978d039f3c288e",
+        )
+
+        environment = UnityPy.load(str(sample_path))
+        story_objects = [
+            obj for obj in environment.objects
+            if obj.type.name == "TextAsset"
+            and str(obj.peek_name() or "") == sample["object_name"]
+        ]
+        self.assertEqual(len(story_objects), 1)
+        raw_payload = story_objects[0].read().m_Script
+        if isinstance(raw_payload, str):
+            story_bytes = raw_payload.encode("utf-8", errors="surrogateescape")
+        else:
+            story_bytes = bytes(raw_payload)
+
+        commands = deserialize_story_raw(story_bytes)
+        title = next(
+            args[0] for command_id, args in commands
+            if command_id is CommandId.TITLE and args
+        )
+        situation = next(
+            args[0] for command_id, args in commands
+            if command_id is CommandId.SITUATION and args
+        )
+        self.assertEqual(title, db_row["title"])
+        self.assertEqual(situation, db_row["sub_title"])
+        self.assertEqual(_sha256_file(sample_path), before_sha256, "Raw Story sample was modified.")
 
     def test_budget_uses_real_unitypy_peek_name_without_reading_story_payload(self) -> None:
         """Exercise UnityPy's real name-only path, not only the synthetic object double."""

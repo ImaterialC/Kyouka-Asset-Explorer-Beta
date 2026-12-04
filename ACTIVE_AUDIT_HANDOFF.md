@@ -2,17 +2,17 @@
 
 **Last refreshed:** 2026-12-04 (Asia/Jakarta)  
 **Repository:** https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta  
-**Verified main:** application **1.0.83**, merge commit `168f12bf824cc31f4293ffc94c8b2028f692d425`  
-**Recently merged:** PR #126 — preflight oversized Story TextAssets and skip later Story payload reads before full materialization.  
-**Current candidate:** ensure a Story scan is marked `partial` when an oversized TextAsset cannot be safely identified by UnityPy name peeking; proposed version **1.0.84**.
+**Verified main:** application **1.0.86**, commit `bd42ab7f835f3706afad03e1d1cb996b337f8e13`  
+**Recently merged:** PR #130 — Stage A raw Master Data CDB/.sig acquisition (opaque raw download + provenance only).  
+**Current open PR:** #129 — Story 1236001 payload vs pinned Master DB row-value evidence; this PR proposes **1.0.87**.
 
-## Current GitHub state
+## Live repository state
 
-- PR #126 is merged; main contains application version 1.0.83 at `168f12bf824cc31f4293ffc94c8b2028f692d425`.
-- PR #126 exact-head Windows and Ubuntu checks passed; the Windows run recorded 481 tests with one skipped. The three committed real Story samples passed integrated UnityPy 1.25.4 Parser Lab and SQLite inventory acceptance.
-- Duplicate documentation PR #127 was closed after its unique Story 1236001 research was consolidated into #126.
-- PR #128 is the current open candidate on branch `fix/parser-lab-report-incomplete-story-scan`; exact-head Windows and Ubuntu checks are required before merge.
-- Recheck the live main SHA, open PRs, and exact-head CI before merging.
+- The only open PR at handoff refresh was #129. PR #130 is merged; recheck open PRs and main before each new task.
+- Main contains the three committed Story samples, including 1236001.unity3d (19,623 bytes; MD5 `4eae5c720b427b775882fadfd55a3b59`; SHA-256 `25904609e52a037e1306dc36154223b9466950827c4f9cbaa1853b19fe1ae05c`).
+- The pinned Master DB copy recorded in RESEARCH_NOTES.md Section 15 is 52,756,480 bytes; SHA-256 `63e814c87a842bfd940687f965fc962f0a018e867113c8a410978d039f3c288e`; SQLite quick_check=ok, user_version=0, application_id=0. Its TruthVersion is not authenticated.
+- The PR #129 regression runs UnityPy + deserialize_story_raw() against the committed Story sample and compares decoded TITLE/SITUATION to frozen values transcribed from that DB row. The DB binary is not committed or opened by CI; describe this as a pinned row-value oracle, not an automated SQLite↔Unity integration test.
+- The previous PR #129 exact-head check for `0e69a1904c85b28f6073234ff0a4db12768fe2a7` passed 482 tests with one skip on both Ubuntu and Windows. The branch was based on an older main and requires rebase/merge with current main plus new exact-head CI before merge.
 
 ## Product boundaries
 
@@ -22,20 +22,20 @@ Misora-Editor is the separate Story-only editor. PriconneRe-TL is the downstream
 
 ## Active priorities
 
-1. **Story parser coverage and bounded inspection:** preserve unknown numeric IDs and valid zero-argument commands; report per-ID counts; cap aggregate Parser Lab Story payload decoding at 64 MiB; preflight oversized objects and skip later Story payloads before full reads using UnityPy `peek_name()`. Three committed manifest-pinned Story samples have real UnityPy Parser Lab and SQLite inventory acceptance tests. Broader command-family and TruthVersion coverage remains incomplete.
-2. **Issue #96 — source-aware DB → CDN map:** preserve the distinctions between Master DB text, direct CDN content, supporting media, filename candidate, and unresolved. A read-only lookup found `story_detail.story_id=1236001` in the supplied 52,756,480-byte database (SHA-256 `63e814c8…f3c288e`), with `requirement_id=123601`, title `トモ（ハロウィン） 第1話`, and subtitle `仮装少女の人助け`. The DB reports `user_version=0` and `application_id=0`, so its TruthVersion is not authenticated; the decoded bundle title/subtitle comparison remains a separate evidence step. Preserve DB table/key/field, platform/TruthVersion, manifest/path, pool token, expected size, manifest MD5, local hashes, and Unity object/field/Path ID.
-3. **Issue #100 — CDB research gate:** Phase B Gate 3 (full SQL reconciliation) and Gate 4 (independent security review) remain open. Phase C is not authorized. No CDB reader integration or dependency in Kyouka Beta.
-4. **Downstream provenance handoff:** stable source records and exact raw-resource handoff; no automatic writes into downstream repositories.
+1. **Story parser coverage:** three committed raw samples have real UnityPy + Parser Lab/inventory acceptance; broaden command-family and TruthVersion coverage without claiming universal support.
+2. **Issue #96 — source-aware DB → CDN map:** Story 1236001 has a sample-specific decoded TITLE/SITUATION match against pinned values from a hashed DB row. The DB TruthVersion is unauthenticated; broader family mapping remains open.
+3. **Stage A live acquisition acceptance:** use Kyouka's merged raw CDB preset on a network-capable machine; record actual manifest name/platform/TruthVersion, expected size/MD5, actual local size/MD5/SHA-256, and raw-byte preservation. Reader work remains separately gated.
+4. **Issue #100 — CDB reader gate:** Phase B Gate 3 (full SQL reconciliation) and Gate 4 (independent security review) remain open. Phase C is not authorized.
 5. **Measured UX/performance:** only after source/evidence behavior is stable.
 
 ## Engineering rules
 
-- Read `AGENTS.md` and `AI_INDEX.md`; verify source/tests and live GitHub state.
-- Work on a branch and open a focused PR.
-- Increment the patch version once per merged PR; update `src/__init__.py`, README, and LEDGER together.
-- Add regression tests for behavior changes. Run focused tests and full suite where practical; do not claim tests passed until exact-head CI reports success.
+- Read AGENTS.md and AI_INDEX.md; verify live GitHub state, source, tests, and exact-head CI.
+- Work on a branch and open a focused PR. Never force-push or modify main directly for routine work.
+- Increment the patch version once per merged PR; update src/__init__.py, README, and LEDGER together.
+- Add regression tests for behavior changes; do not claim tests passed until the exact head reports success on Windows and Ubuntu.
 - Preserve raw files on parser/converter failure. Keep reports bounded and inputs read-only.
 - A failed fetch is an access limitation, not proof a resource does not exist.
-- The raw Story decoder accepts a zero-argument command only when its non-positive length terminator is present; argument-bearing legacy records retain their existing tolerance for a missing trailing marker.
-- Parser Lab's Story payload budget limits aggregate bytes re-encoded and decoded by its Story command parser. After exhaustion, use UnityPy's name-only peek to avoid calling `obj.read()` for later Story TextAssets; the object-payload-read stage is partial whenever the budget is exhausted; if peeking fails, skip conservatively and record a bounded read failure.
+- Do not infer semantic DB↔CDN relationships from numeric/filename coincidences.
+- Keep .cdb/.sig opaque in Parser Lab; no CDB writer/repack/signature-generation path belongs in Kyouka.
 - Refresh this handoff when the active baseline or next action materially changes.
