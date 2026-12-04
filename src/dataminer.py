@@ -1374,7 +1374,7 @@ class Dataminer:
         content_profile = active.asset_content_profile
         if content_profile not in BundleContentProfile.choices():
             raise ValueError(f"Unknown AssetBundle content profile: {content_profile}")
-remove premature unitypy check        request_key = _preview_request_key(
+        request_key = _preview_request_key(
             manifest_filter,
             assetbundle_filter,
             file_filter,
