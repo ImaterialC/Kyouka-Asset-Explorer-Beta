@@ -382,6 +382,106 @@ def _inspect_unity_bundle(
                 # Count image objects without decoding large texture payloads.
                 continue
 
+            if object_type == "TextAsset" and (
+                story_payload_limit_exceeded
+                or story_payload_bytes >= MAX_PARSER_LAB_STORY_PAYLOAD_BYTES
+            ):
+                # Once the aggregate Story budget is exhausted, identify later
+                # Story TextAssets by name only. UnityPy's peek_name() reads the
+                # name field without materializing the complete m_Script value.
+                try:
+                    peek_name = getattr(obj, "peek_name", None)
+                    if not callable(peek_name):
+                        raise RuntimeError(
+                            "UnityPy TextAsset exposes no peek_name(); refusing an unbounded read."
+                        )
+                    object_name = str(peek_name() or "")
+                    if not object_name:
+                        raise RuntimeError(
+                            "UnityPy could not peek the TextAsset name after the Story payload budget."
+                        )
+                except Exception as exc:
+                    if story_payload_bytes >= MAX_PARSER_LAB_STORY_PAYLOAD_BYTES:
+                        # A failed name peek after exact budget exhaustion means
+                        # we cannot prove that this remaining TextAsset is non-Story.
+                        story_payload_limit_exceeded = True
+                    read_failure_count += 1
+                    if len(read_errors) < 50:
+                        read_errors.append(
+                            f"path_id={path_id} type=TextAsset name peek: {_bounded_error(exc)}"
+                        )
+                    continue
+
+                if object_name.casefold().startswith("storydata_"):
+                    story_payload_limit_exceeded = True
+                    story_text_asset_count += 1
+                    if len(story_text_assets) < 50:
+                        story_text_assets.append(
+                            {
+                                "path_id": path_id,
+                                "object_name": object_name[:200],
+                                "payload_bytes": -1,
+                                "command_count": 0,
+                                "japanese_command_count": 0,
+                                "parser_status": "skipped_limit",
+                            }
+                        )
+                    continue
+
+            if object_type == "TextAsset" and not story_payload_limit_exceeded:
+                # A single oversized Story TextAsset would otherwise be fully
+                # materialized by UnityPy before the byte budget can inspect m_Script.
+                # Use the serialized object size as a conservative upper bound and
+                # peek its name before reading only when that upper bound exceeds
+                # the remaining Story budget.
+                remaining_payload_budget = (
+                    MAX_PARSER_LAB_STORY_PAYLOAD_BYTES - story_payload_bytes
+                )
+                try:
+                    serialized_object_size = int(_value(obj, "byte_size", 0) or 0)
+                except (TypeError, ValueError, OverflowError):
+                    serialized_object_size = 0
+                if serialized_object_size > remaining_payload_budget:
+                    peek_name = getattr(obj, "peek_name", None)
+                    if not callable(peek_name):
+                        read_failure_count += 1
+                        if len(read_errors) < 50:
+                            read_errors.append(
+                                f"path_id={path_id} type=TextAsset preflight: UnityPy has no peek_name(); oversized TextAsset skipped conservatively."
+                            )
+                        continue
+                    try:
+                        peeked_name = str(peek_name() or "")
+                    except Exception as exc:
+                        read_failure_count += 1
+                        if len(read_errors) < 50:
+                            read_errors.append(
+                                f"path_id={path_id} type=TextAsset preflight name peek: {_bounded_error(exc)}"
+                            )
+                        continue
+                    if not peeked_name:
+                        read_failure_count += 1
+                        if len(read_errors) < 50:
+                            read_errors.append(
+                                f"path_id={path_id} type=TextAsset preflight: UnityPy returned no name for an oversized TextAsset; skipped conservatively."
+                            )
+                        continue
+                    if peeked_name.casefold().startswith("storydata_"):
+                        story_payload_limit_exceeded = True
+                        story_text_asset_count += 1
+                        if len(story_text_assets) < 50:
+                            story_text_assets.append(
+                                {
+                                    "path_id": path_id,
+                                    "object_name": peeked_name[:200],
+                                    "payload_bytes": -1,
+                                    "command_count": 0,
+                                    "japanese_command_count": 0,
+                                    "parser_status": "skipped_limit",
+                                }
+                            )
+                        continue
+
             try:
                 if object_type in {"MonoBehaviour", "ScriptableObject"}:
                     data = obj.read(check_read=False)
@@ -634,10 +734,11 @@ def _inspect_unity_bundle(
             },
         )
 
-    if read_failure_count or script_unparsed:
+    if read_failure_count or script_unparsed or story_payload_limit_exceeded:
         payload_status: StageStatus = "partial"
         payload_message = (
-            "One or more supported object payloads or game-specific TypeTrees could not be read."
+            "One or more supported object payloads or game-specific TypeTrees could not be read, "
+            "or the Story payload budget intentionally prevented later full reads."
         )
     elif supported_payload_objects == 0:
         payload_status = "skipped"

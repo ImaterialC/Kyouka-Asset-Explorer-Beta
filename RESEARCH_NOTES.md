@@ -432,7 +432,7 @@ The publicly accessible `ImaterialC/PriconneAssetExtractor` repository snapshot 
 
 A second Library file named `1001012.unity3d` is 21,471 bytes with MD5 `a08c107eb1da2d1ca0a81e746be774e0`; it is not the manifest-listed 21,354-byte file. The `(1)` filename is a local duplicate suffix, not the original CDN name. This demonstrates why evidence must be keyed by the raw file's hashes/size and original manifest path, never by a local display filename alone.
 
-The pinned manifest snapshot did not contain a row for `storydata_5222005.unity3d`. Its Master DB/content relationship is observed, but exact CDN row/pool-token provenance is unresolved for that sample. Do not infer a missing row means the asset is invalid or was never distributed; it only means the pinned snapshot does not establish its manifest provenance.
+The pinned manifest snapshot used for this earlier comparison did not contain a row for `storydata_5222005.unity3d`. A later, separately researched live Windows 10071800 manifest was found to contain the row (MD5 `285341cf0691e190527225975a54f44a`, pool token `5606bb502729706d`, size 17,169 bytes); see Section 14. Thus the earlier snapshot alone did not establish provenance, while the later live-manifest evidence resolves the Windows 10071800 byte identity. Do not conflate the two snapshots or infer that an absent row in one snapshot means the asset is invalid or was never distributed.
 
 ### UnityPy string-bridge defect and 1.0.70 candidate
 
@@ -538,3 +538,15 @@ Task C's independent synthetic certificate-to-PEM vectors satisfy the certificat
 Gate 3 remains OPEN because no full schema/row-multiset comparison was run against the exact decoded Windows SQLite output. Task E established that the pinned SQL exports are iOS-derived and that the exporter can lose SQLite storage-class distinctions (NULL/empty string, REAL/INTEGER, numeric-looking TEXT, embedded quotes, BLOB handling). A future comparison must preserve and report these differences rather than silently normalize them. Gate 4, a separate independent security review of the exact final candidate head, also remains OPEN.
 
 **Phase B remains OPEN; Phase C remains NOT AUTHORIZED.** Kyouka Beta still has no CDB reader. The CDB and decoded SQLite, proprietary DLLs, and game-derived tally/certificate material remain external unless redistribution permission is established.
+
+
+## 15. Follow-up — exact Master DB row lookup for Story 1236001 (2026-12-04)
+
+A fresh read-only lookup was performed against the Library copy `PriconneMasterDatabase_10071800.db` while refreshing the current maintainer handoff.
+
+- Database file size: **52,756,480 bytes**; SHA-256: `63e814c87a842bfd940687f965fc962f0a018e867113c8a410978d039f3c288e`.
+- Opened read-only. `PRAGMA quick_check` returned `ok`; `user_version=0` and `application_id=0`. The filename is a supplied label, not an authenticated TruthVersion marker.
+- `story_detail` contains exactly one row with `story_id=1236001`: `requirement_id=123601`, `story_group_id=1236`, title `トモ（ハロウィン） 第1話`, and subtitle `仮装少女の人助け`.
+- The separate Library bundle `1236001.unity3d` is 19,623 bytes, MD5 `4eae5c720b427b775882fadfd55a3b59`, SHA-256 `25904609e52a037e1306dc36154223b9466950827c4f9cbaa1853b19fe1ae05c`. The committed repository sample has the same recorded byte identity and its integrated Parser Lab/Unity inventory acceptance is covered by CI.
+
+**Evidence boundary:** this confirms the row exists in the supplied database and records the candidate title/subtitle for comparison. It does not authenticate the database's TruthVersion, nor does the numeric ID/filename alone prove that the extracted Story TITLE/SITUATION payload matches this row. Keep the semantic DB↔payload comparison open until the actual decoded strings are compared against these fields using a pinned database provenance.

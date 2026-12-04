@@ -5,6 +5,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from src.asset_bundle import AssetBundle
 from src.asset_inventory import AssetInventory
@@ -211,6 +212,62 @@ class RealStorySampleAcceptanceTests(unittest.TestCase):
                     )
                 )
 
+
+    def test_budget_uses_real_unitypy_peek_name_without_reading_story_payload(self) -> None:
+        """Exercise UnityPy's real name-only path, not only the synthetic object double."""
+        from UnityPy.files.ObjectReader import ObjectReader
+
+        if not callable(getattr(ObjectReader, "peek_name", None)):
+            self.skipTest("This UnityPy version has no ObjectReader.peek_name(); conservative fallback is covered by synthetic tests.")
+
+        sample = STORY_SAMPLES[0]
+        repository_root = Path(__file__).resolve().parents[1]
+        sample_path = repository_root / sample["local_name"]
+        before_sha256 = _sha256_file(sample_path)
+        original_peek_name = ObjectReader.peek_name
+        original_read = ObjectReader.read
+        peeked_story_names: list[str] = []
+
+        def tracked_peek_name(obj):
+            name = original_peek_name(obj)
+            if obj.type.name == "TextAsset" and str(name or "").casefold().startswith("storydata_"):
+                peeked_story_names.append(str(name))
+            return name
+
+        def reject_story_full_read(obj, *args, **kwargs):
+            if obj.type.name == "TextAsset":
+                name = original_peek_name(obj)
+                if str(name or "").casefold().startswith("storydata_"):
+                    raise AssertionError(
+                        "Parser Lab must not call ObjectReader.read() for a Story TextAsset after its budget is exhausted."
+                    )
+            return original_read(obj, *args, **kwargs)
+
+        with (
+            patch.object(ObjectReader, "peek_name", tracked_peek_name),
+            patch.object(ObjectReader, "read", reject_story_full_read),
+            patch("src.parser_lab.MAX_PARSER_LAB_STORY_PAYLOAD_BYTES", 1),
+        ):
+            report = run_parser_lab(
+                sample_path,
+                expected_size=sample["size"],
+                expected_md5=sample["md5"],
+                max_objects=100_000,
+                max_text_samples=1,
+            )
+
+        self.assertTrue(peeked_story_names, "The real UnityPy TextAsset name-only path was not exercised.")
+        self.assertTrue(report.story_payload_limit_exceeded)
+        self.assertGreater(report.story_text_asset_count, 0)
+        self.assertTrue(
+            all(item["parser_status"] == "skipped_limit" for item in report.story_text_assets)
+        )
+        self.assertEqual(report.story_command_count, 0)
+        payload_stage = next(item for item in report.stages if item.name == "object_payload_read")
+        story_stage = next(item for item in report.stages if item.name == "story_command_decode")
+        self.assertEqual(payload_stage.status, "partial")
+        self.assertEqual(story_stage.status, "partial")
+        self.assertEqual(_sha256_file(sample_path), before_sha256, "Raw Story sample was modified.")
 
 if __name__ == "__main__":
     unittest.main()
