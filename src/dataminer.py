@@ -1899,17 +1899,34 @@ class Dataminer:
                         content_md5=str(record.get("content_md5", "") or ""),
                     ))
                 elif kind == "cdb":
-                    cdb_files.append(
-                        CdbFile(
-                            raw_path,
-                            hash_,
-                            size,
-                            base_dir=base_dir,
-                            content_md5=str(record.get("content_md5", "") or ""),
-                            manifest_name=str(record.get("manifest_name", "") or ""),
-                            truth_version=int(record.get("truth_version") or self.version),
+                    try:
+                        raw_size = record.get("size", 0)
+                        if isinstance(raw_size, bool):
+                            raise ValueError(
+                                "CDB manifest entries must declare a positive exact size."
+                            )
+                        raw_truth_version = record.get("truth_version")
+                        if isinstance(raw_truth_version, bool):
+                            raise ValueError("CDB truth_version must be an integer.")
+                        cdb_files.append(
+                            CdbFile(
+                                raw_path,
+                                hash_,
+                                size,
+                                base_dir=base_dir,
+                                content_md5=str(record.get("content_md5", "") or ""),
+                                manifest_name=str(record.get("manifest_name", "") or ""),
+                                truth_version=int(raw_truth_version or self.version),
+                            )
                         )
-                    )
+                    except (ValueError, KeyError, TypeError, OverflowError) as exc:
+                        _emit_log(
+                            callbacks,
+                            "warn",
+                            "[RETRY] Skipping unretryable CDB record "
+                            f"{record.get('name') or raw_path}: {exc}",
+                        )
+                        continue
                 elif kind == "sound":
                     sounds.append(SoundFile(raw_path, hash_, size, base_dir=base_dir))
                 elif kind == "movie":
