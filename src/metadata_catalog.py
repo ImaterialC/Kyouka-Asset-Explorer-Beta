@@ -9,6 +9,7 @@ from typing import Any, ClassVar, Iterable, Mapping, Sequence
 
 from .alias_catalog import (
     MAX_ALIAS_EXPANSIONS,
+    MAX_RESOLVED_UNIT_IDS,
     AliasCatalog,
     AliasResolution,
 )
@@ -411,6 +412,19 @@ def _as_text(value: Any) -> str:
 
 def _present_any(columns: set[str], choices: Iterable[str]) -> bool:
     return any(choice in columns for choice in choices)
+
+
+def _parse_ascii_int(value: str) -> int | None:
+    """Parse strict ASCII digit strings into SQLite-safe integers."""
+    if not value or not value.isascii() or not value.isdigit():
+        return None
+    try:
+        parsed = int(value)
+    except (ValueError, OverflowError):
+        return None
+    if parsed > 9_223_372_036_854_775_807:
+        return None
+    return parsed
 
 
 def validate_metadata_connection(
@@ -850,7 +864,7 @@ class MetadataCatalog:
             ordered = list(candidates)
         # For seven-digit story IDs, search only the documented source table(s)
         # first. Prefix 5 intentionally checks both legacy and seven-year tables.
-        if category == "Story metadata" and query.isdigit() and len(query) == 7:
+        if category == "Story metadata" and query.isascii() and query.isdigit() and len(query) == 7:
             preferred = STORY_TABLES_BY_PREFIX.get(query[0], ())
             ordered = list(preferred) + [
                 name for name in ordered if name not in preferred
@@ -1223,7 +1237,8 @@ class MetadataCatalog:
         clauses: list[str] = []
         parameters: list[Any] = []
 
-        if term.isdigit():
+        parsed_id = _parse_ascii_int(term)
+        if parsed_id is not None:
             available_columns = (
                 {item["name"] for item in schema}
                 if category == "All Japanese text"
@@ -1232,7 +1247,7 @@ class MetadataCatalog:
             for column in _ID_COLUMNS:
                 if column in available_columns:
                     clauses.append(f"{_quote_identifier(column)} = ?")
-                    parameters.append(int(term))
+                    parameters.append(parsed_id)
 
         pattern = self._escape_like_pattern(term)
         like_parts = [
@@ -1400,10 +1415,14 @@ class MetadataCatalog:
         if category == "Specific Unit (ID)":
             if unit_id is None:
                 raise ValueError("Choose a Unit from the active Master DB first.")
+            try:
+                parsed_unit_id = int(unit_id)
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise ValueError("Select a valid Unit ID from the active Master DB.") from exc
             self.last_alias_resolution = None
             return MetadataSearchResults(
                 self._search_unit_records(
-                    int(unit_id),
+                    parsed_unit_id,
                     needle,
                     skill_level=skill_level,
                     limit=active_limit,
@@ -1411,15 +1430,73 @@ class MetadataCatalog:
                 alias_resolution=None,
             )
         if category == "Unit skills":
-            self.last_alias_resolution = None
-            return MetadataSearchResults(
-                self._search_unit_skills(
-                    needle,
-                    skill_level=skill_level,
-                    limit=active_limit,
-                ),
-                alias_resolution=None,
+            alias_resolution = self.get_alias_catalog().resolve(needle) if needle else None
+            self.last_alias_resolution = alias_resolution
+            results = self._search_unit_skills(
+                needle,
+                skill_level=skill_level,
+                limit=active_limit,
             )
+            if (
+                alias_resolution is not None
+                and alias_resolution.has_expansion
+                and len(results) < active_limit
+            ):
+                seen_identities = {
+                    self._result_identity(item.table_name, item.key, item.values)
+                    for item in results
+                }
+                alias_note = alias_resolution.summary_note or alias_resolution.original_query
+
+                def _append_skill_alias_hits(items: Iterable[MetadataSearchResult]) -> None:
+                    for item in items:
+                        if len(results) >= active_limit:
+                            break
+                        ident = self._result_identity(item.table_name, item.key, item.values)
+                        if ident in seen_identities:
+                            continue
+                        seen_identities.add(ident)
+                        results.append(
+                            MetadataSearchResult(
+                                table_name=item.table_name,
+                                key=item.key,
+                                title=item.title,
+                                preview=item.preview,
+                                values=item.values,
+                                derived={
+                                    **item.derived,
+                                    "Matched via alias": alias_note,
+                                },
+                            )
+                        )
+
+                if alias_resolution.resolved_unit_ids:
+                    remaining = active_limit - len(results)
+                    unit_skill_hits = self._search_unit_skills(
+                        "",
+                        skill_level=skill_level,
+                        limit=remaining,
+                        unit_ids=alias_resolution.resolved_unit_ids,
+                    )
+                    _append_skill_alias_hits(unit_skill_hits)
+
+                text_expansions = [
+                    term
+                    for term in alias_resolution.expanded_terms[:MAX_ALIAS_EXPANSIONS]
+                    if term and term.casefold() != needle.casefold()
+                ]
+                for term in text_expansions[:MAX_ALIAS_EXPANSIONS]:
+                    if len(results) >= active_limit:
+                        break
+                    remaining = active_limit - len(results)
+                    exp_hits = self._search_unit_skills(
+                        term,
+                        skill_level=skill_level,
+                        limit=remaining,
+                    )
+                    _append_skill_alias_hits(exp_hits)
+
+            return MetadataSearchResults(results, alias_resolution=alias_resolution)
 
         alias_resolution = self.get_alias_catalog().resolve(needle) if needle else None
         self.last_alias_resolution = alias_resolution
@@ -1657,7 +1734,12 @@ class MetadataCatalog:
         }
 
     def _search_unit_skills(
-        self, query: str, *, skill_level: int, limit: int
+        self,
+        query: str,
+        *,
+        skill_level: int,
+        limit: int,
+        unit_ids: Sequence[int] = (),
     ) -> list[MetadataSearchResult]:
         """Resolve Unit -> skill slot -> skill_data -> skill_action relationships."""
         try:
@@ -1697,109 +1779,134 @@ class MetadataCatalog:
                 for row in rows
             ]
 
-        escaped = query.replace("!", "!!").replace("%", "!%").replace("_", "!_")
-        pattern = f"%{escaped}%"
+        bounded_unit_ids = tuple(
+            uid for uid in (int(x) for x in unit_ids) if uid > 0
+        )[:MAX_RESOLVED_UNIT_IDS]
 
-        unit_id_clause = "unit_id = ?" if query.isdigit() else ""
-        unit_parameters: tuple[Any, ...] = (int(query),) if query.isdigit() else ()
-        unit_text_columns = [
-            name for name in ("unit_name", "unit_name_jp", "kana", "comment")
-            if name in {item["name"] for item in self._columns("unit_data", tables)}
-        ]
-        unit_text_clause = " OR ".join(
-            f"CAST({_quote_identifier(name)} AS TEXT) LIKE ? ESCAPE '!'"
-            for name in unit_text_columns
-        )
-        unit_parts = [part for part in (unit_id_clause, f"({unit_text_clause})" if unit_text_clause else "") if part]
-        unit_rows = fetch_rows(
-            "unit_data",
-            " OR ".join(unit_parts),
-            unit_parameters + tuple(pattern for _ in unit_text_columns),
-            row_limit=100,
-        )
-        direct_unit_ids = {
-            int(row["unit_id"]) for row in unit_rows if row.get("unit_id") is not None
-        }
+        if bounded_unit_ids:
+            placeholders = ", ".join("?" for _ in bounded_unit_ids)
+            unit_rows = fetch_rows(
+                "unit_data",
+                f'"unit_id" IN ({placeholders})',
+                bounded_unit_ids,
+                row_limit=100,
+            )
+            direct_unit_ids = set(bounded_unit_ids)
+            matching_skill_rows: list[dict[str, Any]] = []
+            matched_skill_ids: set[int] = set()
+            unit_skill_rows = fetch_rows(
+                "unit_skill_data",
+                f'"unit_id" IN ({placeholders})',
+                bounded_unit_ids,
+                row_limit=10000,
+            )
+        else:
+            escaped = query.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+            pattern = f"%{escaped}%"
 
-        skill_schema = self._columns("skill_data", tables)
-        skill_columns = {item["name"] for item in skill_schema}
-        skill_parts: list[str] = []
-        skill_parameters: list[Any] = []
-        if query.isdigit() and "skill_id" in skill_columns:
-            skill_parts.append('"skill_id" = ?')
-            skill_parameters.append(int(query))
-        for name in ("name", "name_jp", "description", "description_jp"):
-            if name in skill_columns:
-                skill_parts.append(
-                    f"CAST({_quote_identifier(name)} AS TEXT) LIKE ? ESCAPE '!'"
-                )
-                skill_parameters.append(pattern)
-        matching_skill_rows = fetch_rows(
-            "skill_data",
-            " OR ".join(skill_parts),
-            tuple(skill_parameters),
-            row_limit=200,
-        )
-        matched_skill_ids = {
-            int(row["skill_id"])
-            for row in matching_skill_rows
-            if row.get("skill_id") is not None
-        }
+            parsed_query_id = _parse_ascii_int(query)
+            unit_id_clause = "unit_id = ?" if parsed_query_id is not None else ""
+            unit_parameters: tuple[Any, ...] = (
+                (parsed_query_id,) if parsed_query_id is not None else ()
+            )
+            unit_text_columns = [
+                name for name in ("unit_name", "unit_name_jp", "kana", "comment")
+                if name in {item["name"] for item in self._columns("unit_data", tables)}
+            ]
+            unit_text_clause = " OR ".join(
+                f"CAST({_quote_identifier(name)} AS TEXT) LIKE ? ESCAPE '!'"
+                for name in unit_text_columns
+            )
+            unit_parts = [part for part in (unit_id_clause, f"({unit_text_clause})" if unit_text_clause else "") if part]
+            unit_rows = fetch_rows(
+                "unit_data",
+                " OR ".join(unit_parts),
+                unit_parameters + tuple(pattern for _ in unit_text_columns),
+                row_limit=100,
+            )
+            direct_unit_ids = {
+                int(row["unit_id"]) for row in unit_rows if row.get("unit_id") is not None
+            }
 
-        action_rows: list[dict[str, Any]] = []
-        action_schema = self._columns("skill_action", tables)
-        action_columns = {item["name"] for item in action_schema}
-        action_parts: list[str] = []
-        action_parameters: list[Any] = []
-        if query.isdigit() and "action_id" in action_columns:
-            action_parts.append('"action_id" = ?')
-            action_parameters.append(int(query))
-        for name in ("description", "level_up_disp"):
-            if name in action_columns:
-                action_parts.append(
-                    f"CAST({_quote_identifier(name)} AS TEXT) LIKE ? ESCAPE '!'"
-                )
-                action_parameters.append(pattern)
-        if action_parts:
-            action_rows = fetch_rows(
-                "skill_action",
-                " OR ".join(action_parts),
-                tuple(action_parameters),
+            skill_schema = self._columns("skill_data", tables)
+            skill_columns = {item["name"] for item in skill_schema}
+            skill_parts: list[str] = []
+            skill_parameters: list[Any] = []
+            if parsed_query_id is not None and "skill_id" in skill_columns:
+                skill_parts.append('"skill_id" = ?')
+                skill_parameters.append(parsed_query_id)
+            for name in ("name", "name_jp", "description", "description_jp"):
+                if name in skill_columns:
+                    skill_parts.append(
+                        f"CAST({_quote_identifier(name)} AS TEXT) LIKE ? ESCAPE '!'"
+                    )
+                    skill_parameters.append(pattern)
+            matching_skill_rows = fetch_rows(
+                "skill_data",
+                " OR ".join(skill_parts),
+                tuple(skill_parameters),
                 row_limit=200,
             )
-        matched_action_ids = {
-            int(row["action_id"])
-            for row in action_rows
-            if row.get("action_id") is not None
-        }
+            matched_skill_ids = {
+                int(row["skill_id"])
+                for row in matching_skill_rows
+                if row.get("skill_id") is not None
+            }
 
-        # Reverse-resolve action_id references to their owning skill_data rows.
-        if matched_action_ids:
-            action_reference_columns = [
-                item["name"]
-                for item in skill_schema
-                if re.fullmatch(r"(?:depend_)?action_\d+", item["name"])
-            ]
-            placeholders = ", ".join("?" for _ in matched_action_ids)
-            ref_parts = [
-                f"{_quote_identifier(name)} IN ({placeholders})"
-                for name in action_reference_columns
-            ]
-            if ref_parts:
-                reference_rows = fetch_rows(
-                    "skill_data",
-                    " OR ".join(ref_parts),
-                    tuple(sorted(matched_action_ids)) * len(action_reference_columns),
-                    row_limit=500,
+            action_rows: list[dict[str, Any]] = []
+            action_schema = self._columns("skill_action", tables)
+            action_columns = {item["name"] for item in action_schema}
+            action_parts: list[str] = []
+            action_parameters: list[Any] = []
+            if parsed_query_id is not None and "action_id" in action_columns:
+                action_parts.append('"action_id" = ?')
+                action_parameters.append(parsed_query_id)
+            for name in ("description", "level_up_disp"):
+                if name in action_columns:
+                    action_parts.append(
+                        f"CAST({_quote_identifier(name)} AS TEXT) LIKE ? ESCAPE '!'"
+                    )
+                    action_parameters.append(pattern)
+            if action_parts:
+                action_rows = fetch_rows(
+                    "skill_action",
+                    " OR ".join(action_parts),
+                    tuple(action_parameters),
+                    row_limit=200,
                 )
-                matching_skill_rows.extend(reference_rows)
-                matched_skill_ids.update(
-                    int(row["skill_id"])
-                    for row in reference_rows
-                    if row.get("skill_id") is not None
-                )
+            matched_action_ids = {
+                int(row["action_id"])
+                for row in action_rows
+                if row.get("action_id") is not None
+            }
 
-        unit_skill_rows = fetch_rows("unit_skill_data", "", row_limit=10000)
+            # Reverse-resolve action_id references to their owning skill_data rows.
+            if matched_action_ids:
+                action_reference_columns = [
+                    item["name"]
+                    for item in skill_schema
+                    if re.fullmatch(r"(?:depend_)?action_\d+", item["name"])
+                ]
+                placeholders = ", ".join("?" for _ in matched_action_ids)
+                ref_parts = [
+                    f"{_quote_identifier(name)} IN ({placeholders})"
+                    for name in action_reference_columns
+                ]
+                if ref_parts:
+                    reference_rows = fetch_rows(
+                        "skill_data",
+                        " OR ".join(ref_parts),
+                        tuple(sorted(matched_action_ids)) * len(action_reference_columns),
+                        row_limit=500,
+                    )
+                    matching_skill_rows.extend(reference_rows)
+                    matched_skill_ids.update(
+                        int(row["skill_id"])
+                        for row in reference_rows
+                        if row.get("skill_id") is not None
+                    )
+
+            unit_skill_rows = fetch_rows("unit_skill_data", "", row_limit=10000)
         matched_slots: list[tuple[dict[str, Any], str, int]] = []
         for mapping in unit_skill_rows:
             unit_id = mapping.get("unit_id")
@@ -2063,7 +2170,7 @@ class MetadataCatalog:
     @staticmethod
     def story_id_type(story_id: str | int) -> str:
         value = str(story_id).strip()
-        if not value or not value.isdigit():
+        if not value or not value.isascii() or not value.isdigit():
             return "Unknown / not a numeric Story ID"
         return STORY_ID_TYPES.get(value[0], "Unknown Story ID prefix")
 
@@ -2230,7 +2337,7 @@ class MetadataCatalog:
             return {}
 
         story_id = _as_text(values.get("story_id")).strip()
-        if not story_id.isdigit():
+        if not story_id.isascii() or not story_id.isdigit():
             return {}
 
         annotations: dict[str, Any] = {

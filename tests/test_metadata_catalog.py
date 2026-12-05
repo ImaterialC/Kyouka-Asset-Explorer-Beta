@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sqlite3
 import tempfile
 import unittest
@@ -1053,11 +1054,21 @@ class MetadataCatalogTests(unittest.TestCase):
                 self.assertIn("Matched via alias", karyl_results[alias_idx].derived)
 
                 # Zero-hit search still preserves structured alias_resolution
-                zero_results = catalog.search("ny peco", category="Caravan / event navigation comments")
+                zero_results = catalog.search("s.kyouka", category="Caravan / event navigation comments")
                 self.assertEqual(len(zero_results), 0)
                 self.assertIsNotNone(zero_results.alias_resolution)
-                self.assertIn("ペコリーヌ（ニューイヤー）", zero_results.alias_resolution.expanded_terms)
+                self.assertIn("キョウカ（サマー）", zero_results.alias_resolution.expanded_terms)
                 self.assertEqual(catalog.last_alias_resolution, zero_results.alias_resolution)
+
+                # Nonexistent variant on a loaded DB must not synthesize JP strings (N-01)
+                missing_variant = catalog.search("ny peco", category="Caravan / event navigation comments")
+                self.assertEqual(len(missing_variant), 0)
+                self.assertIsNotNone(missing_variant.alias_resolution)
+                self.assertFalse(missing_variant.alias_resolution.has_expansion)
+                self.assertEqual(
+                    missing_variant.alias_resolution.blocked_reason,
+                    "no_matching_variant_in_db",
+                )
 
     def test_alias_search_enforces_probe_budget_short_token_guard_and_like_escaping(self) -> None:
         from src.alias_catalog import AliasCatalog
@@ -1111,6 +1122,113 @@ class MetadataCatalogTests(unittest.TestCase):
                     catalog.search("karyl", category="Comments & dialogues")
                 # Literal pass runs once per table (~24), alias expansion adds <= MAX_ALIAS_TABLE_PROBES
                 self.assertLessEqual(select_calls, 25 + MAX_ALIAS_TABLE_PROBES)
+
+    def test_unit_skills_alias_resolution_and_security_hardening(self) -> None:
+        from src.alias_catalog import SCHEMA_VERSION, AliasCatalog
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "master.db"
+            create_metadata_db(path)
+            with _sqlite_connection(path) as conn:
+                conn.execute("ALTER TABLE unit_data ADD COLUMN kana TEXT")
+                conn.execute(
+                    "INSERT INTO unit_data (unit_id, unit_name, unit_name_jp, comment, kana) "
+                    "VALUES (122701, 'Kyouka (Summer)', 'キョウカ（サマー）', '水着キョウカ', 'きょうか')"
+                )
+                conn.execute(
+                    "INSERT INTO unit_data (unit_id, unit_name, unit_name_jp, comment, kana) "
+                    "VALUES (106001, 'Kyaru', 'キャル', 'ネコ系魔法少女', 'きゃる')"
+                )
+                conn.execute(
+                    "INSERT INTO skill_data "
+                    "(skill_id, name, description, name_jp, description_jp, action_1, skill_cast_time) "
+                    "VALUES (1227001, 'Summer Ice Lance', 'Summer Kyouka magic burst.', "
+                    "'サマーアイスランス', '敵単体に魔法中ダメージ', 100100101, 0.5)"
+                )
+                conn.execute(
+                    "INSERT INTO skill_data "
+                    "(skill_id, name, description, name_jp, description_jp, action_1, skill_cast_time) "
+                    "VALUES (1060001, 'Grim Burst', 'Dark magic attack.', "
+                    "'グリムバースト', '敵単体に魔法特大ダメージ', 100100101, 0.5)"
+                )
+                conn.execute(
+                    "INSERT INTO skill_data "
+                    "(skill_id, name, description, name_jp, description_jp, action_1, skill_cast_time) "
+                    "VALUES (9999001, 'Karyl Tribute', 'Literal karyl skill mention.', "
+                    "'キャルトリビュート', 'テスト用スキル', 100100101, 0.5)"
+                )
+                conn.execute(
+                    "INSERT INTO unit_skill_data (unit_id, union_burst) VALUES (122701, 1227001)"
+                )
+                conn.execute(
+                    "INSERT INTO unit_skill_data (unit_id, union_burst) VALUES (106001, 1060001)"
+                )
+
+            user_path = Path(temp_dir) / "user_aliases.json"
+            user_path.write_text(
+                json.dumps(
+                    {
+                        "schema_version": SCHEMA_VERSION,
+                        "characters": {},
+                        "variants": {},
+                        "features": {
+                            "evil_table": {
+                                "aliases": ["evilfeat"],
+                                "terms": ["evil_term"],
+                                "tables": ["nonexistent_evil_table; DROP TABLE unit_data;--"],
+                                "categories": [],
+                                "cdn_prefixes": [],
+                                "glossary_codes": [],
+                            }
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            with _database_context(path) as db:
+                alias_catalog = AliasCatalog.from_mdb(db, user_path=user_path)
+                catalog = MetadataCatalog(db, alias_catalog=alias_catalog)
+
+                # S-04: Unit skills search resolves composite alias without literal recheck dropping hits
+                skill_res = catalog.search("s.kyouka", category="Unit skills")
+                self.assertTrue(skill_res)
+                self.assertIsNotNone(skill_res.alias_resolution)
+                self.assertEqual(skill_res.alias_resolution.resolved_unit_ids, (122701,))
+                self.assertTrue(
+                    any(
+                        item.derived.get("Unit ID") == 122701
+                        and item.derived.get("Base skill ID") == 1227001
+                        for item in skill_res
+                    )
+                )
+                self.assertIn("Matched via alias", skill_res[0].derived)
+
+                # Literal skill hit ranks strictly before alias-expanded unit skills
+                karyl_skills = catalog.search("karyl", category="Unit skills")
+                skill_ids = [item.derived.get("Base skill ID") for item in karyl_skills]
+                self.assertIn(9999001, skill_ids)
+                self.assertIn(1060001, skill_ids)
+                lit_idx = skill_ids.index(9999001)
+                alias_idx = skill_ids.index(1060001)
+                self.assertLess(lit_idx, alias_idx)
+                self.assertNotIn("Matched via alias", karyl_skills[lit_idx].derived)
+                self.assertIn("Matched via alias", karyl_skills[alias_idx].derived)
+
+                # S-06: Unicode superscript / circled digits never raise ValueError
+                for unicode_digit in ("²", "①"):
+                    for cat in ("All metadata categories", "Unit skills", "Story metadata"):
+                        res = catalog.search(unicode_digit, category=cat)
+                        self.assertIsInstance(res, list)
+                self.assertIsInstance(
+                    catalog.search("²", category="Specific Unit (ID)", unit_id=122701),
+                    list,
+                )
+
+                # S-08: Unknown/malicious table name in user_aliases.json cannot crash search()
+                evil_res = catalog.search("evilfeat", category="All metadata categories")
+                self.assertIsInstance(evil_res, list)
+                self.assertTrue(catalog.list_units())
 
 
 class _database_context:

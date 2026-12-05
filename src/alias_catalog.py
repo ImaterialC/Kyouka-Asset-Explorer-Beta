@@ -50,7 +50,7 @@ MAX_USER_TARGETS = 500
 MAX_ALIASES_PER_TARGET = 50
 MAX_ALIAS_LENGTH = 80
 MAX_QUERY_LENGTH = 256
-MAX_USER_ALIAS_FILE_BYTES = 1024 * 1024  # 1 MiB
+MAX_USER_ALIAS_FILE_BYTES = 256 * 1024  # 256 KiB
 MIN_ASCII_ALIAS_LENGTH = 3
 MAX_SQLITE_PROGRESS_TICKS = 500_000
 
@@ -69,7 +69,44 @@ _JAPANESE_CHAR_RE = re.compile(
     r"[\u3040-\u309f\u30a0-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uff66-\uff9f]"
 )
 _TRAILING_VARIANT_RE = re.compile(r"[（(]([^（）()]+)[）)]\s*$")
-_TOKEN_SPLIT_RE = re.compile(r"[\s._\-/:()（）\[\]{}]+")
+_TOKEN_SPLIT_RE = re.compile(r"[\s._\-:()（）\[\]{}]+")
+
+_MACRON_TRANSLATION = str.maketrans({
+    "ā": "a",
+    "ī": "i",
+    "ū": "u",
+    "ē": "e",
+    "ō": "o",
+})
+
+_ROMAJI_KUNREI_REPLACEMENTS: tuple[tuple[str, str], ...] = (
+    ("cch", "tch"),
+    ("dzu", "zu"),
+    ("zya", "ja"),
+    ("zyu", "ju"),
+    ("zyo", "jo"),
+    ("jya", "ja"),
+    ("jyu", "ju"),
+    ("jyo", "jo"),
+    ("sya", "sha"),
+    ("syu", "shu"),
+    ("syo", "sho"),
+    ("tya", "cha"),
+    ("tyu", "chu"),
+    ("tyo", "cho"),
+    ("si", "shi"),
+    ("ti", "chi"),
+    ("tu", "tsu"),
+    ("hu", "fu"),
+    ("zi", "ji"),
+    ("di", "ji"),
+    ("du", "zu"),
+    ("mb", "nb"),
+    ("mp", "np"),
+    ("mm", "nm"),
+    ("ou", "o"),
+    ("ei", "e"),
+)
 
 # Hiragana digraphs (two-character sequences) mapped to Hepburn Romaji.
 _DIGRAPH_MAP: dict[str, str] = {
@@ -134,6 +171,8 @@ _BUILTIN_FALLBACK_CATALOG: dict[str, Any] = {
         "ユイ": ["yui"],
         "クリスティーナ": ["christina", "chris"],
         "ネネカ": ["neneka"],
+        "アメス": ["ames", "amisu", "ameth", "fio"],
+        "アン": ["an", "anne"],
     },
     "variants": {
         "サマー": ["summer", "swimsuit", "s.", "s"],
@@ -363,21 +402,17 @@ def kana_to_romaji(text: str) -> str:
 
 
 def _fold_romaji_variants(romaji: str) -> str:
-    """Canonicalize Kunrei/Hepburn and long-vowel variants for fuzzy Romaji lookup."""
-    folded = romaji.lower()
-    # Strip punctuation/spaces/parentheses while preserving ASCII letters/digits.
+    """Canonicalize macrons, Kunrei/Hepburn, syllabic n, and long-vowel variants."""
+    folded = unicodedata.normalize("NFKC", str(romaji or "")).lower()
+    # Fold macrons before stripping non-ASCII characters (e.g. "kyōka" -> "kyoka").
+    folded = folded.translate(_MACRON_TRANSLATION)
+    # Strip punctuation/spaces/apostrophes/parentheses while preserving ASCII letters/digits.
     folded = re.sub(r"[^a-z0-9]+", "", folded)
     if not folded:
         return ""
-    folded = folded.replace("cch", "tch")
-    folded = folded.replace("dzu", "zu")
-    folded = folded.replace("si", "shi")
-    folded = folded.replace("ti", "chi")
-    folded = folded.replace("tu", "tsu")
-    folded = folded.replace("hu", "fu")
-    folded = folded.replace("zi", "ji")
-    # Collapse standard Japanese long vowels (ou/oo -> o, aa/ii/uu/ee/oo -> single).
-    folded = folded.replace("ou", "o")
+    for src_seq, dst_seq in _ROMAJI_KUNREI_REPLACEMENTS:
+        folded = folded.replace(src_seq, dst_seq)
+    # Collapse standard Japanese long vowels (aa/ii/uu/ee/oo -> single).
     folded = re.sub(r"([aiueo])\1+", r"\1", folded)
     return folded
 
@@ -400,7 +435,11 @@ def _normalize_ascii_phrase(text: str) -> str:
 
 
 def _compact_ascii_key(text: str) -> str:
-    nfkc = unicodedata.normalize("NFKC", str(text or "")).casefold()
+    nfkc = (
+        unicodedata.normalize("NFKC", str(text or ""))
+        .casefold()
+        .translate(_MACRON_TRANSLATION)
+    )
     return re.sub(r"[^a-z0-9*]+", "", nfkc)
 
 
@@ -1061,7 +1100,7 @@ class AliasCatalog:
                 if not kana_src:
                     continue
                 hep = re.sub(r"[^a-z0-9]+", "", kana_to_romaji(kana_src))
-                if len(hep) >= MIN_ASCII_ALIAS_LENGTH:
+                if len(hep) >= 2:
                     bucket = self._hepburn_to_units.setdefault(hep, [])
                     if rec not in bucket:
                         bucket.append(rec)
@@ -1074,7 +1113,7 @@ class AliasCatalog:
             # Also index Latin unit_name base (if ASCII-only) for Robo Ninon DBs
             if base_en and not _contains_japanese(base_en):
                 ascii_key = _compact_ascii_key(base_en)
-                if len(ascii_key) >= MIN_ASCII_ALIAS_LENGTH:
+                if len(ascii_key) >= 2:
                     bucket = self._hepburn_to_units.setdefault(ascii_key, [])
                     if rec not in bucket:
                         bucket.append(rec)
@@ -1117,14 +1156,14 @@ class AliasCatalog:
         for target, aliases in user_payload.get("characters", {}).items():
             for alias in aliases:
                 key = _compact_ascii_key(alias)
-                if len(key) >= MIN_ASCII_ALIAS_LENGTH:
+                if len(key) >= 2:
                     user_claimed_char_keys.add(key)
                     self._add_char_mapping(key, target, user_priority=True)
 
         for target, aliases in packaged.get("characters", {}).items():
             for alias in aliases:
                 key = _compact_ascii_key(alias)
-                if len(key) < MIN_ASCII_ALIAS_LENGTH or key in user_claimed_char_keys:
+                if len(key) < 2 or key in user_claimed_char_keys:
                     continue
                 self._add_char_mapping(key, target, user_priority=False)
 
@@ -1220,10 +1259,19 @@ class AliasCatalog:
         """
         self._ensure_units_loaded()
         ascii_key = _compact_ascii_key(base_query)
-        if len(ascii_key) < MIN_ASCII_ALIAS_LENGTH:
+        if len(ascii_key) < 2:
             return [], [], [], False
 
-        rom_key = normalize_romaji(base_query)
+        is_exact_two_char = len(ascii_key) < MIN_ASCII_ALIAS_LENGTH
+        if is_exact_two_char:
+            if (
+                _normalize_ascii_phrase(base_query) != ascii_key
+                or ascii_key in self._variant_phrase_map
+                or ascii_key in self._feature_phrase_map
+            ):
+                return [], [], [], False
+
+        rom_key = "" if is_exact_two_char else normalize_romaji(base_query)
         canonical_names: list[str] = []
         matched_aliases: list[str] = []
         records: list[UnitAliasRecord] = []
@@ -1237,7 +1285,7 @@ class AliasCatalog:
 
         # Layer 2 exact alias hit first (handles non-phonetic names like "karyl", "peco", "christina")
         layer2_hits = self._char_exact_map.get(ascii_key)
-        if not layer2_hits and rom_key:
+        if not is_exact_two_char and not layer2_hits and rom_key:
             layer2_hits = self._char_romaji_map.get(rom_key)
         if layer2_hits:
             matched_aliases.append(base_query.strip())
@@ -1249,7 +1297,7 @@ class AliasCatalog:
 
         # Layer 1 dynamic kana/Romaji match: prefer exact Hepburn before folded Romaji.
         hep_hits = self._hepburn_to_units.get(ascii_key, [])
-        folded_hits = self._romaji_to_units.get(rom_key, []) if rom_key else []
+        folded_hits = self._romaji_to_units.get(rom_key, []) if (not is_exact_two_char and rom_key) else []
         if hep_hits:
             matched_aliases.append(base_query.strip())
             for rec in hep_hits:
@@ -1295,7 +1343,7 @@ class AliasCatalog:
             prefix_phrase = " ".join(raw_tokens[:span_len])
             if prefix_phrase in self._variant_phrase_map:
                 base_part = " ".join(raw_tokens[span_len:]).strip()
-                if len(_compact_ascii_key(base_part)) >= MIN_ASCII_ALIAS_LENGTH:
+                if len(_compact_ascii_key(base_part)) >= 2:
                     splits.append(
                         (prefix_phrase, base_part, self._variant_phrase_map[prefix_phrase])
                     )
@@ -1303,7 +1351,7 @@ class AliasCatalog:
             suffix_phrase = " ".join(raw_tokens[n - span_len :])
             if suffix_phrase in self._variant_phrase_map:
                 base_part = " ".join(raw_tokens[: n - span_len]).strip()
-                if len(_compact_ascii_key(base_part)) >= MIN_ASCII_ALIAS_LENGTH:
+                if len(_compact_ascii_key(base_part)) >= 2:
                     splits.append(
                         (suffix_phrase, base_part, self._variant_phrase_map[suffix_phrase])
                     )
@@ -1343,7 +1391,7 @@ class AliasCatalog:
             )
 
         # Numeric IDs and Japanese text queries go directly to literal/ID SQL search.
-        if trimmed.isdigit():
+        if trimmed.isascii() and trimmed.isdigit():
             return AliasResolution(
                 original_query=raw_query,
                 normalized_query=trimmed,
@@ -1390,7 +1438,7 @@ class AliasCatalog:
                 blocked_reason="standalone_variant_requires_base_unit",
                 warnings=self.warnings,
             )
-        if len(compact_ascii) < MIN_ASCII_ALIAS_LENGTH:
+        if len(compact_ascii) < 2:
             return AliasResolution(
                 original_query=raw_query,
                 normalized_query=norm_phrase,
@@ -1399,6 +1447,7 @@ class AliasCatalog:
             )
 
         # Layer 2 + Layer 1: Try composite variant+base split first (longest phrase first).
+        missing_variant_in_db = False
         for variant_token, base_part, (variant_jp, variant_en_aliases) in self._split_composite_query(trimmed):
             base_names, base_records, base_matched, collided = self._resolve_base_unit(base_part)
             if not base_names and not base_records:
@@ -1420,6 +1469,10 @@ class AliasCatalog:
                     ):
                         filtered_records.append(rec)
 
+            if self._units and not filtered_records and not is_rarity_hint:
+                missing_variant_in_db = True
+                continue
+
             expanded_list: list[str] = []
             for rec in filtered_records:
                 for candidate_label in (rec.unit_name_jp, rec.unit_name):
@@ -1431,7 +1484,7 @@ class AliasCatalog:
                     ):
                         expanded_list.append(clean_label)
 
-            if not expanded_list and not is_rarity_hint:
+            if not self._units and not expanded_list and not is_rarity_hint:
                 for base_jp in base_names:
                     composite_jp = f"{base_jp}（{variant_jp}）"
                     if composite_jp not in expanded_list:
@@ -1484,6 +1537,14 @@ class AliasCatalog:
                 ambiguous=ambiguous,
                 warnings=self.warnings,
                 summary_note=summary,
+            )
+
+        if missing_variant_in_db:
+            return AliasResolution(
+                original_query=raw_query,
+                normalized_query=norm_phrase,
+                blocked_reason="no_matching_variant_in_db",
+                warnings=self.warnings,
             )
 
         # Single base-unit lookup across Layer 2 + Layer 1
@@ -1565,6 +1626,14 @@ class AliasCatalog:
                             blocked_reason="short_token_guard",
                             warnings=self.warnings,
                         )
+
+        if len(compact_ascii) < MIN_ASCII_ALIAS_LENGTH:
+            return AliasResolution(
+                original_query=raw_query,
+                normalized_query=norm_phrase,
+                blocked_reason="short_token_guard",
+                warnings=self.warnings,
+            )
 
         return AliasResolution(
             original_query=raw_query,

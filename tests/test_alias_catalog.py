@@ -13,6 +13,7 @@ from contextlib import contextmanager, redirect_stdout
 from pathlib import Path
 
 from src.alias_catalog import (
+    MAX_USER_ALIAS_FILE_BYTES,
     SCHEMA_VERSION,
     AliasCatalog,
     AliasStoreError,
@@ -62,6 +63,32 @@ class RomajiNormalizerTests(unittest.TestCase):
         self.assertEqual(normalize_romaji("ジータ"), normalize_romaji("ziita"))
         self.assertEqual(normalize_romaji("クウカ"), normalize_romaji("kuka"))
         self.assertEqual(normalize_romaji("Ｋｙｏｕｋａ"), "kyoka")
+
+    def test_tempering_macron_kunrei_tsu_n_and_uduki_folding(self) -> None:
+        # Macron folding before stripping non-ASCII chars
+        self.assertEqual(normalize_romaji("kyōka"), "kyoka")
+        self.assertEqual(normalize_romaji("kyāru"), "kyaru")
+        self.assertEqual(normalize_romaji("kōkōrō"), "kokoro")
+
+        # ッ vs ツ distinction
+        self.assertEqual(kana_to_romaji("ハツネ"), "hatsune")
+        self.assertEqual(kana_to_romaji("コッコロ"), "kokkoro")
+
+        # Syllabic ン before b/p/m and apostrophe n'
+        self.assertEqual(normalize_romaji("シンブン"), normalize_romaji("shimbun"))
+        self.assertEqual(normalize_romaji("サンポ"), normalize_romaji("sampo"))
+        self.assertEqual(normalize_romaji("サンマ"), normalize_romaji("samma"))
+        self.assertEqual(normalize_romaji("ジュンイチ"), normalize_romaji("jun'ichi"))
+
+        # ウヅキ (uzuki / uduki) and Kunrei digraphs
+        self.assertEqual(normalize_romaji("ウヅキ"), "uzuki")
+        self.assertEqual(normalize_romaji("uduki"), "uzuki")
+        self.assertEqual(normalize_romaji("zya"), "ja")
+        self.assertEqual(normalize_romaji("jya"), "ja")
+        self.assertEqual(normalize_romaji("sya"), "sha")
+        self.assertEqual(normalize_romaji("tya"), "cha")
+        self.assertEqual(normalize_romaji("di"), "ji")
+        self.assertEqual(normalize_romaji("ei"), "e")
 
 
 class AliasCatalogResolutionTests(unittest.TestCase):
@@ -185,6 +212,95 @@ class AliasCatalogResolutionTests(unittest.TestCase):
             self.assertFalse(long_res.has_expansion)
             self.assertEqual(long_res.blocked_reason, "query_too_long")
 
+    def test_unicode_digits_do_not_raise_value_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            catalog = AliasCatalog(
+                user_path=Path(tmp) / "user_aliases.json",
+                units=self._sample_units(),
+            )
+            for query in ("²", "①", "٢", "௨"):
+                with self.subTest(query=query):
+                    res = catalog.resolve(query)
+                    self.assertFalse(res.has_expansion)
+
+    def test_cdn_paths_and_infix_words_do_not_trigger_variant_splitting(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            catalog = AliasCatalog(
+                user_path=Path(tmp) / "user_aliases.json",
+                units=self._sample_units(),
+            )
+            for query in ("s/se_test", "v/vo_cmn_103601", "nyaru"):
+                with self.subTest(query=query):
+                    res = catalog.resolve(query)
+                    self.assertFalse(res.has_expansion)
+                    self.assertEqual(res.variant_terms, ())
+                    self.assertEqual(res.resolved_unit_ids, ())
+
+            xmas = catalog.resolve("christmas")
+            self.assertFalse(xmas.has_expansion)
+            self.assertEqual(xmas.blocked_reason, "standalone_variant_requires_base_unit")
+            self.assertEqual(xmas.variant_terms, ())
+
+    def test_nonexistent_variant_on_loaded_db_never_synthesizes_jp_string(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            catalog = AliasCatalog(
+                user_path=Path(tmp) / "user_aliases.json",
+                units=self._sample_units(),
+            )
+            res = catalog.resolve("hw.kyouka")
+            self.assertFalse(res.has_expansion)
+            self.assertEqual(res.blocked_reason, "no_matching_variant_in_db")
+            self.assertEqual(res.expanded_terms, ())
+            self.assertEqual(res.resolved_unit_ids, ())
+
+            # Synthetic fallback remains preserved only when no unit DB is loaded at all
+            no_db_catalog = AliasCatalog(
+                user_path=Path(tmp) / "user_aliases.json",
+                units=[],
+            )
+            fallback_res = no_db_catalog.resolve("hw.kyouka")
+            self.assertTrue(fallback_res.has_expansion)
+            self.assertIn("キョウカ（ハロウィン）", fallback_res.expanded_terms)
+
+    def test_macron_ameth_uduki_and_exact_two_char_an_resolution(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            units = [
+                *self._sample_units(),
+                UnitAliasRecord(109201, "Anne", "アン", "あん"),
+                UnitAliasRecord(101801, "Io", "いお", "いお"),
+                UnitAliasRecord(100301, "Rei", "レイ", "れい"),
+                UnitAliasRecord(170101, "Uzuki", "ウヅキ", "うづき"),
+                UnitAliasRecord(190801, "Ameth", "アメス", "あめす"),
+            ]
+            catalog = AliasCatalog(
+                user_path=Path(tmp) / "user_aliases.json",
+                units=units,
+            )
+
+            self.assertIn("キョウカ", catalog.resolve("kyōka").expanded_terms)
+            self.assertIn("キャル", catalog.resolve("kyāru").expanded_terms)
+            self.assertIn("ウヅキ", catalog.resolve("uduki").expanded_terms)
+            self.assertIn("アメス", catalog.resolve("ameth").expanded_terms)
+
+            an_res = catalog.resolve("an")
+            self.assertTrue(an_res.has_expansion)
+            self.assertIn("アン", an_res.expanded_terms)
+            self.assertIn(109201, an_res.resolved_unit_ids)
+
+            # Layer 2 exact 2-char lookup also works without a unit DB
+            no_db_catalog = AliasCatalog(
+                user_path=Path(tmp) / "user_aliases.json",
+                units=[],
+            )
+            self.assertIn("アン", no_db_catalog.resolve("an").expanded_terms)
+
+            # Noise guards stay intact for standalone variants, arbitrary 2-char tokens, and folded 3->2 tokens
+            for blocked in ("ny", "s", "ky", "s.ky", "re", "a.n"):
+                with self.subTest(blocked=blocked):
+                    res = catalog.resolve(blocked)
+                    self.assertFalse(res.has_expansion)
+                    self.assertTrue(res.blocked_reason)
+
 
 class UserAliasPersistenceTests(unittest.TestCase):
     def test_user_override_precedence_and_atomic_save_delete(self) -> None:
@@ -214,6 +330,25 @@ class UserAliasPersistenceTests(unittest.TestCase):
             self.assertTrue(catalog.warnings)
             self.assertEqual(catalog.resolve("karyl").expanded_terms, ("キャル",))
 
+    def test_oversized_user_aliases_over_256kib_is_ignored_with_warning(self) -> None:
+        self.assertEqual(MAX_USER_ALIAS_FILE_BYTES, 256 * 1024)
+        with tempfile.TemporaryDirectory() as tmp:
+            user_path = Path(tmp) / "user_aliases.json"
+            payload = {
+                "schema_version": SCHEMA_VERSION,
+                "characters": {"キャル": ["customcat"]},
+                "variants": {},
+                "features": {},
+            }
+            raw = json.dumps(payload)
+            padding = " " * (MAX_USER_ALIAS_FILE_BYTES - len(raw.encode("utf-8")) + 64)
+            user_path.write_text(raw + padding, encoding="utf-8")
+
+            catalog = AliasCatalog(user_path=user_path, units=[])
+            self.assertTrue(any("oversized" in w.lower() for w in catalog.warnings))
+            self.assertFalse(catalog.resolve("customcat").has_expansion)
+            self.assertEqual(catalog.resolve("karyl").expanded_terms, ("キャル",))
+
             with self.assertRaises(AliasStoreError):
                 save_user_alias_character("キャル", ["kitty"], path=user_path)
             self.assertEqual(user_path.read_bytes(), corrupt_bytes)
@@ -234,6 +369,25 @@ class UserAliasPersistenceTests(unittest.TestCase):
             )
             catalog = AliasCatalog(user_path=user_path, units=[])
             self.assertTrue(catalog.warnings)
+            self.assertEqual(catalog.resolve("karyl").expanded_terms, ("キャル",))
+
+    def test_oversized_user_aliases_over_256kib_is_ignored_with_warning(self) -> None:
+        self.assertEqual(MAX_USER_ALIAS_FILE_BYTES, 256 * 1024)
+        with tempfile.TemporaryDirectory() as tmp:
+            user_path = Path(tmp) / "user_aliases.json"
+            payload = {
+                "schema_version": SCHEMA_VERSION,
+                "characters": {"キャル": ["customcat"]},
+                "variants": {},
+                "features": {},
+            }
+            raw = json.dumps(payload)
+            padding = " " * (MAX_USER_ALIAS_FILE_BYTES - len(raw.encode("utf-8")) + 64)
+            user_path.write_text(raw + padding, encoding="utf-8")
+
+            catalog = AliasCatalog(user_path=user_path, units=[])
+            self.assertTrue(any("oversized" in w.lower() for w in catalog.warnings))
+            self.assertFalse(catalog.resolve("customcat").has_expansion)
             self.assertEqual(catalog.resolve("karyl").expanded_terms, ("キャル",))
 
 
