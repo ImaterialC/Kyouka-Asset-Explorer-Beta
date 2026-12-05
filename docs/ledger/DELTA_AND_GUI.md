@@ -35,6 +35,10 @@ Module: `src/preset_store.py`.
 ## Manifest parsing resilience
 
 - `AssetManifest` reads the top-level `manifest_assetmanifest` index. Each non-empty row must contain at least five comma-separated fields, a non-empty path, and a non-negative integer size. Malformed rows are logged and skipped individually; one malformed row must not abort the entire index. The shared `parse_manifest_row` helper enforces the equivalent row-level size/path contract for AssetBundle, Sound, and Movie manifests.
+## Asset Inventory local-byte validation
+
+- Inventory reuse requires the SHA-256 of the current local AssetBundle bytes, not just CDN identity, expected size, or an optional manifest MD5. Legacy inventory rows without a local digest are not byte-verified and must be re-indexed.
+
 ## Master DB integrity validation
 
 - When the Master DB sidecar contains a SHA-256 digest, update decisions must verify the active database bytes against it. SQLite schema validity and matching file size/version/ETag do not prove that the active file is unchanged.

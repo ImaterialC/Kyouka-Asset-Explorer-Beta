@@ -155,6 +155,50 @@ class AssetInventoryTests(unittest.TestCase):
                 )
             )
 
+    def test_same_size_local_bundle_mutation_invalidates_inventory_and_text_scan(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            local_path = root / "bundle.unity3d"
+            original = b"ORIGINAL-BUNDLE"
+            changed = b"CHANGED--BUNDLE"
+            self.assertEqual(len(original), len(changed))
+            local_path.write_bytes(original)
+            inventory = AssetInventory(root / "inventory.sqlite3")
+            identity = dict(truth_version=99, manifest_name="unit2_assetmanifest",
+                raw_path="a/bundle.unity3d", pool_token="stable-pool-token",
+                expected_size=len(original))
+            inventory.index_bundle(**identity, original_name="bundle.unity3d",
+                local_path=local_path, objects=[UnityObjectRecord(1, "TextAsset", "original_object")])
+            original_sha = hashlib.sha256(original).hexdigest()
+            self.assertTrue(inventory.contains_bundle(**identity, local_sha256=original_sha))
+            self.assertTrue(inventory.has_current_text_scan(**identity, local_sha256=original_sha))
+            local_path.write_bytes(changed)
+            changed_sha = hashlib.sha256(changed).hexdigest()
+            self.assertNotEqual(original_sha, changed_sha)
+            self.assertFalse(inventory.contains_bundle(**identity, local_sha256=changed_sha))
+            self.assertFalse(inventory.has_current_text_scan(**identity, local_sha256=changed_sha))
+            self.assertFalse(inventory.contains_bundle(**identity, local_sha256=""))
+            self.assertFalse(inventory.has_current_text_scan(**identity, local_sha256=""))
+
+    def test_inventory_local_digest_mismatch_invalidates_even_with_manifest_md5(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            local_path = root / "bundle.unity3d"
+            original, changed = b"MANIFEST-ORIGINAL", b"MANIFEST-CHANGED"
+            self.assertEqual(len(original), len(changed))
+            local_path.write_bytes(original)
+            inventory = AssetInventory(root / "inventory.sqlite3")
+            identity = dict(truth_version=100, manifest_name="unit2_assetmanifest",
+                raw_path="a/bundle.unity3d", pool_token="stable-pool-token",
+                manifest_content_md5=hashlib.md5(original).hexdigest(),
+                expected_size=len(original))
+            inventory.index_bundle(**identity, original_name="bundle.unity3d",
+                local_path=local_path, objects=[UnityObjectRecord(1, "TextAsset", "original_object")])
+            local_path.write_bytes(changed)
+            changed_sha = hashlib.sha256(changed).hexdigest()
+            self.assertFalse(inventory.contains_bundle(**identity, local_sha256=changed_sha))
+            self.assertFalse(inventory.has_current_text_scan(**identity, local_sha256=changed_sha))
+
     def test_manifest_digest_requires_local_file_bytes(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
