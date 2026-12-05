@@ -184,7 +184,7 @@ class AssetInventoryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             local_path = root / "bundle.unity3d"
-            original, changed = b"MANIFEST-ORIGINAL", b"MANIFEST-CHANGED"
+            original, changed = b"MANIFEST-ORIGINAL", b"MANIFEST-CHANGE!"
             self.assertEqual(len(original), len(changed))
             local_path.write_bytes(original)
             inventory = AssetInventory(root / "inventory.sqlite3")
