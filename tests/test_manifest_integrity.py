@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 
 from src.config import DownloadMode, ManifestType, RuntimeSettings
 from src.downloader import RobustDownloader
+from src.manifests.asset_manifest import AssetManifest
 from src.manifests.manifest import Manifest
 
 
@@ -299,6 +300,27 @@ class MalformedManifestRowTests(unittest.TestCase):
             self.assertEqual(sounds[0].size, 456)
             self.assertEqual([item.name for item in movies], ["good.usm"])
             self.assertEqual(movies[0].size, 789)
+
+
+    def test_asset_manifest_skips_malformed_index_rows_and_keeps_valid_rows(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            manifest = AssetManifest(10071800, base_dir=Path(temp_dir))
+            self._write_rows(
+                manifest,
+                [
+                    "assetmanifest,bad-hash,pool,0,not-a-number",
+                    "assetmanifest,negative-hash,pool,0,-5",
+                    ",empty-path,pool,0,10",
+                    "too,few,columns",
+                    "assetmanifest,good-hash,pool,0,123",
+                ],
+            )
+            with patch.object(manifest, "download"):
+                entries = manifest._read()
+
+            self.assertEqual(len(entries), 1)
+            self.assertEqual(entries[0].name, "assetmanifest")
+            self.assertEqual(entries[0].size, 123)
 
 
 class ManifestContentMd5Tests(unittest.TestCase):
