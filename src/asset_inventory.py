@@ -524,13 +524,15 @@ class AssetInventory:
         objects: Iterable[UnityObjectRecord | dict[str, object]],
         manifest_content_md5: str = "",
         content_hash: str | None = None,
+        expected_local_sha256: str | None = None,
     ) -> int:
         """Atomically index a bundle with separate CDN and local-file provenance.
 
         pool_token is the CDN URL token (formerly accepted as content_hash).
         manifest_content_md5 is manifest field 2. Actual local size, MD5, and
-        SHA-256 are measured from the exact file being indexed. The deprecated
-        content_hash keyword remains as a compatibility alias.
+        SHA-256 are measured from the exact file being indexed. When supplied,
+        expected_local_sha256 binds those bytes to the completed inspection.
+        The deprecated content_hash keyword remains as a compatibility alias.
         """
         normalized_raw_path = str(raw_path or "").replace("\\", "/").strip()
         if not normalized_raw_path:
@@ -550,6 +552,16 @@ class AssetInventory:
             expected_size=size,
             manifest_content_md5=normalized_md5,
         )
+        if expected_local_sha256 is not None:
+            expected_sha256 = str(expected_local_sha256).strip().casefold()
+            if re.fullmatch(r"[0-9a-f]{64}", expected_sha256) is None:
+                raise ValueError(
+                    "Expected local SHA-256 must be exactly 64 hexadecimal characters."
+                )
+            if local_sha256 != expected_sha256:
+                raise RuntimeError(
+                    "Local bundle changed after inspection and before inventory commit."
+                )
         timestamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
         records = list(objects)
         rows = [self._record_values(record) for record in records]

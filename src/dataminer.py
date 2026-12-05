@@ -1574,6 +1574,7 @@ class Dataminer:
                                                 expected_size=bundle.size,
                                                 local_path=bundle.path,
                                                 objects=object_records,
+                                                expected_local_sha256=verified_integrity[2],
                                             )
                                             preview.asset_inventory_indexed_bundles += 1
                                             preview.asset_inventory_indexed_objects += object_count
@@ -2427,6 +2428,7 @@ class Dataminer:
             return
 
         scan_targets: list[AssetBundle] = []
+        scan_integrity_by_identity: dict[str, tuple[int, str, str]] = {}
         for bundle in bundles:
             local_integrity = None
             if bundle.path.is_file():
@@ -2439,6 +2441,13 @@ class Dataminer:
                 except (OSError, RuntimeError, ValueError):
                     local_integrity = None
             local_sha256 = local_integrity[2] if local_integrity is not None else ""
+            identity = _bundle_identity(bundle)
+            if (
+                local_integrity is not None
+                and local_integrity[0] > 0
+                and local_integrity[2]
+            ):
+                scan_integrity_by_identity[identity] = local_integrity
             try:
                 already_indexed = inventory.contains_bundle(
                     truth_version=bundle.truth_version or getattr(self, "_version", 0),
@@ -2481,16 +2490,13 @@ class Dataminer:
             if already_indexed and text_scan_current:
                 continue
 
-            local_is_current = _bundle_identity(bundle) in newly_downloaded_bundles
-            if not local_is_current and bundle.path.is_file():
-                try:
-                    local_size = bundle.path.stat().st_size
-                    local_is_current = (
-                        local_size > 0
-                        and (bundle.size <= 0 or local_size == bundle.size)
-                    )
-                except OSError:
-                    local_is_current = False
+            # A selected bundle is eligible only when its exact local bytes
+            # have a stable, verified digest. Newly downloaded status alone is
+            # not proof that the file still exists or remained unchanged.
+            local_is_current = (
+                identity in scan_integrity_by_identity
+                and scan_integrity_by_identity[identity][0] > 0
+            )
 
             if local_is_current:
                 scan_targets.append(bundle)
@@ -2550,6 +2556,18 @@ class Dataminer:
             else:
                 _content_summary, object_records = result
                 try:
+                    before_integrity = scan_integrity_by_identity.get(
+                        _bundle_identity(bundle)
+                    )
+                    after_integrity = _local_file_integrity(
+                        bundle.path,
+                        expected_size=bundle.size,
+                        manifest_content_md5=bundle.content_md5,
+                    )
+                    if before_integrity is None or after_integrity != before_integrity:
+                        raise RuntimeError(
+                            "Local bundle changed while metadata inventory inspection was running."
+                        )
                     object_count = inventory.index_bundle(
                         truth_version=bundle.truth_version or getattr(self, "_version", 0),
                         manifest_name=bundle.manifest_name,
@@ -2560,6 +2578,7 @@ class Dataminer:
                         expected_size=bundle.size,
                         local_path=bundle.path,
                         objects=object_records,
+                        expected_local_sha256=before_integrity[2],
                     )
                     summary.asset_inventory_indexed_bundles += 1
                     summary.asset_inventory_indexed_objects += object_count
@@ -2998,6 +3017,7 @@ class Dataminer:
                                 expected_size=item.size,
                                 local_path=item.path,
                                 objects=object_records,
+                                expected_local_sha256=after_integrity[2],
                             )
                             summary.asset_inventory_indexed_bundles += 1
                             summary.asset_inventory_indexed_objects += object_count
