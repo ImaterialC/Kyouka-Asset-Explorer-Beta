@@ -35,6 +35,10 @@ Module: `src/preset_store.py`.
 ## Manifest parsing resilience
 
 - `AssetManifest` reads the top-level `manifest_assetmanifest` index. Each non-empty row must contain at least five comma-separated fields, a non-empty path, and a non-negative integer size. Malformed rows are logged and skipped individually; one malformed row must not abort the entire index. The shared `parse_manifest_row` helper enforces the equivalent row-level size/path contract for AssetBundle, Sound, and Movie manifests.
+## Version cache validation
+
+- `versions.json` accepts only positive JSON integers or legacy digit-only strings. Boolean, decimal, null, and other malformed values are ignored; never coerce a float to an integer because that can silently select a different CDN snapshot when offline.
+
 - Delta is the first row in the preset tree. Double-clicking an ordinary Quick Target Preset or saved download recipe verifies/restores filters only; users explicitly run **Preview Targets** and **Start Download**. **Run Delta Update** runs the live CDN/Master DB comparison, translation export, and review/confirmation flow.
 - The preset tooltip resolves against the combined `_preset_entries` list, not the built-in `PRESETS` array.
 

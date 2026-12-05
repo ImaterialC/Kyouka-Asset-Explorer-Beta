@@ -52,6 +52,8 @@ class VersionFinderSessionTests(unittest.TestCase):
                 "[]",
                 '{"prd-priconne-redive.akamaized.net": null}',
                 '{"prd-priconne-redive.akamaized.net": "not-a-version"}',
+                '{"prd-priconne-redive.akamaized.net": 10070000.9}',
+                '{"prd-priconne-redive.akamaized.net": true}',
             )
             for payload in malformed_payloads:
                 with self.subTest(payload=payload):
@@ -72,6 +74,22 @@ class VersionFinderSessionTests(unittest.TestCase):
                     self.assertEqual(version, 10070000)
                     saved = json.loads(cache_path.read_text(encoding="utf-8"))
                     self.assertEqual(saved[PricoHost.JP.value], 10070000)
+
+    def test_integer_and_digit_string_cache_values_remain_supported(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            cache_path = Path(temp_dir) / "versions.json"
+            cache_path.write_text(
+                json.dumps({
+                    "prd-priconne-redive.akamaized.net": 10070000,
+                    "legacy-host": "10080000",
+                }),
+                encoding="utf-8",
+            )
+            with patch(
+                "src.version_finder.runtime_state_path",
+                return_value=cache_path,
+            ):
+                self.assertEqual(get_cached_version(PricoHost.JP), 10070000)
 
     def test_parallel_probes_use_thread_local_sessions_and_close_them(self) -> None:
         created: list[_FakeSession] = []
