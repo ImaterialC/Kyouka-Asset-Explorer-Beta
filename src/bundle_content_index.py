@@ -1,13 +1,59 @@
 from __future__ import annotations
 
 import json
+import os
+import tempfile
+import threading
+import time
+import uuid
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 
 INDEX_FORMAT_VERSION = 3
+
+
+_CONTENT_INDEX_LOCK = threading.RLock()
+
+
+@contextmanager
+def _content_index_transaction_lock(path: Path) -> Iterator[None]:
+    """Serialize content-index read/merge/write transactions across processes.
+
+    The lock file is persistent: unlinking it after release can let a waiter
+    lock a different inode while another process still holds the original.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = path.with_name(f"{path.name}.lock")
+    with _CONTENT_INDEX_LOCK:
+        with lock_path.open("a+b") as lock_file:
+            if os.name == "nt":
+                import msvcrt
+
+                lock_file.seek(0)
+                while True:
+                    try:
+                        msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
+                        break
+                    except OSError:
+                        time.sleep(0.05)
+                try:
+                    yield
+                finally:
+                    lock_file.seek(0)
+                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+                try:
+                    yield
+                finally:
+                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
 
 
 @dataclass(frozen=True)
@@ -102,6 +148,7 @@ class BundleContentIndex:
     def __init__(self, path: Path | str) -> None:
         self.path = Path(path)
         self._bundles: dict[str, dict[str, Any]] = {}
+        self._pending_updates: dict[str, dict[str, Any]] = {}
         self._dirty = False
         self._load()
 
@@ -137,24 +184,29 @@ class BundleContentIndex:
             + "|" + freshness
         )
 
-    def _load(self) -> None:
+    def _read_persisted_bundles(self) -> dict[str, dict[str, Any]]:
+        """Read the latest usable on-disk snapshot, treating damage as a cache miss."""
         if not self.path.is_file():
-            return
+            return {}
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
             if not isinstance(raw, dict) or raw.get("format_version") != INDEX_FORMAT_VERSION:
-                return
+                return {}
             entries = raw.get("bundles")
-            if isinstance(entries, dict):
-                self._bundles = {
-                    str(key): value
-                    for key, value in entries.items()
-                    if isinstance(value, dict)
-                }
+            if not isinstance(entries, dict):
+                return {}
+            return {
+                str(key): value
+                for key, value in entries.items()
+                if isinstance(value, dict)
+            }
         except (OSError, json.JSONDecodeError, TypeError, ValueError):
             # A damaged cache must never make a download unavailable. Unknown
             # bundles simply fall back to a one-time scan.
-            self._bundles = {}
+            return {}
+
+    def _load(self) -> None:
+        self._bundles = self._read_persisted_bundles()
 
     def lookup(
         self,
@@ -231,26 +283,49 @@ class BundleContentIndex:
             "local_sha256": str(local_sha256 or "").strip().casefold(),
             "content": asdict(summary),
         }
+        self._pending_updates[key] = self._bundles[key]
         self._dirty = True
         if persist:
             self.save()
 
     def save(self) -> None:
+        """Merge this instance's pending entries into the latest shared cache.
+
+        Instances may have loaded different snapshots. Replacing the file with
+        a stale full in-memory copy would discard entries written by another
+        Kyouka process, so only this instance's pending keys are merged while
+        holding the persistent inter-process transaction lock.
+        """
+        if not self._dirty:
+            return
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = self.path.with_name(self.path.name + ".tmp")
-        payload = {
-            "format_version": INDEX_FORMAT_VERSION,
-            "bundles": self._bundles,
-        }
-        try:
-            temporary.write_text(
-                json.dumps(payload, indent=2, ensure_ascii=False),
-                encoding="utf-8",
-            )
-            temporary.replace(self.path)
-            self._dirty = False
-        finally:
-            temporary.unlink(missing_ok=True)
+        temporary: Path | None = None
+        with _content_index_transaction_lock(self.path):
+            merged = self._read_persisted_bundles()
+            merged.update(self._pending_updates)
+            payload = {
+                "format_version": INDEX_FORMAT_VERSION,
+                "bundles": merged,
+            }
+            try:
+                descriptor, temporary_name = tempfile.mkstemp(
+                    prefix=f".{self.path.name}.",
+                    suffix=f".{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex}.tmp",
+                    dir=self.path.parent,
+                )
+                temporary = Path(temporary_name)
+                with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as stream:
+                    stream.write(json.dumps(payload, indent=2, ensure_ascii=False))
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.replace(temporary, self.path)
+                temporary = None
+                self._bundles = merged
+                self._pending_updates.clear()
+                self._dirty = False
+            finally:
+                if temporary is not None:
+                    temporary.unlink(missing_ok=True)
 
     @property
     def dirty(self) -> bool:

@@ -1,6 +1,6 @@
 # Active findings and residual risks
 
-**Reviewed baseline:** Kyouka 1.0.90 · `main` `f50f46387db6501afbb4da62b8e4e5aeed92a02e` (stacked after PR #137)  
+**Reviewed baseline:** Kyouka 1.0.96 · `main` `f50f46387db6501afbb4da62b8e4e5aeed92a02e` (stacked after PR #137)  
 **Review date:** 5 December 2026
 
 This is the current disposition of findings from the 3–4 December source/security audits. It replaces the old reports as the actionable index. The full reports remain unchanged in [archive](archive/2026-12-03-04/).
@@ -16,6 +16,7 @@ This is the current disposition of findings from the 3–4 December source/secur
 | INV-01 — Asset Inventory accepts stale local bundle index after same-size byte changes | **Confirmed P2; fix proposed in stacked PR** | `src/dataminer.py` passed local SHA-256 to the content-profile cache but not to `AssetInventory.contains_bundle` / `has_current_text_scan`. Without manifest MD5, a same-size local replacement could leave Unity object and Japanese-text search results marked current. The fix compares the measured local SHA-256 at every inventory reuse decision; legacy rows without a digest are re-indexed. |
 | DB-01 — Master DB sidecar SHA-256 is not checked before update decisions | **Confirmed P2; fix proposed in stacked PR** | `src/db_updater.py::_needs_update` previously compared version, ETag, and file size but ignored the SHA-256 written at installation. A valid SQLite file modified in place without changing its size could therefore be treated as current when remote metadata was unchanged. The proposed fix verifies the recorded digest before accepting the local database as current. |
 | VERSION-01 — decimal CDN version cache values are silently truncated | **Confirmed P3; fix proposed in stacked PR** | `src/version_finder.py::_load_version_cache` previously called `int(value)` for every non-boolean JSON value. A malformed decimal such as `10070000.9` became `10070000` and could be trusted as a cached CDN version while offline. The fix accepts only native integers or digit-only strings and keeps positive-value validation. |
+| CACHE-01 — concurrent BundleContentIndex writers collide and lose cache entries | **Confirmed P3; fix proposed in PR** | `src/bundle_content_index.py::save` used one fixed `.tmp` path and replaced the entire JSON snapshot from each instance's stale in-memory copy. Concurrent Kyouka processes could collide on the temporary file or silently discard another process's newly indexed cache entries. The proposed fix adds a persistent inter-process lock, unique temporary files, merge-on-write of pending keys, and a spawn-based regression test. |
 
 | Item | Current classification | Evidence / next action |
 |---|---|---|
