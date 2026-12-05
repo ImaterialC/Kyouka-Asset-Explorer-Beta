@@ -1835,6 +1835,7 @@ class KyoukaAssetExplorerApp:
         self.cdb_export_format_var = panel.cdb_export_format_var
         self.cdb_export_dir_var = panel.cdb_export_dir_var
         self.cdb_skip_signature_var = panel.cdb_skip_signature_var
+        self.cdb_overwrite_var = panel.cdb_overwrite_var
         self.cdb_cert_path_var = panel.cdb_cert_path_var
         self.cdb_tally_path_var = panel.cdb_tally_path_var
         self.cdb_local_input_var = panel.cdb_local_input_var
@@ -5416,19 +5417,41 @@ class KyoukaAssetExplorerApp:
         """Return to the single Download workspace."""
         self.notebook.select(self.download_tab)
 
+    def _clear_preset_selection(self, *, mark_manual_edit: bool = False) -> None:
+        """Clear any active preset row selection and disable Delete Preset."""
+        if hasattr(self, "preset_tree"):
+            try:
+                selection = self.preset_tree.selection()
+            except (tk.TclError, AttributeError):
+                selection = ()
+            if selection:
+                if mark_manual_edit:
+                    statuses = getattr(self, "_preset_status_by_index", None)
+                    if isinstance(statuses, dict):
+                        try:
+                            index = int(selection[0])
+                        except (TypeError, ValueError):
+                            index = None
+                        if index is not None and index in statuses:
+                            statuses[index] = f"{statuses[index]} · Manual filters modified"
+                try:
+                    self.preset_tree.selection_remove(*selection)
+                except (tk.TclError, AttributeError):
+                    pass
+        if hasattr(self, "btn_delete_preset"):
+            try:
+                self.btn_delete_preset.configure(state="disabled")
+            except (tk.TclError, AttributeError):
+                pass
+
     def _on_manual_filter_edit(self) -> None:
         """Invalidate preset verification when a user edits filters manually."""
-        if hasattr(self, "_validate_filters_live"):
-            self._validate_filters_live()
         if getattr(self, "_applying_preset", False):
+            if hasattr(self, "_validate_filters_live"):
+                self._validate_filters_live()
             return
-        selection = self.preset_tree.selection() if hasattr(self, "preset_tree") else ()
-        if selection:
-            index = int(selection[0])
-            self.preset_tree.selection_remove(*selection)
-            statuses = getattr(self, "_preset_status_by_index", None)
-            if isinstance(statuses, dict) and index in statuses:
-                statuses[index] = f"{statuses[index]} · Manual filters modified"
+        self._active_capability_override = None
+        self._clear_preset_selection(mark_manual_edit=True)
         if hasattr(self, "preset_desc_var"):
             self.preset_desc_var.set(
                 "Manual filters are active. Preset verification no longer describes these edited values."
@@ -5438,6 +5461,8 @@ class KyoukaAssetExplorerApp:
             self._last_preview_key = None
         if hasattr(self, "_download_right_panel"):
             self._sync_download_capability_ui()
+        elif hasattr(self, "_validate_filters_live"):
+            self._validate_filters_live()
 
     def _update_filter_scope_hint(self) -> None:
         """Refresh the File Filter explanation when the manifest scope changes."""
@@ -5685,6 +5710,8 @@ class KyoukaAssetExplorerApp:
             fmt = "csv"
         panel.cdb_export_format_var.set(fmt)
         panel.cdb_skip_signature_var.set(bool(preset.get("cdb_skip_signature", False)))
+        if hasattr(panel, "cdb_overwrite_var"):
+            panel.cdb_overwrite_var.set(bool(preset.get("cdb_overwrite", False)))
         panel.cdb_cert_path_var.set(str(preset.get("cdb_cert_path", "") or ""))
         panel.cdb_tally_path_var.set(str(preset.get("cdb_tally_path", "") or ""))
         panel.cdb_output_sqlite_var.set(str(preset.get("cdb_output_sqlite_path", "") or ""))
@@ -5698,6 +5725,7 @@ class KyoukaAssetExplorerApp:
         selection = self.preset_tree.selection()
         if not selection:
             return
+        self._active_capability_override = None
         index = int(selection[0])
         entries = getattr(self, "_preset_entries", PRESETS)
         preset = entries[index]
@@ -5867,6 +5895,7 @@ class KyoukaAssetExplorerApp:
                 f"{len(resolution.manifest_names)} exact manifest(s)] "
                 f"{resolved_names}. Preview before downloading."
             )
+            self._active_capability_override = None
             self._sync_download_capability_ui(resolve_preset_capability(preset))
             self._show_download_targets_tab()
             self.stage_var.set(
@@ -5955,6 +5984,7 @@ class KyoukaAssetExplorerApp:
         self._on_asset_content_profile_changed()
         self._on_quick_mode_changed()
         self._on_quick_conv_toggled()
+        self._active_capability_override = None
         self._sync_download_capability_ui(saved_profile)
         self._last_preview = None
         self._last_preview_key = None
@@ -5990,6 +6020,7 @@ class KyoukaAssetExplorerApp:
         panel = getattr(self, "_download_right_panel", None)
         cdb_fields: dict[str, Any] = {}
         if panel is not None:
+            overwrite_var = getattr(panel, "cdb_overwrite_var", None)
             cdb_fields = {
                 "cdb_decode_sqlite": bool(panel.cdb_decode_sqlite_var.get()),
                 "cdb_export_nonstory": bool(panel.cdb_export_nonstory_var.get()),
@@ -5998,11 +6029,19 @@ class KyoukaAssetExplorerApp:
                 ],
                 "cdb_export_format": str(panel.cdb_export_format_var.get() or "csv"),
                 "cdb_skip_signature": bool(panel.cdb_skip_signature_var.get()),
+                "cdb_overwrite": bool(overwrite_var.get()) if overwrite_var is not None else False,
                 "cdb_cert_path": str(panel.cdb_cert_path_var.get() or "").strip(),
                 "cdb_tally_path": str(panel.cdb_tally_path_var.get() or "").strip(),
                 "cdb_output_sqlite_path": str(panel.cdb_output_sqlite_var.get() or "").strip(),
                 "cdb_export_dir": str(panel.cdb_export_dir_var.get() or "").strip(),
             }
+
+        raw_mode = ""
+        if hasattr(self, "quick_mode_var"):
+            raw_mode = str(self.quick_mode_var.get() or "")
+        if not raw_mode and hasattr(self, "quick_mode_combo"):
+            raw_mode = str(self.quick_mode_combo.get() or "")
+        download_mode_val = raw_mode.split(" ", 1)[0].strip() or self.settings.mode.value
 
         if preset_kind == "cdb":
             recipe = {
@@ -6014,7 +6053,7 @@ class KyoukaAssetExplorerApp:
                 "literal": False,
                 "asset_content_profile": BundleContentProfile.ALL.value,
                 "skip_unindexed_content_bundles": False,
-                "download_mode": self.quick_mode_combo.get().split(" ", 1)[0].strip() or self.settings.mode.value,
+                "download_mode": download_mode_val,
                 "enable_convert": False,
                 "convert_images": False,
                 "convert_text": False,
@@ -6037,7 +6076,7 @@ class KyoukaAssetExplorerApp:
                 "literal": bool(self.literal_search_var.get()),
                 "asset_content_profile": profile,
                 "skip_unindexed_content_bundles": bool(self.skip_unindexed_content_var.get()),
-                "download_mode": self.quick_mode_combo.get().split(" ", 1)[0].strip() or self.settings.mode.value,
+                "download_mode": download_mode_val,
                 "enable_convert": bool(self.quick_enable_conv_var.get()),
                 "convert_images": bool(self.quick_conv_img.get()),
                 "convert_text": bool(self.quick_conv_text.get()),
@@ -6823,8 +6862,10 @@ class KyoukaAssetExplorerApp:
         self._on_asset_content_profile_changed()
         self._last_preview = None
         self._last_preview_key = None
+        self._active_capability_override = None
+        self._clear_preset_selection()
         if hasattr(self, "_download_right_panel"):
-            self._sync_download_capability_ui(resolve_preset_capability(None))
+            self._sync_download_capability_ui()
         else:
             self._validate_filters_live()
             self._update_download_action_summary()
@@ -7451,6 +7492,8 @@ class KyoukaAssetExplorerApp:
         ]
         export_format = str(panel.cdb_export_format_var.get() or "csv").strip().casefold()
         skip_signature = bool(panel.cdb_skip_signature_var.get())
+        overwrite_var = getattr(panel, "cdb_overwrite_var", None)
+        overwrite = bool(overwrite_var.get()) if overwrite_var is not None else False
         cert_raw = str(panel.cdb_cert_path_var.get() or "").strip()
         tally_raw = str(panel.cdb_tally_path_var.get() or "").strip()
         sqlite_raw = str(panel.cdb_output_sqlite_var.get() or "").strip()
@@ -7478,6 +7521,7 @@ class KyoukaAssetExplorerApp:
             "categories": categories,
             "export_format": export_format,
             "skip_signature": skip_signature,
+            "overwrite": overwrite,
             "certificate_path": Path(cert_raw) if cert_raw else None,
             "tally_path": Path(tally_raw) if tally_raw else None,
             "output_sqlite_path": Path(sqlite_raw) if sqlite_raw else None,
@@ -7511,6 +7555,7 @@ class KyoukaAssetExplorerApp:
         decode_sqlite = bool(opts.get("decode_sqlite", False))
         export_nonstory = bool(opts.get("export_nonstory", False))
         skip_signature = bool(opts.get("skip_signature", False))
+        overwrite = bool(opts.get("overwrite", False))
         cert_path = opts.get("certificate_path")
         tally_path = opts.get("tally_path")
         output_sqlite = opts.get("output_sqlite_path")
@@ -7529,7 +7574,7 @@ class KyoukaAssetExplorerApp:
                 tally_path=tally_path,
                 skip_signature=skip_signature,
                 output_sqlite_path=output_sqlite if decode_sqlite else None,
-                overwrite=True,
+                overwrite=overwrite,
             )
             cb.on_log("info", format_cdb_export_summary(report))
             return report
@@ -7542,7 +7587,7 @@ class KyoukaAssetExplorerApp:
                 certificate_path=cert_path,
                 tally_path=tally_path,
                 skip_signature=skip_signature,
-                overwrite=True,
+                overwrite=overwrite,
             )
         else:
             with tempfile.TemporaryDirectory() as tmp:
@@ -7557,7 +7602,7 @@ class KyoukaAssetExplorerApp:
                 )
         outcome = str(report.get("outcome", "failed"))
         cb.on_log(
-            "success" if outcome in {"passed", "partial"} else "error",
+            "success" if outcome in {"complete", "partial"} else "error",
             f"[CDB C1] {source_cdb.name}: outcome={outcome}",
         )
         return report
@@ -7587,10 +7632,24 @@ class KyoukaAssetExplorerApp:
         def _done(report: dict[str, Any]) -> None:
             outcome = str(report.get("outcome", "unknown"))
             self.stage_var.set(f"CDB inspection finished: outcome={outcome}")
-            if outcome in {"passed", "partial"}:
+            if outcome == "complete":
                 messagebox.showinfo(
                     "CDB Read-Only Complete",
-                    f"Coneshell V3 0003.cdb completed with outcome: {outcome}.\n"
+                    "Coneshell V3 0003.cdb completed with outcome: complete "
+                    "(RSA + AES-GCM + SQLite verified).\n"
+                    "Raw .cdb bytes were preserved untouched. See Log for details.",
+                    parent=self.root,
+                )
+            elif outcome == "partial":
+                detail = str(
+                    report.get("message")
+                    or "RSA verification skipped or incomplete source identity."
+                )
+                messagebox.showinfo(
+                    "CDB Read-Only Partial",
+                    "Coneshell V3 0003.cdb completed with outcome: partial "
+                    "(RSA skipped or incomplete source identity).\n"
+                    f"{detail}\n"
                     "Raw .cdb bytes were preserved untouched. See Log for details.",
                     parent=self.root,
                 )
@@ -7674,7 +7733,7 @@ class KyoukaAssetExplorerApp:
                 if local_0003 is not None:
                     try:
                         report = self._execute_cdb_c1_c2(local_0003, cdb_post_opts, cb)
-                        if report.get("outcome") not in {"passed", "partial"}:
+                        if report.get("outcome") not in {"complete", "partial"}:
                             cb.on_log(
                                 "warn",
                                 f"[CDB] Raw Stage A download succeeded, but post-download C1/C2 failed: "
@@ -7986,9 +8045,8 @@ class KyoukaAssetExplorerApp:
 
         self._last_preview = None
         self._last_preview_key = None
-        selected_presets = self.preset_tree.selection()
-        if selected_presets:
-            self.preset_tree.selection_remove(*selected_presets)
+        self._active_capability_override = None
+        self._clear_preset_selection()
 
         if filters.requires_all_bundle_content:
             detail = (
@@ -8035,18 +8093,20 @@ class KyoukaAssetExplorerApp:
             return
 
         pattern = "|".join(f"^{re.escape(m.name)}$" for m in selected)
-        self._exact_target_requires_all_content = False
-        self.literal_search_var.set(False)
-        self._set_cdn_path_filter_value(cdn_path_filter)
-        self.manifest_filter_var.set(pattern)
-        self.bundle_filter_var.set("")
-        self.file_filter_var.set("")
+        self._applying_preset = True
+        try:
+            self._exact_target_requires_all_content = False
+            self.literal_search_var.set(False)
+            self._set_cdn_path_filter_value(cdn_path_filter)
+            self.manifest_filter_var.set(pattern)
+            self.bundle_filter_var.set("")
+            self.file_filter_var.set("")
+        finally:
+            self._applying_preset = False
         self._last_preview = None
         self._last_preview_key = None
-
-        selected_presets = self.preset_tree.selection()
-        if selected_presets:
-            self.preset_tree.selection_remove(*selected_presets)
+        self._active_capability_override = None
+        self._clear_preset_selection()
         self.preset_desc_var.set(
             f"[Manual CDN manifest] {len(selected)} selected · CDN roots {cdn_path_filter}. "
             "Review the actual targets in Preview."

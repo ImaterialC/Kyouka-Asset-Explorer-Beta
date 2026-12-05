@@ -14,7 +14,7 @@ if TYPE_CHECKING:
     from .config import RuntimeSettings
 
 
-CDB_MANIFEST_FILTER = "assetmanifest"
+CDB_MANIFEST_FILTER = r"^(?:masterdata_assetmanifest)$"
 CDB_ASSETBUNDLE_FILTER = r"^masterdata_master_.*\.cdb(?:\.sig)?$"
 CDB_CDN_PATH_FILTER = "a/"
 

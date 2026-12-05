@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from src.preset_capabilities import CDB_MANIFEST_FILTER
 from src.preset_store import (
     PresetStoreError,
     _preset_transaction_lock,
@@ -216,6 +217,7 @@ class UserPresetStoreTests(unittest.TestCase):
             self.assertEqual(loaded[0]["cdn_path_filter"], "a/")
             self.assertFalse(loaded[0]["cdb_decode_sqlite"])
             self.assertFalse(loaded[0]["cdb_export_nonstory"])
+            self.assertFalse(loaded[0]["cdb_overwrite"])
             self.assertEqual(
                 loaded[0]["cdb_export_categories"],
                 ["homescreen", "guildhouse", "skill", "monster"],
@@ -231,13 +233,14 @@ class UserPresetStoreTests(unittest.TestCase):
                 {
                     "preset_kind": "cdb",
                     "cdn_path_filter": "a/",
-                    "manifest_filter": "assetmanifest",
+                    "manifest_filter": CDB_MANIFEST_FILTER,
                     "assetbundle_filter": r"^masterdata_master_.*\.cdb(?:\.sig)?$",
                     "cdb_decode_sqlite": True,
                     "cdb_export_nonstory": True,
                     "cdb_export_categories": ["homescreen", "skill"],
                     "cdb_export_format": "tsv",
                     "cdb_skip_signature": True,
+                    "cdb_overwrite": True,
                     "cdb_cert_path": "",
                     "cdb_tally_path": "",
                     "cdb_output_sqlite_path": "out/master_0003.sqlite",
@@ -256,6 +259,7 @@ class UserPresetStoreTests(unittest.TestCase):
             self.assertEqual(item["cdb_export_categories"], ["homescreen", "skill"])
             self.assertEqual(item["cdb_export_format"], "tsv")
             self.assertTrue(item["cdb_skip_signature"])
+            self.assertTrue(item["cdb_overwrite"])
             self.assertEqual(item["cdb_output_sqlite_path"], "out/master_0003.sqlite")
             self.assertEqual(item["cdb_export_dir"], "out/cdb_tsv")
 

@@ -63,6 +63,8 @@ class DownloadRightPanelWidgets:
     cdb_export_dir_browse_btn: ttk.Button
     cdb_skip_signature_var: tk.BooleanVar
     cdb_skip_signature_check: ttk.Checkbutton
+    cdb_overwrite_var: tk.BooleanVar
+    cdb_overwrite_check: ttk.Checkbutton
     cdb_cert_path_var: tk.StringVar
     cdb_cert_entry: ttk.Entry
     cdb_cert_browse_btn: ttk.Button
@@ -445,6 +447,7 @@ def build_download_right_panel(
     cdb_export_format_var = tk.StringVar(value="csv")
     cdb_export_dir_var = tk.StringVar(value="")
     cdb_skip_signature_var = tk.BooleanVar(value=False)
+    cdb_overwrite_var = tk.BooleanVar(value=False)
     cdb_cert_path_var = tk.StringVar(value="")
     cdb_tally_path_var = tk.StringVar(value="")
     cdb_local_input_var = tk.StringVar(value="")
@@ -569,13 +572,28 @@ def build_download_right_panel(
     )
     cdb_local_input_browse_btn.grid(row=9, column=2, padx=(6, 0), pady=(6, 2))
 
+    cdb_overwrite_check = ttk.Checkbutton(
+        cdb_c12_box,
+        text="Allow overwriting existing SQLite / export files",
+        variable=cdb_overwrite_var,
+    )
+    cdb_overwrite_check.grid(row=10, column=0, columnspan=3, sticky="w", pady=(6, 2))
+
     btn_cdb_local_run = ttk.Button(
         cdb_c12_box,
         text="Inspect / Export Local 0003.cdb",
         style="Primary.TButton",
         command=on_run_cdb_local,
     )
-    btn_cdb_local_run.grid(row=10, column=0, columnspan=3, sticky="w", pady=(8, 0))
+    btn_cdb_local_run.grid(row=11, column=0, columnspan=3, sticky="w", pady=(8, 0))
+
+    bind_tooltip(
+        cdb_overwrite_check,
+        lambda _e: (
+            "Disabled by default to prevent overwriting an existing decoded SQLite database, "
+            "non-Story export files, or provenance JSON."
+        ),
+    )
 
     bind_tooltip(
         cdb_decode_sqlite_check,
@@ -866,6 +884,8 @@ def build_download_right_panel(
         cdb_export_dir_browse_btn=cdb_export_dir_browse_btn,
         cdb_skip_signature_var=cdb_skip_signature_var,
         cdb_skip_signature_check=cdb_skip_signature_check,
+        cdb_overwrite_var=cdb_overwrite_var,
+        cdb_overwrite_check=cdb_overwrite_check,
         cdb_cert_path_var=cdb_cert_path_var,
         cdb_cert_entry=cdb_cert_entry,
         cdb_cert_browse_btn=cdb_cert_browse_btn,

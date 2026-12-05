@@ -197,6 +197,7 @@ def _normalize_preset(raw: Any) -> dict[str, Any] | None:
         "cdb_export_categories": _normalize_cdb_categories(raw.get("cdb_export_categories")),
         "cdb_export_format": cdb_export_format,
         "cdb_skip_signature": bool(raw.get("cdb_skip_signature", False)),
+        "cdb_overwrite": bool(raw.get("cdb_overwrite", False)),
         "cdb_cert_path": str(raw.get("cdb_cert_path", "") or "").strip(),
         "cdb_tally_path": str(raw.get("cdb_tally_path", "") or "").strip(),
         "cdb_output_sqlite_path": str(raw.get("cdb_output_sqlite_path", "") or "").strip(),

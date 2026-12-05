@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 import json
+import re
 import tempfile
 import threading
 import tkinter as tk
@@ -15,7 +16,7 @@ from unittest.mock import Mock, patch
 from src.alias_catalog import AliasCatalog, AliasResolution
 from src.cli import PRESETS
 from src.config import RuntimeSettings
-from src.gui import DELTA_PRESET, KyoukaAssetExplorerApp
+from src.gui import CDN_PATH_VALUE_TO_LABEL, DELTA_PRESET, KyoukaAssetExplorerApp
 from src.metadata_catalog import MetadataCatalog, MetadataSearchResult
 from src.preset_capabilities import (
     ALL_CONVERSION_FIELDS,
@@ -172,7 +173,7 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
         self.assertTrue(custom_profile.show_assetbundle_filter)
         self.assertTrue(custom_profile.show_bundle_content_filter)
 
-    def test_capability_transitions_switch_panels_and_widget_visibility(self) -> None:
+    def _make_fake_panel(self) -> DownloadRightPanelWidgets:
         panel = object.__new__(DownloadRightPanelWidgets)
         panel.delta_panel = FakeGridWidget("delta_panel")
         panel.cdb_panel = FakeGridWidget("cdb_panel")
@@ -188,9 +189,13 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
         panel.quick_conv_checks_by_field = {
             field: FakeGridWidget(field) for field in ALL_CONVERSION_FIELDS
         }
+        panel.delta_baseline_status_var = FakeValue("")
+        panel.delta_scope_var = FakeValue("All new / changed")
+        panel.delta_include_media_var = FakeValue(False)
         panel.cdb_decode_sqlite_var = FakeValue(False)
         panel.cdb_export_nonstory_var = FakeValue(False)
         panel.cdb_skip_signature_var = FakeValue(False)
+        panel.cdb_overwrite_var = FakeValue(False)
         panel.cdb_output_sqlite_entry = FakeGridWidget("cdb_output_sqlite_entry")
         panel.cdb_output_sqlite_browse_btn = FakeGridWidget("cdb_output_sqlite_browse_btn")
         panel.cdb_category_checks = {"homescreen": FakeGridWidget("homescreen")}
@@ -201,6 +206,212 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
         panel.cdb_cert_browse_btn = FakeGridWidget("cdb_cert_browse_btn")
         panel.cdb_tally_entry = FakeGridWidget("cdb_tally_entry")
         panel.cdb_tally_browse_btn = FakeGridWidget("cdb_tally_browse_btn")
+        return panel
+
+    def _make_capability_app(self) -> tuple[KyoukaAssetExplorerApp, DownloadRightPanelWidgets]:
+        panel = self._make_fake_panel()
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app._busy = False
+        app.settings = RuntimeSettings()
+        app._download_right_panel = panel
+        app._preset_entries = [dict(DELTA_PRESET), *[{**p, "preset_type": "builtin"} for p in PRESETS]]
+        app._preset_status_by_index = {}
+        app.preset_tree = FakeTreeview()
+        for idx, entry in enumerate(app._preset_entries):
+            app.preset_tree.insert("", "end", iid=str(idx), values=(entry.get("cdn", "*"), entry.get("label", "")))
+        app.btn_delete_preset = FakeGridWidget("btn_delete_preset")
+        app.btn_run_delta = FakeGridWidget("btn_run_delta")
+        app.btn_preview = FakeGridWidget("btn_preview")
+        app.btn_download = FakeGridWidget("btn_download")
+        app.btn_metadata_queue = FakeGridWidget("btn_metadata_queue")
+        app.btn_clear_metadata_queue = FakeGridWidget("btn_clear_metadata_queue")
+        app.delta_scope_combo = FakeGridWidget("delta_scope_combo")
+        app.delta_include_media_check = FakeGridWidget("delta_include_media_check")
+        app.delta_scope_var = panel.delta_scope_var
+        app.delta_include_media_var = panel.delta_include_media_var
+        app.preset_desc_var = FakeValue("")
+        app.stage_var = FakeValue("")
+        app.manifest_filter_var = FakeValue("")
+        app.bundle_filter_var = FakeValue("")
+        app.file_filter_var = FakeValue("")
+        app.except_filter_var = FakeValue("")
+        app.literal_search_var = FakeValue(False)
+        app.cdn_path_display_var = FakeValue("* — All CDN Paths")
+        app.asset_content_profile_var = FakeValue("All supported")
+        app.filter_status_label = FakeGridWidget("filter_status_label")
+        app.action_target_summary_var = FakeValue("")
+        app.action_preview_summary_var = FakeValue("")
+        app._exact_target_requires_all_content = False
+        app._last_preview = None
+        app._last_preview_key = None
+        app._show_download_targets_tab = Mock()
+        app._append_log = Mock()
+        return app, panel
+
+    def test_exact_target_and_manifest_handoff_clear_delta_selection_and_restore_capability(self) -> None:
+        app, panel = self._make_capability_app()
+
+        # Start selected on row "0" (DELTA)
+        app.preset_tree.selection_set("0")
+        KyoukaAssetExplorerApp._on_preset_selected(app)
+        self.assertEqual(app._active_capability.kind, PresetCapabilityKind.DELTA)
+        self.assertFalse(app.btn_preview.mapped)
+        self.assertFalse(app.btn_download.mapped)
+        self.assertTrue(panel.delta_panel.mapped)
+        self.assertEqual(KyoukaAssetExplorerApp._effective_filters(app), ("", "", "", False, "*"))
+
+        # Hand off exact .unity3d target (a/) even if a stale capability override existed
+        app._active_capability_override = resolve_preset_capability(DELTA_PRESET)
+        applied = KyoukaAssetExplorerApp._apply_exact_download_target(
+            app,
+            "storydata2_assetmanifest",
+            "storydata_1001.unity3d",
+            raw_cdn_path="a/storydata_1001.unity3d",
+        )
+        self.assertTrue(applied)
+        self.assertEqual(app.preset_tree.selection(), ())
+        self.assertIsNone(app._active_capability_override)
+        self.assertEqual(app._active_capability.kind, PresetCapabilityKind.ASSET_BUNDLE)
+        self.assertTrue(panel.standard_panel.mapped)
+        self.assertFalse(panel.delta_panel.mapped)
+        self.assertTrue(app.btn_preview.mapped)
+        self.assertTrue(app.btn_download.mapped)
+        self.assertEqual(
+            KyoukaAssetExplorerApp._effective_filters(app),
+            ("^(?:storydata2_assetmanifest)$", r"^(?:storydata_1001\.unity3d)$", "", False, "a/"),
+        )
+
+        # Return to row "0" (DELTA), then send an m/ Movie manifest to Download tab
+        app.preset_tree.selection_set("0")
+        KyoukaAssetExplorerApp._on_preset_selected(app)
+        self.assertEqual(app._active_capability.kind, PresetCapabilityKind.DELTA)
+        app._active_capability_override = resolve_preset_capability(DELTA_PRESET)
+        app._get_selected_manifests = Mock(return_value=[SimpleNamespace(name="movie2manifest")])
+        KyoukaAssetExplorerApp._send_manifest_to_download_tab(app)
+
+        self.assertEqual(app.preset_tree.selection(), ())
+        self.assertIsNone(app._active_capability_override)
+        self.assertEqual(app._active_capability.kind, PresetCapabilityKind.MOVIE)
+        self.assertTrue(panel.standard_panel.mapped)
+        self.assertTrue(app.btn_preview.mapped)
+        self.assertTrue(app.btn_download.mapped)
+        self.assertEqual(
+            KyoukaAssetExplorerApp._effective_filters(app),
+            ("^movie2manifest$", "", "", False, "m/"),
+        )
+
+    def test_manual_cdn_path_edit_transitions_from_sound_preset_to_asset_bundle(self) -> None:
+        app, panel = self._make_capability_app()
+        voice_idx = str(
+            next(i for i, item in enumerate(app._preset_entries) if item.get("cdn") == "v/")
+        )
+        app.preset_tree.selection_set(voice_idx)
+        KyoukaAssetExplorerApp._on_preset_selected(app)
+        self.assertEqual(app._active_capability.kind, PresetCapabilityKind.SOUND)
+        self.assertTrue(panel.quick_conv_checks_by_field["convert_audio"].mapped)
+        self.assertFalse(panel.quick_conv_checks_by_field["convert_images"].mapped)
+
+        # Manual CDN Path changes update capability immediately across a/ -> v/ -> m/ -> *
+        app.cdn_path_display_var.set(CDN_PATH_VALUE_TO_LABEL["a/"])
+        KyoukaAssetExplorerApp._on_manual_filter_edit(app)
+        self.assertEqual(app.preset_tree.selection(), ())
+        self.assertEqual(app._active_capability_profile().kind, PresetCapabilityKind.ASSET_BUNDLE)
+        self.assertEqual(app._active_capability.kind, PresetCapabilityKind.ASSET_BUNDLE)
+        self.assertTrue(panel.quick_conv_checks_by_field["convert_images"].mapped)
+        self.assertFalse(panel.quick_conv_checks_by_field["convert_audio"].mapped)
+
+        app.cdn_path_display_var.set(CDN_PATH_VALUE_TO_LABEL["v/"])
+        KyoukaAssetExplorerApp._on_manual_filter_edit(app)
+        self.assertEqual(app._active_capability.kind, PresetCapabilityKind.SOUND)
+        self.assertTrue(panel.quick_conv_checks_by_field["convert_audio"].mapped)
+
+        app.cdn_path_display_var.set(CDN_PATH_VALUE_TO_LABEL["m/"])
+        KyoukaAssetExplorerApp._on_manual_filter_edit(app)
+        self.assertEqual(app._active_capability.kind, PresetCapabilityKind.MOVIE)
+        self.assertTrue(panel.quick_conv_checks_by_field["convert_video"].mapped)
+
+        app.cdn_path_display_var.set(CDN_PATH_VALUE_TO_LABEL["*"])
+        KyoukaAssetExplorerApp._on_manual_filter_edit(app)
+        self.assertEqual(app._active_capability.kind, PresetCapabilityKind.CUSTOM)
+        for field in ALL_CONVERSION_FIELDS:
+            self.assertTrue(panel.quick_conv_checks_by_field[field].mapped)
+
+    def test_cdb_local_action_accepts_complete_outcome_and_forwards_overwrite_opt_in(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root_dir = Path(temp)
+            cdb_file = root_dir / "a" / "masterdata_master_0003.cdb"
+            cdb_file.parent.mkdir(parents=True, exist_ok=True)
+            cdb_file.write_bytes(b"placeholder")
+            cert_file = root_dir / "cert.bin"
+            cert_file.write_bytes(b"\x00" * 472)
+
+            panel = SimpleNamespace(
+                cdb_decode_sqlite_var=FakeValue(True),
+                cdb_export_nonstory_var=FakeValue(False),
+                cdb_category_vars={
+                    "homescreen": FakeValue(True),
+                    "guildhouse": FakeValue(False),
+                    "skill": FakeValue(False),
+                    "monster": FakeValue(False),
+                },
+                cdb_export_format_var=FakeValue("csv"),
+                cdb_skip_signature_var=FakeValue(False),
+                cdb_overwrite_var=FakeValue(False),
+                cdb_cert_path_var=FakeValue(str(cert_file)),
+                cdb_tally_path_var=FakeValue(""),
+                cdb_output_sqlite_var=FakeValue(str(root_dir / "decoded.sqlite")),
+                cdb_export_dir_var=FakeValue(str(root_dir / "export")),
+                cdb_local_input_var=FakeValue(""),
+            )
+
+            app = object.__new__(KyoukaAssetExplorerApp)
+            app.root = object()
+            app.settings = RuntimeSettings(output_dir=str(root_dir))
+            app._download_right_panel = panel
+            app.stage_var = FakeValue("")
+
+            def run_bg(task_fn, *, on_done=None, on_error=None, show_log=False):
+                cb = SimpleNamespace(on_stage=Mock(), on_log=Mock())
+                result = task_fn(cb, threading.Event())
+                if on_done:
+                    on_done(result)
+
+            app._run_in_background = run_bg
+            complete_report = {"outcome": "complete"}
+            with (
+                patch("src.gui.inspect_cdb_v3", return_value=complete_report) as mock_inspect,
+                patch("src.gui.messagebox.showinfo") as info,
+                patch("src.gui.messagebox.showerror") as err,
+            ):
+                KyoukaAssetExplorerApp._start_cdb_local_action(app)
+
+            mock_inspect.assert_called_once()
+            self.assertFalse(mock_inspect.call_args.kwargs["overwrite"])
+            info.assert_called_once()
+            err.assert_not_called()
+
+            # Checking cdb_overwrite_var forwards overwrite=True
+            panel.cdb_overwrite_var.set(True)
+            with (
+                patch("src.gui.inspect_cdb_v3", return_value=complete_report) as mock_inspect,
+                patch("src.gui.messagebox.showinfo") as info,
+                patch("src.gui.messagebox.showerror") as err,
+            ):
+                KyoukaAssetExplorerApp._start_cdb_local_action(app)
+
+            mock_inspect.assert_called_once()
+            self.assertTrue(mock_inspect.call_args.kwargs["overwrite"])
+            info.assert_called_once()
+            err.assert_not_called()
+
+    def test_cdb_manifest_filter_matches_only_masterdata_assetmanifest(self) -> None:
+        pattern = re.compile(CDB_MANIFEST_FILTER, re.IGNORECASE)
+        self.assertIsNotNone(pattern.search("masterdata_assetmanifest"))
+        self.assertIsNone(pattern.search("storydata2_assetmanifest"))
+        self.assertIsNone(pattern.search("icon2_assetmanifest"))
+
+    def test_capability_transitions_switch_panels_and_widget_visibility(self) -> None:
+        panel = self._make_fake_panel()
 
         # 1. DELTA
         panel.apply_capability(resolve_preset_capability(DELTA_PRESET))
