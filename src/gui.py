@@ -3421,6 +3421,9 @@ class KyoukaAssetExplorerApp:
                 note += f" · {MetadataCatalog.story_id_type(query)}"
             if len(results) >= 250:
                 note += " · result limit reached; narrow your search"
+            alias_res = getattr(results, "alias_resolution", None)
+            if alias_res is not None and alias_res.summary_note:
+                note += f" · {alias_res.summary_note}"
             self.metadata_count_var.set(note)
             if results:
                 first = self.metadata_tree.get_children()[0]
