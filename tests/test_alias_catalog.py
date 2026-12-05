@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import multiprocessing
 import sqlite3
 import subprocess
 import sys
@@ -18,6 +19,7 @@ from src.alias_catalog import (
     AliasCatalog,
     AliasStoreError,
     UnitAliasRecord,
+    _user_alias_transaction_lock,
     delete_user_alias_character,
     kana_to_romaji,
     load_units_from_mdb,
@@ -41,6 +43,12 @@ def _sqlite_connection(path: Path):
             yield conn
     finally:
         conn.close()
+
+
+def _hold_alias_lock_until_stopped(path: str, acquired, release_event) -> None:
+    with _user_alias_transaction_lock(Path(path), timeout=5.0):
+        acquired.set()
+        release_event.wait(timeout=10)
 
 
 class RomajiNormalizerTests(unittest.TestCase):
@@ -330,6 +338,31 @@ class UserAliasPersistenceTests(unittest.TestCase):
             self.assertTrue(catalog.warnings)
             self.assertEqual(catalog.resolve("karyl").expanded_terms, ("キャル",))
 
+    def test_user_alias_transaction_lock_raises_timeout_on_contention(self) -> None:
+        context = multiprocessing.get_context("spawn")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "user_aliases.json"
+            acquired = context.Event()
+            release_event = context.Event()
+            holder = context.Process(
+                target=_hold_alias_lock_until_stopped,
+                args=(str(path), acquired, release_event),
+            )
+            holder.start()
+            try:
+                self.assertTrue(
+                    acquired.wait(timeout=5),
+                    "Lock holder process did not acquire alias lock in time.",
+                )
+                with self.assertRaises(TimeoutError):
+                    with _user_alias_transaction_lock(path, timeout=0.15):
+                        pass
+            finally:
+                release_event.set()
+                holder.join(timeout=5)
+                self.assertFalse(holder.is_alive())
+                self.assertEqual(holder.exitcode, 0)
+
             with self.assertRaises(AliasStoreError):
                 save_user_alias_character("キャル", ["kitty"], path=user_path)
             self.assertEqual(user_path.read_bytes(), corrupt_bytes)
@@ -352,6 +385,31 @@ class UserAliasPersistenceTests(unittest.TestCase):
             self.assertTrue(catalog.warnings)
             self.assertEqual(catalog.resolve("karyl").expanded_terms, ("キャル",))
 
+    def test_user_alias_transaction_lock_raises_timeout_on_contention(self) -> None:
+        context = multiprocessing.get_context("spawn")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "user_aliases.json"
+            acquired = context.Event()
+            release_event = context.Event()
+            holder = context.Process(
+                target=_hold_alias_lock_until_stopped,
+                args=(str(path), acquired, release_event),
+            )
+            holder.start()
+            try:
+                self.assertTrue(
+                    acquired.wait(timeout=5),
+                    "Lock holder process did not acquire alias lock in time.",
+                )
+                with self.assertRaises(TimeoutError):
+                    with _user_alias_transaction_lock(path, timeout=0.15):
+                        pass
+            finally:
+                release_event.set()
+                holder.join(timeout=5)
+                self.assertFalse(holder.is_alive())
+                self.assertEqual(holder.exitcode, 0)
+
     def test_oversized_user_aliases_over_256kib_is_ignored_with_warning(self) -> None:
         self.assertEqual(MAX_USER_ALIAS_FILE_BYTES, 256 * 1024)
         with tempfile.TemporaryDirectory() as tmp:
@@ -370,6 +428,31 @@ class UserAliasPersistenceTests(unittest.TestCase):
             self.assertTrue(any("oversized" in w.lower() for w in catalog.warnings))
             self.assertFalse(catalog.resolve("customcat").has_expansion)
             self.assertEqual(catalog.resolve("karyl").expanded_terms, ("キャル",))
+
+    def test_user_alias_transaction_lock_raises_timeout_on_contention(self) -> None:
+        context = multiprocessing.get_context("spawn")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "user_aliases.json"
+            acquired = context.Event()
+            release_event = context.Event()
+            holder = context.Process(
+                target=_hold_alias_lock_until_stopped,
+                args=(str(path), acquired, release_event),
+            )
+            holder.start()
+            try:
+                self.assertTrue(
+                    acquired.wait(timeout=5),
+                    "Lock holder process did not acquire alias lock in time.",
+                )
+                with self.assertRaises(TimeoutError):
+                    with _user_alias_transaction_lock(path, timeout=0.15):
+                        pass
+            finally:
+                release_event.set()
+                holder.join(timeout=5)
+                self.assertFalse(holder.is_alive())
+                self.assertEqual(holder.exitcode, 0)
 
 
 class ReadOnlyDatabaseLoaderTests(unittest.TestCase):
