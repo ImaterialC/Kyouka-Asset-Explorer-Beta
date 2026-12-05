@@ -1462,7 +1462,7 @@ class Dataminer:
                                 if cancel_event is not None and cancel_event.is_set():
                                     break
                                 local_integrity: tuple[int, str, str] | None = None
-                                if not bundle.content_md5 and bundle.path.is_file():
+                                if bundle.path.is_file():
                                     try:
                                         local_integrity = _local_file_integrity(
                                             bundle.path,
@@ -1490,6 +1490,7 @@ class Dataminer:
                                             raw_path=bundle.raw_path,
                                             pool_token=bundle.hash,
                                             manifest_content_md5=bundle.content_md5,
+                                            local_sha256=local_sha256,
                                             expected_size=bundle.size,
                                         )
                                     except Exception as inventory_exc:
@@ -1511,6 +1512,7 @@ class Dataminer:
                                             raw_path=bundle.raw_path,
                                             pool_token=bundle.hash,
                                             manifest_content_md5=bundle.content_md5,
+                                            local_sha256=local_sha256,
                                             expected_size=bundle.size,
                                         )
                                     except Exception as inventory_exc:
@@ -1530,12 +1532,19 @@ class Dataminer:
                                 )
                                 if needs_inspection:
                                     try:
-                                        if local_integrity is None:
-                                            local_integrity = _local_file_integrity(
-                                                bundle.path,
-                                                expected_size=bundle.size,
-                                                manifest_content_md5=bundle.content_md5,
+                                        # Re-validate manifest MD5 before inspecting. The
+                                        # preliminary SHA-256 was measured without assuming
+                                        # that the optional manifest digest is present.
+                                        validated_integrity = _local_file_integrity(
+                                            bundle.path,
+                                            expected_size=bundle.size,
+                                            manifest_content_md5=bundle.content_md5,
+                                        )
+                                        if validated_integrity != local_integrity:
+                                            raise RuntimeError(
+                                                "Local bundle changed or failed manifest verification before inspection."
                                             )
+                                        local_integrity = validated_integrity
                                         if not local_integrity[2]:
                                             raise ValueError(
                                                 "Local bundle bytes could not be verified for content inspection."
@@ -2419,6 +2428,17 @@ class Dataminer:
 
         scan_targets: list[AssetBundle] = []
         for bundle in bundles:
+            local_integrity = None
+            if bundle.path.is_file():
+                try:
+                    local_integrity = _local_file_integrity(
+                        bundle.path,
+                        expected_size=bundle.size,
+                        manifest_content_md5=bundle.content_md5,
+                    )
+                except (OSError, RuntimeError, ValueError):
+                    local_integrity = None
+            local_sha256 = local_integrity[2] if local_integrity is not None else ""
             try:
                 already_indexed = inventory.contains_bundle(
                     truth_version=bundle.truth_version or getattr(self, "_version", 0),
@@ -2426,6 +2446,7 @@ class Dataminer:
                     raw_path=bundle.raw_path,
                     pool_token=bundle.hash,
                     manifest_content_md5=bundle.content_md5,
+                    local_sha256=local_sha256,
                     expected_size=bundle.size,
                 )
             except Exception as exc:
@@ -2445,6 +2466,7 @@ class Dataminer:
                         raw_path=bundle.raw_path,
                         pool_token=bundle.hash,
                         manifest_content_md5=bundle.content_md5,
+                        local_sha256=local_sha256,
                         expected_size=bundle.size,
                     )
                 except Exception as exc:
@@ -2842,7 +2864,7 @@ class Dataminer:
             for item in asset_bundles:
                 identity = _bundle_identity(item)
                 local_integrity = None
-                if not item.content_md5 and item.path.is_file():
+                if item.path.is_file():
                     try:
                         local_integrity = _local_file_integrity(
                             item.path,
@@ -2872,6 +2894,7 @@ class Dataminer:
                         raw_path=item.raw_path,
                         pool_token=item.hash,
                         manifest_content_md5=item.content_md5,
+                        local_sha256=(local_integrity[2] if local_integrity is not None else ""),
                         expected_size=item.size,
                     )
                     or not inventory.has_current_text_scan(
@@ -2880,6 +2903,7 @@ class Dataminer:
                         raw_path=item.raw_path,
                         pool_token=item.hash,
                         manifest_content_md5=item.content_md5,
+                        local_sha256=(local_integrity[2] if local_integrity is not None else ""),
                         expected_size=item.size,
                     )
                 )

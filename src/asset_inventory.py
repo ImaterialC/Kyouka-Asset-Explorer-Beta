@@ -665,8 +665,9 @@ class AssetInventory:
         expected_size: int,
         content_hash: str | None = None,
         manifest_content_md5: str = "",
+        local_sha256: str | None = None,
     ) -> bool:
-        """Check whether this exact CDN identity and any supplied manifest digest are indexed."""
+        """Check CDN identity and any supplied manifest/local-byte digests."""
         resolved_pool_token = pool_token if pool_token is not None else content_hash
         sql = """
             SELECT 1 FROM bundles
@@ -687,6 +688,12 @@ class AssetInventory:
         if expected_md5:
             sql += " AND manifest_content_md5 = ?"
             parameters.append(expected_md5)
+        if local_sha256 is not None:
+            expected_local_sha256 = str(local_sha256).strip().casefold()
+            if re.fullmatch(r"[0-9a-f]{64}", expected_local_sha256) is None:
+                return False
+            sql += " AND local_sha256 = ?"
+            parameters.append(expected_local_sha256)
         sql += " LIMIT 1"
         with self._connection() as connection:
             row = connection.execute(sql, tuple(parameters)).fetchone()
@@ -702,8 +709,9 @@ class AssetInventory:
         expected_size: int,
         content_hash: str | None = None,
         manifest_content_md5: str = "",
+        local_sha256: str | None = None,
     ) -> bool:
-        """Return whether this exact CDN identity and optional manifest digest has the current scan."""
+        """Return whether this CDN identity and supplied byte digests have a current scan."""
         resolved_pool_token = pool_token if pool_token is not None else content_hash
         sql = """
             SELECT text_scan_version FROM bundles
@@ -724,6 +732,12 @@ class AssetInventory:
         if expected_md5:
             sql += " AND manifest_content_md5 = ?"
             parameters.append(expected_md5)
+        if local_sha256 is not None:
+            expected_local_sha256 = str(local_sha256).strip().casefold()
+            if re.fullmatch(r"[0-9a-f]{64}", expected_local_sha256) is None:
+                return False
+            sql += " AND local_sha256 = ?"
+            parameters.append(expected_local_sha256)
         sql += " LIMIT 1"
         with self._connection() as connection:
             row = connection.execute(sql, tuple(parameters)).fetchone()
