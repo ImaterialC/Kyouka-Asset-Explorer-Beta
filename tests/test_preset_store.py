@@ -1,11 +1,23 @@
 from __future__ import annotations
 
 import json
+import multiprocessing
 import tempfile
 import unittest
 from pathlib import Path
 
-from src.preset_store import delete_user_preset, load_user_presets, save_user_preset
+from src.preset_store import (
+    _preset_transaction_lock,
+    delete_user_preset,
+    load_user_presets,
+    save_user_preset,
+)
+
+
+def _signal_when_preset_lock_acquired(path, started, acquired) -> None:
+    started.set()
+    with _preset_transaction_lock(Path(path)):
+        acquired.set()
 
 
 class UserPresetStoreTests(unittest.TestCase):
@@ -120,6 +132,36 @@ class UserPresetStoreTests(unittest.TestCase):
             remaining = load_user_presets(path)
             self.assertEqual([item["name"] for item in remaining], ["Two"])
             self.assertEqual(remaining[0]["id"], second["id"])
+
+
+    def test_preset_transactions_are_serialized_across_processes(self) -> None:
+        context = multiprocessing.get_context("spawn")
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "presets.json"
+            started = context.Event()
+            acquired = context.Event()
+            with _preset_transaction_lock(path):
+                process = context.Process(
+                    target=_signal_when_preset_lock_acquired,
+                    args=(str(path), started, acquired),
+                )
+                process.start()
+                self.assertTrue(
+                    started.wait(timeout=5),
+                    "The competing process did not start its lock attempt.",
+                )
+                self.assertFalse(
+                    acquired.wait(timeout=0.3),
+                    "A second process entered the preset transaction while it was locked.",
+                )
+
+            self.assertTrue(
+                acquired.wait(timeout=5),
+                "The waiting process did not acquire the preset transaction lock.",
+            )
+            process.join(timeout=5)
+            self.assertFalse(process.is_alive(), "The lock worker failed to exit.")
+            self.assertEqual(process.exitcode, 0)
 
 
 if __name__ == "__main__":

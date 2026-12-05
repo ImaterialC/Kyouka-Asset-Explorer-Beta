@@ -1,7 +1,7 @@
 # Active findings and residual risks
 
-**Reviewed baseline:** Kyouka 1.0.87 · `main` `7bc0df1beb77dd37e8123a9bf2f475de1eefcd8e`  
-**Review date:** 4 December 2026
+**Reviewed baseline:** Kyouka 1.0.90 · `main` `f50f46387db6501afbb4da62b8e4e5aeed92a02e`  
+**Review date:** 5 December 2026
 
 This is the current disposition of findings from the 3–4 December source/security audits. It replaces the old reports as the actionable index. The full reports remain unchanged in [archive](archive/2026-12-03-04/).
 
@@ -9,7 +9,11 @@ This is the current disposition of findings from the 3–4 December source/secur
 
 **Confirmed unresolved P1/P2 findings from the archived reports:** none.
 
-No confirmed, unresolved P1/P2 defect from the archived audit set is currently being carried as an open bug. The following items are limitations or conditional monitoring notes, not confirmed defects:
+| Item | Current classification | Evidence / next action |
+|---|---|---|
+| PRESET-01 — cross-process User Preset read/modify/write race | **Confirmed P2; fix proposed in PR** | `src/preset_store.py` protected save/delete only with a process-local `threading.RLock`. Two Kyouka instances could read the same snapshot and atomically replace the file in succession, silently dropping the other instance's saved or deleted preset. The proposed fix adds a persistent OS-backed transaction lock and a spawn-based regression test. |
+
+No confirmed, unresolved P1/P2 defect from the archived audit set is currently being carried as an open bug. A separate current-main source review identified the actionable issue below. The remaining items are limitations or conditional monitoring notes, not confirmed defects:
 
 | Item | Current classification | Evidence / next action |
 |---|---|---|

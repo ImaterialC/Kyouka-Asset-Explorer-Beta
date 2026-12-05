@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import threading
+import time
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from .config import DownloadMode, runtime_state_path
 from .files.file_container import compile_filter, parse_exclude_terms
@@ -29,6 +32,44 @@ _BOOLEAN_KEYS = (
     "convert_audio",
     "convert_video",
 )
+
+
+@contextmanager
+def _preset_transaction_lock(path: Path) -> Iterator[None]:
+    """Serialize preset read/modify/write transactions across threads and processes.
+
+    Keep the lock file persistent: unlinking it after release can let another
+    process lock a different inode at the same path.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = path.with_name(f"{path.name}.lock")
+    with _PRESET_LOCK:
+        with lock_path.open("a+b") as lock_file:
+            if os.name == "nt":
+                import msvcrt
+
+                # Lock a byte range beyond EOF without writing an initialization
+                # byte; concurrent initialization can otherwise race on Windows.
+                lock_file.seek(0)
+                while True:
+                    try:
+                        msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
+                        break
+                    except OSError:
+                        time.sleep(0.05)
+                try:
+                    yield
+                finally:
+                    lock_file.seek(0)
+                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+                try:
+                    yield
+                finally:
+                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
 
 def _preset_path(path: Path | str | None = None) -> Path:
@@ -144,7 +185,7 @@ def save_user_preset(
     if preset is None:
         raise ValueError("The preset contains invalid filters or settings.")
     target = _preset_path(path)
-    with _PRESET_LOCK:
+    with _preset_transaction_lock(target):
         existing = load_user_presets(target)
         if any(item["name"].casefold() == cleaned_name.casefold() for item in existing):
             raise ValueError(f"A saved preset named '{cleaned_name}' already exists.")
@@ -161,7 +202,7 @@ def delete_user_preset(
 ) -> bool:
     """Delete one named recipe by stable ID without touching built-in presets."""
     target = _preset_path(path)
-    with _PRESET_LOCK:
+    with _preset_transaction_lock(target):
         existing = load_user_presets(target)
         remaining = [item for item in existing if item["id"] != str(preset_id)]
         if len(remaining) == len(existing):
