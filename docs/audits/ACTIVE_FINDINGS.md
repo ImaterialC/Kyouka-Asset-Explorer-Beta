@@ -1,6 +1,6 @@
 # Active findings and residual risks
 
-**Reviewed baseline:** Kyouka 1.0.95 · `main` `923858e6f027d7d70ca6e02f42de318047a95f40` (after PRs #137–#141)  
+**Reviewed baseline:** Kyouka 1.0.97 · `main` `372e63e8d7f0d82a46c456466af10480e6353a7d` (after PRs #137–#143)  
 **Review date:** 5 December 2026
 
 This is the current disposition of findings from the 3–4 December source/security audits. It replaces the old reports as the actionable index. The full reports remain unchanged in [archive](archive/2026-12-03-04/).
@@ -27,7 +27,7 @@ The following entries are documented limitations or conditional monitoring notes
 | MANIFEST-01 — malformed top-level asset-manifest row aborts parsing | PR #138 (1.0.92) | Resolved: malformed, negative-size, short, and empty-path rows are logged/skipped individually; valid rows remain loadable. |
 | VERSION-01 — decimal CDN version cache values are silently truncated | PR #139 (1.0.93) | Resolved: version cache accepts positive JSON integers or digit-only strings and rejects booleans, floats, null, and malformed values. |
 | DB-01 — Master DB sidecar SHA-256 is not checked before update decisions | PR #140 (1.0.94) | Resolved: active database bytes are verified against a recorded sidecar digest; malformed digests, read failures, and mismatches require refresh, while legacy no-digest sidecars remain supported. |
-| INV-01 — Asset Inventory accepts stale local bundle index after same-size byte changes | PR #141 (1.0.95) | Resolved: production inventory-reuse checks compare the current local SHA-256; same-size bundle replacement invalidates the object/text scan, including when manifest MD5 is absent. |
+| INV-01 — Asset Inventory accepts stale local bundle index after same-size byte changes | PR #141 (1.0.95) | Resolved: production inventory-reuse checks compare the current local SHA-256; same-size bundle replacement invalidates the object/text scan, including when manifest MD5 is absent. |\n| INV-02 — metadata-only inventory scan could commit worker results against changed local bytes | PR #144 (1.0.99) | Resolved: the metadata-only path compares pre/post inspection integrity, and `index_bundle` enforces the pre-inspection SHA-256 again at commit time; regression tests cover same-size replacement during the worker and digest mismatch before commit. |
 | CACHE-01 — concurrent BundleContentIndex writers collide and lose cache entries | PR #142 (1.0.96) | Resolved: cache writes use a persistent inter-process lock, merge pending entries into the latest snapshot, and atomically replace from a unique temporary file. |
 | F-01 — partial converter outputs could suppress retry state | PR #92 (1.0.57) | Resolved: converter outputs are staged and promoted only after success; partial outputs are discarded on failure/cancellation. |
 | F-02 — Master DB download lacked a hard size ceiling | PR #90 (1.0.56) | Resolved: 512 MiB application ceiling, enforced on declared and streamed size. |
