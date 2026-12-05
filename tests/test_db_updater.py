@@ -481,6 +481,70 @@ class DatabaseUpdaterTests(unittest.TestCase):
             self.assertTrue(validation.valid)
             self.assertTrue(updater._needs_update(remote, validation))
 
+    def test_same_size_master_db_modification_is_detected_by_sidecar_sha256(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            db_path = root / "master.db"
+            create_full_master_db(db_path)
+            original_size = db_path.stat().st_size
+            original_digest = hashlib.sha256(db_path.read_bytes()).hexdigest()
+            updater = DatabaseUpdater(db_path)
+            updater.meta_path.write_text(
+                json.dumps({
+                    "source_url": updater.remote_url,
+                    "version": "10071800",
+                    "etag": '"stable-etag"',
+                    "sha256": original_digest,
+                }),
+                encoding="utf-8",
+            )
+
+            # Change a value without changing the SQLite schema or file size.
+            with _sqlite_connection(db_path) as connection:
+                connection.execute(
+                    "UPDATE unit_comments SET description = ? WHERE id = 1",
+                    ("Homescreen altered dialogue",),
+                )
+            self.assertEqual(db_path.stat().st_size, original_size)
+            self.assertTrue(DatabaseUpdater.validate_database_file(db_path).valid)
+
+            remote = RemoteDatabaseInfo(
+                url=updater.remote_url,
+                filename="PriconneMasterDatabase_10071800.db",
+                version="10071800",
+                size_bytes=original_size,
+                etag='"stable-etag"',
+            )
+            validation = DatabaseUpdater.validate_database_file(db_path)
+            self.assertTrue(validation.valid)
+            self.assertTrue(
+                updater._needs_update(remote, validation),
+                "A valid but modified DB must not be trusted just because size/version/ETag match.",
+            )
+
+    def test_legacy_sidecar_without_sha256_keeps_existing_update_compatibility(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            db_path = Path(temp_dir) / "master.db"
+            create_full_master_db(db_path)
+            updater = DatabaseUpdater(db_path)
+            updater.meta_path.write_text(
+                json.dumps({
+                    "source_url": updater.remote_url,
+                    "version": "10071800",
+                    "etag": '"stable-etag"',
+                }),
+                encoding="utf-8",
+            )
+            remote = RemoteDatabaseInfo(
+                url=updater.remote_url,
+                filename="PriconneMasterDatabase_10071800.db",
+                version="10071800",
+                size_bytes=db_path.stat().st_size,
+                etag='"stable-etag"',
+            )
+            validation = DatabaseUpdater.validate_database_file(db_path)
+            self.assertFalse(updater._needs_update(remote, validation))
+
     def test_parses_roboninon_versioned_filename_and_headers(self) -> None:
         info = parse_remote_database_info(
             {
