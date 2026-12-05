@@ -630,6 +630,24 @@ class DatabaseUpdater:
             return True
         if metadata and not local_source_url and self.remote_url != ROBONINON_DATABASE_URL:
             return True
+        # The sidecar records the digest of the exact activated SQLite file.
+        # Size/version/ETag alone cannot detect same-size local modification.
+        expected_sha256 = str(metadata.get("sha256") or "").strip().casefold()
+        if expected_sha256:
+            if len(expected_sha256) != 64 or any(
+                character not in "0123456789abcdef" for character in expected_sha256
+            ):
+                return True
+            digest = hashlib.sha256()
+            try:
+                with self.db_path.open("rb") as database_file:
+                    for chunk in iter(lambda: database_file.read(1024 * 1024), b""):
+                        digest.update(chunk)
+            except OSError:
+                return True
+            if digest.hexdigest() != expected_sha256:
+                return True
+
         local_version = str(metadata.get("version") or "")
         local_etag = str(metadata.get("etag") or "")
         local_size = self.db_path.stat().st_size
