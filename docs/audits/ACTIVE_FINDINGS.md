@@ -1,6 +1,6 @@
 # Active findings and residual risks
 
-**Reviewed baseline:** Kyouka 1.0.96 · `main` `f50f46387db6501afbb4da62b8e4e5aeed92a02e` (stacked after PR #137)  
+**Reviewed baseline:** Kyouka 1.0.95 · `main` `923858e6f027d7d70ca6e02f42de318047a95f40` (after PRs #137–#141)  
 **Review date:** 5 December 2026
 
 This is the current disposition of findings from the 3–4 December source/security audits. It replaces the old reports as the actionable index. The full reports remain unchanged in [archive](archive/2026-12-03-04/).
@@ -9,20 +9,9 @@ This is the current disposition of findings from the 3–4 December source/secur
 
 **Confirmed unresolved P1/P2 findings from the archived reports:** none.
 
-| Item | Current classification | Evidence / next action |
-|---|---|---|
-| PRESET-01 — cross-process User Preset read/modify/write race | **Confirmed P2; fix proposed in PR #137** | `src/preset_store.py` protected save/delete only with a process-local `threading.RLock`; concurrent instances could silently overwrite each other's changes. PR #137 adds a persistent OS-backed transaction lock and a spawn-based regression test. |
-| MANIFEST-01 — malformed top-level asset-manifest row aborts parsing | **Confirmed P2; fix proposed in stacked PR** | `src/manifests/asset_manifest.py` converted the size field using bare `int(size)`, unlike the shared `parse_manifest_row` path used by asset/sound/movie manifests. A single non-numeric size raised `ValueError` and aborted loading the entire manifest index. The proposed fix logs and skips malformed/negative-size/empty-path rows and retains valid rows. |
-| INV-01 — Asset Inventory accepts stale local bundle index after same-size byte changes | **Confirmed P2; fix proposed in stacked PR** | `src/dataminer.py` passed local SHA-256 to the content-profile cache but not to `AssetInventory.contains_bundle` / `has_current_text_scan`. Without manifest MD5, a same-size local replacement could leave Unity object and Japanese-text search results marked current. The fix compares the measured local SHA-256 at every inventory reuse decision; legacy rows without a digest are re-indexed. |
-| DB-01 — Master DB sidecar SHA-256 is not checked before update decisions | **Confirmed P2; fix proposed in stacked PR** | `src/db_updater.py::_needs_update` previously compared version, ETag, and file size but ignored the SHA-256 written at installation. A valid SQLite file modified in place without changing its size could therefore be treated as current when remote metadata was unchanged. The proposed fix verifies the recorded digest before accepting the local database as current. |
-| VERSION-01 — decimal CDN version cache values are silently truncated | **Confirmed P3; fix proposed in stacked PR** | `src/version_finder.py::_load_version_cache` previously called `int(value)` for every non-boolean JSON value. A malformed decimal such as `10070000.9` became `10070000` and could be trusted as a cached CDN version while offline. The fix accepts only native integers or digit-only strings and keeps positive-value validation. |
-| CACHE-01 — concurrent BundleContentIndex writers collide and lose cache entries | **Confirmed P3; fix proposed in PR** | `src/bundle_content_index.py::save` used one fixed `.tmp` path and replaced the entire JSON snapshot from each instance's stale in-memory copy. Concurrent Kyouka processes could collide on the temporary file or silently discard another process's newly indexed cache entries. The proposed fix adds a persistent inter-process lock, unique temporary files, merge-on-write of pending keys, and a spawn-based regression test. |
+## Residual risks and conditional monitors
 
-| Item | Current classification | Evidence / next action |
-|---|---|---|
-| PRESET-01 — cross-process User Preset read/modify/write race | **Confirmed P2; fix proposed in PR** | `src/preset_store.py` protected save/delete only with a process-local `threading.RLock`. Two Kyouka instances could read the same snapshot and atomically replace the file in succession, silently dropping the other instance's saved or deleted preset. The proposed fix adds a persistent OS-backed transaction lock and a spawn-based regression test. |
-
-No confirmed, unresolved P1/P2 defect from the archived audit set is currently being carried as an open bug. A separate current-main source review identified the actionable issue below. The remaining items are limitations or conditional monitoring notes, not confirmed defects:
+The following entries are documented limitations or conditional monitoring notes, not actionable defects:
 
 | Item | Current classification | Evidence / next action |
 |---|---|---|
@@ -34,6 +23,12 @@ No confirmed, unresolved P1/P2 defect from the archived audit set is currently b
 
 | Finding | Resolution | Current disposition |
 |---|---|---|
+| PRESET-01 — cross-process User Preset read/modify/write race | PR #137 (1.0.91) | Resolved: persistent OS-backed transaction locking now serializes preset read/modify/write operations across processes; spawn-based regression coverage. |
+| MANIFEST-01 — malformed top-level asset-manifest row aborts parsing | PR #138 (1.0.92) | Resolved: malformed, negative-size, short, and empty-path rows are logged/skipped individually; valid rows remain loadable. |
+| VERSION-01 — decimal CDN version cache values are silently truncated | PR #139 (1.0.93) | Resolved: version cache accepts positive JSON integers or digit-only strings and rejects booleans, floats, null, and malformed values. |
+| DB-01 — Master DB sidecar SHA-256 is not checked before update decisions | PR #140 (1.0.94) | Resolved: active database bytes are verified against a recorded sidecar digest; malformed digests, read failures, and mismatches require refresh, while legacy no-digest sidecars remain supported. |
+| INV-01 — Asset Inventory accepts stale local bundle index after same-size byte changes | PR #141 (1.0.95) | Resolved: production inventory-reuse checks compare the current local SHA-256; same-size bundle replacement invalidates the object/text scan, including when manifest MD5 is absent. |
+| CACHE-01 — concurrent BundleContentIndex writers collide and lose cache entries | PR #142 (1.0.96) | Resolved: cache writes use a persistent inter-process lock, merge pending entries into the latest snapshot, and atomically replace from a unique temporary file. |
 | F-01 — partial converter outputs could suppress retry state | PR #92 (1.0.57) | Resolved: converter outputs are staged and promoted only after success; partial outputs are discarded on failure/cancellation. |
 | F-02 — Master DB download lacked a hard size ceiling | PR #90 (1.0.56) | Resolved: 512 MiB application ceiling, enforced on declared and streamed size. |
 | F-03 — concurrent Master DB updates shared staging names | PR #101 (1.0.61) | Resolved: per-path process lock and unique staging; promotion/rollback protected. |

@@ -12,7 +12,7 @@ The CDN has separate manifest roots for:
 
 Manifest classes:
 - **src/manifests/abstract_manifest.py** — generic manifest lifecycle, shared `parse_manifest_row()` validation, and downloader binding.
-- **src/manifests/asset_manifest.py** — asset manifest wrapper.
+- **src/manifests/asset_manifest.py** — asset manifest wrapper; the top-level `manifest_assetmanifest` index parser validates row width, non-empty path, and non-negative integer size, logging and skipping malformed rows individually so later valid rows remain available.
 - **src/manifests/manifest.py** — AssetBundle entries plus explicit opaque CDB raw-target classification.
 - **src/files/cdb_file.py** — manifest-backed .cdb / .cdb.sig raw targets; never a Unity AssetBundle.
 - **src/manifests/sound_manifest.py** — audio targets.

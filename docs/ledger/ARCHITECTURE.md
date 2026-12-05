@@ -79,6 +79,8 @@ Do not confuse these version values:
 
 The TruthVersion cache is stored per host in versions.json. The JP finder (`src/version_finder.py`) probes the CDN with one `requests.Session` per worker thread (closing every created session after the pool exits) and has a fallback JSON endpoint. The GUI uses the latest result when no explicit version is pinned. Cache reads accept only a JSON object of positive integer versions; malformed roots/entries are ignored, and updates are lock-protected and atomically replaced.
 
+Version cache value validation: `versions.json` accepts only positive JSON integers or legacy digit-only strings. Boolean, decimal, null, and other malformed values are ignored; never coerce a float to an integer because that can silently select a different CDN snapshot while offline.
+
 ### Splash lifecycle
 
 The GUI creates a hidden Tk root and a Kyouka splash Toplevel. It waits for startup TruthVersion readiness before showing the main window. The maximum wait is 12 seconds. If TruthVersion becomes ready first, the splash displays the ready version and closes. If startup reaches the timeout, the GUI opens and the version check continues in the background. A cached version may be used when the version service is unavailable.
