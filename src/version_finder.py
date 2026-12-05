@@ -151,11 +151,18 @@ def _load_version_cache(path) -> dict[str, int]:
 
     versions: dict[str, int] = {}
     for key, value in raw.items():
+        # JSON floats must not be truncated (e.g. 10070000.9 -> 10070000).
+        # Accept native integers and digit-only strings for legacy cache files.
         if isinstance(value, bool):
             continue
-        try:
-            parsed = int(value)
-        except (TypeError, ValueError, OverflowError):
+        if isinstance(value, int):
+            parsed = value
+        elif isinstance(value, str) and value.strip().isdigit():
+            try:
+                parsed = int(value.strip())
+            except (TypeError, ValueError, OverflowError):
+                continue
+        else:
             continue
         if parsed > 0:
             versions[str(key)] = parsed
