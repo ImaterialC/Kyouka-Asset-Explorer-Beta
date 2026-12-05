@@ -555,7 +555,9 @@ class AssetInventory:
         if expected_local_sha256 is not None:
             expected_sha256 = str(expected_local_sha256).strip().casefold()
             if re.fullmatch(r"[0-9a-f]{64}", expected_sha256) is None:
-                raise ValueError("Expected local SHA-256 must be exactly 64 hexadecimal characters.")
+                raise ValueError(
+                    "Expected local SHA-256 must be exactly 64 hexadecimal characters."
+                )
             if local_sha256 != expected_sha256:
                 raise RuntimeError(
                     "Local bundle changed after inspection and before inventory commit."

@@ -2442,7 +2442,11 @@ class Dataminer:
                     local_integrity = None
             local_sha256 = local_integrity[2] if local_integrity is not None else ""
             identity = _bundle_identity(bundle)
-            if local_integrity is not None and local_integrity[0] > 0 and local_integrity[2]:
+            if (
+                local_integrity is not None
+                and local_integrity[0] > 0
+                and local_integrity[2]
+            ):
                 scan_integrity_by_identity[identity] = local_integrity
             try:
                 already_indexed = inventory.contains_bundle(
@@ -2552,7 +2556,9 @@ class Dataminer:
             else:
                 _content_summary, object_records = result
                 try:
-                    before_integrity = scan_integrity_by_identity.get(_bundle_identity(bundle))
+                    before_integrity = scan_integrity_by_identity.get(
+                        _bundle_identity(bundle)
+                    )
                     after_integrity = _local_file_integrity(
                         bundle.path,
                         expected_size=bundle.size,

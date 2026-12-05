@@ -40,10 +40,14 @@ class InventoryScanDigestBindingTests(unittest.TestCase):
             self.assertEqual(inventory.stats().bundle_count, 0)
             self.assertEqual(inventory.stats().object_count, 0)
 
-    def test_metadata_only_index_does_not_commit_records_if_bundle_changes_during_scan(self) -> None:
+    def test_metadata_only_index_does_not_commit_records_if_bundle_changes_during_scan(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
-            settings = RuntimeSettings(output_dir=str(root), enable_convert=False, max_workers=1)
+            settings = RuntimeSettings(
+                output_dir=str(root), enable_convert=False, max_workers=1
+            )
             original = b"original bundle bytes"
             changed = b"revised bundle bytes!"
             self.assertEqual(len(original), len(changed))
@@ -71,7 +75,9 @@ class InventoryScanDigestBindingTests(unittest.TestCase):
                     None,
                 )
 
-            with patch("src.dataminer._iter_worker_results", side_effect=mutate_during_worker):
+            with patch(
+                "src.dataminer._iter_worker_results", side_effect=mutate_during_worker
+            ):
                 miner._index_asset_inventory_only(
                     [("asset_bundle", bundle)],
                     set(),
