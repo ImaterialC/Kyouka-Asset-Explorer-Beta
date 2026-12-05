@@ -7,6 +7,11 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any, ClassVar, Iterable, Mapping, Sequence
 
+from .alias_catalog import (
+    MAX_ALIAS_EXPANSIONS,
+    AliasCatalog,
+    AliasResolution,
+)
 from .mdb import MDB
 from .translation_export import (
     JAPANESE_TEXT_GLOB,
@@ -72,6 +77,36 @@ class MetadataSearchResult:
     preview: str
     values: dict[str, Any]
     derived: dict[str, Any] = field(default_factory=dict)
+
+
+class MetadataSearchResults(list):
+    """List of ``MetadataSearchResult`` carrying structured ``alias_resolution`` metadata."""
+
+    def __init__(
+        self,
+        iterable: Iterable[MetadataSearchResult] = (),
+        *,
+        alias_resolution: AliasResolution | None = None,
+    ) -> None:
+        super().__init__(iterable)
+        self.alias_resolution: AliasResolution | None = alias_resolution
+
+
+MAX_ALIAS_TABLE_PROBES = 64
+_ALIAS_PRIORITY_TABLES: tuple[str, ...] = (
+    "unit_data",
+    "unit_profile",
+    "unit_comments",
+    "room_unit_comments",
+    "room_unit_comment",
+    "story_detail",
+    "event_story_detail",
+    "seven_story_data",
+    "unit_enemy_data",
+    "enemy_comment_override",
+    "skill_data",
+    "skill_action",
+)
 
 
 # Core, human-readable metadata tables expected from the deobfuscated JP DB.
@@ -437,16 +472,37 @@ class MetadataCatalog:
     _japanese_fields_cache_by_database: ClassVar[
         dict[MDB, dict[str, list[dict[str, Any]]]]
     ] = {}
+    _alias_catalog_cache_by_database: ClassVar[dict[MDB, AliasCatalog]] = {}
 
     @classmethod
     def clear_japanese_text_cache(cls) -> None:
-        """Forget DB-specific Japanese field indexes when the active DB is replaced."""
+        """Forget DB-specific Japanese field and alias indexes when the active DB is replaced."""
         cls._japanese_fields_cache_by_database.clear()
+        cls._alias_catalog_cache_by_database.clear()
 
-    def __init__(self, database: MDB, *, max_results: int = 250) -> None:
+    def __init__(
+        self,
+        database: MDB,
+        *,
+        max_results: int = 250,
+        alias_catalog: AliasCatalog | None = None,
+    ) -> None:
         self.database = database
         self.max_results = max(1, min(int(max_results), 1000))
         self._japanese_text_fields_cache: dict[str, list[dict[str, Any]]] | None = None
+        self._alias_catalog: AliasCatalog | None = alias_catalog
+        self.last_alias_resolution: AliasResolution | None = None
+
+    def get_alias_catalog(self) -> AliasCatalog:
+        """Return the cached, read-only AliasCatalog bound to this database."""
+        if self._alias_catalog is not None:
+            return self._alias_catalog
+        cached = self._alias_catalog_cache_by_database.get(self.database)
+        if cached is None:
+            cached = AliasCatalog.from_mdb(self.database)
+            self._alias_catalog_cache_by_database[self.database] = cached
+        self._alias_catalog = cached
+        return cached
 
     def _table_names(self) -> set[str]:
         rows = self.database.fetchall(
@@ -1123,6 +1179,194 @@ class MetadataCatalog:
 
         return results
 
+    @staticmethod
+    def _escape_like_pattern(value: str) -> str:
+        escaped = value.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+        return f"%{escaped}%"
+
+    @staticmethod
+    def _result_identity(
+        table_name: str,
+        key: str,
+        values: Mapping[str, Any],
+    ) -> tuple[str, str]:
+        if key:
+            return (table_name, key)
+        digest = hashlib.sha256(
+            repr(tuple(sorted(values.items(), key=lambda item: item[0]))).encode("utf-8")
+        ).hexdigest()[:16]
+        return (table_name, f"row_sha256={digest}")
+
+    def _query_table_for_term(
+        self,
+        table_name: str,
+        term: str,
+        *,
+        category: str,
+        japanese_fields: Mapping[str, list[dict[str, Any]]],
+        table_limit: int,
+    ) -> tuple[list[MetadataSearchResult], bool]:
+        """Run one bounded parameterized literal/ID probe on ``table_name``."""
+        schema = self._columns(table_name)
+        searchable = (
+            [item["name"] for item in japanese_fields.get(table_name, ())]
+            if category == "All Japanese text"
+            else [
+                item["name"]
+                for item in schema
+                if "BLOB" not in item["type"].upper()
+            ]
+        )
+        if not searchable:
+            return [], False
+
+        clauses: list[str] = []
+        parameters: list[Any] = []
+
+        if term.isdigit():
+            available_columns = (
+                {item["name"] for item in schema}
+                if category == "All Japanese text"
+                else set(searchable)
+            )
+            for column in _ID_COLUMNS:
+                if column in available_columns:
+                    clauses.append(f"{_quote_identifier(column)} = ?")
+                    parameters.append(int(term))
+
+        pattern = self._escape_like_pattern(term)
+        like_parts = [
+            f"CAST({_quote_identifier(column)} AS TEXT) LIKE ? ESCAPE '!'"
+            for column in searchable
+        ]
+        clauses.append("(" + " OR ".join(like_parts) + ")")
+        parameters.extend([pattern] * len(searchable))
+
+        query_sql = (
+            f"SELECT * FROM {_quote_identifier(table_name)} "
+            f"WHERE {' OR '.join(clauses)} LIMIT ?"
+        )
+        parameters.append(max(1, int(table_limit)))
+        rows = self.database.fetchall(query_sql, tuple(parameters))
+        names = [item["name"] for item in schema]
+        out: list[MetadataSearchResult] = []
+        for row in rows:
+            values = {
+                names[index]: row[index]
+                for index in range(min(len(names), len(row)))
+            }
+            out.append(
+                MetadataSearchResult(
+                    table_name=table_name,
+                    key=self._record_key(values, schema),
+                    title=self._record_title(values),
+                    preview=self._record_preview(values),
+                    values=values,
+                    derived={
+                        **self._story_annotations(table_name, values),
+                        **self._unit_asset_annotations(table_name, values),
+                    },
+                )
+            )
+        return out, True
+
+    def _query_table_for_unit_ids(
+        self,
+        table_name: str,
+        unit_ids: Sequence[int],
+        *,
+        table_limit: int,
+    ) -> tuple[list[MetadataSearchResult], bool]:
+        """Run one bounded exact ``unit_id`` / ``target_unit_id`` probe on ``table_name``."""
+        if not unit_ids:
+            return [], False
+        schema = self._columns(table_name)
+        available = {item["name"] for item in schema}
+        id_cols = [col for col in ("unit_id", "target_unit_id") if col in available]
+        if not id_cols:
+            return [], False
+
+        bounded_ids = tuple(int(uid) for uid in unit_ids[:8])
+        placeholders = ", ".join("?" for _ in bounded_ids)
+        where = " OR ".join(
+            f"{_quote_identifier(col)} IN ({placeholders})" for col in id_cols
+        )
+        params: list[Any] = list(bounded_ids) * len(id_cols)
+        params.append(max(1, int(table_limit)))
+        rows = self.database.fetchall(
+            f"SELECT * FROM {_quote_identifier(table_name)} WHERE {where} LIMIT ?",
+            tuple(params),
+        )
+        names = [item["name"] for item in schema]
+        out: list[MetadataSearchResult] = []
+        for row in rows:
+            values = {
+                names[index]: row[index]
+                for index in range(min(len(names), len(row)))
+            }
+            out.append(
+                MetadataSearchResult(
+                    table_name=table_name,
+                    key=self._record_key(values, schema),
+                    title=self._record_title(values),
+                    preview=self._record_preview(values),
+                    values=values,
+                    derived={
+                        **self._story_annotations(table_name, values),
+                        **self._unit_asset_annotations(table_name, values),
+                    },
+                )
+            )
+        return out, True
+
+    def _query_suggested_table_rows(
+        self,
+        table_name: str,
+        *,
+        category: str,
+        japanese_fields: Mapping[str, list[dict[str, Any]]],
+        table_limit: int,
+    ) -> tuple[list[MetadataSearchResult], bool]:
+        """Sample bounded rows from a Layer 3 feature-suggested table."""
+        schema = self._columns(table_name)
+        if category == "All Japanese text":
+            jp_cols = [item["name"] for item in japanese_fields.get(table_name, ())]
+            if not jp_cols:
+                return [], False
+            where = " OR ".join(
+                f"CAST({_quote_identifier(col)} AS TEXT) GLOB ?" for col in jp_cols
+            )
+            params: tuple[Any, ...] = tuple(JAPANESE_TEXT_GLOB for _ in jp_cols) + (
+                max(1, int(table_limit)),
+            )
+            sql = f"SELECT * FROM {_quote_identifier(table_name)} WHERE ({where}) LIMIT ?"
+        else:
+            params = (max(1, int(table_limit)),)
+            sql = f"SELECT * FROM {_quote_identifier(table_name)} LIMIT ?"
+
+        rows = self.database.fetchall(sql, params)
+        names = [item["name"] for item in schema]
+        out: list[MetadataSearchResult] = []
+        for row in rows:
+            values = {
+                names[index]: row[index]
+                for index in range(min(len(names), len(row)))
+            }
+            out.append(
+                MetadataSearchResult(
+                    table_name=table_name,
+                    key=self._record_key(values, schema),
+                    title=self._record_title(values),
+                    preview=self._record_preview(values),
+                    values=values,
+                    derived={
+                        **self._story_annotations(table_name, values),
+                        **self._unit_asset_annotations(table_name, values),
+                    },
+                )
+            )
+        return out, True
+
     def search(
         self,
         query: str,
@@ -1132,13 +1376,15 @@ class MetadataCatalog:
         skill_level: int = 1,
         unit_id: int | str | None = None,
         browse: bool = False,
-    ) -> list[MetadataSearchResult]:
+    ) -> MetadataSearchResults:
         """
         Search curated metadata tables by ID or text.
 
         Text search includes every non-BLOB column, not only columns named
         'description'. Numeric searches also perform exact matches against common
-        identifier columns. The GUI calls this API from a worker thread.
+        identifier columns. When alias/Romaji resolution applies, the literal/ID
+        query always executes first and bounded alias-expanded hits are appended
+        strictly afterward, deduplicated by ``(table_name, record_key)``.
         """
         needle = str(query or "").strip()
         if not needle and category != "Specific Unit (ID)" and not browse:
@@ -1154,106 +1400,160 @@ class MetadataCatalog:
         if category == "Specific Unit (ID)":
             if unit_id is None:
                 raise ValueError("Choose a Unit from the active Master DB first.")
-            return self._search_unit_records(
-                int(unit_id),
-                needle,
-                skill_level=skill_level,
-                limit=active_limit,
+            self.last_alias_resolution = None
+            return MetadataSearchResults(
+                self._search_unit_records(
+                    int(unit_id),
+                    needle,
+                    skill_level=skill_level,
+                    limit=active_limit,
+                ),
+                alias_resolution=None,
             )
         if category == "Unit skills":
-            return self._search_unit_skills(
-                needle,
-                skill_level=skill_level,
-                limit=active_limit,
+            self.last_alias_resolution = None
+            return MetadataSearchResults(
+                self._search_unit_skills(
+                    needle,
+                    skill_level=skill_level,
+                    limit=active_limit,
+                ),
+                alias_resolution=None,
             )
+
+        alias_resolution = self.get_alias_catalog().resolve(needle) if needle else None
+        self.last_alias_resolution = alias_resolution
+
         tables = self._resolve_tables(category, needle)
         if not tables:
-            return []
+            return MetadataSearchResults([], alias_resolution=alias_resolution)
 
         japanese_fields = (
             self._japanese_text_fields_by_table()
             if category == "All Japanese text"
             else {}
         )
-        escaped = needle.replace("!", "!!").replace("%", "!%").replace("_", "!_")
-        pattern = f"%{escaped}%"
+        per_table_cap = 20 if category == "All Japanese text" else 40
         results: list[MetadataSearchResult] = []
+        seen_identities: set[tuple[str, str]] = set()
 
+        def _append_unique(
+            items: Iterable[MetadataSearchResult],
+            *,
+            alias_note: str = "",
+        ) -> None:
+            for item in items:
+                if len(results) >= active_limit:
+                    break
+                ident = self._result_identity(item.table_name, item.key, item.values)
+                if ident in seen_identities:
+                    continue
+                seen_identities.add(ident)
+                if alias_note:
+                    item = MetadataSearchResult(
+                        table_name=item.table_name,
+                        key=item.key,
+                        title=item.title,
+                        preview=item.preview,
+                        values=item.values,
+                        derived={
+                            **item.derived,
+                            "Matched via alias": alias_note,
+                        },
+                    )
+                results.append(item)
+
+        # 1. Always run the literal/ID search first and preserve its exact ranking.
         for table_name in tables:
-            schema = self._columns(table_name)
-            searchable = (
-                [item["name"] for item in japanese_fields.get(table_name, ())]
-                if category == "All Japanese text"
-                else [
-                    item["name"]
-                    for item in schema
-                    if "BLOB" not in item["type"].upper()
-                ]
-            )
-            if not searchable:
-                continue
-
-            clauses: list[str] = []
-            parameters: list[Any] = []
-
-            if needle.isdigit():
-                available_columns = (
-                    {item["name"] for item in schema}
-                    if category == "All Japanese text"
-                    else set(searchable)
-                )
-                for column in _ID_COLUMNS:
-                    if column in available_columns:
-                        clauses.append(f"{_quote_identifier(column)} = ?")
-                        parameters.append(int(needle))
-
-            like_parts = [
-                f"CAST({_quote_identifier(column)} AS TEXT) LIKE ? ESCAPE '!'"
-                for column in searchable
-            ]
-            clauses.append("(" + " OR ".join(like_parts) + ")")
-            parameters.extend([pattern] * len(searchable))
-
-            query_sql = (
-                f"SELECT * FROM {_quote_identifier(table_name)} "
-                f"WHERE {' OR '.join(clauses)} LIMIT ?"
-            )
             remaining = active_limit - len(results)
             if remaining <= 0:
                 break
-            # Broad Japanese-text searches span hundreds of tables. A smaller
-            # per-table cap prevents the first alphabetic tables from consuming
-            # the entire result window before later tables can contribute.
-            table_limit = min(remaining, 20 if category == "All Japanese text" else 40)
-            parameters.append(table_limit)
-            rows = self.database.fetchall(query_sql, tuple(parameters))
-            names = [item["name"] for item in schema]
+            table_limit = min(remaining, per_table_cap)
+            matched_rows, _executed = self._query_table_for_term(
+                table_name,
+                needle,
+                category=category,
+                japanese_fields=japanese_fields,
+                table_limit=table_limit,
+            )
+            _append_unique(matched_rows)
 
-            for row in rows:
-                values = {
-                    names[index]: row[index]
-                    for index in range(min(len(names), len(row)))
-                }
-                results.append(
-                    MetadataSearchResult(
-                        table_name=table_name,
-                        key=self._record_key(values, schema),
-                        title=self._record_title(values),
-                        preview=self._record_preview(values),
-                        values=values,
-                        derived={
-                            **self._story_annotations(table_name, values),
-                            **self._unit_asset_annotations(table_name, values),
-                        },
+        # 2. Bounded alias expansion strictly after literal/ID hits.
+        if (
+            alias_resolution is not None
+            and alias_resolution.has_expansion
+            and len(results) < active_limit
+        ):
+            probe_count = 0
+            alias_note = alias_resolution.summary_note or alias_resolution.original_query
+
+            # Prioritize suggested_tables and unit-bearing tables within the 64-probe ceiling.
+            table_set = set(tables)
+            priority_order: list[str] = []
+            for name in (*alias_resolution.suggested_tables, *_ALIAS_PRIORITY_TABLES, *tables):
+                if name in table_set and name not in priority_order:
+                    priority_order.append(name)
+
+            # 2a. Resolved Unit IDs via bounded IN (...) probes (one probe per table).
+            if alias_resolution.resolved_unit_ids:
+                for table_name in priority_order:
+                    if len(results) >= active_limit or probe_count >= MAX_ALIAS_TABLE_PROBES:
+                        break
+                    remaining = active_limit - len(results)
+                    table_limit = min(remaining, per_table_cap)
+                    unit_rows, executed = self._query_table_for_unit_ids(
+                        table_name,
+                        alias_resolution.resolved_unit_ids,
+                        table_limit=table_limit,
                     )
-                )
-                if len(results) >= active_limit:
+                    if executed:
+                        probe_count += 1
+                    _append_unique(unit_rows, alias_note=alias_note)
+
+            # 2b. Canonical text expansions (at most MAX_ALIAS_EXPANSIONS = 4).
+            text_expansions = [
+                term
+                for term in alias_resolution.expanded_terms[:MAX_ALIAS_EXPANSIONS]
+                if term and term.casefold() != needle.casefold()
+            ]
+            for term in text_expansions[:MAX_ALIAS_EXPANSIONS]:
+                if len(results) >= active_limit or probe_count >= MAX_ALIAS_TABLE_PROBES:
                     break
+                for table_name in priority_order:
+                    if len(results) >= active_limit or probe_count >= MAX_ALIAS_TABLE_PROBES:
+                        break
+                    remaining = active_limit - len(results)
+                    table_limit = min(remaining, per_table_cap)
+                    exp_rows, executed = self._query_table_for_term(
+                        table_name,
+                        term,
+                        category=category,
+                        japanese_fields=japanese_fields,
+                        table_limit=table_limit,
+                    )
+                    if executed:
+                        probe_count += 1
+                    _append_unique(exp_rows, alias_note=alias_note)
 
-            if len(results) >= active_limit:
-                break
+            # 2c. Feature-suggested tables (Layer 3), bounded to the shared probe budget.
+            for table_name in alias_resolution.suggested_tables:
+                if len(results) >= active_limit or probe_count >= MAX_ALIAS_TABLE_PROBES:
+                    break
+                if table_name not in table_set:
+                    continue
+                remaining = active_limit - len(results)
+                table_limit = min(remaining, per_table_cap)
+                feat_rows, executed = self._query_suggested_table_rows(
+                    table_name,
+                    category=category,
+                    japanese_fields=japanese_fields,
+                    table_limit=table_limit,
+                )
+                if executed:
+                    probe_count += 1
+                _append_unique(feat_rows, alias_note=alias_note)
 
-        return results
+        return MetadataSearchResults(results, alias_resolution=alias_resolution)
 
     @staticmethod
     def _display_number(value: float | int) -> str:
@@ -2063,6 +2363,7 @@ class MetadataCatalog:
 
 __all__ = [
     "CATEGORY_TABLES",
+    "MAX_ALIAS_TABLE_PROBES",
     "METADATA_GROUPS",
     "STORY_ID_TYPES",
     "STORY_TABLES_BY_PREFIX",
@@ -2071,5 +2372,6 @@ __all__ = [
     "MetadataCatalog",
     "MetadataGroup",
     "MetadataSearchResult",
+    "MetadataSearchResults",
     "validate_metadata_connection",
 ]

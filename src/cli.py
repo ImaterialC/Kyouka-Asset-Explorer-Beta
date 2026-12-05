@@ -693,6 +693,19 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         help="Explain an asset name, codename, Story ID, or Unit ID using the glossary, then exit",
     )
     parser.add_argument(
+        "--resolve-alias",
+        metavar="QUERY",
+        help=(
+            "Resolve a character, costume variant, Romaji, or feature alias using the "
+            "read-only alias catalog, print structured JSON, then exit"
+        ),
+    )
+    parser.add_argument(
+        "--alias-db",
+        metavar="PATH",
+        help="Optional read-only master.db or decoded 0003.cdb SQLite path for --resolve-alias",
+    )
+    parser.add_argument(
         "--validate-sample",
         metavar="PATH",
         help="Run the read-only Parser Validation Lab on one local sample file",
@@ -896,6 +909,39 @@ def _run_noninteractive(args: argparse.Namespace, settings: RuntimeSettings) -> 
             "unsupported": 3,
         }.get(report.outcome, 1)
 
+    resolve_alias_query = getattr(args, "resolve_alias", None)
+    if resolve_alias_query is not None:
+        import json
+        from .alias_catalog import AliasCatalog
+        from .config import APP_ROOT
+
+        if hasattr(sys.stdout, "reconfigure"):
+            try:
+                sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+        alias_db_arg = getattr(args, "alias_db", None)
+        if alias_db_arg:
+            try:
+                from .alias_catalog import load_units_from_sqlite
+
+                units = load_units_from_sqlite(alias_db_arg)
+                catalog = AliasCatalog(units=units)
+            except (OSError, ValueError) as exc:
+                print(f"[ERROR] Alias DB could not be opened: {exc}", file=sys.stderr)
+                return 2
+        else:
+            default_db = APP_ROOT / "master.db"
+            if default_db.is_file():
+                catalog = AliasCatalog.from_sqlite(default_db)
+            else:
+                catalog = AliasCatalog()
+
+        resolution = catalog.resolve(resolve_alias_query)
+        print(json.dumps(resolution.to_dict(), indent=2, ensure_ascii=False))
+        return 0
+
     if args.explain:
         for line in explain_asset_name(args.explain):
             print(line)
@@ -1062,9 +1108,22 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     has_sample_cmd = bool(args.validate_sample or args.inspect_cdb)
     has_export_cdb = bool(args.export_cdb_text)
-    selected_ops = sum(bool(x) for x in (args.validate_sample, args.inspect_cdb, args.export_cdb_text))
+    has_resolve_alias = args.resolve_alias is not None
+    selected_ops = sum(
+        bool(x)
+        for x in (
+            args.validate_sample,
+            args.inspect_cdb,
+            args.export_cdb_text,
+            has_resolve_alias,
+        )
+    )
     if selected_ops > 1:
-        parser.error("Use only one of --validate-sample, --inspect-cdb, or --export-cdb-text")
+        parser.error(
+            "Use only one of --validate-sample, --inspect-cdb, --export-cdb-text, or --resolve-alias"
+        )
+    if args.alias_db and not has_resolve_alias:
+        parser.error("--alias-db requires --resolve-alias")
     if has_export_cdb and not args.export_dir:
         parser.error("--export-cdb-text requires --export-dir")
     if not has_export_cdb and (
@@ -1120,10 +1179,10 @@ def main(argv: list[str] | None = None) -> None:
     ):
         parser.error("--max-objects and --max-text-samples require --validate-sample or --inspect-cdb")
 
-    if has_sample_cmd or has_export_cdb:
-        # The local Parser Lab / CDB inspector / CDB text exporter is independent
-        # of downloader/runtime settings. Keep this path read-only with respect
-        # to the user's application config.
+    if has_sample_cmd or has_export_cdb or has_resolve_alias:
+        # The local Parser Lab / CDB inspector / CDB text exporter / alias resolver
+        # is independent of downloader/runtime settings. Keep this path read-only
+        # with respect to the user's application config.
         code = _run_noninteractive(args, RuntimeSettings())
         sys.exit(code)
 

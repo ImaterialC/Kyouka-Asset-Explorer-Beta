@@ -997,6 +997,121 @@ class MetadataCatalogTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     catalog.search("test", category="not a real category")
 
+    def test_alias_search_ranks_literal_first_deduplicates_and_resolves_composite(self) -> None:
+        from src.alias_catalog import AliasCatalog
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "master.db"
+            create_metadata_db(path)
+            with _sqlite_connection(path) as conn:
+                conn.execute("ALTER TABLE unit_data ADD COLUMN kana TEXT")
+                conn.execute(
+                    "INSERT INTO unit_data (unit_id, unit_name, unit_name_jp, comment, kana) "
+                    "VALUES (122701, 'Kyouka (Summer)', 'キョウカ（サマー）', '水着キョウカ', 'きょうか')"
+                )
+                conn.execute(
+                    "INSERT INTO unit_data (unit_id, unit_name, unit_name_jp, comment, kana) "
+                    "VALUES (106001, 'Kyaru', 'キャル', 'ネコ系魔法少女', 'きゃる')"
+                )
+                conn.execute(
+                    "INSERT INTO unit_comments VALUES (1227001, 122701, '夏の砂浜メッセージ')"
+                )
+                conn.execute(
+                    "INSERT INTO unit_comments VALUES (1060001, 106001, 'キャルのお気に入りセリフ')"
+                )
+                conn.execute(
+                    "INSERT INTO unit_comments VALUES (9999001, 999901, 'Literal karyl mention in comment')"
+                )
+                conn.execute(
+                    "INSERT INTO story_detail VALUES (1060001, 'karyl literal story', 'キャルも登場', '', '', 106001)"
+                )
+
+            with _database_context(path) as db:
+                alias_catalog = AliasCatalog.from_mdb(
+                    db, user_path=Path(temp_dir) / "user_aliases.json"
+                )
+                catalog = MetadataCatalog(db, alias_catalog=alias_catalog)
+
+                # Composite query resolves Kyouka (Summer) including unit_comments by resolved unit_id
+                summer_results = catalog.search("s.kyouka", category="All metadata categories")
+                self.assertTrue(summer_results)
+                self.assertEqual(summer_results[0].table_name, "unit_comments")
+                self.assertEqual(summer_results[0].values["unit_id"], 122701)
+                self.assertIsNotNone(summer_results.alias_resolution)
+                self.assertEqual(summer_results.alias_resolution.resolved_unit_ids, (122701,))
+
+                # Literal hit ranks strictly before alias-expanded hits, and overlapping row is not duplicated
+                karyl_results = catalog.search("karyl", category="All metadata categories")
+                keys = [(r.table_name, r.key) for r in karyl_results]
+                self.assertEqual(len(keys), len(set(keys)))
+                literal_idx = keys.index(("unit_comments", "id=9999001"))
+                story_idx = keys.index(("story_detail", "story_id=1060001"))
+                alias_idx = keys.index(("unit_comments", "id=1060001"))
+                self.assertLess(literal_idx, alias_idx)
+                self.assertLess(story_idx, alias_idx)
+                self.assertNotIn("Matched via alias", karyl_results[literal_idx].derived)
+                self.assertIn("Matched via alias", karyl_results[alias_idx].derived)
+
+                # Zero-hit search still preserves structured alias_resolution
+                zero_results = catalog.search("ny peco", category="Caravan / event navigation comments")
+                self.assertEqual(len(zero_results), 0)
+                self.assertIsNotNone(zero_results.alias_resolution)
+                self.assertIn("ペコリーヌ（ニューイヤー）", zero_results.alias_resolution.expanded_terms)
+                self.assertEqual(catalog.last_alias_resolution, zero_results.alias_resolution)
+
+    def test_alias_search_enforces_probe_budget_short_token_guard_and_like_escaping(self) -> None:
+        from src.alias_catalog import AliasCatalog
+        from src.metadata_catalog import MAX_ALIAS_TABLE_PROBES
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "master.db"
+            create_metadata_db(path)
+            with _sqlite_connection(path) as conn:
+                conn.execute("ALTER TABLE unit_data ADD COLUMN kana TEXT")
+                conn.execute(
+                    "INSERT INTO unit_data (unit_id, unit_name, unit_name_jp, comment, kana) "
+                    "VALUES (122701, 'Kyouka (Summer)', 'キョウカ（サマー）', '100%_test''\\', 'きょうか')"
+                )
+                conn.execute(
+                    "INSERT INTO unit_data (unit_id, unit_name, unit_name_jp, comment, kana) "
+                    "VALUES (107801, 'Kyaru (Summer)', 'キャル（サマー）', '夏休み', 'きゃる')"
+                )
+
+            with _database_context(path) as db:
+                alias_catalog = AliasCatalog.from_mdb(
+                    db, user_path=Path(temp_dir) / "user_aliases.json"
+                )
+                catalog = MetadataCatalog(db, alias_catalog=alias_catalog)
+
+                # Standalone 's' must not expand to summer units
+                s_results = catalog.search("s", category="Unit descriptions")
+                self.assertIsNotNone(s_results.alias_resolution)
+                self.assertFalse(s_results.alias_resolution.has_expansion)
+
+                # LIKE special characters must match literally without wildcard expansion
+                special = catalog.search("100%_test'\\", category="Unit descriptions")
+                self.assertEqual(len(special), 1)
+                self.assertEqual(special[0].values["unit_id"], 122701)
+
+                # Feature synonym 'guildhouse' surfaces room_unit_comments rows
+                guild_results = catalog.search("guildhouse", category="All metadata categories")
+                self.assertTrue(any(r.table_name == "room_unit_comments" for r in guild_results))
+
+                # Total SQL probes during alias expansion must remain bounded <= MAX_ALIAS_TABLE_PROBES
+                select_calls = 0
+                original_fetchall = MDB.fetchall
+
+                def _counting_fetchall(self_mdb, sql: str, params=()):
+                    nonlocal select_calls
+                    if "SELECT *" in sql:
+                        select_calls += 1
+                    return original_fetchall(self_mdb, sql, params)
+
+                with patch.object(MDB, "fetchall", autospec=True, side_effect=_counting_fetchall):
+                    catalog.search("karyl", category="Comments & dialogues")
+                # Literal pass runs once per table (~24), alias expansion adds <= MAX_ALIAS_TABLE_PROBES
+                self.assertLessEqual(select_calls, 25 + MAX_ALIAS_TABLE_PROBES)
+
 
 class _database_context:
     def __init__(self, path: Path) -> None:

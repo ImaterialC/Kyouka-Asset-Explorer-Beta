@@ -31,7 +31,7 @@ DB downloads, local snapshot adoption, and metadata sidecars use exclusive uniqu
 - discovers likely comment fields by column names;
 - scans actual text values to discover Japanese-bearing columns, including uncurated fields;
 - caches Japanese field inventory by database object and clears it on DB replacement;
-- searches categories and returns `MetadataSearchResult` objects with source table, record key, title, preview, full values, and derived annotations;
+- searches categories and returns `MetadataSearchResult` objects (within a `MetadataSearchResults` list carrying optional `alias_resolution`) with source table, record key, title, preview, full values, and derived annotations;
 - exports Japanese-bearing text records in bounded batches;
 - resolves Unit → skill slot → `skill_data` → `skill_action` relations;
 - resolves active level-based replacement rows through `unit_skill_data_rf`;
@@ -158,3 +158,18 @@ Regression coverage: `tests/test_translation_export_formats.py` checks CSV/TSV r
 - Streams non-empty text cells into `<category>.{csv,tsv,json}` using `CDB_EXPORT_TABLE_FIELDS` (`entry_id`, `category`, `source_table`, `obfuscated_table`, `record_key`, `unit_id`, `unit_name`, `field`, `source_text`, `translation`), reusing `spreadsheet_safe_cell` from `src/translation_export.py` for CSV/TSV formula/control-prefix hardening.
 - Atomically writes `cdb_text_export_provenance.json` recording input metadata/hashes, CDB RSA & AES-GCM statuses (`partial` preserved when `--cdb-skip-signature` is used), decoded SQLite SHA-256, resolved twin-pair table names & column hashes, exported row/entry counts, and output file SHA-256s.
 - Exposed via `src/cli.py` (`--export-cdb-text`, `--export-dir`, `--export-format`, `--export-categories`, plus existing `--cdb-*` and `--expected-*` flags), independent of `RuntimeSettings` and never touching `UnityPy` or `src/gui.py`. Regression coverage: `tests/test_cdb_anchor_map.py`.
+
+---
+
+## Stage 1 Synonym, Alias & Romaji Catalog (`src/alias_catalog.py`)
+
+**src/alias_catalog.py** + **config/aliases.json** implement three deterministic, stdlib-only resolution layers for English/Romaji/variant/feature search without modifying `src/gui.py` layout:
+1. **Layer 1 (Dynamic Kana → Romaji index):** `kana_to_romaji` and `normalize_romaji` perform NFKC width normalization, Katakana/Hiragana digraphs, geminate `ッ`, long vowel `ー`, `ン`, and Hepburn/Kunrei folding (`ou`/`oo`/`o`, `uu`/`u`, `shi`/`si`, `chi`/`ti`, `tsu`/`tu`, `fu`/`hu`, `ji`/`zi`) over live `unit_data` rows loaded read-only via `load_units_from_mdb` or `load_units_from_sqlite` (supporting both `master.db` and obfuscated `v1_<hash>` decoded `0003.cdb` SQLite). Ambiguous Romaji collisions preserve all surviving `unit_id`s and mark `ambiguous=True`.
+2. **Layer 2 (Curated & user-overridable aliases):** packaged defaults (`config/aliases.json`, `schema_version=1`) merged with optional `runtime_state_path("user_aliases.json")` (user-over-packaged precedence, bounded schema, persistent cross-process lock, atomic replacement, read-only fallback with warnings on malformed JSON, and refusal + `.corrupt.*.bak` preservation before mutation). Supports delimiter-bounded composite variant queries (`s.kyouka`, `ny peco`, `summer karyl`, `p.kokkoro`, `6* kokkoro`), longest-phrase-first parsing, and strict short-token/standalone-variant guards (`s`, `ny`, `p.`, `v.`, `o.`, `w.`, `6*` do not expand alone).
+3. **Layer 3 (Feature/table/CDN synonyms):** maps `homescreen`/`lobby`/`mypage`, `guildhouse`/`dorm`, `monster`/`boss`/`enemy`, `skill`/`ub`, `event`, `side story`, `subtitle`, etc. to canonical DB tables and CDN prefixes while bridging `src/glossary.py` vocabulary.
+
+### `MetadataCatalog.search()` & CLI Integration
+- On the ordinary-category path, `MetadataCatalog.search()` always executes the literal/numeric-ID SQL query first, then appends bounded alias-expanded hits strictly afterward, deduplicated by `(table_name, record_key)`.
+- Enforces shared ceilings (`MAX_ALIAS_EXPANSIONS = 4`, `MAX_ALIAS_TABLE_PROBES = 64`, shared `limit` cap up to `max_results=250`) with bound `?` parameters and `LIKE ? ESCAPE '!'` escaping.
+- Preserves the `list[MetadataSearchResult]` contract via `MetadataSearchResults` carrying `.alias_resolution` (also stored on `MetadataCatalog.last_alias_resolution`), including on zero-hit searches.
+- Read-only CLI inspection helper `--resolve-alias QUERY` (with optional `--alias-db PATH`) runs independently of `RuntimeSettings` and never touches `UnityPy`. Regression coverage: `tests/test_alias_catalog.py`, `tests/test_metadata_catalog.py`.
