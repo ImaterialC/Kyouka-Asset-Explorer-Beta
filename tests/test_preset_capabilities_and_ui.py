@@ -4,6 +4,7 @@ from __future__ import annotations
 import ast
 import json
 import re
+import sqlite3
 import tempfile
 import threading
 import tkinter as tk
@@ -17,6 +18,7 @@ from src.alias_catalog import AliasCatalog, AliasResolution
 from src.cli import PRESETS
 from src.config import RuntimeSettings
 from src.gui import CDN_PATH_VALUE_TO_LABEL, DELTA_PRESET, KyoukaAssetExplorerApp
+from src.mdb import MDB
 from src.metadata_catalog import MetadataCatalog, MetadataSearchResult
 from src.preset_capabilities import (
     ALL_CONVERSION_FIELDS,
@@ -53,6 +55,7 @@ class FakeGridWidget:
     def __init__(self, name: str = "widget", *, mapped: bool = True) -> None:
         self.name = name
         self.mapped = mapped
+        self.state: str | None = None
         self.configured: list[dict] = []
         self.grid_calls: list[dict] = []
 
@@ -64,6 +67,8 @@ class FakeGridWidget:
         self.mapped = False
 
     def configure(self, **kwargs) -> None:
+        if "state" in kwargs:
+            self.state = str(kwargs["state"])
         self.configured.append(dict(kwargs))
 
     def winfo_ismapped(self) -> bool:
@@ -386,6 +391,7 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
                 KyoukaAssetExplorerApp._start_cdb_local_action(app)
 
             mock_inspect.assert_called_once()
+            self.assertTrue(Path(mock_inspect.call_args.args[0]).samefile(cdb_file))
             self.assertFalse(mock_inspect.call_args.kwargs["overwrite"])
             info.assert_called_once()
             err.assert_not_called()
@@ -641,10 +647,83 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
 
             self.assertTrue(captured["show_log"])
             mock_export.assert_called_once()
-            self.assertEqual(mock_export.call_args.args[0], cdb_file)
+            self.assertTrue(Path(mock_export.call_args.args[0]).samefile(cdb_file))
             self.assertEqual(mock_export.call_args.kwargs["categories"], ["homescreen", "skill"])
             self.assertTrue(mock_export.call_args.kwargs["skip_signature"])
             info.assert_called_once()
+
+            # Missing 0003.cdb is discovered inside background worker and surfaces not_found dialog
+            cdb_file.unlink()
+            bg_calls = 0
+
+            def run_bg_track(task_fn, *, on_done=None, on_error=None, show_log=False):
+                nonlocal bg_calls
+                bg_calls += 1
+                cb = SimpleNamespace(on_stage=Mock(), on_log=Mock())
+                result = task_fn(cb, threading.Event())
+                if on_done:
+                    on_done(result)
+
+            app._run_in_background = run_bg_track
+            with (
+                patch("src.gui.export_cdb_nonstory_texts") as mock_export_missing,
+                patch("src.gui.messagebox.showinfo") as info_missing,
+                patch("src.gui.messagebox.showerror") as err_missing,
+            ):
+                KyoukaAssetExplorerApp._start_cdb_local_action(app)
+            self.assertEqual(bg_calls, 1)
+            mock_export_missing.assert_not_called()
+            err_missing.assert_not_called()
+            info_missing.assert_called_once()
+            self.assertEqual(info_missing.call_args.args[0], "Local 0003.cdb Not Found")
+
+    def test_cdb_toggle_sync_off_on_off(self) -> None:
+        panel = self._make_fake_panel()
+
+        # Initial all-False state: decode/export disabled, cert/tally enabled
+        panel.sync_cdb_option_states()
+        self.assertEqual(panel.cdb_output_sqlite_entry.state, "disabled")
+        self.assertEqual(panel.cdb_output_sqlite_browse_btn.state, "disabled")
+        self.assertEqual(panel.cdb_category_checks["homescreen"].state, "disabled")
+        self.assertEqual(panel.cdb_export_format_combo.state, "disabled")
+        self.assertEqual(panel.cdb_export_dir_entry.state, "disabled")
+        self.assertEqual(panel.cdb_export_dir_browse_btn.state, "disabled")
+        self.assertEqual(panel.cdb_cert_entry.state, "normal")
+        self.assertEqual(panel.cdb_cert_browse_btn.state, "normal")
+        self.assertEqual(panel.cdb_tally_entry.state, "normal")
+        self.assertEqual(panel.cdb_tally_browse_btn.state, "normal")
+
+        # Toggle all ON -> decode/export enabled (combo readonly), cert/tally disabled
+        panel.cdb_decode_sqlite_var.set(True)
+        panel.cdb_export_nonstory_var.set(True)
+        panel.cdb_skip_signature_var.set(True)
+        panel.sync_cdb_option_states()
+        self.assertEqual(panel.cdb_output_sqlite_entry.state, "normal")
+        self.assertEqual(panel.cdb_output_sqlite_browse_btn.state, "normal")
+        self.assertEqual(panel.cdb_category_checks["homescreen"].state, "normal")
+        self.assertEqual(panel.cdb_export_format_combo.state, "readonly")
+        self.assertEqual(panel.cdb_export_dir_entry.state, "normal")
+        self.assertEqual(panel.cdb_export_dir_browse_btn.state, "normal")
+        self.assertEqual(panel.cdb_cert_entry.state, "disabled")
+        self.assertEqual(panel.cdb_cert_browse_btn.state, "disabled")
+        self.assertEqual(panel.cdb_tally_entry.state, "disabled")
+        self.assertEqual(panel.cdb_tally_browse_btn.state, "disabled")
+
+        # Toggle all OFF -> decode/export disabled again, cert/tally re-enabled
+        panel.cdb_decode_sqlite_var.set(False)
+        panel.cdb_export_nonstory_var.set(False)
+        panel.cdb_skip_signature_var.set(False)
+        panel.sync_cdb_option_states()
+        self.assertEqual(panel.cdb_output_sqlite_entry.state, "disabled")
+        self.assertEqual(panel.cdb_output_sqlite_browse_btn.state, "disabled")
+        self.assertEqual(panel.cdb_category_checks["homescreen"].state, "disabled")
+        self.assertEqual(panel.cdb_export_format_combo.state, "disabled")
+        self.assertEqual(panel.cdb_export_dir_entry.state, "disabled")
+        self.assertEqual(panel.cdb_export_dir_browse_btn.state, "disabled")
+        self.assertEqual(panel.cdb_cert_entry.state, "normal")
+        self.assertEqual(panel.cdb_cert_browse_btn.state, "normal")
+        self.assertEqual(panel.cdb_tally_entry.state, "normal")
+        self.assertEqual(panel.cdb_tally_browse_btn.state, "normal")
 
     def test_metadata_footer_menubutton_state_sync_and_callbacks(self) -> None:
         menu = Mock()
@@ -826,6 +905,86 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
                 self.assertEqual(app.metadata_alias_banner_var.get(), "")
                 self.assertIn("cleanly", app.stage_var.get())
 
+            # 6. Lock timeout on Edit User Aliases surfaces clean error dialog
+            with (
+                patch("src.gui.ensure_user_aliases_template", side_effect=TimeoutError("lock busy")),
+                patch("src.gui.messagebox.showerror") as err,
+            ):
+                KyoukaAssetExplorerApp._edit_user_aliases(app)
+                err.assert_called_once()
+
+    def test_e2e_alias_reload_updates_fresh_metadata_catalog_search(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            tmp_dir = Path(temp)
+            db_path = tmp_dir / "master.db"
+            conn = sqlite3.connect(db_path)
+            try:
+                with conn:
+                    conn.execute(
+                        "CREATE TABLE unit_data "
+                        "(unit_id INTEGER PRIMARY KEY, unit_name TEXT, unit_name_jp TEXT, kana TEXT)"
+                    )
+                    conn.execute(
+                        "INSERT INTO unit_data VALUES (103601, 'Kyouka', 'キョウカ', 'きょうか')"
+                    )
+                    conn.execute(
+                        "CREATE TABLE unit_comments "
+                        "(id INTEGER PRIMARY KEY, unit_id INTEGER, description TEXT)"
+                    )
+                    conn.execute(
+                        "INSERT INTO unit_comments VALUES (1036001, 103601, 'キョウカのお気に入りセリフ')"
+                    )
+            finally:
+                conn.close()
+
+            alias_path = tmp_dir / "user_aliases.json"
+            alias_path.write_text(
+                json.dumps({"schema_version": 1, "characters": {}, "variants": {}, "features": {}}),
+                encoding="utf-8",
+            )
+
+            app = object.__new__(KyoukaAssetExplorerApp)
+            app.root = object()
+            app.stage_var = FakeValue("")
+            app.metadata_alias_banner_var = FakeValue("")
+            app.metadata_alias_banner_label = FakeGridWidget("alias_banner", mapped=False)
+            app._append_log = Mock()
+
+            MetadataCatalog.clear_japanese_text_cache()
+            db = MDB(db_path)
+            try:
+                with patch("src.alias_catalog.runtime_state_path", return_value=alias_path):
+                    before = MetadataCatalog(db).search("kyoukacustom99")
+                    self.assertEqual(len(before), 0)
+
+                    # Write a new custom alias and reload without restarting
+                    alias_path.write_text(
+                        json.dumps(
+                            {
+                                "schema_version": 1,
+                                "characters": {"キョウカ": ["kyoukacustom99"]},
+                                "variants": {},
+                                "features": {},
+                            }
+                        ),
+                        encoding="utf-8",
+                    )
+                    with patch("src.gui.messagebox.showwarning") as warn:
+                        KyoukaAssetExplorerApp._reload_aliases(app)
+                        warn.assert_not_called()
+
+                    after = MetadataCatalog(db).search("kyoukacustom99")
+                    self.assertIsNotNone(after.alias_resolution)
+                    self.assertTrue(after.alias_resolution.has_expansion)
+                    self.assertIn("キョウカ", after.alias_resolution.expanded_terms)
+                    self.assertTrue(
+                        any(item.values.get("unit_id") == 103601 for item in after),
+                        f"Expected unit_id=103601 in results, got: {after}",
+                    )
+            finally:
+                MetadataCatalog.clear_japanese_text_cache()
+                db.close()
+
     def test_real_tk_panels_switch_and_footer_constructs_cleanly_when_display_available(self) -> None:
         try:
             root = tk.Tk()
@@ -866,6 +1025,31 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
             ):
                 panel.apply_capability(resolve_preset_capability(sample))
                 root.update_idletasks()
+
+            # Real-Tk CDB checkbutton command wiring (off -> on -> off)
+            panel.apply_capability(resolve_preset_capability({"target_family": "cdb"}))
+            root.update_idletasks()
+            self.assertEqual(str(panel.cdb_output_sqlite_entry.cget("state")), "disabled")
+            self.assertEqual(str(panel.cdb_export_format_combo.cget("state")), "disabled")
+            self.assertEqual(str(panel.cdb_cert_entry.cget("state")), "normal")
+
+            panel.cdb_decode_sqlite_check.invoke()
+            panel.cdb_export_nonstory_check.invoke()
+            panel.cdb_skip_signature_check.invoke()
+            root.update_idletasks()
+            self.assertEqual(str(panel.cdb_output_sqlite_entry.cget("state")), "normal")
+            self.assertEqual(str(panel.cdb_category_checks["homescreen"].cget("state")), "normal")
+            self.assertEqual(str(panel.cdb_export_format_combo.cget("state")), "readonly")
+            self.assertEqual(str(panel.cdb_cert_entry.cget("state")), "disabled")
+
+            panel.cdb_decode_sqlite_check.invoke()
+            panel.cdb_export_nonstory_check.invoke()
+            panel.cdb_skip_signature_check.invoke()
+            root.update_idletasks()
+            self.assertEqual(str(panel.cdb_output_sqlite_entry.cget("state")), "disabled")
+            self.assertEqual(str(panel.cdb_category_checks["homescreen"].cget("state")), "disabled")
+            self.assertEqual(str(panel.cdb_export_format_combo.cget("state")), "disabled")
+            self.assertEqual(str(panel.cdb_cert_entry.cget("state")), "normal")
 
             footer = build_metadata_footer(
                 container,

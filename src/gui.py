@@ -913,7 +913,16 @@ class KyoukaAssetExplorerApp:
 
     def _edit_user_aliases(self) -> None:
         """Ensure a valid template exists if missing (never overwriting corrupt JSON), then open it."""
-        target, created, warning = ensure_user_aliases_template()
+        try:
+            target, created, warning = ensure_user_aliases_template()
+        except TimeoutError as exc:
+            self._append_log("error", f"Timed out locking user_aliases.json: {exc}")
+            messagebox.showerror(
+                "User Aliases Busy",
+                f"Could not acquire lock for user_aliases.json:\n{exc}",
+                parent=self.root,
+            )
+            return
         if warning is not None:
             self._append_log("warn", f"User aliases file warning ({target.name}): {warning}")
             messagebox.showwarning(
@@ -7614,23 +7623,29 @@ class KyoukaAssetExplorerApp:
         except ValueError as exc:
             messagebox.showwarning("CDB Verification Options", str(exc), parent=self.root)
             return
-        source_cdb = self._find_local_cdb_0003(opts.get("local_input_path"))
-        if source_cdb is None:
-            messagebox.showinfo(
-                "Local 0003.cdb Not Found",
-                "No local masterdata_master_0003.cdb was found. Download Stage A CDB targets "
-                "first or browse to masterdata_master_0003.cdb.",
-                parent=self.root,
-            )
-            return
 
         def _task(cb: DatamineCallbacks, cancel: threading.Event) -> dict[str, Any]:
+            if cancel.is_set():
+                raise RuntimeError("CDB inspection cancelled.")
+            cb.on_stage("Locating local masterdata_master_0003.cdb...")
+            source_cdb = self._find_local_cdb_0003(opts.get("local_input_path"))
+            if source_cdb is None:
+                return {"outcome": "not_found"}
             if cancel.is_set():
                 raise RuntimeError("CDB inspection cancelled.")
             return self._execute_cdb_c1_c2(source_cdb, opts, cb)
 
         def _done(report: dict[str, Any]) -> None:
             outcome = str(report.get("outcome", "unknown"))
+            if outcome == "not_found":
+                self.stage_var.set("Local 0003.cdb not found.")
+                messagebox.showinfo(
+                    "Local 0003.cdb Not Found",
+                    "No local masterdata_master_0003.cdb was found. Download Stage A CDB targets "
+                    "first or browse to masterdata_master_0003.cdb.",
+                    parent=self.root,
+                )
+                return
             self.stage_var.set(f"CDB inspection finished: outcome={outcome}")
             if outcome == "complete":
                 messagebox.showinfo(

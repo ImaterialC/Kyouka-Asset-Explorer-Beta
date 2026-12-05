@@ -20,6 +20,7 @@ never overwrites malformed user JSON files.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -53,6 +54,7 @@ MAX_QUERY_LENGTH = 256
 MAX_USER_ALIAS_FILE_BYTES = 256 * 1024  # 256 KiB
 MIN_ASCII_ALIAS_LENGTH = 3
 MAX_SQLITE_PROGRESS_TICKS = 500_000
+DEFAULT_ALIAS_LOCK_TIMEOUT_SECONDS = 5.0
 
 _USER_ALIAS_LOCK = threading.RLock()
 
@@ -486,12 +488,21 @@ def _default_user_aliases_path() -> Path:
 
 
 @contextmanager
-def _user_alias_transaction_lock(path: Path) -> Iterator[None]:
-    """Serialize user_aliases.json read/modify/write transactions across processes."""
+def _user_alias_transaction_lock(
+    path: Path,
+    *,
+    timeout: float = DEFAULT_ALIAS_LOCK_TIMEOUT_SECONDS,
+) -> Iterator[None]:
+    """Serialize user_aliases.json read/modify/write transactions across threads and processes.
+
+    Raises ``TimeoutError`` if the file lock cannot be acquired within ``timeout`` seconds.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     lock_path = path.with_name(f"{path.name}.lock")
+    wait_seconds = max(0.0, float(timeout))
     with _USER_ALIAS_LOCK:
         with lock_path.open("a+b") as lock_file:
+            deadline = time.monotonic() + wait_seconds
             if os.name == "nt":
                 import msvcrt
 
@@ -500,8 +511,13 @@ def _user_alias_transaction_lock(path: Path) -> Iterator[None]:
                     try:
                         msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
                         break
-                    except OSError:
-                        time.sleep(0.05)
+                    except OSError as exc:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise TimeoutError(
+                                f"Timed out after {wait_seconds:.2f}s waiting for alias lock {lock_path.name}."
+                            ) from exc
+                        time.sleep(min(0.05, max(0.005, remaining)))
                 try:
                     yield
                 finally:
@@ -510,7 +526,19 @@ def _user_alias_transaction_lock(path: Path) -> Iterator[None]:
             else:
                 import fcntl
 
-                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+                while True:
+                    try:
+                        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except OSError as exc:
+                        if exc.errno not in {errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK}:
+                            raise
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise TimeoutError(
+                                f"Timed out after {wait_seconds:.2f}s waiting for alias lock {lock_path.name}."
+                            ) from exc
+                        time.sleep(min(0.05, max(0.005, remaining)))
                 try:
                     yield
                 finally:
