@@ -12,12 +12,23 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from cryptography.hazmat.primitives.asymmetric import rsa
+
 from src.cli import _build_arg_parser, _run_noninteractive, main
 from src.config import RuntimeSettings
 from src.parser_lab import (
     format_parser_lab_summary,
     run_parser_lab,
     save_parser_lab_report,
+)
+from tests.test_coneshell_v3 import (
+    REAL_0003_CDB,
+    REAL_0004_SIG,
+    _resolve_cdb_sample_path,
+    _sha256_file,
+    make_certificate,
+    make_sqlite_bytes,
+    make_v3_cdb,
 )
 
 
@@ -851,6 +862,193 @@ class ParserLabTests(unittest.TestCase):
             self.assertIn("Outcome: FAILED", summary)
             self.assertIn("First failed stage: manifest_integrity", summary)
             self.assertIn("[FAILED     ] manifest_integrity", summary)
+
+    def test_parser_lab_dispatches_v3_cdb_complete_partial_and_failed_without_unitypy(self) -> None:
+        private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        certificate = make_certificate(private_key.public_key())
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            database = make_sqlite_bytes(tmp_path)
+            cdb_bytes = make_v3_cdb(database, private_key, compressed=True)
+            cdb_path = tmp_path / "masterdata_master_0003.cdb"
+            cert_path = tmp_path / "vfs.cert"
+            out_complete = tmp_path / "decoded_complete.sqlite"
+            cdb_path.write_bytes(cdb_bytes)
+            cert_path.write_bytes(certificate)
+
+            with patch(
+                "src.parser_lab._get_unitypy",
+                side_effect=AssertionError("CDB must never dispatch to UnityPy"),
+            ) as get_unitypy:
+                rep_complete = run_parser_lab(
+                    cdb_path,
+                    expected_size=len(cdb_bytes),
+                    expected_md5=_md5(cdb_bytes),
+                    expected_sha256=hashlib.sha256(cdb_bytes).hexdigest(),
+                    certificate_path=cert_path,
+                    output_sqlite_path=out_complete,
+                )
+                self.assertEqual(rep_complete.outcome, "complete")
+                self.assertEqual(rep_complete.format_candidate, "coneshell_v3")
+                self.assertEqual(rep_complete.rsa_signature["status"], "verified")
+                self.assertEqual(rep_complete.aes_gcm["status"], "authenticated")
+                self.assertEqual(rep_complete.sqlite_summary["quick_check"], "ok")
+                self.assertEqual(rep_complete.output_sha256, hashlib.sha256(database).hexdigest())
+                self.assertTrue(rep_complete.output_promoted)
+                self.assertEqual(out_complete.read_bytes(), database)
+
+                rep_partial = run_parser_lab(
+                    cdb_path,
+                    skip_signature=True,
+                )
+                self.assertEqual(rep_partial.outcome, "partial")
+                self.assertEqual(rep_partial.rsa_signature["status"], "skipped_by_config")
+                self.assertEqual(rep_partial.aes_gcm["status"], "authenticated")
+                self.assertEqual(rep_partial.output_sha256, hashlib.sha256(database).hexdigest())
+                self.assertFalse(rep_partial.output_promoted)
+
+                rep_missing_rsa = run_parser_lab(cdb_path)
+                self.assertEqual(rep_missing_rsa.outcome, "failed")
+                self.assertEqual(rep_missing_rsa.rsa_signature["status"], "missing_certificate")
+                self.assertEqual(rep_missing_rsa.aes_gcm["status"], "authenticated")
+
+                bad_sig = bytearray(cdb_bytes)
+                bad_sig[60] ^= 1
+                bad_cdb_path = tmp_path / "bad_rsa_0003.cdb"
+                bad_cdb_path.write_bytes(bad_sig)
+                rep_invalid_rsa = run_parser_lab(
+                    bad_cdb_path,
+                    certificate_path=cert_path,
+                )
+                self.assertEqual(rep_invalid_rsa.outcome, "failed")
+                self.assertEqual(rep_invalid_rsa.rsa_signature["status"], "invalid")
+                self.assertEqual(rep_invalid_rsa.aes_gcm["status"], "authenticated")
+
+            get_unitypy.assert_not_called()
+
+    def test_parser_lab_reports_0004_cdb_and_sig_unsupported_without_unitypy(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            cdb_0004 = tmp_path / "masterdata_master_0004.cdb"
+            cdb_0004.write_bytes(b"\x76\x4e\x6f\xb8" + bytes(400))
+            sig_0004 = tmp_path / "masterdata_master_0004.cdb.sig"
+            sig_0004.write_bytes(bytes(256))
+
+            with patch(
+                "src.parser_lab._get_unitypy",
+                side_effect=AssertionError("0004.cdb and .sig must never dispatch to UnityPy"),
+            ) as get_unitypy:
+                rep_0004 = run_parser_lab(cdb_0004)
+                self.assertEqual(rep_0004.outcome, "unsupported")
+                self.assertEqual(rep_0004.format_candidate, "cdb")
+
+                rep_sig = run_parser_lab(sig_0004)
+                self.assertEqual(rep_sig.outcome, "unsupported")
+                self.assertEqual(rep_sig.format_candidate, "signature_companion")
+
+            get_unitypy.assert_not_called()
+
+    def test_cli_inspect_cdb_flags_exit_codes_and_settings_isolation(self) -> None:
+        private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        certificate = make_certificate(private_key.public_key())
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            database = make_sqlite_bytes(tmp_path)
+            cdb_bytes = make_v3_cdb(database, private_key, compressed=True)
+            cdb_path = tmp_path / "masterdata_master_0003.cdb"
+            cert_path = tmp_path / "vfs.cert"
+            out_path = tmp_path / "decoded.sqlite"
+            report_path = tmp_path / "cdb_report.json"
+            cdb_path.write_bytes(cdb_bytes)
+            cert_path.write_bytes(certificate)
+
+            with (
+                patch(
+                    "src.cli.RuntimeSettings.load",
+                    side_effect=AssertionError("CDB inspection must not load application settings"),
+                ) as load_settings,
+                patch(
+                    "src.parser_lab._get_unitypy",
+                    side_effect=AssertionError("CDB inspection must never load UnityPy"),
+                ) as get_unitypy,
+                redirect_stdout(io.StringIO()),
+            ):
+                # Complete run (exit 0)
+                with self.assertRaises(SystemExit) as ex_complete:
+                    main([
+                        "--inspect-cdb", str(cdb_path),
+                        "--cdb-cert", str(cert_path),
+                        "--cdb-output", str(out_path),
+                        "--expected-size", str(len(cdb_bytes)),
+                        "--expected-md5", _md5(cdb_bytes),
+                        "--expected-sha256", hashlib.sha256(cdb_bytes).hexdigest(),
+                        "--expected-output-sha256", hashlib.sha256(database).hexdigest(),
+                        "--report", str(report_path),
+                    ])
+                self.assertEqual(ex_complete.exception.code, 0)
+                self.assertEqual(out_path.read_bytes(), database)
+                self.assertEqual(json.loads(report_path.read_text(encoding="utf-8"))["outcome"], "complete")
+
+                # Partial run with --cdb-skip-signature and --cdb-overwrite (exit 2)
+                with self.assertRaises(SystemExit) as ex_partial:
+                    main([
+                        "--extract-cdb", str(cdb_path),
+                        "--cdb-skip-signature",
+                        "--cdb-output", str(out_path),
+                        "--cdb-overwrite",
+                    ])
+                self.assertEqual(ex_partial.exception.code, 2)
+
+                # Failed run without cert or skip-signature (exit 1)
+                with self.assertRaises(SystemExit) as ex_failed:
+                    main(["--inspect-cdb", str(cdb_path)])
+                self.assertEqual(ex_failed.exception.code, 1)
+
+                # Unsupported 0004.cdb run (exit 3)
+                cdb_0004 = tmp_path / "masterdata_master_0004.cdb"
+                cdb_0004.write_bytes(b"\x76\x4e\x6f\xb8" + bytes(400))
+                with self.assertRaises(SystemExit) as ex_unsupported:
+                    main(["--inspect-cdb", str(cdb_0004)])
+                self.assertEqual(ex_unsupported.exception.code, 3)
+
+            load_settings.assert_not_called()
+            get_unitypy.assert_not_called()
+
+    def test_real_cdb_and_sig_parser_lab_acceptance(self) -> None:
+        cdb_path = _resolve_cdb_sample_path(REAL_0003_CDB["local_name"])
+        sig_path = _resolve_cdb_sample_path(REAL_0004_SIG["local_name"])
+        if cdb_path is None or sig_path is None:
+            self.skipTest(
+                "External CDB/sig samples not present locally. "
+                "Set KYOUKA_CDB_SAMPLE_DIR or place sibling Kyouka-Reference/sample."
+            )
+        before_cdb_sha = _sha256_file(cdb_path)
+        before_sig_sha = _sha256_file(sig_path)
+
+        with patch(
+            "src.parser_lab._get_unitypy",
+            side_effect=AssertionError("Real CDB/sig samples must never dispatch to UnityPy"),
+        ) as get_unitypy:
+            cdb_rep = run_parser_lab(
+                cdb_path,
+                expected_size=REAL_0003_CDB["size"],
+                expected_md5=REAL_0003_CDB["md5"],
+                expected_sha256=REAL_0003_CDB["sha256"],
+                skip_signature=True,
+            )
+            sig_rep = run_parser_lab(sig_path)
+
+        get_unitypy.assert_not_called()
+        self.assertEqual(cdb_rep.outcome, "partial")
+        self.assertEqual(cdb_rep.format_candidate, "coneshell_v3")
+        self.assertEqual(cdb_rep.aes_gcm["status"], "authenticated")
+        self.assertEqual(cdb_rep.output_sha256, REAL_0003_CDB["expected_output_sha256"])
+        self.assertEqual(cdb_rep.sqlite_summary["quick_check"], "ok")
+        self.assertEqual(cdb_rep.sqlite_summary["v1_table_count"], REAL_0003_CDB["expected_v1_table_count"])
+        self.assertEqual(sig_rep.outcome, "unsupported")
+        self.assertEqual(sig_rep.format_candidate, "signature_companion")
+        self.assertEqual(_sha256_file(cdb_path), before_cdb_sha)
+        self.assertEqual(_sha256_file(sig_path), before_sig_sha)
 
 
 if __name__ == "__main__":
