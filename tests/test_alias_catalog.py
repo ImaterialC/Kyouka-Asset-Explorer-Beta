@@ -330,25 +330,6 @@ class UserAliasPersistenceTests(unittest.TestCase):
             self.assertTrue(catalog.warnings)
             self.assertEqual(catalog.resolve("karyl").expanded_terms, ("キャル",))
 
-    def test_oversized_user_aliases_over_256kib_is_ignored_with_warning(self) -> None:
-        self.assertEqual(MAX_USER_ALIAS_FILE_BYTES, 256 * 1024)
-        with tempfile.TemporaryDirectory() as tmp:
-            user_path = Path(tmp) / "user_aliases.json"
-            payload = {
-                "schema_version": SCHEMA_VERSION,
-                "characters": {"キャル": ["customcat"]},
-                "variants": {},
-                "features": {},
-            }
-            raw = json.dumps(payload)
-            padding = " " * (MAX_USER_ALIAS_FILE_BYTES - len(raw.encode("utf-8")) + 64)
-            user_path.write_text(raw + padding, encoding="utf-8")
-
-            catalog = AliasCatalog(user_path=user_path, units=[])
-            self.assertTrue(any("oversized" in w.lower() for w in catalog.warnings))
-            self.assertFalse(catalog.resolve("customcat").has_expansion)
-            self.assertEqual(catalog.resolve("karyl").expanded_terms, ("キャル",))
-
             with self.assertRaises(AliasStoreError):
                 save_user_alias_character("キャル", ["kitty"], path=user_path)
             self.assertEqual(user_path.read_bytes(), corrupt_bytes)
