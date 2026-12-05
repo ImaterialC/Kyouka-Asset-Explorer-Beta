@@ -1532,12 +1532,19 @@ class Dataminer:
                                 )
                                 if needs_inspection:
                                     try:
-                                        if local_integrity is None:
-                                            local_integrity = _local_file_integrity(
-                                                bundle.path,
-                                                expected_size=bundle.size,
-                                                manifest_content_md5=bundle.content_md5,
+                                        # Re-validate manifest MD5 before inspecting. The
+                                        # preliminary SHA-256 was measured without assuming
+                                        # that the optional manifest digest is present.
+                                        validated_integrity = _local_file_integrity(
+                                            bundle.path,
+                                            expected_size=bundle.size,
+                                            manifest_content_md5=bundle.content_md5,
+                                        )
+                                        if validated_integrity != local_integrity:
+                                            raise RuntimeError(
+                                                "Local bundle changed or failed manifest verification before inspection."
                                             )
+                                        local_integrity = validated_integrity
                                         if not local_integrity[2]:
                                             raise ValueError(
                                                 "Local bundle bytes could not be verified for content inspection."
@@ -1564,7 +1571,6 @@ class Dataminer:
                                                 original_name=bundle.original_name,
                                                 pool_token=bundle.hash,
                                                 manifest_content_md5=bundle.content_md5,
-                                                local_sha256=local_sha256,
                                                 expected_size=bundle.size,
                                                 local_path=bundle.path,
                                                 objects=object_records,
@@ -2990,7 +2996,6 @@ class Dataminer:
                                 original_name=item.original_name,
                                 pool_token=item.hash,
                                 manifest_content_md5=item.content_md5,
-                                local_sha256=(local_integrity[2] if local_integrity is not None else ""),
                                 expected_size=item.size,
                                 local_path=item.path,
                                 objects=object_records,
