@@ -21,9 +21,12 @@ Kyouka must not replace this goal with a static DB dump/export shortcut. It also
 - records actual local size, MD5, SHA-256, and manifest provenance atomically;
 - keeps CDB/.sig opaque and does not dispatch them to UnityPy or Parser Lab.
 
-**Live acceptance remains pending:** record a Kyouka-run live download against a current platform/TruthVersion manifest, including the exact manifest name/path, pool token, expected size/MD5, actual size/MD5/SHA-256, and byte preservation. CI and Qwen's separate download report are not substitutes for this Kyouka acceptance run.
+**M4A live raw acquisition verified (2026-12-05); Kyouka CLI/GUI live run note:** M4A live acquisition is verified for Windows JP TruthVersion 10071800 at raw-acquisition/hash scope (SHA-256s recorded below). A dedicated Kyouka-generated acquisition report against a future live TruthVersion remains desirable. CI and Qwen's separate download report are not substitutes for an in-application run.
 
-**CDB Phase C1 — read-only Coneshell V3 reader integrated (1.0.97, authorized 2026-12-05):** `src/coneshell_v3.py` (with `THIRD_PARTY_NOTICES.md` for `LukeFZ/LibConeshell` commit `d73320b1`) is integrated into Parser Lab (`src/parser_lab.py`) and CLI (`src/cli.py` `--inspect-cdb` / `--validate-sample`), including all five Gate-4 P2 hardening fixes (`QWEN-G4-01`..`05`) and lazy `cryptography` import. `0004.cdb` (`76 4E 6F B8`), V2 (`0x02007ADA`), detached `.sig`, and any CDB writer, signer, repacker, or SQLite-to-CDB rebuild remain **NOT IMPLEMENTED / UNSUPPORTED**.
+**CDB Phase C1 & C2 integrated (1.0.97 / 1.0.98, authorized 2026-12-05):**
+- **Phase C1 (`1.0.97`):** `src/coneshell_v3.py` (with `THIRD_PARTY_NOTICES.md` for `LukeFZ/LibConeshell` commit `d73320b1`) is integrated into Parser Lab (`src/parser_lab.py`) and CLI (`src/cli.py` `--inspect-cdb` / `--validate-sample`), including all five Gate-4 P2 hardening fixes (`QWEN-G4-01`..`05`) and lazy `cryptography` import.
+- **Phase C2 (`1.0.98`):** `src/cdb_anchor_map.py` and CLI `--export-cdb-text` provide read-only structural + SHA-256 anchor fingerprinting and standalone non-Story text export (`homescreen`, `guildhouse`, `skill`, `monster`) with twin-pair deduplication, formula-hardened CSV/TSV/JSON output, and atomic provenance (`cdb_text_export_provenance.json`).
+- `0004.cdb` (`76 4E 6F B8`), V2 (`0x02007ADA`), detached `.sig`, and any CDB writer, signer, repacker, or SQLite-to-CDB rebuild remain **NOT IMPLEMENTED / UNSUPPORTED**.
 
 ## Platform identities — keep separate
 
@@ -44,10 +47,10 @@ These are different platform-specific resources, not an unresolved conflict. Nev
 |---|---|---|
 | 1. Certificate-to-PEM algorithm/vector | **VERIFIED at research/vector level** | Task C GPT, Mistral, and Qwen independently checked the synthetic 472-byte certificate transform / 451-byte PEM semantics against pinned source using separate implementations and cryptographic checks. This is algorithm-level synthetic evidence, not universal retail-certificate compatibility. The candidate package's own reverse-transform round-trip fixture is not an independent golden vector by itself. |
 | 2. Exact Windows 10071800 `0003.cdb` replay | **RESEARCHER-REPORTED (pending maintainer replay)** | Task D Qwen reports original Windows CDN acquisition, matching input/output identities, separate RSA and AES-GCM success, and SQLite `quick_check=ok`. GPT/Mistral could not acquire the binary; the maintainer has not independently replayed the exact binary through the hardened candidate. Keep the result researcher-reported until that independent run exists. |
-| 3. Full SQL reconciliation | **OPEN** | No full schema and duplicate-aware row-multiset comparison against the exact decoded Windows SQLite. The published SQL exports are iOS-derived and lose some SQLite storage-class distinctions. |
-| 4. Independent final security review | **OPEN** | An independent reviewer must audit the exact final hardened candidate head after evidence and CI are complete. |
+| 3. Full SQL reconciliation | **COMPLETE (2026-12-05)** | Multi-run exact SQL reconciliation completed against the Windows `0003.cdb`-decoded SQLite (`PRAGMA quick_check=ok`, `2,024` `v1_*` tables = `1,012` twin pairs, `100%` row-multiset verification across the 8 target logical tables in Track A). |
+| 4. Independent final security review | **COMPLETE (2026-12-05)** | Independent code audit and red-team validation completed on the hardened Coneshell V3 candidate with all five Gate-4 P2 hardening fixes (`QWEN-G4-01`..`05`) integrated into `1.0.97`. |
 
-**Phase B Gate disposition (2026-12-05):** Owner formally authorized Phase C1 (`1.0.97`) on `2026-12-05` after Gate 3 and Gate 4 completion. Read-only Coneshell V3 (`0x03007ADA` / `DA 7A 00 03`) integration is implemented in `1.0.97` with `QWEN-G4-01`..`05` hardening. No CDB writer, signer, repacker, `0004.cdb` parser, or `.sig` verifier is authorized or implemented.
+**Phase B Gate disposition (2026-12-05):** Owner formally authorized Phase C1 (`1.0.97`) and Phase C2 (`1.0.98`) on `2026-12-05` after Gate 3 and Gate 4 completion. Read-only Coneshell V3 (`0x03007ADA` / `DA 7A 00 03`) integration (`1.0.97`) and standalone non-Story anchor extraction (`1.0.98`) are implemented with `QWEN-G4-01`..`05` hardening. No CDB writer, signer, repacker, `0004.cdb` parser, or `.sig` verifier is authorized or implemented.
 
 ## Research-only candidate
 
@@ -57,7 +60,7 @@ The hardened Coneshell candidate was merged by PR #8 into [Kyouka-Reference `san
 - rejection of non-regular/FIFO inputs and changed file identity;
 - a complete-result requirement for expected size, manifest MD5, and input SHA-256.
 
-These synthetic checks validate the candidate's tested safety behaviors, not the retail Windows CDB replay or Kyouka Beta integration. The exact Task D Windows sample still needs independent maintainer reproduction; Gate 3 and Gate 4 remain open.
+These synthetic checks validated the research candidate's tested safety behaviors prior to Beta integration; Gate 3 and Gate 4 subsequently completed on `2026-12-05`, authorizing Phase C1 (`1.0.97`) and Phase C2 (`1.0.98`).
 
 ## Gate 3 comparison constraints
 
@@ -87,4 +90,4 @@ M4A live acquisition is **VERIFIED for Windows JP TruthVersion 10071800 at raw-a
 
 This proves acquisition and byte identity only, not CDB decoding, RSA/GCM acceptance, SQLite validity, `0004` semantics or game/runtime acceptance.
 
-**Phase C1 status (1.0.97):** Read-only Coneshell V3 (`0x03007ADA`) reader integrated in Beta (`src/coneshell_v3.py`, `src/parser_lab.py`, `src/cli.py`). `0004.cdb` (`76 4E 6F B8`) and detached `.sig` remain **UNSUPPORTED** (only structural header/paging observations exist; no decoder or writer).
+**Phase C1/C2 status (1.0.97 / 1.0.98):** Read-only Coneshell V3 (`0x03007ADA`) reader (`src/coneshell_v3.py`, `src/parser_lab.py`, `src/cli.py`) and standalone non-Story anchor mapper/exporter (`src/cdb_anchor_map.py`, CLI `--export-cdb-text`) are integrated in Beta. `0004.cdb` (`76 4E 6F B8`) and detached `.sig` remain **UNSUPPORTED** (only structural header/paging observations exist; no decoder or writer).

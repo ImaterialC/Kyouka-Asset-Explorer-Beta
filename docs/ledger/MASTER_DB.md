@@ -134,3 +134,27 @@ Regression coverage: `tests/test_translation_export_formats.py` checks CSV/TSV r
 - **Bounded read-only SQLite validation (`QWEN-G4-05`):** `validate_obfuscated_sqlite` opens staged SQLite with `?mode=ro&immutable=1`, sets `PRAGMA query_only = ON`, enforces a bounded `set_progress_handler` VM tick ceiling (`max_sqlite_progress_ticks`), runs `PRAGMA quick_check` (requiring exactly `["ok"]`), and bounds schema object count (`max_schema_objects`), aggregate object/table name bytes (`max_schema_name_bytes`), and aggregate SQL bytes (`max_schema_sql_bytes`).
 - **Atomic staging & promotion (`QWEN-G4-02`, `QWEN-G4-05`):** Output is staged in the destination directory, SQLite-validated, and SHA-256 hashed from disk (`_hash_staged_file`) before `_atomic_promote()`. `_atomic_promote()` re-verifies staged file identity (`lstat`/`samestat`, size, timestamps) immediately before promotion; when `overwrite=False`, `os.link(..., follow_symlinks=False)` prevents clobbering, and a post-link `unlink()` failure records a non-fatal cleanup warning instead of failing a promoted output. If JSON report persistence fails after valid promotion, `report_write_error` and `stages["report_write"]` preserve the ancillary error without invalidating the promoted SQLite output.
 - **Exit codes:** `0` (`complete` — RSA verified + AES-GCM authenticated + SQLite `quick_check=ok` + complete size/MD5/SHA-256 source identity), `1` (`failed`), `2` (`partial` — `--cdb-skip-signature` or incomplete source identity), `3` (`unsupported` — `0004.cdb`, V2, `.sig`, unknown magic).
+
+---
+
+## Standalone CDB Non-Story Text Extraction (`src/cdb_anchor_map.py`)
+
+**src/cdb_anchor_map.py** locates and exports the 6 non-Story text tables (plus `unit_data` for optional `unit_name` enrichment) inside obfuscated `v1_<hash>` SQLite databases decoded from Coneshell V3 `0003.cdb` — without Robo Ninon and resilient to `v1_<hash>` salt rotations.
+
+### Anchor Fingerprinting & Twin-Pair Contract
+- **Strictly read-only SQLite access:** opens decoded SQLite exclusively via `file:<uri>?mode=ro&immutable=1` with `PRAGMA query_only = ON` and a bounded `set_progress_handler` VM tick ceiling (`ReadLimits.max_sqlite_progress_ticks`).
+- **Cryptographic SHA-256 anchors only:** `DEFAULT_ANCHOR_SPECS` stores zero raw Japanese dialogue; every `(key_col, text_col)` anchor stores 3 deterministic `(key_int, sha256(f"{key_int}|{text_val}".encode("utf-8")).hexdigest())` pairs.
+- **Target logical tables & categories:**
+  - `homescreen`: `unit_comments` (`id`, `unit_id`, `description`)
+  - `guildhouse`: `room_unit_comments` (`id`, `unit_id`, `description`)
+  - `skill`: `skill_data` (`skill_id`, `name`, `description`), `skill_action` (`action_id`, `level_up_disp`, `description`)
+  - `monster`: `unit_enemy_data` (`unit_id`, `unit_name`, `comment`), `enemy_comment_override` (`enemy_id`, `comment`)
+  - `enrichment` (optional): `unit_data` (`unit_id`, `unit_name`)
+- **Structural + anchor resolution:** filters `v1_*` tables by `col_count >= min_cols` (tolerating future column additions), `INTEGER`/`TEXT` counts, and `pk_arity`, then requires `>= 2` distinct anchor key hits per `(key_col, text_col)` pair and bijective column mapping. Unresolved or ambiguous required tables fail cleanly (`outcome="failed"`, `exit_code=1`) without guessing.
+- **Twin-pair deduplication:** records all matching `v1_<hash>` twin table names, verifies twin row counts agree (recording a warning if twins diverge), and deterministically selects `sorted(matched)[0]` as canonical so rows are never duplicated.
+
+### Standalone Export & CLI (`--export-cdb-text`)
+- `export_cdb_nonstory_texts(...)` accepts either a V3 `.cdb` (decoded via `inspect_cdb_v3` into a cleaned-up temporary directory unless `--cdb-output` is given) or an already-decoded `.sqlite` file.
+- Streams non-empty text cells into `<category>.{csv,tsv,json}` using `CDB_EXPORT_TABLE_FIELDS` (`entry_id`, `category`, `source_table`, `obfuscated_table`, `record_key`, `unit_id`, `unit_name`, `field`, `source_text`, `translation`), reusing `spreadsheet_safe_cell` from `src/translation_export.py` for CSV/TSV formula/control-prefix hardening.
+- Atomically writes `cdb_text_export_provenance.json` recording input metadata/hashes, CDB RSA & AES-GCM statuses (`partial` preserved when `--cdb-skip-signature` is used), decoded SQLite SHA-256, resolved twin-pair table names & column hashes, exported row/entry counts, and output file SHA-256s.
+- Exposed via `src/cli.py` (`--export-cdb-text`, `--export-dir`, `--export-format`, `--export-categories`, plus existing `--cdb-*` and `--expected-*` flags), independent of `RuntimeSettings` and never touching `UnityPy` or `src/gui.py`. Regression coverage: `tests/test_cdb_anchor_map.py`.
