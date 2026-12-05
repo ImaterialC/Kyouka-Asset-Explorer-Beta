@@ -17,7 +17,7 @@ Logical tables:
 
 Important operations:
 - `index_bundle` — transactional indexing/re-indexing of one bundle identity and its objects/text fields. If the raw file exists, it streams the file once to calculate actual size, MD5, and SHA-256; it verifies expected size and manifest MD5 before replacing existing object/text rows. A missing raw file is rejected when a manifest MD5 is supplied.
-- `contains_bundle` / `has_current_text_scan` — compare TruthVersion, manifest, raw path, pool token, expected size, and (when supplied by the current manifest) manifest content MD5. Older indexes without the digest are treated as stale and re-indexed when a safe local file is available.
+- `contains_bundle` / `has_current_text_scan` — compare TruthVersion, manifest, raw path, pool token, expected size, optional manifest content MD5, and the current local SHA-256 when supplied. All production inventory-reuse decisions supply the freshly measured local digest; a missing or changed stored digest invalidates the scan, so legacy rows without local SHA-256 are re-indexed when safe local bytes are available.
 - `search_objects` — searches object name, container, script name, bundle name/path, and Japanese text.
 - `list_bundle_objects` — lists object rows for one exact manifest/path/version.
 - `search_japanese_text` / `iter_japanese_text_entries` — text search and translation-ready streaming export.
