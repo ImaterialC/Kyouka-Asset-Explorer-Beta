@@ -2557,7 +2557,6 @@ class Dataminer:
                         original_name=bundle.original_name,
                         pool_token=bundle.hash,
                         manifest_content_md5=bundle.content_md5,
-                        local_sha256=local_sha256,
                         expected_size=bundle.size,
                         local_path=bundle.path,
                         objects=object_records,
