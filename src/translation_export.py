@@ -221,11 +221,14 @@ _SPREADSHEET_FORMULA_PREFIX_RE = re.compile(
 )
 
 
-def _spreadsheet_safe_cell(value: Any) -> Any:
+def spreadsheet_safe_cell(value: Any) -> Any:
     """Prefix formula/control-like string cells for CSV/TSV without mutating JSON data."""
     if isinstance(value, str) and _SPREADSHEET_FORMULA_PREFIX_RE.match(value):
         return "'" + value
     return value
+
+
+_spreadsheet_safe_cell = spreadsheet_safe_cell
 
 
 TRANSLATION_TABLE_FIELDS = (
@@ -289,6 +292,7 @@ __all__ = [
     "build_translation_entry",
     "contains_japanese_text",
     "extract_translation_entries",
+    "spreadsheet_safe_cell",
     "TRANSLATION_TABLE_FIELDS",
     "write_translation_entries_table",
 ]

@@ -705,6 +705,27 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         help="Run the read-only Coneshell V3 CDB inspector on one local .cdb/.sig sample",
     )
     parser.add_argument(
+        "--export-cdb-text",
+        metavar="PATH",
+        help="Read-only standalone non-Story text extraction from a V3 .cdb or decoded obfuscated .sqlite",
+    )
+    parser.add_argument(
+        "--export-dir",
+        metavar="PATH",
+        help="Destination directory for --export-cdb-text category files and provenance JSON",
+    )
+    parser.add_argument(
+        "--export-format",
+        choices=("csv", "tsv", "json", "all"),
+        default=None,
+        help="Output format for --export-cdb-text (default: csv)",
+    )
+    parser.add_argument(
+        "--export-categories",
+        metavar="LIST",
+        help="Comma-separated subset of homescreen,guildhouse,skill,monster (default: all 4)",
+    )
+    parser.add_argument(
         "--expected-size",
         type=int,
         help="Optional manifest byte size for --validate-sample / --inspect-cdb",
@@ -778,6 +799,56 @@ def _summary_exit_code(summary: DatamineSummary) -> int:
 
 
 def _run_noninteractive(args: argparse.Namespace, settings: RuntimeSettings) -> int:
+    export_cdb_target = getattr(args, "export_cdb_text", None)
+    if export_cdb_target:
+        from .cdb_anchor_map import (
+            export_cdb_nonstory_texts,
+            format_cdb_export_summary,
+        )
+        from .coneshell_v3 import _write_json_atomic
+
+        raw_categories = getattr(args, "export_categories", None)
+        categories = (
+            [item.strip() for item in raw_categories.split(",") if item.strip()]
+            if raw_categories is not None
+            else None
+        )
+        report = export_cdb_nonstory_texts(
+            export_cdb_target,
+            args.export_dir,
+            categories=categories,
+            export_format=getattr(args, "export_format", None) or "csv",
+            certificate_path=getattr(args, "cdb_cert", None),
+            tally_path=getattr(args, "cdb_tally", None),
+            skip_signature=bool(getattr(args, "cdb_skip_signature", False)),
+            output_sqlite_path=getattr(args, "cdb_output", None),
+            overwrite=bool(getattr(args, "cdb_overwrite", False)),
+            expected_size=getattr(args, "expected_size", None),
+            expected_md5=getattr(args, "expected_md5", None),
+            expected_sha256=getattr(args, "expected_sha256", None),
+            expected_output_sha256=getattr(args, "expected_output_sha256", None),
+        )
+        print(format_cdb_export_summary(report))
+        report_json = getattr(args, "report_json", None)
+        if report_json:
+            from pathlib import Path
+
+            try:
+                _write_json_atomic(
+                    Path(report_json).expanduser(),
+                    report,
+                    overwrite=bool(getattr(args, "cdb_overwrite", False)),
+                )
+                print(f"JSON report: {Path(report_json).expanduser()}")
+            except Exception as exc:
+                print(f"[WARNING] JSON report could not be saved: {exc}", file=sys.stderr)
+        if report.get("provenance_write_error"):
+            print(
+                f"[WARNING] Provenance JSON could not be saved: {report['provenance_write_error']}",
+                file=sys.stderr,
+            )
+        return int(report.get("exit_code", 1))
+
     sample_target = getattr(args, "validate_sample", None) or getattr(args, "inspect_cdb", None)
     if sample_target:
         from .parser_lab import (
@@ -895,6 +966,7 @@ def _print_cli_help() -> None:
     print("Parser Validation Lab & Read-Only Coneshell V3 CDB Inspector:")
     print("  python kyouka_asset_explorer.py --validate-sample path/to/sample.unity3d")
     print("  python kyouka_asset_explorer.py --inspect-cdb path/to/masterdata_master_0003.cdb --cdb-cert cert.bin --cdb-output decoded.sqlite")
+    print("  python kyouka_asset_explorer.py --export-cdb-text path/to/masterdata_master_0003.cdb --export-dir out_text --export-format csv --cdb-cert cert.bin")
     print("  Add --expected-size N --expected-md5 HEX --expected-sha256 HEX to check manifest identity.")
     print("  Add --report-json report.json (or --report report.json) to save the staged diagnostic.")
     print("  Use --cdb-skip-signature for partial V3 extraction (exit code 2); 0004.cdb and .sig exit 3 (unsupported).")
@@ -989,46 +1061,69 @@ def main(argv: list[str] | None = None) -> None:
     parser = _build_arg_parser()
     args = parser.parse_args(argv)
     has_sample_cmd = bool(args.validate_sample or args.inspect_cdb)
-    if args.validate_sample and args.inspect_cdb:
-        parser.error("Use either --validate-sample or --inspect-cdb, not both")
+    has_export_cdb = bool(args.export_cdb_text)
+    selected_ops = sum(bool(x) for x in (args.validate_sample, args.inspect_cdb, args.export_cdb_text))
+    if selected_ops > 1:
+        parser.error("Use only one of --validate-sample, --inspect-cdb, or --export-cdb-text")
+    if has_export_cdb and not args.export_dir:
+        parser.error("--export-cdb-text requires --export-dir")
+    if not has_export_cdb and (
+        args.export_dir is not None
+        or args.export_format is not None
+        or args.export_categories is not None
+    ):
+        parser.error("--export-dir, --export-format, and --export-categories require --export-cdb-text")
+    if args.export_categories is not None:
+        raw_cats = [item.strip().lower() for item in args.export_categories.split(",") if item.strip()]
+        valid_cats = {"homescreen", "guildhouse", "skill", "monster"}
+        invalid_cats = [cat for cat in raw_cats if cat not in valid_cats]
+        if not raw_cats or invalid_cats:
+            parser.error(
+                "--export-categories must be a non-empty comma-separated subset of: "
+                "homescreen, guildhouse, skill, monster"
+            )
     if args.expected_size is not None and args.expected_size < 0:
         parser.error("--expected-size cannot be negative")
     if args.max_objects < 1:
         parser.error("--max-objects must be at least 1")
     if args.max_text_samples < 0:
         parser.error("--max-text-samples cannot be negative")
-    if args.report_json and not has_sample_cmd:
-        parser.error("--report-json/--report requires --validate-sample or --inspect-cdb")
+    if args.report_json and not (has_sample_cmd or has_export_cdb):
+        parser.error("--report-json/--report requires --validate-sample, --inspect-cdb, or --export-cdb-text")
     if (
         args.expected_size is not None
         or args.expected_md5
         or args.expected_sha256
         or args.expected_output_sha256
-    ) and not has_sample_cmd:
-        parser.error("--expected-size, --expected-md5, --expected-sha256, and --expected-output-sha256 require --validate-sample or --inspect-cdb")
+    ) and not (has_sample_cmd or has_export_cdb):
+        parser.error(
+            "--expected-size, --expected-md5, --expected-sha256, and --expected-output-sha256 "
+            "require --validate-sample, --inspect-cdb, or --export-cdb-text"
+        )
     if (
         args.cdb_cert
         or args.cdb_tally
         or args.cdb_skip_signature
         or args.cdb_output
         or args.cdb_overwrite
-    ) and not has_sample_cmd:
-        parser.error("--cdb-* options require --validate-sample or --inspect-cdb")
+    ) and not (has_sample_cmd or has_export_cdb):
+        parser.error("--cdb-* options require --validate-sample, --inspect-cdb, or --export-cdb-text")
     if args.cdb_cert and args.cdb_tally:
         parser.error("--cdb-cert and --cdb-tally cannot be combined")
     if args.cdb_skip_signature and (args.cdb_cert or args.cdb_tally):
         parser.error("--cdb-skip-signature cannot be combined with --cdb-cert or --cdb-tally")
-    if args.cdb_overwrite and not args.cdb_output:
-        parser.error("--cdb-overwrite requires --cdb-output")
+    if args.cdb_overwrite and not args.cdb_output and not has_export_cdb:
+        parser.error("--cdb-overwrite requires --cdb-output (or --export-cdb-text)")
     if (
         not has_sample_cmd
         and (args.max_objects != 100_000 or args.max_text_samples != 20)
     ):
         parser.error("--max-objects and --max-text-samples require --validate-sample or --inspect-cdb")
 
-    if has_sample_cmd:
-        # The local Parser Lab / CDB inspector is independent of downloader/runtime settings.
-        # Keep this path read-only with respect to the user's application config.
+    if has_sample_cmd or has_export_cdb:
+        # The local Parser Lab / CDB inspector / CDB text exporter is independent
+        # of downloader/runtime settings. Keep this path read-only with respect
+        # to the user's application config.
         code = _run_noninteractive(args, RuntimeSettings())
         sys.exit(code)
 

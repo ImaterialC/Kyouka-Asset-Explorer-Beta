@@ -55,13 +55,13 @@ Next:
 
 **Exit:** a named additional sample has reproducible acceptance and clear boundaries. Do not add raw game assets to the repository without separate redistribution approval.
 
-### 4. Issue #100 — CDB Phase C1 integrated (`1.0.97`); `0004.cdb`/writer remain out of scope
+### 4. Issue #100 — CDB Phase C1 (`1.0.97`) + Phase C2 (`1.0.98`) integrated; UI overhaul deferred; `0004.cdb`/writer out of scope
 
-**Status:** Phase C1 read-only Coneshell V3 (`0x03007ADA` / `DA 7A 00 03`) reader integrated (`1.0.97`, owner-authorized `2026-12-05`) with `QWEN-G4-01`..`05` hardening in `src/coneshell_v3.py`, Parser Lab, and CLI (`--inspect-cdb`).
+**Status:** Phase C1 read-only Coneshell V3 (`0x03007ADA` / `DA 7A 00 03`) reader (`1.0.97`, owner-authorized `2026-12-05`) and Phase C2 standalone non-Story text extraction (`1.0.98`, `src/cdb_anchor_map.py`, CLI `--export-cdb-text`) are integrated.
 
 Remaining CDB items:
-- Complete live-CDN Stage A acquisition acceptance (Item 1 above) and, when a Windows certificate/tally is locally supplied, record a `complete` (`exit 0`) RSA+GCM verification run on `0003.cdb`.
-- `0004.cdb` (`76 4E 6F B8`) and detached `.sig` remain **unsupported**; Phase C2/UI overhaul is deferred and CDB writer/signer/repack remain permanently outside Kyouka scope.
+- Complete Kyouka-run live-CDN Stage A acquisition acceptance (Item 1 above) and, when a Windows certificate/tally is locally supplied, record a `complete` (`exit 0`) RSA+GCM verification run on `0003.cdb`.
+- `0004.cdb` (`76 4E 6F B8`) and detached `.sig` remain **unsupported**; GUI/UI overhaul remains deferred and CDB writer/signer/repack remain permanently outside Kyouka scope.
 
 ## Completed — do not reopen as active tasks
 
@@ -95,4 +95,4 @@ External Story fixtures resolve through `KYOUKA_STORY_SAMPLE_DIR` or the sibling
 
 Expanded local ParserLab evidence (UnityPy 1.25.0, 2026-12-05): 12 Story samples/cases across prefixes `0, 1, 2, 3, 4, 5, 6, 7, 9` parsed. `UNKNOWN_112` appears 3 times in `9100312`; `UNKNOWN_122` appears 23 times in `9100312` and 11 times in `9500017`; both remain semantically unresolved. `movie_210800901.unity3d` is a direct CDN subtitle MonoBehaviour (`Elements.SubtitleData`, `recordList`, 28 Japanese lines), with no `TextAsset`; it is not a video asset.
 
-**Phase C1 status (1.0.97):** Read-only Coneshell V3 (`0x03007ADA`) reader integrated in Beta. `0004.cdb` and detached `.sig` remain **unsupported**; CDB writer/signer/repack remain outside scope.
+**Phase C1/C2 status (1.0.97 / 1.0.98):** Read-only Coneshell V3 (`0x03007ADA`) reader (`src/coneshell_v3.py`) and standalone non-Story anchor extraction (`src/cdb_anchor_map.py`, CLI `--export-cdb-text`) are integrated in Beta; UI overhaul remains deferred. `0004.cdb` and detached `.sig` remain **unsupported**; CDB writer/signer/repack remain outside scope.
