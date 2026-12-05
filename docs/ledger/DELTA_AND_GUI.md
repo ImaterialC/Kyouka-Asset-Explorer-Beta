@@ -31,6 +31,10 @@ Module: `src/preset_store.py`.
 - Delta recipes retain `preset_kind=delta`, `delta_scope=all|event|unit`, and `delta_include_media`.
 - Save/reload/delete operations have unit tests. Deleting a recipe must not alter active filter fields or built-in presets.
 - Save/delete read-modify-write transactions are serialized across independent application processes by a persistent sibling `user_presets.json.lock` file (`msvcrt.locking` on Windows, `fcntl.flock` on POSIX), in addition to the in-process re-entrant lock. The lock is held across duplicate-name/capacity checks and atomic replacement; keep the lock file persistent rather than unlinking it.
+
+## Manifest parsing resilience
+
+- `AssetManifest` reads the top-level `manifest_assetmanifest` index. Each non-empty row must contain at least five comma-separated fields, a non-empty path, and a non-negative integer size. Malformed rows are logged and skipped individually; one malformed row must not abort the entire index. The shared `parse_manifest_row` helper enforces the equivalent row-level size/path contract for AssetBundle, Sound, and Movie manifests.
 - Delta is the first row in the preset tree. Double-clicking an ordinary Quick Target Preset or saved download recipe verifies/restores filters only; users explicitly run **Preview Targets** and **Start Download**. **Run Delta Update** runs the live CDN/Master DB comparison, translation export, and review/confirmation flow.
 - The preset tooltip resolves against the combined `_preset_entries` list, not the built-in `PRESETS` array.
 

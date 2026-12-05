@@ -1,6 +1,6 @@
 # Active findings and residual risks
 
-**Reviewed baseline:** Kyouka 1.0.90 · `main` `f50f46387db6501afbb4da62b8e4e5aeed92a02e`  
+**Reviewed baseline:** Kyouka 1.0.90 · `main` `f50f46387db6501afbb4da62b8e4e5aeed92a02e` (stacked after PR #137)  
 **Review date:** 5 December 2026
 
 This is the current disposition of findings from the 3–4 December source/security audits. It replaces the old reports as the actionable index. The full reports remain unchanged in [archive](archive/2026-12-03-04/).
@@ -8,6 +8,11 @@ This is the current disposition of findings from the 3–4 December source/secur
 ## Current actionable findings
 
 **Confirmed unresolved P1/P2 findings from the archived reports:** none.
+
+| Item | Current classification | Evidence / next action |
+|---|---|---|
+| PRESET-01 — cross-process User Preset read/modify/write race | **Confirmed P2; fix proposed in PR #137** | `src/preset_store.py` protected save/delete only with a process-local `threading.RLock`; concurrent instances could silently overwrite each other's changes. PR #137 adds a persistent OS-backed transaction lock and a spawn-based regression test. |
+| MANIFEST-01 — malformed top-level asset-manifest row aborts parsing | **Confirmed P2; fix proposed in stacked PR** | `src/manifests/asset_manifest.py` converted the size field using bare `int(size)`, unlike the shared `parse_manifest_row` path used by asset/sound/movie manifests. A single non-numeric size raised `ValueError` and aborted loading the entire manifest index. The proposed fix logs and skips malformed/negative-size/empty-path rows and retains valid rows. |
 
 | Item | Current classification | Evidence / next action |
 |---|---|---|
