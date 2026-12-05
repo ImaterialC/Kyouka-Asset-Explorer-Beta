@@ -60,15 +60,15 @@ Spine support is not equivalent to parsing all Unity scripts. CYSP assets and de
 
 ### Purpose and current boundary
 
-`src/parser_lab.py` provides a bounded, read-only diagnostic for one local sample. The initial implementation is exposed through `src/cli.py` and is intended to answer: what exact bytes were inspected, what integrity reference (if any) was checked, how far did UnityPy get, and which was the first failed or blocked stage?
+`src/parser_lab.py` provides a bounded, read-only diagnostic for one local sample. The initial implementation is exposed through `src/cli.py` and is intended to answer: what exact bytes were inspected, what integrity reference (if any) was checked, how far did UnityPy or the Coneshell V3 reader get, and which was the first failed or blocked stage?
 
-It is a diagnostic harness, **not a new file-format parser**. It does not download, modify, convert, or rebuild the selected sample. It does not implement CDB VFS decryption, publisher-signature verification, CDB writing, or game/runtime acceptance. `.cdb` and `.sig` inputs are explicitly reported as unsupported until a licensed, compatible reader and real binary evidence exist.
+It is a diagnostic harness, **not a writer or repacker**. It does not download, modify, convert, or rebuild the selected sample. For `.cdb` inputs, it reads the 4-byte magic header without calling `UnityPy`: Coneshell V3 (`0x03007ADA` / `DA 7A 00 03`) dispatches to `src/coneshell_v3.py`, while `0004.cdb` (`76 4E 6F B8`), V2 (`0x02007ADA`), other non-V3 `.cdb` files, and detached `.sig` companions are explicitly reported as `unsupported` (exit code `3`).
 
 ### Public API and command line
 
 - `ParserLabReport` — structured sample identity, runtime/parser versions, stage outcomes, object counts, bounded Japanese-text sample list, and bounded Story TextAsset payload/command diagnostics, including capped per-numeric-command-ID counts and a truncation indicator.
 - `ParserLabStage` — one named stage with status `passed | partial | failed | skipped | unsupported`, a concise explanation, bounded metrics, and bounded error excerpts.
-- `run_parser_lab(path, expected_size=None, expected_md5="", max_objects=100000, max_text_samples=20)` — performs the diagnostic and returns a report.
+- `run_parser_lab(path, expected_size=None, expected_md5="", expected_sha256="", expected_output_sha256="", max_objects=100000, max_text_samples=20, certificate_path=None, tally_path=None, skip_signature=False, output_sqlite_path=None, overwrite=False)` — performs the diagnostic (UnityPy for `.unity3d`/`.asset`, or `src/coneshell_v3.py` for V3 `.cdb`) and returns a report.
 - `save_parser_lab_report(report, destination)` — writes JSON to a temporary sibling and atomically replaces the report destination; it refuses to overwrite the sample input.
 - `format_parser_lab_summary(report)` — produces the concise terminal view.
 
@@ -76,6 +76,7 @@ CLI examples:
 
 ```bash
 python kyouka_asset_explorer.py --validate-sample path/to/sample.unity3d
+python kyouka_asset_explorer.py --inspect-cdb path/to/masterdata_master_0003.cdb --cdb-cert cert.bin --cdb-output decoded.sqlite --expected-size N --expected-md5 HEX --expected-sha256 HEX
 python kyouka_asset_explorer.py --validate-sample path/to/sample.unity3d --expected-size 123456 --expected-md5 0123456789abcdef0123456789abcdef --report-json reports/sample.json
 python kyouka_asset_explorer.py --validate-sample path/to/sample.unity3d --max-objects 50000 --max-text-samples 10
 ```
@@ -86,7 +87,7 @@ python kyouka_asset_explorer.py --validate-sample path/to/sample.unity3d --max-o
 
 1. `input_read` — verify the file exists and is readable; stream byte size, MD5, and SHA-256.
 2. `manifest_integrity` — optionally compare expected byte size and full content MD5 before calling any parser.
-3. `format_dispatch` — extension selects the UnityPy diagnostic path, or explicitly reports a known/unknown unsupported format.
+3. `format_dispatch` — extension selects the UnityPy diagnostic path for `.unity3d`/`.asset`, dispatches Coneshell V3 `.cdb` (`0x03007ADA`) to `src/coneshell_v3.py` without touching `UnityPy`, or explicitly reports `0004.cdb`/V2/`.sig`/unknown formats as `unsupported`.
 4. `unitypy_load` — call the existing lazy UnityPy loader and open the file. UnityPy performs container/block processing behind its public API; this implementation does not claim separate visibility into every compressed block.
 5. `serialized_file_open` — record whether UnityPy exposes a non-empty SerializedFile inventory.
 6. `object_enumeration` — enumerate up to the configured object ceiling and record object-type counts.

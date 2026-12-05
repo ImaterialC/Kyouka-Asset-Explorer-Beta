@@ -23,7 +23,7 @@ Kyouka must not replace this goal with a static DB dump/export shortcut. It also
 
 **Live acceptance remains pending:** record a Kyouka-run live download against a current platform/TruthVersion manifest, including the exact manifest name/path, pool token, expected size/MD5, actual size/MD5/SHA-256, and byte preservation. CI and Qwen's separate download report are not substitutes for this Kyouka acceptance run.
 
-**CDB reader in Kyouka Beta: NOT IMPLEMENTED.** No CDB parser/decryption dependency, SQLite extraction, signature verification, writer, signer, or rebuild path is integrated.
+**CDB Phase C1 — read-only Coneshell V3 reader integrated (1.0.97, authorized 2026-12-05):** `src/coneshell_v3.py` (with `THIRD_PARTY_NOTICES.md` for `LukeFZ/LibConeshell` commit `d73320b1`) is integrated into Parser Lab (`src/parser_lab.py`) and CLI (`src/cli.py` `--inspect-cdb` / `--validate-sample`), including all five Gate-4 P2 hardening fixes (`QWEN-G4-01`..`05`) and lazy `cryptography` import. `0004.cdb` (`76 4E 6F B8`), V2 (`0x02007ADA`), detached `.sig`, and any CDB writer, signer, repacker, or SQLite-to-CDB rebuild remain **NOT IMPLEMENTED / UNSUPPORTED**.
 
 ## Platform identities — keep separate
 
@@ -47,7 +47,7 @@ These are different platform-specific resources, not an unresolved conflict. Nev
 | 3. Full SQL reconciliation | **OPEN** | No full schema and duplicate-aware row-multiset comparison against the exact decoded Windows SQLite. The published SQL exports are iOS-derived and lose some SQLite storage-class distinctions. |
 | 4. Independent final security review | **OPEN** | An independent reviewer must audit the exact final hardened candidate head after evidence and CI are complete. |
 
-**Phase B remains OPEN. Phase C is NOT AUTHORIZED.** Gates 3 and 4 are still mandatory; Gate 2's independent maintainer replay is also required by Issue #100 before candidate acceptance. No Phase C code or dependency may be added to Kyouka Beta.
+**Phase B Gate disposition (2026-12-05):** Owner formally authorized Phase C1 (`1.0.97`) on `2026-12-05` after Gate 3 and Gate 4 completion. Read-only Coneshell V3 (`0x03007ADA` / `DA 7A 00 03`) integration is implemented in `1.0.97` with `QWEN-G4-01`..`05` hardening. No CDB writer, signer, repacker, `0004.cdb` parser, or `.sig` verifier is authorized or implemented.
 
 ## Research-only candidate
 
@@ -87,4 +87,4 @@ M4A live acquisition is **VERIFIED for Windows JP TruthVersion 10071800 at raw-a
 
 This proves acquisition and byte identity only, not CDB decoding, RSA/GCM acceptance, SQLite validity, `0004` semantics or game/runtime acceptance.
 
-**Gate status:** Gate 1 = **VERIFIED (synthetic vector only)**; Gate 2 = **RESEARCHER-REPORTED (pending maintainer replay)**; Gates 3 and 4 = **OPEN**; CDB Phase C = **NOT AUTHORIZED**. `0004.cdb`/detached `.sig` have acquired-byte hashes, but format and authenticity semantics remain **UNKNOWN**.
+**Phase C1 status (1.0.97):** Read-only Coneshell V3 (`0x03007ADA`) reader integrated in Beta (`src/coneshell_v3.py`, `src/parser_lab.py`, `src/cli.py`). `0004.cdb` (`76 4E 6F B8`) and detached `.sig` remain **UNSUPPORTED** (only structural header/paging observations exist; no decoder or writer).

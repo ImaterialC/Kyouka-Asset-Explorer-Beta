@@ -4,7 +4,9 @@ import hashlib
 import json
 import platform
 import re
+import struct
 import sys
+import tempfile
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -13,6 +15,7 @@ from uuid import uuid4
 
 from . import __version__
 from .asset_bundle import MAX_BUNDLE_JAPANESE_TEXT_BYTES, _get_unitypy
+from .coneshell_v3 import V3_MAGIC, inspect_cdb_v3
 from .story_deserializer import deserialize_story_raw
 from .unity_text import (
     decode_text_asset_payload,
@@ -26,7 +29,8 @@ StageStatus = Literal["passed", "partial", "failed", "skipped", "unsupported"]
 SUPPORTED_UNITY_SUFFIXES = {".unity3d", ".asset"}
 # Match the raw TextAsset byte ceiling used by the normal Unity inventory path.
 MAX_PARSER_LAB_STORY_PAYLOAD_BYTES = MAX_BUNDLE_JAPANESE_TEXT_BYTES
-UNSUPPORTED_KNOWN_SUFFIXES = {".cdb", ".sig"}
+CDB_EXTENSIONS = {".cdb"}
+SIGNATURE_EXTENSIONS = {".sig"}
 SUPPORTED_OBJECT_TYPES = {
     "TextAsset",
     "Texture2D",
@@ -60,10 +64,19 @@ class ParserLabReport:
     sha256: str = ""
     expected_size: int | None = None
     expected_md5: str = ""
+    expected_sha256: str = ""
+    expected_output_sha256: str = ""
     format_candidate: str = "unknown"
     outcome: str = "failed"
     first_failed_stage: str = ""
     first_blocked_stage: str = ""
+    rsa_signature: dict[str, Any] = field(default_factory=dict)
+    aes_gcm: dict[str, Any] = field(default_factory=dict)
+    sqlite_summary: dict[str, Any] = field(default_factory=dict)
+    output_sha256: str = ""
+    output_path: str = ""
+    output_promoted: bool = False
+    warnings: list[str] = field(default_factory=list)
     serialized_file_count: int | None = None
     object_count: int = 0
     object_scan_truncated: bool = False
@@ -94,6 +107,13 @@ def _normalize_expected_md5(value: str | None) -> str:
     digest = str(value or "").strip().casefold()
     if digest and re.fullmatch(r"[0-9a-f]{32}", digest) is None:
         raise ValueError("Expected manifest MD5 must be exactly 32 hexadecimal characters.")
+    return digest
+
+
+def _normalize_expected_sha256(value: str | None, label: str = "Expected SHA-256") -> str:
+    digest = str(value or "").strip().casefold()
+    if digest and re.fullmatch(r"[0-9a-f]{64}", digest) is None:
+        raise ValueError(f"{label} must be exactly 64 hexadecimal characters.")
     return digest
 
 
@@ -132,13 +152,13 @@ def _add_stage(
         report.first_blocked_stage = name
 
 
-def _finalize(report: ParserLabReport) -> ParserLabReport:
+def _finalize(report: ParserLabReport, *, forced_outcome: str = "") -> ParserLabReport:
     statuses = [stage.status for stage in report.stages]
     if "failed" in statuses:
         report.outcome = "failed"
     elif "unsupported" in statuses:
         report.outcome = "unsupported"
-    elif "partial" in statuses:
+    elif "partial" in statuses or forced_outcome == "partial":
         report.outcome = "partial"
     else:
         report.outcome = "complete"
@@ -871,21 +891,208 @@ def _inspect_unity_bundle(
         )
 
 
+def _read_magic_prefix(path: Path, size: int = 4) -> bytes:
+    with path.open("rb") as stream:
+        return stream.read(size)
+
+
+def _compact_sqlite_summary(sqlite_info: Mapping[str, Any]) -> dict[str, Any]:
+    if not sqlite_info:
+        return {}
+    return {
+        "is_sqlite": bool(sqlite_info.get("is_sqlite", False)),
+        "quick_check": str(sqlite_info.get("quick_check", "") or ""),
+        "page_size": int(sqlite_info.get("page_size", 0) or 0),
+        "page_count": int(sqlite_info.get("page_count", 0) or 0),
+        "freelist_count": int(sqlite_info.get("freelist_count", 0) or 0),
+        "user_version": int(sqlite_info.get("user_version", 0) or 0),
+        "application_id": int(sqlite_info.get("application_id", 0) or 0),
+        "schema_object_count": int(sqlite_info.get("schema_object_count", 0) or 0),
+        "schema_name_bytes": int(sqlite_info.get("schema_name_bytes", 0) or 0),
+        "schema_sql_bytes": int(sqlite_info.get("schema_sql_bytes", 0) or 0),
+        "table_count": int(sqlite_info.get("table_count", 0) or 0),
+        "v1_table_count": int(sqlite_info.get("v1_table_count", 0) or 0),
+        "non_v1_tables": list(sqlite_info.get("non_v1_tables", []) or [])[:50],
+        "internal_tables": list(sqlite_info.get("internal_tables", []) or [])[:50],
+        "named_game_tables": list(sqlite_info.get("named_game_tables", []) or [])[:50],
+    }
+
+
+def _cdb_stage_metrics(stage_data: Mapping[str, Any]) -> dict[str, int | float | str | bool]:
+    metrics: dict[str, int | float | str | bool] = {}
+    for key, value in stage_data.items():
+        if key in {"status", "message", "warnings"}:
+            continue
+        if isinstance(value, (bool, int, float, str)):
+            metrics[str(key)] = value
+    return metrics
+
+
+def _inspect_cdb_sample(
+    report: ParserLabReport,
+    path: Path,
+    *,
+    expected_size: int | None,
+    expected_md5: str,
+    expected_sha256: str,
+    expected_output_sha256: str,
+    certificate_path: Path | str | None,
+    tally_path: Path | str | None,
+    skip_signature: bool,
+    output_sqlite_path: Path | str | None,
+    overwrite: bool,
+) -> str:
+    """Dispatch .cdb inputs without touching UnityPy."""
+    report.format_candidate = "cdb"
+    try:
+        prefix = _read_magic_prefix(path, 4)
+    except OSError as exc:
+        _add_stage(
+            report,
+            "format_dispatch",
+            "failed",
+            "The CDB file header could not be read.",
+            errors=[_bounded_error(exc)],
+        )
+        return "failed"
+
+    if len(prefix) < 4:
+        _add_stage(
+            report,
+            "format_dispatch",
+            "failed",
+            "CDB input is shorter than the 4-byte format magic header.",
+            metrics={"extension": ".cdb", "byte_size": len(prefix)},
+        )
+        return "failed"
+
+    magic = struct.unpack_from("<I", prefix, 0)[0]
+    if magic != V3_MAGIC:
+        _add_stage(
+            report,
+            "format_dispatch",
+            "unsupported",
+            (
+                f"No in-application reader is available for this CDB format "
+                f"(magic 0x{magic:08x}; only Coneshell V3 0x{V3_MAGIC:08x} / DA 7A 00 03 is supported). "
+                "No decryption or signature claim was attempted."
+            ),
+            metrics={"extension": ".cdb", "magic": f"0x{magic:08x}"},
+        )
+        return "unsupported"
+
+    report.format_candidate = "coneshell_v3"
+    _add_stage(
+        report,
+        "format_dispatch",
+        "passed",
+        "Detected Coneshell V3 CDB header (0x03007ADA / DA 7A 00 03); dispatching to read-only Coneshell V3 reader.",
+        metrics={"extension": ".cdb", "magic": f"0x{magic:08x}"},
+    )
+
+    temp_dir_ctx: tempfile.TemporaryDirectory[str] | None = None
+    try:
+        if output_sqlite_path is None:
+            temp_dir_ctx = tempfile.TemporaryDirectory(prefix="kyouka-cdb-inspect-")
+            target_output = Path(temp_dir_ctx.name) / f"{path.stem}.sqlite"
+            effective_overwrite = False
+        else:
+            target_output = Path(output_sqlite_path)
+            effective_overwrite = bool(overwrite)
+
+        cdb_report = inspect_cdb_v3(
+            path,
+            target_output,
+            certificate_path=certificate_path,
+            tally_path=tally_path,
+            skip_signature=skip_signature,
+            overwrite=effective_overwrite,
+            expected_size=expected_size,
+            expected_md5=expected_md5 or None,
+            expected_sha256=expected_sha256 or None,
+            expected_output_sha256=expected_output_sha256 or None,
+        )
+    finally:
+        if temp_dir_ctx is not None:
+            temp_dir_ctx.cleanup()
+
+    report.rsa_signature = dict(cdb_report.get("rsa_signature") or {})
+    report.aes_gcm = dict(cdb_report.get("aes_gcm") or {})
+    report.sqlite_summary = _compact_sqlite_summary(cdb_report.get("sqlite") or {})
+    output_info = cdb_report.get("output") or {}
+    report.output_sha256 = str(output_info.get("sha256", "") or "")
+    if output_sqlite_path is not None and output_info.get("promoted"):
+        report.output_promoted = True
+        report.output_path = str(output_info.get("path", "") or "")
+    report.warnings = [str(item) for item in (cdb_report.get("warnings") or [])][:20]
+
+    ordered_stages = (
+        "path_safety",
+        "cdb_header_dispatch",
+        "v3_preprocessing",
+        "certificate_key_derivation",
+        "rsa_signature_verify",
+        "aes_gcm_decrypt",
+        "lz4_decompress",
+        "sqlite_validation",
+        "sqlite_schema_inventory",
+        "output_integrity",
+        "atomic_output_write",
+        "internal",
+    )
+    stages_map = cdb_report.get("stages") or {}
+    for stage_name in ordered_stages:
+        stage_data = stages_map.get(stage_name)
+        if not isinstance(stage_data, Mapping):
+            continue
+        if stage_name == "atomic_output_write" and output_sqlite_path is None and stage_data.get("status") == "passed":
+            continue
+        raw_status = str(stage_data.get("status", "failed"))
+        stage_status: StageStatus = raw_status if raw_status in {"passed", "partial", "failed", "skipped", "unsupported"} else "failed"  # type: ignore[assignment]
+        stage_msg = str(stage_data.get("message") or f"Coneshell V3 stage '{stage_name}': {stage_status}.")
+        errors = [stage_msg] if stage_status == "failed" else []
+        _add_stage(
+            report,
+            stage_name,
+            stage_status,
+            stage_msg,
+            metrics=_cdb_stage_metrics(stage_data),
+            errors=errors,
+        )
+    cdb_outcome = str(cdb_report.get("outcome", "failed"))
+    if cdb_outcome == "partial" and not report.first_blocked_stage:
+        if skip_signature:
+            report.first_blocked_stage = "rsa_signature_verify"
+        else:
+            report.first_blocked_stage = "manifest_integrity"
+    return cdb_outcome
+
+
 def run_parser_lab(
     sample_path: Path | str,
     *,
     expected_size: int | None = None,
     expected_md5: str = "",
+    expected_sha256: str = "",
+    expected_output_sha256: str = "",
     max_objects: int = 100_000,
     max_text_samples: int = 20,
+    certificate_path: Path | str | None = None,
+    tally_path: Path | str | None = None,
+    skip_signature: bool = False,
+    output_sqlite_path: Path | str | None = None,
+    overwrite: bool = False,
 ) -> ParserLabReport:
     """Run a read-only, bounded diagnostic against one local sample file.
 
-    The tool does not download, rewrite, convert, or rebuild the input. A CDB/MAST
-    reader is not included; those formats are identified and reported as unsupported.
+    The tool does not download, rewrite, convert, or rebuild the input.
+    Coneshell V3 CDB files (0x03007ADA / DA 7A 00 03) dispatch to the read-only
+    V3 reader; 0004.cdb, V2, and detached .sig files are reported unsupported.
     """
     path = Path(sample_path).expanduser()
     normalized_md5 = _normalize_expected_md5(expected_md5)
+    normalized_sha256 = _normalize_expected_sha256(expected_sha256, "Expected input SHA-256")
+    normalized_output_sha256 = _normalize_expected_sha256(expected_output_sha256, "Expected output SHA-256")
     if expected_size is not None and int(expected_size) < 0:
         raise ValueError("Expected size cannot be negative.")
     if int(max_objects) < 1:
@@ -906,6 +1113,8 @@ def run_parser_lab(
         application_version=__version__,
         expected_size=int(expected_size) if expected_size is not None else None,
         expected_md5=normalized_md5,
+        expected_sha256=normalized_sha256,
+        expected_output_sha256=normalized_output_sha256,
     )
 
     if not path.is_file():
@@ -950,6 +1159,10 @@ def run_parser_lab(
         integrity_errors.append(
             f"Content MD5 mismatch: expected {normalized_md5}, got {actual_md5}."
         )
+    if normalized_sha256 and sha256 != normalized_sha256:
+        integrity_errors.append(
+            f"Input SHA-256 mismatch: expected {normalized_sha256}, got {sha256}."
+        )
 
     if integrity_errors:
         _add_stage(
@@ -962,6 +1175,8 @@ def run_parser_lab(
                 "actual_size": byte_size,
                 "expected_md5": normalized_md5,
                 "actual_md5": actual_md5,
+                "expected_sha256": normalized_sha256,
+                "actual_sha256": sha256,
             },
             errors=integrity_errors,
         )
@@ -973,13 +1188,17 @@ def run_parser_lab(
         )
         return _finalize(report)
 
-    supplied_checks = int(expected_size is not None) + int(bool(normalized_md5))
+    supplied_checks = (
+        int(expected_size is not None)
+        + int(bool(normalized_md5))
+        + int(bool(normalized_sha256))
+    )
     _add_stage(
         report,
         "manifest_integrity",
         "passed" if supplied_checks else "skipped",
         (
-            "All supplied manifest size/MD5 checks passed."
+            "All supplied manifest size/MD5/SHA-256 checks passed."
             if supplied_checks
             else "No manifest reference was supplied; hashes are recorded as sample identity only."
         ),
@@ -987,9 +1206,11 @@ def run_parser_lab(
             "checks_performed": supplied_checks,
             "actual_size": byte_size,
             "actual_md5": actual_md5,
+            "actual_sha256": sha256,
         },
     )
 
+    forced_outcome = ""
     if extension in SUPPORTED_UNITY_SUFFIXES:
         report.format_candidate = "unity"
         _add_stage(
@@ -1005,13 +1226,27 @@ def run_parser_lab(
             max_objects=active_max_objects,
             max_text_samples=active_max_samples,
         )
-    elif extension in UNSUPPORTED_KNOWN_SUFFIXES:
-        report.format_candidate = "cdb" if extension == ".cdb" else "signature_companion"
+    elif extension in CDB_EXTENSIONS:
+        forced_outcome = _inspect_cdb_sample(
+            report,
+            path,
+            expected_size=expected_size,
+            expected_md5=normalized_md5,
+            expected_sha256=normalized_sha256,
+            expected_output_sha256=normalized_output_sha256,
+            certificate_path=certificate_path,
+            tally_path=tally_path,
+            skip_signature=skip_signature,
+            output_sqlite_path=output_sqlite_path,
+            overwrite=overwrite,
+        )
+    elif extension in SIGNATURE_EXTENSIONS:
+        report.format_candidate = "signature_companion"
         _add_stage(
             report,
             "format_dispatch",
             "unsupported",
-            "No in-application reader is available for this format. No decryption or signature claim was attempted.",
+            "No in-application reader is available for detached .sig signature companions. No decryption or signature claim was attempted.",
             metrics={"extension": extension},
         )
     else:
@@ -1023,7 +1258,7 @@ def run_parser_lab(
             metrics={"extension": extension or "(no extension)"},
         )
 
-    return _finalize(report)
+    return _finalize(report, forced_outcome=forced_outcome)
 
 
 def save_parser_lab_report(report: ParserLabReport, report_path: Path | str) -> Path:
@@ -1066,6 +1301,20 @@ def format_parser_lab_summary(report: ParserLabReport) -> str:
         f"UnityPy version: {report.unitypy_version or 'not loaded'}",
         f"Outcome: {report.outcome.upper()}",
     ]
+    if report.format_candidate == "coneshell_v3":
+        lines.extend(
+            [
+                f"RSA signature: {report.rsa_signature.get('status', 'not_reached')}",
+                f"AES-GCM: {report.aes_gcm.get('status', 'not_reached')}",
+                (
+                    f"SQLite quick_check / tables: {report.sqlite_summary.get('quick_check', 'n/a')} / "
+                    f"{report.sqlite_summary.get('table_count', 'n/a')} "
+                    f"(v1={report.sqlite_summary.get('v1_table_count', 'n/a')})"
+                ),
+                f"Output SQLite SHA-256: {report.output_sha256 or 'unavailable'}",
+                f"Output promoted: {'yes -> ' + report.output_path if report.output_promoted else 'no'}",
+            ]
+        )
     if report.first_failed_stage:
         lines.append(f"First failed stage: {report.first_failed_stage}")
     elif report.first_blocked_stage:

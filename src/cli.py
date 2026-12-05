@@ -698,18 +698,60 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         help="Run the read-only Parser Validation Lab on one local sample file",
     )
     parser.add_argument(
+        "--inspect-cdb",
+        "--extract-cdb",
+        dest="inspect_cdb",
+        metavar="PATH",
+        help="Run the read-only Coneshell V3 CDB inspector on one local .cdb/.sig sample",
+    )
+    parser.add_argument(
         "--expected-size",
         type=int,
-        help="Optional manifest byte size for --validate-sample",
+        help="Optional manifest byte size for --validate-sample / --inspect-cdb",
     )
     parser.add_argument(
         "--expected-md5",
         help="Optional 32-character manifest content MD5 (not the CDN pool token)",
     )
     parser.add_argument(
-        "--report-json",
+        "--expected-sha256",
+        help="Optional 64-character expected input SHA-256 for --validate-sample / --inspect-cdb",
+    )
+    parser.add_argument(
+        "--expected-output-sha256",
+        help="Optional 64-character expected decoded SQLite SHA-256 for V3 CDB inspection",
+    )
+    parser.add_argument(
+        "--cdb-cert",
         metavar="PATH",
-        help="Optional JSON report destination for --validate-sample",
+        help="Optional 472-byte VFS certificate for V3 CDB RSA verification",
+    )
+    parser.add_argument(
+        "--cdb-tally",
+        metavar="PATH",
+        help="Optional 524-byte tally for V3 CDB RSA verification (first 472 bytes used)",
+    )
+    parser.add_argument(
+        "--cdb-skip-signature",
+        action="store_true",
+        help="Explicitly skip V3 CDB RSA verification (outcome is partial; exit code 2)",
+    )
+    parser.add_argument(
+        "--cdb-output",
+        metavar="PATH",
+        help="Optional destination path to atomically promote validated V3 SQLite output",
+    )
+    parser.add_argument(
+        "--cdb-overwrite",
+        action="store_true",
+        help="Allow atomic overwrite of an existing --cdb-output regular file",
+    )
+    parser.add_argument(
+        "--report-json",
+        "--report",
+        dest="report_json",
+        metavar="PATH",
+        help="Optional JSON report destination for --validate-sample / --inspect-cdb",
     )
     parser.add_argument(
         "--max-objects",
@@ -736,25 +778,43 @@ def _summary_exit_code(summary: DatamineSummary) -> int:
 
 
 def _run_noninteractive(args: argparse.Namespace, settings: RuntimeSettings) -> int:
-    if args.validate_sample:
+    sample_target = getattr(args, "validate_sample", None) or getattr(args, "inspect_cdb", None)
+    if sample_target:
         from .parser_lab import (
             format_parser_lab_summary,
             run_parser_lab,
             save_parser_lab_report,
         )
 
+        report = None
         try:
             report = run_parser_lab(
-                args.validate_sample,
-                expected_size=args.expected_size,
-                expected_md5=args.expected_md5 or "",
-                max_objects=args.max_objects,
-                max_text_samples=args.max_text_samples,
+                sample_target,
+                expected_size=getattr(args, "expected_size", None),
+                expected_md5=getattr(args, "expected_md5", None) or "",
+                expected_sha256=getattr(args, "expected_sha256", None) or "",
+                expected_output_sha256=getattr(args, "expected_output_sha256", None) or "",
+                max_objects=getattr(args, "max_objects", 100_000),
+                max_text_samples=getattr(args, "max_text_samples", 20),
+                certificate_path=getattr(args, "cdb_cert", None),
+                tally_path=getattr(args, "cdb_tally", None),
+                skip_signature=bool(getattr(args, "cdb_skip_signature", False)),
+                output_sqlite_path=getattr(args, "cdb_output", None),
+                overwrite=bool(getattr(args, "cdb_overwrite", False)),
             )
             print(format_parser_lab_summary(report))
-            if args.report_json:
-                saved = save_parser_lab_report(report, args.report_json)
-                print(f"JSON report: {saved}")
+            report_json = getattr(args, "report_json", None)
+            if report_json:
+                try:
+                    saved = save_parser_lab_report(report, report_json)
+                    print(f"JSON report: {saved}")
+                except (OSError, ValueError) as exc:
+                    if report.output_promoted:
+                        err_msg = f"JSON report could not be saved after output promotion: {exc}"
+                        report.warnings.append(err_msg)
+                        print(f"[WARNING] {err_msg}", file=sys.stderr)
+                    else:
+                        raise
         except (OSError, ValueError) as exc:
             print(f"[ERROR] Parser Validation Lab: {exc}")
             return 2
@@ -832,12 +892,12 @@ def _print_cli_help() -> None:
     print("  vgmstream-cli - Audio conversion (.awb to .wav)")
     print("  UsmToolkit    - Video conversion (.usm to .mp4)")
     print()
-    print("Parser Validation Lab:")
+    print("Parser Validation Lab & Read-Only Coneshell V3 CDB Inspector:")
     print("  python kyouka_asset_explorer.py --validate-sample path/to/sample.unity3d")
-    print("  Add --expected-size N --expected-md5 HEX to check manifest integrity.")
-    print("  Add --report-json report.json to save the staged diagnostic.")
-    print("  Use --max-objects N and --max-text-samples N to adjust bounded report detail.")
-    print("  CDB files are identified but remain unsupported until a reader is implemented.")
+    print("  python kyouka_asset_explorer.py --inspect-cdb path/to/masterdata_master_0003.cdb --cdb-cert cert.bin --cdb-output decoded.sqlite")
+    print("  Add --expected-size N --expected-md5 HEX --expected-sha256 HEX to check manifest identity.")
+    print("  Add --report-json report.json (or --report report.json) to save the staged diagnostic.")
+    print("  Use --cdb-skip-signature for partial V3 extraction (exit code 2); 0004.cdb and .sig exit 3 (unsupported).")
     print()
     print("Use the --help option for command-line arguments.")
     print("============================================================")
@@ -928,24 +988,46 @@ def run_interactive() -> None:
 def main(argv: list[str] | None = None) -> None:
     parser = _build_arg_parser()
     args = parser.parse_args(argv)
+    has_sample_cmd = bool(args.validate_sample or args.inspect_cdb)
+    if args.validate_sample and args.inspect_cdb:
+        parser.error("Use either --validate-sample or --inspect-cdb, not both")
     if args.expected_size is not None and args.expected_size < 0:
         parser.error("--expected-size cannot be negative")
     if args.max_objects < 1:
         parser.error("--max-objects must be at least 1")
     if args.max_text_samples < 0:
         parser.error("--max-text-samples cannot be negative")
-    if args.report_json and not args.validate_sample:
-        parser.error("--report-json requires --validate-sample")
-    if (args.expected_size is not None or args.expected_md5) and not args.validate_sample:
-        parser.error("--expected-size and --expected-md5 require --validate-sample")
+    if args.report_json and not has_sample_cmd:
+        parser.error("--report-json/--report requires --validate-sample or --inspect-cdb")
     if (
-        not args.validate_sample
+        args.expected_size is not None
+        or args.expected_md5
+        or args.expected_sha256
+        or args.expected_output_sha256
+    ) and not has_sample_cmd:
+        parser.error("--expected-size, --expected-md5, --expected-sha256, and --expected-output-sha256 require --validate-sample or --inspect-cdb")
+    if (
+        args.cdb_cert
+        or args.cdb_tally
+        or args.cdb_skip_signature
+        or args.cdb_output
+        or args.cdb_overwrite
+    ) and not has_sample_cmd:
+        parser.error("--cdb-* options require --validate-sample or --inspect-cdb")
+    if args.cdb_cert and args.cdb_tally:
+        parser.error("--cdb-cert and --cdb-tally cannot be combined")
+    if args.cdb_skip_signature and (args.cdb_cert or args.cdb_tally):
+        parser.error("--cdb-skip-signature cannot be combined with --cdb-cert or --cdb-tally")
+    if args.cdb_overwrite and not args.cdb_output:
+        parser.error("--cdb-overwrite requires --cdb-output")
+    if (
+        not has_sample_cmd
         and (args.max_objects != 100_000 or args.max_text_samples != 20)
     ):
-        parser.error("--max-objects and --max-text-samples require --validate-sample")
+        parser.error("--max-objects and --max-text-samples require --validate-sample or --inspect-cdb")
 
-    if args.validate_sample:
-        # The local Parser Lab is independent of downloader/runtime settings.
+    if has_sample_cmd:
+        # The local Parser Lab / CDB inspector is independent of downloader/runtime settings.
         # Keep this path read-only with respect to the user's application config.
         code = _run_noninteractive(args, RuntimeSettings())
         sys.exit(code)
