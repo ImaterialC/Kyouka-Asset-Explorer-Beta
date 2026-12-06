@@ -13,6 +13,7 @@ from src.story_deserializer import deserialize_story
 from ..config import BundleType, Config, RuntimeSettings, normalize_image_format
 from ..bundle_content_index import BundleContentProfile, classify_text_asset_name
 from ..derivative_layout import (
+    DerivativeLayoutSession,
     enforce_windows_path_ceiling,
     resolve_and_claim_derivative_path,
     sanitize_bundle_stem,
@@ -254,6 +255,7 @@ class BundleFile(Extractable):
         settings: RuntimeSettings | None = None,
         filename_override: str | None = None,
         claim: bool = True,
+        layout_session: DerivativeLayoutSession | None = None,
     ) -> Path:
         """Resolve derivative output path, honoring opt-in flatten/prefix settings."""
         flatten = bool(getattr(settings, "flatten_extracted_output", False)) if settings is not None else False
@@ -300,6 +302,7 @@ class BundleFile(Extractable):
             source_identity=source_identity,
             use_layout_registry=True,
             persist_claim=claim,
+            session=layout_session,
         )
 
     def extract(
@@ -308,6 +311,7 @@ class BundleFile(Extractable):
         overwrite: bool | None = None,
         settings: RuntimeSettings | None = None,
         on_log: Callable[[str, str], None] | None = None,
+        layout_session: DerivativeLayoutSession | None = None,
     ) -> str:
         if not self._is_enabled_by_settings(settings):
             return "skipped"
@@ -323,13 +327,21 @@ class BundleFile(Extractable):
 
         is_skel = self._is_skel_named()
         if not is_skel:
-            target_path = self.resolve_target_path(settings=settings, claim=True)
+            target_path = self.resolve_target_path(
+                settings=settings,
+                claim=True,
+                layout_session=layout_session,
+            )
             if target_path.exists() and not should_overwrite:
                 return "skipped"
         else:
             # Fast lazy skip check when default .skel target already exists on disk.
             if not should_overwrite:
-                preliminary_path = self.resolve_target_path(settings=settings, claim=False)
+                preliminary_path = self.resolve_target_path(
+                    settings=settings,
+                    claim=False,
+                    layout_session=layout_session,
+                )
                 if preliminary_path.exists():
                     return "skipped"
 
@@ -357,6 +369,7 @@ class BundleFile(Extractable):
                 settings=settings,
                 filename_override=final_name,
                 claim=True,
+                layout_session=layout_session,
             )
             if target_path.exists() and not should_overwrite:
                 self.script = None

@@ -1,0 +1,928 @@
+"""Bounded, fail-safe structured extractors for supported Unity MonoBehaviours.
+
+Currently supports:
+- NGUI ``UIAtlas`` -> ``<AtlasName>.atlas.json`` (Schema v1)
+- ``Elements.SubtitleData`` -> ``<m_Name>.subtitle.json`` (Schema v1)
+
+This module is intentionally decoupled from ``BundleType`` and ``BundleFile`` so
+missing, stripped, or unreadable TypeTrees never fail raw downloads or standard
+``Texture2D`` / ``TextAsset`` extraction.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+import re
+import uuid
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable, Pattern
+
+from .bundle_content_index import BundleContentProfile
+from .config import RuntimeSettings
+from .derivative_layout import (
+    DerivativeLayoutSession,
+    enforce_windows_path_ceiling,
+    resolve_and_claim_derivative_path,
+    sanitize_bundle_stem,
+)
+from .path_safety import resolve_output_path, validate_output_path_component
+from .unity_text import has_game_specific_typetree, read_monoscript_metadata
+
+UIATLAS_SCHEMA_VERSION = 1
+SUBTITLE_SCHEMA_VERSION = 1
+
+MAX_ATLAS_SPRITES = 8192
+MAX_SUBTITLE_RECORDS = 10000
+MAX_ATLAS_STRING_LENGTH = 512
+MAX_SUBTITLE_TEXT_LENGTH = 20000
+MAX_WARNING_LENGTH = 300
+
+_INVALID_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+_CONTAINER_PREFIX_RE = re.compile(
+    r"^/?assets/_elementsresources/resources", flags=re.IGNORECASE
+)
+
+_UIATLAS_PROFILES = frozenset(
+    {
+        BundleContentProfile.ALL.value,
+        BundleContentProfile.IMAGES_ONLY.value,
+    }
+)
+_SUBTITLE_PROFILES = frozenset(
+    {
+        BundleContentProfile.ALL.value,
+        BundleContentProfile.TEXT_AND_STORY.value,
+        BundleContentProfile.STORY_ONLY.value,
+        BundleContentProfile.TEXT_ONLY.value,
+    }
+)
+
+
+@dataclass(frozen=True)
+class _TextureInfo:
+    path_id: int
+    sf_name: str
+    name: str
+    width: int | None
+    height: int | None
+    container: str | None
+
+
+@dataclass(frozen=True)
+class _LinkedObjectMeta:
+    name: str
+    container: str | None
+    main_tex_key: tuple[str, int] | None = None
+
+
+def _emit_log(
+    on_log: Callable[[str, str], None] | None,
+    level: str,
+    message: str,
+) -> None:
+    bounded = str(message)
+    if level == "warn":
+        bounded = bounded[:MAX_WARNING_LENGTH]
+    if on_log is not None:
+        on_log(level, bounded)
+    elif level == "warn":
+        print(f"[WARN] {bounded}")
+    else:
+        print(bounded)
+
+
+def _sanitize_filename(name: str) -> str:
+    cleaned = _INVALID_FILENAME_CHARS.sub("_", str(name or "")).strip(" .")
+    return cleaned or "unnamed_asset"
+
+
+def _bounded_str(value: Any, max_len: int = MAX_ATLAS_STRING_LENGTH) -> str:
+    if value is None:
+        return ""
+    return str(value)[:max_len]
+
+
+def _safe_int(value: Any, default: int = 0) -> int:
+    try:
+        if isinstance(value, bool):
+            return default
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def _safe_float(value: Any, default: float = 0.0) -> float:
+    try:
+        if isinstance(value, bool):
+            return default
+        parsed = float(value)
+        if not math.isfinite(parsed):
+            return default
+        return parsed
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def _mapping_or_attr(obj: Any, key: str, default: Any = None) -> Any:
+    if isinstance(obj, Mapping):
+        return obj.get(key, default)
+    return getattr(obj, key, default)
+
+
+def _object_sf_name(obj: Any) -> str:
+    sf = getattr(obj, "assets_file", None)
+    if sf is None:
+        return ""
+    return str(getattr(sf, "name", "") or "").strip()
+
+
+def _object_path_id(obj: Any) -> int:
+    return _safe_int(getattr(obj, "path_id", 0), 0)
+
+
+def _object_container(obj: Any) -> str | None:
+    try:
+        raw = getattr(obj, "container", None)
+        if raw is None:
+            return None
+        text = str(raw).strip()
+        return text or None
+    except Exception:
+        return None
+
+
+def _pptr_key(pptr: Any, default_sf_name: str = "") -> tuple[str, int] | None:
+    if pptr is None:
+        return None
+    file_id = _safe_int(
+        _mapping_or_attr(pptr, "m_FileID", _mapping_or_attr(pptr, "file_id", 0)),
+        -1,
+    )
+    path_id = _safe_int(
+        _mapping_or_attr(pptr, "m_PathID", _mapping_or_attr(pptr, "path_id", 0)),
+        0,
+    )
+    if file_id != 0 or path_id == 0:
+        return None
+    return (default_sf_name, path_id)
+
+
+def _read_typetree_safe(obj: Any) -> dict[str, Any]:
+    read_tree = getattr(obj, "read_typetree", None)
+    if callable(read_tree):
+        tree = read_tree()
+    else:
+        parse_tree = getattr(obj, "parse_as_dict", None)
+        if not callable(parse_tree):
+            raise RuntimeError("UnityPy object exposes no TypeTree reader.")
+        tree = parse_tree()
+    if not isinstance(tree, Mapping):
+        raise TypeError("MonoBehaviour TypeTree did not return a mapping.")
+    return dict(tree)
+
+
+def _read_texture_info(obj: Any) -> _TextureInfo | None:
+    try:
+        data = obj.read()
+    except Exception:
+        return None
+    raw_name = _mapping_or_attr(data, "m_Name", None)
+    name = _bounded_str(raw_name, MAX_ATLAS_STRING_LENGTH).strip()
+    raw_w = _mapping_or_attr(data, "m_Width", None)
+    raw_h = _mapping_or_attr(data, "m_Height", None)
+    width = _safe_int(raw_w, 0) if raw_w is not None else None
+    height = _safe_int(raw_h, 0) if raw_h is not None else None
+    if (width is None or height is None) and hasattr(data, "image"):
+        try:
+            img = getattr(data, "image", None)
+            size = getattr(img, "size", None)
+            if isinstance(size, Sequence) and len(size) == 2:
+                width = _safe_int(size[0], 0)
+                height = _safe_int(size[1], 0)
+        except Exception:
+            pass
+    if width is not None and width <= 0:
+        width = None
+    if height is not None and height <= 0:
+        height = None
+    return _TextureInfo(
+        path_id=_object_path_id(obj),
+        sf_name=_object_sf_name(obj),
+        name=name,
+        width=width,
+        height=height,
+        container=_object_container(obj),
+    )
+
+
+def _read_linked_material_meta(
+    raw_objects: dict[tuple[str, int], Any],
+    pptr_key: tuple[str, int] | None,
+    cache: dict[tuple[str, int], _LinkedObjectMeta | None],
+) -> _LinkedObjectMeta | None:
+    if pptr_key is None:
+        return None
+    if pptr_key in cache:
+        return cache[pptr_key]
+    mat_obj = raw_objects.get(pptr_key) or raw_objects.get(("", pptr_key[1]))
+    if mat_obj is None:
+        cache[pptr_key] = None
+        return None
+    sf_name = _object_sf_name(mat_obj)
+    container = _object_container(mat_obj)
+    name = ""
+    main_tex_key: tuple[str, int] | None = None
+    try:
+        tree = _read_typetree_safe(mat_obj)
+        name = _bounded_str(tree.get("m_Name", ""), MAX_ATLAS_STRING_LENGTH).strip()
+        saved_props = tree.get("m_SavedProperties")
+        if isinstance(saved_props, Mapping):
+            tex_envs = saved_props.get("m_TexEnvs")
+            if isinstance(tex_envs, Sequence):
+                for entry in tex_envs:
+                    if isinstance(entry, Sequence) and len(entry) == 2:
+                        prop_name, prop_val = entry
+                    elif isinstance(entry, Mapping):
+                        prop_name = entry.get("first") or entry.get("key")
+                        prop_val = entry.get("second") or entry.get("value")
+                    else:
+                        continue
+                    if str(prop_name or "") == "_MainTex" and isinstance(prop_val, Mapping):
+                        main_tex_key = _pptr_key(prop_val.get("m_Texture"), sf_name)
+                        if main_tex_key is not None:
+                            break
+    except Exception:
+        try:
+            data = mat_obj.read()
+            name = _bounded_str(_mapping_or_attr(data, "m_Name", ""), MAX_ATLAS_STRING_LENGTH).strip()
+        except Exception:
+            pass
+    meta = _LinkedObjectMeta(name=name, container=container, main_tex_key=main_tex_key)
+    cache[pptr_key] = meta
+    return meta
+
+
+def _read_linked_gameobject_meta(
+    raw_objects: dict[tuple[str, int], Any],
+    pptr_key: tuple[str, int] | None,
+    cache: dict[tuple[str, int], _LinkedObjectMeta | None],
+) -> _LinkedObjectMeta | None:
+    if pptr_key is None:
+        return None
+    if pptr_key in cache:
+        return cache[pptr_key]
+    go_obj = raw_objects.get(pptr_key) or raw_objects.get(("", pptr_key[1]))
+    if go_obj is None:
+        cache[pptr_key] = None
+        return None
+    container = _object_container(go_obj)
+    name = ""
+    try:
+        data = go_obj.read()
+        name = _bounded_str(_mapping_or_attr(data, "m_Name", ""), MAX_ATLAS_STRING_LENGTH).strip()
+    except Exception:
+        pass
+    meta = _LinkedObjectMeta(name=name, container=container)
+    cache[pptr_key] = meta
+    return meta
+
+
+def _split_compound_ext(filename: str) -> tuple[str, str]:
+    lower = filename.casefold()
+    for compound in (".atlas.json", ".subtitle.json"):
+        if lower.endswith(compound):
+            return filename[: -len(compound)], filename[len(filename) - len(compound) :]
+    idx = filename.rfind(".")
+    if idx > 0:
+        return filename[:idx], filename[idx:]
+    return filename, ""
+
+
+def _resolve_monobehaviour_target_path(
+    *,
+    base_dir: Path,
+    bundle_path: Path,
+    bundle_name: str,
+    bundle_raw_path: str,
+    container: str | None,
+    filename: str,
+    source_identity: str,
+    settings: RuntimeSettings | None,
+    layout_session: DerivativeLayoutSession | None,
+) -> Path:
+    flatten = bool(getattr(settings, "flatten_extracted_output", False)) if settings is not None else False
+    prefix = bool(getattr(settings, "prefix_extracted_filenames", False)) if settings is not None else False
+    out_name = f"{sanitize_bundle_stem(bundle_name)}__{filename}" if prefix else filename
+
+    if flatten:
+        root_dir = base_dir
+        rel_dir = Path(".")
+    elif container:
+        str_path = _CONTAINER_PREFIX_RE.sub("a", container).lstrip("/")
+        rel_dir = Path(str_path).parent
+        root_dir = base_dir
+    else:
+        parent_dir = bundle_path.parent.parent
+        try:
+            rel_dir = parent_dir.resolve().relative_to(base_dir.resolve())
+            root_dir = base_dir
+        except (OSError, ValueError):
+            rel_dir = Path(".")
+            root_dir = base_dir
+
+    if not flatten and not prefix:
+        rel_target = rel_dir / out_name if rel_dir != Path(".") else Path(out_name)
+        candidate = resolve_output_path(root_dir, rel_target)
+        safe_name = enforce_windows_path_ceiling(
+            candidate.parent,
+            candidate.name,
+            source_identity=source_identity,
+        )
+        if safe_name != candidate.name:
+            rel_target = rel_dir / safe_name if rel_dir != Path(".") else Path(safe_name)
+            candidate = resolve_output_path(root_dir, rel_target)
+        validate_output_path_component(candidate.name)
+        return candidate
+
+    return resolve_and_claim_derivative_path(
+        root_dir,
+        rel_dir,
+        out_name,
+        source_identity=source_identity,
+        use_layout_registry=True,
+        persist_claim=True,
+        session=layout_session,
+    )
+
+
+def _write_json_atomic(target_path: Path, payload: dict[str, Any]) -> None:
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = target_path.with_name(
+        f".{target_path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
+    )
+    try:
+        with tmp_path.open("w", encoding="utf-8") as handle:
+            json.dump(payload, handle, indent=2, ensure_ascii=False)
+        os.replace(tmp_path, target_path)
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+
+def _is_uiatlas_enabled(
+    settings: RuntimeSettings | None,
+    content_profile: str,
+) -> bool:
+    if content_profile not in _UIATLAS_PROFILES:
+        return False
+    if settings is None:
+        return True
+    return bool(
+        settings.enable_convert and (settings.convert_images or settings.convert_text)
+    )
+
+
+def _is_subtitle_enabled(
+    settings: RuntimeSettings | None,
+    content_profile: str,
+) -> bool:
+    if content_profile not in _SUBTITLE_PROFILES:
+        return False
+    if settings is None:
+        return True
+    return bool(
+        settings.enable_convert and (settings.convert_storydata or settings.convert_text)
+    )
+
+
+def _matches_subtitle_record_list(record_list: Any) -> bool:
+    if not isinstance(record_list, Sequence) or isinstance(
+        record_list, (str, bytes, bytearray, memoryview)
+    ):
+        return False
+    if not record_list:
+        return False
+    first = record_list[0]
+    return (
+        isinstance(first, Mapping)
+        and "startTime" in first
+        and "endTime" in first
+        and "text" in first
+    )
+
+
+def _build_uiatlas_payload(
+    *,
+    tree: Mapping[str, Any],
+    data: Any,
+    sf_name: str,
+    bundle_name: str,
+    path_id: int,
+    raw_objects: dict[tuple[str, int], Any],
+    textures_by_key: dict[tuple[str, int], _TextureInfo],
+    textures_list: list[_TextureInfo],
+    material_cache: dict[tuple[str, int], _LinkedObjectMeta | None],
+    gameobject_cache: dict[tuple[str, int], _LinkedObjectMeta | None],
+    on_log: Callable[[str, str], None] | None,
+) -> tuple[str, dict[str, Any], str, str | None] | None:
+    """Validate and convert one UIAtlas TypeTree into Schema v1 JSON payload.
+
+    Returns ``(atlas_name, payload, canonical_digest, preferred_container)`` or
+    ``None`` when the object is invalid or exceeds bounds.
+    """
+    raw_sprites = tree.get("mSprites")
+    if not isinstance(raw_sprites, Sequence) or isinstance(
+        raw_sprites, (str, bytes, bytearray, memoryview)
+    ):
+        _emit_log(
+            on_log,
+            "warn",
+            f"{bundle_name} (Path ID {path_id}): UIAtlas missing valid mSprites list; skipping.",
+        )
+        return None
+    if len(raw_sprites) > MAX_ATLAS_SPRITES:
+        _emit_log(
+            on_log,
+            "warn",
+            f"{bundle_name} (Path ID {path_id}): UIAtlas mSprites count ({len(raw_sprites)}) "
+            f"exceeds MAX_ATLAS_SPRITES ({MAX_ATLAS_SPRITES}); skipping.",
+        )
+        return None
+
+    mat_key = _pptr_key(tree.get("material"), sf_name)
+    go_key = _pptr_key(tree.get("m_GameObject"), sf_name)
+    mat_meta = _read_linked_material_meta(raw_objects, mat_key, material_cache)
+    go_meta = _read_linked_gameobject_meta(raw_objects, go_key, gameobject_cache)
+
+    # Resolve Texture2D via material._MainTex first, before naming fallback.
+    resolved_tex: _TextureInfo | None = None
+    if mat_meta is not None and mat_meta.main_tex_key is not None:
+        resolved_tex = (
+            textures_by_key.get(mat_meta.main_tex_key)
+            or textures_by_key.get(("", mat_meta.main_tex_key[1]))
+        )
+
+    explicit_name = _bounded_str(
+        tree.get("m_Name") or _mapping_or_attr(data, "m_Name", ""),
+        MAX_ATLAS_STRING_LENGTH,
+    ).strip()
+
+    atlas_name = explicit_name
+    if not atlas_name and resolved_tex is not None and resolved_tex.name:
+        atlas_name = resolved_tex.name
+    if not atlas_name and go_meta is not None and go_meta.name:
+        atlas_name = go_meta.name
+    if not atlas_name and mat_meta is not None and mat_meta.name:
+        atlas_name = mat_meta.name
+    if not atlas_name and len(textures_list) == 1 and textures_list[0].name:
+        atlas_name = textures_list[0].name
+    if not atlas_name:
+        atlas_name = sanitize_bundle_stem(bundle_name)
+
+    # If material._MainTex did not resolve, match Texture2D by name or sole Texture2D.
+    if resolved_tex is None:
+        exact_ci = [
+            tex for tex in textures_list if tex.name and tex.name.casefold() == atlas_name.casefold()
+        ]
+        if exact_ci:
+            resolved_tex = exact_ci[0]
+        elif len(textures_list) == 1:
+            resolved_tex = textures_list[0]
+
+    if resolved_tex is None:
+        texture_name: str | None = None
+        texture_width: int | None = None
+        texture_height: int | None = None
+        _emit_log(
+            on_log,
+            "warn",
+            f"{bundle_name}::{atlas_name}: Could not resolve bundle Texture2D for UIAtlas; "
+            "emitting null texture dimensions and derived_uv.",
+        )
+    else:
+        texture_name = resolved_tex.name or None
+        texture_width = resolved_tex.width
+        texture_height = resolved_tex.height
+        if texture_width is None or texture_height is None:
+            _emit_log(
+                on_log,
+                "warn",
+                f"{bundle_name}::{atlas_name}: Resolved Texture2D has missing/non-positive dimensions; "
+                "emitting null derived_uv.",
+            )
+            texture_width = None
+            texture_height = None
+
+    has_dims = (
+        texture_width is not None
+        and texture_height is not None
+        and texture_width > 0
+        and texture_height > 0
+    )
+
+    sprites: list[dict[str, Any]] = []
+    for raw_sprite in raw_sprites:
+        if not isinstance(raw_sprite, Mapping):
+            continue
+        sp_name = _bounded_str(raw_sprite.get("name", ""), MAX_ATLAS_STRING_LENGTH)
+        x = _safe_int(raw_sprite.get("x", 0), 0)
+        y = _safe_int(raw_sprite.get("y", 0), 0)
+        width = _safe_int(raw_sprite.get("width", 0), 0)
+        height = _safe_int(raw_sprite.get("height", 0), 0)
+        derived_uv: dict[str, float] | None
+        if has_dims:
+            assert texture_width is not None and texture_height is not None
+            derived_uv = {
+                "u": x / texture_width,
+                "v": (texture_height - y - height) / texture_height,
+                "w": width / texture_width,
+                "h": height / texture_height,
+            }
+        else:
+            derived_uv = None
+        sprites.append(
+            {
+                "name": sp_name,
+                "x": x,
+                "y": y,
+                "width": width,
+                "height": height,
+                "borderLeft": _safe_int(raw_sprite.get("borderLeft", 0), 0),
+                "borderRight": _safe_int(raw_sprite.get("borderRight", 0), 0),
+                "borderTop": _safe_int(raw_sprite.get("borderTop", 0), 0),
+                "borderBottom": _safe_int(raw_sprite.get("borderBottom", 0), 0),
+                "paddingLeft": _safe_int(raw_sprite.get("paddingLeft", 0), 0),
+                "paddingRight": _safe_int(raw_sprite.get("paddingRight", 0), 0),
+                "paddingTop": _safe_int(raw_sprite.get("paddingTop", 0), 0),
+                "paddingBottom": _safe_int(raw_sprite.get("paddingBottom", 0), 0),
+                "derived_uv": derived_uv,
+            }
+        )
+
+    sprites.sort(
+        key=lambda item: (
+            item["name"],
+            item["x"],
+            item["y"],
+            item["width"],
+            item["height"],
+        )
+    )
+    pixel_size = _safe_float(tree.get("mPixelSize", 1.0), 1.0)
+
+    payload: dict[str, Any] = {
+        "schema_version": UIATLAS_SCHEMA_VERSION,
+        "source_type": "NGUI.UIAtlas",
+        "atlas": atlas_name,
+        "source_bundle": bundle_name,
+        "texture_name": texture_name,
+        "texture_width": texture_width,
+        "texture_height": texture_height,
+        "pixel_size": pixel_size,
+        "sprite_count": len(sprites),
+        "coordinate_origin": "top_left_pixels",
+        "derived_uv_origin": "unity_bottom_left",
+        "sprites": sprites,
+    }
+    digest_source = {
+        "texture_name": texture_name,
+        "texture_width": texture_width,
+        "texture_height": texture_height,
+        "pixel_size": pixel_size,
+        "sprites": sprites,
+    }
+    canonical_digest = hashlib.sha256(
+        json.dumps(digest_source, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+    preferred_container = (
+        (resolved_tex.container if resolved_tex is not None else None)
+        or (mat_meta.container if mat_meta is not None else None)
+        or (go_meta.container if go_meta is not None else None)
+    )
+    return atlas_name, payload, canonical_digest, preferred_container
+
+
+def _build_subtitle_payload(
+    *,
+    tree: Mapping[str, Any],
+    data: Any,
+    bundle_name: str,
+    path_id: int,
+    on_log: Callable[[str, str], None] | None,
+) -> tuple[str, dict[str, Any]] | None:
+    record_list = tree.get("recordList")
+    if not isinstance(record_list, Sequence) or isinstance(
+        record_list, (str, bytes, bytearray, memoryview)
+    ):
+        _emit_log(
+            on_log,
+            "warn",
+            f"{bundle_name} (Path ID {path_id}): SubtitleData missing valid recordList; skipping.",
+        )
+        return None
+    if len(record_list) > MAX_SUBTITLE_RECORDS:
+        _emit_log(
+            on_log,
+            "warn",
+            f"{bundle_name} (Path ID {path_id}): SubtitleData recordList count ({len(record_list)}) "
+            f"exceeds MAX_SUBTITLE_RECORDS ({MAX_SUBTITLE_RECORDS}); skipping.",
+        )
+        return None
+
+    name = _bounded_str(
+        tree.get("m_Name") or _mapping_or_attr(data, "m_Name", ""),
+        MAX_ATLAS_STRING_LENGTH,
+    ).strip()
+    if not name:
+        name = sanitize_bundle_stem(bundle_name)
+
+    records: list[dict[str, Any]] = []
+    for idx, item in enumerate(record_list):
+        if not isinstance(item, Mapping):
+            continue
+        records.append(
+            {
+                "index": idx,
+                "startTime": _safe_float(item.get("startTime", 0.0), 0.0),
+                "endTime": _safe_float(item.get("endTime", 0.0), 0.0),
+                "text": _bounded_str(item.get("text", ""), MAX_SUBTITLE_TEXT_LENGTH),
+            }
+        )
+
+    payload: dict[str, Any] = {
+        "schema_version": SUBTITLE_SCHEMA_VERSION,
+        "source_type": "Elements.SubtitleData",
+        "name": name,
+        "source_bundle": bundle_name,
+        "record_count": len(records),
+        "records": records,
+    }
+    return name, payload
+
+
+def extract_monobehaviour_structures(
+    *,
+    env: Any,
+    bundle_name: str,
+    bundle_path: Path,
+    bundle_raw_path: str,
+    base_dir: Path,
+    regex: Pattern[str] | None = None,
+    settings: RuntimeSettings | None = None,
+    content_profile: str = BundleContentProfile.ALL.value,
+    layout_session: DerivativeLayoutSession | None = None,
+    on_log: Callable[[str, str], None] | None = None,
+    max_objects: int = 100_000,
+) -> tuple[int, int, list[str]]:
+    """Extract supported structured MonoBehaviours (UIAtlas, SubtitleData).
+
+    Fail-safe: missing, stripped, or unreadable TypeTrees log a bounded warning
+    and return cleanly without aborting raw downloads or Texture2D/TextAsset extraction.
+    """
+    extracted = 0
+    skipped = 0
+    errors: list[str] = []
+
+    objects = getattr(env, "objects", None)
+    if not objects:
+        return 0, 0, []
+
+    monobehaviours: list[tuple[int, Any]] = []
+    raw_objects: dict[tuple[str, int], Any] = {}
+    textures_by_key: dict[tuple[str, int], _TextureInfo] = {}
+    textures_list: list[_TextureInfo] = []
+
+    inspected = 0
+    for obj in objects:
+        inspected += 1
+        if inspected > max_objects:
+            break
+        obj_type = str(getattr(getattr(obj, "type", None), "name", "") or "")
+        sf_name = _object_sf_name(obj)
+        path_id = _object_path_id(obj)
+        if path_id:
+            raw_objects[(sf_name, path_id)] = obj
+            raw_objects.setdefault(("", path_id), obj)
+        if obj_type == "MonoBehaviour":
+            monobehaviours.append((inspected, obj))
+        elif obj_type == "Texture2D":
+            tex_info = _read_texture_info(obj)
+            if tex_info is not None:
+                textures_list.append(tex_info)
+                if tex_info.path_id:
+                    textures_by_key[(tex_info.sf_name, tex_info.path_id)] = tex_info
+                    textures_by_key.setdefault(("", tex_info.path_id), tex_info)
+
+    if not monobehaviours:
+        return 0, 0, []
+
+    should_overwrite = settings.overwrite if settings is not None else False
+    material_cache: dict[tuple[str, int], _LinkedObjectMeta | None] = {}
+    gameobject_cache: dict[tuple[str, int], _LinkedObjectMeta | None] = {}
+    seen_atlases: set[tuple[str, str]] = set()
+    emitted_paths_in_bundle: set[Path] = set()
+
+    for obj_index, obj in monobehaviours:
+        path_id = _object_path_id(obj)
+        sf_name = _object_sf_name(obj)
+        sf_or_idx = f"{sf_name}:{obj_index}" if sf_name else str(obj_index)
+
+        try:
+            data = obj.read(check_read=False)
+        except Exception as exc:
+            _emit_log(
+                on_log,
+                "warn",
+                f"{bundle_name} (Path ID {path_id}): Unable to read MonoBehaviour header: "
+                f"{type(exc).__name__}: {exc}",
+            )
+            continue
+
+        script_name, script_namespace, script_assembly = read_monoscript_metadata(data)
+        is_uiatlas = script_name == "UIAtlas"
+        is_subtitle = script_name == "SubtitleData"
+        if not is_uiatlas and not is_subtitle:
+            continue
+
+        if is_uiatlas and not _is_uiatlas_enabled(settings, content_profile):
+            skipped += 1
+            continue
+        if is_subtitle and not _is_subtitle_enabled(settings, content_profile):
+            skipped += 1
+            continue
+
+        if not has_game_specific_typetree(
+            obj,
+            env,
+            script_name=script_name,
+            script_namespace=script_namespace,
+            script_assembly=script_assembly,
+        ):
+            _emit_log(
+                on_log,
+                "warn",
+                f"{bundle_name} (Path ID {path_id}, {script_name}): Missing or stripped TypeTree; "
+                "skipping structured export cleanly.",
+            )
+            continue
+
+        try:
+            tree = _read_typetree_safe(obj)
+        except Exception as exc:
+            _emit_log(
+                on_log,
+                "warn",
+                f"{bundle_name} (Path ID {path_id}, {script_name}): Failed to read TypeTree: "
+                f"{type(exc).__name__}: {exc}",
+            )
+            continue
+
+        mb_container = _object_container(obj)
+
+        if is_uiatlas:
+            built = _build_uiatlas_payload(
+                tree=tree,
+                data=data,
+                sf_name=sf_name,
+                bundle_name=bundle_name,
+                path_id=path_id,
+                raw_objects=raw_objects,
+                textures_by_key=textures_by_key,
+                textures_list=textures_list,
+                material_cache=material_cache,
+                gameobject_cache=gameobject_cache,
+                on_log=on_log,
+            )
+            if built is None:
+                continue
+            atlas_name, payload, canonical_digest, preferred_container = built
+            dedup_key = (atlas_name.casefold(), canonical_digest)
+            if dedup_key in seen_atlases:
+                continue
+            seen_atlases.add(dedup_key)
+
+            out_filename = f"{_sanitize_filename(atlas_name)}.atlas.json"
+            if regex is not None and not regex.search(out_filename):
+                continue
+
+            container_for_path = mb_container or preferred_container
+            source_identity = (
+                f"monobehaviour|{bundle_raw_path}|{sf_or_idx}|{path_id}|UIAtlas"
+            )
+            target_path = _resolve_monobehaviour_target_path(
+                base_dir=base_dir,
+                bundle_path=bundle_path,
+                bundle_name=bundle_name,
+                bundle_raw_path=bundle_raw_path,
+                container=container_for_path,
+                filename=out_filename,
+                source_identity=source_identity,
+                settings=settings,
+                layout_session=layout_session,
+            )
+            if target_path.resolve() in emitted_paths_in_bundle:
+                stem, ext = _split_compound_ext(out_filename)
+                disambig_filename = f"{stem}__{_sanitize_filename(sf_or_idx)}{ext}"
+                target_path = _resolve_monobehaviour_target_path(
+                    base_dir=base_dir,
+                    bundle_path=bundle_path,
+                    bundle_name=bundle_name,
+                    bundle_raw_path=bundle_raw_path,
+                    container=container_for_path,
+                    filename=disambig_filename,
+                    source_identity=source_identity,
+                    settings=settings,
+                    layout_session=layout_session,
+                )
+
+            if target_path.exists() and not should_overwrite:
+                emitted_paths_in_bundle.add(target_path.resolve())
+                skipped += 1
+                continue
+
+            try:
+                _write_json_atomic(target_path, payload)
+                emitted_paths_in_bundle.add(target_path.resolve())
+                extracted += 1
+                _emit_log(on_log, "success", f"EX {target_path.name} -> {target_path.absolute()}")
+            except Exception as exc:
+                errors.append(f"{bundle_name}::{target_path.name} -> {exc}")
+            continue
+
+        if is_subtitle:
+            if script_namespace != "Elements" and not _matches_subtitle_record_list(
+                tree.get("recordList")
+            ):
+                continue
+            built_sub = _build_subtitle_payload(
+                tree=tree,
+                data=data,
+                bundle_name=bundle_name,
+                path_id=path_id,
+                on_log=on_log,
+            )
+            if built_sub is None:
+                continue
+            sub_name, payload = built_sub
+            out_filename = f"{_sanitize_filename(sub_name)}.subtitle.json"
+            if regex is not None and not regex.search(out_filename):
+                continue
+
+            source_identity = (
+                f"monobehaviour|{bundle_raw_path}|{sf_or_idx}|{path_id}|SubtitleData"
+            )
+            target_path = _resolve_monobehaviour_target_path(
+                base_dir=base_dir,
+                bundle_path=bundle_path,
+                bundle_name=bundle_name,
+                bundle_raw_path=bundle_raw_path,
+                container=mb_container,
+                filename=out_filename,
+                source_identity=source_identity,
+                settings=settings,
+                layout_session=layout_session,
+            )
+            if target_path.resolve() in emitted_paths_in_bundle:
+                stem, ext = _split_compound_ext(out_filename)
+                disambig_filename = f"{stem}__{_sanitize_filename(sf_or_idx)}{ext}"
+                target_path = _resolve_monobehaviour_target_path(
+                    base_dir=base_dir,
+                    bundle_path=bundle_path,
+                    bundle_name=bundle_name,
+                    bundle_raw_path=bundle_raw_path,
+                    container=mb_container,
+                    filename=disambig_filename,
+                    source_identity=source_identity,
+                    settings=settings,
+                    layout_session=layout_session,
+                )
+
+            if target_path.exists() and not should_overwrite:
+                emitted_paths_in_bundle.add(target_path.resolve())
+                skipped += 1
+                continue
+
+            try:
+                _write_json_atomic(target_path, payload)
+                emitted_paths_in_bundle.add(target_path.resolve())
+                extracted += 1
+                _emit_log(on_log, "success", f"EX {target_path.name} -> {target_path.absolute()}")
+            except Exception as exc:
+                errors.append(f"{bundle_name}::{target_path.name} -> {exc}")
+
+    return extracted, skipped, errors
+
+
+__all__ = [
+    "MAX_ATLAS_SPRITES",
+    "MAX_ATLAS_STRING_LENGTH",
+    "MAX_SUBTITLE_RECORDS",
+    "MAX_SUBTITLE_TEXT_LENGTH",
+    "SUBTITLE_SCHEMA_VERSION",
+    "UIATLAS_SCHEMA_VERSION",
+    "extract_monobehaviour_structures",
+]

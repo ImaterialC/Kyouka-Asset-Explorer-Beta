@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import nullcontext
 import threading
 from pathlib import Path
 from typing import Any, Callable
@@ -12,8 +13,10 @@ from .bundle_content_index import (
     classify_text_asset_name,
 )
 from .config import AssetType, BundleType, Config, RuntimeSettings, configure_unitypy
+from .derivative_layout import batch_derivative_claims
 from .files import BundleFile, FileContainer
 from .files.file_container import compile_filter
+from .monobehaviour_extractors import extract_monobehaviour_structures
 from .path_safety import resolve_output_path
 from .story_deserializer import deserialize_story_raw
 from .unity_text import (
@@ -143,6 +146,49 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
         """Free loaded UnityPy objects and images from memory."""
         self._files = None
 
+    def _collect_bundle_files_from_env(
+        self,
+        env: Any,
+        *,
+        on_log: Callable[[str, str], None] | None = None,
+        max_objects: int = MAX_BUNDLE_INSPECTION_OBJECTS,
+    ) -> list[BundleFile]:
+        files: list[BundleFile] = []
+        objects = env.objects
+        try:
+            declared_object_count = len(objects)
+        except (TypeError, AttributeError):
+            declared_object_count = None
+        if declared_object_count is not None and declared_object_count > max_objects:
+            raise BundleInspectionLimitError(
+                f"Bundle {self.name} contains {declared_object_count:,} Unity object(s); "
+                f"the ordinary extraction limit is {max_objects:,}. "
+                "Extraction was stopped before creating BundleFile wrappers."
+            )
+
+        inspected_objects = 0
+        supported_bundle_types = {t.value for t in BundleType}
+        for obj in objects:
+            inspected_objects += 1
+            if inspected_objects > max_objects:
+                raise BundleInspectionLimitError(
+                    f"Bundle {self.name} exceeded the ordinary extraction limit of "
+                    f"{max_objects:,} Unity object(s). Extraction was stopped before "
+                    "creating more BundleFile wrappers."
+                )
+            if obj.type.name in supported_bundle_types:
+                try:
+                    files.append(
+                        BundleFile(self, obj, object_index=inspected_objects)
+                    )
+                except Exception as exc:
+                    msg = f"Skipping corrupted object in {self.name}: {exc}"
+                    if on_log is not None:
+                        on_log("warn", msg)
+                    else:
+                        print(f"[WARN] {msg}")
+        return files
+
     def _read(
         self,
         *,
@@ -160,45 +206,15 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
             raise ValueError("max_objects must be at least 1.")
         if auto_download and self._local_override is None:
             self.download()
-        files: list[BundleFile] = []
         env = unitypy.load(str(self.path))
         try:
-            objects = env.objects
-            try:
-                declared_object_count = len(objects)
-            except (TypeError, AttributeError):
-                declared_object_count = None
-            if declared_object_count is not None and declared_object_count > max_objects:
-                raise BundleInspectionLimitError(
-                    f"Bundle {self.name} contains {declared_object_count:,} Unity object(s); "
-                    f"the ordinary extraction limit is {max_objects:,}. "
-                    "Extraction was stopped before creating BundleFile wrappers."
-                )
-
-            inspected_objects = 0
-            supported_bundle_types = {t.value for t in BundleType}
-            for obj in objects:
-                inspected_objects += 1
-                if inspected_objects > max_objects:
-                    raise BundleInspectionLimitError(
-                        f"Bundle {self.name} exceeded the ordinary extraction limit of "
-                        f"{max_objects:,} Unity object(s). Extraction was stopped before "
-                        "creating more BundleFile wrappers."
-                    )
-                if obj.type.name in supported_bundle_types:
-                    try:
-                        files.append(
-                            BundleFile(self, obj, object_index=inspected_objects)
-                        )
-                    except Exception as exc:
-                        msg = f"Skipping corrupted object in {self.name}: {exc}"
-                        if on_log is not None:
-                            on_log("warn", msg)
-                        else:
-                            print(f"[WARN] {msg}")
+            return self._collect_bundle_files_from_env(
+                env,
+                on_log=on_log,
+                max_objects=max_objects,
+            )
         finally:
             del env
-        return files
 
     def inspect_bundle_details(
         self,
@@ -534,27 +550,79 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
         except ValueError as exc:
             return 0, 0, [str(exc)]
 
+        unitypy = _get_unitypy()
+        if unitypy is None:
+            return 0, 0, [
+                "Unable to open UnityPy bundle "
+                f"{self.name}: UnityPy is not installed. Run: python -m pip install -r requirements.txt"
+            ]
+
+        env: Any = None
         try:
-            bundle_files = self._read(auto_download=False, on_log=on_log)
+            env = unitypy.load(str(self.path))
+            bundle_files = self._collect_bundle_files_from_env(env, on_log=on_log)
         except Exception as exc:
+            if env is not None:
+                del env
             return 0, 0, [f"Unable to open UnityPy bundle {self.name}: {exc}"]
 
+        use_layout_batch = bool(
+            settings is not None
+            and (
+                getattr(settings, "flatten_extracted_output", False)
+                or getattr(settings, "prefix_extracted_filenames", False)
+            )
+        )
+        raw_parent = self.raw_path
+        if "/" not in raw_parent:
+            try:
+                raw_parent = self.path.relative_to(self.base_dir).as_posix()
+            except Exception:
+                raw_parent = self.name
+
+        layout_ctx = (
+            batch_derivative_claims(self.base_dir)
+            if use_layout_batch
+            else nullcontext(None)
+        )
         try:
-            for bfile in bundle_files:
-                if not bfile.matches_content_profile(content_profile):
-                    skipped += 1
-                    continue
-                if regex is not None and not regex.search(bfile.name):
-                    continue
-                try:
-                    status = bfile.extract(settings=settings, on_log=on_log)
-                    if status == "extracted":
-                        extracted += 1
-                    else:
+            with layout_ctx as layout_session:
+                for bfile in bundle_files:
+                    if not bfile.matches_content_profile(content_profile):
                         skipped += 1
-                except Exception as exc:
-                    errors.append(f"{self.name}::{bfile.name} -> {exc}")
+                        continue
+                    if regex is not None and not regex.search(bfile.name):
+                        continue
+                    try:
+                        status = bfile.extract(
+                            settings=settings,
+                            on_log=on_log,
+                            layout_session=layout_session,
+                        )
+                        if status == "extracted":
+                            extracted += 1
+                        else:
+                            skipped += 1
+                    except Exception as exc:
+                        errors.append(f"{self.name}::{bfile.name} -> {exc}")
+
+                mb_extracted, mb_skipped, mb_errors = extract_monobehaviour_structures(
+                    env=env,
+                    bundle_name=self.name,
+                    bundle_path=self.path,
+                    bundle_raw_path=raw_parent,
+                    base_dir=self.base_dir,
+                    regex=regex,
+                    settings=settings,
+                    content_profile=content_profile,
+                    layout_session=layout_session,
+                    on_log=on_log,
+                )
+                extracted += mb_extracted
+                skipped += mb_skipped
+                errors.extend(mb_errors)
         finally:
             self.release()
+            del env
 
         return extracted, skipped, errors
