@@ -13,6 +13,8 @@ from src.story_deserializer import deserialize_story
 from ..config import BundleType, Config, RuntimeSettings, normalize_image_format
 from ..bundle_content_index import BundleContentProfile, classify_text_asset_name
 from ..derivative_layout import (
+    DerivativeClaimRequest,
+    DerivativeLayoutSession,
     enforce_windows_path_ceiling,
     resolve_and_claim_derivative_path,
     sanitize_bundle_stem,
@@ -248,28 +250,19 @@ class BundleFile(Extractable):
             return self._serialized_file_name
         return "0"
 
-    def resolve_target_path(
+    def _layout_descriptor(
         self,
         *,
         settings: RuntimeSettings | None = None,
         filename_override: str | None = None,
-        claim: bool = True,
-    ) -> Path:
-        """Resolve derivative output path, honoring opt-in flatten/prefix settings."""
+    ) -> tuple[Path, Path, str, str] | None:
+        """Return ``(root_dir, rel_dir, out_name, source_identity)`` when flatten/prefix is enabled."""
         flatten = bool(getattr(settings, "flatten_extracted_output", False)) if settings is not None else False
         prefix = bool(getattr(settings, "prefix_extracted_filenames", False)) if settings is not None else False
-        base_name = filename_override or self.name
-
         if not flatten and not prefix:
-            if filename_override is None:
-                return self.path
-            if self.container:
-                str_path = _CONTAINER_PREFIX_RE.sub("a", self.container).lstrip("/")
-                rel_parent = Path(str_path).parent
-                return resolve_output_path(self._base_dir, rel_parent / base_name)
-            safe_name = validate_output_path_component(base_name)
-            return self._parent_path / safe_name
+            return None
 
+        base_name = filename_override or self.name
         if prefix:
             bundle_stem = sanitize_bundle_stem(self._parent_bundle_name)
             base_name = f"{bundle_stem}__{base_name}"
@@ -292,7 +285,54 @@ class BundleFile(Extractable):
             except ValueError:
                 rel_dir = Path(".")
                 root_dir = self._parent_path
+        return root_dir, rel_dir, base_name, source_identity
 
+    def build_layout_claim_request(
+        self,
+        *,
+        settings: RuntimeSettings | None = None,
+        filename_override: str | None = None,
+    ) -> DerivativeClaimRequest | None:
+        """Build a ``DerivativeClaimRequest`` when flatten or prefix is enabled."""
+        descriptor = self._layout_descriptor(
+            settings=settings,
+            filename_override=filename_override,
+        )
+        if descriptor is None:
+            return None
+        root_dir, rel_dir, base_name, source_identity = descriptor
+        return DerivativeClaimRequest(
+            base_dir=root_dir,
+            rel_dir=rel_dir,
+            filename=base_name,
+            source_identity=source_identity,
+        )
+
+    def resolve_target_path(
+        self,
+        *,
+        settings: RuntimeSettings | None = None,
+        filename_override: str | None = None,
+        claim: bool = True,
+        layout_session: DerivativeLayoutSession | None = None,
+    ) -> Path:
+        """Resolve derivative output path, honoring opt-in flatten/prefix settings."""
+        base_name = filename_override or self.name
+        descriptor = self._layout_descriptor(
+            settings=settings,
+            filename_override=filename_override,
+        )
+        if descriptor is None:
+            if filename_override is None:
+                return self.path
+            if self.container:
+                str_path = _CONTAINER_PREFIX_RE.sub("a", self.container).lstrip("/")
+                rel_parent = Path(str_path).parent
+                return resolve_output_path(self._base_dir, rel_parent / base_name)
+            safe_name = validate_output_path_component(base_name)
+            return self._parent_path / safe_name
+
+        root_dir, rel_dir, base_name, source_identity = descriptor
         return resolve_and_claim_derivative_path(
             root_dir,
             rel_dir,
@@ -300,6 +340,7 @@ class BundleFile(Extractable):
             source_identity=source_identity,
             use_layout_registry=True,
             persist_claim=claim,
+            session=layout_session,
         )
 
     def extract(
@@ -308,6 +349,7 @@ class BundleFile(Extractable):
         overwrite: bool | None = None,
         settings: RuntimeSettings | None = None,
         on_log: Callable[[str, str], None] | None = None,
+        layout_session: DerivativeLayoutSession | None = None,
     ) -> str:
         if not self._is_enabled_by_settings(settings):
             return "skipped"
@@ -323,13 +365,21 @@ class BundleFile(Extractable):
 
         is_skel = self._is_skel_named()
         if not is_skel:
-            target_path = self.resolve_target_path(settings=settings, claim=True)
+            target_path = self.resolve_target_path(
+                settings=settings,
+                claim=True,
+                layout_session=layout_session,
+            )
             if target_path.exists() and not should_overwrite:
                 return "skipped"
         else:
             # Fast lazy skip check when default .skel target already exists on disk.
             if not should_overwrite:
-                preliminary_path = self.resolve_target_path(settings=settings, claim=False)
+                preliminary_path = self.resolve_target_path(
+                    settings=settings,
+                    claim=False,
+                    layout_session=layout_session,
+                )
                 if preliminary_path.exists():
                     return "skipped"
 
@@ -353,11 +403,25 @@ class BundleFile(Extractable):
             if asset_stem.casefold().endswith(".skel"):
                 asset_stem = asset_stem[:-5]
             final_name = f"{asset_stem}{sniffed_ext}"
-            target_path = self.resolve_target_path(
-                settings=settings,
-                filename_override=final_name,
-                claim=True,
+            skel_req = (
+                self.build_layout_claim_request(
+                    settings=settings,
+                    filename_override=final_name,
+                )
+                if layout_session is not None
+                else None
             )
+            if layout_session is not None and skel_req is not None:
+                target_path = layout_session.preclaim_batch([skel_req])[
+                    skel_req.source_identity
+                ]
+            else:
+                target_path = self.resolve_target_path(
+                    settings=settings,
+                    filename_override=final_name,
+                    claim=True,
+                    layout_session=layout_session,
+                )
             if target_path.exists() and not should_overwrite:
                 self.script = None
                 return "skipped"
