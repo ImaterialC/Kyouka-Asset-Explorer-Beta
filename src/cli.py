@@ -137,6 +137,61 @@ PRESETS: list[dict[str, str]] = [
         "desc": "Guildhouse (room) and Home screen (mypage) assets.",
     },
     {
+        "label": "UI & System Text (consttext)",
+        "manifest_filter": r"^consttext2_assetmanifest$",
+        "assetbundle_filter": "consttext_consttext",
+        "file_filter": "",
+        "cdn": "a/",
+        "desc": (
+            "UI and system constant text bundle from consttext2_assetmanifest (~0.19 MiB). "
+            "Tip: pair with the Text only content profile and TextAssets (.txt) conversion."
+        ),
+    },
+    {
+        "label": "NGUI UI Texture Atlases (atlasngui)",
+        "manifest_filter": r"^atlasngui2_assetmanifest$",
+        "assetbundle_filter": "atlasngui",
+        "file_filter": "",
+        "cdn": "a/",
+        "desc": (
+            "NGUI UI texture atlas bundles from atlasngui2_assetmanifest (~580 targets / ~138 MiB). "
+            "Enable Images conversion to export sprite textures and .atlas.json metadata."
+        ),
+    },
+    {
+        "label": "Movie Subtitles (storydata_movie_)",
+        "manifest_filter": r"^storydata2_assetmanifest$",
+        "assetbundle_filter": "storydata_movie_",
+        "file_filter": "",
+        "cdn": "a/",
+        "desc": (
+            "Anime and cutscene subtitle bundles from storydata2_assetmanifest (~477 targets / ~1.17 MiB). "
+            "Enable Storydata (.json) or TextAssets (.txt) conversion to export Elements.SubtitleData .subtitle.json files."
+        ),
+    },
+    {
+        "label": "Character Icons & Skill Icons (icon)",
+        "manifest_filter": r"^icon2_assetmanifest$",
+        "assetbundle_filter": "icon",
+        "file_filter": "",
+        "cdn": "a/",
+        "desc": (
+            "Character, equipment, and skill icon bundles from icon2_assetmanifest. "
+            "Large target set (~20,056 targets / ~305 MiB): use Preview Targets or add an AssetBundle Filter first."
+        ),
+    },
+    {
+        "label": "Character Unit Sprites & Models (unit)",
+        "manifest_filter": r"^unit2_assetmanifest$",
+        "assetbundle_filter": "unit",
+        "file_filter": "",
+        "cdn": "a/",
+        "desc": (
+            "Character unit sprites, chibi assets, and models from unit2_assetmanifest. "
+            "Large target set (~5,466 targets / ~288 MiB): use Preview Targets or filter by Unit ID first."
+        ),
+    },
+    {
         "label": "All CDN Targets (* — clear filters)",
         "manifest_filter": "__CUSTOM__",
         "assetbundle_filter": "",

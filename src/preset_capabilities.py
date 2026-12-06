@@ -74,8 +74,8 @@ _PROFILE_BY_KIND: dict[PresetCapabilityKind, CapabilityProfile] = {
         lock_target_filters=False,
         show_file_filter=False,
         show_exclude_filter=False,
-        show_bundle_content_filter=False,
-        allowed_conversion_fields=(),
+        show_bundle_content_filter=True,
+        allowed_conversion_fields=ALL_CONVERSION_FIELDS,
         show_download_metadata_button=False,
         show_preview_targets_button=False,
         show_assetbundle_filter=False,
@@ -234,10 +234,11 @@ def sanitize_settings_for_capability(
         updates["skip_unindexed_content_bundles"] = False
 
     allowed = set(profile.allowed_conversion_fields)
-    if not allowed:
-        updates["enable_convert"] = False
+    if not allowed or profile.kind == PresetCapabilityKind.DELTA:
         updates["flatten_extracted_output"] = False
         updates["prefix_extracted_filenames"] = False
+    if not allowed:
+        updates["enable_convert"] = False
     for field_name in ALL_CONVERSION_FIELDS:
         if field_name not in allowed:
             updates[field_name] = False

@@ -41,7 +41,8 @@ class DownloadRightPanelWidgets:
     # Delta panel controls
     delta_baseline_status_var: tk.StringVar
     delta_scope_var: tk.StringVar
-    delta_scope_combo: ttk.Combobox
+    delta_legacy_scope_var: tk.StringVar
+    delta_legacy_scope_label: ttk.Label
     delta_include_media_var: tk.BooleanVar
     delta_include_media_check: ttk.Checkbutton
     btn_run_delta: ttk.Button
@@ -182,45 +183,64 @@ class DownloadRightPanelWidgets:
     def apply_capability(self, profile: CapabilityProfile) -> None:
         """Switch stacked panel and toggle child controls according to ``profile``."""
         mode = profile.panel_mode
-        if mode == "delta":
-            self.cdb_panel.grid_remove()
-            self.standard_panel.grid_remove()
-            self.delta_panel.grid()
-            return
         if mode == "cdb":
             self.delta_panel.grid_remove()
             self.standard_panel.grid_remove()
+            if hasattr(self, "content_box"):
+                self.content_box.grid_remove()
+            if hasattr(self, "run_box"):
+                self.run_box.grid_remove()
             self.cdb_panel.grid()
             self.sync_cdb_option_states()
             return
 
-        self.delta_panel.grid_remove()
         self.cdb_panel.grid_remove()
-        self.standard_panel.grid()
-
-        if profile.show_assetbundle_filter:
-            self.bundle_filter_label.grid()
-            self.bundle_filter_entry.grid()
+        if mode == "delta":
+            self.standard_panel.grid_remove()
+            self.delta_panel.grid()
         else:
-            self.bundle_filter_label.grid_remove()
-            self.bundle_filter_entry.grid_remove()
+            self.delta_panel.grid_remove()
+            self.standard_panel.grid()
+            if profile.show_assetbundle_filter:
+                self.bundle_filter_label.grid()
+                self.bundle_filter_entry.grid()
+            else:
+                self.bundle_filter_label.grid_remove()
+                self.bundle_filter_entry.grid_remove()
 
-        if profile.show_file_filter:
-            self.file_filter_label.grid()
-            self.file_filter_entry.grid()
-        else:
-            self.file_filter_label.grid_remove()
-            self.file_filter_entry.grid_remove()
+            if profile.show_file_filter:
+                self.file_filter_label.grid()
+                self.file_filter_entry.grid()
+            else:
+                self.file_filter_label.grid_remove()
+                self.file_filter_entry.grid_remove()
 
-        if profile.show_exclude_filter:
-            self.except_box.grid()
-        else:
-            self.except_box.grid_remove()
+            if profile.show_exclude_filter:
+                self.except_box.grid()
+            else:
+                self.except_box.grid_remove()
 
-        if profile.show_bundle_content_filter:
-            self.content_box.grid()
-        else:
-            self.content_box.grid_remove()
+        if hasattr(self, "content_box"):
+            if profile.show_bundle_content_filter:
+                self.content_box.grid()
+            else:
+                self.content_box.grid_remove()
+
+        if hasattr(self, "run_box"):
+            self.run_box.grid()
+
+        for layout_attr in (
+            "quick_flatten_output_check",
+            "quick_flatten_warn_label",
+            "quick_prefix_filenames_check",
+        ):
+            layout_widget = getattr(self, layout_attr, None)
+            if layout_widget is None:
+                continue
+            if mode == "delta":
+                layout_widget.grid_remove()
+            else:
+                layout_widget.grid()
 
         allowed = set(profile.allowed_conversion_fields)
         if allowed:
@@ -291,7 +311,7 @@ def build_download_right_panel(
 ) -> DownloadRightPanelWidgets:
     """Build the stacked Delta, CDB, and Standard Download right-hand panels."""
     parent.columnconfigure(0, weight=1)
-    parent.rowconfigure(0, weight=1)
+    parent.rowconfigure(0, weight=0)
 
     cdn_path_value_to_label = {value: label for label, value in cdn_path_choices}
     cdn_path_labels = tuple(label for label, _value in cdn_path_choices)
@@ -300,7 +320,8 @@ def build_download_right_panel(
     # Shared variables synced across panels where applicable
     # ------------------------------------------------------------------
     quick_mode_var = tk.StringVar(value=initial_mode)
-    delta_scope_var = tk.StringVar(value="All new / changed")
+    delta_scope_var = tk.StringVar(value="all")
+    delta_legacy_scope_var = tk.StringVar(value="")
     delta_include_media_var = tk.BooleanVar(value=False)
     delta_baseline_status_var = tk.StringVar(
         value="Baseline status: run Delta Update to inspect saved manifest and Master DB snapshots."
@@ -344,71 +365,59 @@ def build_download_right_panel(
         justify="left",
     ).grid(row=1, column=0, sticky="ew")
 
-    delta_options = ttk.LabelFrame(delta_panel, text="Delta Update Scope & Options", padding=(10, 8))
+    delta_options = ttk.LabelFrame(delta_panel, text="Delta Options & Action", padding=(10, 8))
     delta_options.grid(row=1, column=0, sticky="ew", pady=(8, 0))
-    delta_options.columnconfigure(1, weight=1)
-    ttk.Label(delta_options, text="Scope:", style="Card.TLabel").grid(
-        row=0, column=0, sticky="w", padx=(0, 8), pady=3
-    )
-    delta_scope_combo = ttk.Combobox(
+    delta_options.columnconfigure(0, weight=1)
+    delta_legacy_scope_label = ttk.Label(
         delta_options,
-        textvariable=delta_scope_var,
-        state="readonly",
-        values=("All new / changed", "Event-linked only", "Unit-linked only"),
-        width=22,
-    )
-    delta_scope_combo.grid(row=0, column=1, sticky="ew", pady=3)
-    delta_include_media_check = ttk.Checkbutton(
-        delta_options,
-        text="Include A/V (raw .awb / .usm)",
-        variable=delta_include_media_var,
-    )
-    delta_include_media_check.grid(row=1, column=0, columnspan=2, sticky="w", pady=(6, 0))
-
-    delta_action_box = ttk.Frame(delta_panel, style="Card.TFrame", padding=(10, 10))
-    delta_action_box.grid(row=2, column=0, sticky="ew", pady=(8, 0))
-    delta_action_box.columnconfigure(0, weight=1)
-    ttk.Label(
-        delta_action_box,
-        text=(
-            "Use Save Preset… on the left to save this scope and Include A/V choice as a reusable "
-            "Delta recipe. Delta does not use manual filename filters."
-        ),
+        textvariable=delta_legacy_scope_var,
         style="Muted.TLabel",
         wraplength=520,
         justify="left",
-    ).grid(row=0, column=0, sticky="ew", pady=(0, 8))
+    )
+    delta_legacy_scope_label.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 4))
+    delta_legacy_scope_label.grid_remove()
+
+    delta_include_media_check = ttk.Checkbutton(
+        delta_options,
+        text="Include A/V (.awb / .usm)",
+        variable=delta_include_media_var,
+    )
+    delta_include_media_check.grid(row=1, column=0, sticky="w", pady=2)
     btn_run_delta = ttk.Button(
-        delta_action_box,
+        delta_options,
         text="Run Delta Update",
         style="Primary.TButton",
         command=on_run_delta,
     )
-    btn_run_delta.grid(row=1, column=0, sticky="w")
+    btn_run_delta.grid(row=1, column=1, sticky="e", pady=2)
 
-    bind_tooltip(
-        delta_scope_combo,
-        lambda _event: (
-            "Choose which pending CDN additions/content changes and candidate links are included. "
-            "All new / changed keeps every change; Event-linked only or Unit-linked only narrows "
-            "the selected subset using typed Master DB identifiers. ID/path matches are candidates, "
-            "not proof that a target belongs to that Unit or Event. Unselected pending targets remain queued."
+    ttk.Label(
+        delta_options,
+        text=(
+            "Configure Include A/V, Filter by Bundle Content, and Download Options below. "
+            "Delta does not use manual filename filters."
         ),
-    )
+        style="Muted.TLabel",
+        wraplength=520,
+        justify="left",
+    ).grid(row=2, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+
     bind_tooltip(
         delta_include_media_check,
         lambda _event: (
             "Also include new or changed audio (.awb) and video (.usm) manifest files in this Delta run. "
-            "They are downloaded as raw files only and are not converted by the translation-focused Delta workflow."
+            "When Enable conversion after download is active below, Audio (.wav) and Video (.mp4) conversion "
+            "options apply to these files; otherwise they are kept as raw files."
         ),
     )
     bind_tooltip(
         btn_run_delta,
         lambda _event: (
             "Run the live Delta comparison, not a static filename preset. It checks the selected Master DB "
-            "source and current CDN snapshot against saved baselines, applies the selected All/Event/Unit scope, "
-            "optionally includes raw audio/video, exports changed Japanese DB rows, then presents the target "
-            "breakdown for review and confirmation."
+            "source and current CDN snapshot against saved baselines, applies your Bundle Content, Include A/V, "
+            "and Download Options below, exports changed Japanese DB rows, then presents the target breakdown "
+            "for review and confirmation."
         ),
     )
 
@@ -797,8 +806,8 @@ def build_download_right_panel(
     )
     except_filter_var.trace_add("write", lambda *_: on_validate_filters())
 
-    content_box = ttk.LabelFrame(standard_panel, text="Filter by Bundle Content", padding=(6, 4))
-    content_box.grid(row=2, column=0, sticky="ew", pady=(4, 0))
+    content_box = ttk.LabelFrame(parent, text="Filter by Bundle Content", padding=(6, 4))
+    content_box.grid(row=1, column=0, sticky="ew", pady=(6, 0))
     content_box.columnconfigure(1, weight=1)
     asset_content_profile_var = tk.StringVar()
     asset_content_profile_options = dict(bundle_content_options)
@@ -843,8 +852,8 @@ def build_download_right_panel(
         ),
     )
 
-    run_box = ttk.LabelFrame(standard_panel, text="Download Options", padding=(6, 5))
-    run_box.grid(row=3, column=0, sticky="ew", pady=(4, 0))
+    run_box = ttk.LabelFrame(parent, text="Download Options", padding=(6, 5))
+    run_box.grid(row=2, column=0, sticky="ew", pady=(6, 0))
     run_box.columnconfigure(1, weight=1)
     ttk.Label(run_box, text="Existing File Mode:", style="Card.TLabel").grid(
         row=0, column=0, sticky="w", padx=(0, 8)
@@ -987,7 +996,8 @@ def build_download_right_panel(
         standard_panel=standard_panel,
         delta_baseline_status_var=delta_baseline_status_var,
         delta_scope_var=delta_scope_var,
-        delta_scope_combo=delta_scope_combo,
+        delta_legacy_scope_var=delta_legacy_scope_var,
+        delta_legacy_scope_label=delta_legacy_scope_label,
         delta_include_media_var=delta_include_media_var,
         delta_include_media_check=delta_include_media_check,
         btn_run_delta=btn_run_delta,
