@@ -26,6 +26,7 @@ from .config import RuntimeSettings
 from .derivative_layout import (
     DerivativeClaimRequest,
     DerivativeLayoutSession,
+    _prepare_claim_parts,
     enforce_windows_path_ceiling,
     resolve_and_claim_derivative_path,
     sanitize_bundle_stem,
@@ -362,6 +363,7 @@ def _resolve_monobehaviour_target_path(
     source_identity: str,
     settings: RuntimeSettings | None,
     layout_session: DerivativeLayoutSession | None,
+    persist_claim: bool = True,
 ) -> Path:
     root_dir, rel_dir, out_name, use_registry = _monobehaviour_rel_location(
         base_dir=base_dir,
@@ -392,7 +394,7 @@ def _resolve_monobehaviour_target_path(
         out_name,
         source_identity=source_identity,
         use_layout_registry=True,
-        persist_claim=True,
+        persist_claim=persist_claim,
         session=layout_session,
     )
 
@@ -450,6 +452,172 @@ def _matches_subtitle_record_list(record_list: Any) -> bool:
         and "endTime" in first
         and "text" in first
     )
+
+
+def _peek_object_name(obj: Any) -> str:
+    peek_fn = getattr(obj, "peek_name", None)
+    if callable(peek_fn):
+        try:
+            return _bounded_str(peek_fn(), MAX_ATLAS_STRING_LENGTH).strip()
+        except Exception:
+            return ""
+    return ""
+
+
+def _collect_sorted_uiatlas_sprites(
+    raw_sprites: Sequence[Any],
+    *,
+    texture_width: int | None = None,
+    texture_height: int | None = None,
+) -> list[dict[str, Any]]:
+    has_dims = (
+        texture_width is not None
+        and texture_height is not None
+        and texture_width > 0
+        and texture_height > 0
+    )
+    sprites: list[dict[str, Any]] = []
+    for raw_sprite in raw_sprites:
+        if not isinstance(raw_sprite, Mapping):
+            continue
+        sp_name = _bounded_str(raw_sprite.get("name", ""), MAX_ATLAS_STRING_LENGTH)
+        x = _safe_int(raw_sprite.get("x", 0), 0)
+        y = _safe_int(raw_sprite.get("y", 0), 0)
+        width = _safe_int(raw_sprite.get("width", 0), 0)
+        height = _safe_int(raw_sprite.get("height", 0), 0)
+        derived_uv: dict[str, float] | None
+        if has_dims:
+            assert texture_width is not None and texture_height is not None
+            derived_uv = {
+                "u": x / texture_width,
+                "v": (texture_height - y - height) / texture_height,
+                "w": width / texture_width,
+                "h": height / texture_height,
+            }
+        else:
+            derived_uv = None
+        sprites.append(
+            {
+                "name": sp_name,
+                "x": x,
+                "y": y,
+                "width": width,
+                "height": height,
+                "borderLeft": _safe_int(raw_sprite.get("borderLeft", 0), 0),
+                "borderRight": _safe_int(raw_sprite.get("borderRight", 0), 0),
+                "borderTop": _safe_int(raw_sprite.get("borderTop", 0), 0),
+                "borderBottom": _safe_int(raw_sprite.get("borderBottom", 0), 0),
+                "paddingLeft": _safe_int(raw_sprite.get("paddingLeft", 0), 0),
+                "paddingRight": _safe_int(raw_sprite.get("paddingRight", 0), 0),
+                "paddingTop": _safe_int(raw_sprite.get("paddingTop", 0), 0),
+                "paddingBottom": _safe_int(raw_sprite.get("paddingBottom", 0), 0),
+                "derived_uv": derived_uv,
+            }
+        )
+
+    sprites.sort(
+        key=lambda item: (
+            item["name"],
+            item["x"],
+            item["y"],
+            item["width"],
+            item["height"],
+        )
+    )
+    return sprites
+
+
+def _derive_prospective_uiatlas_meta(
+    *,
+    tree: Mapping[str, Any],
+    data: Any,
+    sf_name: str,
+    mb_container: str | None,
+    raw_objects: dict[tuple[str, int], Any],
+    texture_objects: list[Any],
+    material_cache: dict[tuple[str, int], _LinkedObjectMeta | None],
+    gameobject_cache: dict[tuple[str, int], _LinkedObjectMeta | None],
+) -> tuple[str, str | None, tuple[str, str]] | None:
+    """Derive ``(atlas_name, preferred_container, pre_tex_dedup_key)`` without ``Texture2D.read()``."""
+    raw_sprites = tree.get("mSprites")
+    if not isinstance(raw_sprites, Sequence) or isinstance(
+        raw_sprites, (str, bytes, bytearray, memoryview)
+    ):
+        return None
+    if len(raw_sprites) > MAX_ATLAS_SPRITES:
+        return None
+
+    mat_key = _pptr_key(tree.get("material"), sf_name)
+    go_key = _pptr_key(tree.get("m_GameObject"), sf_name)
+    mat_meta = _read_linked_material_meta(raw_objects, mat_key, material_cache)
+    go_meta = _read_linked_gameobject_meta(raw_objects, go_key, gameobject_cache)
+
+    main_tex_obj: Any = None
+    if mat_meta is not None and mat_meta.main_tex_key is not None:
+        main_tex_obj = (
+            raw_objects.get(mat_meta.main_tex_key)
+            or raw_objects.get(("", mat_meta.main_tex_key[1]))
+        )
+    main_tex_name = _peek_object_name(main_tex_obj) if main_tex_obj is not None else ""
+
+    sole_tex_obj = texture_objects[0] if len(texture_objects) == 1 else None
+    sole_tex_name = _peek_object_name(sole_tex_obj) if sole_tex_obj is not None else ""
+
+    explicit_name = _bounded_str(
+        tree.get("m_Name") or _mapping_or_attr(data, "m_Name", ""),
+        MAX_ATLAS_STRING_LENGTH,
+    ).strip()
+
+    atlas_name = explicit_name
+    if not atlas_name and main_tex_name:
+        atlas_name = main_tex_name
+    if not atlas_name and main_tex_obj is None:
+        if go_meta is not None and go_meta.name:
+            atlas_name = go_meta.name
+        elif mat_meta is not None and mat_meta.name:
+            atlas_name = mat_meta.name
+        elif sole_tex_name:
+            atlas_name = sole_tex_name
+    if not atlas_name:
+        return None
+
+    resolved_tex_obj = main_tex_obj
+    if resolved_tex_obj is None:
+        target_cf = atlas_name.casefold()
+        for tex_obj in texture_objects:
+            t_name = _peek_object_name(tex_obj)
+            if t_name and t_name.casefold() == target_cf:
+                resolved_tex_obj = tex_obj
+                break
+        if resolved_tex_obj is None and sole_tex_obj is not None:
+            resolved_tex_obj = sole_tex_obj
+
+    preferred_container = (
+        mb_container
+        or (_object_container(resolved_tex_obj) if resolved_tex_obj is not None else None)
+        or (mat_meta.container if mat_meta is not None else None)
+        or (go_meta.container if go_meta is not None else None)
+    )
+    tex_identity = (
+        [_object_sf_name(resolved_tex_obj), _object_path_id(resolved_tex_obj)]
+        if resolved_tex_obj is not None
+        else None
+    )
+    pixel_size = _safe_float(tree.get("mPixelSize", 1.0), 1.0)
+    sprites_no_uv = _collect_sorted_uiatlas_sprites(raw_sprites)
+    pre_tex_digest = hashlib.sha256(
+        json.dumps(
+            {
+                "tex_id": tex_identity,
+                "pixel_size": pixel_size,
+                "sprites": sprites_no_uv,
+            },
+            sort_keys=True,
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    ).hexdigest()
+    return atlas_name, preferred_container, (atlas_name.casefold(), pre_tex_digest)
 
 
 def _build_uiatlas_payload(
@@ -554,60 +722,10 @@ def _build_uiatlas_payload(
             texture_width = None
             texture_height = None
 
-    has_dims = (
-        texture_width is not None
-        and texture_height is not None
-        and texture_width > 0
-        and texture_height > 0
-    )
-
-    sprites: list[dict[str, Any]] = []
-    for raw_sprite in raw_sprites:
-        if not isinstance(raw_sprite, Mapping):
-            continue
-        sp_name = _bounded_str(raw_sprite.get("name", ""), MAX_ATLAS_STRING_LENGTH)
-        x = _safe_int(raw_sprite.get("x", 0), 0)
-        y = _safe_int(raw_sprite.get("y", 0), 0)
-        width = _safe_int(raw_sprite.get("width", 0), 0)
-        height = _safe_int(raw_sprite.get("height", 0), 0)
-        derived_uv: dict[str, float] | None
-        if has_dims:
-            assert texture_width is not None and texture_height is not None
-            derived_uv = {
-                "u": x / texture_width,
-                "v": (texture_height - y - height) / texture_height,
-                "w": width / texture_width,
-                "h": height / texture_height,
-            }
-        else:
-            derived_uv = None
-        sprites.append(
-            {
-                "name": sp_name,
-                "x": x,
-                "y": y,
-                "width": width,
-                "height": height,
-                "borderLeft": _safe_int(raw_sprite.get("borderLeft", 0), 0),
-                "borderRight": _safe_int(raw_sprite.get("borderRight", 0), 0),
-                "borderTop": _safe_int(raw_sprite.get("borderTop", 0), 0),
-                "borderBottom": _safe_int(raw_sprite.get("borderBottom", 0), 0),
-                "paddingLeft": _safe_int(raw_sprite.get("paddingLeft", 0), 0),
-                "paddingRight": _safe_int(raw_sprite.get("paddingRight", 0), 0),
-                "paddingTop": _safe_int(raw_sprite.get("paddingTop", 0), 0),
-                "paddingBottom": _safe_int(raw_sprite.get("paddingBottom", 0), 0),
-                "derived_uv": derived_uv,
-            }
-        )
-
-    sprites.sort(
-        key=lambda item: (
-            item["name"],
-            item["x"],
-            item["y"],
-            item["width"],
-            item["height"],
-        )
+    sprites = _collect_sorted_uiatlas_sprites(
+        raw_sprites,
+        texture_width=texture_width,
+        texture_height=texture_height,
     )
     pixel_size = _safe_float(tree.get("mPixelSize", 1.0), 1.0)
 
@@ -773,6 +891,8 @@ def extract_monobehaviour_structures(
     material_cache: dict[tuple[str, int], _LinkedObjectMeta | None] = {}
     gameobject_cache: dict[tuple[str, int], _LinkedObjectMeta | None] = {}
     seen_atlases: set[tuple[str, str]] = set()
+    seen_skipped_atlases: set[tuple[str, str]] = set()
+    emitted_paths_in_bundle: set[str] = set()
     pending_outputs: list[_PendingMonoBehaviourOutput] = []
 
     for obj_index, obj in monobehaviours:
@@ -833,6 +953,69 @@ def extract_monobehaviour_structures(
         mb_container = _object_container(obj)
 
         if is_uiatlas:
+            source_identity = f"monobehaviour|{bundle_raw_path}|{sf_or_idx}|{path_id}|UIAtlas"
+            if not should_overwrite:
+                prospective = _derive_prospective_uiatlas_meta(
+                    tree=tree,
+                    data=data,
+                    sf_name=sf_name,
+                    mb_container=mb_container,
+                    raw_objects=raw_objects,
+                    texture_objects=texture_objects,
+                    material_cache=material_cache,
+                    gameobject_cache=gameobject_cache,
+                )
+                if prospective is not None:
+                    prospective_name, prospective_container, pre_tex_dedup_key = prospective
+                    if pre_tex_dedup_key in seen_skipped_atlases:
+                        continue
+                    prospective_out = f"{_sanitize_filename(prospective_name)}.atlas.json"
+                    if regex is not None and not regex.search(prospective_out):
+                        continue
+                    target_label = prospective_out
+                    try:
+                        prospective_path = _resolve_monobehaviour_target_path(
+                            base_dir=base_dir,
+                            bundle_path=bundle_path,
+                            bundle_name=bundle_name,
+                            bundle_raw_path=bundle_raw_path,
+                            container=prospective_container,
+                            filename=prospective_out,
+                            source_identity=source_identity,
+                            settings=settings,
+                            layout_session=layout_session,
+                            persist_claim=False,
+                        )
+                        target_label = prospective_path.name
+                        prospective_key = _path_key(prospective_path)
+                        if prospective_key in emitted_paths_in_bundle:
+                            stem, ext = _split_compound_ext(prospective_out)
+                            disambig_out = f"{stem}__{_sanitize_filename(sf_or_idx)}{ext}"
+                            target_label = disambig_out
+                            prospective_path = _resolve_monobehaviour_target_path(
+                                base_dir=base_dir,
+                                bundle_path=bundle_path,
+                                bundle_name=bundle_name,
+                                bundle_raw_path=bundle_raw_path,
+                                container=prospective_container,
+                                filename=disambig_out,
+                                source_identity=source_identity,
+                                settings=settings,
+                                layout_session=layout_session,
+                                persist_claim=False,
+                            )
+                            target_label = prospective_path.name
+                            prospective_key = _path_key(prospective_path)
+                    except Exception as exc:
+                        errors.append(f"{bundle_name}::{target_label} -> {exc}")
+                        continue
+
+                    if prospective_path.exists():
+                        emitted_paths_in_bundle.add(prospective_key)
+                        seen_skipped_atlases.add(pre_tex_dedup_key)
+                        skipped += 1
+                        continue
+
             _ensure_textures_loaded()
             built = _build_uiatlas_payload(
                 tree=tree,
@@ -863,7 +1046,7 @@ def extract_monobehaviour_structures(
                 _PendingMonoBehaviourOutput(
                     out_filename=out_filename,
                     container_for_path=mb_container or preferred_container,
-                    source_identity=f"monobehaviour|{bundle_raw_path}|{sf_or_idx}|{path_id}|UIAtlas",
+                    source_identity=source_identity,
                     sf_or_idx=sf_or_idx,
                     payload=payload,
                 )
@@ -911,17 +1094,29 @@ def extract_monobehaviour_structures(
         )
     )
     claimed_paths: dict[str, Path] = {}
+    valid_pending_outputs: list[_PendingMonoBehaviourOutput] = []
     if use_layout_batch and layout_session is not None:
         claim_requests: list[DerivativeClaimRequest] = []
         for item in pending_outputs:
-            root_dir, rel_dir, out_name, _use_reg = _monobehaviour_rel_location(
-                base_dir=base_dir,
-                bundle_path=bundle_path,
-                bundle_name=bundle_name,
-                container=item.container_for_path,
-                filename=item.out_filename,
-                settings=settings,
-            )
+            try:
+                root_dir, rel_dir, out_name, _use_reg = _monobehaviour_rel_location(
+                    base_dir=base_dir,
+                    bundle_path=bundle_path,
+                    bundle_name=bundle_name,
+                    container=item.container_for_path,
+                    filename=item.out_filename,
+                    settings=settings,
+                )
+                _prepare_claim_parts(
+                    root_dir,
+                    rel_dir,
+                    out_name,
+                    source_identity=item.source_identity,
+                )
+            except Exception as exc:
+                errors.append(f"{bundle_name}::{item.out_filename} -> {exc}")
+                continue
+            valid_pending_outputs.append(item)
             claim_requests.append(
                 DerivativeClaimRequest(
                     base_dir=root_dir,
@@ -930,54 +1125,60 @@ def extract_monobehaviour_structures(
                     source_identity=item.source_identity,
                 )
             )
-        claimed_paths = layout_session.preclaim_batch(claim_requests)
+        if claim_requests:
+            claimed_paths = layout_session.preclaim_batch(claim_requests)
+    else:
+        valid_pending_outputs = pending_outputs
 
-    emitted_path_keys: set[str] = set()
-    for item in pending_outputs:
-        if item.source_identity in claimed_paths:
-            target_path = claimed_paths[item.source_identity]
-        else:
-            target_path = _resolve_monobehaviour_target_path(
-                base_dir=base_dir,
-                bundle_path=bundle_path,
-                bundle_name=bundle_name,
-                bundle_raw_path=bundle_raw_path,
-                container=item.container_for_path,
-                filename=item.out_filename,
-                source_identity=item.source_identity,
-                settings=settings,
-                layout_session=layout_session,
-            )
-
-        target_key = _path_key(target_path)
-        if target_key in emitted_path_keys:
-            stem, ext = _split_compound_ext(item.out_filename)
-            disambig_filename = f"{stem}__{_sanitize_filename(item.sf_or_idx)}{ext}"
-            target_path = _resolve_monobehaviour_target_path(
-                base_dir=base_dir,
-                bundle_path=bundle_path,
-                bundle_name=bundle_name,
-                bundle_raw_path=bundle_raw_path,
-                container=item.container_for_path,
-                filename=disambig_filename,
-                source_identity=item.source_identity,
-                settings=settings,
-                layout_session=layout_session,
-            )
-            target_key = _path_key(target_path)
-
-        if target_path.exists() and not should_overwrite:
-            emitted_path_keys.add(target_key)
-            skipped += 1
-            continue
-
+    for item in valid_pending_outputs:
+        target_label = item.out_filename
         try:
+            if item.source_identity in claimed_paths:
+                target_path = claimed_paths[item.source_identity]
+            else:
+                target_path = _resolve_monobehaviour_target_path(
+                    base_dir=base_dir,
+                    bundle_path=bundle_path,
+                    bundle_name=bundle_name,
+                    bundle_raw_path=bundle_raw_path,
+                    container=item.container_for_path,
+                    filename=item.out_filename,
+                    source_identity=item.source_identity,
+                    settings=settings,
+                    layout_session=layout_session,
+                )
+            target_label = target_path.name
+
+            target_key = _path_key(target_path)
+            if target_key in emitted_paths_in_bundle:
+                stem, ext = _split_compound_ext(item.out_filename)
+                disambig_filename = f"{stem}__{_sanitize_filename(item.sf_or_idx)}{ext}"
+                target_label = disambig_filename
+                target_path = _resolve_monobehaviour_target_path(
+                    base_dir=base_dir,
+                    bundle_path=bundle_path,
+                    bundle_name=bundle_name,
+                    bundle_raw_path=bundle_raw_path,
+                    container=item.container_for_path,
+                    filename=disambig_filename,
+                    source_identity=item.source_identity,
+                    settings=settings,
+                    layout_session=layout_session,
+                )
+                target_label = target_path.name
+                target_key = _path_key(target_path)
+
+            if target_path.exists() and not should_overwrite:
+                emitted_paths_in_bundle.add(target_key)
+                skipped += 1
+                continue
+
             _write_json_atomic(target_path, item.payload)
-            emitted_path_keys.add(target_key)
+            emitted_paths_in_bundle.add(target_key)
             extracted += 1
             _emit_log(on_log, "success", f"EX {target_path.name} -> {target_path.absolute()}")
         except Exception as exc:
-            errors.append(f"{bundle_name}::{target_path.name} -> {exc}")
+            errors.append(f"{bundle_name}::{target_label} -> {exc}")
 
     return extracted, skipped, errors
 

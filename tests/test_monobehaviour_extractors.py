@@ -6,10 +6,13 @@
 from __future__ import annotations
 
 import json
+import multiprocessing
+import re
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import patch
 
 from src.asset_bundle import AssetBundle
@@ -122,6 +125,34 @@ def _sprite(name: str, x: int, y: int, w: int, h: int, **extra: int) -> dict:
         "paddingTop": extra.get("paddingTop", 7),
         "paddingBottom": extra.get("paddingBottom", 8),
     }
+
+
+def _mp_preclaim_worker(
+    root_str: str,
+    source_identity: str,
+    payload_bytes: bytes,
+    barrier: Any,
+    result_queue: Any,
+) -> None:
+    from src.derivative_layout import DerivativeClaimRequest, DerivativeLayoutSession
+
+    root = Path(root_str)
+    barrier.wait(timeout=15.0)
+    with DerivativeLayoutSession(root) as session:
+        claimed = session.preclaim_batch(
+            [
+                DerivativeClaimRequest(
+                    base_dir=root,
+                    rel_dir=Path("."),
+                    filename="Banner.png",
+                    source_identity=source_identity,
+                )
+            ]
+        )
+        target = claimed[source_identity]
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(payload_bytes)
+    result_queue.put((source_identity, str(target)))
 
 
 class MonoBehaviourExtractorTests(unittest.TestCase):
@@ -269,10 +300,12 @@ class MonoBehaviourExtractorTests(unittest.TestCase):
                 },
             )
 
-            # Skip rerun is idempotent
+            # Skip rerun is idempotent and performs zero Texture2D.read() calls
+            tex.read_calls = 0
             with patch("src.asset_bundle.UnityPy", SimpleNamespace(load=lambda _p: env)):
                 ex2, sk2, errs2 = ab.extract_matching(settings=settings)
             self.assertEqual((ex2, sk2, errs2), (0, 2, []))
+            self.assertEqual(tex.read_calls, 0)
 
             # Overwrite rerun re-extracts both
             settings_ow = RuntimeSettings(
@@ -335,6 +368,18 @@ class MonoBehaviourExtractorTests(unittest.TestCase):
                 {p.name for p in jsons},
                 {"SharedAtlas.atlas.json", "SharedAtlas__CAB-2_3.atlas.json"},
             )
+
+            tex.read_calls = 0
+            settings_skip = RuntimeSettings(
+                output_dir=str(root),
+                download_mode=DownloadMode.SKIP.value,
+                enable_convert=True,
+                convert_images=True,
+            )
+            with patch("src.asset_bundle.UnityPy", SimpleNamespace(load=lambda _p: env)):
+                ex2, sk2, errs2 = ab.extract_matching(settings=settings_skip)
+            self.assertEqual((ex2, sk2, errs2), (0, 3, []))
+            self.assertEqual(tex.read_calls, 0)
 
     def test_stripped_or_throwing_typetree_does_not_fail_texture2d_extraction(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -840,6 +885,129 @@ class MonoBehaviourExtractorTests(unittest.TestCase):
             self.assertEqual(claim_events, ["write_claims:20"])
             self.assertEqual(len(file_events), 20)
             self.assertEqual(events[0], "write_claims:20")
+
+    def test_invalid_windows_reserved_uiatlas_records_error_without_blocking_sibling_subtitle(self) -> None:
+        for use_flatten, download_mode in (
+            (False, DownloadMode.SKIP.value),
+            (True, DownloadMode.REDOWNLOAD.value),
+        ):
+            with self.subTest(flatten=use_flatten, download_mode=download_mode):
+                with tempfile.TemporaryDirectory() as td:
+                    root = Path(td)
+                    bundle_path = root / "a" / "mixed" / "assetbundle" / "reserved_and_sub.unity3d"
+                    bundle_path.parent.mkdir(parents=True)
+                    bundle_path.write_bytes(b"fake")
+
+                    con_atlas = FakeUnityObject(
+                        "MonoBehaviour",
+                        "CON",
+                        path_id=101,
+                        script_name="UIAtlas",
+                        typetree={
+                            "m_Name": "CON",
+                            "mPixelSize": 1.0,
+                            "mSprites": [_sprite("btn", 0, 0, 16, 16)],
+                        },
+                    )
+                    valid_sub = FakeUnityObject(
+                        "MonoBehaviour",
+                        "valid_sub",
+                        path_id=102,
+                        container="assets/_elementsresources/resources/storydata/subtitle/valid_sub.asset",
+                        script_name="SubtitleData",
+                        script_namespace="Elements",
+                        typetree={
+                            "m_Name": "valid_sub",
+                            "recordList": [
+                                {"startTime": 0.5, "endTime": 2.0, "text": "Sibling line"}
+                            ],
+                        },
+                    )
+                    ab = AssetBundle("a/reserved_and_sub.unity3d", "tokc", 4, base_dir=root)
+                    ab._local_override = bundle_path
+                    settings = RuntimeSettings(
+                        output_dir=str(root),
+                        download_mode=download_mode,
+                        enable_convert=True,
+                        convert_images=True,
+                        convert_storydata=True,
+                        convert_text=True,
+                        flatten_extracted_output=use_flatten,
+                        prefix_extracted_filenames=False,
+                    )
+                    env = FakeUnityEnvironment([con_atlas, valid_sub])
+
+                    with patch("src.asset_bundle.UnityPy", SimpleNamespace(load=lambda _p: env)):
+                        ex, sk, errs = ab.extract_matching(settings=settings)
+
+                    self.assertEqual(ex, 1)
+                    self.assertEqual(sk, 0)
+                    self.assertEqual(len(errs), 1)
+                    self.assertIn("CON.atlas.json", errs[0])
+
+                    sub_files = list(root.rglob("*.subtitle.json"))
+                    self.assertEqual(len(sub_files), 1)
+                    payload = json.loads(sub_files[0].read_text(encoding="utf-8"))
+                    self.assertEqual(payload["source_type"], "Elements.SubtitleData")
+                    self.assertEqual(payload["name"], "valid_sub")
+                    self.assertEqual(payload["record_count"], 1)
+                    self.assertEqual(payload["records"][0]["text"], "Sibling line")
+
+    def test_competing_processes_preclaim_batch_no_clobber(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ctx = multiprocessing.get_context("spawn")
+            barrier = ctx.Barrier(2)
+            result_queue = ctx.Queue()
+
+            id_1 = "bundle|a/b1.unity3d|CAB-1:1|10|Texture2D"
+            id_2 = "bundle|a/b2.unity3d|CAB-2:1|20|Texture2D"
+            bytes_1 = b"PNG_WORKER_ONE_PAYLOAD"
+            bytes_2 = b"PNG_WORKER_TWO_PAYLOAD"
+
+            p1 = ctx.Process(
+                target=_mp_preclaim_worker,
+                args=(str(root), id_1, bytes_1, barrier, result_queue),
+            )
+            p2 = ctx.Process(
+                target=_mp_preclaim_worker,
+                args=(str(root), id_2, bytes_2, barrier, result_queue),
+            )
+            p1.start()
+            p2.start()
+            p1.join(timeout=30.0)
+            p2.join(timeout=30.0)
+            if p1.is_alive():
+                p1.terminate()
+                self.fail("Worker process 1 timed out")
+            if p2.is_alive():
+                p2.terminate()
+                self.fail("Worker process 2 timed out")
+
+            self.assertEqual(p1.exitcode, 0)
+            self.assertEqual(p2.exitcode, 0)
+
+            results = dict(result_queue.get(timeout=5.0) for _ in range(2))
+            path_1 = Path(results[id_1])
+            path_2 = Path(results[id_2])
+
+            self.assertNotEqual(path_1.as_posix().casefold(), path_2.as_posix().casefold())
+            names = {path_1.name, path_2.name}
+            self.assertIn("Banner.png", names)
+            other_names = names - {"Banner.png"}
+            self.assertEqual(len(other_names), 1)
+            self.assertRegex(next(iter(other_names)), r"^Banner__[0-9a-f]{8}\.png$")
+
+            self.assertTrue(path_1.is_file())
+            self.assertTrue(path_2.is_file())
+            self.assertEqual(path_1.read_bytes(), bytes_1)
+            self.assertEqual(path_2.read_bytes(), bytes_2)
+
+            registry = json.loads((root / DERIVATIVE_LAYOUT_FILENAME).read_text(encoding="utf-8"))
+            claims = registry["claims"]
+            self.assertEqual(len(claims), 2)
+            self.assertEqual(claims[path_1.name.casefold()], id_1)
+            self.assertEqual(claims[path_2.name.casefold()], id_2)
 
 
 _ATLASCOMMON_BUNDLE = Path(r"D:\CDN\a\atlasngui\assetbundle\atlasngui_atlascommon.unity3d")
