@@ -114,6 +114,31 @@ class UserPresetStoreTests(unittest.TestCase):
             self.assertEqual(loaded[0]["delta_scope"], "event")
             self.assertTrue(loaded[0]["delta_include_media"])
 
+    def test_legacy_delta_recipe_round_trip_is_non_destructive_on_load(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "user_presets.json"
+            original_payload = json.dumps(
+                [
+                    {
+                        "id": "legacy-delta-104",
+                        "name": "Legacy Event Delta",
+                        "preset_kind": "delta",
+                        "delta_scope": "event",
+                        "delta_include_media": True,
+                    }
+                ],
+                indent=2,
+            )
+            path.write_text(original_payload, encoding="utf-8")
+
+            loaded = load_user_presets(path)
+            self.assertEqual(len(loaded), 1)
+            self.assertEqual(loaded[0]["preset_kind"], "delta")
+            self.assertEqual(loaded[0]["delta_scope"], "event")
+            self.assertTrue(loaded[0]["delta_include_media"])
+            # Loading must never silently rewrite legacy user_presets.json entries.
+            self.assertEqual(path.read_text(encoding="utf-8"), original_payload)
+
     def test_duplicate_names_are_rejected_case_insensitively(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "presets.json"

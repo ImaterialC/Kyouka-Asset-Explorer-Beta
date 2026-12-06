@@ -452,7 +452,8 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         app.preset_desc_var = FakeValue("")
         app.btn_delete_preset = Mock()
         app.btn_run_delta = Mock()
-        app.delta_scope_combo = Mock()
+        app.delta_legacy_scope_var = FakeValue("")
+        app.delta_legacy_scope_label = Mock()
         app.delta_include_media_check = Mock()
         app.manifest_filter_var = FakeValue("manual_manifest")
         app.bundle_filter_var = FakeValue("manual_bundle")
@@ -998,13 +999,27 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         )
 
 
-    def test_delta_download_handoff_passes_text_story_profile_to_dataminer(self) -> None:
+    def test_delta_download_handoff_forwards_user_profile_conversions_and_authoritative_refresh(
+        self,
+    ) -> None:
         app = object.__new__(KyoukaAssetExplorerApp)
-        app.settings = RuntimeSettings(asset_content_profile="all")
+        app.settings = RuntimeSettings(
+            download_mode="skip",
+            asset_content_profile="images",
+            skip_unindexed_content_bundles=False,
+            enable_convert=True,
+            convert_images=True,
+            convert_text=False,
+            convert_storydata=True,
+            convert_spine=True,
+            convert_audio=True,
+            convert_video=True,
+        )
+        app.delta_include_media_var = FakeValue(True)
         dataminer = Mock()
         dataminer.download_cdn_assets.return_value = DatamineSummary()
         app._get_dataminer = Mock(return_value=dataminer)
-        app._merge_download_summaries = Mock()
+        app._merge_download_summaries = KyoukaAssetExplorerApp._merge_download_summaries
         app._on_pipeline_finished = Mock()
 
         callbacks = SimpleNamespace(on_log=Mock())
@@ -1016,25 +1031,59 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
             captured["show_log"] = kwargs["show_log"]
 
         app._run_in_background = run_task
-        selected = ManifestTarget(
+        added_target = ManifestTarget(
+            manifest_name="still2_assetmanifest",
+            kind="asset_bundle",
+            asset_name="still_100101.unity3d",
+            cdn_path="a/still_100101.unity3d",
+            local_path="a/still_100101.unity3d",
+            content_hash="still-hash",
+            size=128,
+            reason="added",
+        )
+        changed_target = ManifestTarget(
             manifest_name="storydata2_assetmanifest",
             kind="asset_bundle",
             asset_name="storydata_1001001.unity3d",
             cdn_path="a/storydata_1001001.unity3d",
             local_path="a/storydata_1001001.unity3d",
             content_hash="story-hash",
-            size=128,
-            reason="added",
+            size=256,
+            reason="changed",
         )
 
-        with patch("src.gui.resolve_delta_targets", return_value=1):
-            app._download_delta_selection(object(), [selected])
+        with patch("src.gui.resolve_delta_targets", return_value=2) as resolve_mock:
+            app._download_delta_selection(object(), [added_target, changed_target])
 
-        dataminer.download_cdn_assets.assert_called_once()
-        _matches, kwargs = dataminer.download_cdn_assets.call_args
-        self.assertEqual(kwargs["content_profile"], "text_story")
-        self.assertEqual(kwargs["settings"].asset_content_profile, "text_story")
-        self.assertEqual(kwargs["settings"].download_mode, "redownload")
+        resolve_mock.assert_called_once()
+        self.assertEqual(dataminer.download_cdn_assets.call_count, 2)
+        added_call_kwargs = dataminer.download_cdn_assets.call_args_list[0].kwargs
+        changed_call_kwargs = dataminer.download_cdn_assets.call_args_list[1].kwargs
+
+        # Added target uses user's chosen skip mode; changed target forces authoritative redownload.
+        self.assertEqual(added_call_kwargs["settings"].download_mode, "skip")
+        self.assertEqual(changed_call_kwargs["settings"].download_mode, "redownload")
+        for call_kw in (added_call_kwargs, changed_call_kwargs):
+            self.assertEqual(call_kw["content_profile"], "images")
+            self.assertEqual(call_kw["settings"].asset_content_profile, "images")
+            self.assertTrue(call_kw["settings"].enable_convert)
+            self.assertTrue(call_kw["settings"].convert_images)
+            self.assertFalse(call_kw["settings"].convert_text)
+            self.assertTrue(call_kw["settings"].convert_storydata)
+            self.assertTrue(call_kw["settings"].convert_spine)
+            self.assertTrue(call_kw["settings"].convert_audio)
+            self.assertTrue(call_kw["settings"].convert_video)
+            self.assertFalse(call_kw["settings"].flatten_extracted_output)
+            self.assertFalse(call_kw["settings"].prefix_extracted_filenames)
+
+        # When Include A/V is unchecked, convert_audio / convert_video are gated off.
+        dataminer.download_cdn_assets.reset_mock()
+        app.delta_include_media_var.set(False)
+        with patch("src.gui.resolve_delta_targets", return_value=1):
+            app._download_delta_selection(object(), [added_target])
+        gated_kw = dataminer.download_cdn_assets.call_args.kwargs
+        self.assertFalse(gated_kw["settings"].convert_audio)
+        self.assertFalse(gated_kw["settings"].convert_video)
         self.assertEqual(captured["on_done"], app._on_pipeline_finished)
         self.assertTrue(captured["show_log"])
 

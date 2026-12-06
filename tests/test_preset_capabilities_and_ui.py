@@ -116,7 +116,8 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
         self.assertEqual(delta_profile.kind, PresetCapabilityKind.DELTA)
         self.assertTrue(delta_profile.is_special)
         self.assertEqual(delta_profile.panel_mode, "delta")
-        self.assertEqual(delta_profile.allowed_conversion_fields, ())
+        self.assertTrue(delta_profile.show_bundle_content_filter)
+        self.assertEqual(delta_profile.allowed_conversion_fields, ALL_CONVERSION_FIELDS)
         self.assertFalse(delta_profile.show_preview_targets_button)
         self.assertFalse(delta_profile.show_download_metadata_button)
 
@@ -189,13 +190,19 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
         panel.file_filter_entry = FakeGridWidget("file_filter_entry")
         panel.except_box = FakeGridWidget("except_box")
         panel.content_box = FakeGridWidget("content_box")
+        panel.run_box = FakeGridWidget("run_box")
         panel.quick_enable_conv_check = FakeGridWidget("quick_enable_conv_check")
         panel.sub_conv = FakeGridWidget("sub_conv")
         panel.quick_conv_checks_by_field = {
             field: FakeGridWidget(field) for field in ALL_CONVERSION_FIELDS
         }
+        panel.quick_flatten_output_check = FakeGridWidget("quick_flatten_output_check")
+        panel.quick_flatten_warn_label = FakeGridWidget("quick_flatten_warn_label")
+        panel.quick_prefix_filenames_check = FakeGridWidget("quick_prefix_filenames_check")
         panel.delta_baseline_status_var = FakeValue("")
-        panel.delta_scope_var = FakeValue("All new / changed")
+        panel.delta_scope_var = FakeValue("all")
+        panel.delta_legacy_scope_var = FakeValue("")
+        panel.delta_legacy_scope_label = FakeGridWidget("delta_legacy_scope_label", mapped=False)
         panel.delta_include_media_var = FakeValue(False)
         panel.cdb_decode_sqlite_var = FakeValue(False)
         panel.cdb_export_nonstory_var = FakeValue(False)
@@ -230,9 +237,10 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
         app.btn_download = FakeGridWidget("btn_download")
         app.btn_metadata_queue = FakeGridWidget("btn_metadata_queue")
         app.btn_clear_metadata_queue = FakeGridWidget("btn_clear_metadata_queue")
-        app.delta_scope_combo = FakeGridWidget("delta_scope_combo")
         app.delta_include_media_check = FakeGridWidget("delta_include_media_check")
         app.delta_scope_var = panel.delta_scope_var
+        app.delta_legacy_scope_var = panel.delta_legacy_scope_var
+        app.delta_legacy_scope_label = panel.delta_legacy_scope_label
         app.delta_include_media_var = panel.delta_include_media_var
         app.preset_desc_var = FakeValue("")
         app.stage_var = FakeValue("")
@@ -424,12 +432,20 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
         self.assertTrue(panel.delta_panel.mapped)
         self.assertFalse(panel.cdb_panel.mapped)
         self.assertFalse(panel.standard_panel.mapped)
+        self.assertTrue(panel.content_box.mapped)
+        self.assertTrue(panel.run_box.mapped)
+        self.assertTrue(panel.quick_enable_conv_check.mapped)
+        for field in ALL_CONVERSION_FIELDS:
+            self.assertTrue(panel.quick_conv_checks_by_field[field].mapped)
+        self.assertFalse(panel.quick_flatten_output_check.mapped)
 
         # 2. CDB
         panel.apply_capability(resolve_preset_capability({"target_family": "cdb"}))
         self.assertFalse(panel.delta_panel.mapped)
         self.assertTrue(panel.cdb_panel.mapped)
         self.assertFalse(panel.standard_panel.mapped)
+        self.assertFalse(panel.content_box.mapped)
+        self.assertFalse(panel.run_box.mapped)
 
         # 3. ASSET_BUNDLE
         panel.apply_capability(resolve_preset_capability({"cdn": "a/"}))
@@ -474,6 +490,8 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
             convert_spine=True,
             convert_audio=True,
             convert_video=True,
+            flatten_extracted_output=True,
+            prefix_extracted_filenames=True,
             asset_content_profile="text_story",
             skip_unindexed_content_bundles=True,
         )
@@ -493,14 +511,19 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
             dict(PRESETS[1]),  # AssetBundle (a/)
         ]
 
-        # DELTA must never leak Unity filters or conversions
+        # DELTA must clear manual filters and flatten/prefix, while honoring Bundle Content & conversions
         app.preset_tree.selection_set("0")
         self.assertEqual(KyoukaAssetExplorerApp._effective_filters(app), ("", "", "", False, "*"))
         self.assertEqual(KyoukaAssetExplorerApp._effective_except_filter(app), "")
         delta_settings = KyoukaAssetExplorerApp._settings_for_current_target(app)
-        self.assertFalse(delta_settings.enable_convert)
-        self.assertEqual(delta_settings.asset_content_profile, "all")
-        self.assertFalse(delta_settings.skip_unindexed_content_bundles)
+        self.assertTrue(delta_settings.enable_convert)
+        self.assertTrue(delta_settings.convert_images)
+        self.assertTrue(delta_settings.convert_audio)
+        self.assertTrue(delta_settings.convert_video)
+        self.assertEqual(delta_settings.asset_content_profile, "text_story")
+        self.assertTrue(delta_settings.skip_unindexed_content_bundles)
+        self.assertFalse(delta_settings.flatten_extracted_output)
+        self.assertFalse(delta_settings.prefix_extracted_filenames)
 
         # CDB must lock filters to canonical Stage A CDB target and disable all conversions
         app.preset_tree.selection_set("1")
@@ -513,7 +536,12 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
         self.assertFalse(cdb_settings.enable_convert)
         self.assertFalse(cdb_settings.convert_images)
         self.assertFalse(cdb_settings.convert_storydata)
+        self.assertFalse(cdb_settings.convert_text)
+        self.assertFalse(cdb_settings.convert_spine)
         self.assertFalse(cdb_settings.convert_audio)
+        self.assertFalse(cdb_settings.convert_video)
+        self.assertFalse(cdb_settings.flatten_extracted_output)
+        self.assertFalse(cdb_settings.prefix_extracted_filenames)
         self.assertEqual(cdb_settings.asset_content_profile, "all")
 
         # SOUND must clear hidden assetbundle_filter & non-audio conversions
@@ -1095,10 +1123,28 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
             root.update_idletasks()
 
             # Cycle preset selections in live preset_tree (Delta -> CDB -> Sound -> Movie -> Custom)
-            for idx in ("0", "1", "7", "10", "13"):
+            custom_idx = str(
+                next(
+                    i
+                    for i, entry in enumerate(app._preset_entries)
+                    if entry.get("manifest_filter") == "__CUSTOM__"
+                )
+            )
+            self.assertFalse(hasattr(panel, "delta_scope_combo"))
+            self.assertFalse(panel.delta_legacy_scope_label.winfo_ismapped())
+            for idx in ("0", "1", "7", "10", custom_idx):
                 app.preset_tree.selection_set(idx)
                 KyoukaAssetExplorerApp._on_preset_selected(app)
                 root.update_idletasks()
+            app.preset_tree.selection_set("0")
+            KyoukaAssetExplorerApp._on_preset_selected(app)
+            root.update()
+            app_panel = app._download_right_panel
+            self.assertFalse(hasattr(app_panel, "delta_scope_combo"))
+            self.assertFalse(app_panel.delta_legacy_scope_label.winfo_ismapped())
+            self.assertTrue(app_panel.content_box.winfo_ismapped())
+            self.assertTrue(app_panel.run_box.winfo_ismapped())
+            self.assertFalse(app_panel.quick_flatten_output_check.winfo_ismapped())
 
             self.assertEqual(app.options_menu.entrycget(0, "label"), "Edit User Aliases (user_aliases.json)...")
             self.assertEqual(app.options_menu.entrycget(1, "label"), "Open Alias Folder...")
@@ -1402,6 +1448,480 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
             reloaded = RuntimeSettings.load(cfg_path)
             self.assertTrue(reloaded.flatten_extracted_output)
             self.assertFalse(reloaded.prefix_extracted_filenames)
+
+    def test_delta_content_filtered_bundles_stay_pending_while_satisfied_targets_resolve(self) -> None:
+        from src.asset_bundle import AssetBundle
+        from src.bundle_content_index import BundleContentIndex, BundleContentSummary
+        from src.dataminer import Dataminer
+        from src.delta_update import ManifestTarget, prepare_delta_plan
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            base_targets = [
+                ManifestTarget(
+                    manifest_name="storydata2_assetmanifest",
+                    kind="asset_bundle",
+                    asset_name="base.unity3d",
+                    cdn_path="a/base.unity3d",
+                    local_path="a/base.unity3d",
+                    content_hash="h-base",
+                    size=10,
+                )
+            ]
+            prepare_delta_plan(
+                output_dir=root,
+                current_truth_version=1000,
+                current_targets=base_targets,
+            )
+
+            story_target = ManifestTarget(
+                manifest_name="storydata2_assetmanifest",
+                kind="asset_bundle",
+                asset_name="storydata_1001.unity3d",
+                cdn_path="a/storydata_1001.unity3d",
+                local_path="a/storydata/assetbundle/storydata_1001.unity3d",
+                content_hash="h-story",
+                size=11,
+            )
+            image_target = ManifestTarget(
+                manifest_name="still2_assetmanifest",
+                kind="asset_bundle",
+                asset_name="still_2002.unity3d",
+                cdn_path="a/still_2002.unity3d",
+                local_path="a/still/assetbundle/still_2002.unity3d",
+                content_hash="h-still",
+                size=12,
+            )
+            plan = prepare_delta_plan(
+                output_dir=root,
+                current_truth_version=1001,
+                current_targets=[*base_targets, story_target, image_target],
+            )
+            selected = plan.select("all")
+            self.assertEqual(len(selected), 2)
+
+            story_bundle = AssetBundle(
+                "a/storydata_1001.unity3d",
+                "h-story",
+                11,
+                base_dir=root,
+                manifest_name="storydata2_assetmanifest",
+            )
+            image_bundle = AssetBundle(
+                "a/still_2002.unity3d",
+                "h-still",
+                12,
+                base_dir=root,
+                manifest_name="still2_assetmanifest",
+            )
+            story_bundle.path.parent.mkdir(parents=True, exist_ok=True)
+            story_bundle.path.write_bytes(b"story-bytes")
+            image_bundle.path.parent.mkdir(parents=True, exist_ok=True)
+            image_bundle.path.write_bytes(b"image-bytes!")
+
+            # Seed local BundleContentIndex so image_bundle is classified as image-only
+            # and story_bundle as story-bearing; image_bundle will be content_filtered_bundles.
+            import hashlib
+            story_sha = hashlib.sha256(b"story-bytes").hexdigest()
+            image_sha = hashlib.sha256(b"image-bytes!").hexdigest()
+            idx = BundleContentIndex(root / ".kyouka_bundle_index.json")
+            idx.store(
+                "h-story",
+                11,
+                "a/storydata_1001.unity3d",
+                "storydata_1001.unity3d",
+                BundleContentSummary(story_assets=1),
+                local_sha256=story_sha,
+            )
+            idx.store(
+                "h-still",
+                12,
+                "a/still_2002.unity3d",
+                "still_2002.unity3d",
+                BundleContentSummary(image_assets=1),
+                local_sha256=image_sha,
+            )
+
+            class FakeManifest:
+                def __init__(self, name: str, items: list[AssetBundle]) -> None:
+                    self.name = name
+                    self._base_dir = root
+                    self._items = items
+
+                def get_files(self, _pat: str = "") -> list[AssetBundle]:
+                    return list(self._items)
+
+            FakeManifest.__name__ = "Manifest"
+            manifests = [
+                FakeManifest("storydata2_assetmanifest", [story_bundle]),
+                FakeManifest("still2_assetmanifest", [image_bundle]),
+            ]
+
+            settings = RuntimeSettings(
+                output_dir=str(root),
+                asset_content_profile="text_story",
+                skip_unindexed_content_bundles=False,
+                enable_convert=False,
+                download_mode="skip",
+            )
+            miner = Dataminer(version=1001, settings=settings)
+
+            app = object.__new__(KyoukaAssetExplorerApp)
+            app.settings = settings
+            app.delta_include_media_var = FakeValue(False)
+            app._get_dataminer = Mock(return_value=miner)
+            app._merge_download_summaries = KyoukaAssetExplorerApp._merge_download_summaries
+            app._on_pipeline_finished = Mock()
+
+            def run_bg(task_fn, *, on_done=None, **_kwargs):
+                cb = SimpleNamespace(on_stage=Mock(), on_log=Mock(), on_progress=Mock())
+                res = task_fn(cb, threading.Event())
+                if on_done:
+                    on_done(res)
+
+            app._run_in_background = run_bg
+
+            def fake_inspect_worker(payload, *_args, **_kwargs):
+                bundle_path = str(payload[0])
+                if "storydata_1001" in bundle_path:
+                    return (BundleContentSummary(story_assets=1), [])
+                return (BundleContentSummary(image_assets=1), [])
+
+            with (
+                patch("src.config.Config.disable_multiprocessing", True),
+                patch.object(Dataminer, "get_manifests", return_value=manifests),
+                patch("src.dataminer._inspect_bundle_content_worker", side_effect=fake_inspect_worker),
+                patch.object(AssetBundle, "download", return_value="skipped"),
+            ):
+                KyoukaAssetExplorerApp._download_delta_selection(app, plan, selected)
+
+            # story_target resolved; image_target (content_filtered) MUST remain queued!
+            refreshed = prepare_delta_plan(
+                output_dir=root,
+                current_truth_version=1001,
+                current_targets=[*base_targets, story_target, image_target],
+            )
+            remaining = refreshed.select("all")
+            self.assertEqual([t.asset_name for t in remaining], ["still_2002.unity3d"])
+
+            # Now test when ALL selected targets are content-filtered -> nothing resolved.
+            with (
+                patch("src.config.Config.disable_multiprocessing", True),
+                patch.object(Dataminer, "get_manifests", return_value=[manifests[1]]),
+                patch("src.dataminer._inspect_bundle_content_worker", side_effect=fake_inspect_worker),
+                patch.object(AssetBundle, "download", return_value="skipped"),
+            ):
+                KyoukaAssetExplorerApp._download_delta_selection(app, refreshed, remaining)
+
+            after_all_filtered = prepare_delta_plan(
+                output_dir=root,
+                current_truth_version=1001,
+                current_targets=[*base_targets, story_target, image_target],
+            )
+            self.assertEqual(
+                [t.asset_name for t in after_all_filtered.select("all")],
+                ["still_2002.unity3d"],
+            )
+
+    def test_legacy_delta_scope_badge_and_execution_compatibility(self) -> None:
+        app, panel = self._make_capability_app()
+        app._preset_entries.append(
+            {
+                "id": "legacy-event-delta",
+                "name": "Legacy Event Delta",
+                "label": "Legacy Event Delta",
+                "cdn": "SAVED",
+                "preset_type": "custom",
+                "preset_kind": "delta",
+                "delta_scope": "event",
+                "delta_include_media": True,
+            }
+        )
+        legacy_idx = str(len(app._preset_entries) - 1)
+        app.preset_tree.insert("", "end", iid=legacy_idx, values=("SAVED", "Legacy Event Delta"))
+
+        # Built-in Delta hides legacy badge and uses scope="all"
+        app.preset_tree.selection_set("0")
+        KyoukaAssetExplorerApp._on_preset_selected(app)
+        self.assertFalse(panel.delta_legacy_scope_label.mapped)
+        self.assertEqual(panel.delta_scope_var.get(), "all")
+
+        # Selecting legacy Delta recipe with delta_scope="event" shows muted badge
+        app.preset_tree.selection_set(legacy_idx)
+        KyoukaAssetExplorerApp._on_preset_selected(app)
+        self.assertTrue(panel.delta_legacy_scope_label.mapped)
+        self.assertEqual(
+            panel.delta_legacy_scope_var.get(),
+            "Legacy saved scope active: Event-linked only",
+        )
+        self.assertTrue(panel.delta_include_media_var.get())
+        self.assertEqual(panel.delta_scope_var.get(), "event")
+
+        # Running Delta Update honors legacy scope="event"
+        app.version_var = FakeValue("10071800")
+        app._run_in_background = Mock()
+        fake_plan = Mock()
+        fake_plan.select.return_value = []
+        fake_plan.added_count = 0
+        fake_plan.changed_count = 0
+        fake_plan.changed_master_records = 0
+        fake_plan.unit_candidate_count = 0
+        fake_plan.event_candidate_count = 0
+        fake_plan.master_snapshot_available = False
+        fake_plan.pending_master_translation_items = []
+        fake_plan.baseline_initialized = False
+        fake_plan.baseline_truth_version = 10071700
+        fake_plan.master_baseline_initialized = False
+        fake_plan.master_snapshot_truncated_tables = ()
+        fake_plan.current_truth_version = 10071800
+
+        with tempfile.TemporaryDirectory() as td:
+            app.settings = RuntimeSettings(output_dir=td)
+            KyoukaAssetExplorerApp._start_delta_update(app)
+            task_fn = app._run_in_background.call_args.args[0]
+            dm = Mock()
+            dm.version = 10071800
+            dm.get_manifests.return_value = []
+            app._get_dataminer = Mock(return_value=dm)
+            with (
+                patch("src.gui.DatabaseUpdater.for_settings", side_effect=RuntimeError("offline")),
+                patch("src.gui.DatabaseUpdater.validate_database_file", return_value=SimpleNamespace(valid=False)),
+                patch("src.gui.RobustDownloader"),
+                patch("src.gui.build_manifest_targets", return_value=[]),
+                patch("src.gui.prepare_delta_plan", return_value=fake_plan),
+            ):
+                task_fn(SimpleNamespace(on_stage=Mock(), on_log=Mock()), threading.Event())
+            fake_plan.select.assert_called_once_with("event", include_media=True)
+
+        # Switching back to built-in Delta clears and hides the legacy badge
+        app.preset_tree.selection_set("0")
+        KyoukaAssetExplorerApp._on_preset_selected(app)
+        self.assertFalse(panel.delta_legacy_scope_label.mapped)
+        self.assertEqual(panel.delta_legacy_scope_var.get(), "")
+
+    def test_settings_codec_auto_detect_matrix_and_non_mutation(self) -> None:
+        try:
+            root = tk.Tk()
+            root.withdraw()
+        except tk.TclError as exc:
+            self.skipTest(f"Real Tk display unavailable in this environment: {exc}")
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            custom_vgm = tmp / "custom_vgm.exe"
+            custom_usm = tmp / "custom_usm.exe"
+            bundled_vgm = tmp / "bundled_vgm.exe"
+            bundled_usm = tmp / "bundled_usm.exe"
+            path_vgm = tmp / "path_vgm.exe"
+            for f in (custom_vgm, custom_usm, bundled_vgm, bundled_usm, path_vgm):
+                f.write_bytes(b"exe")
+
+            try:
+                app = object.__new__(KyoukaAssetExplorerApp)
+                app.root = root
+                app.settings = RuntimeSettings(output_dir=str(tmp))
+                app._explicit_widget_tooltips = {}
+                app._settings_tab_widgets = []
+                app._append_log = Mock()
+                app.notebook = ttk.Notebook(root)
+                app.quick_mode_combo = Mock()
+                app.quick_enable_conv_var = FakeValue(False)
+                app.quick_conv_img = FakeValue(True)
+                app.quick_conv_story = FakeValue(True)
+                app.quick_conv_text = FakeValue(True)
+                app.quick_conv_spine = FakeValue(False)
+                app.quick_conv_audio = FakeValue(False)
+                app.quick_conv_video = FakeValue(False)
+                app._quick_conv_checks = []
+                app.asset_content_profile_var = FakeValue("All supported")
+                app.skip_unindexed_content_var = FakeValue(False)
+                app._update_download_action_summary = Mock()
+
+                KyoukaAssetExplorerApp._build_tab_settings(app)
+
+                # 1. None installed: clean, non-fatal, Not detected
+                with (
+                    patch("src.config.Config.vgmstream_path", tmp / "missing_vgm"),
+                    patch("src.config.Config.usmtoolkit_path", tmp / "missing_usm"),
+                    patch("src.config.shutil.which", return_value=None),
+                    patch("src.gui.messagebox.showinfo") as info,
+                ):
+                    KyoukaAssetExplorerApp._sync_settings_to_widgets(app)
+                    self.assertEqual(app.audio_codec_label.cget("text"), "Audio Codec:")
+                    self.assertEqual(app.video_codec_label.cget("text"), "Video Codec:")
+                    self.assertEqual(app.audio_codec_hint_var.get(), "Not detected")
+                    self.assertEqual(app.video_codec_hint_var.get(), "Not detected")
+                    KyoukaAssetExplorerApp._auto_detect_codecs(app)
+                    info.assert_called_once()
+                    self.assertEqual(app.set_vgm_path.get(), "")
+                    self.assertEqual(app.set_usm_path.get(), "")
+
+                # 2. Bundled defaults resolved on open: updates labels/hints WITHOUT mutating settings
+                with (
+                    patch("src.config.Config.vgmstream_path", bundled_vgm),
+                    patch("src.config.Config.usmtoolkit_path", bundled_usm),
+                    patch("src.config.shutil.which", return_value=None),
+                ):
+                    KyoukaAssetExplorerApp._sync_settings_to_widgets(app)
+                    self.assertEqual(app.settings.vgmstream_path, "")
+                    self.assertEqual(app.settings.usmtoolkit_path, "")
+                    self.assertEqual(app.set_vgm_path.get(), "")
+                    self.assertEqual(app.set_usm_path.get(), "")
+                    self.assertEqual(
+                        app.audio_codec_label.cget("text"),
+                        "Audio Codec (vgmstream-cli):",
+                    )
+                    self.assertEqual(
+                        app.video_codec_label.cget("text"),
+                        "Video Codec (UsmToolkit):",
+                    )
+                    self.assertIn("Auto-detected:", app.audio_codec_hint_var.get())
+                    self.assertIn("Auto-detected:", app.video_codec_hint_var.get())
+
+                # 3. PATH-only detection via Auto-Detect populates blank fields
+                with (
+                    patch("src.config.Config.vgmstream_path", tmp / "missing_vgm"),
+                    patch("src.config.Config.usmtoolkit_path", tmp / "missing_usm"),
+                    patch(
+                        "src.config.shutil.which",
+                        side_effect=lambda exe: str(path_vgm) if "vgm" in exe else None,
+                    ),
+                    patch("src.gui.messagebox.showinfo"),
+                ):
+                    KyoukaAssetExplorerApp._auto_detect_codecs(app)
+                    self.assertEqual(Path(app.set_vgm_path.get()).resolve(), path_vgm.resolve())
+                    self.assertEqual(app.set_usm_path.get(), "")
+                    self.assertEqual(app.settings.vgmstream_path, "")
+
+                # 4. Explicit valid manual override is NEVER overwritten by Auto-Detect
+                app.settings = RuntimeSettings(
+                    output_dir=str(tmp),
+                    vgmstream_path=str(custom_vgm),
+                    usmtoolkit_path="",
+                )
+                with (
+                    patch("src.config.Config.vgmstream_path", bundled_vgm),
+                    patch("src.config.Config.usmtoolkit_path", bundled_usm),
+                    patch("src.config.shutil.which", return_value=None),
+                    patch("src.gui.messagebox.showinfo"),
+                ):
+                    KyoukaAssetExplorerApp._sync_settings_to_widgets(app)
+                    self.assertIn("Custom override:", app.audio_codec_hint_var.get())
+                    KyoukaAssetExplorerApp._auto_detect_codecs(app)
+                    self.assertEqual(app.set_vgm_path.get(), str(custom_vgm))
+                    self.assertEqual(Path(app.set_usm_path.get()).resolve(), bundled_usm.resolve())
+            finally:
+                root.destroy()
+
+    def test_settings_explicit_tooltips_cover_every_control_and_survive_renames(self) -> None:
+        try:
+            root = tk.Tk()
+            root.withdraw()
+        except tk.TclError as exc:
+            self.skipTest(f"Real Tk display unavailable in this environment: {exc}")
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            bundled_vgm = tmp / "vgmstream-cli.exe"
+            bundled_usm = tmp / "UsmToolkit.exe"
+            bundled_vgm.write_bytes(b"exe")
+            bundled_usm.write_bytes(b"exe")
+            try:
+                app = object.__new__(KyoukaAssetExplorerApp)
+                app.root = root
+                app.settings = RuntimeSettings(output_dir=str(tmp))
+                app._explicit_widget_tooltips = {}
+                app._settings_tab_widgets = []
+                app.notebook = ttk.Notebook(root)
+                KyoukaAssetExplorerApp._build_tab_settings(app)
+                KyoukaAssetExplorerApp._install_control_tooltips(app, app.notebook)
+
+                self.assertGreaterEqual(len(app._settings_tab_widgets), 28)
+                for widget in app._settings_tab_widgets:
+                    self.assertIn(widget, app._explicit_widget_tooltips)
+                    tip = KyoukaAssetExplorerApp._tooltip_widget_text(app, widget)
+                    self.assertTrue(tip.strip())
+                    self.assertNotIn("Enter or choose a value", tip)
+                    self.assertTrue(getattr(widget, "_kyouka_tooltip_attached", False))
+
+                # Survives dynamic Audio Codec / Video Codec label rename
+                original_audio_tip = KyoukaAssetExplorerApp._tooltip_widget_text(
+                    app, app.audio_codec_label
+                )
+                original_video_tip = KyoukaAssetExplorerApp._tooltip_widget_text(
+                    app, app.video_codec_label
+                )
+                with (
+                    patch("src.config.Config.vgmstream_path", bundled_vgm),
+                    patch("src.config.Config.usmtoolkit_path", bundled_usm),
+                ):
+                    KyoukaAssetExplorerApp._refresh_codec_status_hints(app)
+                self.assertEqual(
+                    app.audio_codec_label.cget("text"),
+                    "Audio Codec (vgmstream-cli):",
+                )
+                self.assertEqual(
+                    app.video_codec_label.cget("text"),
+                    "Video Codec (UsmToolkit):",
+                )
+                self.assertEqual(
+                    KyoukaAssetExplorerApp._tooltip_widget_text(app, app.audio_codec_label),
+                    original_audio_tip,
+                )
+                self.assertEqual(
+                    KyoukaAssetExplorerApp._tooltip_widget_text(app, app.video_codec_label),
+                    original_video_tip,
+                )
+            finally:
+                root.destroy()
+
+    def test_five_probe3_verified_builtin_presets_contract(self) -> None:
+        from src.asset_bundle import AssetBundle
+        from src.preset_resolver import resolve_preset_targets
+
+        expected_presets = {
+            "UI & System Text (consttext)": ("consttext2_assetmanifest", "consttext_consttext.unity3d"),
+            "NGUI UI Texture Atlases (atlasngui)": ("atlasngui2_assetmanifest", "atlasngui_ui.unity3d"),
+            "Movie Subtitles (storydata_movie_)": ("storydata2_assetmanifest", "storydata_movie_210800901.unity3d"),
+            "Character Icons & Skill Icons (icon)": ("icon2_assetmanifest", "icon_item_1001.unity3d"),
+            "Character Unit Sprites & Models (unit)": ("unit2_assetmanifest", "unit_100101.unity3d"),
+        }
+        by_label = {preset["label"]: preset for preset in PRESETS}
+        self.assertFalse(any("card2_assetmanifest" in str(p) for p in PRESETS))
+
+        for label, (manifest_name, sample_bundle_name) in expected_presets.items():
+            self.assertIn(label, by_label)
+            preset = by_label[label]
+            self.assertEqual(preset["cdn"], "a/")
+            self.assertEqual(
+                resolve_preset_capability(preset).kind,
+                PresetCapabilityKind.ASSET_BUNDLE,
+            )
+            re.compile(preset["manifest_filter"])
+            re.compile(preset["assetbundle_filter"])
+
+            class FakeManifest:
+                def __init__(self, m_name: str, b_name: str) -> None:
+                    self.name = m_name
+                    self._bundle = AssetBundle(
+                        f"a/{b_name}",
+                        "hash",
+                        123,
+                        manifest_name=m_name,
+                    )
+
+                def get_files(self, pattern: str = "") -> list[AssetBundle]:
+                    if not pattern or re.search(pattern, self._bundle.name, re.IGNORECASE):
+                        return [self._bundle]
+                    return []
+
+            FakeManifest.__name__ = "Manifest"
+            resolution = resolve_preset_targets(
+                preset,
+                [FakeManifest(manifest_name, sample_bundle_name)],
+            )
+            self.assertEqual(resolution.total_targets, 1)
+            self.assertEqual(resolution.manifest_names, (manifest_name,))
 
 
 if __name__ == "__main__":
