@@ -2712,7 +2712,6 @@ class Dataminer:
                     )
                 except Exception as exc:
                     summary.asset_inventory_failures += 1
-                    scan_failed_keys.add(_item_key("asset_bundle", item))
                     _emit_log(
                         callbacks,
                         "warn",

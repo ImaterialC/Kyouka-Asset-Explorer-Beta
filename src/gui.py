@@ -646,6 +646,7 @@ class KyoukaAssetExplorerApp:
         self._support_dialog: SupportAuthorDialog | None = None
         self._explicit_widget_tooltips: dict[tk.Misc, str] = {}
         self._settings_tab_widgets: list[tk.Misc] = []
+        self._auto_detected_codec_paths: dict[str, str] = {}
         self._startup_ready = self.settings.version is not None
         self._startup_truth_version: int | None = self.settings.version
         self._startup_status = (
@@ -2581,8 +2582,16 @@ class KyoukaAssetExplorerApp:
         )
         self.btn_auto_detect_codecs.grid(row=4, column=0, sticky="w", pady=(2, 0))
 
-        self.set_vgm_path.trace_add("write", lambda *_: self._refresh_codec_status_hints())
-        self.set_usm_path.trace_add("write", lambda *_: self._refresh_codec_status_hints())
+        if not isinstance(getattr(self, "_auto_detected_codec_paths", None), dict):
+            self._auto_detected_codec_paths = {}
+        self.set_vgm_path.trace_add(
+            "write",
+            lambda *_: self._on_codec_entry_changed("audio", self.set_vgm_path),
+        )
+        self.set_usm_path.trace_add(
+            "write",
+            lambda *_: self._on_codec_entry_changed("video", self.set_usm_path),
+        )
 
         effective_process_limit = min(MAX_CONVERSION_WORKERS, available_cpu_count())
         spin_rows = [
@@ -2894,12 +2903,19 @@ class KyoukaAssetExplorerApp:
         *,
         base_label: str,
         tool_name: str,
+        auto_detected_unsaved_path: str = "",
     ) -> tuple[str, str]:
         """Compute dynamic codec label and muted status hint without mutating settings."""
         raw = str(configured_raw or "").strip()
+        unsaved_raw = str(auto_detected_unsaved_path or "").strip()
         if raw:
             custom_path = Path(raw).expanduser()
             if custom_path.is_file():
+                if unsaved_raw and raw == unsaved_raw:
+                    return (
+                        f"{base_label} ({tool_name}):",
+                        f"Auto-detected (unsaved): {custom_path.resolve()}",
+                    )
                 return (
                     f"{base_label} ({tool_name}):",
                     f"Custom override: {custom_path.resolve()}",
@@ -2917,12 +2933,30 @@ class KyoukaAssetExplorerApp:
             )
         return (f"{base_label}:", "Not detected")
 
+    def _on_codec_entry_changed(self, kind: str, var: tk.StringVar) -> None:
+        auto_map = getattr(self, "_auto_detected_codec_paths", None)
+        if isinstance(auto_map, dict) and kind in auto_map:
+            current = str(var.get() or "").strip()
+            if current != auto_map[kind]:
+                auto_map.pop(kind, None)
+        self._refresh_codec_status_hints()
+
     def _refresh_codec_status_hints(self) -> None:
         """Refresh Audio/Video Codec labels and status hints without modifying saved settings."""
         if not hasattr(self, "set_vgm_path") or not hasattr(self, "set_usm_path"):
             return
         cur_vgm = str(self.set_vgm_path.get() or "").strip()
         cur_usm = str(self.set_usm_path.get() or "").strip()
+        auto_map = getattr(self, "_auto_detected_codec_paths", None)
+        unsaved_vgm = auto_map.get("audio", "") if isinstance(auto_map, dict) else ""
+        unsaved_usm = auto_map.get("video", "") if isinstance(auto_map, dict) else ""
+        if isinstance(auto_map, dict):
+            if unsaved_vgm and cur_vgm != unsaved_vgm:
+                auto_map.pop("audio", None)
+                unsaved_vgm = ""
+            if unsaved_usm and cur_usm != unsaved_usm:
+                auto_map.pop("video", None)
+                unsaved_usm = ""
         probe = replace(self.settings, vgmstream_path=cur_vgm, usmtoolkit_path=cur_usm)
         resolved_vgm = probe.resolve_vgmstream_path()
         resolved_usm = probe.resolve_usmtoolkit_path()
@@ -2932,12 +2966,14 @@ class KyoukaAssetExplorerApp:
             resolved_vgm,
             base_label="Audio Codec",
             tool_name="vgmstream-cli",
+            auto_detected_unsaved_path=unsaved_vgm,
         )
         video_label, video_hint = self._resolve_codec_display(
             cur_usm,
             resolved_usm,
             base_label="Video Codec",
             tool_name="UsmToolkit",
+            auto_detected_unsaved_path=unsaved_usm,
         )
 
         if hasattr(self, "audio_codec_label"):
@@ -2951,6 +2987,8 @@ class KyoukaAssetExplorerApp:
 
     def _auto_detect_codecs(self) -> None:
         """Probe Audio/Video codecs and populate blank fields without overwriting valid overrides."""
+        if not isinstance(getattr(self, "_auto_detected_codec_paths", None), dict):
+            self._auto_detected_codec_paths = {}
         cur_vgm = str(self.set_vgm_path.get() or "").strip() if hasattr(self, "set_vgm_path") else ""
         cur_usm = str(self.set_usm_path.get() or "").strip() if hasattr(self, "set_usm_path") else ""
 
@@ -2961,6 +2999,7 @@ class KyoukaAssetExplorerApp:
         report_lines: list[str] = []
         if not cur_vgm:
             if resolved_vgm is not None:
+                self._auto_detected_codec_paths["audio"] = str(resolved_vgm)
                 self.set_vgm_path.set(str(resolved_vgm))
                 report_lines.append(f"Audio Codec (vgmstream-cli): Auto-detected at {resolved_vgm}")
             else:
@@ -2982,6 +3021,7 @@ class KyoukaAssetExplorerApp:
 
         if not cur_usm:
             if resolved_usm is not None:
+                self._auto_detected_codec_paths["video"] = str(resolved_usm)
                 self.set_usm_path.set(str(resolved_usm))
                 report_lines.append(f"Video Codec (UsmToolkit): Auto-detected at {resolved_usm}")
             else:
@@ -3016,6 +3056,7 @@ class KyoukaAssetExplorerApp:
     # State Sync & Validation Helpers
     # ------------------------------------------------------------------
     def _sync_settings_to_widgets(self) -> None:
+        self._auto_detected_codec_paths = {}
         s = self.settings
         # Settings tab
         self.set_output_dir.set(str(s.resolve_output_dir()))
@@ -5858,6 +5899,7 @@ class KyoukaAssetExplorerApp:
             return
 
         self.settings = updated
+        self._auto_detected_codec_paths = {}
         Config.image_format = updated.image_format
         self.version_var.set(str(updated.version) if updated.version is not None else "auto")
 

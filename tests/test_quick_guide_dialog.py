@@ -4,13 +4,23 @@ from __future__ import annotations
 import re
 import tkinter as tk
 import unittest
+from collections import Counter
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from src.cli import PRESETS
 from src.gui import DELTA_PRESET, QUICK_GUIDE_SECTIONS, KyoukaAssetExplorerApp
 
-EXPECTED_SECTION_HEADINGS = tuple(heading for heading, _body in QUICK_GUIDE_SECTIONS)
+EXPECTED_SECTION_HEADINGS = (
+    "Quick Start — Preset-First Workflow (Download Tab)",
+    "What's New — Delta Update",
+    "Story Scripts, Events, CGs & Backgrounds",
+    "UI Text, NGUI Atlases & Movie Subtitles",
+    "Character Units, Icons, Spine & Guildhouse",
+    "Voices, Music, Sound Effects & Videos",
+    "Master Data (CDB) & Master DB Explorer",
+    "Other Tools, Settings & Help",
+)
 
 
 class _FakeWidget:
@@ -247,6 +257,9 @@ class QuickGuideDialogRegressionTests(unittest.TestCase):
         self.assertTrue(referenced)
         expected_labels = {DELTA_PRESET["label"], *(preset["label"] for preset in PRESETS)}
         self.assertEqual(set(referenced), expected_labels)
+        expected_counts = {label: 1 for label in expected_labels}
+        expected_counts["Movie Subtitles (storydata_movie_)"] = 2
+        self.assertEqual(Counter(referenced), Counter(expected_counts))
 
     def test_show_help_constructs_real_tk_dialog_when_display_available(self) -> None:
         try:

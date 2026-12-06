@@ -10,6 +10,7 @@ import threading
 import tkinter as tk
 from tkinter import ttk
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -1778,7 +1779,7 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
                     self.assertIn("Auto-detected:", app.audio_codec_hint_var.get())
                     self.assertIn("Auto-detected:", app.video_codec_hint_var.get())
 
-                # 3. PATH-only detection via Auto-Detect populates blank fields
+                # 3. PATH-only detection via Auto-Detect populates blank fields as Auto-detected (unsaved)
                 with (
                     patch("src.config.Config.vgmstream_path", tmp / "missing_vgm"),
                     patch("src.config.Config.usmtoolkit_path", tmp / "missing_usm"),
@@ -1792,6 +1793,13 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
                     self.assertEqual(Path(app.set_vgm_path.get()).resolve(), path_vgm.resolve())
                     self.assertEqual(app.set_usm_path.get(), "")
                     self.assertEqual(app.settings.vgmstream_path, "")
+                    self.assertIn("Auto-detected (unsaved):", app.audio_codec_hint_var.get())
+                    self.assertNotIn("Custom override:", app.audio_codec_hint_var.get())
+
+                    # Editing manually afterward switches back to Custom override
+                    app.set_vgm_path.set(str(custom_vgm))
+                    self.assertIn("Custom override:", app.audio_codec_hint_var.get())
+                    self.assertNotIn("Auto-detected (unsaved):", app.audio_codec_hint_var.get())
 
                 # 4. Explicit valid manual override is NEVER overwritten by Auto-Detect
                 app.settings = RuntimeSettings(
@@ -1809,7 +1817,16 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
                     self.assertIn("Custom override:", app.audio_codec_hint_var.get())
                     KyoukaAssetExplorerApp._auto_detect_codecs(app)
                     self.assertEqual(app.set_vgm_path.get(), str(custom_vgm))
+                    self.assertIn("Custom override:", app.audio_codec_hint_var.get())
                     self.assertEqual(Path(app.set_usm_path.get()).resolve(), bundled_usm.resolve())
+                    self.assertIn("Auto-detected (unsaved):", app.video_codec_hint_var.get())
+                    self.assertNotIn("Custom override:", app.video_codec_hint_var.get())
+
+                    # Simulating save clears unsaved auto-detect provenance -> Custom override
+                    app.settings = replace(app.settings, usmtoolkit_path=str(bundled_usm))
+                    KyoukaAssetExplorerApp._sync_settings_to_widgets(app)
+                    self.assertIn("Custom override:", app.video_codec_hint_var.get())
+                    self.assertNotIn("Auto-detected (unsaved):", app.video_codec_hint_var.get())
             finally:
                 root.destroy()
 
