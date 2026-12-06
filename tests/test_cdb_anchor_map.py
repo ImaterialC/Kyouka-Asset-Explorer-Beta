@@ -760,6 +760,133 @@ class CdbAnchorMapTests(unittest.TestCase):
 
         self.assertEqual(_sha256_file(sample_path), before_sha256)
 
+    def test_composite_pk_entry_id_record_key_uniqueness_and_deterministic_ordering(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            db_path = tmp_path / "composite.sqlite"
+
+            # Build room_unit_comments with 4-col composite PK where multiple rows share the same `id` (51)!
+            rows = [
+                # (id, unit_id, trigger, voice_id, time, description)
+                (51, 100401, 2, 4, 5, "guildhouse delta"),
+                (51, 100201, 1, 2, 3, "guildhouse alpha"),
+                (51, 100201, 1, 2, 9, "guildhouse beta"),
+                (101, 100301, 1, 3, 4, "guildhouse gamma"),
+            ]
+            spec = cam.TableAnchorSpec(
+                logical_name="room_unit_comments",
+                category="guildhouse",
+                min_cols=9,
+                min_int_cols=8,
+                min_text_cols=1,
+                pk_arity=4,
+                key_column="id",
+                primary_anchor_key="unit_id",
+                primary_anchor_text="description",
+                unit_id_column="unit_id",
+                export_fields=("description",),
+                column_anchors={
+                    ("unit_id", "description"): (
+                        cam.AnchorDigestPair(100201, cam.anchor_digest(100201, "guildhouse alpha")),
+                        cam.AnchorDigestPair(100301, cam.anchor_digest(100301, "guildhouse gamma")),
+                        cam.AnchorDigestPair(100401, cam.anchor_digest(100401, "guildhouse delta")),
+                    ),
+                    ("id", "description"): (
+                        cam.AnchorDigestPair(51, cam.anchor_digest(51, "guildhouse alpha")),
+                        cam.AnchorDigestPair(101, cam.anchor_digest(101, "guildhouse gamma")),
+                    ),
+                },
+            )
+            conn = sqlite3.connect(db_path)
+            try:
+                for salt in ("s1", "s2"):
+                    tname = "v1_" + _obfuscate_name(salt, "room_unit_comments")
+                    col_names = [
+                        ("id", "INTEGER"), ("unit_id", "INTEGER"), ("trigger", "INTEGER"),
+                        ("voice_id", "INTEGER"), ("time", "INTEGER"), ("description", "TEXT"),
+                        ("p1", "INTEGER"), ("p2", "INTEGER"), ("p3", "INTEGER"),
+                    ]
+                    if salt == "s2":
+                        col_names = list(reversed(col_names))
+                    mapped = [(_obfuscate_name(salt, c), t, c) for c, t in col_names]
+                    col_sql = ", ".join(f'"{h}" {t} NOT NULL' for h, t, _ in mapped)
+                    pk_sql = ", ".join(
+                        f'"{_obfuscate_name(salt, p)}"'
+                        for p in ("unit_id", "trigger", "voice_id", "time")
+                    )
+                    conn.execute(f'CREATE TABLE "{tname}" ({col_sql}, PRIMARY KEY({pk_sql}))')
+                    for r in rows:
+                        d = {"id": r[0], "unit_id": r[1], "trigger": r[2], "voice_id": r[3], "time": r[4], "description": r[5], "p1": 0, "p2": 0, "p3": 0}
+                        cols_ins = ", ".join(f'"{_obfuscate_name(salt, c)}"' for _, _, c in mapped)
+                        ph = ", ".join("?" for _ in mapped)
+                        conn.execute(
+                            f'INSERT INTO "{tname}" ({cols_ins}) VALUES ({ph})',
+                            [d[c] for _, _, c in mapped],
+                        )
+                conn.commit()
+            finally:
+                conn.close()
+
+            out1 = tmp_path / "run1"
+            out2 = tmp_path / "run2"
+            rep1 = cam.export_cdb_nonstory_texts(
+                db_path, out1, categories=["guildhouse"], export_format="json", anchor_specs=(spec,)
+            )
+            rep2 = cam.export_cdb_nonstory_texts(
+                db_path, out2, categories=["guildhouse"], export_format="json", anchor_specs=(spec,)
+            )
+            self.assertEqual(rep1["outcome"], "complete")
+            self.assertEqual(rep2["outcome"], "complete")
+
+            j1 = json.loads((out1 / "guildhouse.json").read_text(encoding="utf-8"))
+            j2 = json.loads((out2 / "guildhouse.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(j1), 4)
+            self.assertEqual(j1, j2)
+            entry_ids = [item["entry_id"] for item in j1]
+            record_keys = [item["record_key"] for item in j1]
+            self.assertEqual(len(set(entry_ids)), 4)
+            self.assertEqual(len(set(record_keys)), 4)
+            # Ordered strictly by (unit_id, trigger, voice_id, time) ASC
+            self.assertEqual(
+                [item["source_text"] for item in j1],
+                ["guildhouse alpha", "guildhouse beta", "guildhouse gamma", "guildhouse delta"],
+            )
+            self.assertEqual(entry_ids[0], "room_unit_comments:100201|1|2|3:description")
+            self.assertEqual(entry_ids[1], "room_unit_comments:100201|1|2|9:description")
+
+    def test_resolve_default_cdb_export_dir_uses_timestamped_run_subfolder_when_occupied(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            default_dir = Path(td) / "cdb_nonstory_export"
+            # Empty / non-existent -> returns default_dir itself
+            self.assertEqual(
+                cam.resolve_default_cdb_export_dir(default_dir, categories=["homescreen"], export_format="csv", overwrite=False),
+                default_dir,
+            )
+
+            # Leftover provenance JSON triggers clean run_YYYYMMDD_HHMMSS subfolder
+            default_dir.mkdir(parents=True)
+            (default_dir / cam.PROVENANCE_FILENAME).write_text("{}", encoding="utf-8")
+            sub1 = cam.resolve_default_cdb_export_dir(
+                default_dir, categories=["homescreen"], export_format="csv", overwrite=False
+            )
+            self.assertEqual(sub1.parent, default_dir)
+            self.assertTrue(sub1.name.startswith("run_"))
+
+            # Same-second collision creates suffix counter subfolder
+            sub1.mkdir(parents=True)
+            sub2 = cam.resolve_default_cdb_export_dir(
+                default_dir, categories=["homescreen"], export_format="csv", overwrite=False
+            )
+            self.assertEqual(sub2.parent, default_dir)
+            self.assertNotEqual(sub1, sub2)
+            self.assertTrue(sub2.name.startswith("run_"))
+
+            # overwrite=True keeps default_dir directly
+            self.assertEqual(
+                cam.resolve_default_cdb_export_dir(default_dir, categories=["homescreen"], export_format="csv", overwrite=True),
+                default_dir,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

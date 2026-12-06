@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 
-INDEX_FORMAT_VERSION = 3
+INDEX_FORMAT_VERSION = 4
 
 
 _CONTENT_INDEX_LOCK = threading.RLock()
@@ -124,7 +124,7 @@ class BundleContentProfile(str, Enum):
             cls.STORY_ONLY.value: "Storydata only",
             cls.TEXT_ONLY.value: "TextAssets only (no Story / Spine)",
             cls.IMAGES_ONLY.value: "Images only",
-            cls.SPINE_ONLY.value: "Spine .cysp only",
+            cls.SPINE_ONLY.value: "Spine (.cysp/.skel)",
         }.get(value, value)
 
 
@@ -133,10 +133,12 @@ def classify_text_asset_name(
     bundle_name: str | None = None,
 ) -> str:
     """Classify a TextAsset from its internal name, with a story-bundle fallback."""
-    value = str(name or "").casefold()
-    bundle = str(bundle_name or "").casefold()
-    if ".cysp" in value:
+    value = str(name or "").strip().casefold()
+    bundle = str(bundle_name or "").strip().casefold()
+    if value.endswith((".cysp", ".skel", ".skel.bytes")):
         return BundleContentProfile.SPINE_ONLY.value
+    if value.endswith((".atlas", ".atlas.txt")):
+        return BundleContentProfile.TEXT_ONLY.value
     if "storydata" in value or "storydata" in bundle:
         return BundleContentProfile.STORY_ONLY.value
     return BundleContentProfile.TEXT_ONLY.value

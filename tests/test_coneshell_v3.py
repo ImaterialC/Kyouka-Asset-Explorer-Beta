@@ -512,6 +512,63 @@ class ConeshellV3ReaderTests(unittest.TestCase):
             self.assertEqual(report["outcome"], "complete")
             self.assertEqual(output.read_bytes(), database)
 
+    def test_existing_identical_sqlite_is_reused_and_different_sqlite_refused_without_overwrite(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            database = make_sqlite_bytes(tmp_path)
+            source = tmp_path / "input.cdb"
+            cert = tmp_path / "cert.bin"
+            output = tmp_path / "output.sqlite"
+            source.write_bytes(make_v3_cdb(database, self.private_key))
+            cert.write_bytes(self.certificate)
+            raw_bytes = source.read_bytes()
+
+            first = cv.inspect_cdb_v3(
+                source,
+                output,
+                certificate_path=cert,
+                overwrite=False,
+                expected_size=len(raw_bytes),
+                expected_md5=hashlib.md5(raw_bytes).hexdigest(),
+                expected_sha256=hashlib.sha256(raw_bytes).hexdigest(),
+            )
+            self.assertEqual(first["outcome"], "complete")
+            self.assertTrue(first["output"]["promoted"])
+            self.assertFalse(first["output"]["reused_identical"])
+
+            # Rerun with overwrite=False and identical decoded bytes -> reused cleanly
+            reused = cv.inspect_cdb_v3(
+                source,
+                output,
+                certificate_path=cert,
+                overwrite=False,
+                expected_size=len(raw_bytes),
+                expected_md5=hashlib.md5(raw_bytes).hexdigest(),
+                expected_sha256=hashlib.sha256(raw_bytes).hexdigest(),
+            )
+            self.assertEqual(reused["outcome"], "complete")
+            self.assertFalse(reused["output"]["promoted"])
+            self.assertTrue(reused["output"]["reused_identical"])
+            self.assertEqual(reused["stages"]["atomic_output_write"]["status"], "reused_identical")
+            self.assertEqual(output.read_bytes(), database)
+
+            # Differing existing SQLite content with overwrite=False -> clean failure without clobbering
+            different_bytes = b"SQLite format 3\x00" + b"X" * (len(database) - 16)
+            output.write_bytes(different_bytes)
+            refused = cv.inspect_cdb_v3(
+                source,
+                output,
+                certificate_path=cert,
+                overwrite=False,
+                expected_size=len(raw_bytes),
+                expected_md5=hashlib.md5(raw_bytes).hexdigest(),
+                expected_sha256=hashlib.sha256(raw_bytes).hexdigest(),
+            )
+            self.assertEqual(refused["outcome"], "failed")
+            self.assertEqual(refused["first_failed_stage"], "atomic_output_write")
+            self.assertIn(str(output), refused["message"])
+            self.assertEqual(output.read_bytes(), different_bytes)
+
     def test_sqlite_inventory_includes_internal_and_named_tables(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             tmp_path = Path(td)

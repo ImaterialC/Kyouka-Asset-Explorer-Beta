@@ -9,6 +9,10 @@ from typing import Any, Callable
 from ..abc import AbstractManifestFile
 from ..config import AssetType, Config, RuntimeSettings
 from ..downloader import RobustDownloader
+from ..derivative_layout import (
+    resolve_and_claim_derivative_path,
+    sanitize_bundle_stem,
+)
 from ..protocols import Extractable
 from ..path_safety import resolve_output_path
 from ..process_control import ExternalProcessCancelledError, run_external_process
@@ -42,10 +46,19 @@ class MovieFile(AbstractManifestFile, Extractable):
         return self._raw_path.as_posix()
 
     @classmethod
-    def from_local(cls, file_path: Path | str) -> "MovieFile":
+    def from_local(
+        cls, file_path: Path | str, *, base_dir: Path | None = None
+    ) -> "MovieFile":
         p = Path(file_path)
         size = p.stat().st_size if p.exists() else 0
-        return cls(p.name, "", size, local_path=p)
+        resolved_base = base_dir if base_dir is not None else p.parent
+        raw_rel: Path | str = p.name
+        if base_dir is not None:
+            try:
+                raw_rel = p.resolve().relative_to(Path(base_dir).resolve()).as_posix()
+            except Exception:
+                raw_rel = p.name
+        return cls(p.name, "", size, base_dir=resolved_base, local_path=p, raw_path=raw_rel)
 
     @property
     def path(self) -> Path:
@@ -68,13 +81,36 @@ class MovieFile(AbstractManifestFile, Extractable):
         if not self.path.exists():
             raise FileNotFoundError(f"Video file not found: {self.path}")
 
-        extract_dir = (
+        flatten = bool(getattr(settings, "flatten_extracted_output", False)) if settings is not None else False
+        prefix = bool(getattr(settings, "prefix_extracted_filenames", False)) if settings is not None else False
+        canonical_dir = (
             self.path.parent.parent
             if self.path.parent.name.lower() == "usm"
             else self.path.parent
         )
+        extract_dir = self._base_dir if flatten else canonical_dir
         extract_dir.mkdir(parents=True, exist_ok=True)
-        extract_path = extract_dir / (self.path.stem + ".mp4")
+        out_name = (
+            f"{sanitize_bundle_stem(self.path.stem)}__{self.path.stem}.mp4"
+            if prefix
+            else (self.path.stem + ".mp4")
+        )
+        if flatten or prefix:
+            try:
+                rel_extract_dir = extract_dir.resolve().relative_to(self._base_dir.resolve())
+                layout_root = self._base_dir
+            except Exception:
+                rel_extract_dir = Path(".")
+                layout_root = extract_dir
+            extract_path = resolve_and_claim_derivative_path(
+                layout_root,
+                rel_extract_dir,
+                out_name,
+                source_identity=f"movie|{self.raw_path}",
+                use_layout_registry=True,
+            )
+        else:
+            extract_path = extract_dir / out_name
 
         should_overwrite = (
             overwrite
@@ -133,7 +169,7 @@ class MovieFile(AbstractManifestFile, Extractable):
                     f"UsmToolkit failed (code {proc.returncode}) for {self.name}: {err}"
                 )
 
-            staged_output = staging_dir / extract_path.name
+            staged_output = staging_dir / f"{self.path.stem}.mp4"
             if not staged_output.is_file() or staged_output.stat().st_size <= 0:
                 if should_overwrite and previous_output_signature is not None:
                     raise RuntimeError(

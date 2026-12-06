@@ -16,6 +16,7 @@ class GuiLocalizationContractTests(unittest.TestCase):
             "Read Timeout (seconds):",
             "Maximum Auto-Retries:",
             "Converter Timeout (seconds):",
+            "=== SUMMARY (",
         )
         for label in expected_labels:
             with self.subTest(label=label):
@@ -31,6 +32,7 @@ class GuiLocalizationContractTests(unittest.TestCase):
             "butuh vgmstream",
             "butuh UsmToolkit",
             "ID / Kata Tambahan",
+            "RINGKASAN",
         )
         for label in legacy_labels:
             with self.subTest(label=label):

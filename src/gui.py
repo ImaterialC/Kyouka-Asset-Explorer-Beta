@@ -29,7 +29,11 @@ from typing import Any, Callable, Mapping
 from . import __version__, version_finder
 from assets import KyoukaSplashScreen, SupportAuthorDialog, apply_window_icon
 from .alias_catalog import AliasCatalog, ensure_user_aliases_template
-from .cdb_anchor_map import export_cdb_nonstory_texts, format_cdb_export_summary
+from .cdb_anchor_map import (
+    export_cdb_nonstory_texts,
+    format_cdb_export_summary,
+    resolve_default_cdb_export_dir,
+)
 from .cli import PRESETS, _format_bytes
 from .bundle_content_index import BundleContentProfile
 from .coneshell_v3 import CdbError, inspect_cdb_v3
@@ -1827,6 +1831,7 @@ class KyoukaAssetExplorerApp:
             on_run_delta=self._start_delta_update,
             on_run_cdb_local=self._start_cdb_local_action,
             bind_tooltip=lambda widget, provider: HoverTooltip(widget, provider, delay_ms=90),
+            on_flatten_toggled=self._on_flatten_toggled,
         )
         self._download_right_panel: DownloadRightPanelWidgets = panel
 
@@ -1880,6 +1885,8 @@ class KyoukaAssetExplorerApp:
         self.quick_conv_audio = panel.quick_conv_audio
         self.quick_conv_video = panel.quick_conv_video
         self._quick_conv_checks = panel.quick_conv_checks
+        self.quick_flatten_output_var = panel.quick_flatten_output_var
+        self.quick_prefix_filenames_var = panel.quick_prefix_filenames_var
 
         self.manifest_filter_var.trace_add(
             "write", lambda *_: self._update_filter_scope_hint()
@@ -2509,7 +2516,7 @@ class KyoukaAssetExplorerApp:
             ("Convert Unity Images (.unity3d -> png/webp)", self.set_conv_img),
             ("Convert Storydata Dialog (.unity3d -> .json)", self.set_conv_story),
             ("Extract TextAssets (.txt)", self.set_conv_text),
-            ("Extract Spine .cysp", self.set_conv_spine),
+            ("Extract Spine (.cysp/.skel)", self.set_conv_spine),
             ("Convert Audio (.awb -> .wav, requires vgmstream)", self.set_conv_audio),
             ("Convert Video (.usm -> .mp4, requires UsmToolkit)", self.set_conv_video),
         ]
@@ -2581,7 +2588,12 @@ class KyoukaAssetExplorerApp:
         self.quick_conv_spine.set(s.convert_spine)
         self.quick_conv_audio.set(s.convert_audio)
         self.quick_conv_video.set(s.convert_video)
+        if hasattr(self, "quick_flatten_output_var"):
+            self.quick_flatten_output_var.set(bool(getattr(s, "flatten_extracted_output", False)))
+        if hasattr(self, "quick_prefix_filenames_var"):
+            self.quick_prefix_filenames_var.set(bool(getattr(s, "prefix_extracted_filenames", False)))
         self._update_quick_conv_state()
+        self._refresh_cdb_default_path_hints()
         self._update_download_action_summary()
 
     def _update_quick_conv_state(self) -> None:
@@ -2649,6 +2661,17 @@ class KyoukaAssetExplorerApp:
         self.set_mode.set(selected)
         self.settings.save()
 
+    def _on_flatten_toggled(self) -> None:
+        if (
+            hasattr(self, "quick_flatten_output_var")
+            and hasattr(self, "quick_prefix_filenames_var")
+            and self.quick_flatten_output_var.get()
+            and not getattr(self.settings, "flatten_extracted_output", False)
+        ):
+            # Auto-suggest/check Prefix when user turns Flatten on, while still allowing manual uncheck.
+            self.quick_prefix_filenames_var.set(True)
+        self._push_quick_settings()
+
     def _on_quick_conv_toggled(self) -> None:
         self._update_quick_conv_state()
         self._push_quick_settings()
@@ -2661,6 +2684,10 @@ class KyoukaAssetExplorerApp:
         self.settings.convert_spine = self.quick_conv_spine.get()
         self.settings.convert_audio = self.quick_conv_audio.get()
         self.settings.convert_video = self.quick_conv_video.get()
+        if hasattr(self, "quick_flatten_output_var"):
+            self.settings.flatten_extracted_output = bool(self.quick_flatten_output_var.get())
+        if hasattr(self, "quick_prefix_filenames_var"):
+            self.settings.prefix_extracted_filenames = bool(self.quick_prefix_filenames_var.get())
         self.set_enable_conv.set(self.settings.enable_convert)
         self.set_conv_img.set(self.settings.convert_images)
         self.set_conv_story.set(self.settings.convert_storydata)
@@ -5650,6 +5677,17 @@ class KyoukaAssetExplorerApp:
             except (tk.TclError, AttributeError):
                 continue
 
+    def _refresh_cdb_default_path_hints(self) -> None:
+        panel = getattr(self, "_download_right_panel", None)
+        if panel is None or not hasattr(panel, "update_cdb_default_path_hints"):
+            return
+        if not hasattr(self, "settings"):
+            return
+        try:
+            panel.update_cdb_default_path_hints(self.settings.resolve_output_dir())
+        except OSError:
+            pass
+
     def _sync_download_capability_ui(
         self, profile: CapabilityProfile | None = None
     ) -> None:
@@ -5664,6 +5702,8 @@ class KyoukaAssetExplorerApp:
                     )
                 except OSError:
                     pass
+            elif active.panel_mode == "cdb":
+                self._refresh_cdb_default_path_hints()
             panel.apply_capability(active)
             self._move_focus_from_unmapped_widget(active)
             self._schedule_download_panel_refresh()
@@ -5679,6 +5719,13 @@ class KyoukaAssetExplorerApp:
         if hasattr(self, "btn_download"):
             try:
                 if active.panel_mode != "delta":
+                    self.btn_download.configure(
+                        text=(
+                            "Download / Update Raw CDB"
+                            if active.panel_mode == "cdb"
+                            else "Start Download"
+                        )
+                    )
                     self.btn_download.grid()
                 else:
                     self.btn_download.grid_remove()
@@ -5776,12 +5823,12 @@ class KyoukaAssetExplorerApp:
                 self._apply_cdb_panel_fields(preset)
                 self.preset_desc_var.set(
                     f"SAVED CDB RECIPE · {preset['name']} · Stage A raw targets remain locked. "
-                    "Use Preview Targets / Start Download for Stage A, or Inspect / Export Local 0003.cdb."
+                    "Use Preview Targets / Download / Update Raw CDB for Stage A, or Decode / Export 0003.cdb Now."
                 )
             else:
                 self.preset_desc_var.set(
                     "MASTER DATA (CDB) · Stage A raw targets are locked to masterdata_master_*.cdb(.sig). "
-                    "Use Preview Targets / Start Download for Stage A, or Inspect / Export Local 0003.cdb."
+                    "Use Preview Targets / Download / Update Raw CDB for Stage A, or Decode / Export 0003.cdb Now."
                 )
             self.delta_scope_combo.configure(state="disabled")
             self.delta_include_media_check.configure(state="disabled")
@@ -5986,6 +6033,10 @@ class KyoukaAssetExplorerApp:
             self.quick_conv_spine.set(bool(preset.get("convert_spine", False)))
             self.quick_conv_audio.set(bool(preset.get("convert_audio", False)))
             self.quick_conv_video.set(bool(preset.get("convert_video", False)))
+            if hasattr(self, "quick_flatten_output_var"):
+                self.quick_flatten_output_var.set(bool(preset.get("flatten_extracted_output", False)))
+            if hasattr(self, "quick_prefix_filenames_var"):
+                self.quick_prefix_filenames_var.set(bool(preset.get("prefix_extracted_filenames", False)))
             self._exact_target_requires_all_content = False
         finally:
             self._applying_preset = False
@@ -6093,6 +6144,16 @@ class KyoukaAssetExplorerApp:
                 "convert_spine": bool(self.quick_conv_spine.get()),
                 "convert_audio": bool(self.quick_conv_audio.get()),
                 "convert_video": bool(self.quick_conv_video.get()),
+                "flatten_extracted_output": (
+                    bool(self.quick_flatten_output_var.get())
+                    if hasattr(self, "quick_flatten_output_var")
+                    else False
+                ),
+                "prefix_extracted_filenames": (
+                    bool(self.quick_prefix_filenames_var.get())
+                    if hasattr(self, "quick_prefix_filenames_var")
+                    else False
+                ),
                 "preset_kind": preset_kind,
                 "delta_scope": {
                     "All new / changed": "all",
@@ -6749,6 +6810,8 @@ class KyoukaAssetExplorerApp:
             convert_spine=False,
             convert_audio=False,
             convert_video=False,
+            flatten_extracted_output=False,
+            prefix_extracted_filenames=False,
         )
         refresh_targets = [
             item for item in selected if item.reason in {"added", "changed"}
@@ -7551,6 +7614,107 @@ class KyoukaAssetExplorerApp:
                     return match
         return None
 
+    def _build_cdb_post_summary(
+        self,
+        report: Mapping[str, Any],
+        *,
+        opts: Mapping[str, Any],
+        source_cdb: Path,
+        resolved_sqlite: Path | None,
+        resolved_export_dir: Path | None,
+    ) -> dict[str, Any]:
+        counts = report.get("exported_row_counts") or {}
+        by_category = dict(counts.get("by_category") or {})
+        total_exported = int(counts.get("total_exported_entries", 0) or 0)
+        cdb_dec = report.get("cdb_decryption") or {}
+        out_info = report.get("output") or {}
+        export_nonstory = bool(opts.get("export_nonstory", False))
+        decode_sqlite = bool(opts.get("decode_sqlite", False))
+        if export_nonstory:
+            sqlite_path = cdb_dec.get("output_sqlite_path") or (
+                str(resolved_sqlite) if decode_sqlite and resolved_sqlite is not None else None
+            )
+            reused_identical = bool(cdb_dec.get("output_sqlite_reused_identical", False))
+        else:
+            sqlite_path = out_info.get("path") or (
+                str(resolved_sqlite) if decode_sqlite and resolved_sqlite is not None else None
+            )
+            reused_identical = bool(out_info.get("reused_identical", False))
+        return {
+            "outcome": str(report.get("outcome", "failed")),
+            "first_failed_stage": report.get("first_failed_stage"),
+            "message": str(report.get("message", "")),
+            "decode_sqlite": decode_sqlite,
+            "export_nonstory": export_nonstory,
+            "export_format": str(opts.get("export_format", "csv")) if export_nonstory else None,
+            "by_category": by_category,
+            "total_exported_entries": total_exported,
+            "sqlite_path": str(sqlite_path) if sqlite_path else None,
+            "export_dir": (
+                str(report.get("export_dir"))
+                if report.get("export_dir")
+                else (str(resolved_export_dir) if resolved_export_dir is not None else None)
+            ),
+            "provenance_path": str(report["provenance_path"]) if report.get("provenance_path") else None,
+            "reused_identical": reused_identical,
+            "source_cdb_path": str(source_cdb),
+        }
+
+    def _format_cdb_completion_detail(self, cdb_info: Mapping[str, Any]) -> str:
+        outcome = str(cdb_info.get("outcome", "unknown"))
+        lines = [f"Outcome: {outcome}"]
+        if cdb_info.get("first_failed_stage"):
+            lines.append(f"Failed stage: {cdb_info['first_failed_stage']}")
+        if cdb_info.get("sqlite_path"):
+            reused_note = " (reused identical SHA-256)" if cdb_info.get("reused_identical") else ""
+            lines.append(f"SQLite path: {cdb_info['sqlite_path']}{reused_note}")
+        if cdb_info.get("export_dir"):
+            lines.append(f"Export directory: {cdb_info['export_dir']}")
+        by_cat = cdb_info.get("by_category") or {}
+        if by_cat:
+            cat_parts = [
+                f"{cat}={int(vals.get('exported_entries', 0)):,}"
+                for cat, vals in by_cat.items()
+                if isinstance(vals, Mapping)
+            ]
+            if cat_parts:
+                lines.append(
+                    f"Exported entries ({int(cdb_info.get('total_exported_entries', 0)):,} total): "
+                    + ", ".join(cat_parts)
+                )
+        if cdb_info.get("message"):
+            lines.append(f"Detail: {cdb_info['message']}")
+        lines.append("Raw .cdb bytes were preserved untouched.")
+        return "\n".join(lines)
+
+    def _show_cdb_completion_dialog(self, cdb_info: Mapping[str, Any], *, title_prefix: str = "CDB") -> None:
+        outcome = str(cdb_info.get("outcome", "failed"))
+        detail = self._format_cdb_completion_detail(cdb_info)
+        if outcome == "complete":
+            messagebox.showinfo(
+                f"{title_prefix} Read-Only Complete",
+                detail,
+                parent=self.root,
+            )
+        elif outcome == "partial":
+            messagebox.showinfo(
+                f"{title_prefix} Read-Only Partial",
+                detail,
+                parent=self.root,
+            )
+        elif outcome == "skipped":
+            messagebox.showwarning(
+                f"{title_prefix} Post-Download Skipped",
+                detail,
+                parent=self.root,
+            )
+        else:
+            messagebox.showerror(
+                f"{title_prefix} Inspection / Export Failed",
+                detail,
+                parent=self.root,
+            )
+
     def _execute_cdb_c1_c2(
         self,
         source_cdb: Path,
@@ -7572,19 +7736,31 @@ class KyoukaAssetExplorerApp:
             output_sqlite = source_cdb.with_suffix(".sqlite")
 
         if export_nonstory:
-            export_dir = opts.get("export_dir") or (output_dir / "cdb_nonstory_export")
+            categories = opts.get("categories") or ("homescreen", "guildhouse", "skill", "monster")
+            export_format = str(opts.get("export_format", "csv"))
+            explicit_export_dir = opts.get("export_dir")
+            if explicit_export_dir is not None:
+                export_dir = Path(explicit_export_dir).expanduser()
+            else:
+                export_dir = resolve_default_cdb_export_dir(
+                    output_dir / "cdb_nonstory_export",
+                    categories=categories,
+                    export_format=export_format,
+                    overwrite=overwrite,
+                )
             cb.on_stage(f"Running Phase C1/C2 read-only export on {source_cdb.name}...")
             report = export_cdb_nonstory_texts(
                 source_cdb,
                 export_dir,
-                categories=opts.get("categories") or ("homescreen", "guildhouse", "skill", "monster"),
-                export_format=str(opts.get("export_format", "csv")),
+                categories=categories,
+                export_format=export_format,
                 certificate_path=cert_path,
                 tally_path=tally_path,
                 skip_signature=skip_signature,
                 output_sqlite_path=output_sqlite if decode_sqlite else None,
                 overwrite=overwrite,
             )
+            report.setdefault("export_dir", str(export_dir))
             cb.on_log("info", format_cdb_export_summary(report))
             return report
 
@@ -7633,7 +7809,25 @@ class KyoukaAssetExplorerApp:
                 return {"outcome": "not_found"}
             if cancel.is_set():
                 raise RuntimeError("CDB inspection cancelled.")
-            return self._execute_cdb_c1_c2(source_cdb, opts, cb)
+            report = self._execute_cdb_c1_c2(source_cdb, opts, cb)
+            resolved_sqlite = opts.get("output_sqlite_path")
+            if opts.get("decode_sqlite") and resolved_sqlite is None:
+                resolved_sqlite = source_cdb.with_suffix(".sqlite")
+            resolved_export_dir = (
+                Path(report["export_dir"])
+                if report.get("export_dir")
+                else opts.get("export_dir")
+            )
+            summary_info = self._build_cdb_post_summary(
+                report,
+                opts=opts,
+                source_cdb=source_cdb,
+                resolved_sqlite=resolved_sqlite,
+                resolved_export_dir=resolved_export_dir,
+            )
+            enriched = dict(report)
+            enriched["_cdb_summary"] = summary_info
+            return enriched
 
         def _done(report: dict[str, Any]) -> None:
             outcome = str(report.get("outcome", "unknown"))
@@ -7646,6 +7840,18 @@ class KyoukaAssetExplorerApp:
                     parent=self.root,
                 )
                 return
+            cdb_info = report.get("_cdb_summary")
+            if isinstance(cdb_info, Mapping):
+                dest_hint = cdb_info.get("export_dir") or cdb_info.get("sqlite_path") or ""
+                stage_msg = f"CDB inspection finished: outcome={outcome}"
+                if cdb_info.get("reused_identical"):
+                    stage_msg += " (reused identical SQLite)"
+                if dest_hint:
+                    stage_msg += f" -> {dest_hint}"
+                self.stage_var.set(stage_msg)
+                self._show_cdb_completion_dialog(cdb_info, title_prefix="CDB")
+                return
+
             self.stage_var.set(f"CDB inspection finished: outcome={outcome}")
             if outcome == "complete":
                 messagebox.showinfo(
@@ -7738,27 +7944,140 @@ class KyoukaAssetExplorerApp:
                 callbacks=cb,
                 cancel_event=cancel,
             )
-            if (
-                cdb_post_opts is not None
-                and not cancel.is_set()
-                and not summary.cancelled
-                and summary.failed_downloads == 0
-            ):
-                local_0003 = self._find_local_cdb_0003(cdb_post_opts.get("local_input_path"))
-                if local_0003 is not None:
-                    try:
-                        report = self._execute_cdb_c1_c2(local_0003, cdb_post_opts, cb)
-                        if report.get("outcome") not in {"complete", "partial"}:
+            if cdb_post_opts is not None:
+                if cancel.is_set() or summary.cancelled:
+                    summary.cdb_post_summary = {
+                        "outcome": "skipped",
+                        "first_failed_stage": None,
+                        "message": "Post-download CDB C1/C2 skipped because the download was cancelled.",
+                        "decode_sqlite": bool(cdb_post_opts.get("decode_sqlite", False)),
+                        "export_nonstory": bool(cdb_post_opts.get("export_nonstory", False)),
+                        "export_format": None,
+                        "by_category": {},
+                        "total_exported_entries": 0,
+                        "sqlite_path": None,
+                        "export_dir": None,
+                        "provenance_path": None,
+                        "reused_identical": False,
+                        "source_cdb_path": None,
+                    }
+                else:
+                    cdb_0003_failed = any(
+                        "0003.cdb" in str(err) for err in (summary.errors or ())
+                    )
+                    local_0003 = self._find_local_cdb_0003(
+                        cdb_post_opts.get("local_input_path")
+                    )
+                    if cdb_0003_failed:
+                        msg = (
+                            "Post-download CDB C1/C2 skipped because "
+                            "masterdata_master_0003.cdb failed Stage A download."
+                        )
+                        cb.on_log("error", f"[CDB] {msg}")
+                        summary.cdb_post_summary = {
+                            "outcome": "skipped",
+                            "first_failed_stage": "stage_a_download",
+                            "message": msg,
+                            "decode_sqlite": bool(cdb_post_opts.get("decode_sqlite", False)),
+                            "export_nonstory": bool(cdb_post_opts.get("export_nonstory", False)),
+                            "export_format": None,
+                            "by_category": {},
+                            "total_exported_entries": 0,
+                            "sqlite_path": None,
+                            "export_dir": None,
+                            "provenance_path": None,
+                            "reused_identical": False,
+                            "source_cdb_path": None,
+                        }
+                    elif local_0003 is None:
+                        msg = (
+                            "Post-download CDB C1/C2 could not locate local "
+                            "masterdata_master_0003.cdb."
+                        )
+                        cb.on_log("error", f"[CDB] {msg}")
+                        summary.cdb_post_summary = {
+                            "outcome": "failed",
+                            "first_failed_stage": "input_read",
+                            "message": msg,
+                            "decode_sqlite": bool(cdb_post_opts.get("decode_sqlite", False)),
+                            "export_nonstory": bool(cdb_post_opts.get("export_nonstory", False)),
+                            "export_format": None,
+                            "by_category": {},
+                            "total_exported_entries": 0,
+                            "sqlite_path": None,
+                            "export_dir": None,
+                            "provenance_path": None,
+                            "reused_identical": False,
+                            "source_cdb_path": None,
+                        }
+                    else:
+                        if summary.failed_downloads > 0:
                             cb.on_log(
                                 "warn",
-                                f"[CDB] Raw Stage A download succeeded, but post-download C1/C2 failed: "
-                                f"{report.get('message') or report.get('first_failed_stage')}",
+                                "[CDB] Another Stage A target (such as .sig or 0004.cdb) failed download, "
+                                "but valid local masterdata_master_0003.cdb is present; running read-only C1/C2.",
                             )
-                    except (CdbError, OSError, ValueError) as exc:
-                        cb.on_log(
-                            "warn",
-                            f"[CDB] Raw Stage A download succeeded, but post-download C1/C2 failed: {exc}",
-                        )
+                        resolved_sqlite = cdb_post_opts.get("output_sqlite_path")
+                        if cdb_post_opts.get("decode_sqlite") and resolved_sqlite is None:
+                            resolved_sqlite = local_0003.with_suffix(".sqlite")
+                        resolved_export_dir = cdb_post_opts.get("export_dir")
+                        try:
+                            report = self._execute_cdb_c1_c2(
+                                local_0003, cdb_post_opts, cb
+                            )
+                            if report.get("export_dir"):
+                                resolved_export_dir = Path(report["export_dir"])
+                            post_info = self._build_cdb_post_summary(
+                                report,
+                                opts=cdb_post_opts,
+                                source_cdb=local_0003,
+                                resolved_sqlite=resolved_sqlite,
+                                resolved_export_dir=resolved_export_dir,
+                            )
+                            summary.cdb_post_summary = post_info
+                            if post_info["outcome"] not in {"complete", "partial"}:
+                                cb.on_log(
+                                    "error",
+                                    f"[CDB] Post-download C1/C2 failed at stage "
+                                    f"'{post_info.get('first_failed_stage') or 'unknown'}': "
+                                    f"{post_info.get('message')}",
+                                )
+                            else:
+                                cb.on_log(
+                                    "success",
+                                    f"[CDB] Post-download C1/C2 finished: outcome={post_info['outcome']}"
+                                    + (
+                                        " (reused identical SQLite)"
+                                        if post_info.get("reused_identical")
+                                        else ""
+                                    ),
+                                )
+                        except (CdbError, OSError, ValueError) as exc:
+                            err_stage = getattr(exc, "stage", "internal")
+                            err_msg = str(exc)
+                            cb.on_log(
+                                "error",
+                                f"[CDB] Post-download C1/C2 failed at stage '{err_stage}': {err_msg}",
+                            )
+                            summary.cdb_post_summary = {
+                                "outcome": "failed",
+                                "first_failed_stage": err_stage,
+                                "message": err_msg,
+                                "decode_sqlite": bool(cdb_post_opts.get("decode_sqlite", False)),
+                                "export_nonstory": bool(cdb_post_opts.get("export_nonstory", False)),
+                                "export_format": (
+                                    str(cdb_post_opts.get("export_format", "csv"))
+                                    if cdb_post_opts.get("export_nonstory")
+                                    else None
+                                ),
+                                "by_category": {},
+                                "total_exported_entries": 0,
+                                "sqlite_path": str(resolved_sqlite) if resolved_sqlite is not None else None,
+                                "export_dir": str(resolved_export_dir) if resolved_export_dir is not None else None,
+                                "provenance_path": None,
+                                "reused_identical": False,
+                                "source_cdb_path": str(local_0003),
+                            }
             return summary
 
         self._run_in_background(_task, on_done=self._on_pipeline_finished, show_log=True)
@@ -7770,15 +8089,45 @@ class KyoukaAssetExplorerApp:
             f"FAIL DL: {summary.failed_downloads}  |  CONV: {summary.converted}  |  "
             f"FAIL CONV: {summary.failed_converts}"
         )
+        cdb_info = getattr(summary, "cdb_post_summary", None)
+        cdb_failed = isinstance(cdb_info, Mapping) and cdb_info.get("outcome") in {
+            "failed",
+            "unsupported",
+        }
         status_txt = "Cancelled" if summary.cancelled else "Complete"
-        failure_count = summary.failed_downloads + summary.failed_converts
-        self.stage_var.set(
-            f"{status_txt} — {summary.downloaded:,} downloaded · "
-            f"{summary.converted:,} converted · {failure_count:,} failed"
-        )
+        failure_count = summary.failed_downloads + summary.failed_converts + (1 if cdb_failed else 0)
+        if isinstance(cdb_info, Mapping):
+            cdb_outcome = str(cdb_info.get("outcome", "unknown"))
+            dest_hint = cdb_info.get("export_dir") or cdb_info.get("sqlite_path") or ""
+            if cdb_failed:
+                stage_detail = cdb_info.get("first_failed_stage") or "cdb"
+                self.stage_var.set(
+                    f"{status_txt} (CDB C1/C2 failed: {stage_detail}) — "
+                    f"{summary.downloaded:,} downloaded · {summary.skipped:,} skipped · "
+                    f"{failure_count:,} failed"
+                    + (f" · {dest_hint}" if dest_hint else "")
+                )
+            else:
+                reused_txt = " · reused identical SQLite" if cdb_info.get("reused_identical") else ""
+                exported_txt = (
+                    f" · {int(cdb_info.get('total_exported_entries', 0)):,} exported"
+                    if cdb_info.get("export_nonstory")
+                    else ""
+                )
+                self.stage_var.set(
+                    f"{status_txt} — {summary.downloaded:,} downloaded · "
+                    f"{summary.skipped:,} skipped · CDB C1/C2 {cdb_outcome}"
+                    f"{reused_txt}{exported_txt}"
+                    + (f" -> {dest_hint}" if dest_hint else "")
+                )
+        else:
+            self.stage_var.set(
+                f"{status_txt} — {summary.downloaded:,} downloaded · "
+                f"{summary.converted:,} converted · {failure_count:,} failed"
+            )
         self._append_log(
-            "warn" if (summary.failed_downloads or summary.failed_converts or summary.cancelled) else "success",
-            f"=== RINGKASAN ({status_txt}) === Target: {summary.total_targets} | "
+            "warn" if (failure_count or summary.cancelled) else "success",
+            f"=== SUMMARY ({status_txt}) === Target: {summary.total_targets} | "
             f"DL: {summary.downloaded} | SKIP: {summary.skipped} | "
             f"FAIL DL: {summary.failed_downloads} | CONV: {summary.converted} | "
             f"CONTENT FILTERED: {summary.content_filtered_bundles} | "
@@ -7786,6 +8135,19 @@ class KyoukaAssetExplorerApp:
             f"SCAN WARNINGS: {summary.content_scan_failures} | "
             f"FAIL CONV: {summary.failed_converts}",
         )
+        if isinstance(cdb_info, Mapping):
+            cdb_outcome = str(cdb_info.get("outcome", "unknown"))
+            cdb_level = (
+                "error"
+                if cdb_failed
+                else ("warn" if cdb_outcome == "skipped" else "success")
+            )
+            detail_one_line = " | ".join(
+                line.strip()
+                for line in self._format_cdb_completion_detail(cdb_info).splitlines()
+            )
+            self._append_log(cdb_level, f"[CDB SUMMARY] {detail_one_line}")
+            self._show_cdb_completion_dialog(cdb_info, title_prefix="CDB Post-Download")
 
     # ------------------------------------------------------------------
     # Actions: Manifest Browser

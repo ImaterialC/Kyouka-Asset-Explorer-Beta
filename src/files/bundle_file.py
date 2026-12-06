@@ -12,6 +12,12 @@ from src.story_deserializer import deserialize_story
 
 from ..config import BundleType, Config, RuntimeSettings, normalize_image_format
 from ..bundle_content_index import BundleContentProfile, classify_text_asset_name
+from ..derivative_layout import (
+    enforce_windows_path_ceiling,
+    resolve_and_claim_derivative_path,
+    sanitize_bundle_stem,
+    sniff_skel_payload_extension,
+)
 from ..protocols import Extractable
 from ..path_safety import resolve_output_path, validate_output_path_component
 
@@ -33,6 +39,7 @@ class BundleFile(Extractable):
     __slots__ = (
         "_parent_path",
         "_parent_bundle_name",
+        "_parent_raw_path",
         "_base_dir",
         "_object",
         "_type",
@@ -50,6 +57,13 @@ class BundleFile(Extractable):
         self._base_dir: Path = getattr(pcr_file, "base_dir", Path("."))
         self._parent_path: Path = pcr_file.path.parent.parent
         self._parent_bundle_name = str(getattr(pcr_file, "name", "") or "")
+        raw_parent = str(getattr(pcr_file, "raw_path", "") or "")
+        if "/" not in raw_parent:
+            try:
+                raw_parent = pcr_file.path.relative_to(self._base_dir).as_posix()
+            except Exception:
+                raw_parent = self._parent_bundle_name or getattr(pcr_file.path, "name", "")
+        self._parent_raw_path = raw_parent
         self._object: Any = obj
         self._type: BundleType = BundleType(obj.type.name)
         self._data: Any = None
@@ -100,11 +114,14 @@ class BundleFile(Extractable):
                 data = self.data
                 raw_name = getattr(data, "m_Name", None) if data is not None else None
 
-            self._asset_name = (
+            cleaned_name = (
                 _sanitize_filename(str(raw_name))
                 if raw_name
                 else f"unnamed_{self._path_id}"
             )
+            if self._type == BundleType.TEXT_ASSET and cleaned_name.casefold().endswith(".skel.bytes"):
+                cleaned_name = cleaned_name[:-6]
+            self._asset_name = cleaned_name
         return self._asset_name
 
     @property
@@ -121,8 +138,16 @@ class BundleFile(Extractable):
     def is_spine(self) -> bool:
         return (
             self.is_text
-            and classify_text_asset_name(self._resolved_asset_name())
+            and classify_text_asset_name(
+                self._resolved_asset_name(), self._parent_bundle_name
+            )
             == BundleContentProfile.SPINE_ONLY.value
+        )
+
+    def _is_skel_named(self) -> bool:
+        return (
+            self.is_text
+            and self._resolved_asset_name().casefold().endswith(".skel")
         )
 
     def matches_content_profile(self, profile: str = BundleContentProfile.ALL.value) -> bool:
@@ -149,6 +174,8 @@ class BundleFile(Extractable):
             if self.is_storydata:
                 return ".json"
             if self.is_spine:
+                return ""
+            if self._resolved_asset_name().casefold().endswith(".atlas.txt"):
                 return ""
             return ".txt"
         return ""
@@ -192,10 +219,64 @@ class BundleFile(Extractable):
         if self.is_storydata:
             return settings.convert_storydata
         if self.is_spine:
+            if self._is_skel_named():
+                return settings.convert_spine or settings.convert_text
             return settings.convert_spine
         if self.is_text:
             return settings.convert_text
         return False
+
+    def resolve_target_path(
+        self,
+        *,
+        settings: RuntimeSettings | None = None,
+        filename_override: str | None = None,
+        claim: bool = True,
+    ) -> Path:
+        """Resolve derivative output path, honoring opt-in flatten/prefix settings."""
+        flatten = bool(getattr(settings, "flatten_extracted_output", False)) if settings is not None else False
+        prefix = bool(getattr(settings, "prefix_extracted_filenames", False)) if settings is not None else False
+        base_name = filename_override or self.name
+
+        if not flatten and not prefix:
+            if filename_override is None:
+                return self.path
+            if self.container:
+                str_path = _CONTAINER_PREFIX_RE.sub("a", self.container).lstrip("/")
+                rel_parent = Path(str_path).parent
+                return resolve_output_path(self._base_dir, rel_parent / base_name)
+            safe_name = validate_output_path_component(base_name)
+            return self._parent_path / safe_name
+
+        if prefix:
+            bundle_stem = sanitize_bundle_stem(self._parent_bundle_name)
+            base_name = f"{bundle_stem}__{base_name}"
+
+        source_identity = (
+            f"bundle|{self._parent_raw_path}|{self._path_id}|{self._type.value}"
+        )
+        if flatten:
+            root_dir = self._base_dir
+            rel_dir = Path(".")
+        elif self.container:
+            str_path = _CONTAINER_PREFIX_RE.sub("a", self.container).lstrip("/")
+            rel_dir = Path(str_path).parent
+            root_dir = self._base_dir
+        else:
+            try:
+                rel_dir = self._parent_path.relative_to(self._base_dir)
+                root_dir = self._base_dir
+            except ValueError:
+                rel_dir = Path(".")
+                root_dir = self._parent_path
+
+        return resolve_and_claim_derivative_path(
+            root_dir,
+            rel_dir,
+            base_name,
+            source_identity=source_identity,
+            use_layout_registry=claim,
+        )
 
     def extract(
         self,
@@ -216,9 +297,17 @@ class BundleFile(Extractable):
             else (settings.overwrite if settings is not None else False)
         )
 
-        target_path = self.path
-        if target_path.exists() and not should_overwrite:
-            return "skipped"
+        is_skel = self._is_skel_named()
+        if not is_skel:
+            target_path = self.resolve_target_path(settings=settings, claim=True)
+            if target_path.exists() and not should_overwrite:
+                return "skipped"
+        else:
+            # Fast lazy skip check when default .skel target already exists on disk.
+            if not should_overwrite:
+                preliminary_path = self.resolve_target_path(settings=settings, claim=False)
+                if preliminary_path.exists():
+                    return "skipped"
 
         self.process_data()
         if self._read_error is not None:
@@ -232,10 +321,33 @@ class BundleFile(Extractable):
                 print(f"[WARN] {msg}")
             return "skipped"
 
+        if is_skel:
+            if self.script is None:
+                return "skipped"
+            sniffed_ext, sniff_warn = sniff_skel_payload_extension(self.script)
+            asset_stem = self._resolved_asset_name()
+            if asset_stem.casefold().endswith(".skel"):
+                asset_stem = asset_stem[:-5]
+            final_name = f"{asset_stem}{sniffed_ext}"
+            target_path = self.resolve_target_path(
+                settings=settings,
+                filename_override=final_name,
+                claim=True,
+            )
+            if target_path.exists() and not should_overwrite:
+                self.script = None
+                return "skipped"
+            if sniff_warn is not None:
+                warn_msg = f"{self._parent_bundle_name}::{self._resolved_asset_name()}: {sniff_warn}"
+                if on_log is not None:
+                    on_log("warn", warn_msg)
+                else:
+                    print(f"[WARN] {warn_msg}")
+
         target_path.parent.mkdir(parents=True, exist_ok=True)
         if self.image is not None:
             self._extract_image(target_path)
-            msg = f"EX {self.name} -> {target_path.absolute()}"
+            msg = f"EX {target_path.name} -> {target_path.absolute()}"
             if on_log:
                 on_log("success", msg)
             else:
@@ -243,7 +355,7 @@ class BundleFile(Extractable):
             return "extracted"
         if self.script is not None:
             self._extract_text(target_path, overwrite=should_overwrite)
-            msg = f"EX {self.name} -> {target_path.absolute()}"
+            msg = f"EX {target_path.name} -> {target_path.absolute()}"
             if on_log:
                 on_log("success", msg)
             else:
@@ -283,7 +395,12 @@ class BundleFile(Extractable):
                     with tmp_path.open("w", encoding="utf-8") as f:
                         json.dump(parsed, f, indent=4, ensure_ascii=False)
                 except Exception as exc:
-                    fallback_path = target_path.with_suffix(".raw")
+                    fallback_name = enforce_windows_path_ceiling(
+                        target_path.parent,
+                        f"{target_path.stem}.raw",
+                        source_identity=f"raw|{self._parent_raw_path}|{self._path_id}",
+                    )
+                    fallback_path = target_path.with_name(fallback_name)
                     if fallback_path.exists() and not overwrite:
                         try:
                             existing_bytes = fallback_path.read_bytes()
@@ -291,9 +408,12 @@ class BundleFile(Extractable):
                             existing_bytes = None
                         if existing_bytes != self.script:
                             digest = hashlib.sha256(self.script).hexdigest()[:10]
-                            fallback_path = target_path.with_name(
-                                f"{target_path.stem}_{self._path_id}_{digest}.raw"
+                            disambig_raw = enforce_windows_path_ceiling(
+                                target_path.parent,
+                                f"{target_path.stem}_{self._path_id}_{digest}.raw",
+                                source_identity=f"raw|{self._parent_raw_path}|{self._path_id}",
                             )
+                            fallback_path = target_path.with_name(disambig_raw)
 
                     if not fallback_path.exists() or overwrite:
                         fallback_tmp = fallback_path.with_name(
@@ -331,7 +451,10 @@ class BundleFile(Extractable):
                 )
         raw_name = getattr(data, "m_Name", None)
         if raw_name:
-            self._asset_name = _sanitize_filename(str(raw_name))
+            cleaned = _sanitize_filename(str(raw_name))
+            if self._type == BundleType.TEXT_ASSET and cleaned.casefold().endswith(".skel.bytes"):
+                cleaned = cleaned[:-6]
+            self._asset_name = cleaned
         self._data = None
 
     def __getstate__(self) -> tuple[None, dict]:

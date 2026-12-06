@@ -1103,8 +1103,213 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
             self.assertEqual(app.options_menu.entrycget(0, "label"), "Edit User Aliases (user_aliases.json)...")
             self.assertEqual(app.options_menu.entrycget(1, "label"), "Open Alias Folder...")
             self.assertEqual(app.options_menu.entrycget(3, "label"), "Reload Aliases")
+
+            # Verify CDB default path hints refresh & button labels
+            self.assertEqual(str(panel.btn_cdb_local_run.cget("text")), "Decode / Export 0003.cdb Now")
+            panel.update_cdb_default_path_hints(Path("D:/OutA"))
+            self.assertIn("OutA", panel.cdb_output_sqlite_hint_var.get())
+            self.assertIn("OutA", panel.cdb_export_dir_hint_var.get())
+            panel.update_cdb_default_path_hints(Path("D:/OutB"))
+            self.assertIn("OutB", panel.cdb_output_sqlite_hint_var.get())
+            self.assertIn("OutB", panel.cdb_export_dir_hint_var.get())
+
+            app.preset_tree.selection_set("1")  # CDB
+            KyoukaAssetExplorerApp._on_preset_selected(app)
+            self.assertEqual(str(app.btn_download.cget("text")), "Download / Update Raw CDB")
+            app.preset_tree.selection_set("2")  # AssetBundle
+            KyoukaAssetExplorerApp._on_preset_selected(app)
+            self.assertEqual(str(app.btn_download.cget("text")), "Start Download")
         finally:
             root.destroy()
+
+    def test_cdb_post_download_reporting_on_skipped_stage_a_and_occupied_explicit_dir(self) -> None:
+        from src.dataminer import DatamineSummary
+
+        with tempfile.TemporaryDirectory() as temp:
+            root_dir = Path(temp)
+            cdb_file = root_dir / "a" / "masterdata_master_0003.cdb"
+            cdb_file.parent.mkdir(parents=True, exist_ok=True)
+            cdb_file.write_bytes(b"placeholder")
+            explicit_export = root_dir / "occupied_export"
+            explicit_export.mkdir(parents=True)
+            (explicit_export / "homescreen.csv").write_text("existing", encoding="utf-8")
+
+            panel = SimpleNamespace(
+                cdb_decode_sqlite_var=FakeValue(True),
+                cdb_export_nonstory_var=FakeValue(True),
+                cdb_category_vars={
+                    "homescreen": FakeValue(True),
+                    "guildhouse": FakeValue(False),
+                    "skill": FakeValue(False),
+                    "monster": FakeValue(False),
+                },
+                cdb_export_format_var=FakeValue("csv"),
+                cdb_skip_signature_var=FakeValue(True),
+                cdb_overwrite_var=FakeValue(False),
+                cdb_cert_path_var=FakeValue(""),
+                cdb_tally_path_var=FakeValue(""),
+                cdb_output_sqlite_var=FakeValue(str(root_dir / "out.sqlite")),
+                cdb_export_dir_var=FakeValue(str(explicit_export)),
+                cdb_local_input_var=FakeValue(""),
+            )
+
+            app = object.__new__(KyoukaAssetExplorerApp)
+            app.root = object()
+            app.settings = RuntimeSettings(output_dir=str(root_dir))
+            app._download_right_panel = panel
+            app._busy = False
+            app._last_preview = None
+            app._last_preview_key = None
+            app._exact_target_requires_all_content = False
+            app.preset_tree = FakeTreeview()
+            app._preset_entries = [dict(DELTA_PRESET), dict(PRESETS[0])]
+            app.preset_tree.selection_set("1")  # CDB
+            app.manifest_filter_var = FakeValue(CDB_MANIFEST_FILTER)
+            app.bundle_filter_var = FakeValue(CDB_ASSETBUNDLE_FILTER)
+            app.file_filter_var = FakeValue("")
+            app.except_filter_var = FakeValue("")
+            app.literal_search_var = FakeValue(False)
+            app.cdn_path_display_var = FakeValue("a/ — Unity AssetBundles")
+            app.stats_var = FakeValue("")
+            app.stage_var = FakeValue("")
+            app.filter_status_label = SimpleNamespace(cget=lambda _k: "Valid")
+            app._validate_filters_live = lambda: True
+            app._refresh_failed_table = Mock()
+            logs: list[tuple[str, str]] = []
+            app._append_log = lambda lvl, msg: logs.append((lvl, msg))
+
+            # Stage A skipped pre-existing 0003.cdb (0 DL, 1 SKIP) -> C1/C2 still executes!
+            stage_a_summary = DatamineSummary(total_targets=1, downloaded=0, skipped=1, failed_downloads=0)
+            dm_mock = SimpleNamespace(datamine=Mock(return_value=stage_a_summary))
+            app._get_dataminer = Mock(return_value=dm_mock)
+
+            msgbox_calls_during_worker: list[str] = []
+            worker_finished = False
+
+            def run_bg(task_fn, *, on_done=None, **_kw):
+                nonlocal worker_finished
+                cb = SimpleNamespace(on_stage=Mock(), on_log=lambda lvl, msg: logs.append((lvl, msg)))
+                with (
+                    patch("src.gui.messagebox.showerror", side_effect=lambda *a, **k: msgbox_calls_during_worker.append("err")),
+                    patch("src.gui.messagebox.showinfo", side_effect=lambda *a, **k: msgbox_calls_during_worker.append("info")),
+                    patch("src.gui.messagebox.showwarning", side_effect=lambda *a, **k: msgbox_calls_during_worker.append("warn")),
+                ):
+                    result = task_fn(cb, threading.Event())
+                worker_finished = True
+                if on_done:
+                    on_done(result)
+
+            app._run_in_background = run_bg
+            failed_export_report = {
+                "outcome": "failed",
+                "exit_code": 1,
+                "first_failed_stage": "export_write",
+                "message": f"Destination already exists; pass --overwrite explicitly: {explicit_export / 'homescreen.csv'}.",
+                "export_dir": str(explicit_export),
+                "exported_row_counts": {"by_category": {}, "total_exported_entries": 0},
+            }
+            with (
+                patch("src.gui.export_cdb_nonstory_texts", return_value=failed_export_report) as mock_export,
+                patch("src.gui.messagebox.showerror") as main_err,
+            ):
+                KyoukaAssetExplorerApp._start_download(app)
+
+            self.assertTrue(worker_finished)
+            self.assertEqual(msgbox_calls_during_worker, [])
+            mock_export.assert_called_once()
+            self.assertEqual(stage_a_summary.converted, 0)
+            self.assertIsNotNone(stage_a_summary.cdb_post_summary)
+            self.assertEqual(stage_a_summary.cdb_post_summary["outcome"], "failed")
+            self.assertEqual(stage_a_summary.cdb_post_summary["first_failed_stage"], "export_write")
+            self.assertIn("1 failed", app.stage_var.get())
+            self.assertNotIn("0 failed", app.stage_var.get())
+            self.assertIn(str(explicit_export), app.stage_var.get())
+            self.assertTrue(any("=== SUMMARY (" in m for _lvl, m in logs))
+            self.assertFalse(any("RINGKASAN" in m for _lvl, m in logs))
+            self.assertTrue(any(lvl == "error" and "[CDB SUMMARY]" in m for lvl, m in logs))
+            main_err.assert_called_once()
+
+            # Even if .sig failed download in Stage A, valid local 0003.cdb still runs C1/C2
+            logs.clear()
+            sig_fail_summary = DatamineSummary(
+                total_targets=2, downloaded=0, skipped=1, failed_downloads=1,
+                errors=["Download failed for masterdata_master_0004.cdb.sig"],
+            )
+            dm_mock.datamine.return_value = sig_fail_summary
+            ok_report = {
+                "outcome": "partial",
+                "exit_code": 2,
+                "first_failed_stage": None,
+                "message": "Exported.",
+                "export_dir": str(root_dir / "cdb_nonstory_export" / "run_20261206_000001"),
+                "cdb_decryption": {"output_sqlite_path": str(root_dir / "out.sqlite"), "output_sqlite_reused_identical": True},
+                "exported_row_counts": {"by_category": {"homescreen": {"table_rows": 4, "exported_entries": 4}}, "total_exported_entries": 4},
+            }
+            with (
+                patch("src.gui.export_cdb_nonstory_texts", return_value=ok_report),
+                patch("src.gui.messagebox.showinfo") as main_info,
+            ):
+                KyoukaAssetExplorerApp._start_download(app)
+            self.assertEqual(sig_fail_summary.cdb_post_summary["outcome"], "partial")
+            self.assertTrue(sig_fail_summary.cdb_post_summary["reused_identical"])
+            main_info.assert_called_once()
+
+            # If 0003.cdb itself failed Stage A download, C1/C2 reports skipped explicitly
+            logs.clear()
+            cdb_fail_summary = DatamineSummary(
+                total_targets=1, downloaded=0, skipped=0, failed_downloads=1,
+                errors=["Download failed for masterdata_master_0003.cdb"],
+            )
+            dm_mock.datamine.return_value = cdb_fail_summary
+            with (
+                patch("src.gui.export_cdb_nonstory_texts") as mock_skip_export,
+                patch("src.gui.messagebox.showwarning") as main_warn,
+            ):
+                KyoukaAssetExplorerApp._start_download(app)
+            mock_skip_export.assert_not_called()
+            self.assertEqual(cdb_fail_summary.cdb_post_summary["outcome"], "skipped")
+            main_warn.assert_called_once()
+
+    def test_flatten_checkbox_auto_suggests_prefix_and_allows_explicit_uncheck(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            cfg_path = Path(temp) / "kyouka_config.json"
+            app = object.__new__(KyoukaAssetExplorerApp)
+            app.settings = RuntimeSettings()
+            app.settings.save = lambda: RuntimeSettings.save(app.settings, cfg_path)
+            app.quick_enable_conv_var = FakeValue(True)
+            app.quick_conv_img = FakeValue(True)
+            app.quick_conv_story = FakeValue(True)
+            app.quick_conv_text = FakeValue(True)
+            app.quick_conv_spine = FakeValue(False)
+            app.quick_conv_audio = FakeValue(False)
+            app.quick_conv_video = FakeValue(False)
+            app.quick_flatten_output_var = FakeValue(False)
+            app.quick_prefix_filenames_var = FakeValue(False)
+            app.set_enable_conv = FakeValue(True)
+            app.set_conv_img = FakeValue(True)
+            app.set_conv_story = FakeValue(True)
+            app.set_conv_text = FakeValue(True)
+            app.set_conv_spine = FakeValue(False)
+            app.set_conv_audio = FakeValue(False)
+            app.set_conv_video = FakeValue(False)
+
+            # Turn Flatten ON -> auto-checks Prefix
+            app.quick_flatten_output_var.set(True)
+            KyoukaAssetExplorerApp._on_flatten_toggled(app)
+            self.assertTrue(app.quick_prefix_filenames_var.get())
+            self.assertTrue(app.settings.flatten_extracted_output)
+            self.assertTrue(app.settings.prefix_extracted_filenames)
+
+            # User explicitly unchecks Prefix -> Flatten stays ON, Prefix stays OFF
+            app.quick_prefix_filenames_var.set(False)
+            KyoukaAssetExplorerApp._push_quick_settings(app)
+            self.assertTrue(app.settings.flatten_extracted_output)
+            self.assertFalse(app.settings.prefix_extracted_filenames)
+
+            # Reload persisted settings
+            reloaded = RuntimeSettings.load(cfg_path)
+            self.assertTrue(reloaded.flatten_extracted_output)
+            self.assertFalse(reloaded.prefix_extracted_filenames)
 
 
 if __name__ == "__main__":
