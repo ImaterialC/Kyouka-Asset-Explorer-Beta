@@ -18,6 +18,7 @@ from .files import BundleFile, FileContainer
 from .files.file_container import compile_filter
 from .monobehaviour_extractors import extract_monobehaviour_structures
 from .path_safety import resolve_output_path
+from .process_control import ExternalProcessCancelledError
 from .story_deserializer import deserialize_story_raw
 from .unity_text import (
     extract_japanese_text_fields,
@@ -222,6 +223,7 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
         max_objects: int = MAX_BUNDLE_INSPECTION_OBJECTS,
         max_japanese_text_fields: int = MAX_BUNDLE_JAPANESE_TEXT_FIELDS,
         max_japanese_text_bytes: int = MAX_BUNDLE_JAPANESE_TEXT_BYTES,
+        cancel_event: Any | None = None,
     ) -> tuple[BundleContentSummary, list[UnityObjectRecord]]:
         """Inspect object categories and capture searchable Unity object metadata.
 
@@ -262,6 +264,8 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
         extracted_text_fields = 0
         raw_text_asset_payload_bytes = 0
         extracted_text_bytes = 0
+        if cancel_event is not None and cancel_event.is_set():
+            raise ExternalProcessCancelledError("Bundle inspection cancelled.")
         env = unitypy.load(str(self.path))
         try:
             objects = env.objects
@@ -277,6 +281,8 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
                 )
 
             for obj in objects:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise ExternalProcessCancelledError("Bundle inspection cancelled.")
                 inspected_objects += 1
                 if inspected_objects > max_objects:
                     raise BundleInspectionLimitError(
@@ -526,6 +532,7 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
         settings: RuntimeSettings | None = None,
         content_profile: str = BundleContentProfile.ALL.value,
         on_log: Callable[[str, str], None] | None = None,
+        cancel_event: Any | None = None,
     ) -> tuple[int, int, list[str]]:
         """
         Safely unpack and convert matching objects inside this already-downloaded
@@ -537,6 +544,9 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
         extracted = 0
         skipped = 0
         errors: list[str] = []
+
+        if cancel_event is not None and cancel_event.is_set():
+            return 0, 0, []
 
         if not self.path.exists():
             return 0, 0, [f"Bundle was not found on disk: {self.path}"]
@@ -590,6 +600,8 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
                 matched_bfiles: list[BundleFile] = []
                 preclaim_requests = []
                 for bfile in bundle_files:
+                    if cancel_event is not None and cancel_event.is_set():
+                        return extracted, skipped, errors
                     if not bfile.matches_content_profile(content_profile):
                         skipped += 1
                         continue
@@ -607,10 +619,15 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
                         if req is not None:
                             preclaim_requests.append(req)
 
+                if cancel_event is not None and cancel_event.is_set():
+                    return extracted, skipped, errors
+
                 if layout_session is not None and preclaim_requests:
                     layout_session.preclaim_batch(preclaim_requests)
 
                 for bfile in matched_bfiles:
+                    if cancel_event is not None and cancel_event.is_set():
+                        return extracted, skipped, errors
                     try:
                         status = bfile.extract(
                             settings=settings,
@@ -624,6 +641,9 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
                     except Exception as exc:
                         errors.append(f"{self.name}::{bfile.name} -> {exc}")
 
+                if cancel_event is not None and cancel_event.is_set():
+                    return extracted, skipped, errors
+
                 mb_extracted, mb_skipped, mb_errors = extract_monobehaviour_structures(
                     env=env,
                     bundle_name=self.name,
@@ -635,6 +655,7 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
                     content_profile=content_profile,
                     layout_session=layout_session,
                     on_log=on_log,
+                    cancel_event=cancel_event,
                 )
                 extracted += mb_extracted
                 skipped += mb_skipped

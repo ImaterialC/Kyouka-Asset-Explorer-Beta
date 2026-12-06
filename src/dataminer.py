@@ -8,7 +8,7 @@ import threading
 from collections import deque
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, ThreadPoolExecutor, wait
 from concurrent.futures.process import BrokenProcessPool
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -56,6 +56,7 @@ from .metadata_unity_links import (
     build_metadata_unity_link_rows,
     collect_metadata_japanese_texts,
 )
+from .process_control import ExternalProcessCancelledError
 
 
 def _metadata_manifest_kind(manifest: object) -> str:
@@ -173,6 +174,7 @@ def _inventory_needs_reindex(inventory_contains: bool, text_scan_current: bool) 
 
 
 _FAILED_TASKS_LOCK = threading.RLock()
+_IN_PROCESS_UNITYPY_LOCK = threading.RLock()
 
 _PROCESS_POOL_CANCEL_EVENT: Any | None = None
 _THREAD_POOL_CANCEL_LOCAL = threading.local()
@@ -288,9 +290,16 @@ def _failed_record_for_target(
 
 
 def _inspect_bundle_content_worker(
-    payload: tuple[str, str, str, str, int, str, int | None]
+    payload: tuple[str, str, str, str, int, str, int | None],
+    *,
+    cancel_event: Any | None = None,
 ) -> tuple[BundleContentSummary, list[dict[str, object]]]:
     """Inspect one bundle and return plain metadata safe for the parent process."""
+    active_cancel = (
+        cancel_event
+        if cancel_event is not None
+        else _get_process_pool_cancel_event()
+    )
     (
         local_path,
         base_dir,
@@ -310,7 +319,7 @@ def _inspect_bundle_content_worker(
         truth_version=truth_version,
     )
     try:
-        summary, records = bundle.inspect_bundle_details()
+        summary, records = bundle.inspect_bundle_details(cancel_event=active_cancel)
         return summary, [
             {
                 "path_id": record.path_id,
@@ -373,6 +382,7 @@ def _convert_target_worker(
                         settings=settings,
                         content_profile=content_profile,
                         on_log=on_log,
+                        cancel_event=active_cancel_event,
                     )
                     converted += extracted
                     skipped += ignored
@@ -415,6 +425,7 @@ def _convert_target_worker(
     }
 
 
+_ORIG_INSPECT_BUNDLE_CONTENT_WORKER = _inspect_bundle_content_worker
 _ORIG_CONVERT_TARGET_WORKER = _convert_target_worker
 
 
@@ -422,13 +433,20 @@ def _run_thread_convert_worker(
     worker_fn: Callable[..., Any],
     payload: Any,
     thread_cancel_event: Any | None,
+    *,
+    acquire_unitypy_lock: bool = False,
 ) -> Any:
-    """Invoke a conversion worker on a thread with a scoped cancellation event."""
+    """Invoke a stage worker on a thread with scoped cancellation and optional UnityPy lock."""
     _THREAD_POOL_CANCEL_LOCAL.event = thread_cancel_event
     try:
-        if worker_fn is _ORIG_CONVERT_TARGET_WORKER:
-            return worker_fn(payload, cancel_event=thread_cancel_event)
-        return worker_fn(payload)
+        lock_ctx = _IN_PROCESS_UNITYPY_LOCK if acquire_unitypy_lock else nullcontext()
+        with lock_ctx:
+            if (
+                worker_fn is _ORIG_CONVERT_TARGET_WORKER
+                or worker_fn is _ORIG_INSPECT_BUNDLE_CONTENT_WORKER
+            ):
+                return worker_fn(payload, cancel_event=thread_cancel_event)
+            return worker_fn(payload)
     finally:
         _THREAD_POOL_CANCEL_LOCAL.event = None
 
@@ -459,7 +477,10 @@ def _iter_worker_results(
             if cancel_event is not None and cancel_event.is_set():
                 break
             try:
-                if worker is _convert_target_worker:
+                if (
+                    worker is _ORIG_CONVERT_TARGET_WORKER
+                    or worker is _ORIG_INSPECT_BUNDLE_CONTENT_WORKER
+                ):
                     result = worker(payload, cancel_event=cancel_event)
                 else:
                     result = worker(payload)
@@ -573,13 +594,28 @@ class _StreamingStagePool:
 
     def submit(self, payload: Any) -> Any:
         pool = self._ensure_pool()
-        if not self._use_process_pool and self._pass_cancel_event:
-            return pool.submit(
-                _run_thread_convert_worker,
-                self._worker_fn,
-                payload,
-                self._cancel_event,
+        if not self._use_process_pool:
+            needs_unitypy_lock = (
+                self._worker_fn is _inspect_bundle_content_worker
+                or self._worker_fn is _ORIG_INSPECT_BUNDLE_CONTENT_WORKER
+                or (
+                    (
+                        self._worker_fn is _convert_target_worker
+                        or self._worker_fn is _ORIG_CONVERT_TARGET_WORKER
+                    )
+                    and isinstance(payload, (tuple, list))
+                    and len(payload) > 0
+                    and payload[0] == "asset_bundle"
+                )
             )
+            if self._pass_cancel_event or needs_unitypy_lock:
+                return pool.submit(
+                    _run_thread_convert_worker,
+                    self._worker_fn,
+                    payload,
+                    self._cancel_event if self._pass_cancel_event else None,
+                    acquire_unitypy_lock=needs_unitypy_lock,
+                )
         return pool.submit(self._worker_fn, payload)
 
     def shutdown(self, *, wait: bool = True, cancel_futures: bool = True) -> None:
@@ -2807,7 +2843,7 @@ class Dataminer:
             on_log=callbacks.on_log if callbacks else None,
         )
 
-        successful_cdb_records: list[tuple[CdbFile, str, str, str]] = []
+        cdb_attempt_records: list[tuple[CdbFile, str, str, str]] = []
         newly_downloaded_bundles: set[str] = set()
         pending_failed_records: list[dict[str, Any]] = []
         pending_resolved_records: list[dict[str, Any]] = []
@@ -2838,7 +2874,7 @@ class Dataminer:
             _inspect_bundle_content_worker,
             max_workers=inspect_workers,
             cancel_event=effective_cancel_event,
-            pass_cancel_event=False,
+            pass_cancel_event=True,
         )
         convert_pool = _StreamingStagePool(
             _convert_target_worker,
@@ -3252,6 +3288,11 @@ class Dataminer:
                 if isinstance(error, BrokenProcessPool):
                     _handle_broken_inspect_pool(error, task)
                     return
+                if effective_cancel_event.is_set() and (
+                    isinstance(error, ExternalProcessCancelledError)
+                    or "ExternalProcessCancelledError" in f"{type(error).__name__}: {error}"
+                ):
+                    return
                 inspect_done += 1
                 if content_filtering_active:
                     summary.content_scan_failures += 1
@@ -3445,6 +3486,7 @@ class Dataminer:
                 summary.cancelled = True
                 effective_cancel_event.set()
                 dl.cancel()
+                inspect_pool.signal_cancel()
                 convert_pool.signal_cancel()
                 inspect_queue.clear()
                 convert_queue.clear()
@@ -3509,7 +3551,7 @@ class Dataminer:
                         try:
                             fut = convert_pool.submit(payload)
                             convert_in_flight[fut] = (c_kind, c_item)
-                        except BrokenProcessPool as exc:
+                        except (BrokenProcessPool, OSError, RuntimeError) as exc:
                             _handle_broken_convert_pool(exc, (c_kind, c_item))
                             break
 
@@ -3547,7 +3589,7 @@ class Dataminer:
                         try:
                             fut = inspect_pool.submit(payload)
                             inspect_in_flight[fut] = task
-                        except BrokenProcessPool as exc:
+                        except (BrokenProcessPool, OSError, RuntimeError) as exc:
                             _handle_broken_inspect_pool(exc, task)
                             break
 
@@ -3630,7 +3672,7 @@ class Dataminer:
                     if was_downloaded_now:
                         newly_downloaded_bundles.add(_bundle_identity(obj))
                     if k == "cdb" and isinstance(obj, CdbFile):
-                        successful_cdb_records.append(
+                        cdb_attempt_records.append(
                             (
                                 obj,
                                 status,
@@ -3709,12 +3751,12 @@ class Dataminer:
                     )
             _flush_failed_records(force=True)
 
-        if successful_cdb_records:
+        if cdb_attempt_records:
             try:
                 from .cdb_provenance import write_cdb_provenance_report
 
                 report_path, integrity_failures = write_cdb_provenance_report(
-                    successful_cdb_records,
+                    cdb_attempt_records,
                     output_dir=output_dir,
                     truth_version=self.version,
                 )

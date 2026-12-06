@@ -833,6 +833,7 @@ def extract_monobehaviour_structures(
     layout_session: DerivativeLayoutSession | None = None,
     on_log: Callable[[str, str], None] | None = None,
     max_objects: int = 100_000,
+    cancel_event: Any | None = None,
 ) -> tuple[int, int, list[str]]:
     """Extract supported structured MonoBehaviours (UIAtlas, SubtitleData).
 
@@ -842,6 +843,9 @@ def extract_monobehaviour_structures(
     extracted = 0
     skipped = 0
     errors: list[str] = []
+
+    if cancel_event is not None and cancel_event.is_set():
+        return 0, 0, []
 
     objects = getattr(env, "objects", None)
     if not objects:
@@ -853,6 +857,8 @@ def extract_monobehaviour_structures(
 
     inspected = 0
     for obj in objects:
+        if cancel_event is not None and cancel_event.is_set():
+            return 0, 0, []
         inspected += 1
         if inspected > max_objects:
             break
@@ -896,6 +902,8 @@ def extract_monobehaviour_structures(
     pending_outputs: list[_PendingMonoBehaviourOutput] = []
 
     for obj_index, obj in monobehaviours:
+        if cancel_event is not None and cancel_event.is_set():
+            return extracted, skipped, errors
         path_id = _object_path_id(obj)
         sf_name = _object_sf_name(obj)
         sf_or_idx = f"{sf_name}:{obj_index}" if sf_name else str(obj_index)
@@ -1098,6 +1106,8 @@ def extract_monobehaviour_structures(
     if use_layout_batch and layout_session is not None:
         claim_requests: list[DerivativeClaimRequest] = []
         for item in pending_outputs:
+            if cancel_event is not None and cancel_event.is_set():
+                return extracted, skipped, errors
             try:
                 root_dir, rel_dir, out_name, _use_reg = _monobehaviour_rel_location(
                     base_dir=base_dir,
@@ -1126,11 +1136,15 @@ def extract_monobehaviour_structures(
                 )
             )
         if claim_requests:
+            if cancel_event is not None and cancel_event.is_set():
+                return extracted, skipped, errors
             claimed_paths = layout_session.preclaim_batch(claim_requests)
     else:
         valid_pending_outputs = pending_outputs
 
     for item in valid_pending_outputs:
+        if cancel_event is not None and cancel_event.is_set():
+            return extracted, skipped, errors
         target_label = item.out_filename
         try:
             if item.source_identity in claimed_paths:

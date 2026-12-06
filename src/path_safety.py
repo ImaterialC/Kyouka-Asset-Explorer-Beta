@@ -55,7 +55,7 @@ def _normalize_resolved_path(path: Path) -> Path:
     """Normalize transient Windows extended-length prefixes from Path.resolve()."""
     if os.name == "nt":
         raw = str(path)
-        if raw.startswith("\\\\?\\UNC\\"):
+        if raw[:8].upper() == "\\\\?\\UNC\\":
             return Path("\\\\" + raw[8:])
         if raw.startswith("\\\\?\\"):
             return Path(raw[4:])

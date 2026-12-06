@@ -12,6 +12,7 @@ import unittest
 from concurrent.futures import Future
 from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from src.asset_bundle import AssetBundle
@@ -32,6 +33,8 @@ from src.dataminer import (
 )
 from src.files import CdbFile, MovieFile, SoundFile
 from src.gui import KyoukaAssetExplorerApp
+from src.path_safety import _normalize_resolved_path
+from src.process_control import ExternalProcessCancelledError
 
 
 def _md5_hex(data: bytes) -> str:
@@ -925,6 +928,396 @@ class PipelinedDataminerTests(unittest.TestCase):
             self.assertEqual(app.progress_bar.configs[-1]["value"], 4)
             self.assertEqual(app.progress_pct_var.get(), "100.00% (4/4)")
             self.assertIn("CONV: 4", app.stats_var.get())
+
+    def test_submit_oserror_and_runtime_error_contained_in_stage2_and_stage3(self) -> None:
+        for exc_cls in (OSError, RuntimeError):
+            with self.subTest(stage="stage3_convert", exc=exc_cls.__name__):
+                with tempfile.TemporaryDirectory() as temp_dir:
+                    root = Path(temp_dir)
+                    failed_path = root / "failed_tasks.json"
+                    settings = RuntimeSettings(
+                        output_dir=str(root),
+                        max_workers=2,
+                        max_convert_workers=2,
+                        enable_convert=True,
+                        convert_audio=True,
+                    )
+                    sounds = [
+                        SoundFile(f"v/clip_{i}.awb", f"h-{i}", 12, base_dir=root)
+                        for i in range(4)
+                    ]
+
+                    def fake_download(self, **_kwargs) -> str:
+                        self.path.parent.mkdir(parents=True, exist_ok=True)
+                        self.path.write_bytes(f"raw-awb-{self.name}".encode("utf-8"))
+                        return "downloaded"
+
+                    class _SubmitErrorConvertPool:
+                        def __init__(self, **_kwargs) -> None:
+                            self._count = 0
+
+                        def signal_cancel(self) -> None:
+                            pass
+
+                        def submit(self, _payload):
+                            self._count += 1
+                            if self._count == 1:
+                                fut: Future = Future()
+                                fut.set_result({"converted": 1, "skipped": 0, "errors": [], "logs": []})
+                                return fut
+                            raise exc_cls(f"simulated {exc_cls.__name__} on convert submit")
+
+                        def shutdown(self, **_kwargs) -> None:
+                            pass
+
+                    with (
+                        patch.object(Config, "disable_multiprocessing", True),
+                        patch("src.dataminer.runtime_state_path", return_value=failed_path),
+                        patch("src.dataminer.RobustDownloader", _FakeDownloader),
+                        patch.object(SoundFile, "download", fake_download),
+                        patch("src.dataminer._StreamingStagePool", return_value=_SubmitErrorConvertPool()),
+                    ):
+                        summary = Dataminer(version=10071800, settings=settings)._run_pipeline(
+                            bundles=[],
+                            sounds=sounds,
+                            movies=[],
+                            file_filter="clip",
+                            literal=True,
+                            settings=settings,
+                            workers=2,
+                        )
+
+                    self.assertFalse(summary.cancelled)
+                    self.assertEqual(summary.downloaded, 4)
+                    self.assertEqual(summary.failed_downloads, 0)
+                    self.assertEqual(summary.converted, 1)
+                    self.assertEqual(summary.failed_converts, 3)
+                    for s in sounds:
+                        self.assertTrue(s.path.is_file())
+                        self.assertEqual(s.path.read_bytes(), f"raw-awb-{s.name}".encode("utf-8"))
+                    persisted = json.loads(failed_path.read_text(encoding="utf-8"))
+                    self.assertEqual(len(persisted), 3)
+                    self.assertTrue(all(rec["failure_stage"] == "conversion" for rec in persisted))
+
+            with self.subTest(stage="stage2_inspect", exc=exc_cls.__name__):
+                with tempfile.TemporaryDirectory() as temp_dir:
+                    root = Path(temp_dir)
+                    failed_path = root / "failed_tasks.json"
+                    settings = RuntimeSettings(
+                        output_dir=str(root),
+                        max_workers=2,
+                        max_convert_workers=2,
+                        enable_convert=True,
+                        convert_text=True,
+                        asset_content_profile=BundleContentProfile.TEXT_AND_STORY.value,
+                    )
+                    bundles = [
+                        AssetBundle(
+                            f"a/bundle_{i}.unity3d",
+                            f"hash-{i}",
+                            len(f"raw-bnd-{i}".encode("utf-8")),
+                            base_dir=root,
+                            manifest_name="all_assetmanifest",
+                            truth_version=10071800,
+                            content_md5=_md5_hex(f"raw-bnd-{i}".encode("utf-8")),
+                        )
+                        for i in range(3)
+                    ]
+
+                    def fake_dl_bundle(self, **_kwargs) -> str:
+                        idx = self.name.split("_")[1].split(".")[0]
+                        self.path.parent.mkdir(parents=True, exist_ok=True)
+                        self.path.write_bytes(f"raw-bnd-{idx}".encode("utf-8"))
+                        return "downloaded"
+
+                    class _SubmitErrorInspectPool:
+                        def __init__(self, worker_fn, **_kwargs) -> None:
+                            self._is_inspect = worker_fn is _inspect_bundle_content_worker
+
+                        def signal_cancel(self) -> None:
+                            pass
+
+                        def submit(self, _payload):
+                            if self._is_inspect:
+                                raise exc_cls(f"simulated {exc_cls.__name__} on inspect submit")
+                            fut: Future = Future()
+                            fut.set_result({"converted": 1, "skipped": 0, "errors": [], "logs": []})
+                            return fut
+
+                        def shutdown(self, **_kwargs) -> None:
+                            pass
+
+                    with (
+                        patch.object(Config, "disable_multiprocessing", True),
+                        patch("src.dataminer.runtime_state_path", return_value=failed_path),
+                        patch("src.dataminer.RobustDownloader", _FakeDownloader),
+                        patch.object(AssetBundle, "download", fake_dl_bundle),
+                        patch(
+                            "src.dataminer._StreamingStagePool",
+                            side_effect=lambda wf, **kw: _SubmitErrorInspectPool(wf, **kw),
+                        ),
+                    ):
+                        summary = Dataminer(version=10071800, settings=settings)._run_pipeline(
+                            bundles=bundles,
+                            sounds=[],
+                            movies=[],
+                            file_filter="",
+                            literal=False,
+                            settings=settings,
+                            workers=2,
+                            content_profile=BundleContentProfile.TEXT_AND_STORY.value,
+                        )
+
+                    self.assertFalse(summary.cancelled)
+                    self.assertEqual(summary.downloaded, 3)
+                    self.assertEqual(summary.content_scan_failures, 3)
+                    self.assertEqual(summary.converted, 3)
+                    self.assertEqual(summary.failed_converts, 0)
+                    for idx, b in enumerate(bundles):
+                        self.assertTrue(b.path.is_file())
+                        self.assertEqual(b.path.read_bytes(), f"raw-bnd-{idx}".encode("utf-8"))
+
+    def test_thread_fallback_serializes_in_process_unitypy_across_inspect_and_convert(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            settings = RuntimeSettings(
+                output_dir=str(root),
+                max_workers=4,
+                max_convert_workers=2,
+                enable_convert=True,
+                convert_text=True,
+                convert_audio=True,
+                asset_content_profile=BundleContentProfile.TEXT_AND_STORY.value,
+            )
+            bundles = [
+                AssetBundle(
+                    f"a/unity_{i}.unity3d",
+                    f"uhash-{i}",
+                    len(f"unity-bytes-{i}".encode("utf-8")),
+                    base_dir=root,
+                    manifest_name="all_assetmanifest",
+                    truth_version=10071800,
+                    content_md5=_md5_hex(f"unity-bytes-{i}".encode("utf-8")),
+                )
+                for i in range(4)
+            ]
+            sound = SoundFile("v/bgm.awb", "shash-0", 9, base_dir=root)
+
+            def fake_dl_bundle(self, **_kwargs) -> str:
+                idx = self.name.split("_")[1].split(".")[0]
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                self.path.write_bytes(f"unity-bytes-{idx}".encode("utf-8"))
+                return "downloaded"
+
+            def fake_dl_sound(self, **_kwargs) -> str:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                self.path.write_bytes(b"sound-raw")
+                return "downloaded"
+
+            state_lock = threading.Lock()
+            active_unitypy = 0
+            max_active_unitypy = 0
+            inspect_calls = 0
+            bundle_convert_calls = 0
+            sound_entered_during_unitypy = threading.Event()
+            unitypy_active_event = threading.Event()
+
+            def instrumented_inspect(_payload):
+                nonlocal active_unitypy, max_active_unitypy, inspect_calls
+                with state_lock:
+                    inspect_calls += 1
+                    active_unitypy += 1
+                    max_active_unitypy = max(max_active_unitypy, active_unitypy)
+                    unitypy_active_event.set()
+                try:
+                    time.sleep(0.05)
+                    return BundleContentSummary(text_assets=1), []
+                finally:
+                    with state_lock:
+                        active_unitypy -= 1
+                        if active_unitypy == 0:
+                            unitypy_active_event.clear()
+
+            def instrumented_convert(payload):
+                nonlocal active_unitypy, max_active_unitypy, bundle_convert_calls
+                kind = payload[0]
+                if kind == "sound":
+                    if unitypy_active_event.is_set():
+                        sound_entered_during_unitypy.set()
+                    return {"converted": 1, "skipped": 0, "errors": [], "logs": []}
+                with state_lock:
+                    bundle_convert_calls += 1
+                    active_unitypy += 1
+                    max_active_unitypy = max(max_active_unitypy, active_unitypy)
+                    unitypy_active_event.set()
+                try:
+                    time.sleep(0.05)
+                    return {"converted": 1, "skipped": 0, "errors": [], "logs": []}
+                finally:
+                    with state_lock:
+                        active_unitypy -= 1
+                        if active_unitypy == 0:
+                            unitypy_active_event.clear()
+
+            with (
+                patch.object(Config, "disable_multiprocessing", True),
+                patch("src.dataminer.RobustDownloader", _FakeDownloader),
+                patch.object(AssetBundle, "download", fake_dl_bundle),
+                patch.object(SoundFile, "download", fake_dl_sound),
+                patch("src.dataminer._inspect_bundle_content_worker", side_effect=instrumented_inspect),
+                patch("src.dataminer._convert_target_worker", side_effect=instrumented_convert),
+                patch.object(Dataminer, "_save_failed_records"),
+            ):
+                summary = Dataminer(version=10071800, settings=settings)._run_pipeline(
+                    bundles=bundles,
+                    sounds=[sound],
+                    movies=[],
+                    file_filter="",
+                    literal=False,
+                    settings=settings,
+                    workers=4,
+                    content_profile=BundleContentProfile.TEXT_AND_STORY.value,
+                )
+
+            self.assertFalse(summary.cancelled)
+            self.assertEqual(summary.downloaded, 5)
+            self.assertEqual(summary.converted, 5)
+            self.assertEqual(inspect_calls, 4)
+            self.assertEqual(bundle_convert_calls, 4)
+            self.assertEqual(max_active_unitypy, 1)
+
+    def test_cooperative_cancel_event_stops_multi_object_extraction_and_inspection(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            bundle_path = root / "a" / "storydata" / "assetbundle" / "multi.unity3d"
+            bundle_path.parent.mkdir(parents=True, exist_ok=True)
+            bundle_path.write_bytes(b"fake-unity-bundle")
+            bundle = AssetBundle(
+                "a/multi.unity3d",
+                "hash-multi",
+                len(b"fake-unity-bundle"),
+                base_dir=root,
+                local_path=bundle_path,
+            )
+
+            cancel_event = threading.Event()
+            settings = RuntimeSettings(
+                output_dir=str(root),
+                enable_convert=True,
+                convert_text=True,
+                convert_images=True,
+            )
+
+            def _make_text_obj(name: str, path_id: int):
+                data = SimpleNamespace(m_Name=name, m_Script=f"payload-{name}")
+                return SimpleNamespace(
+                    type=SimpleNamespace(name="TextAsset"),
+                    path_id=path_id,
+                    container=None,
+                    read=lambda check_read=True: data,
+                    peek_name=lambda: name,
+                )
+
+            def _make_subtitle_mb(name: str, path_id: int):
+                script = SimpleNamespace(
+                    m_ClassName="SubtitleData",
+                    m_Namespace="Elements",
+                    m_AssemblyName="Assembly-CSharp",
+                )
+                pptr = SimpleNamespace(
+                    deref_parse_as_object=lambda: script,
+                    read=lambda: script,
+                )
+                data = SimpleNamespace(m_Name=name, m_Script=pptr)
+                tree = {
+                    "m_Name": name,
+                    "recordList": [{"time": 0.0, "text": "こんにちは"}],
+                }
+                return SimpleNamespace(
+                    type=SimpleNamespace(name="MonoBehaviour"),
+                    path_id=path_id,
+                    container=None,
+                    assets_file=None,
+                    serialized_type=SimpleNamespace(node=[{"type": "MonoBehaviour"}]),
+                    read=lambda check_read=True: data,
+                    read_typetree=lambda: tree,
+                    peek_name=lambda: name,
+                )
+
+            text_objs = [_make_text_obj(f"story_{i}", 10 + i) for i in range(4)]
+            mb_objs = [_make_subtitle_mb(f"sub_{i}", 100 + i) for i in range(2)]
+            env = SimpleNamespace(objects=text_objs + mb_objs)
+
+            logged: list[tuple[str, str]] = []
+
+            def on_log(level: str, message: str) -> None:
+                logged.append((level, message))
+                if level == "success":
+                    # Trigger cooperative cancellation right after the first derivative is written.
+                    cancel_event.set()
+
+            with patch("src.asset_bundle.UnityPy", SimpleNamespace(load=lambda _p: env)):
+                extracted, skipped, errors = bundle.extract_matching(
+                    settings=settings,
+                    on_log=on_log,
+                    cancel_event=cancel_event,
+                )
+
+            self.assertEqual(extracted, 1)
+            self.assertEqual(skipped, 0)
+            self.assertEqual(errors, [])
+            emitted_txt = list(root.rglob("*.txt"))
+            emitted_sub = list(root.rglob("*.subtitle.json"))
+            self.assertEqual(len(emitted_txt), 1)
+            self.assertEqual(emitted_txt[0].name, "story_0.txt")
+            self.assertEqual(emitted_sub, [])
+
+            # Also verify inspect_bundle_details raises ExternalProcessCancelledError mid-bundle.
+            inspect_cancel = threading.Event()
+            inspected_names: list[str] = []
+
+            def _cancelling_read(name: str):
+                def _read(check_read: bool = True):
+                    inspected_names.append(name)
+                    if len(inspected_names) == 1:
+                        inspect_cancel.set()
+                    return SimpleNamespace(m_Name=name, m_Script=f"payload-{name}")
+                return _read
+
+            inspect_objs = [
+                SimpleNamespace(
+                    type=SimpleNamespace(name="TextAsset"),
+                    path_id=200 + i,
+                    container=None,
+                    read=_cancelling_read(f"item_{i}"),
+                    peek_name=lambda n=f"item_{i}": n,
+                )
+                for i in range(3)
+            ]
+            inspect_env = SimpleNamespace(objects=inspect_objs)
+            with patch("src.asset_bundle.UnityPy", SimpleNamespace(load=lambda _p: inspect_env)):
+                with self.assertRaises(ExternalProcessCancelledError):
+                    bundle.inspect_bundle_details(cancel_event=inspect_cancel)
+            self.assertEqual(inspected_names, ["item_0"])
+
+    def test_windows_extended_unc_path_normalization_is_case_insensitive(self) -> None:
+        with patch("src.path_safety.os.name", "nt"):
+            self.assertEqual(
+                str(_normalize_resolved_path(Path("\\\\?\\UNC\\server\\share\\folder"))),
+                "\\\\server\\share\\folder",
+            )
+            self.assertEqual(
+                str(_normalize_resolved_path(Path("\\\\?\\unc\\server\\share\\folder"))),
+                "\\\\server\\share\\folder",
+            )
+            self.assertEqual(
+                str(_normalize_resolved_path(Path("\\\\?\\Unc\\server\\share\\folder"))),
+                "\\\\server\\share\\folder",
+            )
+            self.assertEqual(
+                str(_normalize_resolved_path(Path("\\\\?\\C:\\Kyouka\\output"))),
+                "C:\\Kyouka\\output",
+            )
 
 
 if __name__ == "__main__":
