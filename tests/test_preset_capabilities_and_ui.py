@@ -1257,6 +1257,7 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
             }
             with (
                 patch("src.gui.export_cdb_nonstory_texts", return_value=failed_export_report) as mock_export,
+                patch("src.gui.DownloadCompleteDialog") as main_dlg,
                 patch("src.gui.messagebox.showerror") as main_err,
             ):
                 KyoukaAssetExplorerApp._start_download(app)
@@ -1274,7 +1275,8 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
             self.assertTrue(any("=== SUMMARY (" in m for _lvl, m in logs))
             self.assertFalse(any("RINGKASAN" in m for _lvl, m in logs))
             self.assertTrue(any(lvl == "error" and "[CDB SUMMARY]" in m for lvl, m in logs))
-            main_err.assert_called_once()
+            main_dlg.assert_called_once()
+            main_err.assert_not_called()
 
             # Even if .sig failed download in Stage A, valid local 0003.cdb still runs C1/C2
             logs.clear()
@@ -1294,12 +1296,14 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
             }
             with (
                 patch("src.gui.export_cdb_nonstory_texts", return_value=ok_report),
+                patch("src.gui.DownloadCompleteDialog") as main_info_dlg,
                 patch("src.gui.messagebox.showinfo") as main_info,
             ):
                 KyoukaAssetExplorerApp._start_download(app)
             self.assertEqual(sig_fail_summary.cdb_post_summary["outcome"], "partial")
             self.assertTrue(sig_fail_summary.cdb_post_summary["reused_identical"])
-            main_info.assert_called_once()
+            main_info_dlg.assert_called_once()
+            main_info.assert_not_called()
 
             # Specifically, a .sig failure on 0003.cdb itself ("DL masterdata_master_0003.cdb.sig: HTTP 404")
             # must NOT false-trigger the 0003.cdb download-failure guard when local 0003.cdb is valid.
@@ -1314,13 +1318,15 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
             dm_mock.datamine.return_value = sig_0003_fail_summary
             with (
                 patch("src.gui.export_cdb_nonstory_texts", return_value=ok_report) as mock_sig_export,
+                patch("src.gui.DownloadCompleteDialog") as main_sig_dlg,
                 patch("src.gui.messagebox.showinfo") as main_sig_info,
             ):
                 KyoukaAssetExplorerApp._start_download(app)
             mock_sig_export.assert_called_once()
             self.assertEqual(sig_0003_fail_summary.cdb_post_summary["outcome"], "partial")
             self.assertTrue(sig_0003_fail_summary.cdb_post_summary["reused_identical"])
-            main_sig_info.assert_called_once()
+            main_sig_dlg.assert_called_once()
+            main_sig_info.assert_not_called()
 
             # If 0003.cdb itself failed Stage A download, C1/C2 reports skipped explicitly
             logs.clear()
@@ -1331,12 +1337,14 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
             dm_mock.datamine.return_value = cdb_fail_summary
             with (
                 patch("src.gui.export_cdb_nonstory_texts") as mock_skip_export,
+                patch("src.gui.DownloadCompleteDialog") as main_warn_dlg,
                 patch("src.gui.messagebox.showwarning") as main_warn,
             ):
                 KyoukaAssetExplorerApp._start_download(app)
             mock_skip_export.assert_not_called()
             self.assertEqual(cdb_fail_summary.cdb_post_summary["outcome"], "skipped")
-            main_warn.assert_called_once()
+            main_warn_dlg.assert_called_once()
+            main_warn.assert_not_called()
 
     def test_cdb_c1_only_does_not_surface_deleted_temp_sqlite_path(self) -> None:
         with tempfile.TemporaryDirectory() as temp:

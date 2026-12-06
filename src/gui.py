@@ -86,10 +86,20 @@ from .preset_store import (
     save_user_preset,
 )
 from .ui import (
+    CLOSE_ACTION_CANCEL_AND_EXIT,
+    CLOSE_ACTION_MINIMIZE_TO_TRAY,
+    CLOSE_ACTION_PROMPT_BUSY,
+    DownloadCompleteDialog,
     DownloadRightPanelWidgets,
     MetadataFooterWidgets,
+    TRAY_ACTION_QUIT,
+    TRAY_ACTION_RESTORE,
+    TrayController,
     build_download_right_panel,
     build_metadata_footer,
+    flash_window,
+    resolve_close_action,
+    resolve_completion_attention,
 )
 from .db_updater import (
     DatabaseUpdateCancelledError,
@@ -644,6 +654,14 @@ class KyoukaAssetExplorerApp:
         self._loaded_manifests: list[Any] = []
         self._local_paths: list[Path] = []
         self._support_dialog: SupportAuthorDialog | None = None
+        self._completion_dialog: DownloadCompleteDialog | None = None
+        self._pending_completion_data: tuple[DatamineSummary, float | None] | None = None
+        self._run_started_monotonic: float | None = None
+        self._in_tray: bool = False
+        self._close_when_idle: bool = False
+        self._tray_controller = TrayController(
+            on_enqueue_action=lambda action: self._queue_ui_event(action, None),
+        )
         self._explicit_widget_tooltips: dict[tk.Misc, str] = {}
         self._settings_tab_widgets: list[tk.Misc] = []
         self._auto_detected_codec_paths: dict[str, str] = {}
@@ -985,6 +1003,16 @@ class KyoukaAssetExplorerApp:
             label="Reload Aliases",
             command=self._reload_aliases,
         )
+        options_menu.add_separator()
+        options_menu.add_command(
+            label="Open Output Folder...",
+            command=self._open_output_folder,
+        )
+        options_menu.add_separator()
+        options_menu.add_command(
+            label="Exit Kyouka",
+            command=lambda: self._on_close(force_quit=True),
+        )
         menubar.add_cascade(label="Options", menu=options_menu)
         self.options_menu = options_menu
         self._options_menu_tooltip = HoverTooltip(
@@ -1024,6 +1052,14 @@ class KyoukaAssetExplorerApp:
             "Reload Aliases": (
                 "Clear cached alias indexes and reload user_aliases.json and packaged aliases "
                 "without restarting the application."
+            ),
+            "Open Output Folder...": (
+                "Open the configured output directory containing downloaded raw assets, manifests, "
+                "and converted files."
+            ),
+            "Exit Kyouka": (
+                "Exit Kyouka Asset Explorer cleanly. If a background task is active, requests cancellation "
+                "and waits for safe shutdown before closing."
             ),
         }
         return descriptions.get(label, "")
@@ -1659,7 +1695,7 @@ class KyoukaAssetExplorerApp:
             version_action_row, textvariable=self.version_var,
             style="Section.TLabel", cursor="hand2",
         )
-        self.version_info_label.pack(side="left", padx=(5, 10))
+        self.version_info_label.pack(side="left", padx=(5, 0))
         self.version_info_label.bind(
             "<Double-Button-1>",
             lambda _event: self._start_version_detection(silent_if_cached=False),
@@ -1671,16 +1707,6 @@ class KyoukaAssetExplorerApp:
                 "It is separate from the Kyouka application version shown in the window title. "
                 "The app checks the latest TruthVersion during launch; double-click this value to check again."
             ),
-            delay_ms=90,
-        )
-        self.btn_open_output_folder = ttk.Button(
-            version_action_row, text="Open Folder", style="Compact.TButton",
-            command=self._open_output_folder,
-        )
-        self.btn_open_output_folder.pack(side="left")
-        HoverTooltip(
-            self.btn_open_output_folder,
-            lambda _event: "Open the selected output folder containing downloaded raw assets and converted files.",
             delay_ms=90,
         )
 
@@ -1725,11 +1751,24 @@ class KyoukaAssetExplorerApp:
             progress_row, textvariable=self.progress_pct_var,
             style="Card.TLabel", width=8, anchor="e",
         ).grid(row=0, column=1, padx=(0, 6))
+        self.btn_minimize_tray = ttk.Button(
+            progress_row, text="Minimize to Tray",
+            command=self._minimize_to_tray, state="disabled",
+        )
+        self.btn_minimize_tray.grid(row=0, column=2, padx=(0, 6))
+        HoverTooltip(
+            self.btn_minimize_tray,
+            lambda _event: (
+                "Minimize Kyouka to the system tray (or taskbar if tray support is unavailable) "
+                "while the active download or conversion continues in the background."
+            ),
+            delay_ms=90,
+        )
         self.btn_cancel = ttk.Button(
             progress_row, text="Cancel", style="Danger.TButton",
             command=self._request_cancel, state="disabled",
         )
-        self.btn_cancel.grid(row=0, column=2)
+        self.btn_cancel.grid(row=0, column=3)
 
 
     def _build_tab_log(self) -> None:
@@ -2718,6 +2757,8 @@ class KyoukaAssetExplorerApp:
         self.set_conv_spine = tk.BooleanVar(value=False)
         self.set_conv_audio = tk.BooleanVar(value=False)
         self.set_conv_video = tk.BooleanVar(value=False)
+        self.set_minimize_to_tray_on_close = tk.BooleanVar(value=False)
+        self.set_bring_to_front_on_finish = tk.BooleanVar(value=False)
 
         mode_lbl = ttk.Label(right, text="Existing File Mode:", style="Card.TLabel")
         mode_lbl.grid(row=0, column=0, sticky="w", pady=4)
@@ -2785,6 +2826,36 @@ class KyoukaAssetExplorerApp:
             self._register_widget_tooltip(cb, tip)
             self.set_conv_checks.append(cb)
             settings_widgets.append(cb)
+
+        ttk.Separator(right, orient="horizontal").grid(
+            row=9, column=0, columnspan=2, sticky="ew", pady=(8, 6)
+        )
+        self.set_minimize_tray_check = ttk.Checkbutton(
+            right,
+            text="Minimize to tray when closing window (X)",
+            variable=self.set_minimize_to_tray_on_close,
+        )
+        self.set_minimize_tray_check.grid(row=10, column=0, columnspan=2, sticky="w", pady=3)
+        minimize_tray_tip = (
+            "Opt-in: when enabled, clicking the window Close (X) button hides Kyouka to the system tray "
+            "instead of exiting. Use Options -> Exit Kyouka or the tray menu to quit."
+        )
+        self._register_widget_tooltip(self.set_minimize_tray_check, minimize_tray_tip)
+        settings_widgets.append(self.set_minimize_tray_check)
+
+        self.set_bring_front_check = ttk.Checkbutton(
+            right,
+            text="Bring window to front when datamine finishes",
+            variable=self.set_bring_to_front_on_finish,
+        )
+        self.set_bring_front_check.grid(row=11, column=0, columnspan=2, sticky="w", pady=3)
+        bring_front_tip = (
+            "Opt-in: when enabled, finishing a background datamine restores a minimized or tray-hidden "
+            "window to the front and raises the completion summary. When disabled (default), Kyouka sends "
+            "a tray toast and flashes the taskbar without stealing focus."
+        )
+        self._register_widget_tooltip(self.set_bring_front_check, bring_front_tip)
+        settings_widgets.append(self.set_bring_front_check)
 
         btn_save_row = ttk.Frame(tab, style="Card.TFrame", padding=8)
         btn_save_row.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(10, 0))
@@ -3083,6 +3154,10 @@ class KyoukaAssetExplorerApp:
         self.set_conv_spine.set(s.convert_spine)
         self.set_conv_audio.set(s.convert_audio)
         self.set_conv_video.set(s.convert_video)
+        if hasattr(self, "set_minimize_to_tray_on_close"):
+            self.set_minimize_to_tray_on_close.set(bool(getattr(s, "minimize_to_tray_on_close", False)))
+        if hasattr(self, "set_bring_to_front_on_finish"):
+            self.set_bring_to_front_on_finish.set(bool(getattr(s, "bring_to_front_on_finish", False)))
         self.asset_content_profile_var.set(
             BundleContentProfile.label(s.asset_content_profile)
         )
@@ -5891,6 +5966,16 @@ class KyoukaAssetExplorerApp:
                 convert_spine=bool(self.set_conv_spine.get()),
                 convert_audio=bool(self.set_conv_audio.get()),
                 convert_video=bool(self.set_conv_video.get()),
+                minimize_to_tray_on_close=(
+                    bool(self.set_minimize_to_tray_on_close.get())
+                    if hasattr(self, "set_minimize_to_tray_on_close")
+                    else bool(getattr(self.settings, "minimize_to_tray_on_close", False))
+                ),
+                bring_to_front_on_finish=(
+                    bool(self.set_bring_to_front_on_finish.get())
+                    if hasattr(self, "set_bring_to_front_on_finish")
+                    else bool(getattr(self.settings, "bring_to_front_on_finish", False))
+                ),
             )
             updated.save()
         except (OSError, TypeError, ValueError, DatabaseUpdateError) as exc:
@@ -7694,6 +7779,7 @@ class KyoukaAssetExplorerApp:
         self._busy = busy
         protected = {
             id(getattr(self, "btn_cancel", None)),
+            id(getattr(self, "btn_minimize_tray", None)),
             id(getattr(self, "btn_save_log", None)),
         }
         control_classes = {
@@ -7749,6 +7835,9 @@ class KyoukaAssetExplorerApp:
             self._busy_widget_states = []
 
         self.btn_cancel.configure(state="normal" if busy else "disabled")
+        btn_tray = getattr(self, "btn_minimize_tray", None)
+        if btn_tray is not None:
+            btn_tray.configure(state="normal" if busy else "disabled")
         if not busy and hasattr(self, "preset_tree"):
             try:
                 # Preset rows remain selectable during a task. Recompute the
@@ -7776,6 +7865,7 @@ class KyoukaAssetExplorerApp:
 
         self._cancel_event.clear()
         self._pipeline_download_progress = None
+        self._run_started_monotonic = time.monotonic()
         self._set_busy(True)
         self.progress_bar.configure(mode="indeterminate")
         self.progress_bar.start(12)
@@ -7802,7 +7892,7 @@ class KyoukaAssetExplorerApp:
     def _queue_ui_event(self, kind: str, payload: Any) -> None:
         """Queue UI activity with bounded loss, while preserving control signals."""
         event = (kind, payload)
-        if kind in {"done", "error", "version"}:
+        if kind in {"done", "error", "version", TRAY_ACTION_RESTORE, TRAY_ACTION_QUIT}:
             self._ui_control_queue.put(event)
             return
 
@@ -7885,6 +7975,10 @@ class KyoukaAssetExplorerApp:
             )
         elif kind == "version":
             self.version_var.set(str(payload))
+        elif kind == TRAY_ACTION_RESTORE:
+            self._restore_from_tray()
+        elif kind == TRAY_ACTION_QUIT:
+            self._on_close(force_quit=True)
         elif kind == "done":
             self._pipeline_download_progress = None
             self.progress_bar.stop()
@@ -8789,7 +8883,40 @@ class KyoukaAssetExplorerApp:
                 for line in self._format_cdb_completion_detail(cdb_info).splitlines()
             )
             self._append_log(cdb_level, f"[CDB SUMMARY] {detail_one_line}")
-            self._show_cdb_completion_dialog(cdb_info, title_prefix="CDB Post-Download")
+
+        started_at = getattr(self, "_run_started_monotonic", None)
+        self._run_started_monotonic = None
+        elapsed_seconds = (
+            max(0.0, time.monotonic() - float(started_at))
+            if started_at is not None
+            else None
+        )
+        if getattr(self, "_close_when_idle", False):
+            return
+
+        in_tray = bool(getattr(self, "_in_tray", False))
+        is_minimized = self._is_window_minimized()
+        bring_to_front = bool(getattr(getattr(self, "settings", None), "bring_to_front_on_finish", False))
+        attention = resolve_completion_attention(
+            in_tray=in_tray,
+            is_minimized=is_minimized,
+            bring_to_front_on_finish=bring_to_front,
+        )
+        if attention["send_tray_toast"]:
+            toast_msg = (
+                f"{status_txt}: {summary.downloaded:,} DL · {summary.skipped:,} skip · "
+                f"{summary.converted:,} conv · {failure_count:,} failed"
+            )
+            self._get_tray_controller().notify("Kyouka Asset Explorer", toast_msg)
+        if attention["flash_taskbar"]:
+            flash_window(self.root)
+        if attention["restore_window"]:
+            self._restore_from_tray()
+        if attention["defer_dialog_until_restore"]:
+            self._pending_completion_data = (summary, elapsed_seconds)
+            return
+
+        self._show_completion_dialog(summary, elapsed_seconds=elapsed_seconds)
 
     # ------------------------------------------------------------------
     # Actions: Manifest Browser
@@ -9382,11 +9509,102 @@ class KyoukaAssetExplorerApp:
         if chosen:
             target_var.set(chosen)
 
-    def _open_output_folder(self) -> None:
+    def _open_output_folder(self, target_dir: Path | None = None) -> None:
         try:
-            _open_folder_in_os(self.settings.resolve_output_dir())
+            dest = target_dir if target_dir is not None else self.settings.resolve_output_dir()
+            _open_folder_in_os(dest)
         except Exception as exc:
             messagebox.showerror("Unable to Open Folder", str(exc))
+
+    def _explore_again_from_completion(self) -> None:
+        try:
+            if hasattr(self, "notebook") and hasattr(self, "download_tab"):
+                self.notebook.select(self.download_tab)
+        except tk.TclError:
+            pass
+
+    def _show_completion_dialog(
+        self,
+        summary: DatamineSummary,
+        *,
+        elapsed_seconds: float | None = None,
+    ) -> None:
+        existing = getattr(self, "_completion_dialog", None)
+        if existing is not None:
+            try:
+                existing.close()
+            except Exception:
+                pass
+            self._completion_dialog = None
+
+        output_dir = (
+            self.settings.resolve_output_dir()
+            if getattr(self, "settings", None) is not None
+            else None
+        )
+        self._completion_dialog = DownloadCompleteDialog(
+            self.root,
+            summary,
+            elapsed_seconds=elapsed_seconds,
+            output_dir=output_dir,
+            on_open_output=self._open_output_folder,
+            on_explore_again=self._explore_again_from_completion,
+            on_close_callback=lambda: setattr(self, "_completion_dialog", None),
+        )
+
+    def _get_tray_controller(self) -> TrayController:
+        ctrl = getattr(self, "_tray_controller", None)
+        if ctrl is None:
+            ctrl = TrayController(
+                on_enqueue_action=lambda action: self._queue_ui_event(action, None),
+            )
+            self._tray_controller = ctrl
+        return ctrl
+
+    def _is_window_minimized(self) -> bool:
+        try:
+            return str(self.root.state() or "").strip().casefold() == "iconic"
+        except Exception:
+            return False
+
+    def _minimize_to_tray(self) -> None:
+        tray = self._get_tray_controller()
+        if tray.show():
+            self._in_tray = True
+            try:
+                self.root.withdraw()
+            except Exception:
+                pass
+            if hasattr(self, "_append_log"):
+                self._append_log(
+                    "info",
+                    "Kyouka minimized to the system tray. Use the tray icon to restore or exit.",
+                )
+            return
+
+        self._in_tray = False
+        try:
+            self.root.iconify()
+        except Exception:
+            pass
+
+    def _restore_from_tray(self) -> None:
+        self._in_tray = False
+        tray = getattr(self, "_tray_controller", None)
+        if tray is not None:
+            tray.stop()
+        try:
+            self.root.deiconify()
+            if str(self.root.state() or "").strip().casefold() == "iconic":
+                self.root.state("normal")
+            self.root.lift()
+        except Exception:
+            pass
+        pending = getattr(self, "_pending_completion_data", None)
+        if pending is not None:
+            self._pending_completion_data = None
+            pending_summary, pending_elapsed = pending
+            self._show_completion_dialog(pending_summary, elapsed_seconds=pending_elapsed)
 
     def _set_preview_text(self, text: str) -> None:
         self.preview_text.configure(state="normal")
@@ -9425,14 +9643,46 @@ class KyoukaAssetExplorerApp:
             Path(dest).write_text(self.log_text.get("1.0", "end"), encoding="utf-8")
             self._append_log("success", f"Log saved to {dest}")
 
-    def _on_close(self) -> None:
-        if self._busy:
-            if getattr(self, "_close_when_idle", False):
-                return
-            if not messagebox.askyesno(
+    def _on_close(self, *, force_quit: bool = False) -> None:
+        if getattr(self, "_close_when_idle", False) and not force_quit:
+            return
+        busy = bool(getattr(self, "_busy", False))
+        minimize_on_close = bool(
+            getattr(getattr(self, "settings", None), "minimize_to_tray_on_close", False)
+        )
+        action = resolve_close_action(
+            busy=busy,
+            minimize_to_tray_on_close=minimize_on_close,
+            force_quit=force_quit,
+        )
+        if action == CLOSE_ACTION_MINIMIZE_TO_TRAY:
+            self._minimize_to_tray()
+            return
+        if action == CLOSE_ACTION_PROMPT_BUSY:
+            choice = messagebox.askyesnocancel(
                 "Task Still Running",
-                "A download or conversion is still running. Stop the task and exit?",
-            ):
+                (
+                    "A download or conversion is still running.\n\n"
+                    "Yes: Minimize to tray and keep running\n"
+                    "No: Cancel active job and exit\n"
+                    "Cancel: Stay open and keep running"
+                ),
+                parent=self.root,
+            )
+            if choice is True:
+                self._minimize_to_tray()
+                return
+            if choice is None:
+                return
+            action = CLOSE_ACTION_CANCEL_AND_EXIT
+
+        tray = getattr(self, "_tray_controller", None)
+        if tray is not None:
+            tray.stop()
+        self._in_tray = False
+
+        if action == CLOSE_ACTION_CANCEL_AND_EXIT:
+            if getattr(self, "_close_when_idle", False):
                 return
             # Keep Tk alive while the worker observes cancellation, terminates
             # any converter process tree, and flushes its final queue state.
@@ -9440,6 +9690,14 @@ class KyoukaAssetExplorerApp:
             self._request_cancel()
             self._wait_for_cancelled_task_before_close()
             return
+
+        completion_dlg = getattr(self, "_completion_dialog", None)
+        if completion_dlg is not None:
+            try:
+                completion_dlg.close()
+            except Exception:
+                pass
+            self._completion_dialog = None
         self.root.destroy()
 
     def _wait_for_cancelled_task_before_close(self) -> None:
@@ -9451,6 +9709,9 @@ class KyoukaAssetExplorerApp:
             return
 
         if not self._busy:
+            tray = getattr(self, "_tray_controller", None)
+            if tray is not None:
+                tray.stop()
             self.root.destroy()
             return
 

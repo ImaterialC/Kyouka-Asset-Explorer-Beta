@@ -1,0 +1,734 @@
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import tkinter as tk
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from PIL import Image
+
+from src.config import RuntimeSettings
+from src.dataminer import DatamineSummary
+from src.gui import KyoukaAssetExplorerApp
+from src.ui.completion_dialog import (
+    DEFAULT_DONE_GIF_PATH,
+    DownloadCompleteDialog,
+    MAX_GIF_FRAMES,
+    build_completion_header,
+    format_elapsed_duration,
+    resolve_completion_output_dir,
+)
+from src.ui.tray_controller import (
+    CLOSE_ACTION_CANCEL_AND_EXIT,
+    CLOSE_ACTION_EXIT,
+    CLOSE_ACTION_MINIMIZE_TO_TRAY,
+    CLOSE_ACTION_PROMPT_BUSY,
+    TRAY_ACTION_QUIT,
+    TRAY_ACTION_RESTORE,
+    TrayController,
+    flash_window,
+    resolve_close_action,
+    resolve_completion_attention,
+)
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+class _FakeVar:
+    def __init__(self, value=None) -> None:
+        self._value = value
+
+    def get(self):
+        return self._value
+
+    def set(self, value) -> None:
+        self._value = value
+
+
+class _FakeWidget:
+    def __init__(self, *args, **kwargs) -> None:
+        self.args = args
+        self.kwargs = dict(kwargs)
+        self.configured: dict = {}
+        self.bindings: dict[str, list] = {}
+        self.protocols: dict[str, object] = {}
+        self.destroyed = False
+        self.exists = True
+        self.grab_released = False
+        self.grab_set_called = False
+        self._after_counter = 0
+        self.active_afters: dict[str, object] = {}
+        self.cancelled_afters: list[str] = []
+
+    def pack(self, **_kwargs) -> None:
+        pass
+
+    def grid(self, **_kwargs) -> None:
+        pass
+
+    def columnconfigure(self, *_args, **_kwargs) -> None:
+        pass
+
+    def configure(self, **kwargs) -> None:
+        self.configured.update(kwargs)
+        self.kwargs.update(kwargs)
+
+    config = configure
+
+    def cget(self, key: str):
+        return self.kwargs.get(key)
+
+    def bind(self, seq: str, func, add: str | None = None) -> None:
+        self.bindings.setdefault(seq, []).append(func)
+
+    def protocol(self, name: str, func) -> None:
+        self.protocols[name] = func
+
+    def title(self, *_args) -> None:
+        pass
+
+    def resizable(self, *_args) -> None:
+        pass
+
+    def transient(self, *_args) -> None:
+        pass
+
+    def update_idletasks(self) -> None:
+        pass
+
+    def winfo_screenwidth(self) -> int:
+        return 1920
+
+    def winfo_screenheight(self) -> int:
+        return 1080
+
+    def winfo_reqwidth(self) -> int:
+        return 500
+
+    def winfo_reqheight(self) -> int:
+        return 420
+
+    def geometry(self, *_args) -> None:
+        pass
+
+    def grab_set(self) -> None:
+        self.grab_set_called = True
+
+    def grab_release(self) -> None:
+        self.grab_released = True
+
+    def winfo_exists(self) -> bool:
+        return self.exists and not self.destroyed
+
+    def after(self, _delay: int, cb) -> str:
+        self._after_counter += 1
+        token = f"after#{self._after_counter}"
+        self.active_afters[token] = cb
+        return token
+
+    def after_cancel(self, token: str) -> None:
+        self.cancelled_afters.append(token)
+        self.active_afters.pop(token, None)
+
+    def destroy(self) -> None:
+        self.destroyed = True
+        self.exists = False
+        for fn in list(self.bindings.get("<Destroy>", [])):
+            fn(SimpleNamespace(widget=self))
+
+
+class CompletionPopupAndTrayTests(unittest.TestCase):
+    def test_done1_gif_exists_and_under_500kb_budget(self) -> None:
+        self.assertTrue(DEFAULT_DONE_GIF_PATH.is_file(), f"Missing {DEFAULT_DONE_GIF_PATH}")
+        size_bytes = DEFAULT_DONE_GIF_PATH.stat().st_size
+        self.assertLessEqual(size_bytes, 512_000, f"Done1.gif exceeds 500 KiB: {size_bytes}")
+        with Image.open(DEFAULT_DONE_GIF_PATH) as img:
+            n_frames = int(getattr(img, "n_frames", 1))
+            self.assertGreater(n_frames, 1)
+            self.assertLessEqual(n_frames, MAX_GIF_FRAMES)
+            self.assertLessEqual(img.width, 280)
+            self.assertLessEqual(img.height, 280)
+
+    def test_architecture_isolation_and_no_eager_pystray_import(self) -> None:
+        for rel in ("src/ui/completion_dialog.py", "src/ui/tray_controller.py"):
+            source = (REPO_ROOT / rel).read_text(encoding="utf-8")
+            self.assertNotIn("import src.gui", source)
+            self.assertNotIn("from . import gui", source)
+            self.assertNotIn("from src import gui", source)
+
+        code = (
+            "import sys; "
+            "import src.ui.tray_controller; "
+            "import src.ui.completion_dialog; "
+            "assert 'pystray' not in sys.modules; "
+            "assert 'src.gui' not in sys.modules"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", code],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr or proc.stdout)
+
+    def test_completion_helpers_formatting_headers_and_output_resolution(self) -> None:
+        self.assertEqual(format_elapsed_duration(None), "—")
+        self.assertEqual(format_elapsed_duration(4.25), "4.2s")
+        self.assertEqual(format_elapsed_duration(125.0), "2m 05s")
+        self.assertEqual(format_elapsed_duration(3665.0), "1h 01m 05s")
+
+        ok_summary = DatamineSummary(downloaded=3, skipped=1, converted=2)
+        self.assertEqual(build_completion_header(ok_summary), ("Datamine Complete", "success"))
+
+        warn_summary = DatamineSummary(downloaded=2, failed_downloads=1)
+        self.assertEqual(
+            build_completion_header(warn_summary),
+            ("Datamine Complete (with warnings/failures)", "warn"),
+        )
+
+        cdb_warn_summary = DatamineSummary(
+            downloaded=1,
+            cdb_post_summary={"outcome": "partial"},
+        )
+        self.assertEqual(
+            build_completion_header(cdb_warn_summary),
+            ("Datamine Complete (with warnings/failures)", "warn"),
+        )
+
+        cancelled_summary = DatamineSummary(downloaded=1, cancelled=True)
+        self.assertEqual(
+            build_completion_header(cancelled_summary),
+            ("Datamine Cancelled", "cancelled"),
+        )
+
+        # Output resolution prefers export_dir when non-Story CDB export succeeded
+        base_out = Path("D:/Out")
+        self.assertEqual(
+            resolve_completion_output_dir(
+                base_out,
+                {"outcome": "complete", "export_nonstory": True, "export_dir": "D:/Out/cdb_export"},
+            ),
+            Path("D:/Out/cdb_export"),
+        )
+        self.assertEqual(
+            resolve_completion_output_dir(
+                base_out,
+                {"outcome": "failed", "export_nonstory": True, "export_dir": "D:/Out/cdb_export"},
+            ),
+            base_out,
+        )
+
+    def test_download_complete_dialog_lifecycle_cdb_section_and_actions(self) -> None:
+        created_windows: list[_FakeWidget] = []
+        created_labels: list[_FakeWidget] = []
+        created_buttons: list[_FakeWidget] = []
+
+        def make_toplevel(*args, **kwargs):
+            w = _FakeWidget(*args, **kwargs)
+            created_windows.append(w)
+            return w
+
+        def make_label(*args, **kwargs):
+            w = _FakeWidget(*args, **kwargs)
+            created_labels.append(w)
+            return w
+
+        def make_button(*args, **kwargs):
+            w = _FakeWidget(*args, **kwargs)
+            created_buttons.append(w)
+            return w
+
+        summary = DatamineSummary(
+            total_targets=10,
+            downloaded=6,
+            skipped=2,
+            converted=5,
+            failed_downloads=1,
+            failed_converts=1,
+            content_filtered_bundles=3,
+            cdb_post_summary={
+                "outcome": "partial",
+                "first_failed_stage": "signature",
+                "export_nonstory": True,
+                "total_exported_entries": 42,
+                "by_category": {
+                    "homescreen": {"exported_entries": 12},
+                    "skill": {"exported_entries": 30},
+                },
+                "reused_identical": True,
+                "sqlite_path": "D:/Out/masterdata_master_0003.sqlite",
+                "export_dir": "D:/Out/cdb_nonstory_export/run_1",
+                "message": "Exported with skip_signature=True.",
+            },
+        )
+        opened_dirs: list[Path | None] = []
+        explored: list[str] = []
+
+        with (
+            patch("src.ui.completion_dialog.tk.Toplevel", side_effect=make_toplevel),
+            patch("src.ui.completion_dialog.tk.Frame", side_effect=lambda *a, **k: _FakeWidget(*a, **k)),
+            patch("src.ui.completion_dialog.tk.Label", side_effect=make_label),
+            patch("src.ui.completion_dialog.ttk.Button", side_effect=make_button),
+            patch("PIL.ImageTk.PhotoImage", side_effect=lambda img, **_kw: f"photo:{id(img)}"),
+        ):
+            dlg = DownloadCompleteDialog(
+                _FakeWidget(),
+                summary,
+                elapsed_seconds=75.0,
+                output_dir=Path("D:/Out"),
+                on_open_output=lambda p: opened_dirs.append(p),
+                on_explore_again=lambda: explored.append("again"),
+                gif_path=DEFAULT_DONE_GIF_PATH,
+            )
+
+            win = created_windows[0]
+            # Single active after() callback handle at any moment
+            self.assertEqual(len(win.active_afters), 1)
+            self.assertIsNotNone(dlg._anim_after_id)
+            self.assertGreater(len(dlg._frames), 1)
+            self.assertLessEqual(len(dlg._frames), MAX_GIF_FRAMES)
+
+            first_token = dlg._anim_after_id
+            scheduled_cb = win.active_afters.pop(first_token)
+            scheduled_cb()
+            self.assertEqual(len(win.active_afters), 1)
+            self.assertNotEqual(dlg._anim_after_id, first_token)
+
+            # Verify full run truth + CDB section + counters
+            self.assertEqual(dlg.header_text, "Datamine Complete (with warnings/failures)")
+            self.assertIn("1m 15s", dlg.duration_label.cget("text"))
+            self.assertIn("Downloaded", dlg.stat_labels)
+            self.assertIn("Content Filtered", dlg.stat_labels)
+            self.assertEqual(dlg.stat_labels["Downloaded"].cget("text"), "6")
+            self.assertEqual(dlg.stat_labels["Skipped"].cget("text"), "2")
+            self.assertEqual(dlg.stat_labels["Converted"].cget("text"), "5")
+            self.assertEqual(dlg.stat_labels["Failed DL"].cget("text"), "1")
+            self.assertEqual(dlg.stat_labels["Failed Conv"].cget("text"), "1")
+            self.assertEqual(dlg.stat_labels["Content Filtered"].cget("text"), "3")
+
+            self.assertIn("Outcome: partial", dlg.cdb_section_text)
+            self.assertIn("First failed stage: signature", dlg.cdb_section_text)
+            self.assertIn("Reused identical SQLite: Yes (identical SHA-256)", dlg.cdb_section_text)
+            self.assertIn("homescreen=12, skill=30", dlg.cdb_section_text)
+            self.assertIn("D:/Out/masterdata_master_0003.sqlite", dlg.cdb_section_text)
+            self.assertIn("D:/Out/cdb_nonstory_export/run_1", dlg.cdb_section_text)
+
+            # Destroy cancels after() handle and clears PhotoImage references
+            active_before_destroy = dlg._anim_after_id
+            win.destroy()
+            self.assertIn(active_before_destroy, win.cancelled_afters)
+            self.assertIsNone(dlg._anim_after_id)
+            self.assertEqual(dlg._frames, [])
+
+        # Verify action callbacks
+        with (
+            patch("src.ui.completion_dialog.tk.Toplevel", side_effect=make_toplevel),
+            patch("src.ui.completion_dialog.tk.Frame", side_effect=lambda *a, **k: _FakeWidget(*a, **k)),
+            patch("src.ui.completion_dialog.tk.Label", side_effect=make_label),
+            patch("src.ui.completion_dialog.ttk.Button", side_effect=make_button),
+            patch("PIL.ImageTk.PhotoImage", side_effect=lambda img, **_kw: f"photo:{id(img)}"),
+        ):
+            dlg2 = DownloadCompleteDialog(
+                _FakeWidget(),
+                summary,
+                output_dir=Path("D:/Out"),
+                on_open_output=lambda p: opened_dirs.append(p),
+                on_explore_again=lambda: explored.append("again"),
+                gif_path=Path("nonexistent_missing.gif"),
+            )
+            # Missing GIF degrades cleanly to static banner with zero after() handles
+            self.assertIsNone(dlg2._anim_after_id)
+            self.assertEqual(dlg2._frames, [])
+            dlg2.btn_open_output.kwargs["command"]()
+            self.assertEqual(opened_dirs, [Path("D:/Out/cdb_nonstory_export/run_1")])
+            self.assertTrue(dlg2._closed)
+
+            dlg3 = DownloadCompleteDialog(
+                _FakeWidget(),
+                DatamineSummary(downloaded=1),
+                output_dir=Path("D:/Out"),
+                on_open_output=lambda p: opened_dirs.append(p),
+                on_explore_again=lambda: explored.append("again"),
+                gif_path=Path("nonexistent_missing.gif"),
+            )
+            dlg3.btn_explore_again.kwargs["command"]()
+            self.assertEqual(explored, ["again"])
+            self.assertTrue(dlg3._closed)
+
+    def test_header_cleanup_options_menu_and_footer_minimize_button(self) -> None:
+        try:
+            root = tk.Tk()
+            root.withdraw()
+        except tk.TclError as exc:
+            self.skipTest(f"Real Tk display unavailable in this environment: {exc}")
+
+        try:
+            with patch(
+                "src.gui.RuntimeSettings.load",
+                return_value=RuntimeSettings(version=10071800),
+            ):
+                app = KyoukaAssetExplorerApp(root)
+            root.update_idletasks()
+
+            # Header Open Folder button removed
+            self.assertFalse(hasattr(app, "btn_open_output_folder"))
+
+            # Options menu keeps alias entries intact and adds Open Output Folder... & Exit Kyouka
+            labels = []
+            end_idx = app.options_menu.index("end")
+            self.assertIsNotNone(end_idx)
+            for i in range(int(end_idx) + 1):
+                if app.options_menu.type(i) == "command":
+                    labels.append((i, app.options_menu.entrycget(i, "label")))
+            self.assertEqual(labels[0], (0, "Edit User Aliases (user_aliases.json)..."))
+            self.assertEqual(labels[1], (1, "Open Alias Folder..."))
+            self.assertEqual(labels[2], (3, "Reload Aliases"))
+            self.assertEqual(labels[3], (5, "Open Output Folder..."))
+            self.assertEqual(labels[4], (7, "Exit Kyouka"))
+            self.assertEqual(app.options_menu.type(6), "separator")
+
+            # Tooltip lookup covers new Options menu entries
+            with patch.object(app.options_menu, "index", return_value=5):
+                self.assertIn(
+                    "output directory",
+                    app._options_menu_tooltip_text(SimpleNamespace(x=5, y=5)).casefold(),
+                )
+            with patch.object(app.options_menu, "index", return_value=7):
+                self.assertIn(
+                    "exit",
+                    app._options_menu_tooltip_text(SimpleNamespace(x=5, y=5)).casefold(),
+                )
+
+            # Footer Minimize to Tray button toggles cleanly with _set_busy
+            self.assertEqual(str(app.btn_minimize_tray.cget("text")), "Minimize to Tray")
+            self.assertEqual(str(app.btn_minimize_tray.cget("state")), "disabled")
+            app._set_busy(True)
+            self.assertEqual(str(app.btn_minimize_tray.cget("state")), "normal")
+            self.assertEqual(str(app.btn_cancel.cget("state")), "normal")
+            app._set_busy(False)
+            self.assertEqual(str(app.btn_minimize_tray.cget("state")), "disabled")
+
+            # Settings checkboxes have explicit tooltips
+            for widget in (app.set_minimize_tray_check, app.set_bring_front_check):
+                self.assertIn(widget, app._explicit_widget_tooltips)
+                self.assertTrue(app._tooltip_widget_text(widget).strip())
+        finally:
+            try:
+                root.destroy()
+            except tk.TclError:
+                pass
+
+    def test_tray_controller_pystray_absent_and_active_lifecycle(self) -> None:
+        enqueued: list[str] = []
+
+        # 1. Missing pystray -> show() returns False cleanly, app falls back to iconify()
+        def _raise_import():
+            raise ImportError("No module named 'pystray'")
+
+        ctrl_missing = TrayController(
+            on_enqueue_action=enqueued.append,
+            pystray_loader=_raise_import,
+        )
+        self.assertFalse(ctrl_missing.show())
+        self.assertFalse(ctrl_missing.is_active)
+
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app.root = Mock()
+        app._tray_controller = ctrl_missing
+        app._in_tray = False
+        KyoukaAssetExplorerApp._minimize_to_tray(app)
+        app.root.iconify.assert_called_once()
+        self.assertFalse(app._in_tray)
+
+        # 2. Active mocked pystray -> exposes Restore Kyouka (default) & Quit / Exit Kyouka
+        created_icons: list[object] = []
+
+        class _FakeMenuItem:
+            def __init__(self, text, action, default=False) -> None:
+                self.text = text
+                self.action = action
+                self.default = default
+
+        class _FakeMenu:
+            def __init__(self, *items) -> None:
+                self.items = items
+
+        class _FakeIcon:
+            def __init__(self, name, image, title, menu) -> None:
+                self.name = name
+                self.image = image
+                self.title = title
+                self.menu = menu
+                self.visible = True
+                self.started = False
+                self.stopped = False
+                self.notifications: list[tuple[str, str]] = []
+                created_icons.append(self)
+
+            def run_detached(self) -> None:
+                self.started = True
+
+            def notify(self, message: str, title: str) -> None:
+                self.notifications.append((title, message))
+
+            def stop(self) -> None:
+                self.stopped = True
+
+        fake_pystray = SimpleNamespace(
+            Menu=_FakeMenu,
+            MenuItem=_FakeMenuItem,
+            Icon=_FakeIcon,
+        )
+        ctrl = TrayController(
+            on_enqueue_action=enqueued.append,
+            pystray_loader=lambda: fake_pystray,
+        )
+        self.assertTrue(ctrl.show())
+        self.assertTrue(ctrl.is_active)
+        icon = created_icons[0]
+        self.assertTrue(icon.started)
+        self.assertEqual(len(icon.menu.items), 2)
+        self.assertEqual(icon.menu.items[0].text, "Restore Kyouka")
+        self.assertTrue(icon.menu.items[0].default)
+        self.assertEqual(icon.menu.items[1].text, "Quit / Exit Kyouka")
+
+        # Tray callbacks run from worker/tray thread -> only enqueue pure tokens
+        icon.menu.items[0].action(icon, icon.menu.items[0])
+        icon.menu.items[1].action(icon, icon.menu.items[1])
+        self.assertEqual(enqueued, [TRAY_ACTION_RESTORE, TRAY_ACTION_QUIT])
+
+        # Notification works while active and stop() clears icon cleanly
+        self.assertTrue(ctrl.notify("Kyouka", "Done"))
+        self.assertEqual(icon.notifications, [("Kyouka", "Done")])
+        ctrl.stop()
+        self.assertTrue(icon.stopped)
+        self.assertFalse(ctrl.is_active)
+        # Idempotent stop
+        ctrl.stop()
+
+    def test_close_state_machine_matrix_and_force_quit_drain(self) -> None:
+        # Pure matrix verification: {idle, busy} x {minimize_to_tray_on_close} x {force_quit}
+        expected = {
+            (False, False, False): CLOSE_ACTION_EXIT,
+            (False, True, False): CLOSE_ACTION_MINIMIZE_TO_TRAY,
+            (True, False, False): CLOSE_ACTION_PROMPT_BUSY,
+            (True, True, False): CLOSE_ACTION_MINIMIZE_TO_TRAY,
+            (False, False, True): CLOSE_ACTION_EXIT,
+            (False, True, True): CLOSE_ACTION_EXIT,
+            (True, False, True): CLOSE_ACTION_CANCEL_AND_EXIT,
+            (True, True, True): CLOSE_ACTION_CANCEL_AND_EXIT,
+        }
+        for (busy, min_on_close, force_quit), want in expected.items():
+            with self.subTest(busy=busy, min_on_close=min_on_close, force_quit=force_quit):
+                self.assertEqual(
+                    resolve_close_action(
+                        busy=busy,
+                        minimize_to_tray_on_close=min_on_close,
+                        force_quit=force_quit,
+                    ),
+                    want,
+                )
+
+        # GUI integration for busy prompt Yes -> minimize to tray
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app._busy = True
+        app._close_when_idle = False
+        app._in_tray = False
+        app.settings = RuntimeSettings(minimize_to_tray_on_close=False)
+        app.root = Mock()
+        app._minimize_to_tray = Mock()
+        app._request_cancel = Mock()
+        with patch("src.gui.messagebox.askyesnocancel", return_value=True):
+            KyoukaAssetExplorerApp._on_close(app)
+        app._minimize_to_tray.assert_called_once()
+        app._request_cancel.assert_not_called()
+        app.root.destroy.assert_not_called()
+
+        # GUI integration for force_quit=True when busy -> stops tray, cancels, drains before destroy
+        app2 = object.__new__(KyoukaAssetExplorerApp)
+        app2._busy = True
+        app2._close_when_idle = False
+        app2._in_tray = True
+        app2._cancel_event = threading.Event()
+        app2.stage_var = _FakeVar("Running")
+        app2._append_log = Mock()
+        app2._tray_controller = Mock()
+        callbacks = []
+
+        class _DrainRoot:
+            destroyed = False
+
+            def winfo_exists(self) -> bool:
+                return not self.destroyed
+
+            def after(self, _ms: int, fn) -> None:
+                callbacks.append(fn)
+
+            def destroy(self) -> None:
+                self.destroyed = True
+
+        app2.root = _DrainRoot()
+        app2.settings = RuntimeSettings(minimize_to_tray_on_close=True)
+        KyoukaAssetExplorerApp._on_close(app2, force_quit=True)
+        app2._tray_controller.stop.assert_called()
+        self.assertTrue(app2._cancel_event.is_set())
+        self.assertFalse(app2.root.destroyed)
+        app2._busy = False
+        callbacks.pop(0)()
+        self.assertTrue(app2.root.destroyed)
+
+    def test_completion_attention_policy_and_tray_restore_queue_handling(self) -> None:
+        self.assertEqual(
+            resolve_completion_attention(in_tray=False, is_minimized=False, bring_to_front_on_finish=False),
+            {"restore_window": False, "send_tray_toast": False, "flash_taskbar": False, "defer_dialog_until_restore": False},
+        )
+        self.assertEqual(
+            resolve_completion_attention(in_tray=True, is_minimized=False, bring_to_front_on_finish=False),
+            {"restore_window": False, "send_tray_toast": True, "flash_taskbar": True, "defer_dialog_until_restore": True},
+        )
+        self.assertEqual(
+            resolve_completion_attention(in_tray=False, is_minimized=True, bring_to_front_on_finish=False),
+            {"restore_window": False, "send_tray_toast": False, "flash_taskbar": True, "defer_dialog_until_restore": False},
+        )
+        self.assertEqual(
+            resolve_completion_attention(in_tray=True, is_minimized=False, bring_to_front_on_finish=True),
+            {"restore_window": True, "send_tray_toast": False, "flash_taskbar": False, "defer_dialog_until_restore": False},
+        )
+
+        # In tray + bring_to_front_on_finish=False -> toast + flash, no deiconify/lift, defers dialog until tray_restore
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app.root = Mock()
+        app.root.state.return_value = "withdrawn"
+        app.settings = RuntimeSettings(bring_to_front_on_finish=False)
+        app._in_tray = True
+        app._close_when_idle = False
+        app._run_started_monotonic = 10.0
+        app._pending_completion_data = None
+        app._tray_controller = Mock()
+        app._refresh_failed_table = Mock()
+        app._append_log = Mock()
+        app._show_completion_dialog = Mock()
+        app.stats_var = _FakeVar("")
+        app.stage_var = _FakeVar("")
+        app.progress_bar = Mock()
+        app.progress_pct_var = _FakeVar("")
+        app._ui_queue = __import__("queue").Queue()
+        app._ui_control_queue = __import__("queue").SimpleQueue()
+        app._dropped_ui_events = 0
+        app._set_busy = Mock()
+
+        summary = DatamineSummary(downloaded=4, skipped=1, converted=2)
+        with (
+            patch("src.gui.flash_window") as mock_flash,
+            patch("src.gui.time.monotonic", return_value=12.5),
+        ):
+            KyoukaAssetExplorerApp._on_pipeline_finished(app, summary)
+
+        app._tray_controller.notify.assert_called_once()
+        mock_flash.assert_called_once_with(app.root)
+        app.root.deiconify.assert_not_called()
+        app.root.lift.assert_not_called()
+        app._show_completion_dialog.assert_not_called()
+        self.assertIsNotNone(app._pending_completion_data)
+
+        # Simulate tray restore token arriving via _ui_control_queue -> restores and surfaces dialog
+        KyoukaAssetExplorerApp._queue_ui_event(app, TRAY_ACTION_RESTORE, None)
+        KyoukaAssetExplorerApp._drain_queue(app)
+        app._tray_controller.stop.assert_called_once()
+        app.root.deiconify.assert_called_once()
+        app.root.lift.assert_called_once()
+        app._show_completion_dialog.assert_called_once()
+        self.assertFalse(app._in_tray)
+
+        # Opt-in bring_to_front_on_finish=True -> restores and opens dialog immediately
+        app._in_tray = True
+        app.settings = RuntimeSettings(bring_to_front_on_finish=True)
+        app._show_completion_dialog.reset_mock()
+        app.root.deiconify.reset_mock()
+        app.root.lift.reset_mock()
+        with patch("src.gui.flash_window") as mock_flash2:
+            KyoukaAssetExplorerApp._on_pipeline_finished(app, summary)
+        mock_flash2.assert_not_called()
+        app.root.deiconify.assert_called_once()
+        app.root.lift.assert_called_once()
+        app._show_completion_dialog.assert_called_once()
+
+        # Non-Windows flash_window is a safe no-op
+        with patch("src.ui.tray_controller.os.name", "posix"):
+            self.assertFalse(flash_window(Mock()))
+
+    def test_runtime_settings_round_trip_and_validation_for_tray_flags(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            cfg_path = Path(td) / "kyouka_config.json"
+            s = RuntimeSettings(
+                minimize_to_tray_on_close=True,
+                bring_to_front_on_finish=True,
+            )
+            s.save(cfg_path)
+            loaded = RuntimeSettings.load(cfg_path)
+            self.assertTrue(loaded.minimize_to_tray_on_close)
+            self.assertTrue(loaded.bring_to_front_on_finish)
+
+            # Corrupt non-boolean values fall back safely to False
+            cfg_path.write_text(
+                '{"minimize_to_tray_on_close": "yes", "bring_to_front_on_finish": 123}',
+                encoding="utf-8",
+            )
+            sanitized = RuntimeSettings.load(cfg_path)
+            self.assertFalse(sanitized.minimize_to_tray_on_close)
+            self.assertFalse(sanitized.bring_to_front_on_finish)
+
+    def test_real_tk_completion_dialog_done1_gif_and_explore_again_tab_switch(self) -> None:
+        try:
+            root = tk.Tk()
+            root.withdraw()
+        except tk.TclError as exc:
+            self.skipTest(f"Real Tk display unavailable in this environment: {exc}")
+
+        try:
+            with patch(
+                "src.gui.RuntimeSettings.load",
+                return_value=RuntimeSettings(version=10071800),
+            ):
+                app = KyoukaAssetExplorerApp(root)
+            app.notebook.select(app.log_tab)
+            self.assertEqual(app.notebook.select(), str(app.log_tab))
+
+            summary = DatamineSummary(
+                total_targets=5,
+                downloaded=4,
+                skipped=1,
+                converted=3,
+            )
+            app._run_started_monotonic = 1.0
+            with patch("src.gui.time.monotonic", return_value=6.5):
+                app._on_pipeline_finished(summary)
+
+            dlg = app._completion_dialog
+            self.assertIsNotNone(dlg)
+            self.assertGreater(len(dlg._frames), 1)
+            self.assertLessEqual(len(dlg._frames), MAX_GIF_FRAMES)
+            self.assertIsNotNone(dlg._anim_after_id)
+            root.update_idletasks()
+
+            dlg.btn_explore_again.invoke()
+            self.assertIsNone(app._completion_dialog)
+            self.assertEqual(dlg._frames, [])
+            self.assertIsNone(dlg._anim_after_id)
+            self.assertEqual(app.notebook.select(), str(app.download_tab))
+        finally:
+            try:
+                root.destroy()
+            except tk.TclError:
+                pass
+
+
+if __name__ == "__main__":
+    unittest.main()

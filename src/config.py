@@ -272,6 +272,10 @@ class RuntimeSettings:
     master_db_source: str = "robo_ninon"
     master_db_custom_url: str = ""
 
+    # Opt-in window and system-tray UX preferences (defaults preserve classic close/focus behavior)
+    minimize_to_tray_on_close: bool = False
+    bring_to_front_on_finish: bool = False
+
     @property
     def mode(self) -> DownloadMode:
         try:
@@ -401,6 +405,8 @@ class RuntimeSettings:
                 "convert_video",
                 "flatten_extracted_output",
                 "prefix_extracted_filenames",
+                "minimize_to_tray_on_close",
+                "bring_to_front_on_finish",
             )
             for name in boolean_fields:
                 if not isinstance(filtered.get(name, getattr(defaults, name)), bool):
