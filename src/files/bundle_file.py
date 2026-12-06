@@ -49,11 +49,18 @@ class BundleFile(Extractable):
         "container",
         "_asset_name",
         "_path_id",
+        "_object_index",
+        "_serialized_file_name",
         "_image_format",
         "_read_error",
     )
 
-    def __init__(self, pcr_file: AssetBundle, obj: Any) -> None:
+    def __init__(
+        self,
+        pcr_file: AssetBundle,
+        obj: Any,
+        object_index: int | None = None,
+    ) -> None:
         self._base_dir: Path = getattr(pcr_file, "base_dir", Path("."))
         self._parent_path: Path = pcr_file.path.parent.parent
         self._parent_bundle_name = str(getattr(pcr_file, "name", "") or "")
@@ -76,6 +83,11 @@ class BundleFile(Extractable):
         self._asset_name: str | None = None
         self._read_error: str | None = None
         self._path_id: int = getattr(obj, "path_id", 0)
+        self._object_index: int | None = object_index
+        sf = getattr(obj, "assets_file", None)
+        self._serialized_file_name: str = (
+            str(getattr(sf, "name", "") or "").strip() if sf is not None else ""
+        )
         self._image_format: str = Config.image_format
 
     @property
@@ -226,6 +238,16 @@ class BundleFile(Extractable):
             return settings.convert_text
         return False
 
+    def _source_identity_scope(self) -> str:
+        """Return a stable per-bundle SerializedFile / object-ordinal scope token."""
+        if self._serialized_file_name and self._object_index is not None:
+            return f"{self._serialized_file_name}:{self._object_index}"
+        if self._object_index is not None:
+            return str(self._object_index)
+        if self._serialized_file_name:
+            return self._serialized_file_name
+        return "0"
+
     def resolve_target_path(
         self,
         *,
@@ -252,8 +274,9 @@ class BundleFile(Extractable):
             bundle_stem = sanitize_bundle_stem(self._parent_bundle_name)
             base_name = f"{bundle_stem}__{base_name}"
 
+        sf_or_idx = self._source_identity_scope()
         source_identity = (
-            f"bundle|{self._parent_raw_path}|{self._path_id}|{self._type.value}"
+            f"bundle|{self._parent_raw_path}|{sf_or_idx}|{self._path_id}|{self._type.value}"
         )
         if flatten:
             root_dir = self._base_dir
@@ -396,10 +419,13 @@ class BundleFile(Extractable):
                     with tmp_path.open("w", encoding="utf-8") as f:
                         json.dump(parsed, f, indent=4, ensure_ascii=False)
                 except Exception as exc:
+                    raw_source_identity = (
+                        f"raw|{self._parent_raw_path}|{self._source_identity_scope()}|{self._path_id}"
+                    )
                     fallback_name = enforce_windows_path_ceiling(
                         target_path.parent,
                         f"{target_path.stem}.raw",
-                        source_identity=f"raw|{self._parent_raw_path}|{self._path_id}",
+                        source_identity=raw_source_identity,
                     )
                     fallback_path = target_path.with_name(fallback_name)
                     if fallback_path.exists() and not overwrite:
@@ -412,7 +438,7 @@ class BundleFile(Extractable):
                             disambig_raw = enforce_windows_path_ceiling(
                                 target_path.parent,
                                 f"{target_path.stem}_{self._path_id}_{digest}.raw",
-                                source_identity=f"raw|{self._parent_raw_path}|{self._path_id}",
+                                source_identity=raw_source_identity,
                             )
                             fallback_path = target_path.with_name(disambig_raw)
 

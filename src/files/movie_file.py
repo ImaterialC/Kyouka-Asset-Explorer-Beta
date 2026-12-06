@@ -144,7 +144,7 @@ class MovieFile(AbstractManifestFile, Extractable):
 
         timeout = settings.converter_timeout if settings is not None else 180
         with tempfile.TemporaryDirectory(
-            prefix=f".{self.path.stem}.convert-",
+            prefix=".kconv-",
             dir=extract_dir,
         ) as staging_name:
             staging_dir = Path(staging_name)

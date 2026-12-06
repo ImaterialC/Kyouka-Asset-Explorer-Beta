@@ -187,7 +187,9 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
                     )
                 if obj.type.name in supported_bundle_types:
                     try:
-                        files.append(BundleFile(self, obj))
+                        files.append(
+                            BundleFile(self, obj, object_index=inspected_objects)
+                        )
                     except Exception as exc:
                         msg = f"Skipping corrupted object in {self.name}: {exc}"
                         if on_log is not None:

@@ -757,7 +757,7 @@ class ConverterFallbackTests(unittest.TestCase):
             self.assertEqual(status, "converted")
             self.assertEqual(old_output.read_bytes(), b"new-mp4")
             self.assertEqual(raw.read_bytes(), b"raw-usm")
-            self.assertFalse(list(root.glob(".intro.convert-*")))
+            self.assertFalse(list(root.glob(".kconv-*")))
 
     def test_success_exit_without_refreshing_existing_movie_output_is_a_failure(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -840,7 +840,7 @@ class ConverterFallbackTests(unittest.TestCase):
 
             self.assertFalse((root / "voice.wav").exists())
             self.assertFalse((root / "voice;1.wav").exists())
-            self.assertFalse(list(root.glob(".voice.convert-*")))
+            self.assertFalse(list(root.glob(".kconv-*")))
             self.assertEqual(raw.read_bytes(), b"raw-awb")
 
     def test_audio_skip_detects_existing_later_subsong_output(self) -> None:
@@ -914,7 +914,7 @@ class ConverterFallbackTests(unittest.TestCase):
             self.assertEqual(raw.read_bytes(), b"raw-awb")
             self.assertFalse((root / "voice.wav").exists())
             self.assertFalse((root / "voice;1.wav").exists())
-            self.assertFalse(list(root.glob(".voice.convert-*")))
+            self.assertFalse(list(root.glob(".kconv-*")))
 
     def test_cancelled_movie_conversion_preserves_existing_mp4_and_discards_staging(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -946,7 +946,7 @@ class ConverterFallbackTests(unittest.TestCase):
 
             self.assertEqual(raw.read_bytes(), b"raw-usm")
             self.assertEqual(old_output.read_bytes(), b"previous-good-mp4")
-            self.assertFalse(list(root.glob(".intro.convert-*")))
+            self.assertFalse(list(root.glob(".kconv-*")))
 
     def test_asset_bundle_is_released_when_extraction_raises(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

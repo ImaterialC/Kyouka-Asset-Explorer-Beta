@@ -1254,6 +1254,27 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
             self.assertTrue(sig_fail_summary.cdb_post_summary["reused_identical"])
             main_info.assert_called_once()
 
+            # Specifically, a .sig failure on 0003.cdb itself ("DL masterdata_master_0003.cdb.sig: HTTP 404")
+            # must NOT false-trigger the 0003.cdb download-failure guard when local 0003.cdb is valid.
+            logs.clear()
+            sig_0003_fail_summary = DatamineSummary(
+                total_targets=2,
+                downloaded=1,
+                skipped=0,
+                failed_downloads=1,
+                errors=["DL masterdata_master_0003.cdb.sig: HTTP 404"],
+            )
+            dm_mock.datamine.return_value = sig_0003_fail_summary
+            with (
+                patch("src.gui.export_cdb_nonstory_texts", return_value=ok_report) as mock_sig_export,
+                patch("src.gui.messagebox.showinfo") as main_sig_info,
+            ):
+                KyoukaAssetExplorerApp._start_download(app)
+            mock_sig_export.assert_called_once()
+            self.assertEqual(sig_0003_fail_summary.cdb_post_summary["outcome"], "partial")
+            self.assertTrue(sig_0003_fail_summary.cdb_post_summary["reused_identical"])
+            main_sig_info.assert_called_once()
+
             # If 0003.cdb itself failed Stage A download, C1/C2 reports skipped explicitly
             logs.clear()
             cdb_fail_summary = DatamineSummary(
@@ -1269,6 +1290,77 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
             mock_skip_export.assert_not_called()
             self.assertEqual(cdb_fail_summary.cdb_post_summary["outcome"], "skipped")
             main_warn.assert_called_once()
+
+    def test_cdb_c1_only_does_not_surface_deleted_temp_sqlite_path(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root_dir = Path(temp)
+            cdb_file = root_dir / "a" / "masterdata_master_0003.cdb"
+            cdb_file.parent.mkdir(parents=True, exist_ok=True)
+            cdb_file.write_bytes(b"placeholder")
+
+            panel = SimpleNamespace(
+                cdb_decode_sqlite_var=FakeValue(False),
+                cdb_export_nonstory_var=FakeValue(False),
+                cdb_category_vars={
+                    "homescreen": FakeValue(False),
+                    "guildhouse": FakeValue(False),
+                    "skill": FakeValue(False),
+                    "monster": FakeValue(False),
+                },
+                cdb_export_format_var=FakeValue("csv"),
+                cdb_skip_signature_var=FakeValue(True),
+                cdb_overwrite_var=FakeValue(False),
+                cdb_cert_path_var=FakeValue(""),
+                cdb_tally_path_var=FakeValue(""),
+                cdb_output_sqlite_var=FakeValue(str(root_dir / "unused.sqlite")),
+                cdb_export_dir_var=FakeValue(""),
+                cdb_local_input_var=FakeValue(""),
+            )
+
+            app = object.__new__(KyoukaAssetExplorerApp)
+            app.root = object()
+            app.settings = RuntimeSettings(output_dir=str(root_dir))
+            app._download_right_panel = panel
+            app.stage_var = FakeValue("")
+
+            captured_enriched: dict[str, Any] = {}
+
+            def run_bg(task_fn, *, on_done=None, on_error=None, show_log=False):
+                cb = SimpleNamespace(on_stage=Mock(), on_log=Mock())
+                result = task_fn(cb, threading.Event())
+                captured_enriched.update(result)
+                if on_done:
+                    on_done(result)
+
+            app._run_in_background = run_bg
+
+            def fake_inspect(_src, temp_sqlite, **_kw):
+                return {
+                    "outcome": "partial",
+                    "exit_code": 2,
+                    "first_failed_stage": None,
+                    "message": "Verified C1 in temp SQLite.",
+                    "output": {"path": str(temp_sqlite), "reused_identical": True},
+                }
+
+            with (
+                patch("src.gui.inspect_cdb_v3", side_effect=fake_inspect) as mock_inspect,
+                patch("src.gui.messagebox.showinfo") as main_info,
+            ):
+                KyoukaAssetExplorerApp._start_cdb_local_action(app)
+
+            mock_inspect.assert_called_once()
+            cdb_summary = captured_enriched.get("_cdb_summary")
+            self.assertIsNotNone(cdb_summary)
+            self.assertEqual(cdb_summary["outcome"], "partial")
+            self.assertFalse(cdb_summary["decode_sqlite"])
+            self.assertIsNone(cdb_summary["sqlite_path"])
+            self.assertFalse(cdb_summary["reused_identical"])
+            main_info.assert_called_once()
+            dialog_detail = main_info.call_args.args[1]
+            self.assertNotIn("SQLite path:", dialog_detail)
+            self.assertNotIn("inspect_0003.sqlite", dialog_detail)
+            self.assertNotIn("unused.sqlite", dialog_detail)
 
     def test_flatten_checkbox_auto_suggests_prefix_and_allows_explicit_uncheck(self) -> None:
         with tempfile.TemporaryDirectory() as temp:

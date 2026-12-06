@@ -48,10 +48,12 @@ class FakeUnityObject:
         script: bytes | str = b"",
         path_id: int = 1,
         container: str | None = None,
+        assets_file: Any = None,
     ) -> None:
         self.type = SimpleNamespace(name=type_name)
         self.path_id = path_id
         self.container = container
+        self.assets_file = assets_file
         self.read_calls = 0
         raw_script = (
             script
@@ -614,6 +616,62 @@ class SpineSkelAndFlattenTests(unittest.TestCase):
             finally:
                 release.set()
                 proc.join(timeout=10.0)
+
+    def test_same_named_same_type_same_path_id_objects_in_one_bundle_flatten_and_rerun(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bundle_path = root / "a" / "unit" / "assetbundle" / "multi_sf.unity3d"
+            bundle_path.parent.mkdir(parents=True)
+            bundle_path.write_bytes(b"multi-sf-bundle")
+
+            obj_sf1 = FakeUnityObject(
+                "TextAsset",
+                "shared_note",
+                script=b"from-sf-one",
+                path_id=42,
+                container="assets/_elementsresources/resources/a/unit/shared_note.txt",
+                assets_file=SimpleNamespace(name="CAB-sf-alpha"),
+            )
+            obj_sf2 = FakeUnityObject(
+                "TextAsset",
+                "shared_note",
+                script=b"from-sf-two",
+                path_id=42,
+                container="assets/_elementsresources/resources/a/unit/shared_note.txt",
+                assets_file=SimpleNamespace(name="CAB-sf-beta"),
+            )
+
+            ab = AssetBundle("a/multi_sf.unity3d", "tok_msf", 15, base_dir=root)
+            ab._local_override = bundle_path
+
+            settings = RuntimeSettings(
+                output_dir=str(root),
+                download_mode=DownloadMode.SKIP.value,
+                enable_convert=True,
+                convert_text=True,
+                flatten_extracted_output=True,
+                prefix_extracted_filenames=False,
+            )
+
+            env = FakeUnityEnvironment([obj_sf1, obj_sf2])
+            with patch("src.asset_bundle.UnityPy", SimpleNamespace(load=lambda _p: env)):
+                ex1, sk1, er1 = ab.extract_matching(settings=settings)
+
+            self.assertEqual((ex1, sk1, er1), (2, 0, []))
+            txts = sorted(root.glob("*.txt"))
+            self.assertEqual(len(txts), 2)
+            self.assertEqual({p.read_bytes() for p in txts}, {b"from-sf-one", b"from-sf-two"})
+            self.assertTrue((root / "shared_note.txt").is_file())
+            disambig = [p for p in txts if p.name != "shared_note.txt"]
+            self.assertEqual(len(disambig), 1)
+            self.assertTrue(disambig[0].name.startswith("shared_note__"))
+
+            # Rerun in Skip mode -> 0 extracted, 2 skipped, no extra collision files
+            with patch("src.asset_bundle.UnityPy", SimpleNamespace(load=lambda _p: env)):
+                ex2, sk2, er2 = ab.extract_matching(settings=settings)
+
+            self.assertEqual((ex2, sk2, er2), (0, 2, []))
+            self.assertEqual(sorted(p.name for p in root.glob("*.txt")), [p.name for p in txts])
 
 
 def _hold_layout_lock_for_test(state_path_str: str, acquired, release) -> None:

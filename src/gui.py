@@ -127,6 +127,11 @@ from .glossary import (
     search_glossary,
 )
 
+# Matches masterdata_master_0003.cdb without false-triggering on .cdb.sig
+_CDB_0003_DOWNLOAD_ERROR_RE = re.compile(
+    r"(?<![.\w])masterdata_master_0003\.cdb(?![.\w])"
+)
+
 # Kyouka-inspired palette: lavender, ice blue, deep navy, and soft gold.
 CDN_PATH_CHOICES = (
     ("a/ — Unity AssetBundles", "a/"),
@@ -7630,16 +7635,20 @@ class KyoukaAssetExplorerApp:
         out_info = report.get("output") or {}
         export_nonstory = bool(opts.get("export_nonstory", False))
         decode_sqlite = bool(opts.get("decode_sqlite", False))
-        if export_nonstory:
-            sqlite_path = cdb_dec.get("output_sqlite_path") or (
-                str(resolved_sqlite) if decode_sqlite and resolved_sqlite is not None else None
-            )
-            reused_identical = bool(cdb_dec.get("output_sqlite_reused_identical", False))
+        if decode_sqlite:
+            if export_nonstory:
+                sqlite_path = cdb_dec.get("output_sqlite_path") or (
+                    str(resolved_sqlite) if resolved_sqlite is not None else None
+                )
+                reused_identical = bool(cdb_dec.get("output_sqlite_reused_identical", False))
+            else:
+                sqlite_path = out_info.get("path") or (
+                    str(resolved_sqlite) if resolved_sqlite is not None else None
+                )
+                reused_identical = bool(out_info.get("reused_identical", False))
         else:
-            sqlite_path = out_info.get("path") or (
-                str(resolved_sqlite) if decode_sqlite and resolved_sqlite is not None else None
-            )
-            reused_identical = bool(out_info.get("reused_identical", False))
+            sqlite_path = None
+            reused_identical = False
         return {
             "outcome": str(report.get("outcome", "failed")),
             "first_failed_stage": report.get("first_failed_stage"),
@@ -7963,7 +7972,8 @@ class KyoukaAssetExplorerApp:
                     }
                 else:
                     cdb_0003_failed = any(
-                        "0003.cdb" in str(err) for err in (summary.errors or ())
+                        _CDB_0003_DOWNLOAD_ERROR_RE.search(str(err))
+                        for err in (summary.errors or ())
                     )
                     local_0003 = self._find_local_cdb_0003(
                         cdb_post_opts.get("local_input_path")
@@ -8072,7 +8082,11 @@ class KyoukaAssetExplorerApp:
                                 ),
                                 "by_category": {},
                                 "total_exported_entries": 0,
-                                "sqlite_path": str(resolved_sqlite) if resolved_sqlite is not None else None,
+                                "sqlite_path": (
+                                    str(resolved_sqlite)
+                                    if cdb_post_opts.get("decode_sqlite") and resolved_sqlite is not None
+                                    else None
+                                ),
                                 "export_dir": str(resolved_export_dir) if resolved_export_dir is not None else None,
                                 "provenance_path": None,
                                 "reused_identical": False,
