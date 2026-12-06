@@ -236,6 +236,8 @@ def sanitize_settings_for_capability(
     allowed = set(profile.allowed_conversion_fields)
     if not allowed:
         updates["enable_convert"] = False
+        updates["flatten_extracted_output"] = False
+        updates["prefix_extracted_filenames"] = False
     for field_name in ALL_CONVERSION_FIELDS:
         if field_name not in allowed:
             updates[field_name] = False

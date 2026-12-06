@@ -45,6 +45,8 @@ _BOOLEAN_KEYS = (
     "convert_spine",
     "convert_audio",
     "convert_video",
+    "flatten_extracted_output",
+    "prefix_extracted_filenames",
 )
 
 
@@ -192,6 +194,8 @@ def _normalize_preset(raw: Any) -> dict[str, Any] | None:
         "convert_spine": bool(raw.get("convert_spine", False)),
         "convert_audio": bool(raw.get("convert_audio", False)),
         "convert_video": bool(raw.get("convert_video", False)),
+        "flatten_extracted_output": bool(raw.get("flatten_extracted_output", False)),
+        "prefix_extracted_filenames": bool(raw.get("prefix_extracted_filenames", False)),
         "cdb_decode_sqlite": bool(raw.get("cdb_decode_sqlite", False)),
         "cdb_export_nonstory": bool(raw.get("cdb_export_nonstory", False)),
         "cdb_export_categories": _normalize_cdb_categories(raw.get("cdb_export_categories")),

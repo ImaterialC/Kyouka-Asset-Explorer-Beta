@@ -121,6 +121,7 @@ class DatamineSummary:
     asset_inventory_indexed_bundles: int = 0
     asset_inventory_indexed_objects: int = 0
     asset_inventory_failures: int = 0
+    cdb_post_summary: dict[str, Any] | None = None
 
 
 @dataclass
@@ -373,7 +374,7 @@ def _convert_target_worker(
                     # UnityPy resources must be released even when extraction fails.
                     bundle.release()
         elif kind == "sound":
-            status = SoundFile.from_local(path).convert(
+            status = SoundFile.from_local(path, base_dir=Path(base_dir)).convert(
                 settings=settings,
                 on_log=on_log,
                 cancel_event=active_cancel_event,
@@ -383,7 +384,7 @@ def _convert_target_worker(
             else:
                 skipped += 1
         elif kind == "movie":
-            status = MovieFile.from_local(path).convert(
+            status = MovieFile.from_local(path, base_dir=Path(base_dir)).convert(
                 settings=settings,
                 on_log=on_log,
                 cancel_event=active_cancel_event,

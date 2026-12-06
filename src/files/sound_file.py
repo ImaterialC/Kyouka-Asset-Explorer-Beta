@@ -9,6 +9,11 @@ from typing import Any, Callable
 from ..abc import AbstractManifestFile
 from ..config import AssetType, Config, RuntimeSettings
 from ..downloader import RobustDownloader
+from ..derivative_layout import (
+    claimed_paths_for_source_prefix,
+    resolve_and_claim_derivative_path,
+    sanitize_bundle_stem,
+)
 from ..protocols import Extractable
 from ..path_safety import resolve_output_path
 from ..process_control import ExternalProcessCancelledError, run_external_process
@@ -42,10 +47,19 @@ class SoundFile(AbstractManifestFile, Extractable):
         return self._raw_path.as_posix()
 
     @classmethod
-    def from_local(cls, file_path: Path | str) -> "SoundFile":
+    def from_local(
+        cls, file_path: Path | str, *, base_dir: Path | None = None
+    ) -> "SoundFile":
         p = Path(file_path)
         size = p.stat().st_size if p.exists() else 0
-        return cls(p.name, "", size, local_path=p)
+        resolved_base = base_dir if base_dir is not None else p.parent
+        raw_rel: Path | str = p.name
+        if base_dir is not None:
+            try:
+                raw_rel = p.resolve().relative_to(Path(base_dir).resolve()).as_posix()
+            except Exception:
+                raw_rel = p.name
+        return cls(p.name, "", size, base_dir=resolved_base, local_path=p, raw_path=raw_rel)
 
     @property
     def path(self) -> Path:
@@ -91,13 +105,56 @@ class SoundFile(AbstractManifestFile, Extractable):
             else (settings.overwrite if settings is not None else False)
         )
 
-        extract_dir = self.path.parent.parent if self.path.parent.name.lower() == "awb" else self.path.parent
+        flatten = bool(getattr(settings, "flatten_extracted_output", False)) if settings is not None else False
+        prefix = bool(getattr(settings, "prefix_extracted_filenames", False)) if settings is not None else False
+        bundle_stem = sanitize_bundle_stem(self.path.stem) if prefix else ""
+
+        canonical_dir = self.path.parent.parent if self.path.parent.name.lower() == "awb" else self.path.parent
+        extract_dir = self._base_dir if flatten else canonical_dir
         extract_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            rel_extract_dir = extract_dir.resolve().relative_to(self._base_dir.resolve())
+            layout_root = self._base_dir
+        except Exception:
+            rel_extract_dir = Path(".")
+            layout_root = extract_dir
 
-        extract_path = extract_dir / (self.path.stem + ".wav")
-        extract_path_2 = extract_dir / (self.path.stem + "_1.wav")
+        def _planned_wav_target(rename_stem: str, *, claim: bool) -> Path:
+            out_name = f"{bundle_stem}__{rename_stem}.wav" if prefix else f"{rename_stem}.wav"
+            if flatten or prefix:
+                return resolve_and_claim_derivative_path(
+                    layout_root,
+                    rel_extract_dir,
+                    out_name,
+                    source_identity=f"sound|{self.raw_path}|{rename_stem}",
+                    use_layout_registry=True,
+                    persist_claim=claim,
+                ).resolve()
+            return (extract_dir / out_name).resolve()
 
-        def _candidate_wave_outputs(directory: Path) -> set[Path]:
+        def _candidate_wave_outputs(
+            directory: Path, *, include_planned: bool = False
+        ) -> set[Path]:
+            # When checking existing flattened/prefixed outputs in extract_dir,
+            # scope strictly to outputs claimed by or planned for this raw_path
+            # so a same-stem .wav from another .awb does not trigger a false skip.
+            if include_planned and (flatten or prefix):
+                outputs = {
+                    path
+                    for path in (
+                        _planned_wav_target(self.path.stem, claim=False),
+                        _planned_wav_target(f"{self.path.stem}_1", claim=False),
+                    )
+                    if path.exists()
+                }
+                outputs.update(
+                    path.resolve()
+                    for path in claimed_paths_for_source_prefix(
+                        layout_root, f"sound|{self.raw_path}|"
+                    )
+                )
+                return outputs
+
             # Do not interpolate the AWB stem into Path.glob(): valid filename
             # characters such as '[' and ']' have wildcard meaning in patterns.
             semicolon_prefix = f"{self.path.stem};"
@@ -129,12 +186,12 @@ class SoundFile(AbstractManifestFile, Extractable):
         # Any existing subsong output means this AWB has already produced at
         # least one track. Skip the whole conversion unless overwrite is explicit;
         # checking only the first two names can overwrite a later partial track.
-        if not should_overwrite and _candidate_wave_outputs(extract_dir):
+        if not should_overwrite and _candidate_wave_outputs(extract_dir, include_planned=True):
             return "skipped"
 
         previous_output_signatures: dict[Path, tuple[int, int]] = {}
         if should_overwrite:
-            for output in _candidate_wave_outputs(extract_dir):
+            for output in _candidate_wave_outputs(extract_dir, include_planned=True):
                 if output.is_file():
                     stat = output.stat()
                     previous_output_signatures[output.resolve()] = (
@@ -144,7 +201,7 @@ class SoundFile(AbstractManifestFile, Extractable):
 
         timeout = settings.converter_timeout if settings is not None else 180
         with tempfile.TemporaryDirectory(
-            prefix=f".{self.path.stem}.convert-",
+            prefix=".kconv-",
             dir=extract_dir,
         ) as staging_name:
             staging_dir = Path(staging_name)
@@ -202,7 +259,7 @@ class SoundFile(AbstractManifestFile, Extractable):
                             if subsong_index == 1
                             else f"{base_stem}_{subsong_index - 1}"
                         )
-                target = (extract_dir / f"{rename}.wav").resolve()
+                target = _planned_wav_target(rename, claim=True)
                 source = file.resolve()
                 target_key = target.as_posix().casefold()
                 previous_source = target_sources.get(target_key)

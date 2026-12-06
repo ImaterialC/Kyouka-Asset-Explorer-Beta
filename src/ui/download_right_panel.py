@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import tkinter as tk
 from dataclasses import dataclass
+from pathlib import Path
 from tkinter import filedialog, ttk
 from typing import Any, Callable, Mapping, Sequence
 
@@ -52,6 +53,8 @@ class DownloadRightPanelWidgets:
     cdb_output_sqlite_var: tk.StringVar
     cdb_output_sqlite_entry: ttk.Entry
     cdb_output_sqlite_browse_btn: ttk.Button
+    cdb_output_sqlite_hint_var: tk.StringVar
+    cdb_output_sqlite_hint_label: ttk.Label
     cdb_export_nonstory_var: tk.BooleanVar
     cdb_export_nonstory_check: ttk.Checkbutton
     cdb_category_vars: dict[str, tk.BooleanVar]
@@ -61,6 +64,8 @@ class DownloadRightPanelWidgets:
     cdb_export_dir_var: tk.StringVar
     cdb_export_dir_entry: ttk.Entry
     cdb_export_dir_browse_btn: ttk.Button
+    cdb_export_dir_hint_var: tk.StringVar
+    cdb_export_dir_hint_label: ttk.Label
     cdb_skip_signature_var: tk.BooleanVar
     cdb_skip_signature_check: ttk.Checkbutton
     cdb_overwrite_var: tk.BooleanVar
@@ -116,6 +121,32 @@ class DownloadRightPanelWidgets:
     quick_conv_video: tk.BooleanVar
     quick_conv_checks: list[ttk.Checkbutton]
     quick_conv_checks_by_field: dict[str, ttk.Checkbutton]
+    quick_flatten_output_var: tk.BooleanVar
+    quick_flatten_output_check: ttk.Checkbutton
+    quick_flatten_warn_label: tk.Label
+    quick_prefix_filenames_var: tk.BooleanVar
+    quick_prefix_filenames_check: ttk.Checkbutton
+    _cdb_default_output_dir: str = "."
+
+    def update_cdb_default_path_hints(self, output_dir: Path | str) -> None:
+        """Refresh muted default path hints for Output SQLite and Export Directory."""
+        out_path = Path(output_dir)
+        self._cdb_default_output_dir = str(out_path)
+        local_raw = ""
+        if hasattr(self, "cdb_local_input_var"):
+            local_raw = str(self.cdb_local_input_var.get() or "").strip()
+        if local_raw:
+            default_sqlite = Path(local_raw).expanduser().with_suffix(".sqlite")
+        else:
+            default_sqlite = out_path / "a" / "masterdata_master_0003.sqlite"
+        default_export = out_path / "cdb_nonstory_export"
+        if hasattr(self, "cdb_output_sqlite_hint_var"):
+            self.cdb_output_sqlite_hint_var.set(f"Default when blank: {default_sqlite}")
+        if hasattr(self, "cdb_export_dir_hint_var"):
+            self.cdb_export_dir_hint_var.set(
+                f"Default when blank: {default_export} "
+                "(auto-uses run_YYYYMMDD_HHMMSS subfolder if occupied)"
+            )
 
     def sync_cdb_option_states(self) -> None:
         """Keep CDB path/option widget states consistent with toggle selections."""
@@ -256,6 +287,7 @@ def build_download_right_panel(
     on_run_delta: Callable[[], None],
     on_run_cdb_local: Callable[[], None],
     bind_tooltip: Callable[[tk.Widget, Callable[[Any], str]], None],
+    on_flatten_toggled: Callable[[], None] | None = None,
 ) -> DownloadRightPanelWidgets:
     """Build the stacked Delta, CDB, and Standard Download right-hand panels."""
     parent.columnconfigure(0, weight=1)
@@ -440,12 +472,18 @@ def build_download_right_panel(
 
     cdb_decode_sqlite_var = tk.BooleanVar(value=False)
     cdb_output_sqlite_var = tk.StringVar(value="")
+    cdb_output_sqlite_hint_var = tk.StringVar(
+        value="Default when blank: ./a/masterdata_master_0003.sqlite"
+    )
     cdb_export_nonstory_var = tk.BooleanVar(value=False)
     cdb_category_vars: dict[str, tk.BooleanVar] = {
         cat: tk.BooleanVar(value=True) for cat, _label in CDB_EXPORT_CATEGORY_LABELS
     }
     cdb_export_format_var = tk.StringVar(value="csv")
     cdb_export_dir_var = tk.StringVar(value="")
+    cdb_export_dir_hint_var = tk.StringVar(
+        value="Default when blank: ./cdb_nonstory_export (auto-uses run_YYYYMMDD_HHMMSS subfolder if occupied)"
+    )
     cdb_skip_signature_var = tk.BooleanVar(value=False)
     cdb_overwrite_var = tk.BooleanVar(value=False)
     cdb_cert_path_var = tk.StringVar(value="")
@@ -471,15 +509,26 @@ def build_download_right_panel(
     )
     cdb_output_sqlite_browse_btn.grid(row=1, column=2, padx=(6, 0), pady=2)
 
+    cdb_output_sqlite_hint_label = ttk.Label(
+        cdb_c12_box,
+        textvariable=cdb_output_sqlite_hint_var,
+        style="Muted.TLabel",
+        wraplength=460,
+        justify="left",
+    )
+    cdb_output_sqlite_hint_label.grid(
+        row=2, column=0, columnspan=3, sticky="ew", padx=(16, 0), pady=(0, 2)
+    )
+
     cdb_export_nonstory_check = ttk.Checkbutton(
         cdb_c12_box,
         text="Export Non-Story Text (Homescreen / Guildhouse / Skill / Monster)",
         variable=cdb_export_nonstory_var,
     )
-    cdb_export_nonstory_check.grid(row=2, column=0, columnspan=3, sticky="w", pady=(6, 3))
+    cdb_export_nonstory_check.grid(row=3, column=0, columnspan=3, sticky="w", pady=(6, 3))
 
     cdb_cat_row = ttk.Frame(cdb_c12_box, style="Card.TFrame")
-    cdb_cat_row.grid(row=3, column=0, columnspan=3, sticky="ew", padx=(16, 0), pady=2)
+    cdb_cat_row.grid(row=4, column=0, columnspan=3, sticky="ew", padx=(16, 0), pady=2)
     cdb_category_checks: dict[str, ttk.Checkbutton] = {}
     for col_idx, (cat_key, cat_label) in enumerate(CDB_EXPORT_CATEGORY_LABELS):
         cdb_cat_row.columnconfigure(col_idx, weight=1)
@@ -492,7 +541,7 @@ def build_download_right_panel(
         cdb_category_checks[cat_key] = chk
 
     ttk.Label(cdb_c12_box, text="Export Format:", style="Card.TLabel").grid(
-        row=4, column=0, sticky="w", padx=(16, 6), pady=2
+        row=5, column=0, sticky="w", padx=(16, 6), pady=2
     )
     cdb_export_format_combo = ttk.Combobox(
         cdb_c12_box,
@@ -501,13 +550,13 @@ def build_download_right_panel(
         values=("csv", "tsv", "json", "all"),
         width=12,
     )
-    cdb_export_format_combo.grid(row=4, column=1, sticky="w", pady=2)
+    cdb_export_format_combo.grid(row=5, column=1, sticky="w", pady=2)
 
     ttk.Label(cdb_c12_box, text="Export Directory:", style="Card.TLabel").grid(
-        row=5, column=0, sticky="w", padx=(16, 6), pady=2
+        row=6, column=0, sticky="w", padx=(16, 6), pady=2
     )
     cdb_export_dir_entry = ttk.Entry(cdb_c12_box, textvariable=cdb_export_dir_var)
-    cdb_export_dir_entry.grid(row=5, column=1, sticky="ew", pady=2)
+    cdb_export_dir_entry.grid(row=6, column=1, sticky="ew", pady=2)
     cdb_export_dir_browse_btn = ttk.Button(
         cdb_c12_box,
         text="Browse...",
@@ -515,20 +564,31 @@ def build_download_right_panel(
             cdb_export_dir_var, "Select Export Directory for Non-Story CDB Text"
         ),
     )
-    cdb_export_dir_browse_btn.grid(row=5, column=2, padx=(6, 0), pady=2)
+    cdb_export_dir_browse_btn.grid(row=6, column=2, padx=(6, 0), pady=2)
+
+    cdb_export_dir_hint_label = ttk.Label(
+        cdb_c12_box,
+        textvariable=cdb_export_dir_hint_var,
+        style="Muted.TLabel",
+        wraplength=460,
+        justify="left",
+    )
+    cdb_export_dir_hint_label.grid(
+        row=7, column=0, columnspan=3, sticky="ew", padx=(16, 0), pady=(0, 2)
+    )
 
     cdb_skip_signature_check = ttk.Checkbutton(
         cdb_c12_box,
         text="Skip RSA signature verification (partial outcome)",
         variable=cdb_skip_signature_var,
     )
-    cdb_skip_signature_check.grid(row=6, column=0, columnspan=3, sticky="w", pady=(6, 2))
+    cdb_skip_signature_check.grid(row=8, column=0, columnspan=3, sticky="w", pady=(6, 2))
 
     ttk.Label(cdb_c12_box, text="472-byte Cert:", style="Card.TLabel").grid(
-        row=7, column=0, sticky="w", padx=(16, 6), pady=2
+        row=9, column=0, sticky="w", padx=(16, 6), pady=2
     )
     cdb_cert_entry = ttk.Entry(cdb_c12_box, textvariable=cdb_cert_path_var)
-    cdb_cert_entry.grid(row=7, column=1, sticky="ew", pady=2)
+    cdb_cert_entry.grid(row=9, column=1, sticky="ew", pady=2)
     cdb_cert_browse_btn = ttk.Button(
         cdb_c12_box,
         text="Browse...",
@@ -538,13 +598,13 @@ def build_download_right_panel(
             [("Certificate / Binary", "*.bin *.cert *.der *.*"), ("All files", "*.*")],
         ),
     )
-    cdb_cert_browse_btn.grid(row=7, column=2, padx=(6, 0), pady=2)
+    cdb_cert_browse_btn.grid(row=9, column=2, padx=(6, 0), pady=2)
 
     ttk.Label(cdb_c12_box, text="524-byte Tally:", style="Card.TLabel").grid(
-        row=8, column=0, sticky="w", padx=(16, 6), pady=2
+        row=10, column=0, sticky="w", padx=(16, 6), pady=2
     )
     cdb_tally_entry = ttk.Entry(cdb_c12_box, textvariable=cdb_tally_path_var)
-    cdb_tally_entry.grid(row=8, column=1, sticky="ew", pady=2)
+    cdb_tally_entry.grid(row=10, column=1, sticky="ew", pady=2)
     cdb_tally_browse_btn = ttk.Button(
         cdb_c12_box,
         text="Browse...",
@@ -554,13 +614,13 @@ def build_download_right_panel(
             [("Tally / Binary", "*.bin *.tally *.*"), ("All files", "*.*")],
         ),
     )
-    cdb_tally_browse_btn.grid(row=8, column=2, padx=(6, 0), pady=2)
+    cdb_tally_browse_btn.grid(row=10, column=2, padx=(6, 0), pady=2)
 
     ttk.Label(cdb_c12_box, text="Local 0003.cdb:", style="Card.TLabel").grid(
-        row=9, column=0, sticky="w", padx=(0, 6), pady=(6, 2)
+        row=11, column=0, sticky="w", padx=(0, 6), pady=(6, 2)
     )
     cdb_local_input_entry = ttk.Entry(cdb_c12_box, textvariable=cdb_local_input_var)
-    cdb_local_input_entry.grid(row=9, column=1, sticky="ew", pady=(6, 2))
+    cdb_local_input_entry.grid(row=11, column=1, sticky="ew", pady=(6, 2))
     cdb_local_input_browse_btn = ttk.Button(
         cdb_c12_box,
         text="Browse...",
@@ -570,22 +630,22 @@ def build_download_right_panel(
             [("Coneshell V3 CDB", "*.cdb"), ("All files", "*.*")],
         ),
     )
-    cdb_local_input_browse_btn.grid(row=9, column=2, padx=(6, 0), pady=(6, 2))
+    cdb_local_input_browse_btn.grid(row=11, column=2, padx=(6, 0), pady=(6, 2))
 
     cdb_overwrite_check = ttk.Checkbutton(
         cdb_c12_box,
         text="Allow overwriting existing SQLite / export files",
         variable=cdb_overwrite_var,
     )
-    cdb_overwrite_check.grid(row=10, column=0, columnspan=3, sticky="w", pady=(6, 2))
+    cdb_overwrite_check.grid(row=12, column=0, columnspan=3, sticky="w", pady=(6, 2))
 
     btn_cdb_local_run = ttk.Button(
         cdb_c12_box,
-        text="Inspect / Export Local 0003.cdb",
+        text="Decode / Export 0003.cdb Now",
         style="Primary.TButton",
         command=on_run_cdb_local,
     )
-    btn_cdb_local_run.grid(row=11, column=0, columnspan=3, sticky="w", pady=(8, 0))
+    btn_cdb_local_run.grid(row=13, column=0, columnspan=3, sticky="w", pady=(8, 0))
 
     bind_tooltip(
         cdb_overwrite_check,
@@ -839,7 +899,7 @@ def build_download_right_panel(
         ("convert_images", "Images (.png/.webp)", quick_conv_img),
         ("convert_storydata", "Storydata (.json)", quick_conv_story),
         ("convert_text", "TextAssets (.txt)", quick_conv_text),
-        ("convert_spine", "Spine (.cysp)", quick_conv_spine),
+        ("convert_spine", "Spine (.cysp/.skel)", quick_conv_spine),
         ("convert_audio", "Audio (.wav)", quick_conv_audio),
         ("convert_video", "Video (.mp4)", quick_conv_video),
     )
@@ -855,6 +915,70 @@ def build_download_right_panel(
         cb.grid(row=index // 3, column=index % 3, sticky="w", padx=(0, 10), pady=2)
         quick_conv_checks.append(cb)
         quick_conv_checks_by_field[field_name] = cb
+
+    quick_flatten_output_var = tk.BooleanVar(value=False)
+    quick_prefix_filenames_var = tk.BooleanVar(value=False)
+
+    def _handle_flatten_click() -> None:
+        if on_flatten_toggled is not None:
+            on_flatten_toggled()
+        else:
+            if quick_flatten_output_var.get() and not quick_prefix_filenames_var.get():
+                quick_prefix_filenames_var.set(True)
+            on_push_quick_settings()
+
+    quick_flatten_output_check = ttk.Checkbutton(
+        run_box,
+        text="Flatten extracted output folders",
+        variable=quick_flatten_output_var,
+        command=_handle_flatten_click,
+    )
+    quick_flatten_output_check.grid(
+        row=3, column=0, columnspan=2, sticky="w", pady=(6, 1)
+    )
+    quick_flatten_warn_label = tk.Label(
+        run_box,
+        text=(
+            "Warning: Alters the canonical Unity/CDN derivative folder tree "
+            "(raw .unity3d/.awb/.usm files remain canonical)."
+        ),
+        bg=colors.get("surface", "#FFFFFF"),
+        fg=colors.get("gold", "#9A6700"),
+        font=("Segoe UI", 8),
+        wraplength=480,
+        justify="left",
+        anchor="w",
+        pady=1,
+    )
+    quick_flatten_warn_label.grid(
+        row=4, column=0, columnspan=2, sticky="ew", padx=(18, 0), pady=(0, 2)
+    )
+    quick_prefix_filenames_check = ttk.Checkbutton(
+        run_box,
+        text="Prefix extracted filenames with bundle/folder name",
+        variable=quick_prefix_filenames_var,
+        command=on_push_quick_settings,
+    )
+    quick_prefix_filenames_check.grid(
+        row=5, column=0, columnspan=2, sticky="w", pady=(2, 0)
+    )
+    bind_tooltip(
+        quick_flatten_output_check,
+        lambda _event: (
+            "Write converted/extracted derivatives (.png, .webp, .wav, .mp4, .json, .txt, .skel) "
+            "directly into the root output folder instead of nested container subdirectories. "
+            "Raw CDN files (.unity3d, .awb, .usm, .cdb, .sig), Skip checks, Delta, and Inventory "
+            "stay canonical."
+        ),
+    )
+    bind_tooltip(
+        quick_prefix_filenames_check,
+        lambda _event: (
+            "Prepend <bundle_stem>__ to extracted derivative filenames to avoid collisions when "
+            "flattening or organizing outputs. Uncheck if you prefer bare filenames with hash "
+            "disambiguation only on collision."
+        ),
+    )
 
     widgets = DownloadRightPanelWidgets(
         host=parent,
@@ -873,6 +997,8 @@ def build_download_right_panel(
         cdb_output_sqlite_var=cdb_output_sqlite_var,
         cdb_output_sqlite_entry=cdb_output_sqlite_entry,
         cdb_output_sqlite_browse_btn=cdb_output_sqlite_browse_btn,
+        cdb_output_sqlite_hint_var=cdb_output_sqlite_hint_var,
+        cdb_output_sqlite_hint_label=cdb_output_sqlite_hint_label,
         cdb_export_nonstory_var=cdb_export_nonstory_var,
         cdb_export_nonstory_check=cdb_export_nonstory_check,
         cdb_category_vars=cdb_category_vars,
@@ -882,6 +1008,8 @@ def build_download_right_panel(
         cdb_export_dir_var=cdb_export_dir_var,
         cdb_export_dir_entry=cdb_export_dir_entry,
         cdb_export_dir_browse_btn=cdb_export_dir_browse_btn,
+        cdb_export_dir_hint_var=cdb_export_dir_hint_var,
+        cdb_export_dir_hint_label=cdb_export_dir_hint_label,
         cdb_skip_signature_var=cdb_skip_signature_var,
         cdb_skip_signature_check=cdb_skip_signature_check,
         cdb_overwrite_var=cdb_overwrite_var,
@@ -935,11 +1063,20 @@ def build_download_right_panel(
         quick_conv_video=quick_conv_video,
         quick_conv_checks=quick_conv_checks,
         quick_conv_checks_by_field=quick_conv_checks_by_field,
+        quick_flatten_output_var=quick_flatten_output_var,
+        quick_flatten_output_check=quick_flatten_output_check,
+        quick_flatten_warn_label=quick_flatten_warn_label,
+        quick_prefix_filenames_var=quick_prefix_filenames_var,
+        quick_prefix_filenames_check=quick_prefix_filenames_check,
     )
 
     cdb_decode_sqlite_check.configure(command=widgets.sync_cdb_option_states)
     cdb_export_nonstory_check.configure(command=widgets.sync_cdb_option_states)
     cdb_skip_signature_check.configure(command=widgets.sync_cdb_option_states)
+    cdb_local_input_var.trace_add(
+        "write",
+        lambda *_args: widgets.update_cdb_default_path_hints(widgets._cdb_default_output_dir),
+    )
     widgets.sync_cdb_option_states()
 
     return widgets

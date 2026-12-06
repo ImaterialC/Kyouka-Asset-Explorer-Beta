@@ -239,6 +239,8 @@ class RuntimeSettings:
     convert_audio: bool = False
     convert_video: bool = False
     image_format: str = ".png"
+    flatten_extracted_output: bool = False
+    prefix_extracted_filenames: bool = False
 
     # Stability & performance settings
     max_workers: int = 4
@@ -397,6 +399,8 @@ class RuntimeSettings:
                 "skip_unindexed_content_bundles",
                 "convert_audio",
                 "convert_video",
+                "flatten_extracted_output",
+                "prefix_extracted_filenames",
             )
             for name in boolean_fields:
                 if not isinstance(filtered.get(name, getattr(defaults, name)), bool):

@@ -103,6 +103,7 @@ class TableAnchorSpec:
     unit_id_column: str | None = None
     min_anchor_hits: int = 2
     optional: bool = False
+    pk_columns: tuple[str, ...] = ()
 
 
 def anchor_digest(key_value: int, text_value: str) -> str:
@@ -547,7 +548,7 @@ def resolve_cdb_anchor_map(
                     and len(s.pk_cols) == spec.pk_arity
                 )
             ]
-            matched_entries: list[tuple[str, int, dict[str, str]]] = []
+            matched_entries: list[tuple[str, int, dict[str, str], tuple[str, ...]]] = []
             ambiguity_errors: list[str] = []
 
             for schema in candidates:
@@ -560,7 +561,7 @@ def resolve_cdb_anchor_map(
                 row_count = int(
                     cursor.execute(f"SELECT COUNT(*) FROM {_quote_ident(schema.table_name)}").fetchone()[0]
                 )
-                matched_entries.append((schema.table_name, row_count, col_map))
+                matched_entries.append((schema.table_name, row_count, col_map, schema.pk_cols))
 
             if ambiguity_errors and not matched_entries:
                 reason = "; ".join(ambiguity_errors)
@@ -587,10 +588,11 @@ def resolve_cdb_anchor_map(
                 continue
 
             matched_entries.sort(key=lambda item: item[0])
-            canonical_name, canonical_rows, canonical_cols = matched_entries[0]
+            canonical_name, canonical_rows, canonical_cols, canonical_pk_cols = matched_entries[0]
             twin_tables = [item[0] for item in matched_entries]
             row_counts_by_table = {item[0]: item[1] for item in matched_entries}
             columns_by_table = {item[0]: item[2] for item in matched_entries}
+            pk_cols_by_table = {item[0]: list(item[3]) for item in matched_entries}
             row_counts_consistent = len(set(row_counts_by_table.values())) == 1
 
             if len(matched_entries) != 2:
@@ -615,6 +617,8 @@ def resolve_cdb_anchor_map(
                 "row_counts_consistent": row_counts_consistent,
                 "columns": dict(canonical_cols),
                 "columns_by_table": columns_by_table,
+                "pk_cols": list(canonical_pk_cols),
+                "pk_cols_by_table": pk_cols_by_table,
             }
 
         status = "passed" if not unresolved_tables else "failed"
@@ -673,6 +677,46 @@ def _validate_export_dir(export_dir: Path) -> None:
             raise CdbError("export_write", f"Export destination is not a directory: {export_dir}.")
     else:
         export_dir.mkdir(parents=True, exist_ok=True)
+
+
+def resolve_default_cdb_export_dir(
+    default_base_dir: str | Path,
+    *,
+    categories: Sequence[str] | None = None,
+    export_format: str = "csv",
+    overwrite: bool = False,
+) -> Path:
+    """Resolve the implicit default CDB export directory.
+
+    When ``overwrite=False`` and the default directory already contains any
+    requested category output or a leftover provenance file, returns a clean
+    timestamped ``run_YYYYMMDD_HHMMSS`` subfolder (with a suffix counter if
+    needed within the same second).
+    """
+    base = Path(default_base_dir).expanduser()
+    _reject_link_components(base)
+    if overwrite or not base.exists():
+        return base
+    if _is_reparse_or_symlink(base) or not base.is_dir():
+        return base
+
+    selected_categories = _normalize_categories(categories)
+    formats = _formats_for_mode(_normalize_export_format(export_format))
+    occupied = (base / PROVENANCE_FILENAME).exists() or any(
+        (base / f"{cat}.{fmt}").exists()
+        for cat in selected_categories
+        for fmt in formats
+    )
+    if not occupied:
+        return base
+
+    stamp = datetime.now().strftime("run_%Y%m%d_%H%M%S")
+    candidate = base / stamp
+    counter = 1
+    while candidate.exists():
+        candidate = base / f"{stamp}_{counter:02d}"
+        counter += 1
+    return candidate
 
 
 def _load_unit_names(
@@ -783,21 +827,42 @@ def _export_categories_from_sqlite(
                         total_table_rows += row_count
 
                         key_phys = col_map[spec.key_column]
+                        raw_pk_cols = tuple(str(c) for c in (table_info.get("pk_cols") or ()))
+                        if not raw_pk_cols:
+                            pragma_rows = cursor.execute(
+                                f"PRAGMA table_info({_quote_ident(canonical_table)})"
+                            ).fetchall()
+                            raw_pk_cols = tuple(
+                                str(r[1])
+                                for r in sorted(
+                                    (r for r in pragma_rows if int(r[5] or 0) > 0),
+                                    key=lambda r: int(r[5]),
+                                )
+                            )
+                        pk_phys_cols = raw_pk_cols or (key_phys,)
                         uid_phys = col_map[spec.unit_id_column] if spec.unit_id_column else None
                         field_phys_list = [(field, col_map[field]) for field in spec.export_fields]
 
-                        select_cols = [key_phys]
-                        if uid_phys is not None and uid_phys != key_phys:
+                        select_cols: list[str] = []
+                        for col_name in (*pk_phys_cols, key_phys):
+                            if col_name not in select_cols:
+                                select_cols.append(col_name)
+                        if uid_phys is not None and uid_phys not in select_cols:
                             select_cols.append(uid_phys)
                         for _field_name, field_phys in field_phys_list:
-                            select_cols.append(field_phys)
+                            if field_phys not in select_cols:
+                                select_cols.append(field_phys)
 
                         col_index = {name: idx for idx, name in enumerate(select_cols)}
+                        order_by_sql = ", ".join(
+                            f"{_quote_ident(c)} ASC" for c in pk_phys_cols
+                        )
                         query = (
                             f"SELECT {', '.join(_quote_ident(c) for c in select_cols)} "
                             f"FROM {_quote_ident(canonical_table)} "
-                            f"ORDER BY {_quote_ident(key_phys)} ASC"
+                            f"ORDER BY {order_by_sql}"
                         )
+                        inv_col_map = {phys: logical for logical, phys in col_map.items()}
                         rows_cursor = cursor.execute(query)
                         field_counts = {field: 0 for field in spec.export_fields}
                         table_exported = 0
@@ -807,21 +872,35 @@ def _export_categories_from_sqlite(
                             if not batch:
                                 break
                             for row in batch:
-                                pk_val = row[col_index[key_phys]]
                                 uid_val: int | None = None
                                 if uid_phys is not None:
                                     raw_uid = row[col_index[uid_phys]]
                                     if not isinstance(raw_uid, bool) and isinstance(raw_uid, int):
                                         uid_val = raw_uid
                                 resolved_unit_name = unit_names.get(uid_val, "") if uid_val is not None else ""
-                                record_key = f"{spec.key_column}={pk_val}"
+                                if len(pk_phys_cols) == 1:
+                                    pk_val = row[col_index[pk_phys_cols[0]]]
+                                    record_key = f"{spec.key_column}={pk_val}"
+                                    pk_token = str(pk_val)
+                                else:
+                                    pk_vals = [row[col_index[c]] for c in pk_phys_cols]
+                                    pk_labels = [
+                                        spec.pk_columns[i]
+                                        if i < len(spec.pk_columns)
+                                        else inv_col_map.get(c, f"pk{i + 1}")
+                                        for i, c in enumerate(pk_phys_cols)
+                                    ]
+                                    record_key = ",".join(
+                                        f"{lbl}={val}" for lbl, val in zip(pk_labels, pk_vals)
+                                    )
+                                    pk_token = "|".join(str(val) for val in pk_vals)
 
                                 for field_name, field_phys in field_phys_list:
                                     text_val = row[col_index[field_phys]]
                                     if not isinstance(text_val, str) or text_val == "":
                                         continue
                                     entry = {
-                                        "entry_id": f"{logical_table}:{pk_val}:{field_name}",
+                                        "entry_id": f"{logical_table}:{pk_token}:{field_name}",
                                         "category": category,
                                         "source_table": logical_table,
                                         "obfuscated_table": canonical_table,
@@ -975,11 +1054,13 @@ def export_cdb_nonstory_texts(
         "exit_code": 1,
         "first_failed_stage": None,
         "message": "",
+        "export_dir": str(dest_dir),
         "input": {"path": str(source)},
         "cdb_decryption": {
             "rsa_signature": {"status": "not_reached"},
             "aes_gcm": {"status": "not_reached"},
             "output_sqlite_retained": False,
+            "output_sqlite_reused_identical": False,
             "output_sqlite_path": None,
         },
         "sqlite": {},
@@ -1108,14 +1189,19 @@ def export_cdb_nonstory_texts(
             )
             if "input" in cdb_report:
                 report["input"].update(cdb_report["input"])
+            out_info = cdb_report.get("output") or {}
+            sqlite_retained = output_sqlite_path is not None and bool(
+                out_info.get("promoted") or out_info.get("reused_identical")
+            )
             report["cdb_decryption"] = {
                 "rsa_signature": cdb_report.get("rsa_signature", {}),
                 "aes_gcm": cdb_report.get("aes_gcm", {}),
                 "manifest_integrity": (cdb_report.get("stages") or {}).get("manifest_integrity", {}),
-                "output_sqlite_sha256": (cdb_report.get("output") or {}).get("sha256"),
-                "output_sqlite_size_bytes": (cdb_report.get("output") or {}).get("size_bytes"),
-                "output_sqlite_retained": output_sqlite_path is not None and bool((cdb_report.get("output") or {}).get("promoted")),
-                "output_sqlite_path": str(active_sqlite_path) if output_sqlite_path is not None and (cdb_report.get("output") or {}).get("promoted") else None,
+                "output_sqlite_sha256": out_info.get("sha256"),
+                "output_sqlite_size_bytes": out_info.get("size_bytes"),
+                "output_sqlite_retained": sqlite_retained,
+                "output_sqlite_reused_identical": bool(out_info.get("reused_identical", False)),
+                "output_sqlite_path": str(active_sqlite_path) if sqlite_retained else None,
             }
             if cdb_report.get("warnings"):
                 report["warnings"].extend(str(w) for w in cdb_report["warnings"])
@@ -1239,6 +1325,11 @@ def format_cdb_export_summary(report: Mapping[str, Any]) -> str:
                 f"  - {cat}: {cat_counts.get('table_rows', 0):,} table rows -> "
                 f"{cat_counts.get('exported_entries', 0):,} exported entries"
             )
+    if report.get("export_dir"):
+        lines.append(f"Export dir: {report['export_dir']}")
+    if cdb_dec.get("output_sqlite_path"):
+        reused_note = " (reused identical SHA-256)" if cdb_dec.get("output_sqlite_reused_identical") else ""
+        lines.append(f"SQLite output: {cdb_dec['output_sqlite_path']}{reused_note}")
     if report.get("provenance_path"):
         lines.append(f"Provenance JSON: {report['provenance_path']}")
     if report.get("message"):
@@ -1259,4 +1350,5 @@ __all__ = [
     "export_cdb_nonstory_texts",
     "format_cdb_export_summary",
     "resolve_cdb_anchor_map",
+    "resolve_default_cdb_export_dir",
 ]

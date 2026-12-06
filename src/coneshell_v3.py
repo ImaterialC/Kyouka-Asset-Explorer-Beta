@@ -545,7 +545,13 @@ def _validate_input_file(path: Path, limits: ReadLimits, *, stage: str) -> bytes
     return data
 
 
-def _validate_output_target(path: Path, *, overwrite: bool, stage: str) -> None:
+def _validate_output_target(
+    path: Path,
+    *,
+    overwrite: bool,
+    stage: str,
+    allow_existing: bool = False,
+) -> None:
     _reject_link_components(path.parent)
     if not path.parent.is_dir():
         raise CdbError(stage, f"Destination parent directory does not exist: {path.parent}.")
@@ -557,7 +563,7 @@ def _validate_output_target(path: Path, *, overwrite: bool, stage: str) -> None:
             raise CdbError(stage, f"Existing destination is not a regular file: {path}.")
         if st.st_nlink > 1:
             raise CdbError(stage, f"Existing destination has multiple hard links: {path}.")
-        if not overwrite:
+        if not overwrite and not allow_existing:
             raise CdbError(stage, f"Destination already exists; pass --overwrite explicitly: {path}.")
 
 
@@ -833,7 +839,7 @@ def inspect_cdb_v3(
         "aes_gcm": {"status": "not_reached"},
         "first_failed_stage": None,
         "first_blocked_stage": None,
-        "output": {"promoted": False},
+        "output": {"promoted": False, "reused_identical": False},
     }
     staged_output: Path | None = None
 
@@ -848,7 +854,12 @@ def inspect_cdb_v3(
             raise CdbError("path_safety", "--skip-signature cannot be combined with certificate/tally input.")
         if not skip_signature and cert_target is None and tally_target is None:
             report["rsa_signature"] = {"status": "missing_certificate"}
-        _validate_output_target(destination, overwrite=overwrite, stage="atomic_output_write")
+        _validate_output_target(
+            destination,
+            overwrite=overwrite,
+            stage="atomic_output_write",
+            allow_existing=not overwrite,
+        )
         if report_target is not None:
             _validate_output_target(report_target, overwrite=overwrite, stage="report_write")
         _ensure_distinct_paths({
@@ -1006,7 +1017,12 @@ def inspect_cdb_v3(
         staged_stat = staged_output.lstat()
         if staged_size != len(decoded):
             raise CdbError("output_integrity", "Staged output size differs from authenticated decoded payload size.")
-        report["output"] = {"size_bytes": staged_size, "sha256": output_sha256, "promoted": False}
+        report["output"] = {
+            "size_bytes": staged_size,
+            "sha256": output_sha256,
+            "promoted": False,
+            "reused_identical": False,
+        }
         if expected_output_sha256 is not None and output_sha256 != expected_output_sha256:
             report["stages"]["output_integrity"] = {"status": "failed", "expected_sha256": expected_output_sha256, "actual_sha256": output_sha256}
             raise CdbError("output_integrity", "Staged SQLite SHA-256 does not match expected output hash.")
@@ -1016,21 +1032,80 @@ def inspect_cdb_v3(
             "actual_sha256": output_sha256,
         }
 
+        def _check_existing_sqlite_match() -> bool:
+            _validate_output_target(
+                destination,
+                overwrite=False,
+                stage="atomic_output_write",
+                allow_existing=True,
+            )
+            existing_stat = destination.lstat()
+            if existing_stat.st_size != staged_size:
+                raise CdbError(
+                    "atomic_output_write",
+                    f"Destination SQLite already exists with different size "
+                    f"({existing_stat.st_size:,} vs {staged_size:,} bytes); "
+                    f"enable overwrite or choose a different path: {destination}.",
+                )
+            existing_size, existing_sha256 = _hash_staged_file(destination, limits)
+            if existing_size != staged_size or existing_sha256 != output_sha256:
+                raise CdbError(
+                    "atomic_output_write",
+                    f"Destination SQLite already exists with different content "
+                    f"(existing sha256={existing_sha256[:12]}..., new sha256={output_sha256[:12]}...); "
+                    f"enable overwrite or choose a different path: {destination}.",
+                )
+            return True
+
+        reused_identical = False
+        if not overwrite and destination.exists():
+            reused_identical = _check_existing_sqlite_match()
+
         # All content/authentication/SQLite/byte-integrity gates have passed. Only now promote.
-        cleanup_warnings = _atomic_promote(
-            staged_output,
-            destination,
-            overwrite=overwrite,
-            expected_staged_stat=staged_stat,
-        )
-        staged_output = None
-        report["output"]["promoted"] = True
-        report["output"]["path"] = str(destination)
-        atomic_stage: dict[str, Any] = {"status": "passed"}
-        if cleanup_warnings:
-            atomic_stage["warnings"] = cleanup_warnings
-            report["warnings"] = cleanup_warnings
-        report["stages"]["atomic_output_write"] = atomic_stage
+        if reused_identical:
+            report["output"]["promoted"] = False
+            report["output"]["reused_identical"] = True
+            report["output"]["path"] = str(destination)
+            report["stages"]["atomic_output_write"] = {
+                "status": "reused_identical",
+                "path": str(destination),
+                "sha256": output_sha256,
+            }
+            report.setdefault("warnings", []).append(
+                f"Reused byte-identical existing SQLite output at {destination}."
+            )
+        else:
+            try:
+                cleanup_warnings = _atomic_promote(
+                    staged_output,
+                    destination,
+                    overwrite=overwrite,
+                    expected_staged_stat=staged_stat,
+                )
+                staged_output = None
+                report["output"]["promoted"] = True
+                report["output"]["reused_identical"] = False
+                report["output"]["path"] = str(destination)
+                atomic_stage: dict[str, Any] = {"status": "passed"}
+                if cleanup_warnings:
+                    atomic_stage["warnings"] = cleanup_warnings
+                    report.setdefault("warnings", []).extend(cleanup_warnings)
+                report["stages"]["atomic_output_write"] = atomic_stage
+            except FileExistsError:
+                if overwrite or not destination.exists():
+                    raise
+                reused_identical = _check_existing_sqlite_match()
+                report["output"]["promoted"] = False
+                report["output"]["reused_identical"] = True
+                report["output"]["path"] = str(destination)
+                report["stages"]["atomic_output_write"] = {
+                    "status": "reused_identical",
+                    "path": str(destination),
+                    "sha256": output_sha256,
+                }
+                report.setdefault("warnings", []).append(
+                    f"Reused byte-identical existing SQLite output at {destination}."
+                )
         partial_reasons: list[str] = []
         if skip_signature:
             partial_reasons.append("publisher RSA verification was explicitly skipped")
