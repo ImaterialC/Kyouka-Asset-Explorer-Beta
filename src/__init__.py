@@ -1,4 +1,4 @@
-__version__ = "1.0.103"
+__version__ = "1.0.104"
 
 from .config import Config, DownloadMode, HAS_UNITYPY, RuntimeSettings
 from .dataminer import DatamineCallbacks, DataminePreview, Dataminer, DatamineSummary

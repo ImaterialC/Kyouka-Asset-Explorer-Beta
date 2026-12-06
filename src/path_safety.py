@@ -1,6 +1,7 @@
 """Contain application-generated output paths within the selected output root."""
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path, PurePosixPath
 
@@ -50,6 +51,17 @@ def validate_output_path_component(component: str) -> str:
     return value
 
 
+def _normalize_resolved_path(path: Path) -> Path:
+    """Normalize transient Windows extended-length prefixes from Path.resolve()."""
+    if os.name == "nt":
+        raw = str(path)
+        if raw[:8].upper() == "\\\\?\\UNC\\":
+            return Path("\\\\" + raw[8:])
+        if raw.startswith("\\\\?\\"):
+            return Path(raw[4:])
+    return path
+
+
 def resolve_output_path(base_dir: Path | str, relative_path: Path | str) -> Path:
     """Resolve an untrusted manifest/container path beneath the output directory."""
     raw = str(relative_path or "").replace(chr(92), "/")
@@ -70,9 +82,9 @@ def resolve_output_path(base_dir: Path | str, relative_path: Path | str) -> Path
     # Keep the caller's original path spelling (notably Windows long vs short
     # aliases) while validating containment using canonical resolved paths.
     root = Path(base_dir).expanduser()
-    resolved_root = root.resolve()
+    resolved_root = _normalize_resolved_path(root.resolve())
     candidate = root.joinpath(*parts)
-    resolved_candidate = candidate.resolve()
+    resolved_candidate = _normalize_resolved_path(candidate.resolve())
     try:
         resolved_candidate.relative_to(resolved_root)
     except ValueError as exc:

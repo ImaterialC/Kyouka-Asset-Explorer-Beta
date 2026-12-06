@@ -7181,6 +7181,7 @@ class KyoukaAssetExplorerApp:
             self.log_text.see("end")
 
         self._cancel_event.clear()
+        self._pipeline_download_progress = None
         self._set_busy(True)
         self.progress_bar.configure(mode="indeterminate")
         self.progress_bar.start(12)
@@ -7233,7 +7234,38 @@ class KyoukaAssetExplorerApp:
             self.stage_var.set(str(payload))
         elif kind == "progress":
             stg, done, tot, item, summ = payload
-            if tot > 0:
+            stage_key = str(stg or "").strip().casefold()
+            dl_progress = getattr(self, "_pipeline_download_progress", None)
+            if stage_key == "download" and tot > 0:
+                dl_progress = (done, tot)
+                self._pipeline_download_progress = dl_progress
+
+            if (
+                tot > 0
+                and dl_progress is not None
+                and dl_progress[0] < dl_progress[1]
+                and stage_key != "download"
+            ):
+                # Interleaved Stage 2/3 progress while downloads are still active:
+                # keep the bar anchored to overall download progress instead of
+                # flickering on partial conversion/inspection subtotals.
+                dl_done, dl_tot = dl_progress
+                dl_pct = (dl_done / dl_tot) * 100.0
+                stage_label = str(stg or "").strip() or "streaming"
+                if len(stage_label) > 16:
+                    stage_label = stage_label[:15] + "…"
+                item_label = str(item or "").strip()
+                if len(item_label) > 36:
+                    item_label = "…" + item_label[-35:]
+                status_text = (
+                    f"DL {dl_done:,}/{dl_tot:,} ({dl_pct:.1f}%) · {stage_label} {done:,}/{tot:,}: {item_label}"
+                    if item_label
+                    else f"DL {dl_done:,}/{dl_tot:,} ({dl_pct:.1f}%) · {stage_label} {done:,}/{tot:,}"
+                )
+                if len(status_text) > 84:
+                    status_text = status_text[:83] + "…"
+                self.stage_var.set(status_text)
+            elif tot > 0:
                 self.progress_bar.stop()
                 self.progress_bar.configure(mode="determinate", maximum=tot, value=done)
                 pct = (done / tot) * 100.0
@@ -7260,6 +7292,7 @@ class KyoukaAssetExplorerApp:
         elif kind == "version":
             self.version_var.set(str(payload))
         elif kind == "done":
+            self._pipeline_download_progress = None
             self.progress_bar.stop()
             self.progress_bar.configure(mode="determinate")
             self._set_busy(False)
@@ -7267,6 +7300,7 @@ class KyoukaAssetExplorerApp:
             if cb is not None:
                 cb(res)
         elif kind == "error":
+            self._pipeline_download_progress = None
             self.progress_bar.stop()
             self.progress_bar.configure(mode="determinate")
             self._set_busy(False)
