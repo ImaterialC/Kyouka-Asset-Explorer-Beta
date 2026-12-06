@@ -24,8 +24,10 @@ from src.config import DownloadMode, ManifestType, RuntimeSettings
 from src.dataminer import Dataminer
 from src.delta_update import build_manifest_targets
 from src.derivative_layout import (
+    DEFAULT_LAYOUT_LOCK_TIMEOUT_SECONDS,
     MAX_TEMP_OVERHEAD,
     WINDOWS_MAX_PATH,
+    _layout_transaction_lock,
     enforce_windows_path_ceiling,
     sniff_skel_payload_extension,
 )
@@ -300,8 +302,8 @@ class SpineSkelAndFlattenTests(unittest.TestCase):
             ab1 = AssetBundle("a/unit_alpha.unity3d", "tok1", len(b1_bytes), base_dir=root)
             ab2 = AssetBundle("a/icon_beta.unity3d", "tok2", len(b2_bytes), base_dir=root)
             # HARD INVARIANT: raw AssetBundle.path remains canonical!
-            self.assertEqual(ab1.path, b1_path)
-            self.assertEqual(ab2.path, b2_path)
+            self.assertTrue(ab1.path.samefile(b1_path))
+            self.assertTrue(ab2.path.samefile(b2_path))
 
             # HARD INVARIANT: Delta ManifestTarget.local_path remains canonical!
             manifest = Manifest("unit2_assetmanifest", "mhash", 10071800, ManifestType.ASSET, base_dir=root)
@@ -328,7 +330,7 @@ class SpineSkelAndFlattenTests(unittest.TestCase):
             with closing(sqlite3.connect(inv.path)) as conn:
                 row = conn.execute("SELECT raw_path, local_path FROM bundles").fetchone()
             self.assertEqual(row[0], "a/unit_alpha.unity3d")
-            self.assertEqual(Path(row[1]), b1_path)
+            self.assertTrue(Path(row[1]).samefile(b1_path))
 
             # Run 1 extraction with Flatten ON -> all 3 distinct files exist in root without overwriting each other!
             with patch("src.asset_bundle.UnityPy", SimpleNamespace(load=lambda p: FakeUnityEnvironment(b1_objs if "alpha" in p else b2_objs))):
@@ -467,6 +469,157 @@ class SpineSkelAndFlattenTests(unittest.TestCase):
                 ):
                     self.assertEqual(sf.convert(settings=settings), "skipped")
                     self.assertEqual(mf.convert(settings=settings), "skipped")
+
+    def test_two_bundles_with_same_skel_name_both_extract_when_flattened(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            b1_path = root / "a" / "unit" / "assetbundle" / "u1.unity3d"
+            b2_path = root / "a" / "icon" / "assetbundle" / "u2.unity3d"
+            b1_path.parent.mkdir(parents=True)
+            b2_path.parent.mkdir(parents=True)
+            b1_path.write_bytes(b"bundle1")
+            b2_path.write_bytes(b"bundle2")
+
+            skel1 = b"\x01\x02\x03\x04\x05\x06\x07\x08\x063.8.99\x00one"
+            skel2 = b"\x01\x02\x03\x04\x05\x06\x07\x08\x063.8.99\x00two"
+            obj1 = FakeUnityObject(
+                "TextAsset",
+                "hero.skel",
+                script=skel1,
+                path_id=10,
+                container="assets/_elementsresources/resources/spine/u1/hero.skel",
+            )
+            obj2 = FakeUnityObject(
+                "TextAsset",
+                "hero.skel",
+                script=skel2,
+                path_id=10,
+                container="assets/_elementsresources/resources/spine/u2/hero.skel",
+            )
+
+            ab1 = AssetBundle("a/unit/u1.unity3d", "t1", 7, base_dir=root)
+            ab2 = AssetBundle("a/icon/u2.unity3d", "t2", 7, base_dir=root)
+            ab1._local_override = b1_path
+            ab2._local_override = b2_path
+
+            settings = RuntimeSettings(
+                output_dir=str(root),
+                download_mode=DownloadMode.SKIP.value,
+                enable_convert=True,
+                convert_spine=True,
+                flatten_extracted_output=True,
+                prefix_extracted_filenames=False,
+            )
+
+            with patch(
+                "src.asset_bundle.UnityPy",
+                SimpleNamespace(load=lambda p: FakeUnityEnvironment([obj1] if "u1" in p else [obj2])),
+            ):
+                ex1, sk1, er1 = ab1.extract_matching(settings=settings)
+                ex2, sk2, er2 = ab2.extract_matching(settings=settings)
+
+            self.assertEqual((ex1, sk1, er1), (1, 0, []))
+            self.assertEqual((ex2, sk2, er2), (1, 0, []))
+            skels = sorted(root.glob("*.skel"))
+            self.assertEqual(len(skels), 2)
+            self.assertTrue((root / "hero.skel").is_file())
+            self.assertEqual((root / "hero.skel").read_bytes(), skel1)
+            disambig = [p for p in skels if p.name != "hero.skel"]
+            self.assertEqual(len(disambig), 1)
+            self.assertTrue(disambig[0].name.startswith("hero__"))
+            self.assertEqual(disambig[0].read_bytes(), skel2)
+
+            # Rerun in Skip mode skips both cleanly without creating duplicates
+            with patch(
+                "src.asset_bundle.UnityPy",
+                SimpleNamespace(load=lambda p: FakeUnityEnvironment([obj1] if "u1" in p else [obj2])),
+            ):
+                self.assertEqual(ab1.extract_matching(settings=settings), (0, 1, []))
+                self.assertEqual(ab2.extract_matching(settings=settings), (0, 1, []))
+            self.assertEqual(sorted(p.name for p in root.glob("*.skel")), [p.name for p in skels])
+
+    def test_flattened_same_stem_awb_files_from_different_dirs_both_convert_and_skip_on_rerun(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            awb1 = root / "v" / "dir1" / "awb" / "vo_1001.awb"
+            awb2 = root / "v" / "dir2" / "awb" / "vo_1001.awb"
+            awb1.parent.mkdir(parents=True)
+            awb2.parent.mkdir(parents=True)
+            awb1.write_bytes(b"AWB1")
+            awb2.write_bytes(b"AWB2")
+
+            fake_vgm = root / "vgmstream-cli.exe"
+            fake_vgm.write_bytes(b"exe")
+
+            settings = RuntimeSettings(
+                output_dir=str(root),
+                download_mode=DownloadMode.SKIP.value,
+                enable_convert=True,
+                convert_audio=True,
+                vgmstream_path=str(fake_vgm),
+                flatten_extracted_output=True,
+                prefix_extracted_filenames=False,
+            )
+
+            sf1 = SoundFile("v/dir1/awb/vo_1001.awb", "h1", 4, base_dir=root, raw_path="v/dir1/vo_1001.awb")
+            sf2 = SoundFile("v/dir2/awb/vo_1001.awb", "h2", 4, base_dir=root, raw_path="v/dir2/vo_1001.awb")
+
+            def fake_run_proc(cmd, **_kw):
+                out_pat = Path(cmd[-1])
+                src_awb = Path(cmd[3])
+                tag = b"WAV_ONE" if "dir1" in str(src_awb) else b"WAV_TWO"
+                (out_pat.parent / "vo_1001;1.wav").write_bytes(tag)
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            with patch("src.files.sound_file.run_external_process", side_effect=fake_run_proc):
+                self.assertEqual(sf1.convert(settings=settings), "converted")
+                self.assertEqual(sf2.convert(settings=settings), "converted")
+
+            wavs = sorted(root.glob("*.wav"))
+            self.assertEqual(len(wavs), 2)
+            self.assertTrue((root / "vo_1001.wav").is_file())
+            self.assertEqual((root / "vo_1001.wav").read_bytes(), b"WAV_ONE")
+            disambig = [p for p in wavs if p.name != "vo_1001.wav"]
+            self.assertEqual(len(disambig), 1)
+            self.assertTrue(disambig[0].name.startswith("vo_1001__"))
+            self.assertEqual(disambig[0].read_bytes(), b"WAV_TWO")
+
+            # Run 2 Skip mode skips both without invoking vgmstream again
+            with patch(
+                "src.files.sound_file.run_external_process",
+                side_effect=AssertionError("should skip"),
+            ):
+                self.assertEqual(sf1.convert(settings=settings), "skipped")
+                self.assertEqual(sf2.convert(settings=settings), "skipped")
+
+    def test_layout_transaction_lock_times_out_on_contention(self) -> None:
+        import multiprocessing
+
+        self.assertGreaterEqual(DEFAULT_LAYOUT_LOCK_TIMEOUT_SECONDS, 5.0)
+        with tempfile.TemporaryDirectory() as td:
+            state_path = Path(td) / ".kyouka_derivative_layout.json"
+            ctx = multiprocessing.get_context("spawn")
+            acquired = ctx.Event()
+            release = ctx.Event()
+            proc = ctx.Process(
+                target=_hold_layout_lock_for_test,
+                args=(str(state_path), acquired, release),
+            )
+            proc.start()
+            try:
+                self.assertTrue(acquired.wait(timeout=10.0))
+                with self.assertRaises(TimeoutError):
+                    with _layout_transaction_lock(state_path, timeout=0.1):
+                        pass
+            finally:
+                release.set()
+                proc.join(timeout=10.0)
+
+
+def _hold_layout_lock_for_test(state_path_str: str, acquired, release) -> None:
+    with _layout_transaction_lock(Path(state_path_str), timeout=5.0):
+        acquired.set()
+        release.wait(timeout=15.0)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 """Derivative-only output layout helpers, Windows path ceiling guards, and .skel header sniffing."""
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -15,6 +16,7 @@ from typing import Iterator
 from .path_safety import resolve_output_path, validate_output_path_component
 
 DERIVATIVE_LAYOUT_FILENAME = ".kyouka_derivative_layout.json"
+DEFAULT_LAYOUT_LOCK_TIMEOUT_SECONDS = 10.0
 WINDOWS_MAX_PATH = 259
 # Reserve space for ".{name}.{pid}.{32hex}.tmp" and "_{path_id}_{sha10}.raw"
 MAX_TEMP_OVERHEAD = 56
@@ -25,12 +27,18 @@ _LAYOUT_LOCK = threading.RLock()
 
 
 @contextmanager
-def _layout_transaction_lock(path: Path) -> Iterator[None]:
+def _layout_transaction_lock(
+    path: Path,
+    *,
+    timeout: float = DEFAULT_LAYOUT_LOCK_TIMEOUT_SECONDS,
+) -> Iterator[None]:
     """Serialize derivative-layout claim updates across threads and processes."""
     path.parent.mkdir(parents=True, exist_ok=True)
     lock_path = path.with_name(f"{path.name}.lock")
+    wait_seconds = max(0.0, float(timeout))
     with _LAYOUT_LOCK:
         with lock_path.open("a+b") as lock_file:
+            deadline = time.monotonic() + wait_seconds
             if os.name == "nt":
                 import msvcrt
 
@@ -39,8 +47,13 @@ def _layout_transaction_lock(path: Path) -> Iterator[None]:
                     try:
                         msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
                         break
-                    except OSError:
-                        time.sleep(0.02)
+                    except OSError as exc:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise TimeoutError(
+                                f"Timed out after {wait_seconds:.2f}s waiting for derivative layout lock {lock_path.name}."
+                            ) from exc
+                        time.sleep(min(0.05, max(0.005, remaining)))
                 try:
                     yield
                 finally:
@@ -49,7 +62,19 @@ def _layout_transaction_lock(path: Path) -> Iterator[None]:
             else:
                 import fcntl
 
-                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+                while True:
+                    try:
+                        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except OSError as exc:
+                        if exc.errno not in {errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK}:
+                            raise
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise TimeoutError(
+                                f"Timed out after {wait_seconds:.2f}s waiting for derivative layout lock {lock_path.name}."
+                            ) from exc
+                        time.sleep(min(0.05, max(0.005, remaining)))
                 try:
                     yield
                 finally:
@@ -237,6 +262,28 @@ def _write_claims_atomic(state_path: Path, claims: dict[str, str]) -> None:
         tmp_path.unlink(missing_ok=True)
 
 
+def claimed_paths_for_source_prefix(
+    base_dir: Path,
+    source_prefix: str,
+) -> list[Path]:
+    """Return resolved existing paths under ``base_dir`` claimed by ``source_prefix``."""
+    state_path = base_dir / DERIVATIVE_LAYOUT_FILENAME
+    if not state_path.is_file():
+        return []
+    with _layout_transaction_lock(state_path):
+        claims = _read_claims(state_path)
+    matched: list[Path] = []
+    for rel_key, owner in claims.items():
+        if owner.startswith(source_prefix):
+            try:
+                candidate = resolve_output_path(base_dir, rel_key)
+            except ValueError:
+                continue
+            if candidate.exists():
+                matched.append(candidate)
+    return matched
+
+
 def resolve_and_claim_derivative_path(
     base_dir: Path,
     rel_dir: Path,
@@ -244,6 +291,7 @@ def resolve_and_claim_derivative_path(
     *,
     source_identity: str,
     use_layout_registry: bool = True,
+    persist_claim: bool = True,
 ) -> Path:
     """Resolve a safe derivative path under ``base_dir`` with deterministic collision handling."""
     rel_clean = Path(".") if str(rel_dir) in ("", ".") else rel_dir
@@ -269,8 +317,9 @@ def resolve_and_claim_derivative_path(
         if owner == source_identity:
             return candidate
         if owner is None and not candidate.exists():
-            claims[rel_key] = source_identity
-            _write_claims_atomic(state_path, claims)
+            if persist_claim:
+                claims[rel_key] = source_identity
+                _write_claims_atomic(state_path, claims)
             return candidate
 
         # Case-insensitive path collision with a different source or untracked pre-existing file.
@@ -294,8 +343,9 @@ def resolve_and_claim_derivative_path(
             if d_owner == source_identity:
                 return disambig_path
             if d_owner is None and not disambig_path.exists():
-                claims[disambig_key] = source_identity
-                _write_claims_atomic(state_path, claims)
+                if persist_claim:
+                    claims[disambig_key] = source_identity
+                    _write_claims_atomic(state_path, claims)
                 return disambig_path
 
     raise ValueError(
@@ -304,9 +354,11 @@ def resolve_and_claim_derivative_path(
 
 
 __all__ = [
+    "DEFAULT_LAYOUT_LOCK_TIMEOUT_SECONDS",
     "DERIVATIVE_LAYOUT_FILENAME",
     "MAX_TEMP_OVERHEAD",
     "WINDOWS_MAX_PATH",
+    "claimed_paths_for_source_prefix",
     "enforce_windows_path_ceiling",
     "resolve_and_claim_derivative_path",
     "sanitize_bundle_stem",

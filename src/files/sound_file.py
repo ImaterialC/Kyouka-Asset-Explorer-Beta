@@ -10,6 +10,7 @@ from ..abc import AbstractManifestFile
 from ..config import AssetType, Config, RuntimeSettings
 from ..downloader import RobustDownloader
 from ..derivative_layout import (
+    claimed_paths_for_source_prefix,
     resolve_and_claim_derivative_path,
     sanitize_bundle_stem,
 )
@@ -126,18 +127,38 @@ class SoundFile(AbstractManifestFile, Extractable):
                     rel_extract_dir,
                     out_name,
                     source_identity=f"sound|{self.raw_path}|{rename_stem}",
-                    use_layout_registry=claim,
+                    use_layout_registry=True,
+                    persist_claim=claim,
                 ).resolve()
             return (extract_dir / out_name).resolve()
 
         def _candidate_wave_outputs(
             directory: Path, *, include_planned: bool = False
         ) -> set[Path]:
+            # When checking existing flattened/prefixed outputs in extract_dir,
+            # scope strictly to outputs claimed by or planned for this raw_path
+            # so a same-stem .wav from another .awb does not trigger a false skip.
+            if include_planned and (flatten or prefix):
+                outputs = {
+                    path
+                    for path in (
+                        _planned_wav_target(self.path.stem, claim=False),
+                        _planned_wav_target(f"{self.path.stem}_1", claim=False),
+                    )
+                    if path.exists()
+                }
+                outputs.update(
+                    path.resolve()
+                    for path in claimed_paths_for_source_prefix(
+                        layout_root, f"sound|{self.raw_path}|"
+                    )
+                )
+                return outputs
+
             # Do not interpolate the AWB stem into Path.glob(): valid filename
             # characters such as '[' and ']' have wildcard meaning in patterns.
             semicolon_prefix = f"{self.path.stem};"
             indexed_prefix = f"{self.path.stem}_"
-            prefixed_base = f"{bundle_stem}__{self.path.stem}" if prefix else self.path.stem
             outputs = {
                 candidate
                 for candidate in directory.iterdir()
@@ -151,13 +172,6 @@ class SoundFile(AbstractManifestFile, Extractable):
                     and candidate.name[len(indexed_prefix):len(indexed_prefix) + 1]
                     in tuple("0123456789")
                 )
-                or (
-                    prefix
-                    and candidate.name.startswith(f"{prefixed_base}_")
-                    and candidate.name.endswith(".wav")
-                    and candidate.name[len(prefixed_base) + 1:len(prefixed_base) + 2]
-                    in tuple("0123456789")
-                )
             }
             outputs.update(
                 path
@@ -167,15 +181,6 @@ class SoundFile(AbstractManifestFile, Extractable):
                 )
                 if path.exists()
             )
-            if include_planned:
-                outputs.update(
-                    path
-                    for path in (
-                        _planned_wav_target(self.path.stem, claim=False),
-                        _planned_wav_target(f"{self.path.stem}_1", claim=False),
-                    )
-                    if path.exists()
-                )
             return outputs
 
         # Any existing subsong output means this AWB has already produced at

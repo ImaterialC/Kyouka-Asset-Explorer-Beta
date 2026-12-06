@@ -275,7 +275,8 @@ class BundleFile(Extractable):
             rel_dir,
             base_name,
             source_identity=source_identity,
-            use_layout_registry=claim,
+            use_layout_registry=True,
+            persist_claim=claim,
         )
 
     def extract(
