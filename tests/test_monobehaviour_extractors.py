@@ -61,6 +61,7 @@ class FakeUnityObject:
         self.container = container
         self.assets_file = assets_file
         self.serialized_type = SimpleNamespace(node=[{"type": type_name}] if has_typetree else [])
+        self.read_calls = 0
         self._typetree = typetree
         self._typetree_error = typetree_error
         self._read_error = read_error
@@ -87,6 +88,7 @@ class FakeUnityObject:
         return self._data.m_Name
 
     def read(self, check_read: bool = True):
+        self.read_calls += 1
         if self._read_error is not None:
             raise self._read_error
         return self._data
@@ -707,6 +709,137 @@ class MonoBehaviourExtractorTests(unittest.TestCase):
             warn_msgs = [msg for lvl, msg in logs if lvl == "warn"]
             self.assertEqual(len(warn_msgs), 2)
             self.assertTrue(all(len(msg) <= 300 for msg in warn_msgs))
+
+    def test_zero_eager_texture2d_reads_on_skip_and_non_uiatlas_bundles(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # Case 1: 5 Texture2D objects + 0 MonoBehaviours in Skip mode (already on disk)
+            b1_path = root / "a" / "unit" / "assetbundle" / "tex_only.unity3d"
+            b1_path.parent.mkdir(parents=True)
+            b1_path.write_bytes(b"fake")
+            tex_dir = root / "a" / "unit" / "tex"
+            tex_dir.mkdir(parents=True)
+
+            tex_objs = []
+            for i in range(5):
+                name = f"tex_{i}"
+                (tex_dir / f"{name}.png").write_bytes(b"EXISTING")
+                tex_objs.append(
+                    FakeUnityObject(
+                        "Texture2D",
+                        name,
+                        path_id=10 + i,
+                        container=f"assets/_elementsresources/resources/unit/tex/{name}.png",
+                        tex_width=64,
+                        tex_height=64,
+                    )
+                )
+
+            ab1 = AssetBundle("a/tex_only.unity3d", "tok1", 4, base_dir=root)
+            ab1._local_override = b1_path
+            s_skip = RuntimeSettings(
+                output_dir=str(root),
+                download_mode=DownloadMode.SKIP.value,
+                enable_convert=True,
+                convert_images=True,
+                convert_text=True,
+                convert_storydata=True,
+            )
+            with patch("src.asset_bundle.UnityPy", SimpleNamespace(load=lambda _p: FakeUnityEnvironment(tex_objs))):
+                ex1, sk1, er1 = ab1.extract_matching(settings=s_skip)
+
+            self.assertEqual((ex1, sk1, er1), (0, 5, []))
+            self.assertTrue(all(obj.read_calls == 0 for obj in tex_objs))
+
+            # Case 2: 1 Texture2D (existing on disk in Skip mode) + 1 SubtitleData MonoBehaviour
+            b2_path = root / "a" / "storydata" / "assetbundle" / "sub_and_tex.unity3d"
+            b2_path.parent.mkdir(parents=True)
+            b2_path.write_bytes(b"fake2")
+            (tex_dir / "bg_tex.png").write_bytes(b"EXISTING_BG")
+            bg_tex = FakeUnityObject(
+                "Texture2D",
+                "bg_tex",
+                path_id=50,
+                container="assets/_elementsresources/resources/unit/tex/bg_tex.png",
+                tex_width=128,
+                tex_height=128,
+            )
+            sub_mb = FakeUnityObject(
+                "MonoBehaviour",
+                "movie_lazy_test",
+                path_id=51,
+                container="assets/_elementsresources/resources/storydata/subtitle/movie_lazy_test.asset",
+                script_name="SubtitleData",
+                script_namespace="Elements",
+                typetree={
+                    "m_Name": "movie_lazy_test",
+                    "recordList": [{"startTime": 0.5, "endTime": 1.5, "text": "Line"}],
+                },
+            )
+            ab2 = AssetBundle("a/sub_and_tex.unity3d", "tok2", 5, base_dir=root)
+            ab2._local_override = b2_path
+            with patch("src.asset_bundle.UnityPy", SimpleNamespace(load=lambda _p: FakeUnityEnvironment([bg_tex, sub_mb]))):
+                ex2, sk2, er2 = ab2.extract_matching(settings=s_skip)
+
+            self.assertEqual((ex2, sk2, er2), (1, 1, []))
+            self.assertEqual(bg_tex.read_calls, 0)
+
+    def test_preclaim_commits_registry_before_first_derivative_file_write(self) -> None:
+        import src.derivative_layout as dl
+        from src.files.bundle_file import BundleFile
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            b_path = root / "a" / "unit" / "assetbundle" / "preclaim_20.unity3d"
+            b_path.parent.mkdir(parents=True)
+            b_path.write_bytes(b"fake")
+
+            objs = [
+                FakeUnityObject(
+                    "Texture2D",
+                    f"Banner_{i:02d}" if i > 0 else "Banner",
+                    path_id=200 + i,
+                    container=f"assets/_elementsresources/resources/a/unit/banner_{i:02d}.png",
+                    assets_file=SimpleNamespace(name="CAB-preclaim"),
+                )
+                for i in range(20)
+            ]
+            ab = AssetBundle("a/preclaim_20.unity3d", "tokp", 4, base_dir=root)
+            ab._local_override = b_path
+            settings = RuntimeSettings(
+                output_dir=str(root),
+                download_mode=DownloadMode.SKIP.value,
+                enable_convert=True,
+                convert_images=True,
+                flatten_extracted_output=True,
+                prefix_extracted_filenames=False,
+            )
+
+            events: list[str] = []
+            orig_write = dl._write_claims_atomic
+            orig_extract_image = BundleFile._extract_image
+
+            def tracked_write(state_path: Path, claims: dict[str, str]) -> None:
+                events.append(f"write_claims:{len(claims)}")
+                orig_write(state_path, claims)
+
+            def tracked_extract_image(bfile_self: BundleFile, target_path: Path) -> None:
+                events.append(f"write_file:{target_path.name}")
+                orig_extract_image(bfile_self, target_path)
+
+            with (
+                patch("src.asset_bundle.UnityPy", SimpleNamespace(load=lambda _p: FakeUnityEnvironment(objs))),
+                patch("src.derivative_layout._write_claims_atomic", side_effect=tracked_write),
+                patch.object(BundleFile, "_extract_image", autospec=True, side_effect=tracked_extract_image),
+            ):
+                ex, sk, errs = ab.extract_matching(settings=settings)
+
+            self.assertEqual((ex, sk, errs), (20, 0, []))
+            claim_events = [e for e in events if e.startswith("write_claims:")]
+            file_events = [e for e in events if e.startswith("write_file:")]
+            self.assertEqual(claim_events, ["write_claims:20"])
+            self.assertEqual(len(file_events), 20)
+            self.assertEqual(events[0], "write_claims:20")
 
 
 _ATLASCOMMON_BUNDLE = Path(r"D:\CDN\a\atlasngui\assetbundle\atlasngui_atlascommon.unity3d")

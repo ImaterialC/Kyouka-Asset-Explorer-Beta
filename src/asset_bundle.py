@@ -587,12 +587,30 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
         )
         try:
             with layout_ctx as layout_session:
+                matched_bfiles: list[BundleFile] = []
+                preclaim_requests = []
                 for bfile in bundle_files:
                     if not bfile.matches_content_profile(content_profile):
                         skipped += 1
                         continue
+                    if settings is not None and settings.image_format:
+                        bfile._image_format = settings.image_format
                     if regex is not None and not regex.search(bfile.name):
                         continue
+                    matched_bfiles.append(bfile)
+                    if (
+                        layout_session is not None
+                        and bfile._is_enabled_by_settings(settings)
+                        and not bfile._is_skel_named()
+                    ):
+                        req = bfile.build_layout_claim_request(settings=settings)
+                        if req is not None:
+                            preclaim_requests.append(req)
+
+                if layout_session is not None and preclaim_requests:
+                    layout_session.preclaim_batch(preclaim_requests)
+
+                for bfile in matched_bfiles:
                     try:
                         status = bfile.extract(
                             settings=settings,

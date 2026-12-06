@@ -24,6 +24,7 @@ from typing import Any, Callable, Pattern
 from .bundle_content_index import BundleContentProfile
 from .config import RuntimeSettings
 from .derivative_layout import (
+    DerivativeClaimRequest,
     DerivativeLayoutSession,
     enforce_windows_path_ceiling,
     resolve_and_claim_derivative_path,
@@ -77,6 +78,22 @@ class _LinkedObjectMeta:
     name: str
     container: str | None
     main_tex_key: tuple[str, int] | None = None
+
+
+@dataclass(frozen=True)
+class _PendingMonoBehaviourOutput:
+    out_filename: str
+    container_for_path: str | None
+    source_identity: str
+    sf_or_idx: str
+    payload: dict[str, Any]
+
+
+def _path_key(path: Path) -> str:
+    try:
+        return path.resolve().as_posix().casefold()
+    except OSError:
+        return os.path.abspath(os.fspath(path)).replace("\\", "/").casefold()
 
 
 def _emit_log(
@@ -302,18 +319,15 @@ def _split_compound_ext(filename: str) -> tuple[str, str]:
     return filename, ""
 
 
-def _resolve_monobehaviour_target_path(
+def _monobehaviour_rel_location(
     *,
     base_dir: Path,
     bundle_path: Path,
     bundle_name: str,
-    bundle_raw_path: str,
     container: str | None,
     filename: str,
-    source_identity: str,
     settings: RuntimeSettings | None,
-    layout_session: DerivativeLayoutSession | None,
-) -> Path:
+) -> tuple[Path, Path, str, bool]:
     flatten = bool(getattr(settings, "flatten_extracted_output", False)) if settings is not None else False
     prefix = bool(getattr(settings, "prefix_extracted_filenames", False)) if settings is not None else False
     out_name = f"{sanitize_bundle_stem(bundle_name)}__{filename}" if prefix else filename
@@ -334,7 +348,31 @@ def _resolve_monobehaviour_target_path(
             rel_dir = Path(".")
             root_dir = base_dir
 
-    if not flatten and not prefix:
+    return root_dir, rel_dir, out_name, (flatten or prefix)
+
+
+def _resolve_monobehaviour_target_path(
+    *,
+    base_dir: Path,
+    bundle_path: Path,
+    bundle_name: str,
+    bundle_raw_path: str,
+    container: str | None,
+    filename: str,
+    source_identity: str,
+    settings: RuntimeSettings | None,
+    layout_session: DerivativeLayoutSession | None,
+) -> Path:
+    root_dir, rel_dir, out_name, use_registry = _monobehaviour_rel_location(
+        base_dir=base_dir,
+        bundle_path=bundle_path,
+        bundle_name=bundle_name,
+        container=container,
+        filename=filename,
+        settings=settings,
+    )
+
+    if not use_registry:
         rel_target = rel_dir / out_name if rel_dir != Path(".") else Path(out_name)
         candidate = resolve_output_path(root_dir, rel_target)
         safe_name = enforce_windows_path_ceiling(
@@ -693,8 +731,7 @@ def extract_monobehaviour_structures(
 
     monobehaviours: list[tuple[int, Any]] = []
     raw_objects: dict[tuple[str, int], Any] = {}
-    textures_by_key: dict[tuple[str, int], _TextureInfo] = {}
-    textures_list: list[_TextureInfo] = []
+    texture_objects: list[Any] = []
 
     inspected = 0
     for obj in objects:
@@ -710,21 +747,33 @@ def extract_monobehaviour_structures(
         if obj_type == "MonoBehaviour":
             monobehaviours.append((inspected, obj))
         elif obj_type == "Texture2D":
-            tex_info = _read_texture_info(obj)
+            texture_objects.append(obj)
+
+    if not monobehaviours:
+        return 0, 0, []
+
+    textures_loaded = False
+    textures_by_key: dict[tuple[str, int], _TextureInfo] = {}
+    textures_list: list[_TextureInfo] = []
+
+    def _ensure_textures_loaded() -> None:
+        nonlocal textures_loaded
+        if textures_loaded:
+            return
+        textures_loaded = True
+        for tex_obj in texture_objects:
+            tex_info = _read_texture_info(tex_obj)
             if tex_info is not None:
                 textures_list.append(tex_info)
                 if tex_info.path_id:
                     textures_by_key[(tex_info.sf_name, tex_info.path_id)] = tex_info
                     textures_by_key.setdefault(("", tex_info.path_id), tex_info)
 
-    if not monobehaviours:
-        return 0, 0, []
-
     should_overwrite = settings.overwrite if settings is not None else False
     material_cache: dict[tuple[str, int], _LinkedObjectMeta | None] = {}
     gameobject_cache: dict[tuple[str, int], _LinkedObjectMeta | None] = {}
     seen_atlases: set[tuple[str, str]] = set()
-    emitted_paths_in_bundle: set[Path] = set()
+    pending_outputs: list[_PendingMonoBehaviourOutput] = []
 
     for obj_index, obj in monobehaviours:
         path_id = _object_path_id(obj)
@@ -784,6 +833,7 @@ def extract_monobehaviour_structures(
         mb_container = _object_container(obj)
 
         if is_uiatlas:
+            _ensure_textures_loaded()
             built = _build_uiatlas_payload(
                 tree=tree,
                 data=data,
@@ -809,48 +859,15 @@ def extract_monobehaviour_structures(
             if regex is not None and not regex.search(out_filename):
                 continue
 
-            container_for_path = mb_container or preferred_container
-            source_identity = (
-                f"monobehaviour|{bundle_raw_path}|{sf_or_idx}|{path_id}|UIAtlas"
-            )
-            target_path = _resolve_monobehaviour_target_path(
-                base_dir=base_dir,
-                bundle_path=bundle_path,
-                bundle_name=bundle_name,
-                bundle_raw_path=bundle_raw_path,
-                container=container_for_path,
-                filename=out_filename,
-                source_identity=source_identity,
-                settings=settings,
-                layout_session=layout_session,
-            )
-            if target_path.resolve() in emitted_paths_in_bundle:
-                stem, ext = _split_compound_ext(out_filename)
-                disambig_filename = f"{stem}__{_sanitize_filename(sf_or_idx)}{ext}"
-                target_path = _resolve_monobehaviour_target_path(
-                    base_dir=base_dir,
-                    bundle_path=bundle_path,
-                    bundle_name=bundle_name,
-                    bundle_raw_path=bundle_raw_path,
-                    container=container_for_path,
-                    filename=disambig_filename,
-                    source_identity=source_identity,
-                    settings=settings,
-                    layout_session=layout_session,
+            pending_outputs.append(
+                _PendingMonoBehaviourOutput(
+                    out_filename=out_filename,
+                    container_for_path=mb_container or preferred_container,
+                    source_identity=f"monobehaviour|{bundle_raw_path}|{sf_or_idx}|{path_id}|UIAtlas",
+                    sf_or_idx=sf_or_idx,
+                    payload=payload,
                 )
-
-            if target_path.exists() and not should_overwrite:
-                emitted_paths_in_bundle.add(target_path.resolve())
-                skipped += 1
-                continue
-
-            try:
-                _write_json_atomic(target_path, payload)
-                emitted_paths_in_bundle.add(target_path.resolve())
-                extracted += 1
-                _emit_log(on_log, "success", f"EX {target_path.name} -> {target_path.absolute()}")
-            except Exception as exc:
-                errors.append(f"{bundle_name}::{target_path.name} -> {exc}")
+            )
             continue
 
         if is_subtitle:
@@ -872,47 +889,95 @@ def extract_monobehaviour_structures(
             if regex is not None and not regex.search(out_filename):
                 continue
 
-            source_identity = (
-                f"monobehaviour|{bundle_raw_path}|{sf_or_idx}|{path_id}|SubtitleData"
+            pending_outputs.append(
+                _PendingMonoBehaviourOutput(
+                    out_filename=out_filename,
+                    container_for_path=mb_container,
+                    source_identity=f"monobehaviour|{bundle_raw_path}|{sf_or_idx}|{path_id}|SubtitleData",
+                    sf_or_idx=sf_or_idx,
+                    payload=payload,
+                )
             )
+
+    if not pending_outputs:
+        return extracted, skipped, errors
+
+    use_layout_batch = bool(
+        layout_session is not None
+        and settings is not None
+        and (
+            getattr(settings, "flatten_extracted_output", False)
+            or getattr(settings, "prefix_extracted_filenames", False)
+        )
+    )
+    claimed_paths: dict[str, Path] = {}
+    if use_layout_batch and layout_session is not None:
+        claim_requests: list[DerivativeClaimRequest] = []
+        for item in pending_outputs:
+            root_dir, rel_dir, out_name, _use_reg = _monobehaviour_rel_location(
+                base_dir=base_dir,
+                bundle_path=bundle_path,
+                bundle_name=bundle_name,
+                container=item.container_for_path,
+                filename=item.out_filename,
+                settings=settings,
+            )
+            claim_requests.append(
+                DerivativeClaimRequest(
+                    base_dir=root_dir,
+                    rel_dir=rel_dir,
+                    filename=out_name,
+                    source_identity=item.source_identity,
+                )
+            )
+        claimed_paths = layout_session.preclaim_batch(claim_requests)
+
+    emitted_path_keys: set[str] = set()
+    for item in pending_outputs:
+        if item.source_identity in claimed_paths:
+            target_path = claimed_paths[item.source_identity]
+        else:
             target_path = _resolve_monobehaviour_target_path(
                 base_dir=base_dir,
                 bundle_path=bundle_path,
                 bundle_name=bundle_name,
                 bundle_raw_path=bundle_raw_path,
-                container=mb_container,
-                filename=out_filename,
-                source_identity=source_identity,
+                container=item.container_for_path,
+                filename=item.out_filename,
+                source_identity=item.source_identity,
                 settings=settings,
                 layout_session=layout_session,
             )
-            if target_path.resolve() in emitted_paths_in_bundle:
-                stem, ext = _split_compound_ext(out_filename)
-                disambig_filename = f"{stem}__{_sanitize_filename(sf_or_idx)}{ext}"
-                target_path = _resolve_monobehaviour_target_path(
-                    base_dir=base_dir,
-                    bundle_path=bundle_path,
-                    bundle_name=bundle_name,
-                    bundle_raw_path=bundle_raw_path,
-                    container=mb_container,
-                    filename=disambig_filename,
-                    source_identity=source_identity,
-                    settings=settings,
-                    layout_session=layout_session,
-                )
 
-            if target_path.exists() and not should_overwrite:
-                emitted_paths_in_bundle.add(target_path.resolve())
-                skipped += 1
-                continue
+        target_key = _path_key(target_path)
+        if target_key in emitted_path_keys:
+            stem, ext = _split_compound_ext(item.out_filename)
+            disambig_filename = f"{stem}__{_sanitize_filename(item.sf_or_idx)}{ext}"
+            target_path = _resolve_monobehaviour_target_path(
+                base_dir=base_dir,
+                bundle_path=bundle_path,
+                bundle_name=bundle_name,
+                bundle_raw_path=bundle_raw_path,
+                container=item.container_for_path,
+                filename=disambig_filename,
+                source_identity=item.source_identity,
+                settings=settings,
+                layout_session=layout_session,
+            )
+            target_key = _path_key(target_path)
 
-            try:
-                _write_json_atomic(target_path, payload)
-                emitted_paths_in_bundle.add(target_path.resolve())
-                extracted += 1
-                _emit_log(on_log, "success", f"EX {target_path.name} -> {target_path.absolute()}")
-            except Exception as exc:
-                errors.append(f"{bundle_name}::{target_path.name} -> {exc}")
+        if target_path.exists() and not should_overwrite:
+            emitted_path_keys.add(target_key)
+            skipped += 1
+            continue
+
+        try:
+            _write_json_atomic(target_path, item.payload)
+            emitted_path_keys.add(target_key)
+            extracted += 1
+            _emit_log(on_log, "success", f"EX {target_path.name} -> {target_path.absolute()}")
+        except Exception as exc:
+            errors.append(f"{bundle_name}::{target_path.name} -> {exc}")
 
     return extracted, skipped, errors
 

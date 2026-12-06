@@ -10,8 +10,9 @@ import threading
 import time
 import uuid
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterator, Sequence
 
 from .path_safety import resolve_output_path, validate_output_path_component
 
@@ -285,6 +286,37 @@ def claimed_paths_for_source_prefix(
     return matched
 
 
+@dataclass(frozen=True)
+class DerivativeClaimRequest:
+    """Descriptor for one derivative output path claim in a batch."""
+
+    base_dir: Path
+    rel_dir: Path
+    filename: str
+    source_identity: str
+
+
+def _prepare_claim_parts(
+    base_dir: Path,
+    rel_dir: Path,
+    filename: str,
+    *,
+    source_identity: str,
+) -> tuple[Path, Path, Path, str]:
+    rel_clean = Path(".") if str(rel_dir) in ("", ".") else rel_dir
+    rel_target = rel_clean / filename if rel_clean != Path(".") else Path(filename)
+    candidate = resolve_output_path(base_dir, rel_target)
+    safe_name = enforce_windows_path_ceiling(
+        candidate.parent,
+        candidate.name,
+        source_identity=source_identity,
+    )
+    if safe_name != candidate.name:
+        rel_target = rel_clean / safe_name if rel_clean != Path(".") else Path(safe_name)
+        candidate = resolve_output_path(base_dir, rel_target)
+    return rel_clean, rel_target, candidate, safe_name
+
+
 def _allocate_claim_path(
     base_dir: Path,
     rel_clean: Path,
@@ -359,6 +391,7 @@ class DerivativeLayoutSession:
         self._loaded = False
         self._claims: dict[str, str] = {}
         self._dirty_claims: dict[str, str] = {}
+        self._preclaimed_paths: dict[str, Path] = {}
 
     def matches_state_path(self, state_path: Path) -> bool:
         try:
@@ -390,6 +423,8 @@ class DerivativeLayoutSession:
         filename: str,
         persist_claim: bool = True,
     ) -> Path:
+        if persist_claim and source_identity in self._preclaimed_paths:
+            return self._preclaimed_paths[source_identity]
         self._ensure_loaded()
         chosen_path, chosen_key, is_new = _allocate_claim_path(
             base_dir,
@@ -405,6 +440,77 @@ class DerivativeLayoutSession:
             self._claims[chosen_key] = source_identity
             self._dirty_claims[chosen_key] = source_identity
         return chosen_path
+
+    def preclaim_batch(
+        self,
+        requests: Sequence[DerivativeClaimRequest],
+    ) -> dict[str, Path]:
+        """Atomically reserve all requested derivative paths before disk writes.
+
+        Acquires ``_layout_transaction_lock`` once, reads the latest on-disk
+        claims, allocates collision-free paths for every request, writes
+        ``.kyouka_derivative_layout.json`` at most once if any claim is new,
+        and caches ``source_identity -> Path`` for the session.
+        """
+        if not requests:
+            return {}
+
+        results: dict[str, Path] = {}
+        pending: list[tuple[DerivativeClaimRequest, Path, Path, Path, str]] = []
+        for req in requests:
+            if req.source_identity in self._preclaimed_paths:
+                results[req.source_identity] = self._preclaimed_paths[req.source_identity]
+                continue
+            rel_clean, rel_target, candidate, safe_name = _prepare_claim_parts(
+                req.base_dir,
+                req.rel_dir,
+                req.filename,
+                source_identity=req.source_identity,
+            )
+            state_path = req.base_dir / DERIVATIVE_LAYOUT_FILENAME
+            if not self.matches_state_path(state_path):
+                # Outside this session's base_dir: fall back to direct locked claim.
+                chosen = resolve_and_claim_derivative_path(
+                    req.base_dir,
+                    req.rel_dir,
+                    req.filename,
+                    source_identity=req.source_identity,
+                    use_layout_registry=True,
+                    persist_claim=True,
+                    session=None,
+                )
+                self._preclaimed_paths[req.source_identity] = chosen
+                results[req.source_identity] = chosen
+                continue
+            pending.append((req, rel_clean, rel_target, candidate, safe_name))
+
+        if not pending:
+            return results
+
+        with _layout_transaction_lock(self._state_path, timeout=self._lock_timeout):
+            latest = _read_claims(self._state_path)
+            wrote = False
+            for req, rel_clean, rel_target, candidate, safe_name in pending:
+                chosen_path, chosen_key, is_new = _allocate_claim_path(
+                    req.base_dir,
+                    rel_clean,
+                    rel_target,
+                    candidate,
+                    safe_name,
+                    latest,
+                    source_identity=req.source_identity,
+                    filename=req.filename,
+                )
+                if is_new:
+                    latest[chosen_key] = req.source_identity
+                    wrote = True
+                self._preclaimed_paths[req.source_identity] = chosen_path
+                results[req.source_identity] = chosen_path
+            if wrote:
+                _write_claims_atomic(self._state_path, latest)
+            self._claims = latest
+            self._loaded = True
+        return results
 
     def flush(self) -> bool:
         """Merge pending claims with the latest on-disk registry once atomically."""
@@ -465,17 +571,12 @@ def resolve_and_claim_derivative_path(
     session: DerivativeLayoutSession | None = None,
 ) -> Path:
     """Resolve a safe derivative path under ``base_dir`` with deterministic collision handling."""
-    rel_clean = Path(".") if str(rel_dir) in ("", ".") else rel_dir
-    rel_target = rel_clean / filename if rel_clean != Path(".") else Path(filename)
-    candidate = resolve_output_path(base_dir, rel_target)
-    safe_name = enforce_windows_path_ceiling(
-        candidate.parent,
-        candidate.name,
+    rel_clean, rel_target, candidate, safe_name = _prepare_claim_parts(
+        base_dir,
+        rel_dir,
+        filename,
         source_identity=source_identity,
     )
-    if safe_name != candidate.name:
-        rel_target = rel_clean / safe_name if rel_clean != Path(".") else Path(safe_name)
-        candidate = resolve_output_path(base_dir, rel_target)
 
     if not use_layout_registry:
         return candidate
@@ -514,6 +615,7 @@ def resolve_and_claim_derivative_path(
 __all__ = [
     "DEFAULT_LAYOUT_LOCK_TIMEOUT_SECONDS",
     "DERIVATIVE_LAYOUT_FILENAME",
+    "DerivativeClaimRequest",
     "DerivativeLayoutSession",
     "MAX_TEMP_OVERHEAD",
     "WINDOWS_MAX_PATH",
