@@ -181,6 +181,8 @@ class CompletionPopupAndTrayTests(unittest.TestCase):
     def test_completion_helpers_formatting_headers_and_output_resolution(self) -> None:
         self.assertEqual(format_elapsed_duration(None), "—")
         self.assertEqual(format_elapsed_duration(4.25), "4.2s")
+        self.assertEqual(format_elapsed_duration(59.94), "59.9s")
+        self.assertEqual(format_elapsed_duration(59.96), "1m 00s")
         self.assertEqual(format_elapsed_duration(125.0), "2m 05s")
         self.assertEqual(format_elapsed_duration(3665.0), "1h 01m 05s")
 
@@ -221,6 +223,13 @@ class CompletionPopupAndTrayTests(unittest.TestCase):
             resolve_completion_output_dir(
                 base_out,
                 {"outcome": "failed", "export_nonstory": True, "export_dir": "D:/Out/cdb_export"},
+            ),
+            base_out,
+        )
+        self.assertEqual(
+            resolve_completion_output_dir(
+                base_out,
+                {"outcome": "complete", "export_dir": "D:/Out/cdb_export"},
             ),
             base_out,
         )
@@ -270,13 +279,19 @@ class CompletionPopupAndTrayTests(unittest.TestCase):
         )
         opened_dirs: list[Path | None] = []
         explored: list[str] = []
+        close_counts: list[int] = [0]
+        captured_image_sizes: list[tuple[int, int]] = []
+
+        def _fake_photo(img, **_kw):
+            captured_image_sizes.append(img.size)
+            return f"photo:{id(img)}"
 
         with (
             patch("src.ui.completion_dialog.tk.Toplevel", side_effect=make_toplevel),
             patch("src.ui.completion_dialog.tk.Frame", side_effect=lambda *a, **k: _FakeWidget(*a, **k)),
             patch("src.ui.completion_dialog.tk.Label", side_effect=make_label),
             patch("src.ui.completion_dialog.ttk.Button", side_effect=make_button),
-            patch("PIL.ImageTk.PhotoImage", side_effect=lambda img, **_kw: f"photo:{id(img)}"),
+            patch("PIL.ImageTk.PhotoImage", side_effect=_fake_photo),
         ):
             dlg = DownloadCompleteDialog(
                 _FakeWidget(),
@@ -285,10 +300,15 @@ class CompletionPopupAndTrayTests(unittest.TestCase):
                 output_dir=Path("D:/Out"),
                 on_open_output=lambda p: opened_dirs.append(p),
                 on_explore_again=lambda: explored.append("again"),
+                on_close_callback=lambda: close_counts.__setitem__(0, close_counts[0] + 1),
                 gif_path=DEFAULT_DONE_GIF_PATH,
             )
 
             win = created_windows[0]
+            # Native 240x130 Done1.gif must not be upscaled
+            gif_sizes = captured_image_sizes[-len(dlg._frames):]
+            self.assertEqual(len(gif_sizes), len(dlg._frames))
+            self.assertTrue(all(size == (240, 130) for size in gif_sizes), msg=f"Unexpected sizes: {gif_sizes}")
             # Single active after() callback handle at any moment
             self.assertEqual(len(win.active_afters), 1)
             self.assertIsNotNone(dlg._anim_after_id)
@@ -320,12 +340,21 @@ class CompletionPopupAndTrayTests(unittest.TestCase):
             self.assertIn("D:/Out/masterdata_master_0003.sqlite", dlg.cdb_section_text)
             self.assertIn("D:/Out/cdb_nonstory_export/run_1", dlg.cdb_section_text)
 
-            # Destroy cancels after() handle and clears PhotoImage references
-            active_before_destroy = dlg._anim_after_id
+            # Transient animation error stops animation cleanly without marking dialog closed
+            with patch.object(dlg.image_label, "configure", side_effect=tk.TclError("transient")):
+                next_cb = win.active_afters.pop(dlg._anim_after_id)
+                next_cb()
+            self.assertTrue(dlg._anim_stopped)
+            self.assertFalse(dlg._closed)
+            self.assertEqual(close_counts[0], 0)
+
+            # Direct destroy fires on_close_callback exactly once; subsequent close() does not refire
             win.destroy()
-            self.assertIn(active_before_destroy, win.cancelled_afters)
             self.assertIsNone(dlg._anim_after_id)
             self.assertEqual(dlg._frames, [])
+            self.assertEqual(close_counts[0], 1)
+            dlg.close()
+            self.assertEqual(close_counts[0], 1)
 
         # Verify action callbacks
         with (
@@ -513,6 +542,17 @@ class CompletionPopupAndTrayTests(unittest.TestCase):
         # Idempotent stop
         ctrl.stop()
 
+        # 3. If root.withdraw() raises after tray.show() succeeded -> rolls back tray and iconifies
+        app_withdraw_fail = object.__new__(KyoukaAssetExplorerApp)
+        app_withdraw_fail.root = Mock()
+        app_withdraw_fail.root.withdraw.side_effect = tk.TclError("cannot withdraw")
+        app_withdraw_fail._tray_controller = ctrl
+        app_withdraw_fail._in_tray = False
+        KyoukaAssetExplorerApp._minimize_to_tray(app_withdraw_fail)
+        self.assertFalse(app_withdraw_fail._in_tray)
+        self.assertFalse(ctrl.is_active)
+        app_withdraw_fail.root.iconify.assert_called_once()
+
     def test_close_state_machine_matrix_and_force_quit_drain(self) -> None:
         # Pure matrix verification: {idle, busy} x {minimize_to_tray_on_close} x {force_quit}
         expected = {
@@ -591,23 +631,24 @@ class CompletionPopupAndTrayTests(unittest.TestCase):
         )
         self.assertEqual(
             resolve_completion_attention(in_tray=True, is_minimized=False, bring_to_front_on_finish=False),
-            {"restore_window": False, "send_tray_toast": True, "flash_taskbar": True, "defer_dialog_until_restore": True},
+            {"restore_window": False, "send_tray_toast": True, "flash_taskbar": False, "defer_dialog_until_restore": True},
         )
         self.assertEqual(
             resolve_completion_attention(in_tray=False, is_minimized=True, bring_to_front_on_finish=False),
-            {"restore_window": False, "send_tray_toast": False, "flash_taskbar": True, "defer_dialog_until_restore": False},
+            {"restore_window": False, "send_tray_toast": False, "flash_taskbar": True, "defer_dialog_until_restore": True},
         )
         self.assertEqual(
             resolve_completion_attention(in_tray=True, is_minimized=False, bring_to_front_on_finish=True),
             {"restore_window": True, "send_tray_toast": False, "flash_taskbar": False, "defer_dialog_until_restore": False},
         )
 
-        # In tray + bring_to_front_on_finish=False -> toast + flash, no deiconify/lift, defers dialog until tray_restore
+        # In tray + bring_to_front_on_finish=False -> toast only (no flash), no deiconify/lift, defers dialog until tray_restore
         app = object.__new__(KyoukaAssetExplorerApp)
         app.root = Mock()
         app.root.state.return_value = "withdrawn"
         app.settings = RuntimeSettings(bring_to_front_on_finish=False)
         app._in_tray = True
+        app._busy = False
         app._close_when_idle = False
         app._run_started_monotonic = 10.0
         app._pending_completion_data = None
@@ -632,7 +673,7 @@ class CompletionPopupAndTrayTests(unittest.TestCase):
             KyoukaAssetExplorerApp._on_pipeline_finished(app, summary)
 
         app._tray_controller.notify.assert_called_once()
-        mock_flash.assert_called_once_with(app.root)
+        mock_flash.assert_not_called()
         app.root.deiconify.assert_not_called()
         app.root.lift.assert_not_called()
         app._show_completion_dialog.assert_not_called()
@@ -646,9 +687,41 @@ class CompletionPopupAndTrayTests(unittest.TestCase):
         app.root.lift.assert_called_once()
         app._show_completion_dialog.assert_called_once()
         self.assertFalse(app._in_tray)
+        self.assertIsNone(app._pending_completion_data)
 
-        # Opt-in bring_to_front_on_finish=True -> restores and opens dialog immediately
+        # Taskbar-minimized (iconic) + in_tray=False + bring_to_front_on_finish=False:
+        # flashes taskbar, does NOT create DownloadCompleteDialog / grab_set, defers until <Map> restore
+        app._in_tray = False
+        app.root.state.return_value = "iconic"
+        app._pending_completion_data = None
+        app._show_completion_dialog.reset_mock()
+        app._tray_controller.notify.reset_mock()
+        with (
+            patch("src.gui.flash_window") as mock_flash_min,
+            patch("src.gui.DownloadCompleteDialog") as mock_dlg_cls,
+            patch("src.gui.time.monotonic", return_value=15.0),
+        ):
+            KyoukaAssetExplorerApp._on_pipeline_finished(app, summary)
+        mock_flash_min.assert_called_once_with(app.root)
+        mock_dlg_cls.assert_not_called()
+        app._tray_controller.notify.assert_not_called()
+        app._show_completion_dialog.assert_not_called()
+        self.assertIsNotNone(app._pending_completion_data)
+
+        # Child widget <Map> events must be ignored; root <Map> while normal surfaces dialog once
+        app.root.state.return_value = "normal"
+        KyoukaAssetExplorerApp._on_root_mapped(app, SimpleNamespace(widget=Mock()))
+        app._show_completion_dialog.assert_not_called()
+        self.assertIsNotNone(app._pending_completion_data)
+
+        KyoukaAssetExplorerApp._on_root_mapped(app, SimpleNamespace(widget=app.root))
+        app._show_completion_dialog.assert_called_once()
+        self.assertIsNone(app._pending_completion_data)
+
+        # Opt-in bring_to_front_on_finish=True -> clears stale pending data before restore and opens new dialog once
         app._in_tray = True
+        app.root.state.return_value = "withdrawn"
+        app._pending_completion_data = (DatamineSummary(downloaded=99), 99.0)
         app.settings = RuntimeSettings(bring_to_front_on_finish=True)
         app._show_completion_dialog.reset_mock()
         app.root.deiconify.reset_mock()
@@ -659,10 +732,59 @@ class CompletionPopupAndTrayTests(unittest.TestCase):
         app.root.deiconify.assert_called_once()
         app.root.lift.assert_called_once()
         app._show_completion_dialog.assert_called_once()
+        self.assertIs(app._show_completion_dialog.call_args[0][0], summary)
+        self.assertIsNone(app._pending_completion_data)
 
         # Non-Windows flash_window is a safe no-op
         with patch("src.ui.tray_controller.os.name", "posix"):
             self.assertFalse(flash_window(Mock()))
+
+    def test_new_background_run_and_close_when_idle_invalidate_stale_pending_completion_data(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app.root = Mock()
+        app.root.state.return_value = "normal"
+        app.settings = RuntimeSettings(bring_to_front_on_finish=False)
+        app._busy = False
+        app._in_tray = False
+        app._close_when_idle = False
+        app._cancel_event = threading.Event()
+        app._pipeline_download_progress = None
+        app._pending_completion_data = (DatamineSummary(downloaded=7), 3.0)
+        app._run_started_monotonic = None
+        app._set_busy = Mock()
+        app.progress_bar = Mock()
+        app.progress_pct_var = _FakeVar("")
+        app._ui_queue = __import__("queue").Queue()
+        app._ui_control_queue = __import__("queue").SimpleQueue()
+        app._dropped_ui_events = 0
+        app._refresh_failed_table = Mock()
+        app._append_log = Mock()
+        app._show_completion_dialog = Mock()
+        app.stats_var = _FakeVar("")
+        app.stage_var = _FakeVar("")
+
+        gate = threading.Event()
+
+        def _worker_task(_cb, _cancel):
+            gate.wait(timeout=1.0)
+            return "ok"
+
+        KyoukaAssetExplorerApp._run_in_background(app, _worker_task)
+        self.assertIsNone(app._pending_completion_data)
+        gate.set()
+        if app._worker_thread is not None:
+            app._worker_thread.join(timeout=2.0)
+
+        # Even if _on_root_mapped fires later, stale summary cannot surface
+        KyoukaAssetExplorerApp._on_root_mapped(app, SimpleNamespace(widget=app.root))
+        app._show_completion_dialog.assert_not_called()
+
+        # _close_when_idle early return in _on_pipeline_finished clears pending data
+        app._close_when_idle = True
+        app._pending_completion_data = (DatamineSummary(downloaded=8), 4.0)
+        KyoukaAssetExplorerApp._on_pipeline_finished(app, DatamineSummary(downloaded=1))
+        self.assertIsNone(app._pending_completion_data)
+        app._show_completion_dialog.assert_not_called()
 
     def test_runtime_settings_round_trip_and_validation_for_tray_flags(self) -> None:
         with tempfile.TemporaryDirectory() as td:

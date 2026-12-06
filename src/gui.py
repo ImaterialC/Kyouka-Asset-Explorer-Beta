@@ -684,6 +684,7 @@ class KyoukaAssetExplorerApp:
         self._populate_glossary_table("")
 
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.root.bind("<Map>", self._on_root_mapped, add="+")
         self.root.after(60, self._drain_queue)
 
         # Show cached version immediately & detect latest in background without freezing UI
@@ -7865,6 +7866,7 @@ class KyoukaAssetExplorerApp:
 
         self._cancel_event.clear()
         self._pipeline_download_progress = None
+        self._pending_completion_data = None
         self._run_started_monotonic = time.monotonic()
         self._set_busy(True)
         self.progress_bar.configure(mode="indeterminate")
@@ -8892,6 +8894,7 @@ class KyoukaAssetExplorerApp:
             else None
         )
         if getattr(self, "_close_when_idle", False):
+            self._pending_completion_data = None
             return
 
         in_tray = bool(getattr(self, "_in_tray", False))
@@ -8911,6 +8914,7 @@ class KyoukaAssetExplorerApp:
         if attention["flash_taskbar"]:
             flash_window(self.root)
         if attention["restore_window"]:
+            self._pending_completion_data = None
             self._restore_from_tray()
         if attention["defer_dialog_until_restore"]:
             self._pending_completion_data = (summary, elapsed_seconds)
@@ -9567,20 +9571,39 @@ class KyoukaAssetExplorerApp:
         except Exception:
             return False
 
+    def _consume_pending_completion_dialog(self) -> None:
+        if getattr(self, "_busy", False) or getattr(self, "_close_when_idle", False):
+            return
+        pending = getattr(self, "_pending_completion_data", None)
+        if pending is None:
+            return
+        self._pending_completion_data = None
+        pending_summary, pending_elapsed = pending
+        self._show_completion_dialog(pending_summary, elapsed_seconds=pending_elapsed)
+
+    def _on_root_mapped(self, event: Any = None) -> None:
+        if event is not None and getattr(event, "widget", None) is not self.root:
+            return
+        if getattr(self, "_in_tray", False) or self._is_window_minimized():
+            return
+        self._consume_pending_completion_dialog()
+
     def _minimize_to_tray(self) -> None:
         tray = self._get_tray_controller()
         if tray.show():
-            self._in_tray = True
             try:
                 self.root.withdraw()
             except Exception:
-                pass
-            if hasattr(self, "_append_log"):
-                self._append_log(
-                    "info",
-                    "Kyouka minimized to the system tray. Use the tray icon to restore or exit.",
-                )
-            return
+                self._in_tray = False
+                tray.stop()
+            else:
+                self._in_tray = True
+                if hasattr(self, "_append_log"):
+                    self._append_log(
+                        "info",
+                        "Kyouka minimized to the system tray. Use the tray icon to restore or exit.",
+                    )
+                return
 
         self._in_tray = False
         try:
@@ -9600,11 +9623,7 @@ class KyoukaAssetExplorerApp:
             self.root.lift()
         except Exception:
             pass
-        pending = getattr(self, "_pending_completion_data", None)
-        if pending is not None:
-            self._pending_completion_data = None
-            pending_summary, pending_elapsed = pending
-            self._show_completion_dialog(pending_summary, elapsed_seconds=pending_elapsed)
+        self._consume_pending_completion_dialog()
 
     def _set_preview_text(self, text: str) -> None:
         self.preview_text.configure(state="normal")

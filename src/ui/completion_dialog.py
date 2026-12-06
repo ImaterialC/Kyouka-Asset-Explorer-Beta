@@ -19,7 +19,7 @@ def format_elapsed_duration(elapsed_seconds: float | None) -> str:
         total = max(0.0, float(elapsed_seconds))
     except (TypeError, ValueError):
         return "—"
-    if total < 60.0:
+    if round(total, 1) < 60.0:
         return f"{total:.1f}s"
     whole = int(round(total))
     minutes, secs = divmod(whole, 60)
@@ -38,7 +38,7 @@ def resolve_completion_output_dir(
         outcome = str(cdb_post_summary.get("outcome", "")).strip().casefold()
         export_dir = cdb_post_summary.get("export_dir")
         if (
-            bool(cdb_post_summary.get("export_nonstory", True))
+            bool(cdb_post_summary.get("export_nonstory", False))
             and outcome in {"complete", "partial"}
             and export_dir
         ):
@@ -114,7 +114,9 @@ class DownloadCompleteDialog:
         self._frame_durations: list[int] = []
         self._frame_index = 0
         self._anim_after_id: str | None = None
-        self._closed = False
+        self._anim_stopped: bool = False
+        self._closed: bool = False
+        self._close_callback_fired: bool = False
 
         self.window = tk.Toplevel(parent)
         self.window.title("Datamine Summary — Kyouka Asset Explorer")
@@ -371,7 +373,7 @@ class DownloadCompleteDialog:
             self._show_static_banner()
             return
         try:
-            from PIL import Image, ImageOps, ImageSequence, ImageTk
+            from PIL import Image, ImageSequence, ImageTk
 
             decoded_frames: list[Any] = []
             durations: list[int] = []
@@ -386,12 +388,9 @@ class DownloadCompleteDialog:
                     rgba = raw_frame.convert("RGBA")
                     bg = Image.new("RGBA", rgba.size, self.SURFACE)
                     bg.alpha_composite(rgba)
-                    contained = ImageOps.contain(
-                        bg.convert("RGB"),
-                        MAX_GIF_SIZE,
-                        method=Image.Resampling.LANCZOS,
-                    )
-                    photo = ImageTk.PhotoImage(contained, master=self.window)
+                    rgb = bg.convert("RGB")
+                    rgb.thumbnail(MAX_GIF_SIZE, Image.Resampling.LANCZOS)
+                    photo = ImageTk.PhotoImage(rgb, master=self.window)
                     decoded_frames.append(photo)
                     raw_dur = int(
                         raw_frame.info.get("duration", img.info.get("duration", 120)) or 120
@@ -421,7 +420,7 @@ class DownloadCompleteDialog:
             self._show_static_banner()
 
     def _schedule_next_frame(self) -> None:
-        if self._closed or len(self._frames) <= 1:
+        if self._closed or self._anim_stopped or len(self._frames) <= 1:
             return
         if self._anim_after_id is not None:
             try:
@@ -440,7 +439,7 @@ class DownloadCompleteDialog:
             self._anim_after_id = None
 
     def _step_animation(self) -> None:
-        if self._closed or not self._frames:
+        if self._closed or self._anim_stopped or not self._frames:
             self._anim_after_id = None
             return
         self._anim_after_id = None
@@ -461,7 +460,7 @@ class DownloadCompleteDialog:
         self._schedule_next_frame()
 
     def _cleanup_animation(self) -> None:
-        self._closed = True
+        self._anim_stopped = True
         if self._anim_after_id is not None:
             try:
                 self.window.after_cancel(self._anim_after_id)
@@ -475,12 +474,22 @@ class DownloadCompleteDialog:
         self._frames.clear()
         self._frame_durations.clear()
 
+    def _notify_closed_once(self) -> None:
+        if self._close_callback_fired:
+            return
+        self._close_callback_fired = True
+        callback = self._on_close_callback
+        if callback is not None:
+            callback()
+
     def _on_destroy(self, event: Any = None) -> None:
         if event is not None:
             widget = getattr(event, "widget", None)
             if widget is not None and widget is not self.window:
                 return
+        self._closed = True
         self._cleanup_animation()
+        self._notify_closed_once()
 
     def _position_window(self, parent: tk.Misc) -> None:
         try:
@@ -520,16 +529,16 @@ class DownloadCompleteDialog:
 
     def close(self) -> None:
         """Cancel animation callbacks, release PhotoImage frames, and destroy window."""
-        was_closed = self._closed
-        self._cleanup_animation()
-        try:
-            self.window.grab_release()
-        except Exception:
-            pass
-        try:
-            if self.window.winfo_exists():
-                self.window.destroy()
-        except Exception:
-            pass
-        if not was_closed and self._on_close_callback is not None:
-            self._on_close_callback()
+        if not self._closed:
+            self._closed = True
+            self._cleanup_animation()
+            try:
+                self.window.grab_release()
+            except Exception:
+                pass
+            try:
+                if self.window.winfo_exists():
+                    self.window.destroy()
+            except Exception:
+                pass
+        self._notify_closed_once()

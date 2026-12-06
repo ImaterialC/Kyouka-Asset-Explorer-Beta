@@ -63,8 +63,8 @@ def resolve_completion_attention(
     return {
         "restore_window": False,
         "send_tray_toast": bool(in_tray),
-        "flash_taskbar": True,
-        "defer_dialog_until_restore": bool(in_tray),
+        "flash_taskbar": bool(is_minimized),
+        "defer_dialog_until_restore": bool(in_tray or is_minimized),
     }
 
 
