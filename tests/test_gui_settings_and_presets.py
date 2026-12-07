@@ -387,7 +387,7 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
             app = object.__new__(KyoukaAssetExplorerApp)
             app.master_db_status_var = FakeValue("")
             app.master_db_info_label = Mock()
-            app.settings = RuntimeSettings()
+            app.settings = RuntimeSettings(master_db_source="robo_ninon")
             app._set_metadata_availability = Mock()
 
             with (

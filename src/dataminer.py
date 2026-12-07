@@ -26,10 +26,12 @@ from .config import (
     Config,
     DownloadMode,
     HAS_UNITYPY,
+    MASTER_DB_SOURCE_OFFICIAL_CDB,
     MAX_CONVERSION_WORKERS,
     MAX_DOWNLOAD_WORKERS,
     available_cpu_count,
     RuntimeSettings,
+    get_master_db_path,
     runtime_state_path,
 )
 from .cysp2skel import Cysp2Skel
@@ -753,7 +755,11 @@ class Dataminer:
 
     @settings.setter
     def settings(self, value: RuntimeSettings) -> None:
+        previous_path = get_master_db_path(self._settings).resolve()
+        next_path = get_master_db_path(value).resolve()
         self._settings = value
+        if previous_path != next_path:
+            Dataminer.reset_database_cache()
 
     @staticmethod
     def reset_database_cache() -> None:
@@ -796,17 +802,34 @@ class Dataminer:
     def enable_multiprocessing() -> None:
         Config.disable_multiprocessing = False
 
+    def get_master_db_path(self) -> Path:
+        """Return the active Master DB path for the configured provider."""
+        return get_master_db_path(self._settings)
+
     @property
     def mdb(self) -> MDB:
+        expected_db_path = self.get_master_db_path().resolve()
+        cached_path = getattr(Dataminer._mdb, "path", None)
+        if (
+            Dataminer._mdb is not None
+            and isinstance(cached_path, Path)
+            and cached_path.resolve() != expected_db_path
+        ):
+            Dataminer.reset_database_cache()
         if Dataminer._mdb is None:
-            output_legacy_db = self._settings.resolve_output_dir() / "master.db"
-            legacy_candidates = (
-                output_legacy_db,
-                Path.cwd() / "master.db",
-                *bundled_database_candidates(),
+            source = getattr(
+                self._settings, "master_db_source", MASTER_DB_SOURCE_OFFICIAL_CDB
             )
+            legacy_candidates: tuple[Path | str, ...] = ()
+            if source != MASTER_DB_SOURCE_OFFICIAL_CDB:
+                output_legacy_db = self._settings.resolve_output_dir() / "master.db"
+                legacy_candidates = (
+                    output_legacy_db,
+                    Path.cwd() / "master.db",
+                    *bundled_database_candidates(),
+                )
             db_path = DatabaseUpdater.for_settings(
-                self._settings, MASTER_DB_PATH
+                self._settings,
             ).ensure_latest(
                 on_log=self._on_log,
                 legacy_candidates=legacy_candidates,

@@ -973,7 +973,7 @@ def _run_noninteractive(args: argparse.Namespace, settings: RuntimeSettings) -> 
     if resolve_alias_query is not None:
         import json
         from .alias_catalog import AliasCatalog
-        from .config import APP_ROOT
+        from .config import APP_ROOT, get_master_db_path
 
         if hasattr(sys.stdout, "reconfigure"):
             try:
@@ -992,7 +992,7 @@ def _run_noninteractive(args: argparse.Namespace, settings: RuntimeSettings) -> 
                 print(f"[ERROR] Alias DB could not be opened: {exc}", file=sys.stderr)
                 return 2
         else:
-            default_db = APP_ROOT / "master.db"
+            default_db = get_master_db_path(settings, app_root=APP_ROOT)
             if default_db.is_file():
                 catalog = AliasCatalog.from_sqlite(default_db)
             else:

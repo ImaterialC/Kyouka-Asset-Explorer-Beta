@@ -8,13 +8,14 @@ from collections.abc import Iterator, Sequence
 
 
 class MDB:
-    __slots__ = ("_mdb", "_c", "_lock", "_closed")
+    __slots__ = ("_mdb", "_c", "_lock", "_closed", "_path")
 
     def __init__(self, path: str | Path) -> None:
         # check_same_thread=False allows safe reads from GUI background workers
         # while _lock serializes query execution.
         self._lock = threading.Lock()
         resolved_path = Path(path).expanduser().resolve()
+        self._path = resolved_path
         uri_path = quote(resolved_path.as_posix(), safe="/:")
         self._mdb: sqlite3.Connection = sqlite3.connect(
             f"file:{uri_path}?mode=ro",
@@ -23,6 +24,10 @@ class MDB:
         )
         self._c: sqlite3.Cursor = self._mdb.cursor()
         self._closed = False
+
+    @property
+    def path(self) -> Path:
+        return self._path
 
     @property
     def c(self) -> sqlite3.Cursor:

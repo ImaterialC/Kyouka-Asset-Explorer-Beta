@@ -58,7 +58,7 @@ class SettingsMigrationTests(unittest.TestCase):
             self.assertFalse(loaded.convert_audio)
             self.assertEqual(loaded.max_workers, config_module.RuntimeSettings().max_workers)
             self.assertIsNone(loaded.version)
-            self.assertEqual(loaded.master_db_source, "robo_ninon")
+            self.assertEqual(loaded.master_db_source, "official_cdb")
             self.assertFalse(loaded.convert_text)
             self.assertEqual(loaded.max_convert_workers, 3)
             self.assertTrue(loaded.resolve_output_dir().is_absolute())

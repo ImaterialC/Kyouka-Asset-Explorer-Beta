@@ -231,6 +231,7 @@ class DeltaPlan:
     unit_candidate_count: int = 0
     event_candidate_count: int = 0
     state_path: Path | None = None
+    warnings: list[str] = field(default_factory=list)
 
     def select(self, scope: str = "all", *, include_media: bool = False) -> list[ManifestTarget]:
         active_scope = str(scope or "all").casefold()
@@ -341,10 +342,68 @@ def _readonly_connection(path: Path) -> sqlite3.Connection:
     return sqlite3.connect(uri, uri=True)
 
 
+def _is_invalid_derived_master_db(path: Path) -> bool:
+    """Reject corrupt/unvalidated derived CDB caches before Delta snapshotting."""
+    from .cdb_master_adapter import MASTER_CDB_PROVENANCE_FILENAME
+    from .config import MASTER_CDB_DERIVED_FILENAME, MASTER_DB_SOURCE_OFFICIAL_CDB
+    from .db_updater import DatabaseUpdater, MIN_DERIVED_TABLES
+
+    prov_path = path.with_name(MASTER_CDB_PROVENANCE_FILENAME)
+    is_canonical_derived = path.name == MASTER_CDB_DERIVED_FILENAME
+    prov_data: Mapping[str, Any] | None = None
+    if prov_path.is_file():
+        try:
+            parsed = json.loads(prov_path.read_text(encoding="utf-8"))
+            if isinstance(parsed, Mapping):
+                prov_data = parsed
+        except (OSError, json.JSONDecodeError):
+            prov_data = None
+
+    recorded_filename = (
+        str(prov_data.get("derived_db_filename") or "").strip()
+        if prov_data is not None
+        else ""
+    )
+    prov_claims_path = bool(recorded_filename and recorded_filename == path.name)
+
+    # Never misclassify non-CDB master.db or .bak baselines just because a stale
+    # or corrupted cdb_master_provenance.json sits in the same directory.
+    if not is_canonical_derived and not prov_claims_path:
+        return False
+
+    # Confirmed derived targets fail closed when provenance is missing, corrupt,
+    # mismatched, or fails validation.
+    if prov_data is None:
+        return True
+    if prov_data.get("provider") != MASTER_DB_SOURCE_OFFICIAL_CDB:
+        return True
+    if recorded_filename and recorded_filename != path.name:
+        return True
+
+    expected_sha = str(prov_data.get("derived_db_sha256") or "").strip().casefold()
+    if len(expected_sha) != 64 or any(c not in "0123456789abcdef" for c in expected_sha):
+        return True
+    digest = hashlib.sha256()
+    try:
+        with path.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+    except OSError:
+        return True
+    if digest.hexdigest() != expected_sha:
+        return True
+
+    return not DatabaseUpdater.validate_database_file(
+        path, min_tables=MIN_DERIVED_TABLES
+    ).valid
+
+
 def build_master_record_snapshot(database_path: Path | str) -> dict[str, dict[str, dict[str, Any]]]:
     """Hash selected Unit/Event metadata rows without copying translation text into state."""
     path = Path(database_path)
     if not path.is_file():
+        return {}
+    if _is_invalid_derived_master_db(path):
         return {}
     snapshot: dict[str, dict[str, dict[str, Any]]] = {}
     try:
@@ -353,6 +412,9 @@ def build_master_record_snapshot(database_path: Path | str) -> dict[str, dict[st
         return {}
     snapshot_meta: dict[str, Any] = {"row_counts": {}, "truncated_tables": []}
     try:
+        qc = connection.execute("PRAGMA quick_check").fetchone()
+        if not qc or str(qc[0]).casefold() != "ok":
+            return {}
         tables = {
             str(row[0])
             for row in connection.execute(
@@ -427,6 +489,8 @@ def build_master_record_snapshot(database_path: Path | str) -> dict[str, dict[st
         return {}
     finally:
         connection.close()
+    if not snapshot:
+        return {}
     snapshot["__snapshot_meta__"] = snapshot_meta
     return snapshot
 
@@ -1117,11 +1181,21 @@ def prepare_delta_plan(
             ),
         )
 
+        has_current_master_tables = any(
+            table != "__snapshot_meta__" for table in current_master
+        )
+        plan_warnings: list[str] = []
+        if master_db_path is not None and not has_current_master_tables:
+            plan_warnings.append(
+                f"Master DB snapshot unavailable for '{Path(master_db_path).name}': "
+                "database is missing, unresolved, or failed validation."
+            )
+
         state_out = {
             "schema_version": 1,
             "truth_version": int(current_truth_version),
             "manifest_targets": [item.to_dict() for item in current_list],
-            "master_records": current_master if current_master else old_master,
+            "master_records": current_master if has_current_master_tables else old_master,
             "pending_master_records": pending_master_out,
             "recent_master_changes": [
                 {
@@ -1154,14 +1228,13 @@ def prepare_delta_plan(
         changed_master_items=changed_master,
         master_snapshot_truncated_tables=truncated_tables,
         master_baseline_initialized=master_baseline_initialized,
-        master_snapshot_available=any(
-            table != "__snapshot_meta__" for table in current_master
-        ),
+        master_snapshot_available=has_current_master_tables,
         pending_master_translation_items=pending_translation_items,
         pending_targets=pending_targets,
         unit_candidate_count=sum("unit" in item.tags for item in pending_targets),
         event_candidate_count=sum("event" in item.tags for item in pending_targets),
         state_path=path,
+        warnings=plan_warnings,
     )
 
 

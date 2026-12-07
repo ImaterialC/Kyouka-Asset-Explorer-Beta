@@ -4,10 +4,10 @@
 
 ### Database lifecycle
 
-**src/db_updater.py** downloads the deobfuscated Master DB from the selected provider (`DatabaseUpdater.for_settings` supports Robo Ninon by default or a custom direct HTTPS URL). Before activation, it validates:
+**src/db_updater.py** obtains and maintains the deobfuscated Master DB for the active provider (`DatabaseUpdater.for_settings` supports `official_cdb` — `Official Direct CDN (0003.cdb)` — as the default for new/unconfigured installations, alongside `robo_ninon` and `custom` direct HTTPS URLs, while non-destructively preserving existing configs explicitly set to `robo_ninon` or `custom`). When `official_cdb` is active, it inspects JP `TruthVersion` / `masterdata_assetmanifest` for `masterdata_master_0003.cdb` (reusing a verified local `0003.cdb` matching manifest size and field-2 MD5 when present, otherwise downloading via verified Stage A acquisition) and builds the isolated derived real-table cache `master_cdb_derived.db` via `src/cdb_master_adapter.py` (leaving any `robo_ninon` `master.db` untouched). Before activation, it validates:
 - SQLite 3 file header and minimum plausible file size;
 - `PRAGMA quick_check`;
-- minimum expected full-database table count;
+- minimum expected table count (`MIN_DERIVED_TABLES = 15` for derived caches; `MIN_EXPECTED_TABLES = 50` for full provider/custom/adopted `master.db` files);
 - required columns for `unit_data` and `unit_enemy_data`;
 - core metadata table coverage through `validate_metadata_connection`.
 
@@ -166,6 +166,16 @@ Regression coverage: `tests/test_translation_export_formats.py` checks CSV/TSV r
 - `resolve_default_cdb_export_dir()` handles implicit default `<output_dir>/cdb_nonstory_export` reruns when `overwrite=False`: if target files or `cdb_text_export_provenance.json` already exist, it writes to a clean `run_YYYYMMDD_HHMMSS` subfolder (with suffix counter if needed), whereas explicit user-chosen occupied directories fail cleanly at `export_write`.
 - Atomically writes `cdb_text_export_provenance.json` recording input metadata/hashes, CDB RSA & AES-GCM statuses (`partial` preserved when `--cdb-skip-signature` is used), decoded SQLite SHA-256, resolved twin-pair table names & column hashes, exported row/entry counts, and output file SHA-256s.
 - Exposed via `src/cli.py` (`--export-cdb-text`, `--export-dir`, `--export-format`, `--export-categories` supporting all 10 categories or `all`, plus existing `--cdb-*` and `--expected-*` flags), independent of `RuntimeSettings` and never touching `UnityPy` or `src/gui.py`. Regression coverage: `tests/test_cdb_anchor_map.py`.
+
+---
+
+## Derived Read-Only `0003.cdb` SQLite Adapter (`src/cdb_master_adapter.py`)
+
+**src/cdb_master_adapter.py** (zero GUI/Tkinter/UnityPy imports) promotes `official_cdb` (`masterdata_master_0003.cdb`) to a first-class Master DB provider (`149-F7`, `149-F8`) without introducing any CDB writer/repacker or modifying raw game files:
+- **Strictly read-only input handling & SHA-256 immutability:** accepts either a Coneshell V3 `0003.cdb` (decoded into a cleaned temporary file via `inspect_cdb_v3(..., skip_signature=...)`) or an already-decoded `.sqlite`, opens decoded SQLite exclusively via `?mode=ro&immutable=1` + `PRAGMA query_only = ON` + bounded `set_progress_handler`, and preserves byte-identical input SHA-256 digests across every run.
+- **Real tables with declared `PRIMARY KEY`s (`149-F8`):** uses `MASTER_ADAPTER_ANCHOR_SPECS` (34 anchored logical tables covering `DatabaseUpdater.validate_database_file()`, `MetadataCatalog`, `AliasCatalog`, `Delta Update`, and `Cysp2Skel`, including `value_column_anchors` for columns like `unit_data.kana`, `prefab_id`, `motion_type`, `skill_data.action_*`/`depend_action_*`, and `skill_action.action_type`/`action_detail_*`/`action_value_*`), deduplicates obfuscated `v1_<hash>` twin pairs (`sorted(matched)[0]`), and materializes **real** SQLite tables (`CREATE TABLE "<logical_name>" (..., PRIMARY KEY (...))` — zero SQLite `VIEW`s) in a staged temp file validated by `PRAGMA quick_check` and `DatabaseUpdater.validate_database_file()` before atomic promotion to `<output_dir>/master_cdb_derived.db` (configured via `get_master_db_path()`).
+- **Honest provenance sidecar (`cdb_master_provenance.json`):** atomically records `provider="official_cdb"`, `truth_version`, `source_cdb_sha256`, `decoded_sqlite_sha256`, `derived_db_sha256`, distinct `rsa_signature_status` (`"skipped_by_config"` when `skip_signature=True` vs `"verified"`) and `aes_gcm_status` (`"authenticated"` for AES-GCM V3 containers), `resolved_tables`, `optional_missing_tables`, `warnings`, and `built_at_utc`, enabling byte-verified reuse on matching inputs.
+- **Fail-closed safety & cache isolation (`149-F7`, `149-F8`):** anchor or validation failures never overwrite an existing healthy derived DB, and `src/delta_update.py` guards against unresolved/invalid derived DBs (`master_snapshot_available=False` + visible warning, preserving prior baselines). GUI Settings exposes `("Official Direct CDN (0003.cdb)", "Robo Ninon", "Custom URL")`, surfaces honest badge details (`OK (0003.cdb, partial/GCM)` vs `OK (0003.cdb, RSA/GCM)`), and calls `Dataminer.reset_database_cache()` on provider changes. Regression coverage: `tests/test_cdb_master_adapter.py`.
 
 ---
 

@@ -515,7 +515,7 @@ class CdbAnchorMapTests(unittest.TestCase):
             for filename, meta in prov["output_files"].items():
                 self.assertEqual(_sha256_file(export_dir / filename), meta["sha256"])
 
-    def test_diverging_twin_row_counts_emits_warning_without_duplicating(self) -> None:
+    def test_diverging_twin_row_counts_fails_closed_without_guessing(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             tmp_path = Path(td)
             sqlite_path, specs, _ = _build_synthetic_obfuscated_sqlite(
@@ -529,10 +529,19 @@ class CdbAnchorMapTests(unittest.TestCase):
                 categories=["homescreen"],
                 anchor_specs=specs,
             )
-            self.assertEqual(report["outcome"], "complete")
-            info = report["anchor_resolution"]["resolved_tables"]["unit_comments"]
-            self.assertFalse(info["row_counts_consistent"])
-            self.assertTrue(any("diverge" in w for w in report["warnings"]))
+            self.assertEqual(report["outcome"], "failed")
+            self.assertEqual(report["exit_code"], 1)
+            self.assertEqual(report["first_failed_stage"], "anchor_resolution")
+            unresolved = report["anchor_resolution"]["unresolved_tables"]["unit_comments"]
+            self.assertEqual(unresolved["reason"], "divergent_twins")
+            self.assertFalse(unresolved["row_counts_consistent"])
+            self.assertIn("diverge", unresolved["message"])
+            self.assertEqual(
+                report["anchor_resolution"]["table_statuses"]["unit_comments"],
+                "failed",
+            )
+            self.assertNotIn("unit_comments", report["anchor_resolution"]["resolved_tables"])
+            self.assertFalse((export_dir / "homescreen.csv").exists())
 
     def test_unresolved_or_ambiguous_table_fails_cleanly_without_guessing(self) -> None:
         with tempfile.TemporaryDirectory() as td:
