@@ -1,0 +1,544 @@
+"""Download completion summary dialog with bounded animated GIF playback."""
+from __future__ import annotations
+
+import tkinter as tk
+from pathlib import Path
+from tkinter import ttk
+from typing import Any, Callable, Mapping
+
+DEFAULT_DONE_GIF_PATH = Path(__file__).resolve().parents[2] / "assets" / "Done1.gif"
+MAX_GIF_FRAMES = 40
+MAX_GIF_SIZE = (280, 180)
+
+
+def format_elapsed_duration(elapsed_seconds: float | None) -> str:
+    """Format an elapsed duration in seconds into a compact English string."""
+    if elapsed_seconds is None:
+        return "—"
+    try:
+        total = max(0.0, float(elapsed_seconds))
+    except (TypeError, ValueError):
+        return "—"
+    if round(total, 1) < 60.0:
+        return f"{total:.1f}s"
+    whole = int(round(total))
+    minutes, secs = divmod(whole, 60)
+    hours, minutes = divmod(minutes, 60)
+    if hours > 0:
+        return f"{hours}h {minutes:02d}m {secs:02d}s"
+    return f"{minutes}m {secs:02d}s"
+
+
+def resolve_completion_output_dir(
+    output_dir: Path | str | None,
+    cdb_post_summary: Mapping[str, Any] | None,
+) -> Path | None:
+    """Resolve the best target folder for the primary Open Kyouka Output button."""
+    if isinstance(cdb_post_summary, Mapping):
+        outcome = str(cdb_post_summary.get("outcome", "")).strip().casefold()
+        export_dir = cdb_post_summary.get("export_dir")
+        if (
+            bool(cdb_post_summary.get("export_nonstory", False))
+            and outcome in {"complete", "partial"}
+            and export_dir
+        ):
+            return Path(str(export_dir))
+    if output_dir is None:
+        return None
+    raw = str(output_dir).strip()
+    if not raw:
+        return None
+    return Path(raw)
+
+
+def build_completion_header(summary: Any) -> tuple[str, str]:
+    """Return ``(header_title, tone)`` from a ``DatamineSummary``-like object."""
+    if bool(getattr(summary, "cancelled", False)):
+        return ("Datamine Cancelled", "cancelled")
+
+    cdb_info = getattr(summary, "cdb_post_summary", None)
+    cdb_outcome = ""
+    if isinstance(cdb_info, Mapping):
+        cdb_outcome = str(cdb_info.get("outcome", "")).strip().casefold()
+
+    has_failures_or_warnings = (
+        int(getattr(summary, "failed_downloads", 0) or 0) > 0
+        or int(getattr(summary, "failed_converts", 0) or 0) > 0
+        or int(getattr(summary, "content_scan_failures", 0) or 0) > 0
+        or int(getattr(summary, "asset_inventory_failures", 0) or 0) > 0
+        or cdb_outcome in {"failed", "unsupported", "partial", "skipped"}
+    )
+    if has_failures_or_warnings:
+        return ("Datamine Complete (with warnings/failures)", "warn")
+    return ("Datamine Complete", "success")
+
+
+class DownloadCompleteDialog:
+    """Unified run-completion popup displaying Done1.gif, counts, and CDB C1/C2 truth."""
+
+    BG = "#F6F3FB"
+    SURFACE = "#FFFFFF"
+    SURFACE_ALT = "#EEE9F7"
+    TEXT = "#29243A"
+    MUTED = "#766D89"
+    ACCENT = "#9474C8"
+    ACCENT_HOVER = "#805FB8"
+    BORDER = "#D8CDE9"
+    SUCCESS = "#438866"
+    WARN = "#A87824"
+    DANGER = "#B84F67"
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        summary: Any,
+        *,
+        elapsed_seconds: float | None = None,
+        output_dir: Path | str | None = None,
+        on_open_output: Callable[[Path | None], None] | None = None,
+        on_explore_again: Callable[[], None] | None = None,
+        on_close_callback: Callable[[], None] | None = None,
+        gif_path: Path | None = None,
+        grab: bool = True,
+    ) -> None:
+        self.parent = parent
+        self.summary = summary
+        self.elapsed_seconds = elapsed_seconds
+        self.output_dir = output_dir
+        self._on_open_output = on_open_output
+        self._on_explore_again = on_explore_again
+        self._on_close_callback = on_close_callback
+        self._gif_path = Path(gif_path) if gif_path is not None else DEFAULT_DONE_GIF_PATH
+
+        self._frames: list[Any] = []
+        self._frame_durations: list[int] = []
+        self._frame_index = 0
+        self._anim_after_id: str | None = None
+        self._anim_stopped: bool = False
+        self._closed: bool = False
+        self._close_callback_fired: bool = False
+
+        self.window = tk.Toplevel(parent)
+        self.window.title("Datamine Summary — Kyouka Asset Explorer")
+        self.window.configure(bg=self.BG)
+        self.window.resizable(False, False)
+        try:
+            self.window.transient(parent)
+        except Exception:
+            pass
+        try:
+            from assets import apply_window_icon
+
+            apply_window_icon(self.window)
+        except Exception:
+            pass
+
+        self._build_contents()
+        self._load_gif()
+
+        self.window.protocol("WM_DELETE_WINDOW", self.close)
+        self.window.bind("<Escape>", lambda _event: self.close())
+        self.window.bind("<Destroy>", self._on_destroy, add="+")
+
+        self._position_window(parent)
+        if grab:
+            try:
+                self.window.grab_set()
+            except Exception:
+                pass
+
+    def _build_contents(self) -> None:
+        body = tk.Frame(self.window, bg=self.BG, padx=20, pady=16)
+        body.pack(fill="both", expand=True)
+
+        # Animated GIF banner area
+        self.banner_frame = tk.Frame(
+            body,
+            bg=self.SURFACE,
+            highlightthickness=1,
+            highlightbackground=self.BORDER,
+        )
+        self.banner_frame.pack(fill="x", pady=(0, 12))
+
+        self.image_label = tk.Label(
+            self.banner_frame,
+            text="Kyouka Asset Explorer",
+            font=("Segoe UI", 15, "bold"),
+            fg=self.ACCENT,
+            bg=self.SURFACE,
+            padx=12,
+            pady=12,
+        )
+        self.image_label.pack(fill="both", expand=True)
+
+        header_text, tone = build_completion_header(self.summary)
+        header_fg = {
+            "success": self.SUCCESS,
+            "warn": self.WARN,
+            "cancelled": self.DANGER,
+        }.get(tone, self.TEXT)
+        self.header_text = header_text
+
+        self.header_label = tk.Label(
+            body,
+            text=header_text,
+            font=("Segoe UI", 14, "bold"),
+            fg=header_fg,
+            bg=self.BG,
+            justify="center",
+        )
+        self.header_label.pack(fill="x")
+
+        duration_str = format_elapsed_duration(self.elapsed_seconds)
+        total_targets = int(getattr(self.summary, "total_targets", 0) or 0)
+        subtitle_text = (
+            f"Elapsed: {duration_str}  ·  Targets processed: {total_targets:,}"
+            if total_targets > 0
+            else f"Elapsed: {duration_str}"
+        )
+        self.duration_label = tk.Label(
+            body,
+            text=subtitle_text,
+            font=("Segoe UI", 9),
+            fg=self.MUTED,
+            bg=self.BG,
+            justify="center",
+        )
+        self.duration_label.pack(fill="x", pady=(2, 10))
+
+        # Run counters grid
+        stats_box = tk.Frame(
+            body,
+            bg=self.SURFACE,
+            highlightthickness=1,
+            highlightbackground=self.BORDER,
+            padx=12,
+            pady=10,
+        )
+        stats_box.pack(fill="x", pady=(0, 10))
+
+        downloaded = int(getattr(self.summary, "downloaded", 0) or 0)
+        skipped = int(getattr(self.summary, "skipped", 0) or 0)
+        converted = int(getattr(self.summary, "converted", 0) or 0)
+        failed_dl = int(getattr(self.summary, "failed_downloads", 0) or 0)
+        failed_conv = int(getattr(self.summary, "failed_converts", 0) or 0)
+        content_filtered = int(getattr(self.summary, "content_filtered_bundles", 0) or 0)
+
+        counters: list[tuple[str, str, str]] = [
+            ("Downloaded", f"{downloaded:,}", self.SUCCESS if downloaded > 0 else self.TEXT),
+            ("Skipped", f"{skipped:,}", self.MUTED),
+            ("Converted", f"{converted:,}", self.ACCENT if converted > 0 else self.TEXT),
+            ("Failed DL", f"{failed_dl:,}", self.DANGER if failed_dl > 0 else self.MUTED),
+            ("Failed Conv", f"{failed_conv:,}", self.DANGER if failed_conv > 0 else self.MUTED),
+        ]
+        if content_filtered > 0:
+            counters.append(("Content Filtered", f"{content_filtered:,}", self.WARN))
+
+        self.stat_labels: dict[str, tk.Label] = {}
+        cols = 3
+        for c in range(cols):
+            stats_box.columnconfigure(c, weight=1)
+        for idx, (label, val_text, val_fg) in enumerate(counters):
+            r, c = divmod(idx, cols)
+            cell = tk.Frame(stats_box, bg=self.SURFACE, padx=6, pady=4)
+            cell.grid(row=r, column=c, sticky="nsew")
+            lbl_val = tk.Label(
+                cell,
+                text=val_text,
+                font=("Segoe UI", 13, "bold"),
+                fg=val_fg,
+                bg=self.SURFACE,
+            )
+            lbl_val.pack()
+            lbl_key = tk.Label(
+                cell,
+                text=label,
+                font=("Segoe UI", 8),
+                fg=self.MUTED,
+                bg=self.SURFACE,
+            )
+            lbl_key.pack()
+            self.stat_labels[label] = lbl_val
+
+        # Optional unified CDB C1/C2 post-download section
+        self.cdb_section_text = ""
+        cdb_info = getattr(self.summary, "cdb_post_summary", None)
+        if isinstance(cdb_info, Mapping):
+            cdb_lines = self._format_cdb_lines(cdb_info)
+            self.cdb_section_text = "\n".join(cdb_lines)
+            cdb_box = tk.Frame(
+                body,
+                bg=self.SURFACE_ALT,
+                highlightthickness=1,
+                highlightbackground=self.BORDER,
+                padx=12,
+                pady=8,
+            )
+            cdb_box.pack(fill="x", pady=(0, 10))
+            cdb_title = tk.Label(
+                cdb_box,
+                text="Master Data (CDB C1/C2)",
+                font=("Segoe UI", 10, "bold"),
+                fg=self.TEXT,
+                bg=self.SURFACE_ALT,
+                anchor="w",
+            )
+            cdb_title.pack(fill="x")
+            self.cdb_detail_label = tk.Label(
+                cdb_box,
+                text=self.cdb_section_text,
+                font=("Segoe UI", 9),
+                fg=self.TEXT,
+                bg=self.SURFACE_ALT,
+                justify="left",
+                anchor="w",
+                wraplength=460,
+            )
+            self.cdb_detail_label.pack(fill="x", pady=(4, 0))
+
+        # Action buttons
+        actions = tk.Frame(body, bg=self.BG)
+        actions.pack(fill="x", pady=(2, 0))
+
+        self.resolved_output_path = resolve_completion_output_dir(
+            self.output_dir,
+            cdb_info if isinstance(cdb_info, Mapping) else None,
+        )
+
+        self.btn_open_output = ttk.Button(
+            actions,
+            text="Open Kyouka Output",
+            style="Primary.TButton",
+            command=self._handle_open_output,
+        )
+        self.btn_open_output.pack(side="left", fill="x", expand=True, padx=(0, 6))
+
+        self.btn_explore_again = ttk.Button(
+            actions,
+            text="Explore Again",
+            command=self._handle_explore_again,
+        )
+        self.btn_explore_again.pack(side="left", fill="x", expand=True, padx=(6, 0))
+
+    @staticmethod
+    def _format_cdb_lines(cdb_info: Mapping[str, Any]) -> list[str]:
+        outcome = str(cdb_info.get("outcome", "unknown"))
+        lines = [f"Outcome: {outcome}"]
+        if cdb_info.get("first_failed_stage"):
+            lines.append(f"First failed stage: {cdb_info['first_failed_stage']}")
+        if "reused_identical" in cdb_info or cdb_info.get("sqlite_path"):
+            reused = bool(cdb_info.get("reused_identical", False))
+            reused_label = "Yes (identical SHA-256)" if reused else "No"
+            lines.append(f"Reused identical SQLite: {reused_label}")
+        if cdb_info.get("sqlite_path"):
+            lines.append(f"SQLite path: {cdb_info['sqlite_path']}")
+        if cdb_info.get("export_dir"):
+            lines.append(f"Export directory: {cdb_info['export_dir']}")
+        by_cat = cdb_info.get("by_category") or {}
+        if by_cat:
+            cat_parts = [
+                f"{cat}={int(vals.get('exported_entries', 0)):,}"
+                for cat, vals in by_cat.items()
+                if isinstance(vals, Mapping)
+            ]
+            total_entries = int(cdb_info.get("total_exported_entries", 0) or 0)
+            if cat_parts:
+                lines.append(f"Exported entries ({total_entries:,} total): " + ", ".join(cat_parts))
+        elif cdb_info.get("export_nonstory"):
+            total_entries = int(cdb_info.get("total_exported_entries", 0) or 0)
+            lines.append(f"Exported entries: {total_entries:,}")
+        if cdb_info.get("message"):
+            lines.append(f"Detail: {cdb_info['message']}")
+        lines.append("Raw .cdb bytes were preserved untouched.")
+        return lines
+
+    def _show_static_banner(self) -> None:
+        header_text, _ = build_completion_header(self.summary)
+        try:
+            self.image_label.configure(
+                image="",
+                text=header_text,
+                font=("Segoe UI", 15, "bold"),
+                fg=self.ACCENT,
+                bg=self.SURFACE_ALT,
+                padx=18,
+                pady=18,
+            )
+        except Exception:
+            pass
+
+    def _load_gif(self) -> None:
+        """Load bounded frames from Done1.gif via Pillow, degrading gracefully."""
+        if not self._gif_path.is_file():
+            self._show_static_banner()
+            return
+        try:
+            from PIL import Image, ImageSequence, ImageTk
+
+            decoded_frames: list[Any] = []
+            durations: list[int] = []
+            with Image.open(self._gif_path) as img:
+                n_frames = max(1, int(getattr(img, "n_frames", 1)))
+                step = max(1, (n_frames + MAX_GIF_FRAMES - 1) // MAX_GIF_FRAMES)
+                for idx, raw_frame in enumerate(ImageSequence.Iterator(img)):
+                    if idx % step != 0:
+                        continue
+                    if len(decoded_frames) >= MAX_GIF_FRAMES:
+                        break
+                    rgba = raw_frame.convert("RGBA")
+                    bg = Image.new("RGBA", rgba.size, self.SURFACE)
+                    bg.alpha_composite(rgba)
+                    rgb = bg.convert("RGB")
+                    rgb.thumbnail(MAX_GIF_SIZE, Image.Resampling.LANCZOS)
+                    photo = ImageTk.PhotoImage(rgb, master=self.window)
+                    decoded_frames.append(photo)
+                    raw_dur = int(
+                        raw_frame.info.get("duration", img.info.get("duration", 120)) or 120
+                    )
+                    durations.append(max(40, min(3000, raw_dur * step)))
+
+            if not decoded_frames:
+                self._show_static_banner()
+                return
+
+            self._frames = decoded_frames
+            self._frame_durations = durations
+            self._frame_index = 0
+            self.image_label.configure(
+                image=self._frames[0],
+                text="",
+                bg=self.SURFACE,
+                padx=6,
+                pady=6,
+            )
+            if len(self._frames) > 1:
+                self._schedule_next_frame()
+        except Exception:
+            self._frames.clear()
+            self._frame_durations.clear()
+            self._anim_after_id = None
+            self._show_static_banner()
+
+    def _schedule_next_frame(self) -> None:
+        if self._closed or self._anim_stopped or len(self._frames) <= 1:
+            return
+        if self._anim_after_id is not None:
+            try:
+                self.window.after_cancel(self._anim_after_id)
+            except Exception:
+                pass
+            self._anim_after_id = None
+        delay = (
+            self._frame_durations[self._frame_index]
+            if self._frame_index < len(self._frame_durations)
+            else 160
+        )
+        try:
+            self._anim_after_id = self.window.after(delay, self._step_animation)
+        except Exception:
+            self._anim_after_id = None
+
+    def _step_animation(self) -> None:
+        if self._closed or self._anim_stopped or not self._frames:
+            self._anim_after_id = None
+            return
+        self._anim_after_id = None
+        try:
+            if not self.window.winfo_exists():
+                self._cleanup_animation()
+                return
+        except Exception:
+            self._cleanup_animation()
+            return
+
+        self._frame_index = (self._frame_index + 1) % len(self._frames)
+        try:
+            self.image_label.configure(image=self._frames[self._frame_index])
+        except Exception:
+            self._cleanup_animation()
+            return
+        self._schedule_next_frame()
+
+    def _cleanup_animation(self) -> None:
+        self._anim_stopped = True
+        if self._anim_after_id is not None:
+            try:
+                self.window.after_cancel(self._anim_after_id)
+            except Exception:
+                pass
+            self._anim_after_id = None
+        try:
+            self.image_label.configure(image="")
+        except Exception:
+            pass
+        self._frames.clear()
+        self._frame_durations.clear()
+
+    def _notify_closed_once(self) -> None:
+        if self._close_callback_fired:
+            return
+        self._close_callback_fired = True
+        callback = self._on_close_callback
+        if callback is not None:
+            callback()
+
+    def _on_destroy(self, event: Any = None) -> None:
+        if event is not None:
+            widget = getattr(event, "widget", None)
+            if widget is not None and widget is not self.window:
+                return
+        self._closed = True
+        self._cleanup_animation()
+        self._notify_closed_once()
+
+    def _position_window(self, parent: tk.Misc) -> None:
+        try:
+            self.window.update_idletasks()
+            screen_w = max(480, int(self.window.winfo_screenwidth()))
+            screen_h = max(480, int(self.window.winfo_screenheight()))
+            req_w = max(480, int(self.window.winfo_reqwidth()))
+            req_h = max(360, int(self.window.winfo_reqheight()))
+            width = min(req_w, max(440, screen_w - 40))
+            height = min(req_h, max(360, screen_h - 40))
+            px = int(parent.winfo_rootx()) if hasattr(parent, "winfo_rootx") else 0
+            py = int(parent.winfo_rooty()) if hasattr(parent, "winfo_rooty") else 0
+            pw = int(parent.winfo_width()) if hasattr(parent, "winfo_width") else 0
+            ph = int(parent.winfo_height()) if hasattr(parent, "winfo_height") else 0
+            if pw > 100 and ph > 100:
+                x = max(0, min(screen_w - width, px + (pw - width) // 2))
+                y = max(0, min(screen_h - height, py + (ph - height) // 2))
+            else:
+                x = max(0, (screen_w - width) // 2)
+                y = max(0, (screen_h - height) // 2)
+            self.window.geometry(f"{width}x{height}+{x}+{y}")
+        except Exception:
+            pass
+
+    def _handle_open_output(self) -> None:
+        target = self.resolved_output_path
+        callback = self._on_open_output
+        self.close()
+        if callback is not None:
+            callback(target)
+
+    def _handle_explore_again(self) -> None:
+        callback = self._on_explore_again
+        self.close()
+        if callback is not None:
+            callback()
+
+    def close(self) -> None:
+        """Cancel animation callbacks, release PhotoImage frames, and destroy window."""
+        if not self._closed:
+            self._closed = True
+            self._cleanup_animation()
+            try:
+                self.window.grab_release()
+            except Exception:
+                pass
+            try:
+                if self.window.winfo_exists():
+                    self.window.destroy()
+            except Exception:
+                pass
+        self._notify_closed_once()

@@ -251,7 +251,7 @@ class StartupSplashTests(unittest.TestCase):
         root = FakeRoot()
         app.root = root
 
-        with patch("src.gui.messagebox.askyesno", return_value=True):
+        with patch("src.gui.messagebox.askyesnocancel", return_value=False):
             KyoukaAssetExplorerApp._on_close(app)
 
         self.assertTrue(app._cancel_event.is_set())
@@ -271,7 +271,7 @@ class StartupSplashTests(unittest.TestCase):
         app._cancel_event = threading.Event()
         app.root = Mock()
 
-        with patch("src.gui.messagebox.askyesno", return_value=False):
+        with patch("src.gui.messagebox.askyesnocancel", return_value=None):
             KyoukaAssetExplorerApp._on_close(app)
 
         self.assertFalse(app._cancel_event.is_set())
