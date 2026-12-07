@@ -45,6 +45,36 @@ APP_ROOT = Path(__file__).resolve().parents[1]
 SETTINGS_PATH = APP_ROOT / "kyouka_config.json"
 LEGACY_SETTINGS_PATH = APP_ROOT / "pae_config.json"
 
+MASTER_DB_SOURCE_OFFICIAL_CDB = "official_cdb"
+MASTER_DB_SOURCE_ROBO_NINON = "robo_ninon"
+MASTER_DB_SOURCE_CUSTOM = "custom"
+VALID_MASTER_DB_SOURCES = frozenset({
+    MASTER_DB_SOURCE_OFFICIAL_CDB,
+    MASTER_DB_SOURCE_ROBO_NINON,
+    MASTER_DB_SOURCE_CUSTOM,
+})
+MASTER_DB_FILENAME = "master.db"
+MASTER_CDB_DERIVED_FILENAME = "master_cdb_derived.db"
+
+
+def get_master_db_path(
+    settings: object | None = None,
+    app_root: Path | None = None,
+) -> Path:
+    """Resolve the isolated active Master DB path for the configured provider.
+
+    ``official_cdb`` uses ``master_cdb_derived.db`` so switching providers never
+    clobbers an existing Robo Ninon or Custom ``master.db``.
+    """
+    root = Path(app_root) if app_root is not None else APP_ROOT
+    source = str(
+        getattr(settings, "master_db_source", MASTER_DB_SOURCE_OFFICIAL_CDB)
+        or MASTER_DB_SOURCE_OFFICIAL_CDB
+    ).strip()
+    if source == MASTER_DB_SOURCE_OFFICIAL_CDB:
+        return root / MASTER_CDB_DERIVED_FILENAME
+    return root / MASTER_DB_FILENAME
+
 SUPPORTED_IMAGE_FORMATS = frozenset({".png", ".webp", ".jpg"})
 
 # Used only for sound/movie manifest entries whose declared size is unknown.
@@ -266,10 +296,10 @@ class RuntimeSettings:
     vgmstream_path: str = ""
     usmtoolkit_path: str = ""
 
-    # The Master DB is third-party data and is downloaded separately from the app.
-    # Robo Ninon is the built-in provider; custom providers must expose a direct
-    # HTTPS database URL with useful HEAD metadata (filename/version, ETag, or size).
-    master_db_source: str = "robo_ninon"
+    # Official Direct CDN (0003.cdb) is the built-in default Master DB provider
+    # via the read-only derived SQLite adapter; Robo Ninon and Custom HTTPS URL
+    # remain selectable fallback providers.
+    master_db_source: str = MASTER_DB_SOURCE_OFFICIAL_CDB
     master_db_custom_url: str = ""
 
     # Opt-in window and system-tray UX preferences (defaults preserve classic close/focus behavior)
@@ -308,6 +338,10 @@ class RuntimeSettings:
         if not target.is_absolute():
             target = APP_ROOT / target
         return target.resolve()
+
+    def get_master_db_path(self, app_root: Path | None = None) -> Path:
+        """Return the isolated Master DB path for this settings instance's provider."""
+        return get_master_db_path(self, app_root=app_root)
 
     def resolve_vgmstream_path(self) -> Path | None:
         candidates: list[Path] = []
@@ -470,8 +504,8 @@ class RuntimeSettings:
             settings.max_retries = max(0, min(10, int(settings.max_retries)))
             if settings.asset_content_profile not in BundleContentProfile.choices():
                 settings.asset_content_profile = BundleContentProfile.ALL.value
-            if settings.master_db_source not in {"robo_ninon", "custom"}:
-                settings.master_db_source = "robo_ninon"
+            if settings.master_db_source not in VALID_MASTER_DB_SOURCES:
+                settings.master_db_source = MASTER_DB_SOURCE_OFFICIAL_CDB
             if not isinstance(settings.master_db_custom_url, str):
                 settings.master_db_custom_url = ""
             settings.converter_timeout = max(10, int(settings.converter_timeout))

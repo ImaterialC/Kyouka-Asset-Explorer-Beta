@@ -1,0 +1,623 @@
+#!/usr/bin/env python3
+"""Derived read-only SQLite adapter for Coneshell V3 ``0003.cdb`` Master DBs.
+
+Produces a local derived SQLite database containing **real tables** with
+declared ``PRIMARY KEY`` constraints (never SQLite ``VIEW``s) for the anchored
+logical tables required by ``DatabaseUpdater.validate_database_file()``,
+``MetadataCatalog``, ``AliasCatalog``, ``Delta Update``, and ``Cysp2Skel``.
+
+Security & integrity invariants (Locks 149-F7 & 149-F8):
+- Strictly read-only access to raw ``.cdb`` and decoded ``.sqlite`` inputs
+  (``?mode=ro&immutable=1`` + ``PRAGMA query_only = ON`` + bounded VM ticks).
+- Input ``.cdb`` / ``.sqlite`` SHA-256 is verified unchanged after every run.
+- Zero GUI / Tkinter / UnityPy imports.
+- Zero CDB writer/repacker/signer code; ``0004.cdb`` and ``.sig`` are rejected.
+- Honest provenance: ``skip_signature=True`` is always recorded as
+  ``rsa_signature_status="skipped_by_config"`` (never claimed RSA-verified).
+- Fail-closed promotion: unresolved required tables or validation failures
+  never overwrite an existing healthy derived DB.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import sqlite3
+import stat
+import tempfile
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote
+
+from . import __version__
+from .cdb_anchor_map import (
+    MASTER_ADAPTER_ANCHOR_SPECS,
+    TableAnchorSpec,
+    resolve_cdb_anchor_map,
+)
+from .coneshell_v3 import (
+    SQLITE_MAGIC,
+    V3_MAGIC,
+    CdbError,
+    ReadLimits,
+    _is_reparse_or_symlink,
+    _reject_link_components,
+    _sqlite_uri,
+    inspect_cdb_v3,
+    validate_obfuscated_sqlite,
+)
+
+MASTER_CDB_PROVENANCE_FILENAME = "cdb_master_provenance.json"
+_BATCH_SIZE = 2000
+
+
+class CdbMasterAdapterError(RuntimeError):
+    """Raised when deriving a read-only Master DB from 0003.cdb fails safely."""
+
+    def __init__(self, message: str, *, stage: str = "adapter", code: str = "failed") -> None:
+        super().__init__(message)
+        self.stage = stage
+        self.code = code
+
+
+@dataclass(frozen=True)
+class DerivedMasterDbResult:
+    """Result metadata returned by ``build_derived_master_db``."""
+
+    derived_db_path: Path
+    provenance_path: Path
+    provenance: dict[str, Any]
+    reused: bool
+    table_count: int
+    rsa_signature_status: str
+    aes_gcm_status: str
+    source_cdb_sha256: str | None
+    decoded_sqlite_sha256: str
+    derived_db_sha256: str
+    warnings: tuple[str, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "derived_db_path": str(self.derived_db_path),
+            "provenance_path": str(self.provenance_path),
+            "reused": self.reused,
+            "table_count": self.table_count,
+            "rsa_signature_status": self.rsa_signature_status,
+            "aes_gcm_status": self.aes_gcm_status,
+            "source_cdb_sha256": self.source_cdb_sha256,
+            "decoded_sqlite_sha256": self.decoded_sqlite_sha256,
+            "derived_db_sha256": self.derived_db_sha256,
+            "warnings": list(self.warnings),
+            "provenance": dict(self.provenance),
+        }
+
+
+def _quote_ident(name: str) -> str:
+    return '"' + str(name).replace('"', '""') + '"'
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _detect_input_kind(path: Path) -> str:
+    _reject_link_components(path)
+    if not path.exists():
+        raise CdbMasterAdapterError(
+            f"Input file does not exist: {path}",
+            stage="input_read",
+        )
+    st = path.lstat()
+    if _is_reparse_or_symlink(path) or not stat.S_ISREG(st.st_mode):
+        raise CdbMasterAdapterError(
+            f"Input must be a regular non-symlink file: {path}",
+            stage="input_read",
+        )
+    with path.open("rb") as stream:
+        head = stream.read(len(SQLITE_MAGIC))
+    if head == SQLITE_MAGIC:
+        return "decoded_sqlite"
+    if len(head) >= 4:
+        magic = int.from_bytes(head[:4], "little")
+        if magic == V3_MAGIC:
+            return "cdb_v3"
+        raise CdbMasterAdapterError(
+            f"Unsupported container magic 0x{magic:08x}; only Coneshell V3 0003.cdb or decoded SQLite is supported.",
+            stage="cdb_header_dispatch",
+            code="unsupported",
+        )
+    raise CdbMasterAdapterError(
+        "Input file is too small to be a valid Coneshell V3 CDB or SQLite database.",
+        stage="input_read",
+    )
+
+
+def _create_unique_temp(destination: Path, *, suffix: str) -> Path:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp_name = tempfile.mkstemp(
+        prefix=f".{destination.name}.",
+        suffix=suffix,
+        dir=destination.parent,
+    )
+    try:
+        os.close(fd)
+    except Exception:
+        Path(temp_name).unlink(missing_ok=True)
+        raise
+    return Path(temp_name)
+
+
+def _open_readonly_source(sqlite_path: Path, limits: ReadLimits) -> sqlite3.Connection:
+    _reject_link_components(sqlite_path)
+    st = sqlite_path.lstat()
+    if _is_reparse_or_symlink(sqlite_path) or not stat.S_ISREG(st.st_mode):
+        raise CdbMasterAdapterError(
+            "Decoded SQLite input must be a regular non-symlink file.",
+            stage="input_read",
+        )
+    conn = sqlite3.connect(_sqlite_uri(sqlite_path), uri=True)
+    ticks = {"count": 0}
+
+    def _progress() -> int:
+        ticks["count"] += 1
+        return 1 if ticks["count"] > limits.max_sqlite_progress_ticks else 0
+
+    try:
+        conn.set_progress_handler(_progress, 1_000)
+        conn.execute("PRAGMA query_only = ON")
+    except Exception:
+        conn.set_progress_handler(None, 0)
+        conn.close()
+        raise
+    return conn
+
+
+def _read_existing_provenance(provenance_path: Path) -> dict[str, Any] | None:
+    if not provenance_path.is_file():
+        return None
+    try:
+        raw = json.loads(provenance_path.read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else None
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def _validate_derived_database(path: Path) -> tuple[bool, str, int]:
+    """Validate staged derived SQLite using quick_check + DatabaseUpdater."""
+    from .db_updater import DatabaseUpdater
+
+    try:
+        uri = f"file:{quote(path.resolve().as_posix(), safe='/:')}?mode=ro"
+        conn = sqlite3.connect(uri, uri=True)
+        try:
+            qc = conn.execute("PRAGMA quick_check").fetchone()
+            if not qc or str(qc[0]).casefold() != "ok":
+                return False, f"SQLite quick_check failed: {qc!r}", 0
+            views = conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='view'"
+            ).fetchall()
+            if views:
+                return False, "Derived Master DB must contain real tables only, not SQLite VIEWs.", 0
+        finally:
+            conn.close()
+    except (OSError, sqlite3.Error) as exc:
+        return False, f"Derived SQLite read check failed: {exc}", 0
+
+    validation = DatabaseUpdater.validate_database_file(path)
+    return validation.valid, validation.message, validation.table_count
+
+
+def _can_reuse_existing(
+    *,
+    target_db: Path,
+    provenance_path: Path,
+    source_kind: str,
+    input_sha256: str,
+    truth_version: int | str | None,
+    skip_signature: bool,
+    force: bool,
+) -> dict[str, Any] | None:
+    if force or not target_db.is_file():
+        return None
+    prov = _read_existing_provenance(provenance_path)
+    if prov is None or prov.get("provider") != "official_cdb":
+        return None
+    if source_kind == "cdb_v3":
+        if str(prov.get("source_cdb_sha256") or "") != input_sha256:
+            return None
+        if not skip_signature and prov.get("rsa_signature_status") != "verified":
+            return None
+    else:
+        if str(prov.get("decoded_sqlite_sha256") or "") != input_sha256:
+            return None
+
+    if truth_version is not None and str(truth_version).strip():
+        recorded_tv = str(prov.get("truth_version") or "").strip()
+        if recorded_tv and recorded_tv != str(truth_version).strip():
+            return None
+
+    expected_derived_sha = str(prov.get("derived_db_sha256") or "").strip().casefold()
+    if len(expected_derived_sha) != 64:
+        return None
+    try:
+        actual_derived_sha = _sha256_file(target_db)
+    except OSError:
+        return None
+    if actual_derived_sha != expected_derived_sha:
+        return None
+
+    ok, _msg, _cnt = _validate_derived_database(target_db)
+    if not ok:
+        return None
+    return prov
+
+
+def _copy_resolved_tables_to_derived(
+    source_sqlite: Path,
+    staged_dest: Path,
+    *,
+    anchor_report: dict[str, Any],
+    specs: Sequence[TableAnchorSpec],
+    limits: ReadLimits,
+) -> None:
+    resolved_tables: dict[str, dict[str, Any]] = anchor_report["resolved_tables"]
+    source_conn = _open_readonly_source(source_sqlite, limits)
+    dest_conn = sqlite3.connect(staged_dest)
+    try:
+        dest_conn.execute("PRAGMA journal_mode = DELETE")
+        dest_conn.execute("PRAGMA synchronous = NORMAL")
+
+        for spec in specs:
+            info = resolved_tables.get(spec.logical_name)
+            if info is None:
+                continue
+
+            canonical_phys = str(info["canonical_table"])
+            col_map: dict[str, str] = dict(info["columns"])
+            col_types: dict[str, str] = dict(info.get("column_types") or {})
+            phys_pk_cols: list[str] = list(info["pk_cols"])
+
+            phys_to_logical = {phys: logical for logical, phys in col_map.items()}
+            logical_pk_cols = [
+                phys_to_logical[phys_pk]
+                for phys_pk in phys_pk_cols
+                if phys_pk in phys_to_logical
+            ]
+            if len(logical_pk_cols) != len(phys_pk_cols) or not logical_pk_cols:
+                raise CdbMasterAdapterError(
+                    f"Resolved table '{spec.logical_name}' is missing declared PRIMARY KEY column mappings.",
+                    stage="schema_build",
+                )
+
+            ordered_logical_cols = [
+                *logical_pk_cols,
+                *[c for c in sorted(col_map) if c not in logical_pk_cols],
+            ]
+            ordered_phys_cols = [col_map[c] for c in ordered_logical_cols]
+
+            col_defs = ", ".join(
+                f"{_quote_ident(col)} {col_types.get(col) or 'TEXT'}"
+                for col in ordered_logical_cols
+            )
+            pk_def = ", ".join(_quote_ident(pk) for pk in logical_pk_cols)
+            create_sql = (
+                f"CREATE TABLE {_quote_ident(spec.logical_name)} "
+                f"({col_defs}, PRIMARY KEY ({pk_def}))"
+            )
+            dest_conn.execute(create_sql)
+
+            select_cols_sql = ", ".join(_quote_ident(c) for c in ordered_phys_cols)
+            order_cols_sql = ", ".join(f"{_quote_ident(c)} ASC" for c in phys_pk_cols)
+            select_sql = (
+                f"SELECT {select_cols_sql} FROM {_quote_ident(canonical_phys)} "
+                f"ORDER BY {order_cols_sql}"
+            )
+            placeholders = ", ".join("?" for _ in ordered_logical_cols)
+            insert_cols_sql = ", ".join(_quote_ident(c) for c in ordered_logical_cols)
+            insert_sql = (
+                f"INSERT INTO {_quote_ident(spec.logical_name)} "
+                f"({insert_cols_sql}) VALUES ({placeholders})"
+            )
+
+            cursor = source_conn.execute(select_sql)
+            try:
+                while True:
+                    batch = cursor.fetchmany(_BATCH_SIZE)
+                    if not batch:
+                        break
+                    dest_conn.executemany(insert_sql, batch)
+            finally:
+                cursor.close()
+
+        dest_conn.commit()
+    finally:
+        try:
+            dest_conn.close()
+        except sqlite3.Error:
+            pass
+        try:
+            source_conn.set_progress_handler(None, 0)
+        except sqlite3.Error:
+            pass
+        try:
+            source_conn.close()
+        except sqlite3.Error:
+            pass
+
+
+def build_derived_master_db(
+    source_path: str | Path,
+    target_db_path: str | Path,
+    *,
+    provenance_path: str | Path | None = None,
+    truth_version: int | str | None = None,
+    certificate_path: str | Path | None = None,
+    tally_path: str | Path | None = None,
+    skip_signature: bool = True,
+    expected_size: int | None = None,
+    expected_md5: str | None = None,
+    expected_sha256: str | None = None,
+    force: bool = False,
+    anchor_specs: Sequence[TableAnchorSpec] = MASTER_ADAPTER_ANCHOR_SPECS,
+    limits: ReadLimits = ReadLimits(),
+) -> DerivedMasterDbResult:
+    """Derive a read-only real-table Master DB cache from Coneshell V3 0003.cdb or SQLite.
+
+    Existing healthy ``target_db_path`` and ``provenance_path`` files are never
+    modified or overwritten if anchor resolution or SQLite validation fails.
+    """
+    source = Path(source_path).expanduser()
+    target_db = Path(target_db_path).expanduser().resolve()
+    _reject_link_components(target_db)
+    prov_path = (
+        Path(provenance_path).expanduser().resolve()
+        if provenance_path is not None
+        else target_db.with_name(MASTER_CDB_PROVENANCE_FILENAME)
+    )
+    _reject_link_components(prov_path)
+
+    source_kind = _detect_input_kind(source)
+    input_sha256_before = _sha256_file(source)
+
+    if expected_sha256 is not None:
+        normalized_expected = str(expected_sha256).strip().casefold()
+        if normalized_expected and input_sha256_before != normalized_expected:
+            raise CdbMasterAdapterError(
+                "Input SHA-256 does not match expected manifest/container digest.",
+                stage="manifest_integrity",
+            )
+
+    reused_prov = _can_reuse_existing(
+        target_db=target_db,
+        provenance_path=prov_path,
+        source_kind=source_kind,
+        input_sha256=input_sha256_before,
+        truth_version=truth_version,
+        skip_signature=skip_signature,
+        force=force,
+    )
+    if reused_prov is not None:
+        return DerivedMasterDbResult(
+            derived_db_path=target_db,
+            provenance_path=prov_path,
+            provenance=reused_prov,
+            reused=True,
+            table_count=int(reused_prov.get("table_count") or 0),
+            rsa_signature_status=str(reused_prov.get("rsa_signature_status") or ""),
+            aes_gcm_status=str(reused_prov.get("aes_gcm_status") or ""),
+            source_cdb_sha256=reused_prov.get("source_cdb_sha256"),
+            decoded_sqlite_sha256=str(reused_prov.get("decoded_sqlite_sha256") or ""),
+            derived_db_sha256=str(reused_prov.get("derived_db_sha256") or ""),
+            warnings=tuple(str(w) for w in reused_prov.get("warnings") or ()),
+        )
+
+    staged_db: Path | None = None
+    staged_prov: Path | None = None
+    backup_db: Path | None = None
+    temp_decode_dir: tempfile.TemporaryDirectory[str] | None = None
+
+    try:
+        warnings: list[str] = []
+        source_cdb_sha256: str | None = None
+        decoded_sqlite_sha256 = ""
+        rsa_signature_status = "not_applicable"
+        aes_gcm_status = "not_applicable"
+        decryption_outcome = "decoded_sqlite_input"
+
+        if source_kind == "cdb_v3":
+            temp_decode_dir = tempfile.TemporaryDirectory(prefix="kyouka_cdb_decode_")
+            decoded_sqlite_path = Path(temp_decode_dir.name) / "decoded_0003.sqlite"
+            cdb_report = inspect_cdb_v3(
+                source,
+                decoded_sqlite_path,
+                certificate_path=certificate_path,
+                tally_path=tally_path,
+                skip_signature=skip_signature,
+                overwrite=True,
+                expected_size=expected_size,
+                expected_md5=expected_md5,
+                expected_sha256=expected_sha256,
+                provenance={
+                    "truth_version": str(truth_version) if truth_version is not None else "",
+                },
+                limits=limits,
+            )
+            decryption_outcome = str(cdb_report.get("outcome") or "failed")
+            rsa_signature_status = str(
+                (cdb_report.get("rsa_signature") or {}).get("status") or "not_reached"
+            )
+            aes_gcm_status = str(
+                (cdb_report.get("aes_gcm") or {}).get("status") or "not_reached"
+            )
+            if decryption_outcome not in {"complete", "partial"}:
+                raise CdbMasterAdapterError(
+                    str(cdb_report.get("message") or "Coneshell V3 decode failed."),
+                    stage=str(cdb_report.get("first_failed_stage") or "cdb_decode"),
+                    code=decryption_outcome,
+                )
+            source_cdb_sha256 = str((cdb_report.get("input") or {}).get("sha256") or input_sha256_before)
+            decoded_sqlite_sha256 = str((cdb_report.get("output") or {}).get("sha256") or "")
+            warnings.extend(str(w) for w in cdb_report.get("warnings") or ())
+            active_sqlite_path = decoded_sqlite_path
+        else:
+            try:
+                validate_obfuscated_sqlite(source, limits)
+            except CdbError as exc:
+                raise CdbMasterAdapterError(str(exc), stage=exc.stage, code=exc.code) from exc
+            decoded_sqlite_sha256 = input_sha256_before
+            active_sqlite_path = source
+
+        try:
+            anchor_report = resolve_cdb_anchor_map(
+                active_sqlite_path,
+                anchor_specs=anchor_specs,
+                limits=limits,
+            )
+        except CdbError as exc:
+            raise CdbMasterAdapterError(str(exc), stage=exc.stage, code=exc.code) from exc
+
+        warnings.extend(str(w) for w in anchor_report.get("warnings") or ())
+        if anchor_report.get("status") != "passed":
+            unresolved = sorted((anchor_report.get("unresolved_tables") or {}).keys())
+            details = "; ".join(
+                f"{name}: {info.get('message', 'unresolved')}"
+                for name, info in sorted((anchor_report.get("unresolved_tables") or {}).items())
+            )
+            raise CdbMasterAdapterError(
+                f"Anchor resolution failed on required table(s) ({', '.join(unresolved)}): {details}",
+                stage="anchor_resolution",
+            )
+
+        staged_db = _create_unique_temp(target_db, suffix=".tmp")
+        _copy_resolved_tables_to_derived(
+            active_sqlite_path,
+            staged_db,
+            anchor_report=anchor_report,
+            specs=anchor_specs,
+            limits=limits,
+        )
+
+        ok, val_msg, table_count = _validate_derived_database(staged_db)
+        if not ok:
+            raise CdbMasterAdapterError(
+                f"Derived SQLite failed validation: {val_msg}",
+                stage="derived_validation",
+            )
+
+        derived_db_sha256 = _sha256_file(staged_db)
+
+        # Invariant 149-F8: input .cdb / .sqlite must remain byte-identical.
+        input_sha256_after = _sha256_file(source)
+        if input_sha256_after != input_sha256_before:
+            raise CdbMasterAdapterError(
+                "Input file SHA-256 changed unexpectedly during read-only derivation.",
+                stage="input_immutability",
+            )
+
+        resolved_summary = {
+            name: {
+                "canonical_table": info["canonical_table"],
+                "twin_tables": list(info["twin_tables"]),
+                "row_count": int(info["row_count"]),
+                "columns": sorted(info["columns"].keys()),
+                "pk_columns": [
+                    {phys: log for log, phys in info["columns"].items()}[pk]
+                    for pk in info["pk_cols"]
+                    if pk in info["columns"].values()
+                ],
+            }
+            for name, info in sorted(anchor_report["resolved_tables"].items())
+        }
+        optional_missing = sorted(
+            name
+            for name, st in (anchor_report.get("table_statuses") or {}).items()
+            if st == "optional_missing"
+        )
+        provenance = {
+            "schema_version": 1,
+            "application_version": __version__,
+            "provider": "official_cdb",
+            "truth_version": str(truth_version) if truth_version is not None else "",
+            "source_kind": source_kind,
+            "source_cdb_sha256": source_cdb_sha256,
+            "decoded_sqlite_sha256": decoded_sqlite_sha256,
+            "derived_db_sha256": derived_db_sha256,
+            "rsa_signature_status": rsa_signature_status,
+            "aes_gcm_status": aes_gcm_status,
+            "decryption_outcome": decryption_outcome,
+            "resolved_tables": resolved_summary,
+            "optional_missing_tables": optional_missing,
+            "table_count": table_count,
+            "warnings": warnings,
+            "built_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        }
+
+        staged_prov = _create_unique_temp(prov_path, suffix=".tmp")
+        staged_prov.write_text(
+            json.dumps(provenance, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+
+        previous_existed = target_db.is_file()
+        if previous_existed:
+            backup_db = _create_unique_temp(target_db, suffix=".bak")
+            shutil.copy2(target_db, backup_db)
+
+        os.replace(staged_db, target_db)
+        staged_db = None
+        try:
+            os.replace(staged_prov, prov_path)
+            staged_prov = None
+        except Exception as prov_exc:
+            if previous_existed and backup_db is not None and backup_db.is_file():
+                rollback_tmp = _create_unique_temp(target_db, suffix=".rollback")
+                try:
+                    shutil.copy2(backup_db, rollback_tmp)
+                    os.replace(rollback_tmp, target_db)
+                finally:
+                    rollback_tmp.unlink(missing_ok=True)
+            else:
+                target_db.unlink(missing_ok=True)
+            raise CdbMasterAdapterError(
+                f"Failed to promote provenance sidecar; derived DB rolled back: {prov_exc}",
+                stage="provenance_write",
+            ) from prov_exc
+
+        return DerivedMasterDbResult(
+            derived_db_path=target_db,
+            provenance_path=prov_path,
+            provenance=provenance,
+            reused=False,
+            table_count=table_count,
+            rsa_signature_status=rsa_signature_status,
+            aes_gcm_status=aes_gcm_status,
+            source_cdb_sha256=source_cdb_sha256,
+            decoded_sqlite_sha256=decoded_sqlite_sha256,
+            derived_db_sha256=derived_db_sha256,
+            warnings=tuple(warnings),
+        )
+    finally:
+        if temp_decode_dir is not None:
+            temp_decode_dir.cleanup()
+        if staged_db is not None:
+            staged_db.unlink(missing_ok=True)
+        if staged_prov is not None:
+            staged_prov.unlink(missing_ok=True)
+        if backup_db is not None:
+            backup_db.unlink(missing_ok=True)
+
+
+__all__ = [
+    "CdbMasterAdapterError",
+    "DerivedMasterDbResult",
+    "MASTER_CDB_PROVENANCE_FILENAME",
+    "build_derived_master_db",
+]

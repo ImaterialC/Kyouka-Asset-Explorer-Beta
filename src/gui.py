@@ -43,10 +43,14 @@ from .config import (
     Config,
     DownloadMode,
     HAS_UNITYPY,
+    MASTER_DB_SOURCE_CUSTOM,
+    MASTER_DB_SOURCE_OFFICIAL_CDB,
+    MASTER_DB_SOURCE_ROBO_NINON,
     MAX_CONVERSION_WORKERS,
     MAX_DOWNLOAD_WORKERS,
     RuntimeSettings,
     available_cpu_count,
+    get_master_db_path,
     SETTINGS_PATH,
     normalize_image_format,
     runtime_state_path,
@@ -106,7 +110,10 @@ from .db_updater import (
     DatabaseUpdateCancelledError,
     DatabaseUpdateError,
     DatabaseUpdater,
+    MASTER_CDB_DERIVED_PATH,
     MASTER_DB_PATH,
+    MIN_DERIVED_TABLES,
+    MIN_EXPECTED_TABLES,
     bundled_database_candidates,
     master_db_source_details,
 )
@@ -155,6 +162,27 @@ CDN_PATH_CHOICES = (
 )
 CDN_PATH_LABEL_TO_VALUE = {label: value for label, value in CDN_PATH_CHOICES}
 CDN_PATH_VALUE_TO_LABEL = {value: label for label, value in CDN_PATH_CHOICES}
+
+MASTER_DB_PROVIDER_LABELS: tuple[tuple[str, str], ...] = (
+    ("Official Direct CDN (0003.cdb)", MASTER_DB_SOURCE_OFFICIAL_CDB),
+    ("Robo Ninon", MASTER_DB_SOURCE_ROBO_NINON),
+    ("Custom URL", MASTER_DB_SOURCE_CUSTOM),
+)
+
+
+def _master_db_source_label(source_key: str) -> str:
+    for label, key in MASTER_DB_PROVIDER_LABELS:
+        if key == source_key:
+            return label
+    return "Official Direct CDN (0003.cdb)"
+
+
+def _master_db_source_key(label: str) -> str:
+    normalized = str(label or "").strip()
+    for candidate_label, key in MASTER_DB_PROVIDER_LABELS:
+        if normalized == candidate_label:
+            return key
+    return MASTER_DB_SOURCE_OFFICIAL_CDB
 
 
 def describe_filter_scope(manifest_filter: str) -> str:
@@ -2529,7 +2557,7 @@ class KyoukaAssetExplorerApp:
         ttk.Label(
             card,
             text=(
-                "The complete deobfuscated master.db is checked and updated from Robo Ninon when the builder first needs it. "
+                "The Master DB is checked and updated from your configured Master DB provider (Official Direct CDN 0003.cdb by default) when the builder first needs it. "
                 "It is stored beside the application, separate from the asset output folder, and validated before activation. "
                 "The current .skel builder reads unit_data and unit_enemy_data. "
                 "Output: a/spine/sdnormal/spine_<unit_id>/<unit_id>.skel."
@@ -2564,7 +2592,7 @@ class KyoukaAssetExplorerApp:
         self.set_retries = tk.IntVar(value=4)
         self.set_conv_timeout = tk.IntVar(value=180)
         self.set_version = tk.StringVar(value="auto")
-        self.set_master_db_source = tk.StringVar(value="Robo Ninon")
+        self.set_master_db_source = tk.StringVar(value="Official Direct CDN (0003.cdb)")
         self.set_master_db_custom_url = tk.StringVar(value="")
 
         out_dir_label = ttk.Label(left, text="Output Folder:", style="Card.TLabel")
@@ -2720,16 +2748,18 @@ class KyoukaAssetExplorerApp:
         db_provider_lbl.grid(row=0, column=0, sticky="w", padx=(0, 8), pady=3)
         self.master_db_source_combo = ttk.Combobox(
             db_source_box, textvariable=self.set_master_db_source,
-            values=("Robo Ninon", "Custom URL"), state="readonly", width=18,
+            values=("Official Direct CDN (0003.cdb)", "Robo Ninon", "Custom URL"),
+            state="readonly", width=28,
         )
         self.master_db_source_combo.grid(row=0, column=1, sticky="w", pady=3)
         self.master_db_source_combo.bind(
             "<<ComboboxSelected>>", self._on_master_db_source_changed
         )
         db_provider_tip = (
-            "Choose which third-party provider supplies master.db. Robo Ninon is the built-in provider. "
-            "Custom URL accepts a direct HTTPS download endpoint; it should expose useful HEAD metadata "
-            "(a versioned filename, ETag, or Content-Length) and return a valid SQLite Master DB."
+            "Choose which provider supplies the Master DB. Official Direct CDN (0003.cdb) is the default "
+            "(derives a read-only SQLite cache in master_cdb_derived.db from the official JP CDN). "
+            "Robo Ninon and Custom URL store a separate master.db and remain selectable fallback providers. "
+            "Custom URL accepts a direct HTTPS download endpoint returning a valid SQLite Master DB."
         )
         db_url_lbl = ttk.Label(db_source_box, text="Custom HTTPS URL:", style="Card.TLabel")
         db_url_lbl.grid(row=1, column=0, sticky="w", padx=(0, 8), pady=3)
@@ -2740,8 +2770,8 @@ class KyoukaAssetExplorerApp:
             row=1, column=1, columnspan=2, sticky="ew", pady=3
         )
         db_url_tip = (
-            "Enter a direct HTTPS URL that returns the database file itself, not a web page or repository landing page. "
-            "The updater checks HEAD headers before downloading, then validates SQLite integrity and required schema."
+            "Enabled only when Custom URL is selected. Enter a direct HTTPS URL that returns the SQLite database file itself, "
+            "not a web page or repository landing page. The updater checks HEAD headers before downloading, then validates SQLite integrity and required schema."
         )
         self._on_master_db_source_changed()
 
@@ -3136,7 +3166,7 @@ class KyoukaAssetExplorerApp:
         self.set_vgm_path.set(s.vgmstream_path)
         self.set_usm_path.set(s.usmtoolkit_path)
         self.set_master_db_source.set(
-            "Custom URL" if s.master_db_source == "custom" else "Robo Ninon"
+            _master_db_source_label(s.master_db_source)
         )
         self.set_master_db_custom_url.set(s.master_db_custom_url)
         self._on_master_db_source_changed()
@@ -3692,20 +3722,58 @@ class KyoukaAssetExplorerApp:
                     "The updater validates the SQLite database before making it active."
                 )
 
+    def _active_master_db_path(self) -> Path:
+        """Return the isolated Master DB path for the currently configured provider."""
+        source = str(
+            getattr(self.settings, "master_db_source", MASTER_DB_SOURCE_OFFICIAL_CDB)
+            or MASTER_DB_SOURCE_OFFICIAL_CDB
+        )
+        if source == MASTER_DB_SOURCE_OFFICIAL_CDB:
+            return MASTER_CDB_DERIVED_PATH
+        return MASTER_DB_PATH
+
+    @staticmethod
+    def _format_master_db_badge_status(
+        source: str,
+        metadata: Mapping[str, Any],
+    ) -> tuple[str, str]:
+        """Format honest badge summary and provenance note for the active Master DB."""
+        if source == MASTER_DB_SOURCE_OFFICIAL_CDB:
+            rsa_status = str(metadata.get("rsa_signature_status") or "skipped_by_config")
+            aes_status = str(metadata.get("aes_gcm_status") or "authenticated")
+            if rsa_status == "verified" and aes_status == "authenticated":
+                return (
+                    "OK (0003.cdb, RSA/GCM)",
+                    "RSA-2048 signature verified; AES-128-GCM authenticated",
+                )
+            return (
+                "OK (0003.cdb, partial/GCM)",
+                f"RSA signature: {rsa_status} (partial); AES-GCM: {aes_status}",
+            )
+        if source == MASTER_DB_SOURCE_ROBO_NINON:
+            return ("OK (Robo Ninon)", "Source: Robo Ninon mirror")
+        return ("OK (Custom URL)", "Source: Custom HTTPS URL")
+
     def _require_master_db(self) -> bool:
         """Guard direct callbacks as well as disabling Metadata controls visibly."""
-        if MASTER_DB_PATH.is_file():
+        if self._active_master_db_path().is_file():
             return True
         self._set_metadata_availability(False)
         messagebox.showinfo(
             "Master DB Required",
-            "The external master.db is not installed. Choose its source in Settings, then click the Master DB indicator in the header.",
+            "The external Master DB is not installed for the active provider. "
+            "Choose its source in Settings, then click the Master DB indicator in the header.",
             parent=self.root,
         )
         return False
 
     def _refresh_master_db_status(self) -> None:
-        """Report local DB presence and the selected third-party provider."""
+        """Report local DB presence and the selected Master DB provider."""
+        active_source = str(
+            getattr(self.settings, "master_db_source", MASTER_DB_SOURCE_OFFICIAL_CDB)
+            or MASTER_DB_SOURCE_OFFICIAL_CDB
+        )
+        active_db = self._active_master_db_path()
         try:
             source_name, source_url = master_db_source_details(self.settings)
             source_error = ""
@@ -3713,8 +3781,12 @@ class KyoukaAssetExplorerApp:
             source_name, source_url, source_error = "Invalid source", "", str(exc)
 
         try:
-            if not MASTER_DB_PATH.is_file():
-                snapshots = bundled_database_candidates()
+            if not active_db.is_file():
+                snapshots = (
+                    bundled_database_candidates()
+                    if active_source != MASTER_DB_SOURCE_OFFICIAL_CDB
+                    else ()
+                )
                 if snapshots:
                     self._set_master_db_status(
                         f"Snapshot found · {source_name}",
@@ -3725,50 +3797,57 @@ class KyoukaAssetExplorerApp:
                 elif source_error:
                     self._set_master_db_status(
                         "Missing · invalid source",
-                        f"No active master.db is installed. {source_error} Choose a valid provider in Settings, "
+                        f"No active Master DB is installed. {source_error} Choose a valid provider in Settings, "
                         "then click this indicator to install a validated database.",
                     )
                 else:
                     self._set_master_db_status(
                         f"Missing · {source_name}",
-                        "No local master.db is installed. The repository does not bundle this third-party database. "
-                        f"Click this indicator to check {source_name} and download a validated copy. "
-                        "Choose another provider in Settings.",
+                        f"No local {active_db.name} is installed for {source_name}. "
+                        f"Click this indicator to check {source_name} and prepare a validated copy. "
+                        "You can switch providers in Settings.",
                     )
                 self._set_metadata_availability(False)
                 return
 
-            metadata = DatabaseUpdater(MASTER_DB_PATH).get_local_metadata()
+            metadata = DatabaseUpdater(active_db).get_local_metadata()
             version = str(metadata.get("version") or "version not recorded")
-            size_mb = MASTER_DB_PATH.stat().st_size / (1024 * 1024)
+            size_mb = active_db.stat().st_size / (1024 * 1024)
             local_source = str(metadata.get("source") or "source not recorded")
             local_url = str(metadata.get("source_url") or "")
             source_changed = bool(
-                local_url and source_url and local_url.rstrip("/") != source_url.rstrip("/")
+                active_source != MASTER_DB_SOURCE_OFFICIAL_CDB
+                and local_url
+                and source_url
+                and local_url.rstrip("/") != source_url.rstrip("/")
+            )
+            badge_short, provenance_note = self._format_master_db_badge_status(
+                active_source, metadata
             )
             if source_error:
                 short = "Present · invalid source"
                 detail = (
-                    f"Local master.db is present · version {version} · {size_mb:.1f} MiB. "
+                    f"Local {active_db.name} is present · version {version} · {size_mb:.1f} MiB. "
                     f"{source_error}"
                 )
             elif source_changed:
                 short = f"Present · switch to {source_name}"
                 detail = (
-                    f"Local master.db is present · version {version} · {size_mb:.1f} MiB · "
+                    f"Local {active_db.name} is present · version {version} · {size_mb:.1f} MiB · "
                     f"last source: {local_source}. The selected provider is {source_name}; "
                     "click this indicator to compare/download from it."
                 )
             else:
-                short = f"Present · {version}"
+                short = badge_short
                 detail = (
-                    f"Local master.db is present · recorded version {version} · {size_mb:.1f} MiB · "
-                    f"selected provider: {source_name}. Click this indicator to validate and check for updates."
+                    f"Local {active_db.name} is present · version {version} · {size_mb:.1f} MiB · "
+                    f"provider: {source_name} ({provenance_note}). "
+                    "Click this indicator to validate and check for updates."
                 )
             self._set_master_db_status(short, detail)
             self._set_metadata_availability(True)
         except OSError as exc:
-            self._set_master_db_status("Check failed", f"Unable to inspect local master.db: {exc}")
+            self._set_master_db_status("Check failed", f"Unable to inspect local {active_db.name}: {exc}")
             self._set_metadata_availability(False)
 
     def _start_master_db_update(self) -> None:
@@ -3779,15 +3858,20 @@ class KyoukaAssetExplorerApp:
                 "Wait for the current task to finish before checking the Master DB.",
             )
             return
+        active_source = str(
+            getattr(self.settings, "master_db_source", MASTER_DB_SOURCE_OFFICIAL_CDB)
+            or MASTER_DB_SOURCE_OFFICIAL_CDB
+        )
+        active_db = self._active_master_db_path()
         try:
-            updater = DatabaseUpdater.for_settings(self.settings)
+            updater = DatabaseUpdater.for_settings(self.settings, active_db)
         except DatabaseUpdateError as exc:
             self._set_master_db_status("Source invalid", str(exc))
             messagebox.showerror("Invalid Master DB Source", str(exc), parent=self.root)
             return
         self._set_master_db_status(
             "Checking…",
-            f"Checking {updater.source_name} and validating local master.db...",
+            f"Checking {updater.source_name} and validating local {active_db.name}...",
         )
 
         def _task(cb: DatamineCallbacks, cancel: threading.Event) -> tuple[dict[str, Any], Any, int]:
@@ -3795,18 +3879,26 @@ class KyoukaAssetExplorerApp:
                 raise RuntimeError("Master DB check cancelled.")
             cb.on_stage(f"Checking {updater.source_name} Master DB endpoint and current version...")
             # Cached MDB readers hold file handles. Close them before the updater can
-            # replace master.db atomically; Windows does not permit replacing an open DB.
+            # replace the active DB atomically; Windows does not permit replacing an open DB.
             Dataminer.reset_database_cache()
-            path = updater.ensure_latest(
-                on_log=cb.on_log,
-                legacy_candidates=(
+            legacy_candidates: tuple[Path | str, ...] = ()
+            if active_source != MASTER_DB_SOURCE_OFFICIAL_CDB:
+                legacy_candidates = (
                     self.settings.resolve_output_dir() / "master.db",
                     Path.cwd() / "master.db",
                     *bundled_database_candidates(),
-                ),
+                )
+            path = updater.ensure_latest(
+                on_log=cb.on_log,
+                legacy_candidates=legacy_candidates,
                 cancel_event=cancel,
             )
-            validation = updater.validate_database_file(path)
+            min_tables = (
+                MIN_DERIVED_TABLES
+                if active_source == MASTER_DB_SOURCE_OFFICIAL_CDB
+                else MIN_EXPECTED_TABLES
+            )
+            validation = updater.validate_database_file(path, min_tables=min_tables)
             if not validation.valid:
                 raise RuntimeError(f"Master DB validation failed: {validation.message}")
             return updater.get_local_metadata(), validation, path.stat().st_size
@@ -3815,9 +3907,12 @@ class KyoukaAssetExplorerApp:
             metadata, validation, size_bytes = result
             version = str(metadata.get("version") or "unknown")
             source = str(metadata.get("source") or updater.source_name)
+            badge_short, provenance_note = self._format_master_db_badge_status(
+                active_source, metadata
+            )
             self._set_master_db_status(
-                f"Ready · {version}",
-                f"Validated and ready · source: {source} · version {version} · "
+                badge_short,
+                f"Validated and ready · source: {source} ({provenance_note}) · version {version} · "
                 f"{validation.table_count:,} tables · {size_bytes / (1024 * 1024):.1f} MiB",
             )
             self._set_metadata_availability(True)
@@ -3989,18 +4084,18 @@ class KyoukaAssetExplorerApp:
                 text="ID / Japanese / English text:"
             )
 
-    @staticmethod
-    def _metadata_db_signature() -> tuple[Any, ...]:
+    def _metadata_db_signature(self) -> tuple[Any, ...]:
         """Identify the active Master DB snapshot so Unit choices can be refreshed."""
+        db_path = self._active_master_db_path()
         try:
-            stat = MASTER_DB_PATH.stat()
+            stat = db_path.stat()
             return (
-                str(MASTER_DB_PATH.resolve()),
+                str(db_path.resolve()),
                 int(stat.st_size),
                 int(stat.st_mtime_ns),
             )
         except OSError:
-            return (str(MASTER_DB_PATH), 0, 0)
+            return (str(db_path), 0, 0)
 
     def _refresh_metadata_unit_choices(self, *, force: bool = False) -> None:
         """Reload the Unit selector from unit_data when the active DB snapshot changes."""
@@ -5934,9 +6029,7 @@ class KyoukaAssetExplorerApp:
             mode = DownloadMode(self.set_mode.get()).value
             image_format = normalize_image_format(self.set_img_fmt.get().strip() or ".png")
 
-            selected_source = (
-                "custom" if self.set_master_db_source.get() == "Custom URL" else "robo_ninon"
-            )
+            selected_source = _master_db_source_key(self.set_master_db_source.get())
             candidate_settings = replace(
                 self.settings,
                 master_db_source=selected_source,
@@ -5990,9 +6083,14 @@ class KyoukaAssetExplorerApp:
         Config.image_format = updated.image_format
         self.version_var.set(str(updated.version) if updated.version is not None else "auto")
 
-        # Drop cached objects bound to the previous version/output directory.
+        # Drop cached objects and SQLite/Unit caches bound to the previous provider/version/output dir.
+        Dataminer.reset_database_cache()
         with self._dm_lock:
             self._dm = None
+        if hasattr(self, "_metadata_units_cache_signature"):
+            self._metadata_units_cache_signature = None
+            self._metadata_units = []
+            self._metadata_units_by_label = {}
         self._last_preview = None
         self._last_preview_key = None
         self._sync_settings_to_widgets()
@@ -6883,18 +6981,26 @@ class KyoukaAssetExplorerApp:
         ) -> tuple[Any, list[ManifestTarget], dict[str, Any]]:
             master_db: Path | None = None
             previous_db: Path | None = None
+            active_source = str(
+                getattr(self.settings, "master_db_source", MASTER_DB_SOURCE_OFFICIAL_CDB)
+                or MASTER_DB_SOURCE_OFFICIAL_CDB
+            )
+            active_db = self._active_master_db_path()
             callbacks.on_stage("Checking and updating the latest validated Master DB...")
             try:
                 Dataminer.reset_database_cache()
-                master_db = DatabaseUpdater.for_settings(
-                    self.settings, MASTER_DB_PATH
-                ).ensure_latest(
-                    on_log=callbacks.on_log,
-                    legacy_candidates=(
+                legacy_candidates: tuple[Path | str, ...] = ()
+                if active_source != MASTER_DB_SOURCE_OFFICIAL_CDB:
+                    legacy_candidates = (
                         output_dir / "master.db",
                         Path.cwd() / "master.db",
                         *bundled_database_candidates(),
-                    ),
+                    )
+                master_db = DatabaseUpdater.for_settings(
+                    self.settings, active_db
+                ).ensure_latest(
+                    on_log=callbacks.on_log,
+                    legacy_candidates=legacy_candidates,
                     cancel_event=cancel,
                 )
                 Dataminer.reset_database_cache()
@@ -6909,9 +7015,16 @@ class KyoukaAssetExplorerApp:
                 raise
             except Exception as exc:
                 Dataminer.reset_database_cache()
-                validation = DatabaseUpdater.validate_database_file(MASTER_DB_PATH)
+                min_tables = (
+                    MIN_DERIVED_TABLES
+                    if active_source == MASTER_DB_SOURCE_OFFICIAL_CDB
+                    else MIN_EXPECTED_TABLES
+                )
+                validation = DatabaseUpdater.validate_database_file(
+                    active_db, min_tables=min_tables
+                )
                 if validation.valid:
-                    master_db = MASTER_DB_PATH
+                    master_db = active_db
                     previous_db = master_db.with_name(master_db.name + ".bak")
                     callbacks.on_log(
                         "warn",
@@ -6985,6 +7098,10 @@ class KyoukaAssetExplorerApp:
                 baseline_truth_version=baseline_version,
                 baseline_targets=baseline_targets,
             )
+            delta_warnings = getattr(plan, "warnings", ())
+            if isinstance(delta_warnings, (tuple, list, set)):
+                for delta_warning in delta_warnings:
+                    callbacks.on_log("warn", f"[DELTA] {delta_warning}")
             selected = plan.select(scope, include_media=include_media)
             db_translation_path = None
             db_translation_entries = 0

@@ -428,10 +428,20 @@ class DatabaseUpdaterTests(unittest.TestCase):
             with self.assertRaisesRegex(DatabaseUpdateError, "HTTPS"):
                 updater.download_and_install(remote=remote)
 
-    def test_database_updater_uses_roboninon_as_the_default_provider(self) -> None:
+    def test_database_updater_uses_official_cdb_as_the_default_provider(self) -> None:
         updater = DatabaseUpdater.for_settings(RuntimeSettings())
+        self.assertEqual(updater.provider, "official_cdb")
+        self.assertEqual(updater.source_name, "Official Direct CDN (0003.cdb)")
+        self.assertEqual(updater.db_path.name, "master_cdb_derived.db")
+
+    def test_database_updater_supports_explicit_roboninon_provider(self) -> None:
+        updater = DatabaseUpdater.for_settings(
+            RuntimeSettings(master_db_source="robo_ninon")
+        )
+        self.assertEqual(updater.provider, "robo_ninon")
         self.assertEqual(updater.source_name, "Robo Ninon")
         self.assertEqual(updater.remote_url, "https://roboninon.win/db/download")
+        self.assertEqual(updater.db_path.name, "master.db")
 
     def test_database_updater_accepts_a_custom_https_provider(self) -> None:
         settings = RuntimeSettings(
