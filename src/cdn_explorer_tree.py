@@ -24,8 +24,9 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 
 from .alias_catalog import AliasCatalog, AliasResolution
-from .glossary import ASSET_GLOSSARY, search_glossary
+from .glossary import ASSET_GLOSSARY
 from .metadata_asset_links import MetadataAssetMatch
+from .path_safety import _normalize_resolved_path
 
 RootKey = Literal["asset_bundles", "sound", "movie"]
 TargetKind = Literal["asset_bundle", "sound", "movie", "cdb"]
@@ -193,9 +194,10 @@ _MOVIE_GROUPS: dict[str, tuple[str, str, str]] = {
     "other_movie": ("Other Movie", "movie2manifest (other)", "Other movie2manifest video entries."),
 }
 
-_CDB_FILENAME_RE = re.compile(r"\.cdb(?:\.sig)?$", re.IGNORECASE)
+_CDB_FILENAME_RE = re.compile(r"\.(?:cdb(?:\.sig)?|sig)$", re.IGNORECASE)
 _MD5_HEX_RE = re.compile(r"^[0-9a-f]{32}$", re.IGNORECASE)
 _TOKEN_SPLIT_RE = re.compile(r"[^a-z0-9]+")
+_EXACT_CDN_ROOT_CODES = frozenset({"a/", "v/", "b/", "s/", "m/"})
 
 _GLOSSARY_BY_CODE: dict[str, str] = {
     term.code.casefold().rstrip("/"): term.meaning for term in ASSET_GLOSSARY
@@ -234,20 +236,44 @@ def _derive_local_rel_path(
     root_key: RootKey,
     item: Any = None,
     base_dir: Path | None = None,
+    is_cdb_or_sig: bool = False,
 ) -> str:
     """Compute the exact output-relative POSIX path expected by ``download_cdn_assets``."""
     item_path = getattr(item, "path", None) if item is not None else None
-    resolved_base = base_dir
-    if resolved_base is None and item is not None:
-        resolved_base = getattr(item, "_base_dir", None) or getattr(item, "base_dir", None)
+    candidate_bases: list[Path] = []
+    for raw_base in (
+        base_dir,
+        getattr(item, "_base_dir", None) if item is not None else None,
+        getattr(item, "base_dir", None) if item is not None else None,
+    ):
+        if raw_base is None:
+            continue
+        base_obj = Path(raw_base)
+        if base_obj not in candidate_bases:
+            candidate_bases.append(base_obj)
 
-    if item_path is not None and resolved_base is not None:
+    if item_path is not None and candidate_bases:
+        item_path_obj = Path(item_path)
+        for cand_base in candidate_bases:
+            try:
+                rel = item_path_obj.relative_to(cand_base).as_posix()
+                if rel and not rel.startswith(".."):
+                    return _normalize_posix_rel(rel)
+            except (OSError, ValueError):
+                pass
         try:
-            rel = Path(item_path).relative_to(Path(resolved_base)).as_posix()
-            if rel and not rel.startswith(".."):
-                return _normalize_posix_rel(rel)
-        except (OSError, ValueError):
-            pass
+            resolved_item = _normalize_resolved_path(item_path_obj.expanduser().resolve())
+        except OSError:
+            resolved_item = None
+        if resolved_item is not None:
+            for cand_base in candidate_bases:
+                try:
+                    resolved_cand = _normalize_resolved_path(cand_base.expanduser().resolve())
+                    rel = resolved_item.relative_to(resolved_cand).as_posix()
+                    if rel and not rel.startswith(".."):
+                        return _normalize_posix_rel(rel)
+                except (OSError, ValueError):
+                    pass
 
     if item_path is not None:
         raw_item_path = Path(item_path)
@@ -268,6 +294,12 @@ def _derive_local_rel_path(
         if posix.parent.name.casefold() == "usm":
             return normalized_raw
         return (posix.parent / "usm" / posix.name).as_posix().lstrip("./")
+    if root_key == "asset_bundles" and not is_cdb_or_sig:
+        if posix.parent.name.casefold() == "assetbundle":
+            return normalized_raw
+        prefix, separator, suffix = posix.name.partition("_")
+        if separator and suffix:
+            return (posix.parent / prefix / "assetbundle" / posix.name).as_posix().lstrip("./")
     return normalized_raw
 
 
@@ -308,11 +340,9 @@ class ExplorerTarget:
             if asset_name is not None and str(asset_name).strip()
             else PurePosixPath(norm_raw).name
         )
-        cdb_flag = (
-            bool(is_cdb_or_sig)
-            if is_cdb_or_sig is not None
-            else _is_cdb_or_sig_path(norm_raw, resolved_name)
-        )
+        # Monotonic fail-closed G-07 isolation: explicit False must never
+        # override .cdb / .cdb.sig / .sig filename detection.
+        cdb_flag = bool(is_cdb_or_sig) or _is_cdb_or_sig_path(norm_raw, resolved_name)
         if cdb_flag:
             kind: TargetKind = "cdb"
         elif root_key == "sound":
@@ -325,7 +355,9 @@ class ExplorerTarget:
         norm_local = (
             _normalize_posix_rel(local_rel_path)
             if local_rel_path is not None and str(local_rel_path).strip()
-            else _derive_local_rel_path(norm_raw, root_key=root_key)
+            else _derive_local_rel_path(
+                norm_raw, root_key=root_key, is_cdb_or_sig=cdb_flag
+            )
         )
         norm_pool = str(pool_token or "").strip()
         # Keep content_md5 strictly separate from pool_token: sound/movie
@@ -366,11 +398,13 @@ class ExplorerTarget:
             raw_attr = getattr(item, "_path", "") or getattr(item, "name", "")
         raw_path = _normalize_posix_rel(str(raw_attr))
         asset_name = str(getattr(item, "name", "") or PurePosixPath(raw_path).name).strip()
+        cdb_flag = _is_cdb_or_sig_path(raw_path, asset_name, item=item)
         local_rel_path = _derive_local_rel_path(
             raw_path,
             root_key=root_key,
             item=item,
             base_dir=base_dir,
+            is_cdb_or_sig=cdb_flag,
         )
         size = max(0, int(getattr(item, "size", 0) or 0))
         pool_token = str(getattr(item, "hash", "") or "").strip()
@@ -379,7 +413,6 @@ class ExplorerTarget:
             if root_key == "asset_bundles"
             else ""
         )
-        cdb_flag = _is_cdb_or_sig_path(raw_path, asset_name, item=item)
         return cls.create(
             root_key=root_key,
             manifest_name=manifest_name,
@@ -585,7 +618,11 @@ def build_explorer_handoff_plan(targets: Sequence[ExplorerTarget]) -> ExplorerHa
     standard: list[ExplorerTarget] = []
     cdb: list[ExplorerTarget] = []
     for target in deduped:
-        if target.is_cdb_or_sig or target.kind == "cdb":
+        if (
+            target.is_cdb_or_sig
+            or target.kind == "cdb"
+            or _is_cdb_or_sig_path(target.raw_path, target.asset_name)
+        ):
             cdb.append(target)
         else:
             standard.append(target)
@@ -629,7 +666,11 @@ def explorer_target_to_metadata_match(target: ExplorerTarget) -> MetadataAssetMa
 
     Strictly refuses ``.cdb`` and ``.sig`` entries (Guardrail G-07).
     """
-    if target.is_cdb_or_sig or target.kind == "cdb":
+    if (
+        target.is_cdb_or_sig
+        or target.kind == "cdb"
+        or _is_cdb_or_sig_path(target.raw_path, target.asset_name)
+    ):
         raise ValueError(
             f"Refusing to convert CDB/signature target '{target.asset_name}' into a "
             "Unity/media download queue item (G-07 isolation)."
@@ -699,6 +740,45 @@ def _build_alias_banner(
     return f"{' '.join(parts)} ({matched_leaf_count:,} matching file(s))"
 
 
+def _match_explorer_glossary_terms(
+    query: str,
+    *,
+    alias_resolution: AliasResolution | None = None,
+) -> tuple[list[str], list[str]]:
+    """Match Explorer glossary terms conservatively without prose over-expansion."""
+    if alias_resolution is not None and alias_resolution.blocked_reason:
+        return [], []
+    cleaned = str(query or "").strip()
+    if not cleaned or cleaned.isdigit():
+        return [], []
+    kw = cleaned.casefold()
+    if len(kw) < 3 and kw not in _EXACT_CDN_ROOT_CODES:
+        return [], []
+
+    word_re = re.compile(rf"\b{re.escape(kw)}\b")
+    glossary_codes: list[str] = []
+    glossary_tokens: list[str] = []
+    for term in ASSET_GLOSSARY:
+        code = term.code.casefold()
+        if code.endswith("/"):
+            matched = kw == code
+        elif len(code) >= 3:
+            matched = (
+                kw == code
+                or code.startswith(kw)
+                or bool(word_re.search(term.meaning.casefold()))
+            )
+        else:
+            matched = False
+        if matched:
+            glossary_codes.append(term.code)
+            glossary_tokens.append(code)
+    # Map glossary codename "movie_subtitle" to its CDN bundle prefix.
+    if "movie_subtitle" in glossary_tokens and "storydata_movie_" not in glossary_tokens:
+        glossary_tokens.append("storydata_movie_")
+    return glossary_codes, glossary_tokens
+
+
 class CdnExplorerTree:
     """Pure headless virtual CDN folder tree with tri-state selection & alias search."""
 
@@ -717,6 +797,18 @@ class CdnExplorerTree:
         self._truth_version: int | None = truth_version
         self._manifest_count: int = manifest_count
         self._checked_leaf_ids: set[str] = set()
+        self._container_ids: tuple[str, ...] = tuple(
+            nid for nid, node in nodes.items() if node.node_kind != "file"
+        )
+        self._non_leaf_children: dict[str, tuple[str, ...]] = {
+            nid: tuple(
+                cid
+                for cid in node.child_ids
+                if cid in nodes and nodes[cid].node_kind != "file"
+            )
+            for nid, node in nodes.items()
+            if node.node_kind != "file"
+        }
 
         # Precompute normalized searchable strings per leaf for fast 50k+ filtering.
         self._leaf_search_index: list[tuple[str, str, str, str, str]] = []
@@ -1094,32 +1186,38 @@ class CdnExplorerTree:
         else:
             self._checked_leaf_ids.update(active_leaves)
 
+        # Return only container nodes (self, non-leaf descendants, and ancestors)
+        # so toggling a folder with 50k+ leaves never allocates/returns 50k IDs.
         affected: list[str] = [node_id]
-        # Include any intermediate subgroup children and active leaves.
-        stack = list(node.child_ids)
+        stack = list(self._non_leaf_children.get(node_id, ()))
         while stack:
             cid = stack.pop()
-            child = self._nodes.get(cid)
-            if child is None:
-                continue
-            if child.node_kind == "file":
-                if visible_leaf_ids is None or cid in visible_leaf_ids:
-                    affected.append(cid)
-            else:
-                affected.append(cid)
-                stack.extend(child.child_ids)
+            affected.append(cid)
+            stack.extend(self._non_leaf_children.get(cid, ()))
         affected.extend(self.get_ancestors(node_id))
         return tuple(dict.fromkeys(affected))
 
     def clear_selection(self) -> tuple[str, ...]:
-        """Uncheck every selected file and return previously affected node IDs."""
+        """Uncheck every selected file and return affected container node IDs in O(containers)."""
         if not self._checked_leaf_ids:
             return ()
-        affected: list[str] = list(self._checked_leaf_ids)
-        for lid in list(self._checked_leaf_ids):
-            affected.extend(self.get_ancestors(lid))
         self._checked_leaf_ids.clear()
-        return tuple(dict.fromkeys(affected))
+        return self._container_ids
+
+    def get_checked_leaf_ids(self) -> frozenset[str]:
+        """Return an immutable snapshot of currently checked file leaf IDs."""
+        return frozenset(self._checked_leaf_ids)
+
+    def restore_checked_leaf_ids(self, leaf_ids: Iterable[str]) -> int:
+        """Restore valid file leaf selections that still exist in this tree."""
+        restored = 0
+        for leaf_id in leaf_ids:
+            node = self._nodes.get(leaf_id)
+            if node is not None and node.node_kind == "file":
+                if leaf_id not in self._checked_leaf_ids:
+                    self._checked_leaf_ids.add(leaf_id)
+                    restored += 1
+        return restored
 
     def get_selected_targets(self) -> tuple[ExplorerTarget, ...]:
         targets = [
@@ -1143,8 +1241,16 @@ class CdnExplorerTree:
         visible_leaf_ids: frozenset[str] | None = None,
     ) -> ExplorerSelectionSummary:
         targets = self.get_selected_targets()
-        standard = tuple(t for t in targets if not (t.is_cdb_or_sig or t.kind == "cdb"))
-        cdb = tuple(t for t in targets if (t.is_cdb_or_sig or t.kind == "cdb"))
+        standard = tuple(
+            t
+            for t in targets
+            if not (t.is_cdb_or_sig or t.kind == "cdb" or _is_cdb_or_sig_path(t.raw_path, t.asset_name))
+        )
+        cdb = tuple(
+            t
+            for t in targets
+            if (t.is_cdb_or_sig or t.kind == "cdb" or _is_cdb_or_sig_path(t.raw_path, t.asset_name))
+        )
         total = len(targets)
         if visible_leaf_ids is None:
             visible_count = total
@@ -1245,16 +1351,9 @@ class CdnExplorerTree:
                 if str(p).strip()
             )
 
-        glossary_codes: list[str] = []
-        glossary_tokens: list[str] = []
-        for term in search_glossary(cleaned):
-            code = term.code.casefold()
-            if len(code.rstrip("/")) >= 3 or code.endswith("/"):
-                glossary_codes.append(term.code)
-                glossary_tokens.append(code)
-        # Map glossary codename "movie_subtitle" to its CDN bundle prefix.
-        if "movie_subtitle" in glossary_tokens and "storydata_movie_" not in glossary_tokens:
-            glossary_tokens.append("storydata_movie_")
+        glossary_codes, glossary_tokens = _match_explorer_glossary_terms(
+            cleaned, alias_resolution=resolution
+        )
 
         matched_leaves: set[str] = set()
         for leaf_id, raw_lower, name_lower, manifest_lower, anc_labels in self._leaf_search_index:
@@ -1269,7 +1368,11 @@ class CdnExplorerTree:
                     hit = True
             if not hit and cdn_prefixes:
                 for pfx in cdn_prefixes:
-                    if raw_lower.startswith(pfx) or pfx in raw_lower or pfx in manifest_lower:
+                    if "/" in pfx:
+                        if raw_lower.startswith(pfx):
+                            hit = True
+                            break
+                    elif pfx in raw_lower or pfx in manifest_lower:
                         hit = True
                         break
             if not hit and glossary_tokens:

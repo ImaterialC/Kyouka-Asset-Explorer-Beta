@@ -4,6 +4,7 @@ from __future__ import annotations
 import ast
 import re
 import threading
+import tkinter as tk
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,8 +15,9 @@ import src.gui as gui_module
 import src.ui.explorer_tab as explorer_tab_module
 from src.alias_catalog import AliasCatalog, UnitAliasRecord
 from src.config import RuntimeSettings
+from src.downloader import DownloadCancelledError
 from src.gui import EXPLORER_LARGE_BATCH_CONFIRM_THRESHOLD, KyoukaAssetExplorerApp
-from src.preset_capabilities import PresetCapabilityKind
+from src.preset_capabilities import PresetCapabilityKind, capability_profile_for_kind
 
 
 class _FakeVar:
@@ -60,15 +62,22 @@ class _FakeWidget:
 
 
 class _FakeTree:
-    """Headless ttk.Treeview test double supporting hierarchy, open state, and item edits."""
+    """Headless ttk.Treeview test double supporting hierarchy, open state, and call counting."""
 
     def __init__(self) -> None:
         self._children: dict[str, list[str]] = {"": []}
         self._parent: dict[str, str] = {}
         self._items: dict[str, dict] = {}
         self._focus: str = ""
+        self.exists_calls: int = 0
+        self.item_calls: int = 0
+
+    def reset_call_counts(self) -> None:
+        self.exists_calls = 0
+        self.item_calls = 0
 
     def exists(self, iid: str) -> bool:
+        self.exists_calls += 1
         return iid in self._items
 
     def insert(self, parent: str, _index: str, *, iid: str, text: str = "", values=(), open: bool = False) -> str:
@@ -92,7 +101,10 @@ class _FakeTree:
     def get_children(self, item: str = "") -> tuple[str, ...]:
         return tuple(self._children.get(item, ()))
 
-    def item(self, iid: str, **kwargs):
+    def item(self, iid: str, option: str | None = None, **kwargs):
+        self.item_calls += 1
+        if option is not None:
+            return self._items[iid][option]
         if kwargs:
             self._items[iid].update(kwargs)
         return dict(self._items[iid])
@@ -109,6 +121,7 @@ def _make_headless_explorer_widgets(
     on_send_selection=None,
     resolve_alias_catalog=None,
     page_size: int = 250,
+    is_busy=None,
 ) -> explorer_tab_module.ExplorerTabWidgets:
     return explorer_tab_module.ExplorerTabWidgets(
         container=_FakeWidget(),
@@ -134,6 +147,8 @@ def _make_headless_explorer_widgets(
         on_send_selection=on_send_selection or Mock(),
         resolve_alias_catalog=resolve_alias_catalog,
         page_size=page_size,
+        is_busy=is_busy,
+        btn_toggle_check=_FakeWidget(),
     )
 
 
@@ -372,7 +387,10 @@ class ExplorerTabHeadlessTests(unittest.TestCase):
         app._queue_metadata_targets.assert_called_once()
         queued_matches = app._queue_metadata_targets.call_args[0][0]
         self.assertEqual(len(queued_matches), 2)
-        self.assertEqual([m.path for m in queued_matches], ["a/unit_unit_103601.unity3d", "v/awb/vo_cmn_103601.acb"])
+        self.assertEqual(
+            [m.path for m in queued_matches],
+            ["a/unit/assetbundle/unit_unit_103601.unity3d", "v/awb/vo_cmn_103601.acb"],
+        )
         warn_box.assert_called_once()
 
         # 3) CDB-only selection -> switches to isolated CDB panel and shows info notice (never queues).
@@ -474,6 +492,349 @@ class ExplorerTabHeadlessTests(unittest.TestCase):
         with patch("src.gui.messagebox.showwarning"):
             KyoukaAssetExplorerApp._reload_aliases(app)
         self.assertIsNone(app._explorer_alias_catalog_cache)
+
+        # When Explorer has a loaded model and active search query, invalidation re-applies filter.
+        widgets = _make_headless_explorer_widgets()
+        widgets.set_tree(
+            cet.CdnExplorerTree.from_targets(
+                [
+                    cet.ExplorerTarget.create(
+                        root_key="asset_bundles",
+                        manifest_name="unit_assetmanifest",
+                        raw_path="a/unit_unit_103601.unity3d",
+                        size=1024,
+                        content_md5="1" * 32,
+                        pool_token="p1",
+                    )
+                ],
+                truth_version=10071800,
+            )
+        )
+        widgets.search_var.set("unit")
+        widgets.apply_filter = Mock(wraps=widgets.apply_filter)
+        app._explorer_tab_widgets = widgets
+        app._explorer_alias_catalog_cache = AliasCatalog()
+        KyoukaAssetExplorerApp._invalidate_explorer_alias_cache(app)
+        self.assertIsNone(app._explorer_alias_catalog_cache)
+        widgets.apply_filter.assert_called_once()
+
+    def test_50k_ui_controller_toggle_and_clear_stay_bounded_to_materialized_rows(self) -> None:
+        targets = [
+            cet.ExplorerTarget.create(
+                root_key="asset_bundles",
+                manifest_name="storydata_assetmanifest",
+                raw_path=f"a/storydata_{idx:06d}.unity3d",
+                size=100,
+                content_md5="a" * 32,
+                pool_token=f"tok_{idx}",
+            )
+            for idx in range(50_000)
+        ]
+        model = cet.CdnExplorerTree.from_targets(targets, truth_version=10071800)
+        widgets = _make_headless_explorer_widgets(page_size=250)
+        widgets.set_tree(model)
+
+        widgets.tree.reset_call_counts()
+        self.assertTrue(widgets.handle_item_activate("root:asset_bundles"))
+        self.assertEqual(model.get_selection_summary().file_count, 50_000)
+        self.assertLess(widgets.tree.exists_calls + widgets.tree.item_calls, 200)
+
+        widgets.tree.reset_call_counts()
+        widgets.clear_selection()
+        self.assertEqual(model.get_selection_summary().file_count, 0)
+        self.assertLess(widgets.tree.exists_calls + widgets.tree.item_calls, 200)
+
+    def test_start_load_explorer_manifests_busy_token_guard_show_log_false_and_cancel_error(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app._busy = False
+        app._explorer_load_token = 0
+        app._cancel_event = threading.Event()
+        app._explorer_tab_widgets = _make_headless_explorer_widgets()
+        app.settings = RuntimeSettings()
+        app.stage_var = _FakeVar("")
+        app.progress_bar = _FakeWidget()
+        app.progress_pct_var = _FakeVar("")
+        app._append_log = Mock()
+
+        captured: dict[str, object] = {}
+
+        def _fake_run(task_fn, *, on_done=None, on_error=None, show_log=True):
+            captured["task_fn"] = task_fn
+            captured["on_done"] = on_done
+            captured["on_error"] = on_error
+            captured["show_log"] = show_log
+
+        app._run_in_background = _fake_run
+        KyoukaAssetExplorerApp._start_load_explorer_manifests(app, force_refresh=False)
+        self.assertEqual(app._explorer_load_token, 1)
+        self.assertIs(captured["show_log"], False)
+
+        # Calling again while _busy=True MUST NOT poison _explorer_load_token.
+        app._busy = True
+        app._run_in_background = Mock()
+        with patch("src.gui.messagebox.showinfo") as info_box:
+            KyoukaAssetExplorerApp._start_load_explorer_manifests(app, force_refresh=True)
+        self.assertEqual(app._explorer_load_token, 1)
+        app._run_in_background.assert_not_called()
+        info_box.assert_called_once()
+
+        # In-flight token 1 still installs cleanly and formats 100.00%.
+        built = cet.CdnExplorerTree.from_targets([], truth_version=10071800)
+        captured["on_done"]((1, built))
+        self.assertIs(app._explorer_tab_widgets.model, built)
+        self.assertEqual(app.progress_pct_var.get(), "100.00%")
+
+        # DownloadCancelledError is handled cleanly without messagebox.showerror.
+        with patch("src.gui.messagebox.showerror") as err_box:
+            captured["on_error"](DownloadCancelledError("cancelled by user"))
+        err_box.assert_not_called()
+        self.assertIn("cancelled", app.stage_var.get().casefold())
+
+        # Stale error after token advances is dropped silently.
+        app._explorer_load_token = 2
+        with patch("src.gui.messagebox.showerror") as err_box:
+            captured["on_error"](RuntimeError("stale failure"))
+        err_box.assert_not_called()
+
+    def test_busy_lock_prevents_checkbox_re_enabling_and_resyncs_on_unlock(self) -> None:
+        targets = [
+            cet.ExplorerTarget.create(
+                root_key="sound",
+                manifest_name="soundmanifest",
+                raw_path="v/vo_cmn_103601.acb",
+                size=1024,
+                pool_token="sv1",
+            )
+        ]
+        model = cet.CdnExplorerTree.from_targets(targets, truth_version=10071800)
+        busy_flag = {"value": False}
+        widgets = _make_headless_explorer_widgets(is_busy=lambda: busy_flag["value"])
+        widgets.set_tree(model)
+        self.assertEqual(widgets.btn_send_to_download.state, "disabled")
+
+        # Enter busy with 0 selected, toggle checkbox while busy -> buttons stay disabled.
+        busy_flag["value"] = True
+        widgets.set_busy(True)
+        widgets.handle_item_activate("grp:sound:voice")
+        self.assertEqual(widgets.btn_send_to_download.state, "disabled")
+        self.assertEqual(widgets.btn_clear_selection.state, "disabled")
+        self.assertEqual(widgets.btn_toggle_check.state, "disabled")
+        self.assertEqual(widgets.send_selection().action, "empty")
+
+        # Unlock -> live selection (1 file) re-enables buttons accurately.
+        busy_flag["value"] = False
+        widgets.set_busy(False)
+        self.assertEqual(widgets.btn_send_to_download.state, "normal")
+        self.assertEqual(widgets.btn_clear_selection.state, "normal")
+        self.assertEqual(widgets.btn_toggle_check.state, "normal")
+
+        # Reverse: enter busy with 1 selected, uncheck while busy, unlock -> stays disabled!
+        busy_flag["value"] = True
+        widgets.set_busy(True)
+        widgets.handle_item_activate("grp:sound:voice")
+        busy_flag["value"] = False
+        widgets.set_busy(False)
+        self.assertEqual(widgets.btn_send_to_download.state, "disabled")
+        self.assertEqual(widgets.btn_clear_selection.state, "disabled")
+
+    def test_tree_click_double_click_more_bleedthrough_and_keyboard_gestures(self) -> None:
+        targets = [
+            cet.ExplorerTarget.create(
+                root_key="asset_bundles",
+                manifest_name="storydata_assetmanifest",
+                raw_path=f"a/storydata_{idx:05d}.unity3d",
+                size=100,
+                content_md5="a" * 32,
+                pool_token=f"tok_{idx}",
+            )
+            for idx in range(5)
+        ]
+        model = cet.CdnExplorerTree.from_targets(targets, truth_version=10071800)
+        widgets = _make_headless_explorer_widgets(page_size=2)
+        widgets.set_tree(model)
+
+        group_id = "grp:asset_bundles:storydata"
+        # Folder click and double-click never bulk-select files.
+        self.assertIsNone(widgets.handle_tree_click(region="tree", iid=group_id, element="text"))
+        self.assertIsNone(widgets.handle_tree_double_click(region="tree", iid=group_id, element="text"))
+        self.assertEqual(model.get_selection_summary().file_count, 0)
+
+        # Indicator / disclosure clicks never toggle.
+        self.assertIsNone(widgets.handle_tree_click(region="tree", iid=group_id, element="Treeitem.indicator"))
+        self.assertIsNone(widgets.handle_tree_double_click(region="tree", iid=group_id, element="disclosure"))
+        self.assertEqual(model.get_selection_summary().file_count, 0)
+
+        # Return on folder expands/collapses without bulk-selecting.
+        self.assertEqual(widgets.handle_tree_key("Return", group_id), "break")
+        self.assertTrue(widgets.tree.item(group_id, "open"))
+        self.assertEqual(model.get_selection_summary().file_count, 0)
+
+        children = widgets.tree.get_children(group_id)
+        file0, _file1, more_iid = children[0], children[1], children[2]
+
+        # File single-click in #0 checks once; double-click in #0 does NOT undo; triple-click breaks.
+        self.assertIsNone(widgets.handle_tree_click(region="tree", iid=file0, element="text"))
+        self.assertEqual(model.get_check_state(file0), "checked")
+        self.assertEqual(widgets.handle_tree_double_click(region="tree", iid=file0, element="text"), "break")
+        self.assertEqual(model.get_check_state(file0), "checked")
+        self.assertEqual(widgets.handle_tree_triple_click(iid=file0), "break")
+        self.assertEqual(model.get_check_state(file0), "checked")
+
+        # File single-click in cell does not toggle; double-click in cell toggles once.
+        self.assertIsNone(widgets.handle_tree_click(region="cell", iid=file0, element="text"))
+        self.assertEqual(model.get_check_state(file0), "checked")
+        self.assertEqual(widgets.handle_tree_double_click(region="cell", iid=file0, element="text"), "break")
+        self.assertEqual(model.get_check_state(file0), "unchecked")
+
+        # __more__ click loads page 2 and suppresses immediate double-click bleed-through.
+        self.assertEqual(widgets.handle_tree_click(region="tree", iid=more_iid, element="text"), "break")
+        file2 = widgets.tree.get_children(group_id)[2]
+        self.assertEqual(widgets.handle_tree_double_click(region="cell", iid=file2, element="text"), "break")
+        self.assertEqual(model.get_check_state(file2), "unchecked")
+
+        # Space on folder intentionally toggles all descendants.
+        self.assertEqual(widgets.handle_tree_key("space", group_id), "break")
+        self.assertEqual(model.get_selection_summary().file_count, 5)
+
+    def test_single_standard_unmocked_clears_delta_cdb_locks_and_cdb_fallback(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app._busy = False
+        app._active_capability_override = capability_profile_for_kind(PresetCapabilityKind.DELTA)
+        app._set_cdn_path_filter_value = Mock()
+        app.manifest_filter_var = _FakeVar("")
+        app.bundle_filter_var = _FakeVar("")
+        app.file_filter_var = _FakeVar("")
+        app.literal_search_var = _FakeVar(True)
+        app.preset_desc_var = _FakeVar("")
+        app.stage_var = _FakeVar("")
+        app._append_log = Mock()
+        app._show_download_targets_tab = Mock()
+        app._download_right_panel = object()
+        app._sync_download_capability_ui = Mock()
+        app._set_legacy_delta_scope_badge = Mock()
+        app.preset_tree = Mock()
+        app.preset_tree.selection.return_value = ("0",)
+        app.btn_delete_preset = _FakeWidget()
+        app._clear_preset_selection = lambda **kw: KyoukaAssetExplorerApp._clear_preset_selection(app, **kw)
+        app._apply_exact_download_target = (
+            lambda *a, **kw: KyoukaAssetExplorerApp._apply_exact_download_target(app, *a, **kw)
+        )
+
+        std1 = cet.ExplorerTarget.create(
+            root_key="asset_bundles",
+            manifest_name="unit_assetmanifest",
+            raw_path="a/unit_unit_103601.unity3d",
+            size=1024,
+            content_md5="1" * 32,
+            pool_token="p1",
+        )
+        ok = KyoukaAssetExplorerApp._handle_explorer_send_to_download(
+            app, cet.build_explorer_handoff_plan([std1])
+        )
+        self.assertTrue(ok)
+        self.assertIsNone(app._active_capability_override)
+        app._set_legacy_delta_scope_badge.assert_called_with("all")
+        app.preset_tree.selection_remove.assert_called_with("0")
+        app._sync_download_capability_ui.assert_called_once()
+        self.assertEqual(app.manifest_filter_var.get(), "^(?:unit_assetmanifest)$")
+        self.assertEqual(app.bundle_filter_var.get(), r"^(?:unit_unit_103601\.unity3d)$")
+
+        # _activate_cdb_panel_for_explorer falls back to CDB capability override on TclError.
+        app._preset_entries = [{"id": "masterdata_cdb", "preset_kind": "cdb", "target_family": "cdb"}]
+        app.preset_tree.selection_set.side_effect = tk.TclError("bad item")
+        app._sync_download_capability_ui.reset_mock()
+        KyoukaAssetExplorerApp._activate_cdb_panel_for_explorer(app)
+        self.assertIsNotNone(app._active_capability_override)
+        self.assertEqual(app._active_capability_override.kind, PresetCapabilityKind.CDB)
+        app._sync_download_capability_ui.assert_called_once()
+
+    def test_set_tree_version_selection_persistence_and_reset_tree(self) -> None:
+        targets = [
+            cet.ExplorerTarget.create(
+                root_key="sound",
+                manifest_name="soundmanifest",
+                raw_path="v/vo_cmn_103601.acb",
+                size=1024,
+                pool_token="sv1",
+            )
+        ]
+        widgets = _make_headless_explorer_widgets()
+        model_v1 = cet.CdnExplorerTree.from_targets(targets, truth_version=10071800)
+        widgets.set_tree(model_v1)
+        widgets.handle_item_activate("grp:sound:voice")
+        self.assertEqual(model_v1.get_selection_summary().file_count, 1)
+
+        # Same TruthVersion refresh preserves unchanged checked leaves.
+        model_v1_refresh = cet.CdnExplorerTree.from_targets(targets, truth_version=10071800)
+        widgets.set_tree(model_v1_refresh)
+        self.assertEqual(model_v1_refresh.get_selection_summary().file_count, 1)
+
+        # Different TruthVersion clears selection cleanly.
+        model_v2 = cet.CdnExplorerTree.from_targets(targets, truth_version=10071900)
+        widgets.set_tree(model_v2)
+        self.assertEqual(model_v2.get_selection_summary().file_count, 0)
+
+        # reset_tree clears model, tree, and disables send button.
+        widgets.reset_tree("Settings changed — click Load Manifests")
+        self.assertIsNone(widgets.model)
+        self.assertEqual(widgets.tree.get_children(""), ())
+        self.assertEqual(widgets.btn_send_to_download.state, "disabled")
+
+    def test_real_tk_build_explorer_tab_smoke_and_destroy_cleanup(self) -> None:
+        try:
+            root = tk.Tk()
+        except tk.TclError as exc:
+            self.skipTest(f"Tk display unavailable: {exc}")
+        try:
+            root.withdraw()
+            sent: list[cet.ExplorerHandoffPlan] = []
+            widgets = explorer_tab_module.build_explorer_tab(
+                root,
+                on_load_manifests=lambda _f: None,
+                on_send_selection=sent.append,
+                page_size=2,
+            )
+            targets = [
+                cet.ExplorerTarget.create(
+                    root_key="asset_bundles",
+                    manifest_name="storydata_assetmanifest",
+                    raw_path=f"a/storydata_{idx:05d}.unity3d",
+                    size=100,
+                    content_md5="a" * 32,
+                    pool_token=f"tok_{idx}",
+                )
+                for idx in range(5)
+            ]
+            model = cet.CdnExplorerTree.from_targets(targets, truth_version=10071800)
+            widgets.set_tree(model)
+            group_id = "grp:asset_bundles:storydata"
+            widgets.on_tree_open(group_id)
+            children = widgets.tree.get_children(group_id)
+            self.assertEqual(len(children), 3)
+
+            # Click + double-click file in #0 checks once without undo.
+            file0, more_iid = children[0], children[2]
+            widgets.handle_tree_click(region="tree", iid=file0, element="text")
+            widgets.handle_tree_double_click(region="tree", iid=file0, element="text")
+            self.assertEqual(model.get_check_state(file0), "checked")
+
+            # Load next page via __more__ sentinel.
+            widgets.handle_tree_click(region="tree", iid=more_iid, element="text")
+            self.assertEqual(len(widgets.tree.get_children(group_id)), 5)
+
+            # Space on group toggles folder; pending search timer cancels cleanly on container destroy.
+            widgets.handle_tree_key("space", group_id)
+            self.assertEqual(model.get_selection_summary().file_count, 5)
+            widgets.schedule_filter()
+            self.assertIsNotNone(widgets._search_after_id)
+            widgets.container.destroy()
+            root.update_idletasks()
+            self.assertIsNone(widgets._search_after_id)
+        finally:
+            try:
+                root.destroy()
+            except tk.TclError:
+                pass
 
 
 if __name__ == "__main__":

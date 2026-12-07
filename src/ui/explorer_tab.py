@@ -75,12 +75,38 @@ class ExplorerTabWidgets:
     on_send_selection: Callable[[ExplorerHandoffPlan], None]
     resolve_alias_catalog: Callable[[], Any] | None = None
     page_size: int = DEFAULT_CHILDREN_PAGE_SIZE
+    is_busy: Callable[[], bool] | None = None
+    btn_toggle_check: Any = None
 
     model: CdnExplorerTree | None = field(default=None, init=False)
     filter_result: ExplorerFilterResult | None = field(default=None, init=False)
     _populated_parents: set[str] = field(default_factory=set, init=False)
+    _materialized_iids: set[str] = field(default_factory=set, init=False)
     _search_after_id: Any = field(default=None, init=False)
     _suppress_search_trace: bool = field(default=False, init=False)
+    _busy: bool = field(default=False, init=False)
+    _suppress_next_double_click: bool = field(default=False, init=False)
+
+    def _is_busy(self) -> bool:
+        if self._busy:
+            return True
+        if callable(self.is_busy):
+            try:
+                return bool(self.is_busy())
+            except Exception:
+                return False
+        return False
+
+    def set_busy(self, busy: bool) -> None:
+        """Synchronize Explorer controls with the application's busy state (G-12)."""
+        self._busy = bool(busy)
+        load_state = "disabled" if self._is_busy() else "normal"
+        for btn in (self.btn_load_manifests, self.btn_refresh_manifests):
+            try:
+                btn.configure(state=load_state)
+            except (tk.TclError, AttributeError):
+                pass
+        self.update_selection_bar()
 
     def _active_visible_node_ids(self) -> frozenset[str] | None:
         if self.filter_result is not None and self.filter_result.is_filtered:
@@ -111,6 +137,7 @@ class ExplorerTabWidgets:
 
     def _clear_tree_widget(self) -> None:
         self._populated_parents.clear()
+        self._materialized_iids.clear()
         try:
             existing = self.tree.get_children("")
         except TypeError:
@@ -123,13 +150,23 @@ class ExplorerTabWidgets:
             except (tk.TclError, AttributeError):
                 continue
 
+    def _delete_tree_iid(self, iid: str) -> None:
+        was_tracked = iid in self._materialized_iids
+        self._materialized_iids.discard(iid)
+        if not was_tracked and not self._tree_exists(iid):
+            return
+        try:
+            self.tree.delete(iid)
+        except (tk.TclError, AttributeError):
+            pass
+
     def _insert_node_row(self, parent_iid: str, node_id: str, *, open_node: bool = False) -> None:
         if self.model is None:
             return
         node = self.model.get_node(node_id)
         if node is None:
             return
-        if self._tree_exists(node_id):
+        if node_id in self._materialized_iids:
             return
 
         visible_leaves = self._active_visible_leaf_ids()
@@ -150,6 +187,7 @@ class ExplorerTabWidgets:
             values=(count_size, node.manifest_label),
             open=open_node,
         )
+        self._materialized_iids.add(node_id)
 
     def _tree_exists(self, iid: str) -> bool:
         exists_fn = getattr(self.tree, "exists", None)
@@ -170,7 +208,7 @@ class ExplorerTabWidgets:
         if not children:
             return
         placeholder_iid = f"{PLACEHOLDER_PREFIX}{parent_id}"
-        if not self._tree_exists(placeholder_iid):
+        if placeholder_iid not in self._materialized_iids:
             self.tree.insert(
                 parent_id,
                 "end",
@@ -178,6 +216,7 @@ class ExplorerTabWidgets:
                 text="Loading...",
                 values=("", ""),
             )
+            self._materialized_iids.add(placeholder_iid)
 
     def _render_tree(self) -> None:
         self._clear_tree_widget()
@@ -201,10 +240,15 @@ class ExplorerTabWidgets:
 
     def set_tree(self, model: CdnExplorerTree) -> None:
         """Install a newly built ``CdnExplorerTree`` and render roots + prefix groups."""
-        previous_tv = self.model.truth_version if self.model is not None else None
+        previous = self.model
+        previous_tv = previous.truth_version if previous is not None else None
         self.model = model
-        if previous_tv is not None and model.truth_version != previous_tv:
-            model.clear_selection()
+        if previous is not None and previous_tv is not None:
+            if model.truth_version == previous_tv:
+                if not model.get_checked_leaf_ids():
+                    model.restore_checked_leaf_ids(previous.get_checked_leaf_ids())
+            else:
+                model.clear_selection()
 
         if model.truth_version is not None:
             self.truth_version_var.set(
@@ -218,8 +262,19 @@ class ExplorerTabWidgets:
 
         self.apply_filter()
 
+    def reset_tree(self, notice: str = "TruthVersion changed — click Load Manifests") -> None:
+        """Clear a stale Explorer tree when Settings changes TruthVersion or output dir."""
+        self._cancel_pending_search()
+        self.model = None
+        self.filter_result = None
+        self.truth_version_var.set(str(notice or "TruthVersion: not loaded"))
+        self._set_alias_banner("")
+        self._clear_tree_widget()
+        self.update_selection_bar()
+
     def apply_filter(self, query: str | None = None) -> ExplorerFilterResult | None:
         """Apply the active literal + Stage 1 AliasCatalog + glossary filter."""
+        self._cancel_pending_search()
         if query is not None:
             self._suppress_search_trace = True
             try:
@@ -295,11 +350,7 @@ class ExplorerTabWidgets:
             return 0
 
         placeholder_iid = f"{PLACEHOLDER_PREFIX}{target_id}"
-        if self._tree_exists(placeholder_iid):
-            try:
-                self.tree.delete(placeholder_iid)
-            except (tk.TclError, AttributeError):
-                pass
+        self._delete_tree_iid(placeholder_iid)
 
         self._populated_parents.add(target_id)
         return self.load_more_children(target_id, 0)
@@ -309,11 +360,7 @@ class ExplorerTabWidgets:
         if self.model is None or is_sentinel_iid(parent_id):
             return 0
         sentinel_iid = f"{LOAD_MORE_PREFIX}{parent_id}:{offset}"
-        if self._tree_exists(sentinel_iid):
-            try:
-                self.tree.delete(sentinel_iid)
-            except (tk.TclError, AttributeError):
-                pass
+        self._delete_tree_iid(sentinel_iid)
 
         visible_nodes = self._active_visible_node_ids()
         all_children = self.model.get_children(parent_id, visible_node_ids=visible_nodes)
@@ -323,7 +370,7 @@ class ExplorerTabWidgets:
 
         inserted = 0
         for child_id in batch:
-            if self._tree_exists(child_id):
+            if child_id in self._materialized_iids:
                 continue
             self._insert_node_row(parent_id, child_id, open_node=False)
             child_node = self.model.get_node(child_id)
@@ -343,10 +390,11 @@ class ExplorerTabWidgets:
                 text=f"... Show next {next_chunk:,} item(s) ({remaining:,} remaining)",
                 values=("", "Click or press Enter to load more"),
             )
+            self._materialized_iids.add(next_sentinel)
         return inserted
 
     def handle_item_activate(self, iid: str | None = None) -> bool:
-        """Handle click / Space / Enter activation on a Treeview row safely."""
+        """Handle explicit toggle / pagination activation on a Treeview row safely."""
         if self.model is None:
             return False
         target_iid = iid
@@ -369,33 +417,148 @@ class ExplorerTabWidgets:
             self.load_more_children(parent_id, offset)
             return True
 
+        node = self.model.get_node(target_iid)
+        if node is None:
+            return False
         affected = self.model.toggle_node(
             target_iid,
             visible_leaf_ids=self._active_visible_leaf_ids(),
         )
         if not affected:
             return False
-        self.refresh_rendered_labels(affected)
+        # File toggles touch <= 4 rows; folder toggles refresh only materialized rows in O(materialized).
+        if node.node_kind == "file":
+            self.refresh_rendered_labels(affected)
+        else:
+            self.refresh_rendered_labels(None)
         self.update_selection_bar()
         return True
 
+    def handle_tree_click(
+        self,
+        *,
+        region: str,
+        iid: str,
+        element: str = "",
+    ) -> str | None:
+        """Pure click router: single-click checks files in #0, never bulk-checks folders."""
+        self._suppress_next_double_click = False
+        if not iid:
+            return None
+        elem_lower = str(element or "").casefold()
+        if "indicator" in elem_lower or "disclosure" in elem_lower:
+            return None
+        if iid.startswith(LOAD_MORE_PREFIX):
+            self.handle_item_activate(iid)
+            self._suppress_next_double_click = True
+            return "break"
+        if iid.startswith(PLACEHOLDER_PREFIX):
+            return "break"
+        if region == "tree" and self.model is not None:
+            node = self.model.get_node(iid)
+            if node is not None and node.node_kind == "file":
+                self.handle_item_activate(iid)
+        return None
+
+    def handle_tree_double_click(
+        self,
+        *,
+        region: str,
+        iid: str,
+        element: str = "",
+    ) -> str | None:
+        """Pure double-click router: prevents file double-toggle and lets folders expand cleanly."""
+        if self._suppress_next_double_click:
+            self._suppress_next_double_click = False
+            return "break"
+        if not iid:
+            return None
+        elem_lower = str(element or "").casefold()
+        if "indicator" in elem_lower or "disclosure" in elem_lower:
+            return None
+        if iid.startswith(PLACEHOLDER_PREFIX):
+            return "break"
+        if iid.startswith(LOAD_MORE_PREFIX):
+            self.handle_item_activate(iid)
+            return "break"
+        node = self.model.get_node(iid) if self.model is not None else None
+        if node is not None and node.node_kind == "file":
+            # Click 1 in region=="tree" already toggled this file; do not undo on double-click.
+            if region == "cell":
+                self.handle_item_activate(iid)
+            return "break"
+        return None
+
+    def handle_tree_triple_click(self, *, iid: str) -> str | None:
+        """Prevent accidental triple-clicks on files or sentinels from triple-toggling."""
+        if not iid:
+            return None
+        if is_sentinel_iid(iid):
+            return "break"
+        node = self.model.get_node(iid) if self.model is not None else None
+        if node is not None and node.node_kind == "file":
+            return "break"
+        return None
+
+    def handle_tree_key(self, keysym: str, iid: str | None = None) -> str:
+        """Keyboard router: Space toggles file or folder; Return expands folders & toggles files."""
+        target_iid = iid
+        if target_iid is None:
+            try:
+                target_iid = str(self.tree.focus() or "")
+            except (tk.TclError, AttributeError):
+                return "break"
+        key = str(keysym or "").casefold()
+        if key == "space":
+            self.handle_item_activate(target_iid)
+            return "break"
+        if key in ("return", "kp_enter"):
+            if not target_iid or target_iid.startswith(PLACEHOLDER_PREFIX):
+                return "break"
+            if target_iid.startswith(LOAD_MORE_PREFIX):
+                self.handle_item_activate(target_iid)
+                return "break"
+            node = self.model.get_node(target_iid) if self.model is not None else None
+            if node is None:
+                return "break"
+            if node.node_kind == "file":
+                self.handle_item_activate(target_iid)
+                return "break"
+            try:
+                current_open = bool(self.tree.item(target_iid, "open"))
+            except TypeError:
+                current_open = bool(self.tree.item(target_iid).get("open", False))
+            except (tk.TclError, AttributeError, KeyError):
+                current_open = False
+            new_open = not current_open
+            if new_open:
+                self.on_tree_open(target_iid)
+            try:
+                self.tree.item(target_iid, open=new_open)
+            except (tk.TclError, AttributeError, KeyError):
+                pass
+            return "break"
+        return "break"
+
     def refresh_rendered_labels(self, node_ids: tuple[str, ...] | None = None) -> None:
-        """Refresh checkbox markers and friendly/raw text for materialized non-sentinel rows."""
+        """Refresh checkbox markers and friendly/raw text for materialized rows in O(materialized)."""
         if self.model is None:
             return
         visible_leaves = self._active_visible_leaf_ids()
         show_raw = self._show_raw_path()
 
-        if node_ids is None:
-            candidates = self._iter_materialized_iids()
+        if node_ids is None or len(node_ids) > len(self._materialized_iids):
+            candidates = [
+                iid for iid in self._materialized_iids if not is_sentinel_iid(iid)
+            ]
         else:
-            candidates = list(node_ids)
+            candidates = [
+                iid
+                for iid in node_ids
+                if not is_sentinel_iid(iid) and iid in self._materialized_iids
+            ]
 
         for iid in candidates:
-            if is_sentinel_iid(iid):
-                continue
-            if not self._tree_exists(iid):
-                continue
             label = self.model.format_node_label(
                 iid,
                 show_raw_path=show_raw,
@@ -403,7 +566,8 @@ class ExplorerTabWidgets:
             )
             try:
                 self.tree.item(iid, text=label)
-            except (tk.TclError, AttributeError):
+            except (tk.TclError, AttributeError, KeyError):
+                self._materialized_iids.discard(iid)
                 continue
 
     def _iter_materialized_iids(self) -> list[str]:
@@ -433,14 +597,14 @@ class ExplorerTabWidgets:
             return
         visible_nodes = self._active_visible_node_ids()
         for root_id in self.model.root_ids:
-            if not self._tree_exists(root_id):
+            if root_id not in self._materialized_iids:
                 continue
             try:
                 self.tree.item(root_id, open=True)
             except (tk.TclError, AttributeError):
                 pass
             for group_id in self.model.get_children(root_id, visible_node_ids=visible_nodes):
-                if not self._tree_exists(group_id):
+                if group_id not in self._materialized_iids:
                     continue
                 group_children = self.model.get_children(
                     group_id, visible_node_ids=visible_nodes
@@ -462,7 +626,7 @@ class ExplorerTabWidgets:
         """Collapse all expanded folders back to the three top-level roots."""
         if self.model is None:
             return
-        for iid in self._iter_materialized_iids():
+        for iid in list(self._materialized_iids):
             if is_sentinel_iid(iid):
                 continue
             node = self.model.get_node(iid)
@@ -470,24 +634,31 @@ class ExplorerTabWidgets:
                 continue
             try:
                 self.tree.item(iid, open=False)
-            except (tk.TclError, AttributeError):
+            except (tk.TclError, AttributeError, KeyError):
                 continue
 
     def clear_selection(self) -> None:
         if self.model is None:
             return
-        affected = self.model.clear_selection()
-        self.refresh_rendered_labels(affected)
+        self.model.clear_selection()
+        self.refresh_rendered_labels(None)
         self.update_selection_bar()
 
     def update_selection_bar(self) -> None:
+        busy = self._is_busy()
         if self.model is None:
             self.selection_summary_var.set("Selected: 0 files (0 B)")
-            try:
-                self.btn_send_to_download.configure(state="disabled")
-                self.btn_clear_selection.configure(state="disabled")
-            except (tk.TclError, AttributeError):
-                pass
+            for btn in (
+                self.btn_send_to_download,
+                self.btn_clear_selection,
+                self.btn_toggle_check,
+            ):
+                if btn is None:
+                    continue
+                try:
+                    btn.configure(state="disabled")
+                except (tk.TclError, AttributeError):
+                    pass
             return
 
         summary = self.model.get_selection_summary(
@@ -502,15 +673,18 @@ class ExplorerTabWidgets:
         self.selection_summary_var.set(
             f"Selected: {summary.file_count:,} file(s) ({format_bytes(summary.total_bytes)}){suffix}"
         )
-        btn_state = "normal" if summary.file_count > 0 else "disabled"
+        btn_state = "disabled" if busy or summary.file_count <= 0 else "normal"
+        toggle_state = "disabled" if busy else "normal"
         try:
             self.btn_send_to_download.configure(state=btn_state)
             self.btn_clear_selection.configure(state=btn_state)
+            if self.btn_toggle_check is not None:
+                self.btn_toggle_check.configure(state=toggle_state)
         except (tk.TclError, AttributeError):
             pass
 
     def send_selection(self) -> ExplorerHandoffPlan:
-        if self.model is None:
+        if self._is_busy() or self.model is None:
             return ExplorerHandoffPlan(action="empty")
         targets = self.model.get_selected_targets()
         plan = build_explorer_handoff_plan(targets)
@@ -531,6 +705,7 @@ def build_explorer_tab(
     resolve_alias_catalog: Callable[[], Any] | None = None,
     bind_tooltip: Callable[[tk.Widget, Callable[[Any], str]], None] | None = None,
     page_size: int = DEFAULT_CHILDREN_PAGE_SIZE,
+    is_busy: Callable[[], bool] | None = None,
 ) -> ExplorerTabWidgets:
     """Build the decoupled Explorer tab using grid geometry only."""
     container = ttk.Frame(parent, padding=10)
@@ -643,13 +818,20 @@ def build_explorer_tab(
     )
     selection_summary_label.grid(row=0, column=0, sticky="w")
 
+    btn_toggle_check = ttk.Button(
+        bottom,
+        text="Toggle Check (Space)",
+        state="disabled",
+    )
+    btn_toggle_check.grid(row=0, column=1, sticky="e", padx=(10, 6))
+
     btn_send_to_download = ttk.Button(
         bottom,
         text="Send Selection to Download",
         style="Primary.TButton",
         state="disabled",
     )
-    btn_send_to_download.grid(row=0, column=1, sticky="e", padx=(10, 0))
+    btn_send_to_download.grid(row=0, column=2, sticky="e")
 
     widgets = ExplorerTabWidgets(
         container=container,
@@ -675,6 +857,8 @@ def build_explorer_tab(
         on_send_selection=on_send_selection,
         resolve_alias_catalog=resolve_alias_catalog,
         page_size=page_size,
+        is_busy=is_busy,
+        btn_toggle_check=btn_toggle_check,
     )
 
     # Wire widget callbacks
@@ -683,57 +867,50 @@ def build_explorer_tab(
     btn_collapse_all.configure(command=widgets.collapse_all)
     btn_clear_search.configure(command=widgets.clear_search)
     btn_clear_selection.configure(command=widgets.clear_selection)
+    btn_toggle_check.configure(command=widgets.handle_item_activate)
     btn_send_to_download.configure(command=widgets.send_selection)
     search_var.trace_add("write", lambda *_args: widgets.schedule_filter())
 
     def _on_tree_click(event: Any) -> str | None:
         try:
-            region = tree.identify_region(event.x, event.y)
-            iid = tree.identify_row(event.y)
+            region = str(tree.identify_region(event.x, event.y) or "")
+            iid = str(tree.identify_row(event.y) or "")
             element = str(tree.identify_element(event.x, event.y) or "")
         except (tk.TclError, AttributeError):
             return None
-        if not iid:
-            return None
-        # Clicking the expand indicator should expand/collapse without toggling check state.
-        if "indicator" in element:
-            return None
-        if iid.startswith(LOAD_MORE_PREFIX):
-            widgets.handle_item_activate(iid)
-            return "break"
-        if iid.startswith(PLACEHOLDER_PREFIX):
-            return "break"
-        if region == "tree":
-            widgets.handle_item_activate(iid)
-            return None
-        return None
+        return widgets.handle_tree_click(region=region, iid=iid, element=element)
 
     def _on_tree_double_click(event: Any) -> str | None:
         try:
-            iid = tree.identify_row(event.y)
+            region = str(tree.identify_region(event.x, event.y) or "")
+            iid = str(tree.identify_row(event.y) or "")
+            element = str(tree.identify_element(event.x, event.y) or "")
         except (tk.TclError, AttributeError):
             return None
-        if not iid:
-            return None
-        if is_sentinel_iid(iid):
-            widgets.handle_item_activate(iid)
-            return "break"
-        node = widgets.model.get_node(iid) if widgets.model is not None else None
-        if node is not None and node.node_kind == "file":
-            widgets.handle_item_activate(iid)
-            return "break"
-        return None
+        return widgets.handle_tree_double_click(region=region, iid=iid, element=element)
 
-    def _on_tree_key_toggle(_event: Any) -> str:
-        widgets.handle_item_activate()
-        return "break"
+    def _on_tree_triple_click(event: Any) -> str | None:
+        try:
+            iid = str(tree.identify_row(event.y) or "")
+        except (tk.TclError, AttributeError):
+            return None
+        return widgets.handle_tree_triple_click(iid=iid)
+
+    def _on_tree_key(event: Any) -> str:
+        keysym = str(getattr(event, "keysym", "") or "")
+        return widgets.handle_tree_key(keysym)
+
+    def _on_container_destroy(event: Any) -> None:
+        if getattr(event, "widget", None) is container:
+            widgets.dispose()
 
     tree.bind("<<TreeviewOpen>>", lambda _e: widgets.on_tree_open(), add="+")
     tree.bind("<Button-1>", _on_tree_click, add="+")
     tree.bind("<Double-Button-1>", _on_tree_double_click, add="+")
-    tree.bind("<space>", _on_tree_key_toggle, add="+")
-    tree.bind("<Return>", _on_tree_key_toggle, add="+")
-    container.bind("<Destroy>", lambda _e: widgets.dispose(), add="+")
+    tree.bind("<Triple-Button-1>", _on_tree_triple_click, add="+")
+    tree.bind("<space>", _on_tree_key, add="+")
+    tree.bind("<Return>", _on_tree_key, add="+")
+    container.bind("<Destroy>", _on_container_destroy, add="+")
 
     if callable(bind_tooltip):
         bind_tooltip(
@@ -772,6 +949,13 @@ def build_explorer_tab(
         bind_tooltip(
             btn_clear_selection,
             lambda _e: "Clear every checked file in the Explorer tree.",
+        )
+        bind_tooltip(
+            btn_toggle_check,
+            lambda _e: (
+                "Check or uncheck the currently focused file or entire folder (same as pressing Space). "
+                "Double-clicking a folder expands or collapses it without bulk-selecting files."
+            ),
         )
         bind_tooltip(
             btn_send_to_download,

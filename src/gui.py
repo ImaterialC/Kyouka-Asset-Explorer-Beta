@@ -70,7 +70,7 @@ from .delta_update import (
     resolve_delta_targets,
     resolve_master_translation_records,
 )
-from .downloader import RobustDownloader
+from .downloader import DownloadCancelledError, RobustDownloader
 from .manifests.asset_manifest import AssetManifest
 from .manifests.sound_manifest import SoundManifest
 from .manifests.movie_manifest import MovieManifest
@@ -2228,6 +2228,7 @@ class KyoukaAssetExplorerApp:
             bind_tooltip=lambda widget, text_fn: HoverTooltip(
                 widget, text_fn, delay_ms=90
             ),
+            is_busy=lambda: bool(getattr(self, "_busy", False)),
         )
         self.explorer_tab = widgets.container
         self._explorer_tab_widgets = widgets
@@ -2235,6 +2236,17 @@ class KyoukaAssetExplorerApp:
 
     def _invalidate_explorer_alias_cache(self) -> None:
         self._explorer_alias_catalog_cache = None
+        widgets = getattr(self, "_explorer_tab_widgets", None)
+        if widgets is not None and getattr(widgets, "model", None) is not None:
+            try:
+                active_query = str(widgets.search_var.get() or "").strip()
+            except (tk.TclError, AttributeError):
+                active_query = ""
+            if active_query:
+                try:
+                    widgets.apply_filter()
+                except (tk.TclError, AttributeError):
+                    pass
 
     def _get_explorer_alias_catalog(self) -> AliasCatalog:
         cached = getattr(self, "_explorer_alias_catalog_cache", None)
@@ -2254,6 +2266,14 @@ class KyoukaAssetExplorerApp:
         return catalog
 
     def _start_load_explorer_manifests(self, *, force_refresh: bool = False) -> None:
+        if getattr(self, "_busy", False):
+            messagebox.showinfo(
+                "Task in Progress",
+                "Wait for the current task to finish or click Cancel.",
+                parent=getattr(self, "root", None),
+            )
+            return
+
         load_token = int(getattr(self, "_explorer_load_token", 0)) + 1
         self._explorer_load_token = load_token
 
@@ -2310,7 +2330,7 @@ class KyoukaAssetExplorerApp:
             if hasattr(self, "progress_bar"):
                 self.progress_bar.configure(maximum=100, value=100)
             if hasattr(self, "progress_pct_var"):
-                self.progress_pct_var.set("100%")
+                self.progress_pct_var.set("100.00%")
             self._append_log(
                 "success",
                 f"CDN Explorer indexed {tree.total_file_count:,} file(s) from "
@@ -2318,7 +2338,12 @@ class KyoukaAssetExplorerApp:
             )
 
         def _error(exc: Exception) -> None:
-            if isinstance(exc, InterruptedError):
+            if load_token != getattr(self, "_explorer_load_token", None):
+                return
+            cancel_ev = getattr(self, "_cancel_event", None)
+            if isinstance(exc, (InterruptedError, DownloadCancelledError)) or (
+                cancel_ev is not None and cancel_ev.is_set()
+            ):
                 if hasattr(self, "stage_var"):
                     self.stage_var.set("CDN Explorer manifest load cancelled.")
                 self._append_log("warn", "CDN Explorer manifest load cancelled.")
@@ -2326,9 +2351,13 @@ class KyoukaAssetExplorerApp:
             if hasattr(self, "stage_var"):
                 self.stage_var.set(f"CDN Explorer load failed: {exc}")
             self._append_log("error", f"CDN Explorer load failed: {exc}")
-            messagebox.showerror("Explorer Load Failed", str(exc))
+            messagebox.showerror(
+                "Explorer Load Failed",
+                str(exc),
+                parent=getattr(self, "root", None),
+            )
 
-        self._run_in_background(_task, on_done=_done, on_error=_error)
+        self._run_in_background(_task, on_done=_done, on_error=_error, show_log=False)
 
     def _activate_cdb_panel_for_explorer(self) -> None:
         """Select the isolated Master Data (CDB) preset/panel in the Download tab."""
@@ -2341,14 +2370,16 @@ class KyoukaAssetExplorerApp:
             ),
             None,
         )
+        activated = False
         if cdb_index is not None and hasattr(self, "preset_tree"):
             try:
                 self.preset_tree.selection_set(str(cdb_index))
                 if hasattr(self, "_on_preset_selected"):
                     self._on_preset_selected()
+                activated = True
             except (tk.TclError, AttributeError):
-                pass
-        else:
+                activated = False
+        if not activated:
             self._active_capability_override = capability_profile_for_kind(
                 PresetCapabilityKind.CDB
             )
@@ -2366,6 +2397,7 @@ class KyoukaAssetExplorerApp:
         if plan.action == "empty":
             return False
 
+        dialog_parent = getattr(self, "root", None)
         if plan.action == "cdb_only":
             self._activate_cdb_panel_for_explorer()
             self._append_log("warn", plan.warning_message)
@@ -2373,7 +2405,11 @@ class KyoukaAssetExplorerApp:
                 self.stage_var.set(
                     "Master Data (.cdb/.sig) files are isolated to the Master Data (CDB) panel."
                 )
-            messagebox.showinfo("Master Data (CDB) Isolated", plan.warning_message)
+            messagebox.showinfo(
+                "Master Data (CDB) Isolated",
+                plan.warning_message,
+                parent=dialog_parent,
+            )
             return True
 
         if plan.action == "single_standard":
@@ -2386,7 +2422,11 @@ class KyoukaAssetExplorerApp:
             )
             if plan.warning_message:
                 self._append_log("warn", plan.warning_message)
-                messagebox.showwarning("CDB Targets Isolated", plan.warning_message)
+                messagebox.showwarning(
+                    "CDB Targets Isolated",
+                    plan.warning_message,
+                    parent=dialog_parent,
+                )
             return ok
 
         # Multi-target exact queue handoff (Refinements #4 & #5)
@@ -2397,12 +2437,15 @@ class KyoukaAssetExplorerApp:
                 f"Queue {count:,} exact CDN targets ({_format_bytes(plan.total_standard_bytes)}) "
                 "onto the Download tab?\n\n"
                 "No files will download automatically until you start the Download queue.",
+                parent=dialog_parent,
             )
             if not confirmed:
                 return False
 
         matches = [explorer_target_to_metadata_match(t) for t in plan.standard_targets]
         # Clear any active Delta/CDB preset lock so Download Metadata (N) is visible.
+        if hasattr(self, "_set_legacy_delta_scope_badge"):
+            self._set_legacy_delta_scope_badge("all")
         self._active_capability_override = None
         if hasattr(self, "_clear_preset_selection"):
             self._clear_preset_selection()
@@ -2414,7 +2457,11 @@ class KyoukaAssetExplorerApp:
         self._queue_metadata_targets(matches)
         if plan.warning_message:
             self._append_log("warn", plan.warning_message)
-            messagebox.showwarning("CDB Targets Isolated", plan.warning_message)
+            messagebox.showwarning(
+                "CDB Targets Isolated",
+                plan.warning_message,
+                parent=dialog_parent,
+            )
         return True
 
     # ------------------------------------------------------------------
@@ -6337,6 +6384,8 @@ class KyoukaAssetExplorerApp:
             self._append_log("error", f"Settings were not saved: {exc}")
             return
 
+        previous_version = self.settings.version
+        previous_output_dir = self.settings.resolve_output_dir()
         self.settings = updated
         self._auto_detected_codec_paths = {}
         Config.image_format = updated.image_format
@@ -6344,6 +6393,14 @@ class KyoukaAssetExplorerApp:
 
         # Drop cached objects and SQLite/Unit caches bound to the previous provider/version/output dir.
         Dataminer.reset_database_cache()
+        explorer_widgets = getattr(self, "_explorer_tab_widgets", None)
+        if explorer_widgets is not None and (
+            previous_version != updated.version
+            or previous_output_dir != updated.resolve_output_dir()
+        ):
+            explorer_widgets.reset_tree(
+                "Settings changed (TruthVersion / output folder) — click Load Manifests"
+            )
         self._invalidate_explorer_alias_cache()
         with self._dm_lock:
             self._dm = None
@@ -6373,9 +6430,19 @@ class KyoukaAssetExplorerApp:
             messagebox.showerror("Unable to Reset Settings", str(exc))
             self._append_log("error", f"Settings reset failed: {exc}")
             return
+        previous_version = self.settings.version
+        previous_output_dir = self.settings.resolve_output_dir()
         self.settings = defaults
         Config.image_format = defaults.image_format
         Dataminer.reset_database_cache()
+        explorer_widgets = getattr(self, "_explorer_tab_widgets", None)
+        if explorer_widgets is not None and (
+            previous_version != defaults.version
+            or previous_output_dir != defaults.resolve_output_dir()
+        ):
+            explorer_widgets.reset_tree(
+                "Settings reset (TruthVersion / output folder) — click Load Manifests"
+            )
         self._invalidate_explorer_alias_cache()
         with self._dm_lock:
             self._dm = None
@@ -8231,6 +8298,12 @@ class KyoukaAssetExplorerApp:
                     self._on_preset_selected()
             except (tk.TclError, AttributeError, IndexError, ValueError):
                 pass
+        explorer_widgets = getattr(self, "_explorer_tab_widgets", None)
+        if explorer_widgets is not None:
+            try:
+                explorer_widgets.set_busy(busy)
+            except (tk.TclError, AttributeError):
+                pass
 
     def _run_in_background(
         self,
@@ -9591,6 +9664,8 @@ class KyoukaAssetExplorerApp:
 
         self._last_preview = None
         self._last_preview_key = None
+        if hasattr(self, "_set_legacy_delta_scope_badge"):
+            self._set_legacy_delta_scope_badge("all")
         self._active_capability_override = None
         self._clear_preset_selection()
 
@@ -9651,6 +9726,8 @@ class KyoukaAssetExplorerApp:
             self._applying_preset = False
         self._last_preview = None
         self._last_preview_key = None
+        if hasattr(self, "_set_legacy_delta_scope_badge"):
+            self._set_legacy_delta_scope_badge("all")
         self._active_capability_override = None
         self._clear_preset_selection()
         self.preset_desc_var.set(
