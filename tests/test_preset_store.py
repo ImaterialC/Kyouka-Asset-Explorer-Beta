@@ -245,10 +245,98 @@ class UserPresetStoreTests(unittest.TestCase):
             self.assertFalse(loaded[0]["cdb_overwrite"])
             self.assertEqual(
                 loaded[0]["cdb_export_categories"],
-                ["homescreen", "guildhouse", "skill", "monster"],
+                [
+                    "homescreen",
+                    "guildhouse",
+                    "skill",
+                    "monster",
+                    "item",
+                    "equipment",
+                    "ex_equipment",
+                    "furniture",
+                    "caravan",
+                    "profile_ui",
+                ],
             )
             self.assertEqual(loaded[0]["cdb_export_format"], "csv")
             self.assertEqual(loaded[1]["cdn_path_filter"], "*")
+
+    def test_legacy_4_category_cdb_recipe_loads_cleanly_without_mutation(self) -> None:
+        from src.cdb_anchor_map import EXPORT_CATEGORIES
+        from src.preset_store import _CDB_EXPORT_CATEGORIES
+
+        self.assertEqual(_CDB_EXPORT_CATEGORIES, EXPORT_CATEGORIES)
+
+        legacy_cdb_recipe = [
+            {
+                "id": "legacy-cdb-c2",
+                "name": "Legacy CDB 4 Categories",
+                "preset_kind": "cdb",
+                "cdn_path_filter": "a/",
+                "manifest_filter": CDB_MANIFEST_FILTER,
+                "assetbundle_filter": r"^masterdata_master_.*\.cdb(?:\.sig)?$",
+                "cdb_decode_sqlite": True,
+                "cdb_export_nonstory": True,
+                "cdb_export_categories": ["homescreen", "guildhouse", "skill", "monster"],
+                "cdb_export_format": "csv",
+                "cdb_skip_signature": True,
+            }
+        ]
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "user_presets.json"
+            raw_text = json.dumps(legacy_cdb_recipe, indent=2)
+            path.write_text(raw_text, encoding="utf-8")
+
+            loaded = load_user_presets(path)
+            self.assertEqual(len(loaded), 1)
+            self.assertEqual(
+                loaded[0]["cdb_export_categories"],
+                ["homescreen", "guildhouse", "skill", "monster"],
+            )
+            # Must not mutate user_presets.json on load
+            self.assertEqual(path.read_text(encoding="utf-8"), raw_text)
+
+    def test_10_category_cdb_recipe_round_trip_and_all_normalization(self) -> None:
+        from src.cdb_anchor_map import EXPORT_CATEGORIES
+
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "user_presets.json"
+            saved_subset = save_user_preset(
+                "0003 C3 Subset",
+                {
+                    "preset_kind": "cdb",
+                    "cdn_path_filter": "a/",
+                    "manifest_filter": CDB_MANIFEST_FILTER,
+                    "assetbundle_filter": r"^masterdata_master_.*\.cdb(?:\.sig)?$",
+                    "cdb_export_nonstory": True,
+                    "cdb_export_categories": ["item", "furniture", "caravan", "profile_ui"],
+                    "cdb_export_format": "json",
+                    "cdb_skip_signature": True,
+                },
+                path,
+            )
+            save_user_preset(
+                "0003 All 10",
+                {
+                    "preset_kind": "cdb",
+                    "cdn_path_filter": "a/",
+                    "manifest_filter": CDB_MANIFEST_FILTER,
+                    "assetbundle_filter": r"^masterdata_master_.*\.cdb(?:\.sig)?$",
+                    "cdb_export_nonstory": True,
+                    "cdb_export_categories": "all",
+                    "cdb_export_format": "all",
+                    "cdb_skip_signature": True,
+                },
+                path,
+            )
+            loaded = load_user_presets(path)
+            self.assertEqual(len(loaded), 2)
+            self.assertEqual(loaded[0]["id"], saved_subset["id"])
+            self.assertEqual(
+                loaded[0]["cdb_export_categories"],
+                ["item", "furniture", "caravan", "profile_ui"],
+            )
+            self.assertEqual(loaded[1]["cdb_export_categories"], list(EXPORT_CATEGORIES))
 
     def test_saved_cdb_recipe_round_trip_preserves_all_cdb_fields(self) -> None:
         with tempfile.TemporaryDirectory() as temp:

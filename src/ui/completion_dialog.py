@@ -335,18 +335,27 @@ class DownloadCompleteDialog:
         if cdb_info.get("export_dir"):
             lines.append(f"Export directory: {cdb_info['export_dir']}")
         by_cat = cdb_info.get("by_category") or {}
+        cat_statuses = cdb_info.get("category_statuses") or {}
         if by_cat:
-            cat_parts = [
-                f"{cat}={int(vals.get('exported_entries', 0)):,}"
-                for cat, vals in by_cat.items()
-                if isinstance(vals, Mapping)
-            ]
+            cat_parts = []
+            for cat, vals in by_cat.items():
+                if not isinstance(vals, Mapping):
+                    continue
+                status = cat_statuses.get(cat) or vals.get("status")
+                suffix = f" ({status})" if status and status != "resolved" else ""
+                cat_parts.append(f"{cat}={int(vals.get('exported_entries', 0)):,}{suffix}")
             total_entries = int(cdb_info.get("total_exported_entries", 0) or 0)
             if cat_parts:
                 lines.append(f"Exported entries ({total_entries:,} total): " + ", ".join(cat_parts))
         elif cdb_info.get("export_nonstory"):
             total_entries = int(cdb_info.get("total_exported_entries", 0) or 0)
             lines.append(f"Exported entries: {total_entries:,}")
+        warnings = cdb_info.get("warnings") or []
+        if warnings:
+            warning_text = "; ".join(str(w) for w in warnings[:3])
+            if len(warnings) > 3:
+                warning_text += f" (+{len(warnings) - 3} more)"
+            lines.append("Warnings: " + warning_text)
         if cdb_info.get("message"):
             lines.append(f"Detail: {cdb_info['message']}")
         lines.append("Raw .cdb bytes were preserved untouched.")

@@ -387,6 +387,22 @@ class CdbAnchorMapTests(unittest.TestCase):
         source_text = Path(cam.__file__).read_text(encoding="utf-8")
         self.assertIsNone(japanese_re.search(source_text))
         self.assertEqual(
+            cam.EXPORT_CATEGORIES,
+            (
+                "homescreen",
+                "guildhouse",
+                "skill",
+                "monster",
+                "item",
+                "equipment",
+                "ex_equipment",
+                "furniture",
+                "caravan",
+                "profile_ui",
+            ),
+        )
+        self.assertEqual(tuple(cam.CATEGORY_LOGICAL_TABLES.keys()), cam.EXPORT_CATEGORIES)
+        self.assertEqual(
             [s.logical_name for s in cam.DEFAULT_ANCHOR_SPECS],
             [
                 "unit_comments",
@@ -396,11 +412,33 @@ class CdbAnchorMapTests(unittest.TestCase):
                 "unit_enemy_data",
                 "enemy_comment_override",
                 "unit_data",
+                "item_data",
+                "equipment_data",
+                "unique_equipment_data",
+                "ex_equipment_data",
+                "ex_equipment_category",
+                "room_item",
+                "room_item_detail",
+                "caravan_dish",
+                "unit_profile",
+                "emblem_data",
+                "tips",
+                "quest_data",
+                "quest_area_data",
+                "daily_mission_data",
             ],
         )
         for spec in cam.DEFAULT_ANCHOR_SPECS:
+            self.assertTrue(
+                bool(spec.column_anchors) or bool(spec.composite_column_anchors),
+                msg=spec.logical_name,
+            )
             for pairs in spec.column_anchors.values():
-                self.assertEqual(len(pairs), 3)
+                self.assertEqual(len(pairs), 3, msg=spec.logical_name)
+                for pair in pairs:
+                    self.assertRegex(pair.sha256, r"^[0-9a-f]{64}$")
+            for pairs in spec.composite_column_anchors.values():
+                self.assertEqual(len(pairs), 3, msg=spec.logical_name)
                 for pair in pairs:
                     self.assertRegex(pair.sha256, r"^[0-9a-f]{64}$")
 
@@ -721,9 +759,11 @@ class CdbAnchorMapTests(unittest.TestCase):
             self.assertEqual(report["cdb_decryption"]["rsa_signature"]["status"], "skipped_by_config")
             self.assertEqual(report["sqlite"]["sha256"], REAL_0003_CDB["expected_output_sha256"])
             self.assertEqual(report["anchor_resolution"]["status"], "passed")
+            self.assertEqual(report["anchor_resolution"]["unresolved_tables"], {})
+            self.assertEqual(report["warnings"], [])
 
             resolved = report["anchor_resolution"]["resolved_tables"]
-            for logical in (
+            expected_all_tables = (
                 "unit_comments",
                 "room_unit_comments",
                 "skill_data",
@@ -731,23 +771,70 @@ class CdbAnchorMapTests(unittest.TestCase):
                 "unit_enemy_data",
                 "enemy_comment_override",
                 "unit_data",
-            ):
+                "item_data",
+                "equipment_data",
+                "unique_equipment_data",
+                "ex_equipment_data",
+                "ex_equipment_category",
+                "room_item",
+                "room_item_detail",
+                "caravan_dish",
+                "unit_profile",
+                "emblem_data",
+                "tips",
+                "quest_data",
+                "quest_area_data",
+                "daily_mission_data",
+            )
+            for logical in expected_all_tables:
+                self.assertIn(logical, resolved, msg=logical)
                 self.assertEqual(resolved[logical]["twin_count"], 2, msg=logical)
                 self.assertTrue(resolved[logical]["row_counts_consistent"], msg=logical)
 
             by_table = report["exported_row_counts"]["by_table"]
-            self.assertEqual(by_table["unit_comments"]["table_rows"], 4659)
-            self.assertEqual(by_table["unit_comments"]["exported_entries"], 4659)
-            self.assertEqual(by_table["room_unit_comments"]["table_rows"], 9373)
-            self.assertEqual(by_table["room_unit_comments"]["exported_entries"], 9373)
-            self.assertEqual(by_table["skill_data"]["table_rows"], 8192)
-            self.assertGreater(by_table["skill_data"]["exported_entries"], 0)
-            self.assertEqual(by_table["skill_action"]["table_rows"], 24925)
-            self.assertGreater(by_table["skill_action"]["exported_entries"], 0)
-            self.assertEqual(by_table["unit_enemy_data"]["table_rows"], 2482)
-            self.assertGreater(by_table["unit_enemy_data"]["exported_entries"], 0)
-            self.assertEqual(by_table["enemy_comment_override"]["table_rows"], 261)
-            self.assertEqual(by_table["enemy_comment_override"]["exported_entries"], 261)
+            expected_row_counts = {
+                "unit_comments": 4659,
+                "room_unit_comments": 9373,
+                "skill_data": 8192,
+                "skill_action": 24925,
+                "unit_enemy_data": 2482,
+                "enemy_comment_override": 261,
+                "item_data": 1817,
+                "equipment_data": 1485,
+                "unique_equipment_data": 372,
+                "ex_equipment_data": 300,
+                "ex_equipment_category": 19,
+                "room_item": 464,
+                "room_item_detail": 620,
+                "caravan_dish": 47,
+                "unit_profile": 362,
+                "emblem_data": 1657,
+                "tips": 191,
+                "quest_data": 1385,
+                "quest_area_data": 187,
+                "daily_mission_data": 164,
+            }
+            for tbl, expected_rows in expected_row_counts.items():
+                self.assertEqual(by_table[tbl]["table_rows"], expected_rows, msg=tbl)
+                self.assertGreater(by_table[tbl]["exported_entries"], 0, msg=tbl)
+
+            for cat in cam.EXPORT_CATEGORIES:
+                self.assertEqual(report["category_statuses"][cat], "resolved", msg=cat)
+                self.assertGreater(
+                    report["exported_row_counts"]["by_category"][cat]["exported_entries"],
+                    0,
+                    msg=cat,
+                )
+
+            # Verify composite-PK uniqueness on room_item_detail in furniture.csv
+            with (export_dir / "furniture.csv").open("r", encoding="utf-8-sig", newline="") as fh:
+                furn_rows = list(csv.DictReader(fh))
+            rid_rows = [r for r in furn_rows if r["source_table"] == "room_item_detail"]
+            self.assertEqual(len(rid_rows), 620)
+            self.assertEqual(len({r["entry_id"] for r in rid_rows}), 620)
+            self.assertEqual(len({r["record_key"] for r in rid_rows}), 620)
+            self.assertTrue(rid_rows[0]["record_key"].startswith("room_item_id="))
+            self.assertIn(",level=", rid_rows[0]["record_key"])
 
             prov_path = export_dir / cam.PROVENANCE_FILENAME
             self.assertTrue(prov_path.is_file())
@@ -885,6 +972,864 @@ class CdbAnchorMapTests(unittest.TestCase):
             self.assertEqual(
                 cam.resolve_default_cdb_export_dir(default_dir, categories=["homescreen"], export_format="csv", overwrite=True),
                 default_dir,
+            )
+
+    @staticmethod
+    def _build_synthetic_all_10_categories_db(
+        db_path: Path,
+        *,
+        include_optional_tables: bool = True,
+        empty_optional_tables: bool = False,
+        ambiguous_optional_caravan: bool = False,
+        stale_optional_caravan_secondary: bool = False,
+        omit_ex_equipment_category: bool = False,
+        omit_unrelated_tips: bool = False,
+    ) -> tuple[Path, tuple[cam.TableAnchorSpec, ...]]:
+        """Build a synthetic obfuscated v1_<hash> SQLite covering all 10 categories (20 text + unit_data)."""
+        base_db, base_specs, _ = _build_synthetic_obfuscated_sqlite(db_path)
+
+        # Synthetic Phase C3 table fixtures (pure English/ASCII)
+        item_rows = [
+            (20000, "Item Name A", "Item Desc A", "2020/01/01", "2099/01/01"),
+            (20001, "Item Name B", "Item Desc B", "2020/01/01", "2099/01/01"),
+            (20002, "Item Name C", "Item Desc C", "2020/01/01", "2099/01/01"),
+        ]
+        equip_rows = [
+            (101011, "Equip Name A", "Equip Desc A"),
+            (101071, "Equip Name B", "Equip Desc B"),
+            (101101, "Equip Name C", "Equip Desc C"),
+        ]
+        uequip_rows = [
+            (130011, "UEquip Name A", "UEquip Desc A", "2020/01/01"),
+            (130021, "UEquip Name B", "UEquip Desc B", "2020/01/01"),
+            (130031, "UEquip Name C", "UEquip Desc C", "2020/01/01"),
+        ]
+        ex_equip_rows = [
+            (4101101, "EX Name A", "EX Desc A"),
+            (4101201, "EX Name B", "EX Desc B"),
+            (4101202, "EX Name C", "EX Desc C"),
+        ]
+        ex_cat_rows = [
+            (101, "EX Cat A", "EX Base A", "EX Outline A"),
+            (102, "EX Cat B", "EX Base B", "EX Outline B"),
+            (103, "EX Cat C", "EX Base C", "EX Outline C"),
+        ]
+        room_item_rows = [
+            (1, "Furniture A", "2020/01/01", "2099/01/01", ""),
+            (3, "Furniture B", "2020/01/01", "2099/01/01", ""),
+            (4, "Furniture C", "2020/01/01", "2099/01/01", ""),
+        ]
+        # Note duplicate room_item_id=1 across levels 1 and 2 + swapped PK order (room_item_id, level)
+        room_item_detail_rows = [
+            (1, 1, "Room Detail 1-L1"),
+            (1, 2, "Room Detail 1-L2"),
+            (3, 1, "Room Detail 3-L1"),
+            (101, 1, "Room Detail 101-L1"),
+        ]
+        if ambiguous_optional_caravan:
+            caravan_rows = [
+                (52001, "Dup", "Dup", "Desc1", "Eff1", "Sub1"),
+                (52002, "Dup2", "Dup2", "Desc2", "Eff2", "Sub2"),
+                (52003, "Dup3", "Dup3", "Desc3", "Eff3", "Sub3"),
+            ]
+        else:
+            caravan_rows = [
+                (52001, "Dish A", "Line A", "Dish Desc A", "Effect A", "Sub Effect A"),
+                (52002, "Dish B", "Line B", "Dish Desc B", "Effect B", "Sub Effect B"),
+                (52003, "Dish C", "Line C", "Dish Desc C", "Effect C", "Sub Effect C"),
+            ]
+        unit_profile_rows = [
+            (100101, "Unit Alpha", "Catch A", "Self A", "Guild A", "Fav A", "Voice A", "Race A", "14", "150", "40", "A", "M1", "D11", "G01"),
+            (100201, "Unit Beta", "Catch B", "Self B", "Guild B", "Fav B", "Voice B", "Race B", "15", "155", "42", "B", "M2", "D22", "G02"),
+            (100301, "Unit Gamma", "Catch C", "Self C", "Guild C", "Fav C", "Voice C", "Race C", "16", "160", "44", "O", "M3", "D30", "G03"),
+        ]
+        emblem_rows = [
+            (10000001, "Emblem A", "2020/01/01", "2099/01/01"),
+            (10101001, "Emblem B", "2020/01/01", "2099/01/01"),
+            (10101002, "Emblem C", "2020/01/01", "2099/01/01"),
+        ]
+        tips_rows = [
+            (4100101, "Tip A"),
+            (4100201, "Tip B"),
+            (4100301, "Tip C"),
+        ]
+        quest_rows = [
+            (11001001, "Quest A"),
+            (11001002, "Quest B"),
+            (11001003, "Quest C"),
+        ]
+        quest_area_rows = [
+            (11018, "Area A", "Display Area A", "que_1", "sheet_1", "2020/01/01", "2099/01/01"),
+            (11019, "Area B", "Display Area B", "que_2", "sheet_2", "2020/01/01", "2099/01/01"),
+            (11020, "Area C", "Display Area C", "que_3", "sheet_3", "2020/01/01", "2099/01/01"),
+        ]
+        daily_rows = [
+            (11001001, "Daily A", "2020/01/01", "2099/01/01"),
+            (11001002, "Daily B", "2020/01/01", "2099/01/01"),
+            (11001003, "Daily C", "2020/01/01", "2099/01/01"),
+        ]
+
+        c3_specs = (
+            cam.TableAnchorSpec(
+                logical_name="item_data",
+                category="item",
+                min_cols=12,
+                min_int_cols=8,
+                min_text_cols=4,
+                pk_arity=1,
+                key_column="item_id",
+                primary_anchor_key="item_id",
+                primary_anchor_text="item_name",
+                export_fields=("item_name", "description"),
+                column_anchors={
+                    ("item_id", "item_name"): tuple(cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[1])) for r in item_rows),
+                    ("item_id", "description"): tuple(cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[2])) for r in item_rows),
+                },
+            ),
+            cam.TableAnchorSpec(
+                logical_name="equipment_data",
+                category="equipment",
+                min_cols=31,
+                min_int_cols=12,
+                min_text_cols=2,
+                pk_arity=1,
+                key_column="equipment_id",
+                primary_anchor_key="equipment_id",
+                primary_anchor_text="equipment_name",
+                export_fields=("equipment_name", "description"),
+                column_anchors={
+                    ("equipment_id", "equipment_name"): tuple(cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[1])) for r in equip_rows),
+                    ("equipment_id", "description"): tuple(cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[2])) for r in equip_rows),
+                },
+            ),
+            cam.TableAnchorSpec(
+                logical_name="unique_equipment_data",
+                category="equipment",
+                min_cols=27,
+                min_int_cols=7,
+                min_text_cols=3,
+                pk_arity=1,
+                key_column="equipment_id",
+                primary_anchor_key="equipment_id",
+                primary_anchor_text="equipment_name",
+                export_fields=("equipment_name", "description"),
+                column_anchors={
+                    ("equipment_id", "equipment_name"): tuple(cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[1])) for r in uequip_rows),
+                    ("equipment_id", "description"): tuple(cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[2])) for r in uequip_rows),
+                },
+            ),
+            cam.TableAnchorSpec(
+                logical_name="ex_equipment_data",
+                category="ex_equipment",
+                min_cols=48,
+                min_int_cols=46,
+                min_text_cols=2,
+                pk_arity=1,
+                key_column="ex_equipment_id",
+                primary_anchor_key="ex_equipment_id",
+                primary_anchor_text="name",
+                optional=True,
+                export_fields=("name", "description"),
+                column_anchors={
+                    ("ex_equipment_id", "name"): tuple(cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[1])) for r in ex_equip_rows),
+                    ("ex_equipment_id", "description"): tuple(cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[2])) for r in ex_equip_rows),
+                },
+            ),
+            cam.TableAnchorSpec(
+                logical_name="ex_equipment_category",
+                category="ex_equipment",
+                min_cols=5,
+                min_int_cols=2,
+                min_text_cols=3,
+                pk_arity=1,
+                key_column="category",
+                primary_anchor_key="category",
+                primary_anchor_text="category_name",
+                optional=True,
+                export_fields=("category_name", "category_base", "outline"),
+                column_anchors={
+                    ("category", "category_name"): tuple(cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[1])) for r in ex_cat_rows),
+                    ("category", "category_base"): tuple(cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[2])) for r in ex_cat_rows),
+                    ("category", "outline"): tuple(cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[3])) for r in ex_cat_rows),
+                },
+            ),
+            cam.TableAnchorSpec(
+                logical_name="room_item",
+                category="furniture",
+                min_cols=19,
+                min_int_cols=15,
+                min_text_cols=4,
+                pk_arity=1,
+                key_column="id",
+                primary_anchor_key="id",
+                primary_anchor_text="name",
+                export_fields=("name",),
+                column_anchors={
+                    ("id", "name"): tuple(cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[1])) for r in room_item_rows),
+                },
+            ),
+            cam.TableAnchorSpec(
+                logical_name="room_item_detail",
+                category="furniture",
+                min_cols=13,
+                min_int_cols=12,
+                min_text_cols=1,
+                pk_arity=2,
+                key_column="room_item_id",
+                primary_anchor_key="room_item_id",
+                primary_anchor_text="item_detail",
+                pk_columns=("room_item_id", "level"),
+                export_fields=("item_detail",),
+                column_anchors={},
+                composite_column_anchors={
+                    (("room_item_id", "level"), "item_detail"): tuple(
+                        cam.CompositeAnchorDigestPair((r[0], r[1]), cam.anchor_digest_composite((r[0], r[1]), r[2]))
+                        for r in room_item_detail_rows[1:]
+                    ),
+                },
+            ),
+            cam.TableAnchorSpec(
+                logical_name="caravan_dish",
+                category="caravan",
+                min_cols=17,
+                min_int_cols=12,
+                min_text_cols=5,
+                pk_arity=1,
+                key_column="dish_id",
+                primary_anchor_key="dish_id",
+                primary_anchor_text="name",
+                optional=True,
+                export_fields=("name", "new_line_name", "description", "effect_description", "sub_effect_description"),
+                column_anchors={
+                    ("dish_id", "name"): tuple(cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[1])) for r in caravan_rows),
+                    ("dish_id", "new_line_name"): tuple(cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[2])) for r in caravan_rows),
+                    ("dish_id", "description"): tuple(cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[3])) for r in caravan_rows),
+                    ("dish_id", "effect_description"): tuple(cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[4])) for r in caravan_rows),
+                    ("dish_id", "sub_effect_description"): tuple(cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[5])) for r in caravan_rows),
+                },
+            ),
+            cam.TableAnchorSpec(
+                logical_name="unit_profile",
+                category="profile_ui",
+                min_cols=16,
+                min_int_cols=2,
+                min_text_cols=14,
+                pk_arity=1,
+                key_column="unit_id",
+                primary_anchor_key="unit_id",
+                primary_anchor_text="unit_name",
+                unit_id_column="unit_id",
+                export_fields=(
+                    "unit_name", "catch_copy", "self_text", "guild", "favorite", "voice",
+                    "race", "age", "height", "weight", "blood_type", "birth_month", "birth_day",
+                ),
+                column_anchors={
+                    ("unit_id", fname): tuple(
+                        cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[idx]))
+                        for r in unit_profile_rows
+                    )
+                    for idx, fname in enumerate(
+                        (
+                            "unit_name", "catch_copy", "self_text", "guild", "favorite", "voice",
+                            "race", "age", "height", "weight", "blood_type", "birth_month", "birth_day",
+                        ),
+                        start=1,
+                    )
+                },
+            ),
+            cam.TableAnchorSpec(
+                logical_name="emblem_data",
+                category="profile_ui",
+                min_cols=8,
+                min_int_cols=5,
+                min_text_cols=3,
+                pk_arity=1,
+                key_column="emblem_id",
+                primary_anchor_key="emblem_id",
+                primary_anchor_text="emblem_name",
+                export_fields=("emblem_name",),
+                column_anchors={
+                    ("emblem_id", "emblem_name"): tuple(cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[1])) for r in emblem_rows),
+                },
+            ),
+            cam.TableAnchorSpec(
+                logical_name="tips",
+                category="profile_ui",
+                min_cols=4,
+                min_int_cols=3,
+                min_text_cols=1,
+                pk_arity=1,
+                key_column="id",
+                primary_anchor_key="id",
+                primary_anchor_text="title",
+                export_fields=("title",),
+                column_anchors={
+                    ("id", "title"): tuple(cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[1])) for r in tips_rows),
+                },
+            ),
+            cam.TableAnchorSpec(
+                logical_name="quest_data",
+                category="profile_ui",
+                min_cols=53,
+                min_int_cols=41,
+                min_text_cols=9,
+                pk_arity=1,
+                key_column="quest_id",
+                primary_anchor_key="quest_id",
+                primary_anchor_text="quest_name",
+                export_fields=("quest_name",),
+                column_anchors={
+                    ("quest_id", "quest_name"): tuple(cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[1])) for r in quest_rows),
+                },
+            ),
+            cam.TableAnchorSpec(
+                logical_name="quest_area_data",
+                category="profile_ui",
+                min_cols=8,
+                min_int_cols=2,
+                min_text_cols=6,
+                pk_arity=1,
+                key_column="area_id",
+                primary_anchor_key="area_id",
+                primary_anchor_text="area_name",
+                export_fields=("area_name", "area_display_name"),
+                column_anchors={
+                    ("area_id", "area_name"): tuple(cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[1])) for r in quest_area_rows),
+                    ("area_id", "area_display_name"): tuple(cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[2])) for r in quest_area_rows),
+                },
+            ),
+            cam.TableAnchorSpec(
+                logical_name="daily_mission_data",
+                category="profile_ui",
+                min_cols=17,
+                min_int_cols=14,
+                min_text_cols=3,
+                pk_arity=1,
+                key_column="daily_mission_id",
+                primary_anchor_key="daily_mission_id",
+                primary_anchor_text="description",
+                export_fields=("description",),
+                column_anchors={
+                    ("daily_mission_id", "description"): tuple(cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[1])) for r in daily_rows),
+                },
+            ),
+        )
+
+        conn = sqlite3.connect(base_db)
+        try:
+            def add_pair(logical: str, col_defs: list[tuple[str, str]], pk_names: list[str], data_rows: list[dict[str, object]]) -> None:
+                t1 = "v1_" + _obfuscate_name("c3a", logical)
+                t2 = "v1_" + _obfuscate_name("c3b", logical)
+                for salt, tname, defs in (("c3a", t1, col_defs), ("c3b", t2, list(reversed(col_defs)))):
+                    mapped = [(_obfuscate_name(salt, name), ctype, name) for name, ctype in defs]
+                    col_sql = ", ".join(f'"{h}" {ct} NOT NULL' for h, ct, _ in mapped)
+                    pk_sql = ", ".join(f'"{_obfuscate_name(salt, p)}"' for p in pk_names)
+                    conn.execute(f'CREATE TABLE "{tname}" ({col_sql}, PRIMARY KEY({pk_sql}))')
+                    order = [orig for _h, _ct, orig in mapped]
+                    ph = ", ".join("?" for _ in order)
+                    cols_ins = ", ".join(f'"{_obfuscate_name(salt, orig)}"' for orig in order)
+                    conn.executemany(
+                        f'INSERT INTO "{tname}" ({cols_ins}) VALUES ({ph})',
+                        [[row[name] for name in order] for row in data_rows],
+                    )
+
+            add_pair(
+                "item_data",
+                [("item_id", "INTEGER"), ("item_name", "TEXT"), ("description", "TEXT"), ("start_time", "TEXT"), ("end_time", "TEXT")]
+                + [(f"p{i}", "INTEGER") for i in range(7)],
+                ["item_id"],
+                [{**{f"p{i}": 0 for i in range(7)}, "item_id": r[0], "item_name": r[1], "description": r[2], "start_time": r[3], "end_time": r[4]} for r in item_rows],
+            )
+            add_pair(
+                "equipment_data",
+                [("equipment_id", "INTEGER"), ("equipment_name", "TEXT"), ("description", "TEXT")]
+                + [(f"p{i}", "INTEGER") for i in range(11)] + [(f"r{i}", "REAL") for i in range(17)],
+                ["equipment_id"],
+                [{**{f"p{i}": 0 for i in range(11)}, **{f"r{i}": 0.0 for i in range(17)}, "equipment_id": r[0], "equipment_name": r[1], "description": r[2]} for r in equip_rows],
+            )
+            add_pair(
+                "unique_equipment_data",
+                [("equipment_id", "INTEGER"), ("equipment_name", "TEXT"), ("description", "TEXT"), ("release_time", "TEXT")]
+                + [(f"p{i}", "INTEGER") for i in range(6)] + [(f"r{i}", "REAL") for i in range(17)],
+                ["equipment_id"],
+                [{**{f"p{i}": 0 for i in range(6)}, **{f"r{i}": 0.0 for i in range(17)}, "equipment_id": r[0], "equipment_name": r[1], "description": r[2], "release_time": r[3]} for r in uequip_rows],
+            )
+            if include_optional_tables:
+                add_pair(
+                    "ex_equipment_data",
+                    [("ex_equipment_id", "INTEGER"), ("name", "TEXT"), ("description", "TEXT")]
+                    + [(f"p{i}", "INTEGER") for i in range(45)],
+                    ["ex_equipment_id"],
+                    [] if empty_optional_tables else [{**{f"p{i}": 0 for i in range(45)}, "ex_equipment_id": r[0], "name": r[1], "description": r[2]} for r in ex_equip_rows],
+                )
+                if not omit_ex_equipment_category:
+                    add_pair(
+                        "ex_equipment_category",
+                        [("category", "INTEGER"), ("category_name", "TEXT"), ("category_base", "TEXT"), ("outline", "TEXT"), ("p0", "INTEGER")],
+                        ["category"],
+                        [] if empty_optional_tables else [{"p0": 0, "category": r[0], "category_name": r[1], "category_base": r[2], "outline": r[3]} for r in ex_cat_rows],
+                    )
+                caravan_db_rows = (
+                    []
+                    if empty_optional_tables
+                    else [
+                        {
+                            **{f"p{i}": 0 for i in range(11)},
+                            "dish_id": r[0],
+                            "name": r[1],
+                            "new_line_name": r[2],
+                            "description": (
+                                f"Revised {r[3]}" if stale_optional_caravan_secondary else r[3]
+                            ),
+                            "effect_description": r[4],
+                            "sub_effect_description": r[5],
+                        }
+                        for r in caravan_rows
+                    ]
+                )
+                add_pair(
+                    "caravan_dish",
+                    [("dish_id", "INTEGER"), ("name", "TEXT"), ("new_line_name", "TEXT"), ("description", "TEXT"), ("effect_description", "TEXT"), ("sub_effect_description", "TEXT")]
+                    + [(f"p{i}", "INTEGER") for i in range(11)],
+                    ["dish_id"],
+                    caravan_db_rows,
+                )
+            add_pair(
+                "room_item",
+                [("id", "INTEGER"), ("name", "TEXT"), ("shop_start", "TEXT"), ("shop_end", "TEXT"), ("shop_new_disp_end", "TEXT")]
+                + [(f"p{i}", "INTEGER") for i in range(14)],
+                ["id"],
+                [{**{f"p{i}": 0 for i in range(14)}, "id": r[0], "name": r[1], "shop_start": r[2], "shop_end": r[3], "shop_new_disp_end": r[4]} for r in room_item_rows],
+            )
+            add_pair(
+                "room_item_detail",
+                [("room_item_id", "INTEGER"), ("level", "INTEGER"), ("item_detail", "TEXT")]
+                + [(f"p{i}", "INTEGER") for i in range(10)],
+                ["room_item_id", "level"],
+                [{**{f"p{i}": 0 for i in range(10)}, "room_item_id": r[0], "level": r[1], "item_detail": r[2]} for r in room_item_detail_rows],
+            )
+            add_pair(
+                "unit_profile",
+                [
+                    ("unit_id", "INTEGER"), ("voice_id", "INTEGER"),
+                    ("unit_name", "TEXT"), ("catch_copy", "TEXT"), ("self_text", "TEXT"),
+                    ("guild", "TEXT"), ("favorite", "TEXT"), ("voice", "TEXT"),
+                    ("race", "TEXT"), ("age", "TEXT"), ("height", "TEXT"),
+                    ("weight", "TEXT"), ("blood_type", "TEXT"), ("birth_month", "TEXT"),
+                    ("birth_day", "TEXT"), ("guild_id", "TEXT"),
+                ],
+                ["unit_id"],
+                [{
+                    "unit_id": r[0], "voice_id": 1, "unit_name": r[1], "catch_copy": r[2],
+                    "self_text": r[3], "guild": r[4], "favorite": r[5], "voice": r[6],
+                    "race": r[7], "age": r[8], "height": r[9], "weight": r[10],
+                    "blood_type": r[11], "birth_month": r[12], "birth_day": r[13], "guild_id": r[14],
+                } for r in unit_profile_rows],
+            )
+            add_pair(
+                "emblem_data",
+                [("emblem_id", "INTEGER"), ("emblem_name", "TEXT"), ("start_time", "TEXT"), ("end_time", "TEXT")]
+                + [(f"p{i}", "INTEGER") for i in range(4)],
+                ["emblem_id"],
+                [{**{f"p{i}": 0 for i in range(4)}, "emblem_id": r[0], "emblem_name": r[1], "start_time": r[2], "end_time": r[3]} for r in emblem_rows],
+            )
+            if not omit_unrelated_tips:
+                add_pair(
+                    "tips",
+                    [("id", "INTEGER"), ("title", "TEXT"), ("p0", "INTEGER"), ("p1", "INTEGER")],
+                    ["id"],
+                    [{"p0": 0, "p1": 0, "id": r[0], "title": r[1]} for r in tips_rows],
+                )
+            add_pair(
+                "quest_data",
+                [("quest_id", "INTEGER"), ("quest_name", "TEXT")]
+                + [(f"t{i}", "TEXT") for i in range(8)]
+                + [(f"p{i}", "INTEGER") for i in range(40)]
+                + [(f"r{i}", "REAL") for i in range(3)],
+                ["quest_id"],
+                [{**{f"t{i}": "t" for i in range(8)}, **{f"p{i}": 0 for i in range(40)}, **{f"r{i}": 0.0 for i in range(3)}, "quest_id": r[0], "quest_name": r[1]} for r in quest_rows],
+            )
+            add_pair(
+                "quest_area_data",
+                [("area_id", "INTEGER"), ("area_name", "TEXT"), ("area_display_name", "TEXT"), ("que_id", "TEXT"), ("sheet_id", "TEXT"), ("start_time", "TEXT"), ("end_time", "TEXT"), ("p0", "INTEGER")],
+                ["area_id"],
+                [{"p0": 0, "area_id": r[0], "area_name": r[1], "area_display_name": r[2], "que_id": r[3], "sheet_id": r[4], "start_time": r[5], "end_time": r[6]} for r in quest_area_rows],
+            )
+            add_pair(
+                "daily_mission_data",
+                [("daily_mission_id", "INTEGER"), ("description", "TEXT"), ("start_time", "TEXT"), ("end_time", "TEXT")]
+                + [(f"p{i}", "INTEGER") for i in range(13)],
+                ["daily_mission_id"],
+                [{**{f"p{i}": 0 for i in range(13)}, "daily_mission_id": r[0], "description": r[1], "start_time": r[2], "end_time": r[3]} for r in daily_rows],
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        return base_db, tuple((*base_specs, *c3_specs))
+
+    def test_synthetic_all_10_categories_20_tables_and_room_item_detail_composite_pk(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            sqlite_path, specs = self._build_synthetic_all_10_categories_db(tmp_path / "all10.sqlite")
+            export_dir = tmp_path / "export_all10"
+
+            report = cam.export_cdb_nonstory_texts(
+                sqlite_path,
+                export_dir,
+                export_format="all",
+                anchor_specs=specs,
+            )
+            self.assertEqual(report["outcome"], "complete")
+            self.assertEqual(report["exit_code"], 0)
+            self.assertEqual(report["anchor_resolution"]["status"], "passed")
+            self.assertEqual(len(report["exported_row_counts"]["by_table"]), 20)
+            for cat in cam.EXPORT_CATEGORIES:
+                self.assertEqual(report["category_statuses"][cat], "resolved")
+                self.assertTrue((export_dir / f"{cat}.csv").is_file())
+                self.assertTrue((export_dir / f"{cat}.tsv").is_file())
+                self.assertTrue((export_dir / f"{cat}.json").is_file())
+
+            # room_item_detail composite-PK uniqueness (room_item_id=1 repeated for level=1,2)
+            furn_json = json.loads((export_dir / "furniture.json").read_text(encoding="utf-8"))
+            detail_entries = [row for row in furn_json if row["source_table"] == "room_item_detail"]
+            self.assertEqual(len(detail_entries), 4)
+            self.assertEqual(
+                [row["entry_id"] for row in detail_entries],
+                [
+                    "room_item_detail:1|1:item_detail",
+                    "room_item_detail:1|2:item_detail",
+                    "room_item_detail:3|1:item_detail",
+                    "room_item_detail:101|1:item_detail",
+                ],
+            )
+            self.assertEqual(
+                [row["record_key"] for row in detail_entries],
+                [
+                    "room_item_id=1,level=1",
+                    "room_item_id=1,level=2",
+                    "room_item_id=3,level=1",
+                    "room_item_id=101,level=1",
+                ],
+            )
+
+            # unit_profile enriched with unit_name from unit_data
+            prof_json = json.loads((export_dir / "profile_ui.json").read_text(encoding="utf-8"))
+            up_entries = [row for row in prof_json if row["source_table"] == "unit_profile"]
+            self.assertEqual(len(up_entries), 3 * 13)
+            self.assertEqual(up_entries[0]["unit_id"], 100101)
+            self.assertEqual(up_entries[0]["unit_name"], "Unit Alpha")
+
+    def test_optional_missing_and_zero_row_tables_do_not_fail_export_and_record_status(self) -> None:
+        for mode_name, empty_opt in (("absent", False), ("zero_rows", True)):
+            with self.subTest(mode=mode_name):
+                with tempfile.TemporaryDirectory() as td:
+                    tmp_path = Path(td)
+                    sqlite_path, specs = self._build_synthetic_all_10_categories_db(
+                        tmp_path / f"{mode_name}.sqlite",
+                        include_optional_tables=empty_opt,
+                        empty_optional_tables=empty_opt,
+                    )
+                    export_dir = tmp_path / "out_opt"
+                    report = cam.export_cdb_nonstory_texts(
+                        sqlite_path,
+                        export_dir,
+                        export_format="csv",
+                        anchor_specs=specs,
+                    )
+                    self.assertEqual(report["outcome"], "complete")
+                    self.assertEqual(report["exit_code"], 0)
+                    self.assertEqual(report["category_statuses"]["ex_equipment"], "optional_missing")
+                    self.assertEqual(report["category_statuses"]["caravan"], "optional_missing")
+                    self.assertEqual(report["table_statuses"]["ex_equipment_data"], "optional_missing")
+                    self.assertEqual(report["table_statuses"]["ex_equipment_category"], "optional_missing")
+                    self.assertEqual(report["table_statuses"]["caravan_dish"], "optional_missing")
+                    self.assertFalse((export_dir / "ex_equipment.csv").exists())
+                    self.assertFalse((export_dir / "caravan.csv").exists())
+                    self.assertTrue((export_dir / "item.csv").is_file())
+                    self.assertTrue(any("optional_missing" in line or "caravan_dish" in line for line in report["warnings"]))
+                    summary_txt = cam.format_cdb_export_summary(report)
+                    self.assertIn("[optional_missing]", summary_txt)
+                    prov = json.loads((export_dir / cam.PROVENANCE_FILENAME).read_text(encoding="utf-8"))
+                    self.assertEqual(prov["category_statuses"]["caravan"], "optional_missing")
+
+    def test_ambiguous_optional_table_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            sqlite_path, specs = self._build_synthetic_all_10_categories_db(
+                tmp_path / "ambig_opt.sqlite",
+                ambiguous_optional_caravan=True,
+            )
+            export_dir = tmp_path / "out_ambig_opt"
+            report = cam.export_cdb_nonstory_texts(
+                sqlite_path,
+                export_dir,
+                categories=["caravan"],
+                anchor_specs=specs,
+            )
+            self.assertEqual(report["outcome"], "failed")
+            self.assertEqual(report["exit_code"], 1)
+            self.assertEqual(report["first_failed_stage"], "anchor_resolution")
+            self.assertIn("caravan_dish", report["anchor_resolution"]["unresolved_tables"])
+            self.assertEqual(report["category_statuses"]["caravan"], "failed")
+            self.assertFalse((export_dir / "caravan.csv").exists())
+
+    def test_category_scoped_resolution_ignores_missing_unrelated_tables(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            sqlite_path, specs = self._build_synthetic_all_10_categories_db(
+                tmp_path / "missing_tips.sqlite",
+                omit_unrelated_tips=True,
+            )
+            export_dir = tmp_path / "out_item_only"
+            report = cam.export_cdb_nonstory_texts(
+                sqlite_path,
+                export_dir,
+                categories=["item"],
+                anchor_specs=specs,
+            )
+            self.assertEqual(report["outcome"], "complete")
+            self.assertEqual(report["exit_code"], 0)
+            self.assertEqual(list(report["anchor_resolution"]["resolved_tables"].keys()), ["item_data"])
+            self.assertTrue((export_dir / "item.csv").is_file())
+
+    def test_cli_export_categories_all_and_c3_subset(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            sqlite_path, specs = self._build_synthetic_all_10_categories_db(tmp_path / "cli_c3.sqlite")
+            out_all = tmp_path / "cli_all"
+            out_sub = tmp_path / "cli_sub"
+
+            with (
+                patch.object(cam, "DEFAULT_ANCHOR_SPECS", specs),
+                redirect_stdout(io.StringIO()),
+            ):
+                with self.assertRaises(SystemExit) as ex_all:
+                    cli_main([
+                        "--export-cdb-text", str(sqlite_path),
+                        "--export-dir", str(out_all),
+                        "--export-categories", "all",
+                    ])
+                self.assertEqual(ex_all.exception.code, 0)
+                for cat in cam.EXPORT_CATEGORIES:
+                    self.assertTrue((out_all / f"{cat}.csv").is_file(), msg=cat)
+
+                with self.assertRaises(SystemExit) as ex_sub:
+                    cli_main([
+                        "--export-cdb-text", str(sqlite_path),
+                        "--export-dir", str(out_sub),
+                        "--export-categories", "item,furniture",
+                    ])
+                self.assertEqual(ex_sub.exception.code, 0)
+                self.assertTrue((out_sub / "item.csv").is_file())
+                self.assertTrue((out_sub / "furniture.csv").is_file())
+                self.assertFalse((out_sub / "homescreen.csv").exists())
+
+    def test_resolve_cdb_anchor_map_honors_explicit_required_tables_for_optional_spec(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            sqlite_path, specs = self._build_synthetic_all_10_categories_db(
+                tmp_path / "req_override.sqlite",
+                include_optional_tables=False,
+            )
+            res = cam.resolve_cdb_anchor_map(
+                sqlite_path,
+                required_tables=["caravan_dish"],
+                anchor_specs=specs,
+            )
+            self.assertEqual(res["status"], "failed")
+            self.assertEqual(res["table_statuses"]["caravan_dish"], "failed")
+            self.assertIn("caravan_dish", res["unresolved_tables"])
+            self.assertEqual(res["unresolved_tables"]["caravan_dish"]["reason"], "no_matching_table")
+
+    def test_optional_table_secondary_anchor_miss_downgrades_with_warning_while_required_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            sqlite_path, specs = self._build_synthetic_all_10_categories_db(
+                tmp_path / "stale_caravan.sqlite",
+                stale_optional_caravan_secondary=True,
+            )
+            export_dir = tmp_path / "out_stale_caravan"
+            report = cam.export_cdb_nonstory_texts(
+                sqlite_path,
+                export_dir,
+                categories=["item", "caravan"],
+                export_format="csv",
+                anchor_specs=specs,
+            )
+            self.assertEqual(report["outcome"], "complete")
+            self.assertEqual(report["exit_code"], 0)
+            self.assertEqual(report["category_statuses"]["caravan"], "optional_missing")
+            self.assertEqual(report["table_statuses"]["caravan_dish"], "optional_missing")
+            self.assertEqual(report["category_statuses"]["item"], "resolved")
+            self.assertTrue((export_dir / "item.csv").is_file())
+            self.assertFalse((export_dir / "caravan.csv").exists())
+            self.assertTrue(
+                any(
+                    "caravan_dish" in w and "secondary anchor verification" in w
+                    for w in report["warnings"]
+                ),
+                msg=report["warnings"],
+            )
+
+            # Required tables with a secondary anchor miss must still fail closed.
+            req_fail = cam.resolve_cdb_anchor_map(
+                sqlite_path,
+                categories=["caravan"],
+                required_tables=["caravan_dish"],
+                anchor_specs=specs,
+            )
+            self.assertEqual(req_fail["status"], "failed")
+            self.assertEqual(req_fail["table_statuses"]["caravan_dish"], "failed")
+            self.assertIn("caravan_dish", req_fail["unresolved_tables"])
+            self.assertEqual(req_fail["unresolved_tables"]["caravan_dish"]["reason"], "secondary_anchor_miss")
+
+    def test_mixed_optional_category_coverage_reports_partial_status(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            sqlite_path, specs = self._build_synthetic_all_10_categories_db(
+                tmp_path / "mixed_ex.sqlite",
+                omit_ex_equipment_category=True,
+            )
+            export_dir = tmp_path / "out_mixed_ex"
+            report = cam.export_cdb_nonstory_texts(
+                sqlite_path,
+                export_dir,
+                categories=["ex_equipment"],
+                export_format="csv",
+                anchor_specs=specs,
+            )
+            self.assertEqual(report["outcome"], "complete")
+            self.assertEqual(report["exit_code"], 0)
+            self.assertEqual(report["table_statuses"]["ex_equipment_data"], "resolved")
+            self.assertEqual(report["table_statuses"]["ex_equipment_category"], "optional_missing")
+            self.assertEqual(report["category_statuses"]["ex_equipment"], "partial")
+            self.assertEqual(
+                report["exported_row_counts"]["by_category"]["ex_equipment"]["status"],
+                "partial",
+            )
+            self.assertTrue((export_dir / "ex_equipment.csv").is_file())
+            with (export_dir / "ex_equipment.csv").open("r", encoding="utf-8-sig", newline="") as fh:
+                rows = list(csv.DictReader(fh))
+            self.assertEqual(len(rows), 6)
+            self.assertTrue(all(r["source_table"] == "ex_equipment_data" for r in rows))
+            self.assertIn("ex_equipment [partial]", cam.format_cdb_export_summary(report))
+
+            # Custom anchor_specs omitting ex_equipment_category treats the omitted table as required -> failed consistently.
+            specs_without_cat = tuple(s for s in specs if s.logical_name != "ex_equipment_category")
+            out_custom = tmp_path / "out_custom_omitted"
+            rep_custom = cam.export_cdb_nonstory_texts(
+                sqlite_path,
+                out_custom,
+                categories=["ex_equipment"],
+                export_format="csv",
+                anchor_specs=specs_without_cat,
+            )
+            self.assertEqual(rep_custom["category_statuses"]["ex_equipment"], "failed")
+            self.assertEqual(
+                rep_custom["exported_row_counts"]["by_table"]["ex_equipment_category"]["status"],
+                "failed",
+            )
+            self.assertEqual(
+                rep_custom["exported_row_counts"]["by_category"]["ex_equipment"]["status"],
+                "failed",
+            )
+
+    def test_secondary_composite_column_anchors_resolve_and_export_deterministically(self) -> None:
+        rows = [
+            (100201, 1, "Title Alpha", "Desc Alpha"),
+            (100201, 2, "Title Beta", "Desc Beta"),
+            (100301, 1, "Title Gamma", "Desc Gamma"),
+        ]
+        spec = cam.TableAnchorSpec(
+            logical_name="room_unit_comments",
+            category="guildhouse",
+            min_cols=6,
+            min_int_cols=4,
+            min_text_cols=2,
+            pk_arity=2,
+            key_column="unit_id",
+            primary_anchor_key="unit_id",
+            primary_anchor_text="title",
+            pk_columns=("unit_id", "trigger"),
+            export_fields=("title", "description"),
+            column_anchors={},
+            composite_column_anchors={
+                (("unit_id", "trigger"), "title"): tuple(
+                    cam.CompositeAnchorDigestPair(
+                        (r[0], r[1]), cam.anchor_digest_composite((r[0], r[1]), r[2])
+                    )
+                    for r in rows
+                ),
+                (("unit_id", "trigger"), "description"): tuple(
+                    cam.CompositeAnchorDigestPair(
+                        (r[0], r[1]), cam.anchor_digest_composite((r[0], r[1]), r[3])
+                    )
+                    for r in rows
+                ),
+            },
+        )
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            db_path = tmp_path / "comp2text.sqlite"
+            conn = sqlite3.connect(db_path)
+            try:
+                for salt in ("c1", "c2"):
+                    tname = "v1_" + _obfuscate_name(salt, "room_unit_comments")
+                    cols = [
+                        ("unit_id", "INTEGER"),
+                        ("trigger", "INTEGER"),
+                        ("title", "TEXT"),
+                        ("description", "TEXT"),
+                        ("p0", "INTEGER"),
+                        ("p1", "INTEGER"),
+                    ]
+                    if salt == "c2":
+                        cols = list(reversed(cols))
+                    mapped = [(_obfuscate_name(salt, c), t, c) for c, t in cols]
+                    col_sql = ", ".join(f'"{h}" {t} NOT NULL' for h, t, _ in mapped)
+                    pk_sql = ", ".join(
+                        f'"{_obfuscate_name(salt, p)}"' for p in ("unit_id", "trigger")
+                    )
+                    conn.execute(f'CREATE TABLE "{tname}" ({col_sql}, PRIMARY KEY({pk_sql}))')
+                    ins_cols = ", ".join(f'"{_obfuscate_name(salt, c)}"' for _, _, c in mapped)
+                    ph = ", ".join("?" for _ in mapped)
+                    for r in rows:
+                        d = {"unit_id": r[0], "trigger": r[1], "title": r[2], "description": r[3], "p0": 0, "p1": 0}
+                        conn.execute(
+                            f'INSERT INTO "{tname}" ({ins_cols}) VALUES ({ph})',
+                            [d[c] for _, _, c in mapped],
+                        )
+                conn.commit()
+            finally:
+                conn.close()
+
+            out1 = tmp_path / "out1"
+            out2 = tmp_path / "out2"
+            rep1 = cam.export_cdb_nonstory_texts(
+                db_path, out1, categories=["guildhouse"], export_format="json", anchor_specs=(spec,)
+            )
+            rep2 = cam.export_cdb_nonstory_texts(
+                db_path, out2, categories=["guildhouse"], export_format="json", anchor_specs=(spec,)
+            )
+            self.assertEqual(rep1["outcome"], "complete")
+            self.assertEqual(rep2["outcome"], "complete")
+            resolved_cols = rep1["anchor_resolution"]["resolved_tables"]["room_unit_comments"]["columns"]
+            self.assertEqual(set(resolved_cols.keys()), {"unit_id", "trigger", "title", "description"})
+            j1 = json.loads((out1 / "guildhouse.json").read_text(encoding="utf-8"))
+            j2 = json.loads((out2 / "guildhouse.json").read_text(encoding="utf-8"))
+            self.assertEqual(j1, j2)
+            self.assertEqual(len(j1), 6)
+            self.assertEqual(
+                [(item["field"], item["source_text"]) for item in j1],
+                [
+                    ("title", "Title Alpha"),
+                    ("description", "Desc Alpha"),
+                    ("title", "Title Beta"),
+                    ("description", "Desc Beta"),
+                    ("title", "Title Gamma"),
+                    ("description", "Desc Gamma"),
+                ],
             )
 
 

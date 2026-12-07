@@ -791,7 +791,10 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--export-categories",
         metavar="LIST",
-        help="Comma-separated subset of homescreen,guildhouse,skill,monster (default: all 4)",
+        help=(
+            "Comma-separated subset of homescreen,guildhouse,skill,monster,item,equipment,"
+            "ex_equipment,furniture,caravan,profile_ui or 'all' (default: all 10)"
+        ),
     )
     parser.add_argument(
         "--expected-size",
@@ -876,11 +879,13 @@ def _run_noninteractive(args: argparse.Namespace, settings: RuntimeSettings) -> 
         from .coneshell_v3 import _write_json_atomic
 
         raw_categories = getattr(args, "export_categories", None)
-        categories = (
-            [item.strip() for item in raw_categories.split(",") if item.strip()]
-            if raw_categories is not None
-            else None
-        )
+        if raw_categories is not None:
+            parsed_cats = [
+                item.strip().lower() for item in raw_categories.split(",") if item.strip()
+            ]
+            categories = None if "all" in parsed_cats else parsed_cats
+        else:
+            categories = None
         report = export_cdb_nonstory_texts(
             export_cdb_target,
             args.export_dir,
@@ -1188,13 +1193,15 @@ def main(argv: list[str] | None = None) -> None:
     ):
         parser.error("--export-dir, --export-format, and --export-categories require --export-cdb-text")
     if args.export_categories is not None:
+        from .cdb_anchor_map import EXPORT_CATEGORIES
+
         raw_cats = [item.strip().lower() for item in args.export_categories.split(",") if item.strip()]
-        valid_cats = {"homescreen", "guildhouse", "skill", "monster"}
+        valid_cats = set(EXPORT_CATEGORIES) | {"all"}
         invalid_cats = [cat for cat in raw_cats if cat not in valid_cats]
         if not raw_cats or invalid_cats:
             parser.error(
-                "--export-categories must be a non-empty comma-separated subset of: "
-                "homescreen, guildhouse, skill, monster"
+                "--export-categories must be 'all' or a non-empty comma-separated subset of: "
+                + ", ".join(EXPORT_CATEGORIES)
             )
     if args.expected_size is not None and args.expected_size < 0:
         parser.error("--expected-size cannot be negative")
