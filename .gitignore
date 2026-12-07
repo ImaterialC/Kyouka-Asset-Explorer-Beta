@@ -31,6 +31,11 @@ kyouka_config.json
 /master.db.bak
 /master.db.downloading
 /master.db.adopting
+/master_cdb_derived.db
+/master_cdb_derived.db.meta.json
+/master_cdb_derived.db.bak
+/cdb_master_provenance.json
+/cdb_cache/
 /PriconneMasterDatabase_*.db
 /MasterDatabase_*.db
 

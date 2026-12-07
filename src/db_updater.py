@@ -762,6 +762,8 @@ class DatabaseUpdater:
         seen: set[Path] = set()
         for candidate in candidates:
             try:
+                if candidate.is_symlink():
+                    continue
                 resolved = candidate.resolve()
             except OSError:
                 continue
@@ -836,7 +838,9 @@ class DatabaseUpdater:
             if not metadata or metadata.get("provider") != MASTER_DB_SOURCE_OFFICIAL_CDB:
                 return True
             expected_sha256 = str(metadata.get("sha256") or "").strip().casefold()
-            if len(expected_sha256) != 64:
+            if len(expected_sha256) != 64 or any(
+                character not in "0123456789abcdef" for character in expected_sha256
+            ):
                 return True
             digest = hashlib.sha256()
             try:
@@ -846,6 +850,27 @@ class DatabaseUpdater:
             except OSError:
                 return True
             if digest.hexdigest() != expected_sha256:
+                return True
+            from .cdb_master_adapter import MASTER_CDB_PROVENANCE_FILENAME
+
+            prov_path = self.db_path.with_name(MASTER_CDB_PROVENANCE_FILENAME)
+            if not prov_path.is_file():
+                return True
+            try:
+                prov = json.loads(prov_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                return True
+            if not isinstance(prov, dict) or prov.get("provider") != MASTER_DB_SOURCE_OFFICIAL_CDB:
+                return True
+            recorded_filename = str(prov.get("derived_db_filename") or "").strip()
+            if recorded_filename and recorded_filename != self.db_path.name:
+                return True
+            prov_sha = str(prov.get("derived_db_sha256") or "").strip().casefold()
+            if prov_sha != expected_sha256:
+                return True
+            if (self.certificate_path is not None or self.tally_path is not None) and (
+                str(metadata.get("rsa_signature_status") or "").strip() != "verified"
+            ):
                 return True
             local_version = str(metadata.get("version") or "")
             local_md5 = str(metadata.get("content_md5") or metadata.get("etag") or "").casefold()
@@ -1100,63 +1125,133 @@ class DatabaseUpdater:
             raw_cdb_path = cdb_item.path
 
         _raise_if_cancelled(cancel_event)
+        from .cdb_master_adapter import MASTER_CDB_PROVENANCE_FILENAME
+
         skip_signature = self.certificate_path is None and self.tally_path is None
+        prov_path = self.db_path.with_name(MASTER_CDB_PROVENANCE_FILENAME)
         previous_exists = self.db_path.is_file()
-        if previous_exists:
+        previous_prov_exists = prov_path.is_file()
+        rollback_db_backup: Path | None = None
+        rollback_prov_backup: Path | None = None
+        meta_temp: Path | None = None
+
+        try:
+            if previous_exists:
+                rollback_db_backup = _create_unique_staging_path(
+                    self.db_path, suffix=".rollback_src"
+                )
+                shutil.copy2(self.db_path, rollback_db_backup)
+                try:
+                    if self.validate_database_file(
+                        self.db_path, min_tables=MIN_DERIVED_TABLES
+                    ).valid:
+                        shutil.copy2(self.db_path, self.backup_path)
+                except OSError:
+                    pass
+            if previous_prov_exists:
+                rollback_prov_backup = _create_unique_staging_path(
+                    prov_path, suffix=".rollback_src"
+                )
+                shutil.copy2(prov_path, rollback_prov_backup)
+
             try:
-                if self.validate_database_file(self.db_path, min_tables=MIN_DERIVED_TABLES).valid:
-                    shutil.copy2(self.db_path, self.backup_path)
-            except OSError:
-                pass
+                derived = build_derived_master_db(
+                    raw_cdb_path,
+                    self.db_path,
+                    truth_version=remote.version,
+                    certificate_path=self.certificate_path,
+                    tally_path=self.tally_path,
+                    skip_signature=skip_signature,
+                    expected_size=remote.size_bytes or None,
+                    expected_md5=remote.content_md5 or None,
+                    force=force,
+                )
+            except CdbMasterAdapterError as exc:
+                raise DatabaseUpdateError(
+                    f"Failed to derive Master DB from {raw_cdb_path.name}: {exc}"
+                ) from exc
 
-        try:
-            derived = build_derived_master_db(
-                raw_cdb_path,
-                self.db_path,
-                truth_version=remote.version,
-                certificate_path=self.certificate_path,
-                tally_path=self.tally_path,
-                skip_signature=skip_signature,
-                expected_size=remote.size_bytes or None,
-                expected_md5=remote.content_md5 or None,
-                force=force,
-            )
-        except CdbMasterAdapterError as exc:
-            raise DatabaseUpdateError(
-                f"Failed to derive Master DB from {raw_cdb_path.name}: {exc}"
-            ) from exc
+            def _rollback_official_cdb_state() -> None:
+                if previous_exists and rollback_db_backup is not None and rollback_db_backup.is_file():
+                    rb_db = _create_unique_staging_path(self.db_path, suffix=".rollback")
+                    try:
+                        shutil.copy2(rollback_db_backup, rb_db)
+                        os.replace(rb_db, self.db_path)
+                    finally:
+                        rb_db.unlink(missing_ok=True)
+                elif not previous_exists:
+                    self.db_path.unlink(missing_ok=True)
 
-        _raise_if_cancelled(cancel_event)
-        metadata = {
-            "source": self.source_name,
-            "provider": MASTER_DB_SOURCE_OFFICIAL_CDB,
-            "source_url": OFFICIAL_CDB_SOURCE_URL,
-            "download_url": remote.url,
-            "filename": remote.filename or raw_cdb_path.name,
-            "version": remote.version,
-            "content_md5": remote.content_md5,
-            "pool_token": remote.pool_token,
-            "size_bytes": self.db_path.stat().st_size,
-            "etag": remote.etag,
-            "sha256": derived.derived_db_sha256,
-            "source_cdb_sha256": derived.source_cdb_sha256,
-            "decoded_sqlite_sha256": derived.decoded_sqlite_sha256,
-            "rsa_signature_status": derived.rsa_signature_status,
-            "aes_gcm_status": derived.aes_gcm_status,
-            "decryption_outcome": derived.provenance.get("decryption_outcome"),
-            "provenance_path": str(derived.provenance_path),
-            "table_count": derived.table_count,
-            "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        }
-        meta_temp = _create_unique_staging_path(self.meta_path, suffix=".tmp")
-        try:
-            meta_temp.write_text(
-                json.dumps(metadata, indent=2, ensure_ascii=False),
-                encoding="utf-8",
-            )
-            os.replace(meta_temp, self.meta_path)
+                if (
+                    previous_prov_exists
+                    and rollback_prov_backup is not None
+                    and rollback_prov_backup.is_file()
+                ):
+                    rb_prov = _create_unique_staging_path(prov_path, suffix=".rollback")
+                    try:
+                        shutil.copy2(rollback_prov_backup, rb_prov)
+                        os.replace(rb_prov, prov_path)
+                    finally:
+                        rb_prov.unlink(missing_ok=True)
+                elif not previous_prov_exists:
+                    prov_path.unlink(missing_ok=True)
+
+            try:
+                _raise_if_cancelled(cancel_event)
+                metadata = {
+                    "source": self.source_name,
+                    "provider": MASTER_DB_SOURCE_OFFICIAL_CDB,
+                    "source_url": OFFICIAL_CDB_SOURCE_URL,
+                    "download_url": remote.url,
+                    "filename": remote.filename or raw_cdb_path.name,
+                    "version": remote.version,
+                    "content_md5": remote.content_md5,
+                    "pool_token": remote.pool_token,
+                    "size_bytes": self.db_path.stat().st_size,
+                    "etag": remote.etag,
+                    "sha256": derived.derived_db_sha256,
+                    "source_cdb_sha256": derived.source_cdb_sha256,
+                    "decoded_sqlite_sha256": derived.decoded_sqlite_sha256,
+                    "rsa_signature_status": derived.rsa_signature_status,
+                    "aes_gcm_status": derived.aes_gcm_status,
+                    "decryption_outcome": derived.provenance.get("decryption_outcome"),
+                    "provenance_path": str(derived.provenance_path),
+                    "table_count": derived.table_count,
+                    "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                }
+                meta_temp = _create_unique_staging_path(self.meta_path, suffix=".tmp")
+                meta_temp.write_text(
+                    json.dumps(metadata, indent=2, ensure_ascii=False),
+                    encoding="utf-8",
+                )
+                _raise_if_cancelled(cancel_event)
+                os.replace(meta_temp, self.meta_path)
+                meta_temp = None
+            except DatabaseUpdateCancelledError:
+                try:
+                    _rollback_official_cdb_state()
+                except Exception:
+                    pass
+                raise
+            except Exception as metadata_error:
+                try:
+                    _rollback_official_cdb_state()
+                except Exception as rollback_error:
+                    raise DatabaseUpdateError(
+                        "Master DB metadata activation failed and restoring the "
+                        f"previous derived database also failed: {metadata_error}; {rollback_error}"
+                    ) from metadata_error
+                raise DatabaseUpdateError(
+                    "Master DB metadata activation failed; the previous derived database "
+                    f"was restored: {metadata_error}"
+                ) from metadata_error
         finally:
-            meta_temp.unlink(missing_ok=True)
+            if meta_temp is not None:
+                meta_temp.unlink(missing_ok=True)
+            if rollback_db_backup is not None:
+                rollback_db_backup.unlink(missing_ok=True)
+            if rollback_prov_backup is not None:
+                rollback_prov_backup.unlink(missing_ok=True)
 
         prov_note = f"{derived.rsa_signature_status}/{derived.aes_gcm_status}"
         self._log(

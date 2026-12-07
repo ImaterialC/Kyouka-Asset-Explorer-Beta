@@ -22,6 +22,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import sqlite3
 import stat
@@ -45,6 +46,7 @@ from .coneshell_v3 import (
     CdbError,
     ReadLimits,
     _is_reparse_or_symlink,
+    _paths_alias,
     _reject_link_components,
     _sqlite_uri,
     inspect_cdb_v3,
@@ -53,6 +55,20 @@ from .coneshell_v3 import (
 
 MASTER_CDB_PROVENANCE_FILENAME = "cdb_master_provenance.json"
 _BATCH_SIZE = 2000
+_CANONICAL_SQLITE_AFFINITIES = frozenset({"INTEGER", "TEXT", "BLOB", "REAL", "NUMERIC"})
+_DDL_CONSTRAINT_KEYWORDS = frozenset({
+    "PRIMARY",
+    "NOT",
+    "NULL",
+    "UNIQUE",
+    "CHECK",
+    "DEFAULT",
+    "COLLATE",
+    "REFERENCES",
+    "GENERATED",
+    "CONSTRAINT",
+    "AS",
+})
 
 
 class CdbMasterAdapterError(RuntimeError):
@@ -100,6 +116,41 @@ def _quote_ident(name: str) -> str:
     return '"' + str(name).replace('"', '""') + '"'
 
 
+def _normalize_sqlite_type_affinity(declared_type: str | None) -> str:
+    """Map an untrusted SQLite column declaration to a canonical affinity literal.
+
+    Never interpolates raw declaration text into DDL; always returns one of the
+    five hardcoded SQLite affinity keywords (INTEGER, TEXT, BLOB, REAL, NUMERIC).
+    """
+    raw = str(declared_type or "").strip().upper()
+    if not raw:
+        return "TEXT"
+    leading_segment = re.split(r"[^A-Z0-9_\s]+", raw, maxsplit=1)[0].strip()
+    if not leading_segment:
+        return "TEXT"
+    type_tokens: list[str] = []
+    for token in leading_segment.split():
+        if token in _DDL_CONSTRAINT_KEYWORDS:
+            break
+        type_tokens.append(token)
+    if not type_tokens:
+        return "TEXT"
+    head = " ".join(type_tokens)
+    if "INT" in head:
+        return "INTEGER"
+    if "CHAR" in head or "CLOB" in head or "TEXT" in head:
+        return "TEXT"
+    if "BLOB" in head:
+        return "BLOB"
+    if "REAL" in head or "FLOA" in head or "DOUB" in head:
+        return "REAL"
+    return "NUMERIC"
+
+
+def _is_valid_hex_digest(value: str, expected_length: int) -> bool:
+    return len(value) == expected_length and all(c in "0123456789abcdef" for c in value)
+
+
 def _sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as stream:
@@ -108,8 +159,19 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _md5_file(path: Path) -> str:
+    digest = hashlib.md5(usedforsecurity=False)
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def _detect_input_kind(path: Path) -> str:
-    _reject_link_components(path)
+    try:
+        _reject_link_components(path)
+    except CdbError as exc:
+        raise CdbMasterAdapterError(str(exc), stage=exc.stage, code=exc.code) from exc
     if not path.exists():
         raise CdbMasterAdapterError(
             f"Input file does not exist: {path}",
@@ -230,22 +292,39 @@ def _can_reuse_existing(
     prov = _read_existing_provenance(provenance_path)
     if prov is None or prov.get("provider") != "official_cdb":
         return None
+    if str(prov.get("source_kind") or "").strip() != source_kind:
+        return None
+    recorded_filename = str(prov.get("derived_db_filename") or "").strip()
+    if recorded_filename and recorded_filename != target_db.name:
+        return None
+
+    decoded_sha = str(prov.get("decoded_sqlite_sha256") or "").strip().casefold()
+    if not _is_valid_hex_digest(decoded_sha, 64):
+        return None
+
     if source_kind == "cdb_v3":
-        if str(prov.get("source_cdb_sha256") or "") != input_sha256:
+        if str(prov.get("source_cdb_sha256") or "").strip().casefold() != input_sha256:
             return None
-        if not skip_signature and prov.get("rsa_signature_status") != "verified":
+        if str(prov.get("aes_gcm_status") or "").strip() != "authenticated":
+            return None
+        rsa_status = str(prov.get("rsa_signature_status") or "").strip()
+        if skip_signature:
+            if rsa_status not in {"verified", "skipped_by_config"}:
+                return None
+        elif rsa_status != "verified":
             return None
     else:
-        if str(prov.get("decoded_sqlite_sha256") or "") != input_sha256:
+        if decoded_sha != input_sha256:
             return None
 
-    if truth_version is not None and str(truth_version).strip():
+    requested_tv = str(truth_version).strip() if truth_version is not None else ""
+    if requested_tv:
         recorded_tv = str(prov.get("truth_version") or "").strip()
-        if recorded_tv and recorded_tv != str(truth_version).strip():
+        if recorded_tv != requested_tv:
             return None
 
     expected_derived_sha = str(prov.get("derived_db_sha256") or "").strip().casefold()
-    if len(expected_derived_sha) != 64:
+    if not _is_valid_hex_digest(expected_derived_sha, 64):
         return None
     try:
         actual_derived_sha = _sha256_file(target_db)
@@ -304,7 +383,7 @@ def _copy_resolved_tables_to_derived(
             ordered_phys_cols = [col_map[c] for c in ordered_logical_cols]
 
             col_defs = ", ".join(
-                f"{_quote_ident(col)} {col_types.get(col) or 'TEXT'}"
+                f"{_quote_ident(col)} {_normalize_sqlite_type_affinity(col_types.get(col))}"
                 for col in ordered_logical_cols
             )
             pk_def = ", ".join(_quote_ident(pk) for pk in logical_pk_cols)
@@ -374,18 +453,68 @@ def build_derived_master_db(
     Existing healthy ``target_db_path`` and ``provenance_path`` files are never
     modified or overwritten if anchor resolution or SQLite validation fails.
     """
-    source = Path(source_path).expanduser()
-    target_db = Path(target_db_path).expanduser().resolve()
-    _reject_link_components(target_db)
-    prov_path = (
-        Path(provenance_path).expanduser().resolve()
+    raw_source = Path(os.path.abspath(os.fspath(Path(source_path).expanduser())))
+    raw_target_db = Path(os.path.abspath(os.fspath(Path(target_db_path).expanduser())))
+    raw_prov_path = (
+        Path(os.path.abspath(os.fspath(Path(provenance_path).expanduser())))
         if provenance_path is not None
-        else target_db.with_name(MASTER_CDB_PROVENANCE_FILENAME)
+        else raw_target_db.with_name(MASTER_CDB_PROVENANCE_FILENAME)
     )
-    _reject_link_components(prov_path)
+    try:
+        _reject_link_components(raw_source)
+        _reject_link_components(raw_target_db)
+        _reject_link_components(raw_prov_path)
+    except CdbError as exc:
+        raise CdbMasterAdapterError(str(exc), stage=exc.stage, code=exc.code) from exc
+
+    if _paths_alias(raw_source, raw_target_db):
+        raise CdbMasterAdapterError(
+            "Target derived DB path must not alias the read-only source input path.",
+            stage="path_safety",
+            code="path_alias",
+        )
+    if _paths_alias(raw_source, raw_prov_path):
+        raise CdbMasterAdapterError(
+            "Provenance output path must not alias the read-only source input path.",
+            stage="path_safety",
+            code="path_alias",
+        )
+    if _paths_alias(raw_target_db, raw_prov_path):
+        raise CdbMasterAdapterError(
+            "Provenance output path must not alias the target derived DB path.",
+            stage="path_safety",
+            code="path_alias",
+        )
+
+    source = raw_source
+    target_db = raw_target_db.resolve()
+    prov_path = raw_prov_path.resolve()
 
     source_kind = _detect_input_kind(source)
     input_sha256_before = _sha256_file(source)
+
+    if expected_size is not None:
+        if isinstance(expected_size, bool) or int(expected_size) <= 0:
+            raise CdbMasterAdapterError(
+                "expected_size must be a positive integer.",
+                stage="manifest_integrity",
+            )
+        actual_size = source.stat().st_size
+        if actual_size != int(expected_size):
+            raise CdbMasterAdapterError(
+                f"Input size {actual_size:,} bytes does not match expected manifest size {int(expected_size):,} bytes.",
+                stage="manifest_integrity",
+            )
+
+    if expected_md5 is not None:
+        normalized_md5 = str(expected_md5).strip().casefold()
+        if normalized_md5:
+            actual_md5 = _md5_file(source)
+            if actual_md5 != normalized_md5:
+                raise CdbMasterAdapterError(
+                    "Input MD5 does not match expected manifest digest.",
+                    stage="manifest_integrity",
+                )
 
     if expected_sha256 is not None:
         normalized_expected = str(expected_sha256).strip().casefold()
@@ -545,6 +674,7 @@ def build_derived_master_db(
             "schema_version": 1,
             "application_version": __version__,
             "provider": "official_cdb",
+            "derived_db_filename": target_db.name,
             "truth_version": str(truth_version) if truth_version is not None else "",
             "source_kind": source_kind,
             "source_cdb_sha256": source_cdb_sha256,

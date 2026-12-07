@@ -1239,6 +1239,61 @@ def _match_table_candidate(
     return col_map, None, None
 
 
+def _hash_mapped_table_content(
+    connection: sqlite3.Connection,
+    table_name: str,
+    col_map: Mapping[str, str],
+    pk_cols: Sequence[str],
+) -> str:
+    """Compute a deterministic SHA-256 digest over a twin's mapped logical columns."""
+    ordered_logical = tuple(sorted(col_map.keys()))
+    ordered_phys = tuple(col_map[logical] for logical in ordered_logical)
+    phys_to_logical = {phys: logical for logical, phys in col_map.items()}
+    logical_pk_pairs = sorted(
+        (phys_to_logical[pk], pk) for pk in pk_cols if pk in phys_to_logical
+    )
+    if logical_pk_pairs:
+        order_phys = tuple(phys for _logical, phys in logical_pk_pairs)
+    elif pk_cols:
+        order_phys = tuple(pk_cols)
+    else:
+        order_phys = ordered_phys
+
+    select_sql = ", ".join(_quote_ident(col) for col in ordered_phys)
+    order_sql = ", ".join(f"{_quote_ident(col)} ASC" for col in order_phys)
+    query = (
+        f"SELECT {select_sql} FROM {_quote_ident(table_name)} "
+        f"ORDER BY {order_sql}"
+    )
+    digest = hashlib.sha256()
+    digest.update(json.dumps(ordered_logical, separators=(",", ":")).encode("utf-8"))
+    digest.update(b"\n")
+    row_cursor = connection.execute(query)
+    try:
+        while True:
+            batch = row_cursor.fetchmany(2000)
+            if not batch:
+                break
+            for row in batch:
+                encoded_cells: list[Any] = []
+                for value in row:
+                    if isinstance(value, bytes):
+                        encoded_cells.append({"__bytes__": value.hex()})
+                    else:
+                        encoded_cells.append(value)
+                digest.update(
+                    json.dumps(
+                        encoded_cells,
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                    ).encode("utf-8")
+                )
+                digest.update(b"\n")
+    finally:
+        row_cursor.close()
+    return digest.hexdigest()
+
+
 def resolve_cdb_anchor_map(
     sqlite_path: str | Path,
     *,
@@ -1399,10 +1454,44 @@ def resolve_cdb_anchor_map(
                     f"{spec.logical_name}: expected 2 twin copies, matched {len(matched_entries)} "
                     f"({', '.join(twin_tables)})."
                 )
-            if not row_counts_consistent:
-                warnings.append(
-                    f"{spec.logical_name}: twin row counts diverge: {row_counts_by_table}."
-                )
+
+            if len(matched_entries) > 1:
+                if not row_counts_consistent:
+                    unresolved_tables[spec.logical_name] = {
+                        "reason": "divergent_twins",
+                        "message": (
+                            f"{spec.logical_name}: twin row counts diverge ({row_counts_by_table}); "
+                            "refusing to pick an arbitrary twin."
+                        ),
+                        "candidate_count": len(candidates),
+                        "twin_tables": twin_tables,
+                        "row_counts_by_table": row_counts_by_table,
+                        "row_counts_consistent": False,
+                    }
+                    table_statuses[spec.logical_name] = "failed"
+                    continue
+
+                twin_digests = {
+                    entry[0]: _hash_mapped_table_content(
+                        connection, entry[0], entry[2], entry[3]
+                    )
+                    for entry in matched_entries
+                }
+                if len(set(twin_digests.values())) > 1:
+                    unresolved_tables[spec.logical_name] = {
+                        "reason": "divergent_twins",
+                        "message": (
+                            f"{spec.logical_name}: twin content digests diverge across mapped columns "
+                            f"({', '.join(twin_tables)}); refusing to pick an arbitrary twin."
+                        ),
+                        "candidate_count": len(candidates),
+                        "twin_tables": twin_tables,
+                        "row_counts_by_table": row_counts_by_table,
+                        "row_counts_consistent": True,
+                        "content_consistent": False,
+                    }
+                    table_statuses[spec.logical_name] = "failed"
+                    continue
 
             table_statuses[spec.logical_name] = "resolved"
             resolved_tables[spec.logical_name] = {
@@ -1413,6 +1502,7 @@ def resolve_cdb_anchor_map(
                 "row_count": canonical_rows,
                 "row_counts_by_table": row_counts_by_table,
                 "row_counts_consistent": row_counts_consistent,
+                "content_consistent": True,
                 "columns": dict(canonical_cols),
                 "column_types": dict(canonical_col_types),
                 "columns_by_table": columns_by_table,

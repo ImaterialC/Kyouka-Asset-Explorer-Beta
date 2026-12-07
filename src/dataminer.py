@@ -755,7 +755,11 @@ class Dataminer:
 
     @settings.setter
     def settings(self, value: RuntimeSettings) -> None:
+        previous_path = get_master_db_path(self._settings).resolve()
+        next_path = get_master_db_path(value).resolve()
         self._settings = value
+        if previous_path != next_path:
+            Dataminer.reset_database_cache()
 
     @staticmethod
     def reset_database_cache() -> None:
@@ -804,6 +808,14 @@ class Dataminer:
 
     @property
     def mdb(self) -> MDB:
+        expected_db_path = self.get_master_db_path().resolve()
+        cached_path = getattr(Dataminer._mdb, "path", None)
+        if (
+            Dataminer._mdb is not None
+            and isinstance(cached_path, Path)
+            and cached_path.resolve() != expected_db_path
+        ):
+            Dataminer.reset_database_cache()
         if Dataminer._mdb is None:
             source = getattr(
                 self._settings, "master_db_source", MASTER_DB_SOURCE_OFFICIAL_CDB

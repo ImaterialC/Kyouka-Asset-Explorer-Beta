@@ -344,32 +344,58 @@ def _readonly_connection(path: Path) -> sqlite3.Connection:
 
 def _is_invalid_derived_master_db(path: Path) -> bool:
     """Reject corrupt/unvalidated derived CDB caches before Delta snapshotting."""
-    prov_path = path.with_name("cdb_master_provenance.json")
-    is_derived_target = path.name == "master_cdb_derived.db" or prov_path.is_file()
-    if not is_derived_target:
-        return False
+    from .cdb_master_adapter import MASTER_CDB_PROVENANCE_FILENAME
+    from .config import MASTER_CDB_DERIVED_FILENAME, MASTER_DB_SOURCE_OFFICIAL_CDB
+    from .db_updater import DatabaseUpdater, MIN_DERIVED_TABLES
+
+    prov_path = path.with_name(MASTER_CDB_PROVENANCE_FILENAME)
+    is_canonical_derived = path.name == MASTER_CDB_DERIVED_FILENAME
+    prov_data: Mapping[str, Any] | None = None
     if prov_path.is_file():
         try:
-            prov = json.loads(prov_path.read_text(encoding="utf-8"))
+            parsed = json.loads(prov_path.read_text(encoding="utf-8"))
+            if isinstance(parsed, Mapping):
+                prov_data = parsed
         except (OSError, json.JSONDecodeError):
-            return True
-        if not isinstance(prov, Mapping) or prov.get("provider") != "official_cdb":
-            return True
-        expected_sha = str(prov.get("derived_db_sha256") or "").strip().casefold()
-        if len(expected_sha) != 64:
-            return True
-        digest = hashlib.sha256()
-        try:
-            with path.open("rb") as stream:
-                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                    digest.update(chunk)
-        except OSError:
-            return True
-        if digest.hexdigest() != expected_sha:
-            return True
-    from .db_updater import DatabaseUpdater
+            prov_data = None
 
-    return not DatabaseUpdater.validate_database_file(path).valid
+    recorded_filename = (
+        str(prov_data.get("derived_db_filename") or "").strip()
+        if prov_data is not None
+        else ""
+    )
+    prov_claims_path = bool(recorded_filename and recorded_filename == path.name)
+
+    # Never misclassify non-CDB master.db or .bak baselines just because a stale
+    # or corrupted cdb_master_provenance.json sits in the same directory.
+    if not is_canonical_derived and not prov_claims_path:
+        return False
+
+    # Confirmed derived targets fail closed when provenance is missing, corrupt,
+    # mismatched, or fails validation.
+    if prov_data is None:
+        return True
+    if prov_data.get("provider") != MASTER_DB_SOURCE_OFFICIAL_CDB:
+        return True
+    if recorded_filename and recorded_filename != path.name:
+        return True
+
+    expected_sha = str(prov_data.get("derived_db_sha256") or "").strip().casefold()
+    if len(expected_sha) != 64 or any(c not in "0123456789abcdef" for c in expected_sha):
+        return True
+    digest = hashlib.sha256()
+    try:
+        with path.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+    except OSError:
+        return True
+    if digest.hexdigest() != expected_sha:
+        return True
+
+    return not DatabaseUpdater.validate_database_file(
+        path, min_tables=MIN_DERIVED_TABLES
+    ).valid
 
 
 def build_master_record_snapshot(database_path: Path | str) -> dict[str, dict[str, dict[str, Any]]]:

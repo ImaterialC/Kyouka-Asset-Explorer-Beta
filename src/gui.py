@@ -3733,22 +3733,49 @@ class KyoukaAssetExplorerApp:
         return MASTER_DB_PATH
 
     @staticmethod
+    def _read_official_cdb_provenance_fallback(db_path: Path) -> dict[str, Any]:
+        """Read sibling cdb_master_provenance.json lightly without hashing on the UI thread."""
+        prov_path = db_path.with_name("cdb_master_provenance.json")
+        if not prov_path.is_file():
+            return {}
+        try:
+            raw = json.loads(prov_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return {}
+        if not isinstance(raw, dict) or raw.get("provider") != MASTER_DB_SOURCE_OFFICIAL_CDB:
+            return {}
+        recorded_filename = str(raw.get("derived_db_filename") or "").strip()
+        if recorded_filename and recorded_filename != db_path.name:
+            return {}
+        return raw
+
+    @staticmethod
     def _format_master_db_badge_status(
         source: str,
         metadata: Mapping[str, Any],
     ) -> tuple[str, str]:
         """Format honest badge summary and provenance note for the active Master DB."""
         if source == MASTER_DB_SOURCE_OFFICIAL_CDB:
-            rsa_status = str(metadata.get("rsa_signature_status") or "skipped_by_config")
-            aes_status = str(metadata.get("aes_gcm_status") or "authenticated")
+            rsa_status = str(metadata.get("rsa_signature_status") or "").strip() or "unknown"
+            aes_status = str(metadata.get("aes_gcm_status") or "").strip() or "unknown"
             if rsa_status == "verified" and aes_status == "authenticated":
                 return (
                     "OK (0003.cdb, RSA/GCM)",
                     "RSA-2048 signature verified; AES-128-GCM authenticated",
                 )
+            if aes_status == "authenticated":
+                return (
+                    "OK (0003.cdb, partial/GCM)",
+                    f"RSA signature: {rsa_status} (partial); AES-GCM: {aes_status}",
+                )
+            if rsa_status == "not_applicable" and aes_status == "not_applicable":
+                return (
+                    "OK (0003.cdb, local SQLite)",
+                    "Derived from local decoded SQLite (RSA/AES-GCM not applicable)",
+                )
             return (
-                "OK (0003.cdb, partial/GCM)",
-                f"RSA signature: {rsa_status} (partial); AES-GCM: {aes_status}",
+                "Unverified (0003.cdb)",
+                f"RSA signature: {rsa_status}; AES-GCM: {aes_status}",
             )
         if source == MASTER_DB_SOURCE_ROBO_NINON:
             return ("OK (Robo Ninon)", "Source: Robo Ninon mirror")
@@ -3810,7 +3837,20 @@ class KyoukaAssetExplorerApp:
                 self._set_metadata_availability(False)
                 return
 
-            metadata = DatabaseUpdater(active_db).get_local_metadata()
+            metadata = dict(DatabaseUpdater(active_db).get_local_metadata())
+            if active_source == MASTER_DB_SOURCE_OFFICIAL_CDB and (
+                not str(metadata.get("rsa_signature_status") or "").strip()
+                or not str(metadata.get("aes_gcm_status") or "").strip()
+                or not str(metadata.get("version") or "").strip()
+            ):
+                prov_fallback = self._read_official_cdb_provenance_fallback(active_db)
+                if prov_fallback:
+                    if not str(metadata.get("rsa_signature_status") or "").strip():
+                        metadata["rsa_signature_status"] = prov_fallback.get("rsa_signature_status")
+                    if not str(metadata.get("aes_gcm_status") or "").strip():
+                        metadata["aes_gcm_status"] = prov_fallback.get("aes_gcm_status")
+                    if not str(metadata.get("version") or "").strip() and prov_fallback.get("truth_version"):
+                        metadata["version"] = prov_fallback.get("truth_version")
             version = str(metadata.get("version") or "version not recorded")
             size_mb = active_db.stat().st_size / (1024 * 1024)
             local_source = str(metadata.get("source") or "source not recorded")
@@ -6115,8 +6155,13 @@ class KyoukaAssetExplorerApp:
             return
         self.settings = defaults
         Config.image_format = defaults.image_format
+        Dataminer.reset_database_cache()
         with self._dm_lock:
             self._dm = None
+        if hasattr(self, "_metadata_units_cache_signature"):
+            self._metadata_units_cache_signature = None
+            self._metadata_units = []
+            self._metadata_units_by_label = {}
         self._last_preview = None
         self._last_preview_key = None
         self._sync_settings_to_widgets()
