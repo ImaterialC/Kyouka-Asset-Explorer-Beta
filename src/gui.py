@@ -74,12 +74,18 @@ from .downloader import RobustDownloader
 from .manifests.asset_manifest import AssetManifest
 from .manifests.sound_manifest import SoundManifest
 from .manifests.movie_manifest import MovieManifest
+from .cdn_explorer_tree import (
+    CdnExplorerTree,
+    ExplorerHandoffPlan,
+    explorer_target_to_metadata_match,
+)
 from .preset_capabilities import (
     CDB_ASSETBUNDLE_FILTER,
     CDB_CDN_PATH_FILTER,
     CDB_MANIFEST_FILTER,
     CapabilityProfile,
     PresetCapabilityKind,
+    capability_profile_for_kind,
     resolve_preset_capability,
     sanitize_filters_for_capability,
     sanitize_settings_for_capability,
@@ -96,11 +102,13 @@ from .ui import (
     CLOSE_ACTION_PROMPT_BUSY,
     DownloadCompleteDialog,
     DownloadRightPanelWidgets,
+    ExplorerTabWidgets,
     MetadataFooterWidgets,
     TRAY_ACTION_QUIT,
     TRAY_ACTION_RESTORE,
     TrayController,
     build_download_right_panel,
+    build_explorer_tab,
     build_metadata_footer,
     flash_window,
     resolve_close_action,
@@ -149,6 +157,7 @@ from .glossary import (
 _CDB_0003_DOWNLOAD_ERROR_RE = re.compile(
     r"(?<![.\w])masterdata_master_0003\.cdb(?![.\w])"
 )
+EXPLORER_LARGE_BATCH_CONFIRM_THRESHOLD = 500
 
 # Kyouka-inspired palette: lavender, ice blue, deep navy, and soft gold.
 CDN_PATH_CHOICES = (
@@ -681,6 +690,9 @@ class KyoukaAssetExplorerApp:
         self._exact_target_requires_all_content = False
         self._metadata_download_queue: list[MetadataAssetMatch] = []
         self._loaded_manifests: list[Any] = []
+        self._explorer_tab_widgets: ExplorerTabWidgets | None = None
+        self._explorer_load_token: int = 0
+        self._explorer_alias_catalog_cache: AliasCatalog | None = None
         self._local_paths: list[Path] = []
         self._support_dialog: SupportAuthorDialog | None = None
         self._completion_dialog: DownloadCompleteDialog | None = None
@@ -935,6 +947,7 @@ class KyoukaAssetExplorerApp:
             return ""
         descriptions = {
             "Download": "One continuous target-selection workspace. Double-click an ordinary preset to verify/apply its filters only; edit Manifest, AssetBundle, and File filters, set filename exclusions, post-download bundle content, and download options. Use the separate Preview tab, then Start Download.",
+            "Explorer": "Browse all CDN manifests (AssetBundles, Sound, Movie) as a virtual folder tree with alias/glossary filtering, Raw CDN Path toggle, tri-state checkboxes, and exact handoff to Download without blanket CDN downloads.",
             "Manifests": "Browse the CDN manifest index for the active TruthVersion. Load or refresh manifest lists, inspect individual entries, and send exact targets to Download.",
             "Converter": "Convert existing .unity3d, .awb, and .usm files from disk without downloading them from the CDN.",
             "Glossary": "Decode common asset paths, Story IDs, Unit IDs, and project naming conventions. Use this when a filename or identifier is unfamiliar.",
@@ -1143,6 +1156,7 @@ class KyoukaAssetExplorerApp:
     def _reload_aliases(self) -> None:
         """Clear cached AliasCatalog instances, reload user_aliases.json, and refresh status."""
         MetadataCatalog.clear_japanese_text_cache()
+        self._invalidate_explorer_alias_cache()
         catalog = AliasCatalog()
         warnings = catalog.warnings
         if warnings:
@@ -1748,6 +1762,7 @@ class KyoukaAssetExplorerApp:
         self.notebook = ttk.Notebook(workspace, style="Main.TNotebook")
         self.notebook.grid(row=0, column=0, sticky="nsew")
         self._build_tab_download()
+        self._build_tab_explorer()
         self._build_tab_manifests()
         self._build_tab_local_converter()
         self._build_tab_glossary()
@@ -2198,6 +2213,209 @@ class KyoukaAssetExplorerApp:
         self._on_preset_selected()
         self._validate_filters_live()
         self._update_download_action_summary()
+
+    # ------------------------------------------------------------------
+    # Tab 1B: Virtual CDN Folder Tree Explorer (Stage 3, Issue #146)
+    # ------------------------------------------------------------------
+    def _build_tab_explorer(self) -> None:
+        widgets = build_explorer_tab(
+            self.notebook,
+            on_load_manifests=lambda force: self._start_load_explorer_manifests(
+                force_refresh=force
+            ),
+            on_send_selection=self._handle_explorer_send_to_download,
+            resolve_alias_catalog=self._get_explorer_alias_catalog,
+            bind_tooltip=lambda widget, text_fn: HoverTooltip(
+                widget, text_fn, delay_ms=90
+            ),
+        )
+        self.explorer_tab = widgets.container
+        self._explorer_tab_widgets = widgets
+        self.notebook.add(self.explorer_tab, text="Explorer")
+
+    def _invalidate_explorer_alias_cache(self) -> None:
+        self._explorer_alias_catalog_cache = None
+
+    def _get_explorer_alias_catalog(self) -> AliasCatalog:
+        cached = getattr(self, "_explorer_alias_catalog_cache", None)
+        if cached is not None:
+            return cached
+        catalog: AliasCatalog | None = None
+        if hasattr(self, "_active_master_db_path"):
+            try:
+                active_db = self._active_master_db_path()
+                if active_db.is_file():
+                    catalog = AliasCatalog.from_sqlite(active_db)
+            except Exception:
+                catalog = None
+        if catalog is None:
+            catalog = AliasCatalog()
+        self._explorer_alias_catalog_cache = catalog
+        return catalog
+
+    def _start_load_explorer_manifests(self, *, force_refresh: bool = False) -> None:
+        load_token = int(getattr(self, "_explorer_load_token", 0)) + 1
+        self._explorer_load_token = load_token
+
+        def _task(cb: DatamineCallbacks, cancel: threading.Event) -> tuple[int, CdnExplorerTree]:
+            if cancel.is_set():
+                raise InterruptedError("CDN Explorer manifest load cancelled.")
+            dm = self._get_dataminer(cb, cancel)
+            output_dir = self.settings.resolve_output_dir()
+            cb.on_stage("Fetching CDN manifest index for Explorer...")
+            if force_refresh:
+                dm.refresh_manifests()
+            mode = DownloadMode.REDOWNLOAD if force_refresh else DownloadMode.SKIP
+            manifest_downloader = RobustDownloader(
+                self.settings,
+                cancel_event=cancel,
+                on_log=cb.on_log,
+            )
+            try:
+                manifests = dm.get_manifests(
+                    "",
+                    downloader=manifest_downloader,
+                    mode=mode,
+                    base_dir=output_dir,
+                )
+                if cancel.is_set():
+                    raise InterruptedError("CDN Explorer manifest load cancelled.")
+
+                def _on_progress(idx: int, total: int, name: str) -> None:
+                    cb.on_stage(f"Indexing Explorer manifests ({idx}/{total}): {name}...")
+
+                tree = CdnExplorerTree.from_manifests(
+                    manifests,
+                    truth_version=dm.version,
+                    base_dir=output_dir,
+                    cancel_event=cancel,
+                    on_manifest_progress=_on_progress,
+                )
+                return load_token, tree
+            finally:
+                manifest_downloader.close()
+
+        def _done(result: tuple[int, CdnExplorerTree]) -> None:
+            result_token, tree = result
+            if result_token != getattr(self, "_explorer_load_token", None):
+                return
+            widgets = getattr(self, "_explorer_tab_widgets", None)
+            if widgets is not None:
+                widgets.set_tree(tree)
+            if hasattr(self, "stage_var"):
+                self.stage_var.set(
+                    f"Explorer loaded {tree.total_file_count:,} CDN entries across "
+                    f"{tree.manifest_count} manifest(s)."
+                )
+            if hasattr(self, "progress_bar"):
+                self.progress_bar.configure(maximum=100, value=100)
+            if hasattr(self, "progress_pct_var"):
+                self.progress_pct_var.set("100%")
+            self._append_log(
+                "success",
+                f"CDN Explorer indexed {tree.total_file_count:,} file(s) from "
+                f"{tree.manifest_count} manifest(s) (TruthVersion {tree.truth_version}).",
+            )
+
+        def _error(exc: Exception) -> None:
+            if isinstance(exc, InterruptedError):
+                if hasattr(self, "stage_var"):
+                    self.stage_var.set("CDN Explorer manifest load cancelled.")
+                self._append_log("warn", "CDN Explorer manifest load cancelled.")
+                return
+            if hasattr(self, "stage_var"):
+                self.stage_var.set(f"CDN Explorer load failed: {exc}")
+            self._append_log("error", f"CDN Explorer load failed: {exc}")
+            messagebox.showerror("Explorer Load Failed", str(exc))
+
+        self._run_in_background(_task, on_done=_done, on_error=_error)
+
+    def _activate_cdb_panel_for_explorer(self) -> None:
+        """Select the isolated Master Data (CDB) preset/panel in the Download tab."""
+        entries = getattr(self, "_preset_entries", ())
+        cdb_index = next(
+            (
+                idx
+                for idx, entry in enumerate(entries)
+                if resolve_preset_capability(entry).kind == PresetCapabilityKind.CDB
+            ),
+            None,
+        )
+        if cdb_index is not None and hasattr(self, "preset_tree"):
+            try:
+                self.preset_tree.selection_set(str(cdb_index))
+                if hasattr(self, "_on_preset_selected"):
+                    self._on_preset_selected()
+            except (tk.TclError, AttributeError):
+                pass
+        else:
+            self._active_capability_override = capability_profile_for_kind(
+                PresetCapabilityKind.CDB
+            )
+            if hasattr(self, "_sync_download_capability_ui"):
+                self._sync_download_capability_ui()
+        if hasattr(self, "_show_download_targets_tab"):
+            self._show_download_targets_tab()
+        elif hasattr(self, "notebook") and hasattr(self, "download_tab"):
+            self.notebook.select(self.download_tab)
+
+    def _handle_explorer_send_to_download(self, plan: ExplorerHandoffPlan) -> bool:
+        """Route Explorer selection to Download while enforcing G-07 CDB isolation."""
+        if getattr(self, "_busy", False):
+            return False
+        if plan.action == "empty":
+            return False
+
+        if plan.action == "cdb_only":
+            self._activate_cdb_panel_for_explorer()
+            self._append_log("warn", plan.warning_message)
+            if hasattr(self, "stage_var"):
+                self.stage_var.set(
+                    "Master Data (.cdb/.sig) files are isolated to the Master Data (CDB) panel."
+                )
+            messagebox.showinfo("Master Data (CDB) Isolated", plan.warning_message)
+            return True
+
+        if plan.action == "single_standard":
+            target = plan.standard_targets[0]
+            ok = self._apply_exact_download_target(
+                target.manifest_name,
+                target.asset_name,
+                raw_cdn_path=target.raw_path,
+                source="CDN Explorer",
+            )
+            if plan.warning_message:
+                self._append_log("warn", plan.warning_message)
+                messagebox.showwarning("CDB Targets Isolated", plan.warning_message)
+            return ok
+
+        # Multi-target exact queue handoff (Refinements #4 & #5)
+        count = len(plan.standard_targets)
+        if count > EXPLORER_LARGE_BATCH_CONFIRM_THRESHOLD:
+            confirmed = messagebox.askyesno(
+                "Queue Large Explorer Selection",
+                f"Queue {count:,} exact CDN targets ({_format_bytes(plan.total_standard_bytes)}) "
+                "onto the Download tab?\n\n"
+                "No files will download automatically until you start the Download queue.",
+            )
+            if not confirmed:
+                return False
+
+        matches = [explorer_target_to_metadata_match(t) for t in plan.standard_targets]
+        # Clear any active Delta/CDB preset lock so Download Metadata (N) is visible.
+        self._active_capability_override = None
+        if hasattr(self, "_clear_preset_selection"):
+            self._clear_preset_selection()
+        if hasattr(self, "_sync_download_capability_ui"):
+            self._sync_download_capability_ui()
+        if hasattr(self, "_show_download_targets_tab"):
+            self._show_download_targets_tab()
+
+        self._queue_metadata_targets(matches)
+        if plan.warning_message:
+            self._append_log("warn", plan.warning_message)
+            messagebox.showwarning("CDB Targets Isolated", plan.warning_message)
+        return True
 
     # ------------------------------------------------------------------
     # Tab 2: Manifest Browser
@@ -3957,6 +4175,7 @@ class KyoukaAssetExplorerApp:
             )
             self._set_metadata_availability(True)
             Dataminer.reset_database_cache()
+            self._invalidate_explorer_alias_cache()
             with self._dm_lock:
                 self._dm = None
             if hasattr(self, "_metadata_units_cache_signature"):
@@ -6125,6 +6344,7 @@ class KyoukaAssetExplorerApp:
 
         # Drop cached objects and SQLite/Unit caches bound to the previous provider/version/output dir.
         Dataminer.reset_database_cache()
+        self._invalidate_explorer_alias_cache()
         with self._dm_lock:
             self._dm = None
         if hasattr(self, "_metadata_units_cache_signature"):
@@ -6156,6 +6376,7 @@ class KyoukaAssetExplorerApp:
         self.settings = defaults
         Config.image_format = defaults.image_format
         Dataminer.reset_database_cache()
+        self._invalidate_explorer_alias_cache()
         with self._dm_lock:
             self._dm = None
         if hasattr(self, "_metadata_units_cache_signature"):
