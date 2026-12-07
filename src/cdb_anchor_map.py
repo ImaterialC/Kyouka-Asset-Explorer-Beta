@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Read-only structural + cryptographic anchor mapper and non-Story text exporter for 0003.cdb.
 
-Locates and maps the 6 non-Story text tables (plus ``unit_data`` for optional
-unit-name enrichment) inside any obfuscated ``v1_<hash>`` SQLite database
-decoded from Coneshell V3 ``0003.cdb``, without Robo Ninon and resilient to
-future ``v1_<hash>`` salt rotations.
+Locates and maps the 20 verified non-Story text tables (6 Phase C2 + 14 Phase C3,
+plus ``unit_data`` for optional unit-name enrichment) inside any obfuscated
+``v1_<hash>`` SQLite database decoded from Coneshell V3 ``0003.cdb``, without
+Robo Ninon and resilient to future ``v1_<hash>`` salt rotations.
 
 Security and product boundaries:
 - Strictly read-only: decoded SQLite databases are opened exclusively via
@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import itertools
 import json
 import os
 import sqlite3
@@ -28,7 +29,7 @@ import stat
 import tempfile
 from collections.abc import Mapping, Sequence
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -52,7 +53,19 @@ from .coneshell_v3 import (
 )
 from .translation_export import spreadsheet_safe_cell
 
-EXPORT_CATEGORIES: tuple[str, ...] = ("homescreen", "guildhouse", "skill", "monster")
+EXPORT_CATEGORIES: tuple[str, ...] = (
+    "homescreen",
+    "guildhouse",
+    "skill",
+    "monster",
+    "item",
+    "equipment",
+    "ex_equipment",
+    "furniture",
+    "caravan",
+    "profile_ui",
+)
+ALL_CDB_CATEGORIES: tuple[str, ...] = EXPORT_CATEGORIES
 EXPORT_FORMATS: tuple[str, ...] = ("csv", "tsv", "json", "all")
 PROVENANCE_FILENAME = "cdb_text_export_provenance.json"
 
@@ -74,6 +87,19 @@ CATEGORY_LOGICAL_TABLES: dict[str, tuple[str, ...]] = {
     "guildhouse": ("room_unit_comments",),
     "skill": ("skill_data", "skill_action"),
     "monster": ("unit_enemy_data", "enemy_comment_override"),
+    "item": ("item_data",),
+    "equipment": ("equipment_data", "unique_equipment_data"),
+    "ex_equipment": ("ex_equipment_data", "ex_equipment_category"),
+    "furniture": ("room_item", "room_item_detail"),
+    "caravan": ("caravan_dish",),
+    "profile_ui": (
+        "unit_profile",
+        "emblem_data",
+        "tips",
+        "quest_data",
+        "quest_area_data",
+        "daily_mission_data",
+    ),
 }
 
 
@@ -82,6 +108,14 @@ class AnchorDigestPair:
     """One deterministic key -> SHA-256(f"{key}|{text}") anchor fingerprint."""
 
     key_value: int
+    sha256: str
+
+
+@dataclass(frozen=True)
+class CompositeAnchorDigestPair:
+    """One deterministic composite-key -> SHA-256(f"{k1}|{k2}|...|{text}") anchor fingerprint."""
+
+    key_values: tuple[int, ...]
     sha256: str
 
 
@@ -104,11 +138,21 @@ class TableAnchorSpec:
     min_anchor_hits: int = 2
     optional: bool = False
     pk_columns: tuple[str, ...] = ()
+    composite_column_anchors: Mapping[
+        tuple[tuple[str, ...], str], tuple[CompositeAnchorDigestPair, ...]
+    ] = field(default_factory=dict)
 
 
 def anchor_digest(key_value: int, text_value: str) -> str:
     """Compute the canonical SHA-256 anchor digest for a (key, text) pair."""
     payload = f"{int(key_value)}|{text_value}".encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def anchor_digest_composite(key_values: Sequence[int], text_value: str) -> str:
+    """Compute the canonical SHA-256 anchor digest for a composite (k1, k2, ..., text) tuple."""
+    joined_keys = "|".join(str(int(k)) for k in key_values)
+    payload = f"{joined_keys}|{text_value}".encode("utf-8")
     return hashlib.sha256(payload).hexdigest()
 
 
@@ -281,6 +325,429 @@ DEFAULT_ANCHOR_SPECS: tuple[TableAnchorSpec, ...] = (
             ),
         },
     ),
+    # ------------------------------------------------------------------
+    # Phase C3: 14 Probe-1-verified text tables across 6 categories
+    # ------------------------------------------------------------------
+    TableAnchorSpec(
+        logical_name="item_data",
+        category="item",
+        min_cols=12,
+        min_int_cols=8,
+        min_text_cols=4,
+        pk_arity=1,
+        key_column="item_id",
+        primary_anchor_key="item_id",
+        primary_anchor_text="item_name",
+        unit_id_column=None,
+        export_fields=("item_name", "description"),
+        column_anchors={
+            ("item_id", "item_name"): (
+                AnchorDigestPair(20000, "e7641b212569c6e2378738456ea61519cd8347654f376bca407d693b193f2839"),
+                AnchorDigestPair(20001, "4e75018a92f239890201fd5f19cb93d26087f6f60b40b9ef941cd267fa353c71"),
+                AnchorDigestPair(20002, "d4be9ddfd5a09b04929306b45501ee8b4d2e7f10c8477d2af792b6fd56c93205"),
+            ),
+            ("item_id", "description"): (
+                AnchorDigestPair(20000, "64d30a467f1df7fe9254de0630f13de41793ff9cee4fd654c85d400eca061c1d"),
+                AnchorDigestPair(20001, "d1e9f62c710098ea488b895e126be2d82a277c95e088bcc3c1ffd4cc54328195"),
+                AnchorDigestPair(20002, "6f520cfe68becc9160edec62a29d4c391d435a5d3fbc0aa6ceb4e3d6e0c506e6"),
+            ),
+        },
+    ),
+    TableAnchorSpec(
+        logical_name="equipment_data",
+        category="equipment",
+        min_cols=31,
+        min_int_cols=12,
+        min_text_cols=2,
+        pk_arity=1,
+        key_column="equipment_id",
+        primary_anchor_key="equipment_id",
+        primary_anchor_text="equipment_name",
+        unit_id_column=None,
+        export_fields=("equipment_name", "description"),
+        column_anchors={
+            ("equipment_id", "equipment_name"): (
+                AnchorDigestPair(101011, "d71ac02ddd93a52136eb8e0795f59050618b246a6d53321cdd0daa2c8b776de0"),
+                AnchorDigestPair(101071, "4f3345e311b203d3f28e689fdbb9c914a7254e5db78b104d817b1920713c14ac"),
+                AnchorDigestPair(101101, "66545d41b1d5f2ec361134b144438e782929ab60c6960e24c793617da3b8fbf8"),
+            ),
+            ("equipment_id", "description"): (
+                AnchorDigestPair(101011, "07bad8a504d11c5630f928577ce1c324ce290bfc0c6ac1228baf4da24915202a"),
+                AnchorDigestPair(101071, "0e9f8911c81d1c06d10023fd9b76793507763ef7fc79e28f3af3c12dd8c4a433"),
+                AnchorDigestPair(101101, "d8cc38f620c6e0f424254164298c549473defbaa5b06f4f251c5727e570dac0a"),
+            ),
+        },
+    ),
+    TableAnchorSpec(
+        logical_name="unique_equipment_data",
+        category="equipment",
+        min_cols=27,
+        min_int_cols=7,
+        min_text_cols=3,
+        pk_arity=1,
+        key_column="equipment_id",
+        primary_anchor_key="equipment_id",
+        primary_anchor_text="equipment_name",
+        unit_id_column=None,
+        export_fields=("equipment_name", "description"),
+        column_anchors={
+            ("equipment_id", "equipment_name"): (
+                AnchorDigestPair(130011, "b2f486215fe661f2f17cf42ff2cebba7630d6151746351d2f5001f587b106adc"),
+                AnchorDigestPair(130021, "4f6cd24a8e7d6d524cde1cd0616d2dd05da6d591103baa81b6aac801b29fca0f"),
+                AnchorDigestPair(130031, "bbc3fd03bfea4d5f66afac620d110718a490a99299d0388167e9867892513c28"),
+            ),
+            ("equipment_id", "description"): (
+                AnchorDigestPair(130011, "e0fb5d7630776fb1bc0f228abbdef2ea5cda0b7e02e5e3c7e85a5eae3537559d"),
+                AnchorDigestPair(130021, "2edec99ec54486a69779d5215932a2b313913c4c2a642b88d04a8beb0bcb1710"),
+                AnchorDigestPair(130031, "24468001d2bbb63ed0a2c1bf11584dd4341fc6f6ae53d96581b5b79fd0c1ce51"),
+            ),
+        },
+    ),
+    TableAnchorSpec(
+        logical_name="ex_equipment_data",
+        category="ex_equipment",
+        min_cols=48,
+        min_int_cols=46,
+        min_text_cols=2,
+        pk_arity=1,
+        key_column="ex_equipment_id",
+        primary_anchor_key="ex_equipment_id",
+        primary_anchor_text="name",
+        unit_id_column=None,
+        optional=True,
+        export_fields=("name", "description"),
+        column_anchors={
+            ("ex_equipment_id", "name"): (
+                AnchorDigestPair(4101101, "7398c07a655b82f9e4674ac2c55a11f9b9cfee293d9b4ded3efc2be0d4a2223b"),
+                AnchorDigestPair(4101201, "bb2eb947f1ceff9c105adaeb5eb64a5ca37253ceabcb0f7c535668dae22afb8c"),
+                AnchorDigestPair(4101202, "01e1f710ac81a5eab4c1991476f3861a896483bcc19861b23728c7e8360dffe7"),
+            ),
+            ("ex_equipment_id", "description"): (
+                AnchorDigestPair(4101101, "2f498ad5960a1d690ed86f19579e33f2b615c4ad8b1fda33e4f976a473e9cf25"),
+                AnchorDigestPair(4101201, "5605124ee6f32d6cc5241e1955f4926c7010ed60bb1a8e8ce2e310ba5a5ce87a"),
+                AnchorDigestPair(4101202, "771d13205855d1722404e72fe7dae3174f6e5be49668afc7ae678c374ad5a3f8"),
+            ),
+        },
+    ),
+    TableAnchorSpec(
+        logical_name="ex_equipment_category",
+        category="ex_equipment",
+        min_cols=5,
+        min_int_cols=2,
+        min_text_cols=3,
+        pk_arity=1,
+        key_column="category",
+        primary_anchor_key="category",
+        primary_anchor_text="category_name",
+        unit_id_column=None,
+        optional=True,
+        export_fields=("category_name", "category_base", "outline"),
+        column_anchors={
+            ("category", "category_name"): (
+                AnchorDigestPair(101, "2af8d76c33965be483caf5552ab67d125d5b8e083d04bac5d0e635fcc33682b7"),
+                AnchorDigestPair(102, "fd7a8bc72632e590e88302a6bf08878acd1a129a963dddfd5bab926bacf2d631"),
+                AnchorDigestPair(103, "16898e9a1d066d0b3d5fe1e03ef3b62dd22aad87e596e8b97c168bfb4cb0e965"),
+            ),
+            ("category", "category_base"): (
+                AnchorDigestPair(101, "17f66de7625cd3ef95edfc64777f5c438b9232a6d438dffcb52124479b7fed59"),
+                AnchorDigestPair(102, "a215a6dbbb3b036021646756786fc87fbdea7c734a56fc57ceda8dcf2ea1e479"),
+                AnchorDigestPair(103, "3e4b28e22b6b476b399836b059d158daef3d0fef0cb16abdd38e79a5ce5f2ed1"),
+            ),
+            ("category", "outline"): (
+                AnchorDigestPair(101, "8911d3abf20c9ae70e5dacef00783aeb3947c4ccb71446b411c83dc4e11588ab"),
+                AnchorDigestPair(102, "837b25ece836986c70fa2527f49d9a3e51849c83d39030d7d89f3e6cc37f1afe"),
+                AnchorDigestPair(103, "8dd009b7d8fda2277e57343ddc20dbc2022a33d50b32590a76bd6cf830718b81"),
+            ),
+        },
+    ),
+    TableAnchorSpec(
+        logical_name="room_item",
+        category="furniture",
+        min_cols=19,
+        min_int_cols=15,
+        min_text_cols=4,
+        pk_arity=1,
+        key_column="id",
+        primary_anchor_key="id",
+        primary_anchor_text="name",
+        unit_id_column=None,
+        export_fields=("name",),
+        column_anchors={
+            ("id", "name"): (
+                AnchorDigestPair(1, "59a43ae6f1c154dbd4c614a91ccf194df8e6d68985f2c9bfbc0cb16da75929c5"),
+                AnchorDigestPair(3, "aad092f8c99932140b5d621e798eaf2f74b8d811cd15f1674ee3482706fc904d"),
+                AnchorDigestPair(4, "235d56c9779b9cbea52bb4b9d3446b70ced4eeb17b1d11b108835640d6f0f66b"),
+            ),
+        },
+    ),
+    TableAnchorSpec(
+        logical_name="room_item_detail",
+        category="furniture",
+        min_cols=13,
+        min_int_cols=12,
+        min_text_cols=1,
+        pk_arity=2,
+        key_column="room_item_id",
+        primary_anchor_key="room_item_id",
+        primary_anchor_text="item_detail",
+        unit_id_column=None,
+        pk_columns=("room_item_id", "level"),
+        export_fields=("item_detail",),
+        column_anchors={},
+        composite_column_anchors={
+            (("room_item_id", "level"), "item_detail"): (
+                CompositeAnchorDigestPair((1, 2), "0fd55c505ff0e6660f5b53010154510c01b6cb06a3663789b22470422bd8b565"),
+                CompositeAnchorDigestPair((3, 1), "5014a7e2cd288f879220f664bfd8e627c6388da63f1097e7f0117a2a3cf13d10"),
+                CompositeAnchorDigestPair((101, 1), "5ae2ef2bea0ce4d54ebdc1e9437c75d15187d77bc7c5ffe94dce3cea30808a0e"),
+            ),
+        },
+    ),
+    TableAnchorSpec(
+        logical_name="caravan_dish",
+        category="caravan",
+        min_cols=17,
+        min_int_cols=12,
+        min_text_cols=5,
+        pk_arity=1,
+        key_column="dish_id",
+        primary_anchor_key="dish_id",
+        primary_anchor_text="name",
+        unit_id_column=None,
+        optional=True,
+        export_fields=(
+            "name",
+            "new_line_name",
+            "description",
+            "effect_description",
+            "sub_effect_description",
+        ),
+        column_anchors={
+            ("dish_id", "name"): (
+                AnchorDigestPair(52001, "9b98fd35517b83a52c187d138beffd48f336520fab1de1f56128d31e2d99509c"),
+                AnchorDigestPair(52002, "88024bdefb0eec27e5bd1a878cf34c3a596ed6a016ec244884cb1a5f9abb9e83"),
+                AnchorDigestPair(52003, "fc9c653d8974405279d4838442c3663c42c6b2d2c2536d5231a009c1fb8d92fe"),
+            ),
+            ("dish_id", "new_line_name"): (
+                AnchorDigestPair(52001, "ae4e301b2e7c9c9e3560d8de2d35bdeefff8df7b73be876eaeda44ac11f2f908"),
+                AnchorDigestPair(52002, "41e192870d465ca8e31dbcf7c05c8abb73a002323cf6c45bd742f436d881136e"),
+                AnchorDigestPair(52003, "a0da9c34dce24714902dab8c597c3bfd4a952c04d8d8a99b169e37d7b29fa264"),
+            ),
+            ("dish_id", "description"): (
+                AnchorDigestPair(52001, "b9485fe104fc4221d29114a5ed950256df051a6833e17457b25adbc09f2c9d91"),
+                AnchorDigestPair(52002, "dd7a1acf04eb5caf00f4c4dfe8182a9ea9bf61bb85bc380b9dbbc3f832a6e030"),
+                AnchorDigestPair(52003, "7e2b25a9196147df90e6d9f1832707bd73df18b735cff4573649f08835925f3c"),
+            ),
+            ("dish_id", "effect_description"): (
+                AnchorDigestPair(52001, "a94152e710f021247d4fb438605faaadf9d1bfc0aaa4a369879d628c6c72574b"),
+                AnchorDigestPair(52002, "1ca91a91099da4f610e582c85ac562e7b3489155ff3df317378fe7f754c343ad"),
+                AnchorDigestPair(52003, "98fcbc5d1387e86e9880e5ab22bcb59dcc9fbbc65361e0d45a422122108918a4"),
+            ),
+            ("dish_id", "sub_effect_description"): (
+                AnchorDigestPair(52001, "81b65726b492ca5de87613c34b13c60edd0181ef67d44457f501fe7a9cbfd244"),
+                AnchorDigestPair(52002, "7fa30b07ac3ebfc16b0d014ff4a71d57e005ad305715df8cbe170032fd3ce690"),
+                AnchorDigestPair(52003, "1d57be51f3f7ce1aef80c72e51da9484f26e9d786184efa29e5d7f2a51ca0641"),
+            ),
+        },
+    ),
+    TableAnchorSpec(
+        logical_name="unit_profile",
+        category="profile_ui",
+        min_cols=16,
+        min_int_cols=2,
+        min_text_cols=14,
+        pk_arity=1,
+        key_column="unit_id",
+        primary_anchor_key="unit_id",
+        primary_anchor_text="unit_name",
+        unit_id_column="unit_id",
+        export_fields=(
+            "unit_name",
+            "catch_copy",
+            "self_text",
+            "guild",
+            "favorite",
+            "voice",
+            "race",
+            "age",
+            "height",
+            "weight",
+            "blood_type",
+            "birth_month",
+            "birth_day",
+        ),
+        column_anchors={
+            ("unit_id", "unit_name"): (
+                AnchorDigestPair(100101, "98a54acbb41f658fd0a58805d014020a53a9eac1ab0e1b535f1e897edceae969"),
+                AnchorDigestPair(100201, "40114e51ac0127ed0645feca52ffe8e9dfc16ab5e7d9bc3181b9f3b29f8a9c89"),
+                AnchorDigestPair(100301, "24d36f0b42f06e7762597974ebaa1b41f222abf890cd834b2025fad5900901da"),
+            ),
+            ("unit_id", "catch_copy"): (
+                AnchorDigestPair(100101, "ba8eae3c8451eeedda3b925470346feedc5827a665b3c2e490a0d05dbc485d41"),
+                AnchorDigestPair(100201, "bbc22ddd638b69bb75e0fc7c82b2c772eab20c618fd2c54e3750ecbc341dce30"),
+                AnchorDigestPair(100301, "402d59c6bf36290ac5d6f4259110572dcf2e678e43eb53efea87661463fa8803"),
+            ),
+            ("unit_id", "self_text"): (
+                AnchorDigestPair(100101, "3c4a08fb59b40578f286648a02142f68e8ff787d305e0511c3db564103e5802c"),
+                AnchorDigestPair(100201, "6bd29c53de1e2cedda6c87eeec65fb94bee15f6a06b42343ecd05876d480c826"),
+                AnchorDigestPair(100301, "27a5317679d36b875866ac91501ffc4d62ca63a4f82b83e7343b4f7e1a92b81e"),
+            ),
+            ("unit_id", "guild"): (
+                AnchorDigestPair(100101, "152d95921d7bfe1acf9e5e1c363e29371edbce992ca291fef9cf9ca111888467"),
+                AnchorDigestPair(100201, "a09ea5a69d10d63257b1f63515de7478adddaf2264fd6578b6775e12bbe5172d"),
+                AnchorDigestPair(100301, "efb24788643197b9f2949125e9d382dfb0c69462928978a491bc112341f17c74"),
+            ),
+            ("unit_id", "favorite"): (
+                AnchorDigestPair(100101, "52895e22de2234b1a83a9dbf46f7782710d57dd70da18413a3564360b5ad7426"),
+                AnchorDigestPair(100201, "7b851a7aee57a46b749db592612a9cdf431d8c46f641dee54fd36a0ed9a0a920"),
+                AnchorDigestPair(100301, "e574af9c1e6f179fe525ae3f6d9d022ccdf20d28d33e467dd8e85f1439fe3ebf"),
+            ),
+            ("unit_id", "voice"): (
+                AnchorDigestPair(100101, "f2e24de548480db8c0da09d1a52aafae4ccfe42b5fd23d4f919e5ab439d11e87"),
+                AnchorDigestPair(100201, "f76a516f5fae2704cad6e3ca26bdc5baea5d41f4752741696a29bed010dade2b"),
+                AnchorDigestPair(100301, "859668c8255f399f153ed88c37f11ce2599dbd41dd67b0448e483cc0b0ad30e4"),
+            ),
+            ("unit_id", "race"): (
+                AnchorDigestPair(100101, "295197be5494f90f0deee89702a1be276fbb7567785abc771e162ad5d8f815a2"),
+                AnchorDigestPair(100201, "5966d8b447bbc2f1bf53686415358658d85278da1ad70b4c9d45e46763e13c79"),
+                AnchorDigestPair(100301, "33211c31c89cab73423b62d962f1cdd2561b5fab71f1726a76a901be4d1d6751"),
+            ),
+            ("unit_id", "age"): (
+                AnchorDigestPair(100101, "c24963a006d8f1fb77511fae3d4d64db9d369d21017921cf439e4abef25db7c0"),
+                AnchorDigestPair(100201, "fa9c191b883df68cbcaf2f0bfeafac030d97865b382748fffef6fb4e92e8fc85"),
+                AnchorDigestPair(100301, "97066069d33dee6deb312065998647b26bbf4cc8a9ff01c7d9edc91167b6f563"),
+            ),
+            ("unit_id", "height"): (
+                AnchorDigestPair(100101, "1f9685c900867971d958259e1d7bd9c43bc47e0875e1e29a5821ec877d3214d1"),
+                AnchorDigestPair(100201, "f323a17a0e54c6f483243142b27056e595945f432cf869b3a793bd396391f238"),
+                AnchorDigestPair(100301, "a0758f0e654d6006c840f5dd7414a9bdd098c6cfb0c2204edad1476085456c6b"),
+            ),
+            ("unit_id", "weight"): (
+                AnchorDigestPair(100101, "348408725d4aa4512ddc0ad4846ac74eb3af695b69c25e9188af5261127bb1c0"),
+                AnchorDigestPair(100201, "3dbe9af44a1f837440af2dd578c2512ff0b8480315481a8be4a9dfdc5d965126"),
+                AnchorDigestPair(100301, "a80cf7e2de736eea5d535cccfd0c50b7fe9c2b82c0991a7fd8638d2fed78fd2d"),
+            ),
+            ("unit_id", "blood_type"): (
+                AnchorDigestPair(100101, "0eb66ab777d9d0e004d5c3bd6f534007a75834bc5349704ede237a86b712612e"),
+                AnchorDigestPair(100201, "99e7657575ef5b387f351b28233bb7bb348ceb4974bade1d84b11daacfa21cfe"),
+                AnchorDigestPair(100301, "7cae88a6f85e74b6a2aaacb17e544fc10621622449a2ffd7c80c24d47758c18a"),
+            ),
+            ("unit_id", "birth_month"): (
+                AnchorDigestPair(100101, "b27f70bed66c814a5bf2a3d9d673be7f0b3f87f16bfc8a294370e381c03dd20f"),
+                AnchorDigestPair(100201, "3e01734254154449fa688ae1e28fc1c3009eda4c5d54909d3e148554a1201eef"),
+                AnchorDigestPair(100301, "2d7d5b5bba8e6a4c742e71f1d49a610274d34eaf080fbf31f54b141ee4c91706"),
+            ),
+            ("unit_id", "birth_day"): (
+                AnchorDigestPair(100101, "79f3d853da3badb9d3e422322fbb768f731a5b24c23c8919c0ea199dbb794b10"),
+                AnchorDigestPair(100201, "10a5666fe15706df065b70970c174ade2f5bdb68c3379d5d4e60c15332b0d740"),
+                AnchorDigestPair(100301, "4b891142a6680025441a451e29166b31e8573171bc92c93365c4e06f5b210adf"),
+            ),
+        },
+    ),
+    TableAnchorSpec(
+        logical_name="emblem_data",
+        category="profile_ui",
+        min_cols=8,
+        min_int_cols=5,
+        min_text_cols=3,
+        pk_arity=1,
+        key_column="emblem_id",
+        primary_anchor_key="emblem_id",
+        primary_anchor_text="emblem_name",
+        unit_id_column=None,
+        export_fields=("emblem_name",),
+        column_anchors={
+            ("emblem_id", "emblem_name"): (
+                AnchorDigestPair(10000001, "b35418ad21ff213b724f9e232b701eca7c59527b2da4422d8f122ac726bc41cf"),
+                AnchorDigestPair(10101001, "9ab32b059fa8900a3a14c8f6a8ceddb5ff45ccf8370dc437258363303bbfd045"),
+                AnchorDigestPair(10101002, "d98a557f184c64edeec847138e7d74766b9b2f52b1d857307fbe87fa6024dcc5"),
+            ),
+        },
+    ),
+    TableAnchorSpec(
+        logical_name="tips",
+        category="profile_ui",
+        min_cols=4,
+        min_int_cols=3,
+        min_text_cols=1,
+        pk_arity=1,
+        key_column="id",
+        primary_anchor_key="id",
+        primary_anchor_text="title",
+        unit_id_column=None,
+        export_fields=("title",),
+        column_anchors={
+            ("id", "title"): (
+                AnchorDigestPair(4100101, "a4c8e25d89e0b4823198b8cca4a726e4e200d4372c1a740a2c1d4478a07e7330"),
+                AnchorDigestPair(4100201, "321fa5a540659d210371ab9a1f6012ed172712a51fee56138c4cef611b5b86d1"),
+                AnchorDigestPair(4100301, "02e280a37c20411ad8e49750eb42d91c87940af94a9c5d2abbe8685d88141383"),
+            ),
+        },
+    ),
+    TableAnchorSpec(
+        logical_name="quest_data",
+        category="profile_ui",
+        min_cols=53,
+        min_int_cols=41,
+        min_text_cols=9,
+        pk_arity=1,
+        key_column="quest_id",
+        primary_anchor_key="quest_id",
+        primary_anchor_text="quest_name",
+        unit_id_column=None,
+        export_fields=("quest_name",),
+        column_anchors={
+            ("quest_id", "quest_name"): (
+                AnchorDigestPair(11001001, "ba92b79c320d2f58007a21272ccaafcc3f2eba1cfd28078dc2c6552cfe8cfabe"),
+                AnchorDigestPair(11001002, "f21575bb57849ebc19a47fe41f81a91bd6e03b14017b7abeb6516d5673d3eb0f"),
+                AnchorDigestPair(11001003, "ed9442ac94007d416493583d5da9ccb6a4d0e1ecdb0b7479afea2aa8587dd217"),
+            ),
+        },
+    ),
+    TableAnchorSpec(
+        logical_name="quest_area_data",
+        category="profile_ui",
+        min_cols=8,
+        min_int_cols=2,
+        min_text_cols=6,
+        pk_arity=1,
+        key_column="area_id",
+        primary_anchor_key="area_id",
+        primary_anchor_text="area_name",
+        unit_id_column=None,
+        export_fields=("area_name", "area_display_name"),
+        column_anchors={
+            ("area_id", "area_name"): (
+                AnchorDigestPair(11018, "b3b71031fa7b7781a0cfb00d0bfcfd749dd4d043b69f794ba012eb84669e5152"),
+                AnchorDigestPair(11019, "a8ed7859d7ecffb5ce37c62f2e5f6a5ffa4e0d1e0a450ffafbf1699e3920e9d8"),
+                AnchorDigestPair(11020, "027cad0c811355128f04d3ed9800fe8d218d550758a2be1596c0bc5b57593fa5"),
+            ),
+            ("area_id", "area_display_name"): (
+                AnchorDigestPair(11018, "5f260e8881c2f16ccbdc56216751fb1536263aebf8faee93fc4ca3380f24d812"),
+                AnchorDigestPair(11019, "8a5afb20c863c35a2277c66ce352c6f3e01aefa8d9d7f97614016b9ff37e9227"),
+                AnchorDigestPair(11020, "1e32a07a081346f739e85a29e16fe0659a2912a06d565673b652bd14ac57561e"),
+            ),
+        },
+    ),
+    TableAnchorSpec(
+        logical_name="daily_mission_data",
+        category="profile_ui",
+        min_cols=17,
+        min_int_cols=14,
+        min_text_cols=3,
+        pk_arity=1,
+        key_column="daily_mission_id",
+        primary_anchor_key="daily_mission_id",
+        primary_anchor_text="description",
+        unit_id_column=None,
+        export_fields=("description",),
+        column_anchors={
+            ("daily_mission_id", "description"): (
+                AnchorDigestPair(11001001, "e90c7c8bb5445482b50218950938a71099e3d06310efa6c1609bc14b20de6585"),
+                AnchorDigestPair(11001002, "aa5bda9d89b6d615d99c5cf89e58317e0803b16d12c67b25d5a380537ae72d1a"),
+                AnchorDigestPair(11001003, "1587a7177fa8cd7d84b269c038e60126bfe3c31bc8462ee62da02251ed28c9e6"),
+            ),
+        },
+    ),
 )
 
 
@@ -363,6 +830,76 @@ def _load_v1_schemas(cursor: sqlite3.Cursor) -> list[_TableSchema]:
     return schemas
 
 
+def _match_composite_primary(
+    cursor: sqlite3.Cursor,
+    schema: _TableSchema,
+    spec: TableAnchorSpec,
+    logical_pk_cols: tuple[str, ...],
+    logical_text: str,
+    pairs: tuple[CompositeAnchorDigestPair, ...],
+) -> tuple[dict[str, str] | None, str | None]:
+    """Resolve a composite-PK primary anchor across all PK column permutations."""
+    k_arity = len(logical_pk_cols)
+    if k_arity < 2 or k_arity > 4 or len(schema.pk_cols) != k_arity:
+        return None, None
+    if any(pk_col not in schema.int_cols for pk_col in schema.pk_cols):
+        return None, None
+
+    comp_anchors = {tuple(int(v) for v in pair.key_values): pair.sha256 for pair in pairs}
+    key_tuples = tuple(comp_anchors.keys())
+    col_map: dict[str, str] | None = None
+
+    for perm in itertools.permutations(schema.pk_cols):
+        where_clause = " OR ".join(
+            "(" + " AND ".join(f"{_quote_ident(col)} = ?" for col in perm) + ")"
+            for _ in key_tuples
+        )
+        params = [val for key_tuple in key_tuples for val in key_tuple]
+        select_cols = ", ".join(_quote_ident(c) for c in (*perm, *schema.text_cols))
+        rows = cursor.execute(
+            f"SELECT {select_cols} FROM {_quote_ident(schema.table_name)} WHERE {where_clause}",
+            params,
+        ).fetchall()
+        if not rows:
+            continue
+        matched_keys_by_text: dict[str, set[tuple[int, ...]]] = {tc: set() for tc in schema.text_cols}
+        for row in rows:
+            raw_keys = row[:k_arity]
+            if any(isinstance(k, bool) or not isinstance(k, int) for k in raw_keys):
+                continue
+            key_tuple = tuple(int(k) for k in raw_keys)
+            expected_digest = comp_anchors.get(key_tuple)
+            if expected_digest is None:
+                continue
+            for idx, text_col in enumerate(schema.text_cols, start=k_arity):
+                text_val = row[idx]
+                if (
+                    isinstance(text_val, str)
+                    and anchor_digest_composite(key_tuple, text_val) == expected_digest
+                ):
+                    matched_keys_by_text[text_col].add(key_tuple)
+        winners = [
+            tc for tc, hits in matched_keys_by_text.items() if len(hits) >= spec.min_anchor_hits
+        ]
+        if len(winners) > 1:
+            return None, (
+                f"Ambiguous composite primary text match in {schema.table_name} for "
+                f"{spec.logical_name}.{logical_text}: {len(winners)} columns matched"
+            )
+        if len(winners) == 1:
+            if col_map is not None:
+                return None, (
+                    f"Ambiguous composite primary key order in {schema.table_name} for "
+                    f"{spec.logical_name}"
+                )
+            col_map = {
+                logical_k: phys_k for logical_k, phys_k in zip(logical_pk_cols, perm)
+            }
+            col_map[logical_text] = winners[0]
+
+    return col_map, None
+
+
 def _match_table_candidate(
     cursor: sqlite3.Cursor,
     schema: _TableSchema,
@@ -373,53 +910,72 @@ def _match_table_candidate(
     Returns ``(column_map, ambiguity_reason)``.
     """
     primary_pair = (spec.primary_anchor_key, spec.primary_anchor_text)
-    primary_anchors = {pair.key_value: pair.sha256 for pair in spec.column_anchors[primary_pair]}
-    primary_keys = tuple(primary_anchors.keys())
-    placeholders = ", ".join("?" for _ in primary_keys)
-    key_candidates = (schema.pk_cols[0],) if spec.pk_arity == 1 else schema.pk_cols
+    composite_primary_key: tuple[tuple[str, ...], str] | None = None
+    if spec.composite_column_anchors:
+        if spec.pk_columns and (spec.pk_columns, spec.primary_anchor_text) in spec.composite_column_anchors:
+            composite_primary_key = (spec.pk_columns, spec.primary_anchor_text)
+        elif primary_pair not in spec.column_anchors:
+            composite_primary_key = next(iter(spec.composite_column_anchors))
 
     col_map: dict[str, str] | None = None
-    for key_col in key_candidates:
-        if key_col not in schema.int_cols:
-            continue
-        select_cols = ", ".join(_quote_ident(c) for c in (key_col, *schema.text_cols))
-        rows = cursor.execute(
-            f"SELECT {select_cols} FROM {_quote_ident(schema.table_name)} "
-            f"WHERE {_quote_ident(key_col)} IN ({placeholders})",
-            primary_keys,
-        ).fetchall()
-        if not rows:
-            continue
-        matched_keys_by_text: dict[str, set[int]] = {tc: set() for tc in schema.text_cols}
-        for row in rows:
-            key_val = row[0]
-            if isinstance(key_val, bool) or not isinstance(key_val, int):
+    if composite_primary_key is not None:
+        col_map, comp_err = _match_composite_primary(
+            cursor,
+            schema,
+            spec,
+            composite_primary_key[0],
+            composite_primary_key[1],
+            spec.composite_column_anchors[composite_primary_key],
+        )
+        if comp_err is not None:
+            return None, comp_err
+    else:
+        primary_anchors = {pair.key_value: pair.sha256 for pair in spec.column_anchors[primary_pair]}
+        primary_keys = tuple(primary_anchors.keys())
+        placeholders = ", ".join("?" for _ in primary_keys)
+        key_candidates = (schema.pk_cols[0],) if spec.pk_arity == 1 else schema.pk_cols
+
+        for key_col in key_candidates:
+            if key_col not in schema.int_cols:
                 continue
-            expected_digest = primary_anchors.get(key_val)
-            if expected_digest is None:
+            select_cols = ", ".join(_quote_ident(c) for c in (key_col, *schema.text_cols))
+            rows = cursor.execute(
+                f"SELECT {select_cols} FROM {_quote_ident(schema.table_name)} "
+                f"WHERE {_quote_ident(key_col)} IN ({placeholders})",
+                primary_keys,
+            ).fetchall()
+            if not rows:
                 continue
-            for idx, text_col in enumerate(schema.text_cols, start=1):
-                text_val = row[idx]
-                if isinstance(text_val, str) and anchor_digest(key_val, text_val) == expected_digest:
-                    matched_keys_by_text[text_col].add(key_val)
-        winners = [
-            tc for tc, hits in matched_keys_by_text.items() if len(hits) >= spec.min_anchor_hits
-        ]
-        if len(winners) > 1:
-            return None, (
-                f"Ambiguous primary text match in {schema.table_name} for "
-                f"{spec.logical_name}.{spec.primary_anchor_text}: {len(winners)} columns matched"
-            )
-        if len(winners) == 1:
-            if col_map is not None:
+            matched_keys_by_text: dict[str, set[int]] = {tc: set() for tc in schema.text_cols}
+            for row in rows:
+                key_val = row[0]
+                if isinstance(key_val, bool) or not isinstance(key_val, int):
+                    continue
+                expected_digest = primary_anchors.get(key_val)
+                if expected_digest is None:
+                    continue
+                for idx, text_col in enumerate(schema.text_cols, start=1):
+                    text_val = row[idx]
+                    if isinstance(text_val, str) and anchor_digest(key_val, text_val) == expected_digest:
+                        matched_keys_by_text[text_col].add(key_val)
+            winners = [
+                tc for tc, hits in matched_keys_by_text.items() if len(hits) >= spec.min_anchor_hits
+            ]
+            if len(winners) > 1:
                 return None, (
-                    f"Ambiguous primary key column match in {schema.table_name} for "
-                    f"{spec.logical_name}.{spec.primary_anchor_key}"
+                    f"Ambiguous primary text match in {schema.table_name} for "
+                    f"{spec.logical_name}.{spec.primary_anchor_text}: {len(winners)} columns matched"
                 )
-            col_map = {
-                spec.primary_anchor_key: key_col,
-                spec.primary_anchor_text: winners[0],
-            }
+            if len(winners) == 1:
+                if col_map is not None:
+                    return None, (
+                        f"Ambiguous primary key column match in {schema.table_name} for "
+                        f"{spec.logical_name}.{spec.primary_anchor_key}"
+                    )
+                col_map = {
+                    spec.primary_anchor_key: key_col,
+                    spec.primary_anchor_text: winners[0],
+                }
 
     if col_map is None:
         return None, None
@@ -510,21 +1066,39 @@ def _match_table_candidate(
 def resolve_cdb_anchor_map(
     sqlite_path: str | Path,
     *,
+    categories: Sequence[str] | None = None,
     required_tables: Sequence[str] | None = None,
     anchor_specs: Sequence[TableAnchorSpec] | None = None,
     limits: ReadLimits = ReadLimits(),
 ) -> dict[str, Any]:
     """Resolve obfuscated ``v1_<hash>`` tables and columns via structural + SHA-256 anchors.
 
+    When ``categories`` is supplied, resolution is scoped strictly to specs
+    belonging to the requested categories (plus ``unit_data`` enrichment only if
+    any requested table uses ``unit_id_column``).
+
     Returns a dictionary containing ``status`` (``"passed"`` or ``"failed"``),
-    ``resolved_tables``, ``unresolved_tables``, and ``warnings``.
+    ``resolved_tables``, ``unresolved_tables``, ``table_statuses``, and ``warnings``.
     """
     active_specs = tuple(DEFAULT_ANCHOR_SPECS if anchor_specs is None else anchor_specs)
+    if categories is not None:
+        selected_categories = _normalize_categories(categories)
+        cat_specs = [spec for spec in active_specs if spec.category in selected_categories]
+        needs_unit_enrichment = any(spec.unit_id_column is not None for spec in cat_specs)
+        scoped_specs = tuple(
+            spec
+            for spec in active_specs
+            if (spec.category in selected_categories)
+            or (needs_unit_enrichment and spec.category == "enrichment")
+        )
+    else:
+        scoped_specs = active_specs
+
     path = Path(sqlite_path).expanduser()
     required_set = (
         set(required_tables)
         if required_tables is not None
-        else {spec.logical_name for spec in active_specs if not spec.optional}
+        else {spec.logical_name for spec in scoped_specs if not spec.optional}
     )
 
     connection, _ticks = _open_readonly_sqlite(path, limits)
@@ -534,9 +1108,10 @@ def resolve_cdb_anchor_map(
 
         resolved_tables: dict[str, dict[str, Any]] = {}
         unresolved_tables: dict[str, dict[str, Any]] = {}
+        table_statuses: dict[str, str] = {}
         warnings: list[str] = []
 
-        for spec in active_specs:
+        for spec in scoped_specs:
             is_required = spec.logical_name in required_set
             candidates = [
                 s
@@ -563,20 +1138,25 @@ def resolve_cdb_anchor_map(
                 )
                 matched_entries.append((schema.table_name, row_count, col_map, schema.pk_cols))
 
-            if ambiguity_errors and not matched_entries:
-                reason = "; ".join(ambiguity_errors)
-                if is_required:
-                    unresolved_tables[spec.logical_name] = {
-                        "reason": "ambiguous_mapping",
-                        "message": reason,
-                        "candidate_count": len(candidates),
-                    }
-                else:
-                    warnings.append(f"Optional table {spec.logical_name} skipped: {reason}")
+            # Ambiguous twin/column matches ALWAYS fail closed, even on optional tables.
+            if ambiguity_errors or len(matched_entries) > 2:
+                reason_parts = list(ambiguity_errors)
+                if len(matched_entries) > 2:
+                    matched_names = ", ".join(sorted(item[0] for item in matched_entries))
+                    reason_parts.append(
+                        f"Matched {len(matched_entries)} twin tables for {spec.logical_name} ({matched_names})"
+                    )
+                reason = "; ".join(reason_parts)
+                unresolved_tables[spec.logical_name] = {
+                    "reason": "ambiguous_mapping",
+                    "message": reason,
+                    "candidate_count": len(candidates),
+                }
+                table_statuses[spec.logical_name] = "failed"
                 continue
 
             if not matched_entries:
-                if is_required:
+                if is_required and not spec.optional:
                     unresolved_tables[spec.logical_name] = {
                         "reason": "no_matching_table",
                         "message": (
@@ -585,6 +1165,12 @@ def resolve_cdb_anchor_map(
                         ),
                         "candidate_count": len(candidates),
                     }
+                    table_statuses[spec.logical_name] = "failed"
+                else:
+                    table_statuses[spec.logical_name] = "optional_missing"
+                    warnings.append(
+                        f"Optional table {spec.logical_name} ({spec.category}) is absent or empty; skipped."
+                    )
                 continue
 
             matched_entries.sort(key=lambda item: item[0])
@@ -604,9 +1190,8 @@ def resolve_cdb_anchor_map(
                 warnings.append(
                     f"{spec.logical_name}: twin row counts diverge: {row_counts_by_table}."
                 )
-            if ambiguity_errors:
-                warnings.extend(ambiguity_errors)
 
+            table_statuses[spec.logical_name] = "resolved"
             resolved_tables[spec.logical_name] = {
                 "category": spec.category,
                 "canonical_table": canonical_name,
@@ -627,6 +1212,7 @@ def resolve_cdb_anchor_map(
             "v1_table_count": len(schemas),
             "resolved_tables": resolved_tables,
             "unresolved_tables": unresolved_tables,
+            "table_statuses": table_statuses,
             "warnings": warnings,
         }
     finally:
@@ -634,14 +1220,20 @@ def resolve_cdb_anchor_map(
         connection.close()
 
 
-def _normalize_categories(categories: Sequence[str] | None) -> tuple[str, ...]:
+def _normalize_categories(categories: Sequence[str] | str | None) -> tuple[str, ...]:
     if categories is None:
         return EXPORT_CATEGORIES
+    if isinstance(categories, str):
+        raw_items: Sequence[str] = [part for part in categories.split(",")]
+    else:
+        raw_items = categories
     cleaned: list[str] = []
-    for raw in categories:
+    for raw in raw_items:
         cat = str(raw).strip().lower()
         if not cat:
             continue
+        if cat == "all":
+            return EXPORT_CATEGORIES
         if cat not in EXPORT_CATEGORIES:
             raise CdbError(
                 "export_config",
@@ -761,8 +1353,9 @@ def _export_categories_from_sqlite(
     """Stream non-Story entries from canonical ``v1_<hash>`` tables into staged files."""
     specs_by_name = {spec.logical_name: spec for spec in anchor_specs}
     resolved = anchor_result["resolved_tables"]
+    table_statuses = dict(anchor_result.get("table_statuses") or {})
 
-    by_category_counts: dict[str, dict[str, int]] = {}
+    by_category_counts: dict[str, dict[str, Any]] = {}
     by_table_counts: dict[str, dict[str, Any]] = {}
     total_table_rows = 0
     total_exported_entries = 0
@@ -777,6 +1370,24 @@ def _export_categories_from_sqlite(
 
         for category in categories:
             table_names = CATEGORY_LOGICAL_TABLES[category]
+            active_tables = [tbl for tbl in table_names if tbl in resolved]
+            for missing_tbl in table_names:
+                if missing_tbl not in resolved:
+                    by_table_counts[missing_tbl] = {
+                        "category": category,
+                        "status": table_statuses.get(missing_tbl, "optional_missing"),
+                        "table_rows": 0,
+                        "exported_entries": 0,
+                        "fields": {},
+                    }
+            if not active_tables:
+                by_category_counts[category] = {
+                    "status": "optional_missing",
+                    "table_rows": 0,
+                    "exported_entries": 0,
+                }
+                continue
+
             cat_table_rows = 0
             cat_exported_entries = 0
 
@@ -817,7 +1428,7 @@ def _export_categories_from_sqlite(
                         json_streams.append((stream, [True]))
 
                 try:
-                    for logical_table in table_names:
+                    for logical_table in active_tables:
                         spec = specs_by_name[logical_table]
                         table_info = resolved[logical_table]
                         canonical_table = str(table_info["canonical_table"])
@@ -885,9 +1496,12 @@ def _export_categories_from_sqlite(
                                 else:
                                     pk_vals = [row[col_index[c]] for c in pk_phys_cols]
                                     pk_labels = [
-                                        spec.pk_columns[i]
-                                        if i < len(spec.pk_columns)
-                                        else inv_col_map.get(c, f"pk{i + 1}")
+                                        inv_col_map.get(c)
+                                        or (
+                                            spec.pk_columns[i]
+                                            if i < len(spec.pk_columns)
+                                            else f"pk{i + 1}"
+                                        )
                                         for i, c in enumerate(pk_phys_cols)
                                     ]
                                     record_key = ",".join(
@@ -935,6 +1549,7 @@ def _export_categories_from_sqlite(
 
                         by_table_counts[logical_table] = {
                             "category": category,
+                            "status": table_statuses.get(logical_table, "resolved"),
                             "table_rows": row_count,
                             "exported_entries": table_exported,
                             "fields": field_counts,
@@ -970,6 +1585,7 @@ def _export_categories_from_sqlite(
                     raise
 
             by_category_counts[category] = {
+                "status": "resolved",
                 "table_rows": cat_table_rows,
                 "exported_entries": cat_exported_entries,
             }
@@ -1066,7 +1682,14 @@ def export_cdb_nonstory_texts(
         "sqlite": {},
         "requested_categories": [],
         "export_format": str(export_format or "csv"),
-        "anchor_resolution": {"status": "not_reached", "resolved_tables": {}, "unresolved_tables": {}},
+        "category_statuses": {},
+        "table_statuses": {},
+        "anchor_resolution": {
+            "status": "not_reached",
+            "resolved_tables": {},
+            "unresolved_tables": {},
+            "table_statuses": {},
+        },
         "exported_row_counts": {
             "by_category": {},
             "by_table": {},
@@ -1226,22 +1849,40 @@ def export_cdb_nonstory_texts(
                 "v1_table_count": sqlite_summary.get("v1_table_count"),
             }
 
+        specs_by_name = {spec.logical_name: spec for spec in active_specs}
         required_logical_tables = [
             tbl
             for category in selected_categories
             for tbl in CATEGORY_LOGICAL_TABLES[category]
+            if not (specs_by_name.get(tbl) and specs_by_name[tbl].optional)
         ]
         anchor_result = resolve_cdb_anchor_map(
             active_sqlite_path,
+            categories=selected_categories,
             required_tables=required_logical_tables,
             anchor_specs=active_specs,
             limits=limits,
         )
+        table_statuses = dict(anchor_result.get("table_statuses") or {})
+        category_statuses: dict[str, str] = {}
+        for category in selected_categories:
+            cat_tables = CATEGORY_LOGICAL_TABLES[category]
+            cat_tbl_statuses = [table_statuses.get(tbl, "failed") for tbl in cat_tables]
+            if any(st == "failed" for st in cat_tbl_statuses):
+                category_statuses[category] = "failed"
+            elif any(st == "resolved" for st in cat_tbl_statuses):
+                category_statuses[category] = "resolved"
+            else:
+                category_statuses[category] = "optional_missing"
+
+        report["table_statuses"] = table_statuses
+        report["category_statuses"] = category_statuses
         report["anchor_resolution"] = {
             "status": anchor_result["status"],
             "v1_table_count": anchor_result["v1_table_count"],
             "resolved_tables": anchor_result["resolved_tables"],
             "unresolved_tables": anchor_result["unresolved_tables"],
+            "table_statuses": table_statuses,
         }
         if anchor_result.get("warnings"):
             report["warnings"].extend(anchor_result["warnings"])
@@ -1318,11 +1959,14 @@ def format_cdb_export_summary(report: Mapping[str, Any]) -> str:
         )
     counts = report.get("exported_row_counts") or {}
     by_cat = counts.get("by_category") or {}
+    cat_statuses = report.get("category_statuses") or {}
     if by_cat:
         lines.append("Exported categories:")
         for cat, cat_counts in by_cat.items():
+            status = cat_statuses.get(cat) or cat_counts.get("status")
+            status_note = f" [{status}]" if status and status != "resolved" else ""
             lines.append(
-                f"  - {cat}: {cat_counts.get('table_rows', 0):,} table rows -> "
+                f"  - {cat}{status_note}: {cat_counts.get('table_rows', 0):,} table rows -> "
                 f"{cat_counts.get('exported_entries', 0):,} exported entries"
             )
     if report.get("export_dir"):
@@ -1332,21 +1976,29 @@ def format_cdb_export_summary(report: Mapping[str, Any]) -> str:
         lines.append(f"SQLite output: {cdb_dec['output_sqlite_path']}{reused_note}")
     if report.get("provenance_path"):
         lines.append(f"Provenance JSON: {report['provenance_path']}")
+    warnings = report.get("warnings") or []
+    if warnings:
+        lines.append(f"Warnings ({len(warnings)}):")
+        for warning in warnings[:10]:
+            lines.append(f"  - {warning}")
     if report.get("message"):
         lines.append(f"Message: {report['message']}")
     return "\n".join(lines)
 
 
 __all__ = [
+    "ALL_CDB_CATEGORIES",
     "AnchorDigestPair",
     "CATEGORY_LOGICAL_TABLES",
     "CDB_EXPORT_TABLE_FIELDS",
+    "CompositeAnchorDigestPair",
     "DEFAULT_ANCHOR_SPECS",
     "EXPORT_CATEGORIES",
     "EXPORT_FORMATS",
     "PROVENANCE_FILENAME",
     "TableAnchorSpec",
     "anchor_digest",
+    "anchor_digest_composite",
     "export_cdb_nonstory_texts",
     "format_cdb_export_summary",
     "resolve_cdb_anchor_map",

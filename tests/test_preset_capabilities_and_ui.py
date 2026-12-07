@@ -1948,6 +1948,137 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
             self.assertEqual(resolution.total_targets, 1)
             self.assertEqual(resolution.manifest_names, (manifest_name,))
 
+    def test_real_tk_cdb_panel_renders_10_categories_toggles_and_legacy_apply(self) -> None:
+        import tkinter as tk
+        from tkinter import ttk
+        from src.cdb_anchor_map import EXPORT_CATEGORIES
+        from src.ui.download_right_panel import (
+            CDB_EXPORT_CATEGORY_LABELS,
+            build_download_right_panel,
+        )
+
+        self.assertEqual(
+            tuple(key for key, _lbl in CDB_EXPORT_CATEGORY_LABELS),
+            EXPORT_CATEGORIES,
+        )
+
+        try:
+            root = tk.Tk()
+            root.withdraw()
+        except tk.TclError as exc:
+            self.skipTest(f"Tk display unavailable: {exc}")
+
+        try:
+            container = ttk.Frame(root)
+            container.pack(fill="both", expand=True)
+            panel = build_download_right_panel(
+                container,
+                colors={
+                    "surface": "#FFFFFF",
+                    "surface_alt": "#F5F2FB",
+                    "text": "#221E33",
+                    "muted": "#6F6782",
+                    "accent": "#9474C8",
+                    "success": "#438866",
+                    "gold": "#9A6700",
+                },
+                cdn_path_choices=[("a/ — Unity AssetBundles", "a/")],
+                bundle_content_options={"All supported": "all"},
+                initial_filter_scope="Manifest + Bundle",
+                initial_mode="skip",
+                on_manual_filter_edit=lambda: None,
+                on_validate_filters=lambda: None,
+                on_content_profile_changed=lambda: None,
+                on_quick_mode_changed=lambda: None,
+                on_quick_conv_toggled=lambda: None,
+                on_push_quick_settings=lambda: None,
+                on_run_delta=lambda: None,
+                on_run_cdb_local=lambda: None,
+                bind_tooltip=lambda _w, _fn: None,
+            )
+            panel.apply_capability(resolve_preset_capability(PRESETS[0]))
+            root.update_idletasks()
+
+            self.assertEqual(tuple(panel.cdb_category_checks.keys()), EXPORT_CATEGORIES)
+            self.assertEqual(len(panel.cdb_category_toggle_buttons), 3)
+
+            # Toggle buttons disabled until export_nonstory is enabled
+            for btn in panel.cdb_category_toggle_buttons:
+                self.assertEqual(str(btn.cget("state")), "disabled")
+
+            panel.cdb_export_nonstory_check.invoke()
+            root.update_idletasks()
+            for btn in panel.cdb_category_toggle_buttons:
+                self.assertEqual(str(btn.cget("state")), "normal")
+
+            btn_all, btn_c2, btn_none = panel.cdb_category_toggle_buttons
+            btn_none.invoke()
+            self.assertEqual([k for k, v in panel.cdb_category_vars.items() if v.get()], [])
+
+            btn_c2.invoke()
+            self.assertEqual(
+                [k for k, v in panel.cdb_category_vars.items() if v.get()],
+                ["homescreen", "guildhouse", "skill", "monster"],
+            )
+
+            btn_all.invoke()
+            self.assertEqual(
+                [k for k, v in panel.cdb_category_vars.items() if v.get()],
+                list(EXPORT_CATEGORIES),
+            )
+
+            # _collect_cdb_panel_options forwards selected C3 categories
+            btn_none.invoke()
+            panel.cdb_category_vars["item"].set(True)
+            panel.cdb_category_vars["furniture"].set(True)
+            panel.cdb_skip_signature_var.set(True)
+
+            app = object.__new__(KyoukaAssetExplorerApp)
+            app.root = root
+            app._download_right_panel = panel
+            opts = KyoukaAssetExplorerApp._collect_cdb_panel_options(app)
+            self.assertEqual(opts["categories"], ["item", "furniture"])
+
+            # Applying legacy 4-category recipe selects only those 4 categories
+            KyoukaAssetExplorerApp._apply_cdb_panel_fields(
+                app,
+                {
+                    "cdb_decode_sqlite": True,
+                    "cdb_export_nonstory": True,
+                    "cdb_export_categories": ["homescreen", "guildhouse", "skill", "monster"],
+                    "cdb_export_format": "csv",
+                    "cdb_skip_signature": True,
+                },
+            )
+            self.assertEqual(
+                [k for k, v in panel.cdb_category_vars.items() if v.get()],
+                ["homescreen", "guildhouse", "skill", "monster"],
+            )
+        finally:
+            root.destroy()
+
+    def test_completion_dialog_formats_optional_missing_category_status(self) -> None:
+        from src.ui.completion_dialog import DownloadCompleteDialog
+
+        lines = DownloadCompleteDialog._format_cdb_lines(
+            {
+                "outcome": "complete",
+                "export_nonstory": True,
+                "export_dir": "out/cdb",
+                "by_category": {
+                    "item": {"status": "resolved", "table_rows": 10, "exported_entries": 20},
+                    "caravan": {"status": "optional_missing", "table_rows": 0, "exported_entries": 0},
+                },
+                "category_statuses": {"item": "resolved", "caravan": "optional_missing"},
+                "total_exported_entries": 20,
+                "warnings": ["Optional table caravan_dish (caravan) is absent or empty; skipped."],
+            }
+        )
+        joined = "\n".join(lines)
+        self.assertIn("item=20", joined)
+        self.assertIn("caravan=0 (optional_missing)", joined)
+        self.assertIn("Warnings:", joined)
+
 
 if __name__ == "__main__":
     unittest.main()

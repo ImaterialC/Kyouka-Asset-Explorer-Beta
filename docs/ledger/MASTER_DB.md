@@ -139,18 +139,25 @@ Regression coverage: `tests/test_translation_export_formats.py` checks CSV/TSV r
 
 ## Standalone CDB Non-Story Text Extraction (`src/cdb_anchor_map.py`)
 
-**src/cdb_anchor_map.py** locates and exports the 6 non-Story text tables (plus `unit_data` for optional `unit_name` enrichment) inside obfuscated `v1_<hash>` SQLite databases decoded from Coneshell V3 `0003.cdb` — without Robo Ninon and resilient to `v1_<hash>` salt rotations.
+**src/cdb_anchor_map.py** locates and exports all 20 verified non-Story text tables (6 Phase C2 + 14 Phase C3, plus `unit_data` for optional `unit_name` enrichment) inside obfuscated `v1_<hash>` SQLite databases decoded from Coneshell V3 `0003.cdb` — without Robo Ninon and resilient to `v1_<hash>` salt rotations.
 
 ### Anchor Fingerprinting & Twin-Pair Contract
 - **Strictly read-only SQLite access:** opens decoded SQLite exclusively via `file:<uri>?mode=ro&immutable=1` with `PRAGMA query_only = ON` and a bounded `set_progress_handler` VM tick ceiling (`ReadLimits.max_sqlite_progress_ticks`).
-- **Cryptographic SHA-256 anchors only:** `DEFAULT_ANCHOR_SPECS` stores zero raw Japanese dialogue; every `(key_col, text_col)` anchor stores 3 deterministic `(key_int, sha256(f"{key_int}|{text_val}".encode("utf-8")).hexdigest())` pairs.
-- **Target logical tables & categories:**
-  - `homescreen`: `unit_comments` (`id`, `unit_id`, `description`)
-  - `guildhouse`: `room_unit_comments` (`id`, `unit_id`, `description`)
-  - `skill`: `skill_data` (`skill_id`, `name`, `description`), `skill_action` (`action_id`, `level_up_disp`, `description`)
-  - `monster`: `unit_enemy_data` (`unit_id`, `unit_name`, `comment`), `enemy_comment_override` (`enemy_id`, `comment`)
-  - `enrichment` (optional): `unit_data` (`unit_id`, `unit_name`)
-- **Structural + anchor resolution:** filters `v1_*` tables by `col_count >= min_cols` (tolerating future column additions), `INTEGER`/`TEXT` counts, and `pk_arity`, then requires `>= 2` distinct anchor key hits per `(key_col, text_col)` pair and bijective column mapping. Unresolved or ambiguous required tables fail cleanly (`outcome="failed"`, `exit_code=1`) without guessing.
+- **Cryptographic SHA-256 anchors only:** `DEFAULT_ANCHOR_SPECS` stores zero raw Japanese dialogue; single-key `(key_col, text_col)` anchors store 3 deterministic `AnchorDigestPair(key_int, sha256(f"{key_int}|{text_val}"))` pairs, and composite-PK tables (`room_item_detail`, `pk_arity=2`) store 3 `CompositeAnchorDigestPair((k1, k2), sha256(f"{k1}|{k2}|{text_val}"))` pairs evaluated across PK column permutations.
+- **Target logical tables & 10 categories:**
+  - `homescreen` *(C2)*: `unit_comments` (`id`, `unit_id`, `description`)
+  - `guildhouse` *(C2)*: `room_unit_comments` (`id`, `unit_id`, `description`; 4-col composite PK)
+  - `skill` *(C2)*: `skill_data` (`skill_id`, `name`, `description`), `skill_action` (`action_id`, `level_up_disp`, `description`)
+  - `monster` *(C2)*: `unit_enemy_data` (`unit_id`, `unit_name`, `comment`), `enemy_comment_override` (`enemy_id`, `comment`)
+  - `item` *(C3)*: `item_data` (`item_id`, `item_name`, `description`)
+  - `equipment` *(C3)*: `equipment_data` (`equipment_id`, `equipment_name`, `description`), `unique_equipment_data` (`equipment_id`, `equipment_name`, `description`)
+  - `ex_equipment` *(C3, `optional=True`)*: `ex_equipment_data` (`ex_equipment_id`, `name`, `description`), `ex_equipment_category` (`category`, `category_name`, `category_base`, `outline`)
+  - `furniture` *(C3)*: `room_item` (`id`, `name`), `room_item_detail` (`(room_item_id, level)` composite PK, `item_detail`)
+  - `caravan` *(C3, `optional=True`)*: `caravan_dish` (`dish_id`, `name`, `new_line_name`, `description`, `effect_description`, `sub_effect_description`)
+  - `profile_ui` *(C3)*: `unit_profile` (`unit_id`, `unit_name` [16-col `0003.cdb` schema without `unit_name_jp`], `catch_copy`, `self_text`, `guild`, `favorite`, `voice`, `race`, `age`, `height`, `weight`, `blood_type`, `birth_month`, `birth_day`), `emblem_data` (`emblem_id`, `emblem_name`), `tips` (`id`, `title`), `quest_data` (`quest_id`, `quest_name`), `quest_area_data` (`area_id`, `area_name`, `area_display_name`), `daily_mission_data` (`daily_mission_id`, `description`)
+  - `enrichment` (`optional=True`): `unit_data` (`unit_id`, `unit_name`)
+- **Category-scoped & optional-table isolation (`149-F5`):** `resolve_cdb_anchor_map(..., categories=...)` restricts probing to requested categories (plus `unit_data` only when a requested table sets `unit_id_column`). Version-gated `optional=True` tables (`ex_equipment_data`, `ex_equipment_category`, `caravan_dish`) record `optional_missing` + warnings in `table_statuses`, `category_statuses`, `cdb_text_export_provenance.json`, `format_cdb_export_summary()`, `DatamineSummary.cdb_post_summary`, and `DownloadCompleteDialog` without failing the run; missing required tables or ambiguous twin/column matches (even on `optional=True` tables) fail closed (`outcome="failed"`, `exit_code=1`).
+- **Structural + anchor resolution:** filters `v1_*` tables by `col_count >= min_cols` (tolerating future column additions), `INTEGER`/`TEXT` counts, and `pk_arity`, then requires `>= 2` distinct anchor key hits per anchor and bijective column mapping.
 - **Twin-pair deduplication:** records all matching `v1_<hash>` twin table names, verifies twin row counts agree (recording a warning if twins diverge), and deterministically selects `sorted(matched)[0]` as canonical so rows are never duplicated.
 
 ### Standalone Export & CLI (`--export-cdb-text`)
@@ -158,7 +165,7 @@ Regression coverage: `tests/test_translation_export_formats.py` checks CSV/TSV r
 - Streams non-empty text cells into `<category>.{csv,tsv,json}` using `CDB_EXPORT_TABLE_FIELDS` (`entry_id`, `category`, `source_table`, `obfuscated_table`, `record_key`, `unit_id`, `unit_name`, `field`, `source_text`, `translation`), reusing `spreadsheet_safe_cell` from `src/translation_export.py` for CSV/TSV formula/control-prefix hardening. Composite-PK tables (such as `room_unit_comments` with `pk_arity=4`) read all PK columns ordered by SQLite `PRAGMA table_info` `pk` index `1..N`, build unique deterministic `entry_id`/`record_key` from the full PK tuple (preserving `<table>:<pk>:<field>` / `<col>=<pk>` for single-PK tables), and sort strictly by `ORDER BY <full_pk_cols> ASC`.
 - `resolve_default_cdb_export_dir()` handles implicit default `<output_dir>/cdb_nonstory_export` reruns when `overwrite=False`: if target files or `cdb_text_export_provenance.json` already exist, it writes to a clean `run_YYYYMMDD_HHMMSS` subfolder (with suffix counter if needed), whereas explicit user-chosen occupied directories fail cleanly at `export_write`.
 - Atomically writes `cdb_text_export_provenance.json` recording input metadata/hashes, CDB RSA & AES-GCM statuses (`partial` preserved when `--cdb-skip-signature` is used), decoded SQLite SHA-256, resolved twin-pair table names & column hashes, exported row/entry counts, and output file SHA-256s.
-- Exposed via `src/cli.py` (`--export-cdb-text`, `--export-dir`, `--export-format`, `--export-categories`, plus existing `--cdb-*` and `--expected-*` flags), independent of `RuntimeSettings` and never touching `UnityPy` or `src/gui.py`. Regression coverage: `tests/test_cdb_anchor_map.py`.
+- Exposed via `src/cli.py` (`--export-cdb-text`, `--export-dir`, `--export-format`, `--export-categories` supporting all 10 categories or `all`, plus existing `--cdb-*` and `--expected-*` flags), independent of `RuntimeSettings` and never touching `UnityPy` or `src/gui.py`. Regression coverage: `tests/test_cdb_anchor_map.py`.
 
 ---
 

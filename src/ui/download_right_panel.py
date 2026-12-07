@@ -20,6 +20,15 @@ CDB_EXPORT_CATEGORY_LABELS: tuple[tuple[str, str], ...] = (
     ("guildhouse", "Guildhouse"),
     ("skill", "Skill"),
     ("monster", "Monster"),
+    ("item", "Item"),
+    ("equipment", "Equipment"),
+    ("ex_equipment", "EX Equip (opt)"),
+    ("furniture", "Furniture"),
+    ("caravan", "Caravan (opt)"),
+    ("profile_ui", "Profile / UI"),
+)
+_CDB_C2_CORE_CATEGORIES: frozenset[str] = frozenset(
+    {"homescreen", "guildhouse", "skill", "monster"}
 )
 
 _EXISTING_FILE_MODE_CHOICES: tuple[str, ...] = (
@@ -128,6 +137,7 @@ class DownloadRightPanelWidgets:
     quick_prefix_filenames_var: tk.BooleanVar
     quick_prefix_filenames_check: ttk.Checkbutton
     _cdb_default_output_dir: str = "."
+    cdb_category_toggle_buttons: tuple[ttk.Button, ...] = ()
 
     def update_cdb_default_path_hints(self, output_dir: Path | str) -> None:
         """Refresh muted default path hints for Output SQLite and Export Directory."""
@@ -163,6 +173,8 @@ class DownloadRightPanelWidgets:
             )
             for check in self.cdb_category_checks.values():
                 check.configure(state="normal" if export_on else "disabled")
+            for btn in getattr(self, "cdb_category_toggle_buttons", ()):
+                btn.configure(state="normal" if export_on else "disabled")
             self.cdb_export_format_combo.configure(
                 state="readonly" if export_on else "disabled"
             )
@@ -473,7 +485,7 @@ def build_download_right_panel(
 
     cdb_c12_box = ttk.LabelFrame(
         cdb_panel,
-        text="Phase C1 / C2 — Read-Only 0003.cdb Inspect & Non-Story Export",
+        text="Phase C1 / C2 / C3 — Read-Only 0003.cdb Inspect & Non-Story Export",
         padding=(8, 6),
     )
     cdb_c12_box.grid(row=2, column=0, sticky="ew", pady=(6, 0))
@@ -531,22 +543,60 @@ def build_download_right_panel(
 
     cdb_export_nonstory_check = ttk.Checkbutton(
         cdb_c12_box,
-        text="Export Non-Story Text (Homescreen / Guildhouse / Skill / Monster)",
+        text="Export Non-Story Text (10 CDB Categories)",
         variable=cdb_export_nonstory_var,
     )
     cdb_export_nonstory_check.grid(row=3, column=0, columnspan=3, sticky="w", pady=(6, 3))
 
     cdb_cat_row = ttk.Frame(cdb_c12_box, style="Card.TFrame")
     cdb_cat_row.grid(row=4, column=0, columnspan=3, sticky="ew", padx=(16, 0), pady=2)
+
+    def _set_cdb_categories(mode: str) -> None:
+        for cat_key, var in cdb_category_vars.items():
+            if mode == "all":
+                var.set(True)
+            elif mode == "c2":
+                var.set(cat_key in _CDB_C2_CORE_CATEGORIES)
+            else:
+                var.set(False)
+
+    cdb_cat_toggle_bar = ttk.Frame(cdb_cat_row, style="Card.TFrame")
+    cdb_cat_toggle_bar.grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 3))
+    btn_cdb_cat_all = ttk.Button(
+        cdb_cat_toggle_bar,
+        text="Select All",
+        width=10,
+        command=lambda: _set_cdb_categories("all"),
+    )
+    btn_cdb_cat_all.grid(row=0, column=0, padx=(0, 4))
+    btn_cdb_cat_c2 = ttk.Button(
+        cdb_cat_toggle_bar,
+        text="C2 Core",
+        width=9,
+        command=lambda: _set_cdb_categories("c2"),
+    )
+    btn_cdb_cat_c2.grid(row=0, column=1, padx=(0, 4))
+    btn_cdb_cat_none = ttk.Button(
+        cdb_cat_toggle_bar,
+        text="None",
+        width=7,
+        command=lambda: _set_cdb_categories("none"),
+    )
+    btn_cdb_cat_none.grid(row=0, column=2)
+    cdb_category_toggle_buttons = (btn_cdb_cat_all, btn_cdb_cat_c2, btn_cdb_cat_none)
+
     cdb_category_checks: dict[str, ttk.Checkbutton] = {}
-    for col_idx, (cat_key, cat_label) in enumerate(CDB_EXPORT_CATEGORY_LABELS):
+    for col_idx in range(4):
         cdb_cat_row.columnconfigure(col_idx, weight=1)
+    for idx, (cat_key, cat_label) in enumerate(CDB_EXPORT_CATEGORY_LABELS):
+        grid_row = 1 + (idx // 4)
+        grid_col = idx % 4
         chk = ttk.Checkbutton(
             cdb_cat_row,
             text=cat_label,
             variable=cdb_category_vars[cat_key],
         )
-        chk.grid(row=0, column=col_idx, sticky="w", padx=(0, 8))
+        chk.grid(row=grid_row, column=grid_col, sticky="w", padx=(0, 8), pady=1)
         cdb_category_checks[cat_key] = chk
 
     ttk.Label(cdb_c12_box, text="Export Format:", style="Card.TLabel").grid(
@@ -675,7 +725,8 @@ def build_download_right_panel(
         cdb_export_nonstory_check,
         lambda _e: (
             "Extract non-Story text from decoded 0003.cdb using cryptographic anchor fingerprinting "
-            "(Homescreen, Guildhouse, Skill, Monster) into formula-hardened CSV/TSV/JSON."
+            "(Homescreen, Guildhouse, Skill, Monster, Item, Equipment, EX Equipment [optional], "
+            "Furniture, Caravan [optional], Profile / UI) into formula-hardened CSV/TSV/JSON."
         ),
     )
     bind_tooltip(
@@ -1078,6 +1129,7 @@ def build_download_right_panel(
         quick_flatten_warn_label=quick_flatten_warn_label,
         quick_prefix_filenames_var=quick_prefix_filenames_var,
         quick_prefix_filenames_check=quick_prefix_filenames_check,
+        cdb_category_toggle_buttons=cdb_category_toggle_buttons,
     )
 
     cdb_decode_sqlite_check.configure(command=widgets.sync_cdb_option_states)

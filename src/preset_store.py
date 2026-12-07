@@ -27,7 +27,18 @@ _PRESET_LOCK = threading.RLock()
 _FILTER_KEYS = ("manifest_filter", "assetbundle_filter", "file_filter", "except_filter")
 _CDN_PATH_FILTERS = frozenset({"*", "a/", "v/", "b/", "s/", "v/|b/|s/", "m/"})
 _PRESET_KINDS = frozenset({"download", "delta", "cdb"})
-_CDB_EXPORT_CATEGORIES = ("homescreen", "guildhouse", "skill", "monster")
+_CDB_EXPORT_CATEGORIES = (
+    "homescreen",
+    "guildhouse",
+    "skill",
+    "monster",
+    "item",
+    "equipment",
+    "ex_equipment",
+    "furniture",
+    "caravan",
+    "profile_ui",
+)
 _CDB_EXPORT_FORMATS = frozenset({"csv", "tsv", "json", "all"})
 _CDB_PATH_KEYS = (
     "cdb_cert_path",
@@ -142,6 +153,8 @@ def _normalize_cdb_categories(raw_value: Any) -> list[str]:
     elif isinstance(raw_value, (list, tuple)):
         items = [str(part or "").strip().casefold() for part in raw_value]
     else:
+        return list(_CDB_EXPORT_CATEGORIES)
+    if "all" in items:
         return list(_CDB_EXPORT_CATEGORIES)
     selected = {item for item in items if item in _CDB_EXPORT_CATEGORIES}
     if not selected:

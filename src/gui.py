@@ -30,6 +30,7 @@ from . import __version__, version_finder
 from assets import KyoukaSplashScreen, SupportAuthorDialog, apply_window_icon
 from .alias_catalog import AliasCatalog, ensure_user_aliases_template
 from .cdb_anchor_map import (
+    EXPORT_CATEGORIES as CDB_EXPORT_CATEGORIES,
     export_cdb_nonstory_texts,
     format_cdb_export_summary,
     resolve_default_cdb_export_dir,
@@ -6361,7 +6362,7 @@ class KyoukaAssetExplorerApp:
             str(item).strip().casefold()
             for item in (preset.get("cdb_export_categories") or ())
         }
-        if not selected_cats:
+        if not selected_cats or "all" in selected_cats:
             selected_cats = set(panel.cdb_category_vars)
         for key, var in panel.cdb_category_vars.items():
             var.set(key in selected_cats)
@@ -8314,7 +8315,7 @@ class KyoukaAssetExplorerApp:
             )
         if export_nonstory and not categories:
             raise ValueError(
-                "Select at least one non-Story export category (Homescreen, Guildhouse, Skill, Monster)."
+                "Select at least one non-Story export category."
             )
         return {
             "decode_sqlite": decode_sqlite,
@@ -8381,6 +8382,9 @@ class KyoukaAssetExplorerApp:
             "export_nonstory": export_nonstory,
             "export_format": str(opts.get("export_format", "csv")) if export_nonstory else None,
             "by_category": by_category,
+            "category_statuses": dict(report.get("category_statuses") or {}),
+            "table_statuses": dict(report.get("table_statuses") or {}),
+            "warnings": list(report.get("warnings") or []),
             "total_exported_entries": total_exported,
             "sqlite_path": str(sqlite_path) if sqlite_path else None,
             "export_dir": (
@@ -8404,17 +8408,23 @@ class KyoukaAssetExplorerApp:
         if cdb_info.get("export_dir"):
             lines.append(f"Export directory: {cdb_info['export_dir']}")
         by_cat = cdb_info.get("by_category") or {}
+        cat_statuses = cdb_info.get("category_statuses") or {}
         if by_cat:
-            cat_parts = [
-                f"{cat}={int(vals.get('exported_entries', 0)):,}"
-                for cat, vals in by_cat.items()
-                if isinstance(vals, Mapping)
-            ]
+            cat_parts = []
+            for cat, vals in by_cat.items():
+                if not isinstance(vals, Mapping):
+                    continue
+                status = cat_statuses.get(cat) or vals.get("status")
+                suffix = f" ({status})" if status and status != "resolved" else ""
+                cat_parts.append(f"{cat}={int(vals.get('exported_entries', 0)):,}{suffix}")
             if cat_parts:
                 lines.append(
                     f"Exported entries ({int(cdb_info.get('total_exported_entries', 0)):,} total): "
                     + ", ".join(cat_parts)
                 )
+        warnings = cdb_info.get("warnings") or []
+        if warnings:
+            lines.append("Warnings: " + "; ".join(str(w) for w in warnings[:3]))
         if cdb_info.get("message"):
             lines.append(f"Detail: {cdb_info['message']}")
         lines.append("Raw .cdb bytes were preserved untouched.")
@@ -8469,7 +8479,7 @@ class KyoukaAssetExplorerApp:
             output_sqlite = source_cdb.with_suffix(".sqlite")
 
         if export_nonstory:
-            categories = opts.get("categories") or ("homescreen", "guildhouse", "skill", "monster")
+            categories = opts.get("categories") or CDB_EXPORT_CATEGORIES
             export_format = str(opts.get("export_format", "csv"))
             explicit_export_dir = opts.get("export_dir")
             if explicit_export_dir is not None:
