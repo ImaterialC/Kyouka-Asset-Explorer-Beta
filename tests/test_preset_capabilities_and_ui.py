@@ -2058,26 +2058,44 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
             root.destroy()
 
     def test_completion_dialog_formats_optional_missing_category_status(self) -> None:
+        from src.gui import KyoukaAssetExplorerApp
         from src.ui.completion_dialog import DownloadCompleteDialog
 
-        lines = DownloadCompleteDialog._format_cdb_lines(
-            {
-                "outcome": "complete",
-                "export_nonstory": True,
-                "export_dir": "out/cdb",
-                "by_category": {
-                    "item": {"status": "resolved", "table_rows": 10, "exported_entries": 20},
-                    "caravan": {"status": "optional_missing", "table_rows": 0, "exported_entries": 0},
-                },
-                "category_statuses": {"item": "resolved", "caravan": "optional_missing"},
-                "total_exported_entries": 20,
-                "warnings": ["Optional table caravan_dish (caravan) is absent or empty; skipped."],
-            }
-        )
+        cdb_info = {
+            "outcome": "complete",
+            "export_nonstory": True,
+            "export_dir": "out/cdb",
+            "by_category": {
+                "item": {"status": "resolved", "table_rows": 10, "exported_entries": 20},
+                "ex_equipment": {"status": "partial", "table_rows": 3, "exported_entries": 6},
+                "caravan": {"status": "optional_missing", "table_rows": 0, "exported_entries": 0},
+            },
+            "category_statuses": {
+                "item": "resolved",
+                "ex_equipment": "partial",
+                "caravan": "optional_missing",
+            },
+            "total_exported_entries": 26,
+            "warnings": [
+                "Optional table caravan_dish (caravan) is absent or empty; skipped.",
+                "Warning 2",
+                "Warning 3",
+                "Warning 4",
+                "Warning 5",
+            ],
+        }
+        lines = DownloadCompleteDialog._format_cdb_lines(cdb_info)
         joined = "\n".join(lines)
         self.assertIn("item=20", joined)
+        self.assertIn("ex_equipment=6 (partial)", joined)
         self.assertIn("caravan=0 (optional_missing)", joined)
         self.assertIn("Warnings:", joined)
+        self.assertIn("(+2 more)", joined)
+
+        gui_detail = KyoukaAssetExplorerApp._format_cdb_completion_detail(None, cdb_info)
+        self.assertIn("ex_equipment=6 (partial)", gui_detail)
+        self.assertIn("caravan=0 (optional_missing)", gui_detail)
+        self.assertIn("(+2 more)", gui_detail)
 
 
 if __name__ == "__main__":

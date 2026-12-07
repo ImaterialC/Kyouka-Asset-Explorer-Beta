@@ -830,6 +830,49 @@ def _load_v1_schemas(cursor: sqlite3.Cursor) -> list[_TableSchema]:
     return schemas
 
 
+def _match_composite_text_winners(
+    cursor: sqlite3.Cursor,
+    schema: _TableSchema,
+    phys_pk_cols: tuple[str, ...],
+    comp_anchors: Mapping[tuple[int, ...], str],
+    min_anchor_hits: int,
+) -> list[str]:
+    """Return physical text column names matching composite anchor digests."""
+    key_tuples = tuple(comp_anchors.keys())
+    if not key_tuples or not schema.text_cols:
+        return []
+    k_arity = len(phys_pk_cols)
+    where_clause = " OR ".join(
+        "(" + " AND ".join(f"{_quote_ident(col)} = ?" for col in phys_pk_cols) + ")"
+        for _ in key_tuples
+    )
+    params = [val for key_tuple in key_tuples for val in key_tuple]
+    select_cols = ", ".join(_quote_ident(c) for c in (*phys_pk_cols, *schema.text_cols))
+    rows = cursor.execute(
+        f"SELECT {select_cols} FROM {_quote_ident(schema.table_name)} WHERE {where_clause}",
+        params,
+    ).fetchall()
+    if not rows:
+        return []
+    matched_keys_by_text: dict[str, set[tuple[int, ...]]] = {tc: set() for tc in schema.text_cols}
+    for row in rows:
+        raw_keys = row[:k_arity]
+        if any(isinstance(k, bool) or not isinstance(k, int) for k in raw_keys):
+            continue
+        key_tuple = tuple(int(k) for k in raw_keys)
+        expected_digest = comp_anchors.get(key_tuple)
+        if expected_digest is None:
+            continue
+        for idx, text_col in enumerate(schema.text_cols, start=k_arity):
+            text_val = row[idx]
+            if (
+                isinstance(text_val, str)
+                and anchor_digest_composite(key_tuple, text_val) == expected_digest
+            ):
+                matched_keys_by_text[text_col].add(key_tuple)
+    return [tc for tc, hits in matched_keys_by_text.items() if len(hits) >= min_anchor_hits]
+
+
 def _match_composite_primary(
     cursor: sqlite3.Cursor,
     schema: _TableSchema,
@@ -846,41 +889,12 @@ def _match_composite_primary(
         return None, None
 
     comp_anchors = {tuple(int(v) for v in pair.key_values): pair.sha256 for pair in pairs}
-    key_tuples = tuple(comp_anchors.keys())
     col_map: dict[str, str] | None = None
 
     for perm in itertools.permutations(schema.pk_cols):
-        where_clause = " OR ".join(
-            "(" + " AND ".join(f"{_quote_ident(col)} = ?" for col in perm) + ")"
-            for _ in key_tuples
+        winners = _match_composite_text_winners(
+            cursor, schema, perm, comp_anchors, spec.min_anchor_hits
         )
-        params = [val for key_tuple in key_tuples for val in key_tuple]
-        select_cols = ", ".join(_quote_ident(c) for c in (*perm, *schema.text_cols))
-        rows = cursor.execute(
-            f"SELECT {select_cols} FROM {_quote_ident(schema.table_name)} WHERE {where_clause}",
-            params,
-        ).fetchall()
-        if not rows:
-            continue
-        matched_keys_by_text: dict[str, set[tuple[int, ...]]] = {tc: set() for tc in schema.text_cols}
-        for row in rows:
-            raw_keys = row[:k_arity]
-            if any(isinstance(k, bool) or not isinstance(k, int) for k in raw_keys):
-                continue
-            key_tuple = tuple(int(k) for k in raw_keys)
-            expected_digest = comp_anchors.get(key_tuple)
-            if expected_digest is None:
-                continue
-            for idx, text_col in enumerate(schema.text_cols, start=k_arity):
-                text_val = row[idx]
-                if (
-                    isinstance(text_val, str)
-                    and anchor_digest_composite(key_tuple, text_val) == expected_digest
-                ):
-                    matched_keys_by_text[text_col].add(key_tuple)
-        winners = [
-            tc for tc, hits in matched_keys_by_text.items() if len(hits) >= spec.min_anchor_hits
-        ]
         if len(winners) > 1:
             return None, (
                 f"Ambiguous composite primary text match in {schema.table_name} for "
@@ -904,10 +918,11 @@ def _match_table_candidate(
     cursor: sqlite3.Cursor,
     schema: _TableSchema,
     spec: TableAnchorSpec,
-) -> tuple[dict[str, str] | None, str | None]:
+) -> tuple[dict[str, str] | None, str | None, str | None]:
     """Attempt to resolve one candidate table against a TableAnchorSpec.
 
-    Returns ``(column_map, ambiguity_reason)``.
+    Returns ``(column_map, error_kind, error_message)`` where ``error_kind``
+    is ``None``, ``"ambiguous"``, or ``"secondary_miss"``.
     """
     primary_pair = (spec.primary_anchor_key, spec.primary_anchor_text)
     composite_primary_key: tuple[tuple[str, ...], str] | None = None
@@ -928,7 +943,7 @@ def _match_table_candidate(
             spec.composite_column_anchors[composite_primary_key],
         )
         if comp_err is not None:
-            return None, comp_err
+            return None, "ambiguous", comp_err
     else:
         primary_anchors = {pair.key_value: pair.sha256 for pair in spec.column_anchors[primary_pair]}
         primary_keys = tuple(primary_anchors.keys())
@@ -962,13 +977,13 @@ def _match_table_candidate(
                 tc for tc, hits in matched_keys_by_text.items() if len(hits) >= spec.min_anchor_hits
             ]
             if len(winners) > 1:
-                return None, (
+                return None, "ambiguous", (
                     f"Ambiguous primary text match in {schema.table_name} for "
                     f"{spec.logical_name}.{spec.primary_anchor_text}: {len(winners)} columns matched"
                 )
             if len(winners) == 1:
                 if col_map is not None:
-                    return None, (
+                    return None, "ambiguous", (
                         f"Ambiguous primary key column match in {schema.table_name} for "
                         f"{spec.logical_name}.{spec.primary_anchor_key}"
                     )
@@ -978,7 +993,7 @@ def _match_table_candidate(
                 }
 
     if col_map is None:
-        return None, None
+        return None, None, None
 
     # Resolve all remaining (logical_int_col, logical_text_col) pairs.
     for (logical_key, logical_text), pairs in spec.column_anchors.items():
@@ -1012,12 +1027,12 @@ def _match_table_candidate(
                 tc for tc, hits in matched_keys_by_text.items() if len(hits) >= spec.min_anchor_hits
             ]
             if len(winners) > 1:
-                return None, (
+                return None, "ambiguous", (
                     f"Ambiguous text column match in {schema.table_name} for "
                     f"{spec.logical_name}.{logical_text}: {len(winners)} columns matched"
                 )
             if len(winners) != 1:
-                return None, (
+                return None, "secondary_miss", (
                     f"Missing required text column match in {schema.table_name} for "
                     f"{spec.logical_name}.{logical_text}"
                 )
@@ -1045,22 +1060,52 @@ def _match_table_candidate(
                 if len(seen_keys) >= spec.min_anchor_hits:
                     matched_int_cols.append(int_col)
             if len(matched_int_cols) > 1:
-                return None, (
+                return None, "ambiguous", (
                     f"Ambiguous key column match in {schema.table_name} for "
                     f"{spec.logical_name}.{logical_key}: {len(matched_int_cols)} columns matched"
                 )
             if len(matched_int_cols) != 1:
-                return None, (
+                return None, "secondary_miss", (
                     f"Missing required key column match in {schema.table_name} for "
                     f"{spec.logical_name}.{logical_key}"
                 )
             col_map[logical_key] = matched_int_cols[0]
 
+    # Resolve any additional (logical_pk_cols, logical_text) composite anchor pairs.
+    for (logical_pk_cols, logical_text), pairs in spec.composite_column_anchors.items():
+        if (logical_pk_cols, logical_text) == composite_primary_key:
+            continue
+        if not all(lk in col_map for lk in logical_pk_cols) or logical_text in col_map:
+            continue
+        phys_pk_cols = tuple(col_map[lk] for lk in logical_pk_cols)
+        if any(pk_col not in schema.int_cols for pk_col in phys_pk_cols):
+            return None, "secondary_miss", (
+                f"Missing required composite key column match in {schema.table_name} for "
+                f"{spec.logical_name}.{logical_text}"
+            )
+        comp_anchors = {tuple(int(v) for v in pair.key_values): pair.sha256 for pair in pairs}
+        winners = _match_composite_text_winners(
+            cursor, schema, phys_pk_cols, comp_anchors, spec.min_anchor_hits
+        )
+        if len(winners) > 1:
+            return None, "ambiguous", (
+                f"Ambiguous composite text column match in {schema.table_name} for "
+                f"{spec.logical_name}.{logical_text}: {len(winners)} columns matched"
+            )
+        if len(winners) != 1:
+            return None, "secondary_miss", (
+                f"Missing required composite text column match in {schema.table_name} for "
+                f"{spec.logical_name}.{logical_text}"
+            )
+        col_map[logical_text] = winners[0]
+
     # Every logical column must resolve to a distinct physical column.
     if len(set(col_map.values())) != len(col_map):
-        return None, f"Duplicate physical column mapping in {schema.table_name} for {spec.logical_name}"
+        return None, "ambiguous", (
+            f"Duplicate physical column mapping in {schema.table_name} for {spec.logical_name}"
+        )
 
-    return col_map, None
+    return col_map, None, None
 
 
 def resolve_cdb_anchor_map(
@@ -1125,11 +1170,19 @@ def resolve_cdb_anchor_map(
             ]
             matched_entries: list[tuple[str, int, dict[str, str], tuple[str, ...]]] = []
             ambiguity_errors: list[str] = []
+            secondary_miss_errors: list[str] = []
 
             for schema in candidates:
-                col_map, err = _match_table_candidate(cursor, schema, spec)
-                if err is not None:
-                    ambiguity_errors.append(err)
+                col_map, err_kind, err_msg = _match_table_candidate(cursor, schema, spec)
+                if err_kind == "ambiguous":
+                    ambiguity_errors.append(
+                        err_msg or f"Ambiguous mapping in {schema.table_name} for {spec.logical_name}"
+                    )
+                    continue
+                if err_kind == "secondary_miss":
+                    secondary_miss_errors.append(
+                        err_msg or f"Secondary anchor miss in {schema.table_name} for {spec.logical_name}"
+                    )
                     continue
                 if col_map is None:
                     continue
@@ -1155,8 +1208,17 @@ def resolve_cdb_anchor_map(
                 table_statuses[spec.logical_name] = "failed"
                 continue
 
+            if secondary_miss_errors and is_required:
+                unresolved_tables[spec.logical_name] = {
+                    "reason": "secondary_anchor_miss",
+                    "message": "; ".join(secondary_miss_errors),
+                    "candidate_count": len(candidates),
+                }
+                table_statuses[spec.logical_name] = "failed"
+                continue
+
             if not matched_entries:
-                if is_required and not spec.optional:
+                if is_required:
                     unresolved_tables[spec.logical_name] = {
                         "reason": "no_matching_table",
                         "message": (
@@ -1168,10 +1230,24 @@ def resolve_cdb_anchor_map(
                     table_statuses[spec.logical_name] = "failed"
                 else:
                     table_statuses[spec.logical_name] = "optional_missing"
-                    warnings.append(
-                        f"Optional table {spec.logical_name} ({spec.category}) is absent or empty; skipped."
-                    )
+                    if secondary_miss_errors:
+                        warnings.append(
+                            f"Optional table {spec.logical_name} ({spec.category}) had candidate table(s) "
+                            f"that failed secondary anchor verification and was skipped: "
+                            + "; ".join(secondary_miss_errors)
+                        )
+                    else:
+                        warnings.append(
+                            f"Optional table {spec.logical_name} ({spec.category}) is absent or empty; skipped."
+                        )
                 continue
+
+            if secondary_miss_errors:
+                warnings.append(
+                    f"Optional table {spec.logical_name} ({spec.category}) skipped candidate(s) "
+                    f"that failed secondary anchor verification: "
+                    + "; ".join(secondary_miss_errors)
+                )
 
             matched_entries.sort(key=lambda item: item[0])
             canonical_name, canonical_rows, canonical_cols, canonical_pk_cols = matched_entries[0]
@@ -1371,18 +1447,28 @@ def _export_categories_from_sqlite(
         for category in categories:
             table_names = CATEGORY_LOGICAL_TABLES[category]
             active_tables = [tbl for tbl in table_names if tbl in resolved]
+            cat_statuses: list[str] = []
             for missing_tbl in table_names:
                 if missing_tbl not in resolved:
+                    is_optional = bool(specs_by_name.get(missing_tbl) and specs_by_name[missing_tbl].optional)
+                    missing_status = table_statuses.get(
+                        missing_tbl,
+                        "optional_missing" if is_optional else "failed",
+                    )
                     by_table_counts[missing_tbl] = {
                         "category": category,
-                        "status": table_statuses.get(missing_tbl, "optional_missing"),
+                        "status": missing_status,
                         "table_rows": 0,
                         "exported_entries": 0,
                         "fields": {},
                     }
+                    cat_statuses.append(missing_status)
+                else:
+                    cat_statuses.append(table_statuses.get(missing_tbl, "resolved"))
             if not active_tables:
+                cat_status = "failed" if any(st == "failed" for st in cat_statuses) else "optional_missing"
                 by_category_counts[category] = {
-                    "status": "optional_missing",
+                    "status": cat_status,
                     "table_rows": 0,
                     "exported_entries": 0,
                 }
@@ -1584,8 +1670,14 @@ def _export_categories_from_sqlite(
                         temp_path.unlink(missing_ok=True)
                     raise
 
+            if any(st == "failed" for st in cat_statuses):
+                cat_status = "failed"
+            elif any(st == "optional_missing" for st in cat_statuses):
+                cat_status = "partial"
+            else:
+                cat_status = "resolved"
             by_category_counts[category] = {
-                "status": "resolved",
+                "status": cat_status,
                 "table_rows": cat_table_rows,
                 "exported_entries": cat_exported_entries,
             }
@@ -1856,6 +1948,7 @@ def export_cdb_nonstory_texts(
             for tbl in CATEGORY_LOGICAL_TABLES[category]
             if not (specs_by_name.get(tbl) and specs_by_name[tbl].optional)
         ]
+        required_logical_set = set(required_logical_tables)
         anchor_result = resolve_cdb_anchor_map(
             active_sqlite_path,
             categories=selected_categories,
@@ -1867,11 +1960,20 @@ def export_cdb_nonstory_texts(
         category_statuses: dict[str, str] = {}
         for category in selected_categories:
             cat_tables = CATEGORY_LOGICAL_TABLES[category]
-            cat_tbl_statuses = [table_statuses.get(tbl, "failed") for tbl in cat_tables]
+            cat_tbl_statuses = [
+                table_statuses.get(
+                    tbl,
+                    "optional_missing" if tbl not in required_logical_set else "failed",
+                )
+                for tbl in cat_tables
+            ]
             if any(st == "failed" for st in cat_tbl_statuses):
                 category_statuses[category] = "failed"
             elif any(st == "resolved" for st in cat_tbl_statuses):
-                category_statuses[category] = "resolved"
+                if any(st == "optional_missing" for st in cat_tbl_statuses):
+                    category_statuses[category] = "partial"
+                else:
+                    category_statuses[category] = "resolved"
             else:
                 category_statuses[category] = "optional_missing"
 

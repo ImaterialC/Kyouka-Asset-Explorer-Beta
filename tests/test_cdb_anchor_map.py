@@ -981,6 +981,8 @@ class CdbAnchorMapTests(unittest.TestCase):
         include_optional_tables: bool = True,
         empty_optional_tables: bool = False,
         ambiguous_optional_caravan: bool = False,
+        stale_optional_caravan_secondary: bool = False,
+        omit_ex_equipment_category: bool = False,
         omit_unrelated_tips: bool = False,
     ) -> tuple[Path, tuple[cam.TableAnchorSpec, ...]]:
         """Build a synthetic obfuscated v1_<hash> SQLite covering all 10 categories (20 text + unit_data)."""
@@ -1360,18 +1362,37 @@ class CdbAnchorMapTests(unittest.TestCase):
                     ["ex_equipment_id"],
                     [] if empty_optional_tables else [{**{f"p{i}": 0 for i in range(45)}, "ex_equipment_id": r[0], "name": r[1], "description": r[2]} for r in ex_equip_rows],
                 )
-                add_pair(
-                    "ex_equipment_category",
-                    [("category", "INTEGER"), ("category_name", "TEXT"), ("category_base", "TEXT"), ("outline", "TEXT"), ("p0", "INTEGER")],
-                    ["category"],
-                    [] if empty_optional_tables else [{"p0": 0, "category": r[0], "category_name": r[1], "category_base": r[2], "outline": r[3]} for r in ex_cat_rows],
+                if not omit_ex_equipment_category:
+                    add_pair(
+                        "ex_equipment_category",
+                        [("category", "INTEGER"), ("category_name", "TEXT"), ("category_base", "TEXT"), ("outline", "TEXT"), ("p0", "INTEGER")],
+                        ["category"],
+                        [] if empty_optional_tables else [{"p0": 0, "category": r[0], "category_name": r[1], "category_base": r[2], "outline": r[3]} for r in ex_cat_rows],
+                    )
+                caravan_db_rows = (
+                    []
+                    if empty_optional_tables
+                    else [
+                        {
+                            **{f"p{i}": 0 for i in range(11)},
+                            "dish_id": r[0],
+                            "name": r[1],
+                            "new_line_name": r[2],
+                            "description": (
+                                f"Revised {r[3]}" if stale_optional_caravan_secondary else r[3]
+                            ),
+                            "effect_description": r[4],
+                            "sub_effect_description": r[5],
+                        }
+                        for r in caravan_rows
+                    ]
                 )
                 add_pair(
                     "caravan_dish",
                     [("dish_id", "INTEGER"), ("name", "TEXT"), ("new_line_name", "TEXT"), ("description", "TEXT"), ("effect_description", "TEXT"), ("sub_effect_description", "TEXT")]
                     + [(f"p{i}", "INTEGER") for i in range(11)],
                     ["dish_id"],
-                    [] if empty_optional_tables else [{**{f"p{i}": 0 for i in range(11)}, "dish_id": r[0], "name": r[1], "new_line_name": r[2], "description": r[3], "effect_description": r[4], "sub_effect_description": r[5]} for r in caravan_rows],
+                    caravan_db_rows,
                 )
             add_pair(
                 "room_item",
@@ -1603,6 +1624,213 @@ class CdbAnchorMapTests(unittest.TestCase):
                 self.assertTrue((out_sub / "item.csv").is_file())
                 self.assertTrue((out_sub / "furniture.csv").is_file())
                 self.assertFalse((out_sub / "homescreen.csv").exists())
+
+    def test_resolve_cdb_anchor_map_honors_explicit_required_tables_for_optional_spec(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            sqlite_path, specs = self._build_synthetic_all_10_categories_db(
+                tmp_path / "req_override.sqlite",
+                include_optional_tables=False,
+            )
+            res = cam.resolve_cdb_anchor_map(
+                sqlite_path,
+                required_tables=["caravan_dish"],
+                anchor_specs=specs,
+            )
+            self.assertEqual(res["status"], "failed")
+            self.assertEqual(res["table_statuses"]["caravan_dish"], "failed")
+            self.assertIn("caravan_dish", res["unresolved_tables"])
+            self.assertEqual(res["unresolved_tables"]["caravan_dish"]["reason"], "no_matching_table")
+
+    def test_optional_table_secondary_anchor_miss_downgrades_with_warning_while_required_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            sqlite_path, specs = self._build_synthetic_all_10_categories_db(
+                tmp_path / "stale_caravan.sqlite",
+                stale_optional_caravan_secondary=True,
+            )
+            export_dir = tmp_path / "out_stale_caravan"
+            report = cam.export_cdb_nonstory_texts(
+                sqlite_path,
+                export_dir,
+                categories=["item", "caravan"],
+                export_format="csv",
+                anchor_specs=specs,
+            )
+            self.assertEqual(report["outcome"], "complete")
+            self.assertEqual(report["exit_code"], 0)
+            self.assertEqual(report["category_statuses"]["caravan"], "optional_missing")
+            self.assertEqual(report["table_statuses"]["caravan_dish"], "optional_missing")
+            self.assertEqual(report["category_statuses"]["item"], "resolved")
+            self.assertTrue((export_dir / "item.csv").is_file())
+            self.assertFalse((export_dir / "caravan.csv").exists())
+            self.assertTrue(
+                any(
+                    "caravan_dish" in w and "secondary anchor verification" in w
+                    for w in report["warnings"]
+                ),
+                msg=report["warnings"],
+            )
+
+            # Required tables with a secondary anchor miss must still fail closed.
+            req_fail = cam.resolve_cdb_anchor_map(
+                sqlite_path,
+                categories=["caravan"],
+                required_tables=["caravan_dish"],
+                anchor_specs=specs,
+            )
+            self.assertEqual(req_fail["status"], "failed")
+            self.assertEqual(req_fail["table_statuses"]["caravan_dish"], "failed")
+            self.assertIn("caravan_dish", req_fail["unresolved_tables"])
+            self.assertEqual(req_fail["unresolved_tables"]["caravan_dish"]["reason"], "secondary_anchor_miss")
+
+    def test_mixed_optional_category_coverage_reports_partial_status(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            sqlite_path, specs = self._build_synthetic_all_10_categories_db(
+                tmp_path / "mixed_ex.sqlite",
+                omit_ex_equipment_category=True,
+            )
+            export_dir = tmp_path / "out_mixed_ex"
+            report = cam.export_cdb_nonstory_texts(
+                sqlite_path,
+                export_dir,
+                categories=["ex_equipment"],
+                export_format="csv",
+                anchor_specs=specs,
+            )
+            self.assertEqual(report["outcome"], "complete")
+            self.assertEqual(report["exit_code"], 0)
+            self.assertEqual(report["table_statuses"]["ex_equipment_data"], "resolved")
+            self.assertEqual(report["table_statuses"]["ex_equipment_category"], "optional_missing")
+            self.assertEqual(report["category_statuses"]["ex_equipment"], "partial")
+            self.assertEqual(
+                report["exported_row_counts"]["by_category"]["ex_equipment"]["status"],
+                "partial",
+            )
+            self.assertTrue((export_dir / "ex_equipment.csv").is_file())
+            with (export_dir / "ex_equipment.csv").open("r", encoding="utf-8-sig", newline="") as fh:
+                rows = list(csv.DictReader(fh))
+            self.assertEqual(len(rows), 6)
+            self.assertTrue(all(r["source_table"] == "ex_equipment_data" for r in rows))
+            self.assertIn("ex_equipment [partial]", cam.format_cdb_export_summary(report))
+
+            # Custom anchor_specs omitting ex_equipment_category treats the omitted table as required -> failed consistently.
+            specs_without_cat = tuple(s for s in specs if s.logical_name != "ex_equipment_category")
+            out_custom = tmp_path / "out_custom_omitted"
+            rep_custom = cam.export_cdb_nonstory_texts(
+                sqlite_path,
+                out_custom,
+                categories=["ex_equipment"],
+                export_format="csv",
+                anchor_specs=specs_without_cat,
+            )
+            self.assertEqual(rep_custom["category_statuses"]["ex_equipment"], "failed")
+            self.assertEqual(
+                rep_custom["exported_row_counts"]["by_table"]["ex_equipment_category"]["status"],
+                "failed",
+            )
+            self.assertEqual(
+                rep_custom["exported_row_counts"]["by_category"]["ex_equipment"]["status"],
+                "failed",
+            )
+
+    def test_secondary_composite_column_anchors_resolve_and_export_deterministically(self) -> None:
+        rows = [
+            (100201, 1, "Title Alpha", "Desc Alpha"),
+            (100201, 2, "Title Beta", "Desc Beta"),
+            (100301, 1, "Title Gamma", "Desc Gamma"),
+        ]
+        spec = cam.TableAnchorSpec(
+            logical_name="room_unit_comments",
+            category="guildhouse",
+            min_cols=6,
+            min_int_cols=4,
+            min_text_cols=2,
+            pk_arity=2,
+            key_column="unit_id",
+            primary_anchor_key="unit_id",
+            primary_anchor_text="title",
+            pk_columns=("unit_id", "trigger"),
+            export_fields=("title", "description"),
+            column_anchors={},
+            composite_column_anchors={
+                (("unit_id", "trigger"), "title"): tuple(
+                    cam.CompositeAnchorDigestPair(
+                        (r[0], r[1]), cam.anchor_digest_composite((r[0], r[1]), r[2])
+                    )
+                    for r in rows
+                ),
+                (("unit_id", "trigger"), "description"): tuple(
+                    cam.CompositeAnchorDigestPair(
+                        (r[0], r[1]), cam.anchor_digest_composite((r[0], r[1]), r[3])
+                    )
+                    for r in rows
+                ),
+            },
+        )
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            db_path = tmp_path / "comp2text.sqlite"
+            conn = sqlite3.connect(db_path)
+            try:
+                for salt in ("c1", "c2"):
+                    tname = "v1_" + _obfuscate_name(salt, "room_unit_comments")
+                    cols = [
+                        ("unit_id", "INTEGER"),
+                        ("trigger", "INTEGER"),
+                        ("title", "TEXT"),
+                        ("description", "TEXT"),
+                        ("p0", "INTEGER"),
+                        ("p1", "INTEGER"),
+                    ]
+                    if salt == "c2":
+                        cols = list(reversed(cols))
+                    mapped = [(_obfuscate_name(salt, c), t, c) for c, t in cols]
+                    col_sql = ", ".join(f'"{h}" {t} NOT NULL' for h, t, _ in mapped)
+                    pk_sql = ", ".join(
+                        f'"{_obfuscate_name(salt, p)}"' for p in ("unit_id", "trigger")
+                    )
+                    conn.execute(f'CREATE TABLE "{tname}" ({col_sql}, PRIMARY KEY({pk_sql}))')
+                    ins_cols = ", ".join(f'"{_obfuscate_name(salt, c)}"' for _, _, c in mapped)
+                    ph = ", ".join("?" for _ in mapped)
+                    for r in rows:
+                        d = {"unit_id": r[0], "trigger": r[1], "title": r[2], "description": r[3], "p0": 0, "p1": 0}
+                        conn.execute(
+                            f'INSERT INTO "{tname}" ({ins_cols}) VALUES ({ph})',
+                            [d[c] for _, _, c in mapped],
+                        )
+                conn.commit()
+            finally:
+                conn.close()
+
+            out1 = tmp_path / "out1"
+            out2 = tmp_path / "out2"
+            rep1 = cam.export_cdb_nonstory_texts(
+                db_path, out1, categories=["guildhouse"], export_format="json", anchor_specs=(spec,)
+            )
+            rep2 = cam.export_cdb_nonstory_texts(
+                db_path, out2, categories=["guildhouse"], export_format="json", anchor_specs=(spec,)
+            )
+            self.assertEqual(rep1["outcome"], "complete")
+            self.assertEqual(rep2["outcome"], "complete")
+            resolved_cols = rep1["anchor_resolution"]["resolved_tables"]["room_unit_comments"]["columns"]
+            self.assertEqual(set(resolved_cols.keys()), {"unit_id", "trigger", "title", "description"})
+            j1 = json.loads((out1 / "guildhouse.json").read_text(encoding="utf-8"))
+            j2 = json.loads((out2 / "guildhouse.json").read_text(encoding="utf-8"))
+            self.assertEqual(j1, j2)
+            self.assertEqual(len(j1), 6)
+            self.assertEqual(
+                [(item["field"], item["source_text"]) for item in j1],
+                [
+                    ("title", "Title Alpha"),
+                    ("description", "Desc Alpha"),
+                    ("title", "Title Beta"),
+                    ("description", "Desc Beta"),
+                    ("title", "Title Gamma"),
+                    ("description", "Desc Gamma"),
+                ],
+            )
 
 
 if __name__ == "__main__":

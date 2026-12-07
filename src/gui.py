@@ -8424,7 +8424,10 @@ class KyoukaAssetExplorerApp:
                 )
         warnings = cdb_info.get("warnings") or []
         if warnings:
-            lines.append("Warnings: " + "; ".join(str(w) for w in warnings[:3]))
+            warning_text = "; ".join(str(w) for w in warnings[:3])
+            if len(warnings) > 3:
+                warning_text += f" (+{len(warnings) - 3} more)"
+            lines.append("Warnings: " + warning_text)
         if cdb_info.get("message"):
             lines.append(f"Detail: {cdb_info['message']}")
         lines.append("Raw .cdb bytes were preserved untouched.")
