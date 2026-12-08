@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import re
 import threading
+from collections import Counter, OrderedDict
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -30,9 +31,18 @@ from .path_safety import _normalize_resolved_path
 
 RootKey = Literal["asset_bundles", "sound", "movie"]
 TargetKind = Literal["asset_bundle", "sound", "movie", "cdb"]
-NodeKind = Literal["root", "group", "subgroup", "file"]
+NodeKind = Literal["virtual_root", "root", "group", "subgroup", "file"]
 CheckState = Literal["unchecked", "partial", "checked"]
 HandoffAction = Literal["empty", "cdb_only", "single_standard", "multi_standard"]
+ItemSortKey = Literal["path", "name", "size", "type", "manifest", "folder"]
+IconKey = Literal["folder", "unity_bundle", "audio", "video", "cdb_raw", "generic"]
+
+ROOT_ALL_ID = "root:all"
+MAX_ITEM_PAGE_SIZE = 250
+ITEM_PAGE_CACHE_MAX_SIZE = 4
+_VALID_ITEM_SORT_KEYS: frozenset[str] = frozenset(
+    {"path", "name", "size", "type", "manifest", "folder"}
+)
 
 CHECK_MARKERS: dict[CheckState, str] = {
     "unchecked": "[ ]",
@@ -228,6 +238,42 @@ def _is_cdb_or_sig_path(raw_path: str, asset_name: str, item: Any = None) -> boo
         _CDB_FILENAME_RE.search(asset_name or "")
         or _CDB_FILENAME_RE.search(raw_path or "")
     )
+
+
+def _is_target_cdb(target: "ExplorerTarget") -> bool:
+    return bool(
+        target.is_cdb_or_sig
+        or target.kind == "cdb"
+        or _is_cdb_or_sig_path(target.raw_path, target.asset_name)
+    )
+
+
+def icon_key_for_target(target: "ExplorerTarget") -> IconKey:
+    """Map an ``ExplorerTarget`` to one of the 5 file icon keys (G-07 monotonic)."""
+    if _is_target_cdb(target):
+        return "cdb_raw"
+    name_lower = str(target.asset_name or "").casefold()
+    raw_lower = str(target.raw_path or "").casefold()
+    if name_lower.endswith((".acb", ".awb")) or raw_lower.endswith((".acb", ".awb")):
+        return "audio"
+    if name_lower.endswith(".usm") or raw_lower.endswith(".usm"):
+        return "video"
+    if name_lower.endswith(".unity3d") or raw_lower.endswith(".unity3d"):
+        return "unity_bundle"
+    if target.kind == "sound":
+        return "audio"
+    if target.kind == "movie":
+        return "video"
+    return "generic"
+
+
+def _compact_count_text(count: int) -> str:
+    value = max(0, int(count))
+    if value >= 1_000_000:
+        return f"{value / 1_000_000:.1f}M"
+    if value >= 10_000:
+        return f"{value // 1000}k"
+    return f"{value:,}"
 
 
 def _derive_local_rel_path(
@@ -560,7 +606,7 @@ class ExplorerNode:
 
 @dataclass(frozen=True)
 class ExplorerSelectionSummary:
-    """Deduplicated selection aggregate for the bottom selection bar."""
+    """Deduplicated selection aggregate for handoff and regression tests."""
 
     targets: tuple[ExplorerTarget, ...]
     standard_targets: tuple[ExplorerTarget, ...]
@@ -569,6 +615,75 @@ class ExplorerSelectionSummary:
     total_bytes: int
     visible_selected_count: int
     hidden_selected_count: int
+
+
+@dataclass(frozen=True)
+class ExplorerSelectionStats:
+    """O(1) incremental selection aggregates for the bottom selection bar."""
+
+    selected_count: int
+    selected_bytes: int
+    visible_selected_count: int
+    hidden_selected_count: int
+    cdb_selected_count: int
+    cdb_selected_bytes: int
+
+    @property
+    def standard_selected_count(self) -> int:
+        return max(0, self.selected_count - self.cdb_selected_count)
+
+    @property
+    def standard_selected_bytes(self) -> int:
+        return max(0, self.selected_bytes - self.cdb_selected_bytes)
+
+
+@dataclass(frozen=True)
+class ExplorerItemRow:
+    """Immutable Right-pane row projection (check state is queried live from the model)."""
+
+    leaf_id: str
+    folder_id: str
+    target: ExplorerTarget
+
+
+@dataclass(frozen=True)
+class ExplorerItemPage:
+    """Bounded fixed-window slice of descendant items for one Explorer folder."""
+
+    folder_id: str
+    rows: tuple[ExplorerItemRow, ...]
+    offset: int
+    limit: int
+    total: int
+    sort_key: ItemSortKey
+    sort_desc: bool
+    scoped: bool
+
+    @property
+    def page_count(self) -> int:
+        if self.total <= 0:
+            return 1
+        return max(1, (self.total + self.limit - 1) // self.limit)
+
+    @property
+    def page_index(self) -> int:
+        return self.offset // max(1, self.limit)
+
+    @property
+    def start_display(self) -> int:
+        return (self.offset + 1) if self.rows else 0
+
+    @property
+    def end_display(self) -> int:
+        return (self.offset + len(self.rows)) if self.rows else 0
+
+    @property
+    def has_prev(self) -> bool:
+        return self.offset > 0
+
+    @property
+    def has_next(self) -> bool:
+        return (self.offset + len(self.rows)) < self.total
 
 
 @dataclass(frozen=True)
@@ -791,34 +906,154 @@ class CdnExplorerTree:
         truth_version: int | None = None,
         manifest_count: int = 0,
     ) -> None:
-        self._nodes: dict[str, ExplorerNode] = nodes
-        self._root_ids: tuple[str, ...] = root_ids
-        self._leaf_ids_by_node: dict[str, tuple[str, ...]] = leaf_ids_by_node
+        self._nodes: dict[str, ExplorerNode] = dict(nodes)
+        self._root_ids: tuple[str, ...] = tuple(root_ids)
+        self._leaf_ids_by_node: dict[str, tuple[str, ...]] = dict(leaf_ids_by_node)
         self._truth_version: int | None = truth_version
         self._manifest_count: int = manifest_count
+
+        # Synthesize virtual top-level root "root:all" (CDN) defensively while
+        # keeping the three real roots at parent_id=None and self._root_ids intact.
+        if ROOT_ALL_ID not in self._leaf_ids_by_node:
+            all_leaves: list[str] = []
+            for rid in self._root_ids:
+                all_leaves.extend(self._leaf_ids_by_node.get(rid, ()))
+            self._leaf_ids_by_node[ROOT_ALL_ID] = tuple(all_leaves)
+        if ROOT_ALL_ID not in self._nodes:
+            total_root_bytes = sum(
+                self._nodes[rid].total_bytes
+                for rid in self._root_ids
+                if rid in self._nodes
+            )
+            self._nodes[ROOT_ALL_ID] = ExplorerNode(
+                node_id=ROOT_ALL_ID,
+                parent_id=None,
+                node_kind="virtual_root",
+                friendly_label="CDN",
+                raw_label="CDN",
+                description="All loaded CDN manifests (AssetBundles, Sound, Movie).",
+                manifest_label=f"{self._manifest_count} manifest(s)",
+                child_ids=self._root_ids,
+                file_count=len(self._leaf_ids_by_node[ROOT_ALL_ID]),
+                total_bytes=total_root_bytes,
+            )
+
         self._checked_leaf_ids: set[str] = set()
         self._container_ids: tuple[str, ...] = tuple(
-            nid for nid, node in nodes.items() if node.node_kind != "file"
+            nid for nid, node in self._nodes.items() if node.node_kind != "file"
         )
         self._non_leaf_children: dict[str, tuple[str, ...]] = {
             nid: tuple(
                 cid
                 for cid in node.child_ids
-                if cid in nodes and nodes[cid].node_kind != "file"
+                if cid in self._nodes and self._nodes[cid].node_kind != "file"
             )
-            for nid, node in nodes.items()
+            for nid, node in self._nodes.items()
             if node.node_kind != "file"
         }
+        self._non_leaf_children[ROOT_ALL_ID] = self._root_ids
 
-        # Precompute normalized searchable strings per leaf for fast 50k+ filtering.
+        # Navigation parent links (real roots link to ROOT_ALL_ID for navigation
+        # only, keeping node.parent_id=None so get_ancestors(leaf) excludes CDN).
+        self._folder_parent: dict[str, str | None] = {ROOT_ALL_ID: None}
+        root_id_set = set(self._root_ids)
+        for nid in self._container_ids:
+            if nid == ROOT_ALL_ID:
+                continue
+            if nid in root_id_set:
+                self._folder_parent[nid] = ROOT_ALL_ID
+            else:
+                self._folder_parent[nid] = self._nodes[nid].parent_id
+
+        # Precompute folder ancestor chains (ending in ROOT_ALL_ID) and forward paths.
+        self._folder_chain: dict[str, tuple[str, ...]] = {}
+        self._folder_path_cache: dict[str, tuple[str, ...]] = {}
+        for fid in self._container_ids:
+            chain: list[str] = []
+            cur: str | None = fid
+            seen_chain: set[str] = set()
+            while cur is not None and cur not in seen_chain:
+                seen_chain.add(cur)
+                chain.append(cur)
+                cur = self._folder_parent.get(cur)
+            if not chain or chain[-1] != ROOT_ALL_ID:
+                chain.append(ROOT_ALL_ID)
+            chain_tuple = tuple(chain)
+            self._folder_chain[fid] = chain_tuple
+            self._folder_path_cache[fid] = tuple(reversed(chain_tuple))
+
+        # Precompute DFS folder order starting at ROOT_ALL_ID.
+        dfs_folders: list[str] = []
+        dfs_stack: list[str] = [ROOT_ALL_ID]
+        seen_dfs: set[str] = set()
+        while dfs_stack:
+            fid = dfs_stack.pop()
+            if fid in seen_dfs:
+                continue
+            seen_dfs.add(fid)
+            dfs_folders.append(fid)
+            children = self._non_leaf_children.get(fid, ())
+            for cid in reversed(children):
+                dfs_stack.append(cid)
+        self._iter_folder_ids: tuple[str, ...] = tuple(dfs_folders)
+
+        # Precompute qualified folder labels for cross-root / flattened views.
+        self._qualified_labels_friendly: dict[str, str] = {}
+        self._qualified_labels_raw: dict[str, str] = {}
+        for fid in self._container_ids:
+            if fid == ROOT_ALL_ID:
+                self._qualified_labels_friendly[fid] = "CDN"
+                self._qualified_labels_raw[fid] = "CDN"
+                continue
+            parts: list[str] = []
+            for seg_id in self._folder_path_cache[fid]:
+                if seg_id == ROOT_ALL_ID:
+                    continue
+                seg_node = self._nodes[seg_id]
+                if seg_node.node_kind == "root":
+                    parts.append(seg_node.friendly_label.split(" (", 1)[0].strip())
+                elif seg_id == "grp:asset_bundles:other":
+                    parts.append("Other")
+                else:
+                    parts.append(seg_node.friendly_label)
+            self._qualified_labels_friendly[fid] = " / ".join(parts) if parts else self._nodes[fid].friendly_label
+            self._qualified_labels_raw[fid] = self._nodes[fid].raw_label
+
+        # O(1) incremental selection counters & protected two-slot scope cache.
+        self._checked_count: dict[str, int] = {cid: 0 for cid in self._container_ids}
+        self._sel_bytes: int = 0
+        self._sel_cdb_count: int = 0
+        self._sel_cdb_bytes: int = 0
+        self._active_scope_key: frozenset[str] | None = None
+        self._active_scope_total: dict[str, int] = {}
+        self._active_scope_checked: dict[str, int] = {}
+        self._scratch_scope_key: frozenset[str] | None = None
+        self._scratch_scope_total: dict[str, int] = {}
+        self._scratch_scope_checked: dict[str, int] = {}
+        self._scope_rebuild_count: int = 0
+
+        # Bounded 4-entry LRU cache for sorted/scoped item page IDs.
+        self._page_order_cache: OrderedDict[
+            tuple[str, int, str, bool, bool],
+            tuple[frozenset[str] | None, tuple[str, ...]],
+        ] = OrderedDict()
+
+        # Precompute leaf order, CDB leaf set, and normalized search index.
         self._leaf_search_index: list[tuple[str, str, str, str, str]] = []
-        for root_id in root_ids:
-            for leaf_id in leaf_ids_by_node.get(root_id, ()):
-                leaf = nodes[leaf_id]
+        self._leaf_order: dict[str, int] = {}
+        cdb_leaves: set[str] = set()
+        order_idx = 0
+        for root_id in self._root_ids:
+            for leaf_id in self._leaf_ids_by_node.get(root_id, ()):
+                leaf = self._nodes[leaf_id]
                 target = leaf.target
                 assert target is not None
+                self._leaf_order[leaf_id] = order_idx
+                order_idx += 1
+                if _is_target_cdb(target):
+                    cdb_leaves.add(leaf_id)
                 anc_labels = " ".join(
-                    nodes[aid].friendly_label.casefold()
+                    self._nodes[aid].friendly_label.casefold()
                     for aid in self.get_ancestors(leaf_id)
                 )
                 self._leaf_search_index.append(
@@ -830,6 +1065,15 @@ class CdnExplorerTree:
                         anc_labels,
                     )
                 )
+        self._cdb_leaf_ids: frozenset[str] = frozenset(cdb_leaves)
+
+    @property
+    def top_folder_id(self) -> str:
+        return ROOT_ALL_ID
+
+    @property
+    def folder_count(self) -> int:
+        return len(self._iter_folder_ids)
 
     @property
     def truth_version(self) -> int | None:
@@ -1106,6 +1350,44 @@ class CdnExplorerTree:
     def get_node(self, node_id: str) -> ExplorerNode | None:
         return self._nodes.get(node_id)
 
+    def is_folder(self, node_id: str) -> bool:
+        node = self._nodes.get(node_id)
+        return node is not None and node.node_kind != "file"
+
+    def folder_children(
+        self,
+        folder_id: str,
+        *,
+        visible_node_ids: frozenset[str] | None = None,
+    ) -> tuple[str, ...]:
+        """Return only folder child IDs under ``folder_id`` (zero file leaves or sentinels)."""
+        children = self._non_leaf_children.get(folder_id, ())
+        if visible_node_ids is None:
+            return children
+        return tuple(cid for cid in children if cid in visible_node_ids)
+
+    def folder_parent(self, folder_id: str) -> str | None:
+        return self._folder_parent.get(folder_id)
+
+    def folder_path(self, folder_id: str) -> tuple[str, ...]:
+        return self._folder_path_cache.get(folder_id, ())
+
+    def iter_folder_ids(self) -> tuple[str, ...]:
+        return self._iter_folder_ids
+
+    def nearest_existing_folder(self, path: Sequence[str]) -> str:
+        """Return the deepest folder ID in ``path`` present in this model, else ``root:all``."""
+        for fid in reversed(path):
+            if self.is_folder(fid):
+                return fid
+        return ROOT_ALL_ID
+
+    def qualified_folder_label(self, folder_id: str, *, show_raw_path: bool = False) -> str:
+        """Return a cross-root unambiguous folder label for the Right-pane Folder column."""
+        if show_raw_path:
+            return self._qualified_labels_raw.get(folder_id, "")
+        return self._qualified_labels_friendly.get(folder_id, "")
+
     def get_children(
         self,
         node_id: str,
@@ -1127,6 +1409,14 @@ class CdnExplorerTree:
             current = self._nodes.get(current.parent_id)
         return tuple(ancestors)
 
+    def _leaf_in_folder(self, leaf_id: str, folder_id: str) -> bool:
+        if folder_id == ROOT_ALL_ID:
+            return True
+        node = self._nodes.get(leaf_id)
+        if node is None or node.node_kind != "file" or node.parent_id is None:
+            return False
+        return folder_id in self._folder_chain.get(node.parent_id, ())
+
     def _active_descendant_leaves(
         self,
         node_id: str,
@@ -1135,7 +1425,183 @@ class CdnExplorerTree:
         leaves = self._leaf_ids_by_node.get(node_id, ())
         if visible_leaf_ids is None:
             return leaves
+        if len(visible_leaf_ids) == 0:
+            return ()
+        if len(visible_leaf_ids) * 8 < len(leaves):
+            matched = [
+                lid
+                for lid in visible_leaf_ids
+                if lid in self._leaf_order and self._leaf_in_folder(lid, node_id)
+            ]
+            matched.sort(key=self._leaf_order.__getitem__)
+            return tuple(matched)
         return tuple(lid for lid in leaves if lid in visible_leaf_ids)
+
+    def _build_scope_maps(
+        self,
+        visible_leaf_ids: frozenset[str],
+    ) -> tuple[dict[str, int], dict[str, int]]:
+        total_by_parent: Counter[str] = Counter()
+        checked_by_parent: Counter[str] = Counter()
+        nodes = self._nodes
+        checked_set = self._checked_leaf_ids
+        for lid in visible_leaf_ids:
+            node = nodes.get(lid)
+            if node is None or node.node_kind != "file" or node.parent_id is None:
+                continue
+            pid = node.parent_id
+            total_by_parent[pid] += 1
+            if lid in checked_set:
+                checked_by_parent[pid] += 1
+
+        scope_total: dict[str, int] = {ROOT_ALL_ID: 0}
+        scope_checked: dict[str, int] = {}
+        folder_chain = self._folder_chain
+        for pid, cnt in total_by_parent.items():
+            for cid in folder_chain.get(pid, ()):
+                scope_total[cid] = scope_total.get(cid, 0) + cnt
+        for pid, cnt in checked_by_parent.items():
+            for cid in folder_chain.get(pid, ()):
+                scope_checked[cid] = scope_checked.get(cid, 0) + cnt
+        return scope_total, scope_checked
+
+    def _resolve_scope_maps(
+        self,
+        visible_leaf_ids: frozenset[str],
+    ) -> tuple[dict[str, int], dict[str, int]]:
+        if visible_leaf_ids is self._active_scope_key:
+            return self._active_scope_total, self._active_scope_checked
+        if visible_leaf_ids is self._scratch_scope_key:
+            return self._scratch_scope_total, self._scratch_scope_checked
+        self._scope_rebuild_count += 1
+        scope_total, scope_checked = self._build_scope_maps(visible_leaf_ids)
+        self._scratch_scope_key = visible_leaf_ids
+        self._scratch_scope_total = scope_total
+        self._scratch_scope_checked = scope_checked
+        return scope_total, scope_checked
+
+    def _set_leaf_checked(self, leaf_id: str, checked: bool) -> bool:
+        """Single atomic mutation point for checking/unchecking one file leaf."""
+        node = self._nodes.get(leaf_id)
+        if node is None or node.node_kind != "file" or node.parent_id is None:
+            return False
+        if checked:
+            if leaf_id in self._checked_leaf_ids:
+                return False
+            self._checked_leaf_ids.add(leaf_id)
+            delta = 1
+        else:
+            if leaf_id not in self._checked_leaf_ids:
+                return False
+            self._checked_leaf_ids.remove(leaf_id)
+            delta = -1
+
+        size = node.total_bytes
+        self._sel_bytes += delta * size
+        if leaf_id in self._cdb_leaf_ids:
+            self._sel_cdb_count += delta
+            self._sel_cdb_bytes += delta * size
+
+        in_active = (
+            self._active_scope_key is not None and leaf_id in self._active_scope_key
+        )
+        in_scratch = (
+            self._scratch_scope_key is not None and leaf_id in self._scratch_scope_key
+        )
+        for cid in self._folder_chain.get(node.parent_id, ()):
+            self._checked_count[cid] = self._checked_count.get(cid, 0) + delta
+            if in_active:
+                self._active_scope_checked[cid] = (
+                    self._active_scope_checked.get(cid, 0) + delta
+                )
+            if in_scratch:
+                self._scratch_scope_checked[cid] = (
+                    self._scratch_scope_checked.get(cid, 0) + delta
+                )
+        return True
+
+    def _set_leaves_checked_batch(self, leaf_ids: Iterable[str], checked: bool) -> int:
+        """Single atomic batch mutation point with parent-delta counter aggregation."""
+        nodes = self._nodes
+        checked_set = self._checked_leaf_ids
+        cdb_set = self._cdb_leaf_ids
+        active_scope = self._active_scope_key
+        scratch_scope = self._scratch_scope_key
+
+        total_deltas: Counter[str] = Counter()
+        active_deltas: Counter[str] = Counter()
+        scratch_deltas: Counter[str] = Counter()
+        changed_count = 0
+        bytes_delta = 0
+        cdb_count_delta = 0
+        cdb_bytes_delta = 0
+
+        for leaf_id in leaf_ids:
+            node = nodes.get(leaf_id)
+            if node is None or node.node_kind != "file" or node.parent_id is None:
+                continue
+            if checked:
+                if leaf_id in checked_set:
+                    continue
+                checked_set.add(leaf_id)
+                delta = 1
+            else:
+                if leaf_id not in checked_set:
+                    continue
+                checked_set.remove(leaf_id)
+                delta = -1
+
+            changed_count += 1
+            size = node.total_bytes
+            bytes_delta += delta * size
+            if leaf_id in cdb_set:
+                cdb_count_delta += delta
+                cdb_bytes_delta += delta * size
+
+            pid = node.parent_id
+            total_deltas[pid] += delta
+            if active_scope is not None and leaf_id in active_scope:
+                active_deltas[pid] += delta
+            if scratch_scope is not None and leaf_id in scratch_scope:
+                scratch_deltas[pid] += delta
+
+        if changed_count == 0:
+            return 0
+
+        self._sel_bytes += bytes_delta
+        self._sel_cdb_count += cdb_count_delta
+        self._sel_cdb_bytes += cdb_bytes_delta
+
+        folder_chain = self._folder_chain
+        for pid, d in total_deltas.items():
+            for cid in folder_chain.get(pid, ()):
+                self._checked_count[cid] = self._checked_count.get(cid, 0) + d
+        for pid, d in active_deltas.items():
+            for cid in folder_chain.get(pid, ()):
+                self._active_scope_checked[cid] = (
+                    self._active_scope_checked.get(cid, 0) + d
+                )
+        for pid, d in scratch_deltas.items():
+            for cid in folder_chain.get(pid, ()):
+                self._scratch_scope_checked[cid] = (
+                    self._scratch_scope_checked.get(cid, 0) + d
+                )
+        return changed_count
+
+    def item_count(
+        self,
+        folder_id: str,
+        *,
+        visible_leaf_ids: frozenset[str] | None = None,
+    ) -> int:
+        """Return O(1) descendant file count under ``folder_id`` (optionally filter-scoped)."""
+        node = self._nodes.get(folder_id)
+        if node is None or node.node_kind == "file":
+            return 0
+        if visible_leaf_ids is None:
+            return node.file_count
+        scope_total, _ = self._resolve_scope_maps(visible_leaf_ids)
+        return scope_total.get(folder_id, 0)
 
     def get_check_state(
         self,
@@ -1143,19 +1609,26 @@ class CdnExplorerTree:
         *,
         visible_leaf_ids: frozenset[str] | None = None,
     ) -> CheckState:
+        """Return O(1) tri-state check status for a file or container node."""
         node = self._nodes.get(node_id)
         if node is None:
             return "unchecked"
         if node.node_kind == "file":
             return "checked" if node_id in self._checked_leaf_ids else "unchecked"
 
-        active_leaves = self._active_descendant_leaves(node_id, visible_leaf_ids)
-        if not active_leaves:
+        if visible_leaf_ids is None:
+            total = node.file_count
+            checked = self._checked_count.get(node_id, 0)
+        else:
+            scope_total, scope_checked = self._resolve_scope_maps(visible_leaf_ids)
+            total = scope_total.get(node_id, 0)
+            checked = scope_checked.get(node_id, 0)
+
+        if total == 0:
             return "unchecked"
-        checked_count = sum(1 for lid in active_leaves if lid in self._checked_leaf_ids)
-        if checked_count == 0:
+        if checked <= 0:
             return "unchecked"
-        if checked_count == len(active_leaves):
+        if checked >= total:
             return "checked"
         return "partial"
 
@@ -1171,22 +1644,20 @@ class CdnExplorerTree:
             return ()
 
         if node.node_kind == "file":
-            if node_id in self._checked_leaf_ids:
-                self._checked_leaf_ids.remove(node_id)
-            else:
-                self._checked_leaf_ids.add(node_id)
-            return (node_id, *self.get_ancestors(node_id))
+            new_checked = node_id not in self._checked_leaf_ids
+            self._set_leaf_checked(node_id, new_checked)
+            chain = self._folder_chain.get(node.parent_id, ()) if node.parent_id is not None else ()
+            return (node_id, *chain)
 
+        if self.item_count(node_id, visible_leaf_ids=visible_leaf_ids) == 0:
+            return ()
+        current_state = self.get_check_state(node_id, visible_leaf_ids=visible_leaf_ids)
         active_leaves = self._active_descendant_leaves(node_id, visible_leaf_ids)
         if not active_leaves:
             return ()
-        current_state = self.get_check_state(node_id, visible_leaf_ids=visible_leaf_ids)
-        if current_state == "checked":
-            self._checked_leaf_ids.difference_update(active_leaves)
-        else:
-            self._checked_leaf_ids.update(active_leaves)
+        self._set_leaves_checked_batch(active_leaves, current_state != "checked")
 
-        # Return only container nodes (self, non-leaf descendants, and ancestors)
+        # Return only container nodes (self, non-leaf descendants, and folder ancestors)
         # so toggling a folder with 50k+ leaves never allocates/returns 50k IDs.
         affected: list[str] = [node_id]
         stack = list(self._non_leaf_children.get(node_id, ()))
@@ -1194,14 +1665,23 @@ class CdnExplorerTree:
             cid = stack.pop()
             affected.append(cid)
             stack.extend(self._non_leaf_children.get(cid, ()))
-        affected.extend(self.get_ancestors(node_id))
+        affected.extend(self._folder_chain.get(node_id, ()))
         return tuple(dict.fromkeys(affected))
 
     def clear_selection(self) -> tuple[str, ...]:
-        """Uncheck every selected file and return affected container node IDs in O(containers)."""
+        """Uncheck every selected file and zero all counters in O(containers)."""
         if not self._checked_leaf_ids:
             return ()
         self._checked_leaf_ids.clear()
+        for cid in self._checked_count:
+            self._checked_count[cid] = 0
+        self._sel_bytes = 0
+        self._sel_cdb_count = 0
+        self._sel_cdb_bytes = 0
+        if self._active_scope_key is not None:
+            self._active_scope_checked.clear()
+        if self._scratch_scope_key is not None:
+            self._scratch_scope_checked.clear()
         return self._container_ids
 
     def get_checked_leaf_ids(self) -> frozenset[str]:
@@ -1210,16 +1690,33 @@ class CdnExplorerTree:
 
     def restore_checked_leaf_ids(self, leaf_ids: Iterable[str]) -> int:
         """Restore valid file leaf selections that still exist in this tree."""
-        restored = 0
-        for leaf_id in leaf_ids:
-            node = self._nodes.get(leaf_id)
-            if node is not None and node.node_kind == "file":
-                if leaf_id not in self._checked_leaf_ids:
-                    self._checked_leaf_ids.add(leaf_id)
-                    restored += 1
-        return restored
+        return self._set_leaves_checked_batch(leaf_ids, True)
+
+    def get_selection_stats(
+        self,
+        *,
+        visible_leaf_ids: frozenset[str] | None = None,
+    ) -> ExplorerSelectionStats:
+        """Return O(1) incremental selection counts/bytes without building target tuples."""
+        total = len(self._checked_leaf_ids)
+        if visible_leaf_ids is None:
+            visible_count = total
+            hidden_count = 0
+        else:
+            _, scope_checked = self._resolve_scope_maps(visible_leaf_ids)
+            visible_count = scope_checked.get(ROOT_ALL_ID, 0)
+            hidden_count = total - visible_count
+        return ExplorerSelectionStats(
+            selected_count=total,
+            selected_bytes=self._sel_bytes,
+            visible_selected_count=visible_count,
+            hidden_selected_count=hidden_count,
+            cdb_selected_count=self._sel_cdb_count,
+            cdb_selected_bytes=self._sel_cdb_bytes,
+        )
 
     def get_selected_targets(self) -> tuple[ExplorerTarget, ...]:
+        """Build and sort full selected ``ExplorerTarget`` tuples (handoff/tests only)."""
         targets = [
             self._nodes[lid].target
             for lid in self._checked_leaf_ids
@@ -1240,17 +1737,10 @@ class CdnExplorerTree:
         *,
         visible_leaf_ids: frozenset[str] | None = None,
     ) -> ExplorerSelectionSummary:
+        """Build full selection summary with target tuples (handoff/tests only)."""
         targets = self.get_selected_targets()
-        standard = tuple(
-            t
-            for t in targets
-            if not (t.is_cdb_or_sig or t.kind == "cdb" or _is_cdb_or_sig_path(t.raw_path, t.asset_name))
-        )
-        cdb = tuple(
-            t
-            for t in targets
-            if (t.is_cdb_or_sig or t.kind == "cdb" or _is_cdb_or_sig_path(t.raw_path, t.asset_name))
-        )
+        standard = tuple(t for t in targets if not _is_target_cdb(t))
+        cdb = tuple(t for t in targets if _is_target_cdb(t))
         total = len(targets)
         if visible_leaf_ids is None:
             visible_count = total
@@ -1266,6 +1756,162 @@ class CdnExplorerTree:
             total_bytes=sum(t.size for t in targets),
             visible_selected_count=visible_count,
             hidden_selected_count=hidden_count,
+        )
+
+    def _ordered_folder_leaf_ids(
+        self,
+        folder_id: str,
+        *,
+        visible_leaf_ids: frozenset[str] | None = None,
+        sort_key: ItemSortKey = "path",
+        sort_desc: bool = False,
+        show_raw_path: bool = False,
+    ) -> tuple[str, ...]:
+        if visible_leaf_ids is None and sort_key == "path" and not sort_desc:
+            return self._leaf_ids_by_node.get(folder_id, ())
+
+        raw_flag = bool(show_raw_path) if sort_key == "folder" else False
+        scope_id = 0 if visible_leaf_ids is None else id(visible_leaf_ids)
+        cache_key = (folder_id, scope_id, sort_key, bool(sort_desc), raw_flag)
+        cached = self._page_order_cache.get(cache_key)
+        if cached is not None and cached[0] is visible_leaf_ids:
+            self._page_order_cache.move_to_end(cache_key)
+            return cached[1]
+
+        leaves = self._active_descendant_leaves(folder_id, visible_leaf_ids)
+        if not leaves:
+            ordered: tuple[str, ...] = ()
+        elif sort_key == "path":
+            ordered = tuple(reversed(leaves)) if sort_desc else leaves
+        else:
+            nodes = self._nodes
+            if sort_key == "size":
+                if sort_desc:
+                    ordered = tuple(
+                        sorted(
+                            leaves,
+                            key=lambda lid: (
+                                -nodes[lid].target.size,  # type: ignore[union-attr]
+                                nodes[lid].target.raw_path.casefold(),  # type: ignore[union-attr]
+                                nodes[lid].target.manifest_name.casefold(),  # type: ignore[union-attr]
+                                nodes[lid].target.pool_token,  # type: ignore[union-attr]
+                            ),
+                        )
+                    )
+                else:
+                    ordered = tuple(
+                        sorted(
+                            leaves,
+                            key=lambda lid: (
+                                nodes[lid].target.size,  # type: ignore[union-attr]
+                                nodes[lid].target.raw_path.casefold(),  # type: ignore[union-attr]
+                                nodes[lid].target.manifest_name.casefold(),  # type: ignore[union-attr]
+                                nodes[lid].target.pool_token,  # type: ignore[union-attr]
+                            ),
+                        )
+                    )
+            else:
+                if sort_key == "name":
+                    primary_fn = lambda lid: nodes[lid].target.asset_name.casefold()  # type: ignore[union-attr]
+                elif sort_key == "type":
+                    primary_fn = lambda lid: icon_key_for_target(nodes[lid].target)  # type: ignore[arg-type]
+                elif sort_key == "manifest":
+                    primary_fn = lambda lid: nodes[lid].target.manifest_name.casefold()  # type: ignore[union-attr]
+                else:  # "folder"
+                    qmap = self._qualified_labels_raw if raw_flag else self._qualified_labels_friendly
+                    primary_fn = lambda lid: qmap.get(nodes[lid].parent_id or ROOT_ALL_ID, "").casefold()
+
+                if not sort_desc:
+                    ordered = tuple(
+                        sorted(
+                            leaves,
+                            key=lambda lid: (
+                                primary_fn(lid),
+                                nodes[lid].target.raw_path.casefold(),  # type: ignore[union-attr]
+                                nodes[lid].target.manifest_name.casefold(),  # type: ignore[union-attr]
+                                nodes[lid].target.pool_token,  # type: ignore[union-attr]
+                            ),
+                        )
+                    )
+                else:
+                    # Two-pass stable sort preserves deterministic ascending tiebreakers
+                    # while sorting the primary column descending.
+                    tie_sorted = sorted(
+                        leaves,
+                        key=lambda lid: (
+                            nodes[lid].target.raw_path.casefold(),  # type: ignore[union-attr]
+                            nodes[lid].target.manifest_name.casefold(),  # type: ignore[union-attr]
+                            nodes[lid].target.pool_token,  # type: ignore[union-attr]
+                        ),
+                    )
+                    tie_sorted.sort(key=primary_fn, reverse=True)
+                    ordered = tuple(tie_sorted)
+
+        self._page_order_cache[cache_key] = (visible_leaf_ids, ordered)
+        self._page_order_cache.move_to_end(cache_key)
+        while len(self._page_order_cache) > ITEM_PAGE_CACHE_MAX_SIZE:
+            self._page_order_cache.popitem(last=False)
+        return ordered
+
+    def get_item_page(
+        self,
+        folder_id: str,
+        offset: int = 0,
+        limit: int = MAX_ITEM_PAGE_SIZE,
+        *,
+        visible_leaf_ids: frozenset[str] | None = None,
+        sort_key: ItemSortKey = "path",
+        sort_desc: bool = False,
+        show_raw_path: bool = False,
+    ) -> ExplorerItemPage:
+        """Return one bounded immutable page (<= 250 rows) of descendant files."""
+        clamped_limit = max(1, min(int(limit), MAX_ITEM_PAGE_SIZE))
+        resolved_sort: ItemSortKey = sort_key if sort_key in _VALID_ITEM_SORT_KEYS else "path"
+        scoped = visible_leaf_ids is not None
+        if not self.is_folder(folder_id):
+            return ExplorerItemPage(
+                folder_id=folder_id,
+                rows=(),
+                offset=0,
+                limit=clamped_limit,
+                total=0,
+                sort_key=resolved_sort,
+                sort_desc=bool(sort_desc),
+                scoped=scoped,
+            )
+
+        ordered_ids = self._ordered_folder_leaf_ids(
+            folder_id,
+            visible_leaf_ids=visible_leaf_ids,
+            sort_key=resolved_sort,
+            sort_desc=bool(sort_desc),
+            show_raw_path=bool(show_raw_path),
+        )
+        total = len(ordered_ids)
+        page_count = max(1, (total + clamped_limit - 1) // clamped_limit) if total > 0 else 1
+        max_offset = (page_count - 1) * clamped_limit
+        req = max(0, int(offset))
+        clamped_offset = min((req // clamped_limit) * clamped_limit, max_offset)
+        page_ids = ordered_ids[clamped_offset : clamped_offset + clamped_limit]
+        nodes = self._nodes
+        rows = tuple(
+            ExplorerItemRow(
+                leaf_id=lid,
+                folder_id=nodes[lid].parent_id or ROOT_ALL_ID,
+                target=nodes[lid].target,  # type: ignore[arg-type]
+            )
+            for lid in page_ids
+            if lid in nodes and nodes[lid].target is not None
+        )
+        return ExplorerItemPage(
+            folder_id=folder_id,
+            rows=rows,
+            offset=clamped_offset,
+            limit=clamped_limit,
+            total=total,
+            sort_key=resolved_sort,
+            sort_desc=bool(sort_desc),
+            scoped=scoped,
         )
 
     def format_node_label(
@@ -1298,16 +1944,34 @@ class CdnExplorerTree:
             return f"{matched_cnt:,} / {node.file_count:,} ({format_bytes(matched_bytes)})"
         return f"{node.file_count:,} ({format_bytes(node.total_bytes)})"
 
+    def format_folder_compact_count(
+        self,
+        node_id: str,
+        *,
+        filter_result: ExplorerFilterResult | None = None,
+    ) -> str:
+        """Format compact file count for the Left-pane ``Items`` column."""
+        node = self._nodes.get(node_id)
+        if node is None or node.node_kind == "file":
+            return ""
+        if filter_result is not None and filter_result.is_filtered:
+            matched_cnt, _ = filter_result.filtered_counts.get(node_id, (0, 0))
+            return f"{matched_cnt:,}/{_compact_count_text(node.file_count)}"
+        return f"{node.file_count:,}"
+
     def filter_tree(
         self,
         query: str,
         *,
         alias_catalog: AliasCatalog | None = None,
     ) -> ExplorerFilterResult:
-        """Filter tree nodes using literal search, Stage 1 AliasCatalog, and glossary terms."""
+        """Filter tree nodes globally across all roots and prime the active scope cache."""
         cleaned = str(query or "").strip()
         total_leaves = len(self._leaf_search_index)
         if not cleaned:
+            self._active_scope_key = None
+            self._active_scope_total.clear()
+            self._active_scope_checked.clear()
             all_nodes = frozenset(self._nodes.keys())
             all_leaves = frozenset(item[0] for item in self._leaf_search_index)
             counts = {
@@ -1388,18 +2052,51 @@ class CdnExplorerTree:
                 matched_leaves.add(leaf_id)
 
         visible_nodes: set[str] = set(matched_leaves)
-        filtered_counts: dict[str, list[int]] = {}
+        visible_nodes.add(ROOT_ALL_ID)
+        filtered_counts: dict[str, list[int]] = {ROOT_ALL_ID: [0, 0]}
+        nodes = self._nodes
+        folder_chain = self._folder_chain
         for leaf_id in matched_leaves:
-            leaf_size = self._nodes[leaf_id].total_bytes
+            leaf_node = nodes[leaf_id]
+            leaf_size = leaf_node.total_bytes
             filtered_counts[leaf_id] = [1, leaf_size]
-            for anc_id in self.get_ancestors(leaf_id):
-                visible_nodes.add(anc_id)
-                acc = filtered_counts.get(anc_id)
-                if acc is None:
-                    filtered_counts[anc_id] = [1, leaf_size]
-                else:
-                    acc[0] += 1
-                    acc[1] += leaf_size
+            if leaf_node.parent_id is not None:
+                for cid in folder_chain.get(leaf_node.parent_id, ()):
+                    visible_nodes.add(cid)
+                    acc = filtered_counts.get(cid)
+                    if acc is None:
+                        filtered_counts[cid] = [1, leaf_size]
+                    else:
+                        acc[0] += 1
+                        acc[1] += leaf_size
+
+        visible_leaf_fset = frozenset(matched_leaves)
+
+        # Prime the protected active scope cache directly from filtered_counts.
+        active_total: dict[str, int] = {ROOT_ALL_ID: filtered_counts[ROOT_ALL_ID][0]}
+        for cid, pair in filtered_counts.items():
+            if cid in self._checked_count:
+                active_total[cid] = pair[0]
+        active_checked: dict[str, int] = {}
+        if self._checked_leaf_ids and matched_leaves:
+            smaller = (
+                self._checked_leaf_ids
+                if len(self._checked_leaf_ids) <= len(matched_leaves)
+                else matched_leaves
+            )
+            other = matched_leaves if smaller is self._checked_leaf_ids else self._checked_leaf_ids
+            checked_by_parent: Counter[str] = Counter()
+            for lid in smaller:
+                if lid in other:
+                    pid = nodes[lid].parent_id
+                    if pid is not None:
+                        checked_by_parent[pid] += 1
+            for pid, cnt in checked_by_parent.items():
+                for cid in folder_chain.get(pid, ()):
+                    active_checked[cid] = active_checked.get(cid, 0) + cnt
+        self._active_scope_key = visible_leaf_fset
+        self._active_scope_total = active_total
+        self._active_scope_checked = active_checked
 
         banner_text = _build_alias_banner(
             cleaned,
@@ -1410,7 +2107,7 @@ class CdnExplorerTree:
         return ExplorerFilterResult(
             query=cleaned,
             visible_node_ids=frozenset(visible_nodes),
-            visible_leaf_ids=frozenset(matched_leaves),
+            visible_leaf_ids=visible_leaf_fset,
             filtered_counts={k: (v[0], v[1]) for k, v in filtered_counts.items()},
             matched_leaf_count=len(matched_leaves),
             total_leaf_count=total_leaves,
@@ -1427,12 +2124,21 @@ __all__ = [
     "ExplorerFilterResult",
     "ExplorerGroupClassification",
     "ExplorerHandoffPlan",
+    "ExplorerItemPage",
+    "ExplorerItemRow",
     "ExplorerNode",
+    "ExplorerSelectionStats",
     "ExplorerSelectionSummary",
     "ExplorerTarget",
+    "ITEM_PAGE_CACHE_MAX_SIZE",
+    "IconKey",
+    "ItemSortKey",
+    "MAX_ITEM_PAGE_SIZE",
+    "ROOT_ALL_ID",
     "ROOT_ORDER",
     "build_explorer_handoff_plan",
     "classify_explorer_group",
     "explorer_target_to_metadata_match",
     "format_bytes",
+    "icon_key_for_target",
 ]

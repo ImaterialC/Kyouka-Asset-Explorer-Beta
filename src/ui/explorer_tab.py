@@ -1,29 +1,117 @@
-"""Modular Tkinter/ttk Explorer tab with lazy virtual CDN folder tree (Stage 3, #146).
+"""Modular Tkinter/ttk 2-pane Windows-Explorer-style CDN Explorer tab (Wave 5C, #161).
 
-This module must never import ``src/gui.py``. It communicates strictly through
-injected callbacks and the pure headless ``src/cdn_explorer_tree.py`` model.
+This module must never import ``src/gui.py`` or ``PIL``. It communicates strictly
+through injected callbacks, pure icon specs in ``src/ui/explorer_icons.py``, and
+the pure headless ``src/cdn_explorer_tree.py`` model.
 """
 from __future__ import annotations
 
-import tkinter as tk
+from collections import deque
 from dataclasses import dataclass, field
+import tkinter as tk
 from tkinter import ttk
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
 from ..cdn_explorer_tree import (
+    CHECK_MARKERS,
     CdnExplorerTree,
     ExplorerFilterResult,
     ExplorerHandoffPlan,
+    ExplorerItemPage,
+    ItemSortKey,
+    MAX_ITEM_PAGE_SIZE,
+    ROOT_ALL_ID,
     build_explorer_handoff_plan,
     format_bytes,
+    icon_key_for_target,
+)
+from .explorer_icons import (
+    STANDARD_TK_SCALING,
+    build_icon_images,
+    compute_explorer_rowheight,
+    compute_icon_px,
+    resolve_treeview_font_linespace,
 )
 
-DEFAULT_CHILDREN_PAGE_SIZE = 250
-PLACEHOLDER_PREFIX = "__placeholder__:"
-LOAD_MORE_PREFIX = "__more__:"
+DEFAULT_CHILDREN_PAGE_SIZE = MAX_ITEM_PAGE_SIZE
+BACK_STACK_LIMIT = 50
+BREADCRUMB_SLOT_COUNT = 4
 SEARCH_DEBOUNCE_MS = 150
 DEFAULT_EXPLORER_BORDER_COLOR = "#D8CDE9"
 DEFAULT_EXPLORER_SURFACE_COLOR = "#FFFFFF"
+DEFAULT_LEFT_PANE_MIN_PX = 180
+DEFAULT_RIGHT_PANE_MIN_PX = 320
+DEFAULT_SASH_WIDTH_PX = 6
+
+# Deprecated since Wave 5C (1.0.112): kept exported for backward compatibility only.
+# The 2-pane Explorer never materializes placeholder or load-more sentinel rows.
+PLACEHOLDER_PREFIX = "__placeholder__:"
+LOAD_MORE_PREFIX = "__more__:"
+
+ScopeMode = Literal["folder", "narrowed", "global"]
+
+_TYPE_DISPLAY_LABELS: dict[str, str] = {
+    "unity_bundle": "Unity3D",
+    "audio": "Audio",
+    "video": "Video",
+    "cdb_raw": "CDB Raw",
+    "generic": "File",
+}
+
+_RIGHT_BASE_HEADINGS: dict[str, str] = {
+    "#0": "Name / Path",
+    "size": "Size",
+    "type": "Type",
+    "manifest": "Manifest",
+    "folder": "Folder / Group",
+}
+
+_RIGHT_HEADING_TOOLTIPS: dict[str, str] = {
+    "#0": "Click to sort files by display name (or raw CDN path when Raw CDN Path is checked).",
+    "#1": "Click to sort files by byte size.",
+    "#2": "Click to sort files by asset type (Unity3D, Audio, Video, CDB Raw, File).",
+    "#3": "Click to sort files by CDN manifest name.",
+    "#4": "Click to sort files by virtual CDN folder group.",
+}
+
+_LEFT_HEADING_TOOLTIPS: dict[str, str] = {
+    "#0": "Virtual CDN folder hierarchy. Click any folder to browse its files in the right pane.",
+    "#1": "Selection state ([ ], [-], [x]). Click this column to check or uncheck all matching files in a folder.",
+    "#2": "Total or filter-matched file count inside each folder.",
+}
+
+
+def compute_banner_wraplength(width: int) -> int:
+    """Compute dynamic alias-banner wraplength that never exceeds container width."""
+    return max(1, int(width) - 36)
+
+
+def compute_initial_sash(
+    width: int,
+    left_min: int = DEFAULT_LEFT_PANE_MIN_PX,
+    right_min: int = DEFAULT_RIGHT_PANE_MIN_PX,
+    sash_width: int = DEFAULT_SASH_WIDTH_PX,
+) -> int:
+    """Compute initial horizontal sash x-offset, degrading proportionally on narrow widths."""
+    w = max(2, int(width))
+    lm = max(1, int(left_min))
+    rm = max(1, int(right_min))
+    sw = max(0, int(sash_width))
+    target = int(round(w * 0.28))
+    if w < lm + rm + sw:
+        return max(1, min(w - 1, target))
+    max_x = w - rm - sw
+    return max(lm, min(target, max_x))
+
+
+def _scale_px(base_px: int, tk_scaling: float) -> int:
+    try:
+        scaling = float(tk_scaling)
+    except (TypeError, ValueError):
+        scaling = STANDARD_TK_SCALING
+    if scaling <= 0:
+        scaling = STANDARD_TK_SCALING
+    return max(1, int(round(float(base_px) * scaling / STANDARD_TK_SCALING)))
 
 
 def build_bordered_tree_frame(
@@ -47,13 +135,13 @@ def build_bordered_tree_frame(
 
 
 def is_sentinel_iid(iid: str) -> bool:
-    """Return True if ``iid`` is a lazy placeholder or pagination sentinel row."""
+    """Deprecated (1.0.112): return True if ``iid`` carries a legacy sentinel prefix."""
     text = str(iid or "")
     return text.startswith(PLACEHOLDER_PREFIX) or text.startswith(LOAD_MORE_PREFIX)
 
 
 def parse_load_more_iid(iid: str) -> tuple[str, int] | None:
-    """Decode ``__more__:<parent_id>:<offset>`` safely."""
+    """Deprecated (1.0.112): decode a legacy ``__more__:<parent_id>:<offset>`` sentinel."""
     text = str(iid or "")
     if not text.startswith(LOAD_MORE_PREFIX):
         return None
@@ -72,44 +160,103 @@ def parse_load_more_iid(iid: str) -> tuple[str, int] | None:
 
 @dataclass
 class ExplorerTabWidgets:
-    """Widgets and headless-testable controller state for the Explorer tab."""
+    """Widgets and headless-testable controller state for the 2-pane Explorer tab."""
 
-    container: ttk.Frame
-    btn_load_manifests: ttk.Button
-    btn_refresh_manifests: ttk.Button
+    container: Any
+    btn_load_manifests: Any
+    btn_refresh_manifests: Any
     truth_version_var: Any
-    truth_version_label: ttk.Label
+    truth_version_label: Any
     search_var: Any
-    search_entry: ttk.Entry
-    btn_clear_search: ttk.Button
+    search_entry: Any
+    btn_clear_search: Any
     raw_path_var: Any
-    raw_path_check: ttk.Checkbutton
-    btn_expand_groups: ttk.Button
-    btn_collapse_all: ttk.Button
-    btn_clear_selection: ttk.Button
+    raw_path_check: Any
+    btn_expand_groups: Any
+    btn_collapse_all: Any
+    btn_clear_selection: Any
     alias_banner_var: Any
-    alias_banner_label: ttk.Label
-    tree: Any
+    alias_banner_label: Any
+    tree: Any  # Right-pane item list Treeview (kept name for compatibility)
     selection_summary_var: Any
-    selection_summary_label: ttk.Label
-    btn_send_to_download: ttk.Button
+    selection_summary_label: Any
+    btn_send_to_download: Any
     on_load_manifests: Callable[[bool], None]
     on_send_selection: Callable[[ExplorerHandoffPlan], None]
     resolve_alias_catalog: Callable[[], Any] | None = None
     page_size: int = DEFAULT_CHILDREN_PAGE_SIZE
     is_busy: Callable[[], bool] | None = None
     btn_toggle_check: Any = None
-    tree_frame: Any = None
+    tree_frame: Any = None  # Right-pane bordered tk.Frame
+    folder_tree: Any = None  # Left-pane folder Treeview
+    folder_tree_frame: Any = None  # Left-pane bordered tk.Frame
+    paned: Any = None
+    btn_back: Any = None
+    btn_up: Any = None
+    breadcrumb_var: Any = None
+    breadcrumb_buttons: tuple[Any, ...] = ()
+    breadcrumb_separators: tuple[Any, ...] = ()
+    breadcrumb_search_label: Any = None
+    right_header_var: Any = None
+    right_header_label: Any = None
+    pager_frame: Any = None
+    btn_first_page: Any = None
+    btn_prev_page: Any = None
+    btn_next_page: Any = None
+    btn_last_page: Any = None
+    page_status_var: Any = None
+    page_status_label: Any = None
+    left_min_px: int = DEFAULT_LEFT_PANE_MIN_PX
+    right_min_px: int = DEFAULT_RIGHT_PANE_MIN_PX
+    sash_width_px: int = DEFAULT_SASH_WIDTH_PX
+    icon_px: int = 16
+    rowheight_px: int = 24
+    _icon_images: dict[str, Any] = field(default_factory=dict)
 
     model: CdnExplorerTree | None = field(default=None, init=False)
     filter_result: ExplorerFilterResult | None = field(default=None, init=False)
-    _populated_parents: set[str] = field(default_factory=set, init=False)
+    current_folder_id: str = field(default=ROOT_ALL_ID, init=False)
+    _pre_filter_folder_id: str | None = field(default=None, init=False)
+    _search_scope_folder_id: str = field(default=ROOT_ALL_ID, init=False)
+    _navigated_during_filter: bool = field(default=False, init=False)
+    back_stack: deque[str] = field(
+        default_factory=lambda: deque(maxlen=BACK_STACK_LIMIT), init=False
+    )
+    model_generation: int = field(default=0, init=False)
+    page_offset: int = field(default=0, init=False)
+    sort_key: ItemSortKey = field(default="path", init=False)
+    sort_desc: bool = field(default=False, init=False)
+    _user_sorted_primary_col: bool = field(default=False, init=False)
+    current_page: ExplorerItemPage | None = field(default=None, init=False)
+    _materialized_folder_iids: set[str] = field(default_factory=set, init=False)
     _materialized_iids: set[str] = field(default_factory=set, init=False)
+    _suppress_folder_select_echo: bool = field(default=False, init=False)
+    _programmatic_left_iid: str | None = field(default=None, init=False)
+    _last_focus_pane: Literal["folders", "items"] = field(default="items", init=False)
     _search_after_id: Any = field(default=None, init=False)
+    _sash_after_id: Any = field(default=None, init=False)
+    _sash_placed: bool = field(default=False, init=False)
+    _last_wraplength: int = field(default=0, init=False)
+    _breadcrumb_slot_targets: list[str | None] = field(
+        default_factory=lambda: [None] * BREADCRUMB_SLOT_COUNT, init=False
+    )
+    _breadcrumb_slot_labels: list[str] = field(
+        default_factory=lambda: [""] * BREADCRUMB_SLOT_COUNT, init=False
+    )
     _suppress_search_trace: bool = field(default=False, init=False)
     _busy: bool = field(default=False, init=False)
     _suppress_next_double_click: bool = field(default=False, init=False)
 
+    def __post_init__(self) -> None:
+        try:
+            raw_ps = int(self.page_size)
+        except (TypeError, ValueError):
+            raw_ps = MAX_ITEM_PAGE_SIZE
+        self.page_size = max(1, min(raw_ps, MAX_ITEM_PAGE_SIZE))
+
+    # ------------------------------------------------------------------
+    # State helpers
+    # ------------------------------------------------------------------
     def _is_busy(self) -> bool:
         if self._busy:
             return True
@@ -125,11 +272,16 @@ class ExplorerTabWidgets:
         self._busy = bool(busy)
         load_state = "disabled" if self._is_busy() else "normal"
         for btn in (self.btn_load_manifests, self.btn_refresh_manifests):
+            if btn is None:
+                continue
             try:
                 btn.configure(state=load_state)
             except (tk.TclError, AttributeError):
                 pass
         self.update_selection_bar()
+
+    def _is_filtered(self) -> bool:
+        return self.filter_result is not None and self.filter_result.is_filtered
 
     def _active_visible_node_ids(self) -> frozenset[str] | None:
         if self.filter_result is not None and self.filter_result.is_filtered:
@@ -147,9 +299,28 @@ class ExplorerTabWidgets:
         except (tk.TclError, AttributeError):
             return False
 
+    def _icon_for(self, key: str) -> Any:
+        return self._icon_images.get(key, "")
+
+    def _set_var(self, var: Any, value: str) -> None:
+        if var is None:
+            return
+        try:
+            var.set(value)
+        except (tk.TclError, AttributeError):
+            pass
+
+    def _set_widget_state(self, widget: Any, state: str) -> None:
+        if widget is None:
+            return
+        try:
+            widget.configure(state=state)
+        except (tk.TclError, AttributeError):
+            pass
+
     def _set_alias_banner(self, text: str) -> None:
         clean = str(text or "").strip()
-        self.alias_banner_var.set(clean)
+        self._set_var(self.alias_banner_var, clean)
         try:
             if clean:
                 self.alias_banner_label.grid()
@@ -158,145 +329,679 @@ class ExplorerTabWidgets:
         except (tk.TclError, AttributeError):
             pass
 
-    def _clear_tree_widget(self) -> None:
-        self._populated_parents.clear()
-        self._materialized_iids.clear()
+    def resolve_item_scope(self) -> tuple[str, frozenset[str] | None, ScopeMode]:
+        """Resolve (effective_folder_id, visible_leaf_ids_or_None, mode) purely."""
+        if not self._is_filtered():
+            return (self.current_folder_id, None, "folder")
+        assert self.filter_result is not None
+        vis_leaves = self.filter_result.visible_leaf_ids
+        scope_fid = self._search_scope_folder_id
+        if scope_fid == ROOT_ALL_ID:
+            return (ROOT_ALL_ID, vis_leaves, "global")
+        if self.model is None or not self.model.is_folder(scope_fid):
+            return (ROOT_ALL_ID, vis_leaves, "global")
+        if self.filter_result.filtered_counts.get(scope_fid, (0, 0))[0] == 0:
+            return (ROOT_ALL_ID, vis_leaves, "global")
+        return (scope_fid, vis_leaves, "narrowed")
+
+    # ------------------------------------------------------------------
+    # Rendering helpers (Left folder tree & Right bounded item list)
+    # ------------------------------------------------------------------
+    def _clear_treeview(self, tv: Any) -> None:
+        if tv is None:
+            return
         try:
-            existing = self.tree.get_children("")
+            existing = tv.get_children("")
         except TypeError:
-            existing = self.tree.get_children()
+            existing = tv.get_children()
         except (tk.TclError, AttributeError):
             return
-        for iid in list(existing):
-            try:
-                self.tree.delete(iid)
-            except (tk.TclError, AttributeError):
-                continue
-
-    def _delete_tree_iid(self, iid: str) -> None:
-        was_tracked = iid in self._materialized_iids
-        self._materialized_iids.discard(iid)
-        if not was_tracked and not self._tree_exists(iid):
+        if not existing:
             return
         try:
-            self.tree.delete(iid)
+            tv.delete(*existing)
+        except TypeError:
+            for iid in list(existing):
+                try:
+                    tv.delete(iid)
+                except (tk.TclError, AttributeError):
+                    continue
         except (tk.TclError, AttributeError):
-            pass
+            for iid in list(existing):
+                try:
+                    tv.delete(iid)
+                except (tk.TclError, AttributeError):
+                    continue
 
-    def _insert_node_row(self, parent_iid: str, node_id: str, *, open_node: bool = False) -> None:
-        if self.model is None:
-            return
-        node = self.model.get_node(node_id)
+    def _clear_all_panes(self) -> None:
+        self._materialized_folder_iids.clear()
+        self._materialized_iids.clear()
+        self.current_page = None
+        self._clear_treeview(self.folder_tree)
+        self._clear_treeview(self.tree)
+        self._set_var(self.right_header_var, "")
+        self._update_pager_ui()
+        self._update_address_bar()
+
+    def _folder_row_payload(self, fid: str) -> tuple[str, tuple[str, str]]:
+        assert self.model is not None
+        node = self.model.get_node(fid)
         if node is None:
-            return
-        if node_id in self._materialized_iids:
-            return
-
-        visible_leaves = self._active_visible_leaf_ids()
-        label = self.model.format_node_label(
-            node_id,
-            show_raw_path=self._show_raw_path(),
-            visible_leaf_ids=visible_leaves,
+            return ("", ("[ ]", "0"))
+        show_raw = self._show_raw_path()
+        label = node.raw_label if show_raw else node.friendly_label
+        state = self.model.get_check_state(
+            fid, visible_leaf_ids=self._active_visible_leaf_ids()
         )
-        count_size = self.model.format_node_count_size(
-            node_id,
-            filter_result=self.filter_result,
+        compact = self.model.format_folder_compact_count(
+            fid, filter_result=self.filter_result
         )
-        self.tree.insert(
-            parent_iid,
-            "end",
-            iid=node_id,
-            text=label,
-            values=(count_size, node.manifest_label),
-            open=open_node,
-        )
-        self._materialized_iids.add(node_id)
+        return (label, (CHECK_MARKERS[state], compact))
 
-    def _tree_exists(self, iid: str) -> bool:
-        exists_fn = getattr(self.tree, "exists", None)
-        if callable(exists_fn):
-            try:
-                return bool(exists_fn(iid))
-            except (tk.TclError, AttributeError):
-                return False
-        return False
-
-    def _insert_placeholder_if_needed(self, parent_id: str) -> None:
-        if self.model is None:
-            return
-        children = self.model.get_children(
-            parent_id,
-            visible_node_ids=self._active_visible_node_ids(),
-        )
-        if not children:
-            return
-        placeholder_iid = f"{PLACEHOLDER_PREFIX}{parent_id}"
-        if placeholder_iid not in self._materialized_iids:
-            self.tree.insert(
-                parent_id,
-                "end",
-                iid=placeholder_iid,
-                text="Loading...",
-                values=("", ""),
-            )
-            self._materialized_iids.add(placeholder_iid)
-
-    def _render_tree(self) -> None:
-        self._clear_tree_widget()
-        if self.model is None:
-            self._set_alias_banner("")
-            self.update_selection_bar()
+    def _render_folder_pane(self) -> None:
+        self._materialized_folder_iids.clear()
+        self._clear_treeview(self.folder_tree)
+        if self.model is None or self.folder_tree is None:
             return
 
         visible_nodes = self._active_visible_node_ids()
-        for root_id in self.model.root_ids:
-            if visible_nodes is not None and root_id not in visible_nodes:
+        is_filtered = self._is_filtered()
+        folder_icon = self._icon_for("folder")
+
+        def _insert_folder(parent_iid: str, fid: str) -> None:
+            node = self.model.get_node(fid)  # type: ignore[union-attr]
+            if node is None:
+                return
+            child_folders = self.model.folder_children(  # type: ignore[union-attr]
+                fid, visible_node_ids=visible_nodes
+            )
+            if fid == ROOT_ALL_ID:
+                open_node = True
+            elif is_filtered:
+                open_node = bool(child_folders)
+            else:
+                open_node = node.node_kind == "root"
+
+            label, values = self._folder_row_payload(fid)
+            self._insert_tv_row(
+                self.folder_tree,
+                parent_iid,
+                fid,
+                text=label,
+                image=folder_icon,
+                values=values,
+                open_node=open_node,
+            )
+            self._materialized_folder_iids.add(fid)
+            for child_fid in child_folders:
+                _insert_folder(fid, child_fid)
+
+        _insert_folder("", ROOT_ALL_ID)
+        eff_folder, _vis, _mode = self.resolve_item_scope()
+        highlight_target = (
+            eff_folder if eff_folder in self._materialized_folder_iids else ROOT_ALL_ID
+        )
+        self._highlight_left_folder(highlight_target)
+
+    def _insert_tv_row(
+        self,
+        tv: Any,
+        parent_iid: str,
+        iid: str,
+        *,
+        text: str,
+        image: Any,
+        values: tuple[str, ...],
+        open_node: bool = False,
+    ) -> None:
+        try:
+            tv.insert(
+                parent_iid,
+                "end",
+                iid=iid,
+                text=text,
+                image=image,
+                values=values,
+                open=open_node,
+            )
+        except TypeError:
+            tv.insert(
+                parent_iid,
+                "end",
+                iid=iid,
+                text=text,
+                values=values,
+                open=open_node,
+            )
+
+    def _highlight_left_folder(self, fid: str) -> None:
+        if self.folder_tree is None or fid not in self._materialized_folder_iids:
+            return
+        self._programmatic_left_iid = fid
+        self._suppress_folder_select_echo = True
+        try:
+            sel_fn = getattr(self.folder_tree, "selection_set", None)
+            if callable(sel_fn):
+                sel_fn(fid)
+            focus_fn = getattr(self.folder_tree, "focus", None)
+            if callable(focus_fn):
+                focus_fn(fid)
+            see_fn = getattr(self.folder_tree, "see", None)
+            if callable(see_fn):
+                see_fn(fid)
+        except (tk.TclError, AttributeError):
+            pass
+        finally:
+            self._suppress_folder_select_echo = False
+
+    def _should_show_folder_column(self, eff_folder: str, mode: ScopeMode) -> bool:
+        if mode == "global":
+            return True
+        if self.model is None:
+            return False
+        return bool(self.model.folder_children(eff_folder))
+
+    def _configure_right_displaycolumns(self, show_folder: bool) -> None:
+        if self.tree is None:
+            return
+        cols = (
+            ("size", "type", "manifest", "folder")
+            if show_folder
+            else ("size", "type", "manifest")
+        )
+        try:
+            self.tree.configure(displaycolumns=cols)
+        except (tk.TclError, AttributeError, TypeError):
+            pass
+
+    def _update_sort_headings(self) -> None:
+        if self.tree is None:
+            return
+        heading_fn = getattr(self.tree, "heading", None)
+        if not callable(heading_fn):
+            return
+        arrow = " v" if self.sort_desc else " ^"
+        active_col = "#0" if self.sort_key in ("path", "name") else self.sort_key
+        for col_id, base_text in _RIGHT_BASE_HEADINGS.items():
+            title = f"{base_text}{arrow}" if col_id == active_col else base_text
+            try:
+                heading_fn(col_id, text=title)
+            except (tk.TclError, AttributeError, TypeError):
                 continue
-            self._insert_node_row("", root_id, open_node=True)
-            self._populated_parents.add(root_id)
-            group_ids = self.model.get_children(root_id, visible_node_ids=visible_nodes)
-            for group_id in group_ids:
-                self._insert_node_row(root_id, group_id, open_node=False)
-                self._insert_placeholder_if_needed(group_id)
 
-        self.update_selection_bar()
+    def _item_row_payload(self, leaf_id: str, folder_id: str, target: Any) -> tuple[str, Any, tuple[str, ...]]:
+        assert self.model is not None
+        show_raw = self._show_raw_path()
+        state = self.model.get_check_state(leaf_id)
+        name_text = target.raw_path if show_raw else target.asset_name
+        label = f"{CHECK_MARKERS[state]} {name_text}"
+        ikey = icon_key_for_target(target)
+        img = self._icon_for(ikey)
+        values = (
+            format_bytes(target.size),
+            _TYPE_DISPLAY_LABELS.get(ikey, "File"),
+            target.manifest_name,
+            self.model.qualified_folder_label(folder_id, show_raw_path=show_raw),
+        )
+        return (label, img, values)
 
+    def _render_item_page(self, *, scroll_top: bool = True) -> None:
+        self._materialized_iids.clear()
+        self._clear_treeview(self.tree)
+        if self.model is None:
+            self.current_page = None
+            self._set_var(self.right_header_var, "")
+            self._update_pager_ui()
+            return
+
+        eff_folder, vis_leaves, mode = self.resolve_item_scope()
+        show_folder_col = self._should_show_folder_column(eff_folder, mode)
+        self._configure_right_displaycolumns(show_folder_col)
+
+        page = self.model.get_item_page(
+            eff_folder,
+            offset=self.page_offset,
+            limit=self.page_size,
+            visible_leaf_ids=vis_leaves,
+            sort_key=self.sort_key,
+            sort_desc=self.sort_desc,
+            show_raw_path=self._show_raw_path(),
+        )
+        self.page_offset = page.offset
+        self.current_page = page
+
+        if self.tree is not None:
+            for row in page.rows:
+                label, img, values = self._item_row_payload(
+                    row.leaf_id, row.folder_id, row.target
+                )
+                self._insert_tv_row(
+                    self.tree,
+                    "",
+                    row.leaf_id,
+                    text=label,
+                    image=img,
+                    values=values,
+                    open_node=False,
+                )
+                self._materialized_iids.add(row.leaf_id)
+            if scroll_top:
+                yview_fn = getattr(self.tree, "yview_moveto", None)
+                if callable(yview_fn):
+                    try:
+                        yview_fn(0.0)
+                    except (tk.TclError, AttributeError):
+                        pass
+
+        self._update_right_header(eff_folder, mode, page.total)
+        self._update_sort_headings()
+        self._update_pager_ui()
+
+    def _update_right_header(self, eff_folder: str, mode: ScopeMode, total: int) -> None:
+        if self.model is None:
+            self._set_var(self.right_header_var, "")
+            return
+        node = self.model.get_node(eff_folder)
+        show_raw = self._show_raw_path()
+        folder_lbl = (
+            (node.raw_label if show_raw else node.friendly_label)
+            if node is not None
+            else "CDN"
+        )
+        query = self.filter_result.query if self.filter_result is not None else ""
+        if mode == "global":
+            text = f"Search Results in CDN for '{query}' · {total:,} match(es)"
+        elif mode == "narrowed":
+            text = f"Matches in {folder_lbl} for '{query}' · {total:,} match(es)"
+        else:
+            text = f"{folder_lbl} · {total:,} item(s)"
+        self._set_var(self.right_header_var, text)
+
+    def _update_pager_ui(self) -> None:
+        page = self.current_page
+        if page is None or page.total <= self.page_size:
+            if page is not None and page.total > 0:
+                self._set_var(
+                    self.page_status_var,
+                    f"Page 1 / 1 ({page.start_display:,}-{page.end_display:,} of {page.total:,})",
+                )
+            else:
+                self._set_var(self.page_status_var, "Page 1 / 1 (0 of 0)")
+            for btn in (
+                self.btn_first_page,
+                self.btn_prev_page,
+                self.btn_next_page,
+                self.btn_last_page,
+            ):
+                self._set_widget_state(btn, "disabled")
+            if self.pager_frame is not None:
+                try:
+                    self.pager_frame.grid_remove()
+                except (tk.TclError, AttributeError):
+                    pass
+            return
+
+        if self.pager_frame is not None:
+            try:
+                self.pager_frame.grid()
+            except (tk.TclError, AttributeError):
+                pass
+        self._set_var(
+            self.page_status_var,
+            f"Page {page.page_index + 1:,} / {page.page_count:,} "
+            f"({page.start_display:,}-{page.end_display:,} of {page.total:,})",
+        )
+        prev_state = "normal" if page.has_prev else "disabled"
+        next_state = "normal" if page.has_next else "disabled"
+        self._set_widget_state(self.btn_first_page, prev_state)
+        self._set_widget_state(self.btn_prev_page, prev_state)
+        self._set_widget_state(self.btn_next_page, next_state)
+        self._set_widget_state(self.btn_last_page, next_state)
+
+    # ------------------------------------------------------------------
+    # Breadcrumb & Back / Up navigation state machine
+    # ------------------------------------------------------------------
+    def breadcrumb_segments(self) -> tuple[tuple[str, str], ...]:
+        """Return ordered ``(folder_id, display_label)`` segments for the active address bar."""
+        if self.model is None:
+            return ()
+        eff_folder, _vis, _mode = self.resolve_item_scope()
+        path = self.model.folder_path(eff_folder)
+        show_raw = self._show_raw_path()
+        result: list[tuple[str, str]] = []
+        for fid in path[:BREADCRUMB_SLOT_COUNT]:
+            node = self.model.get_node(fid)
+            if node is None:
+                continue
+            label = node.raw_label if show_raw else node.friendly_label
+            result.append((fid, label))
+        return tuple(result)
+
+    def _update_address_bar(self) -> None:
+        if self.model is None:
+            self._set_widget_state(self.btn_back, "disabled")
+            self._set_widget_state(self.btn_up, "disabled")
+            self._set_var(self.breadcrumb_var, "")
+            for idx in range(BREADCRUMB_SLOT_COUNT):
+                self._breadcrumb_slot_targets[idx] = None
+                self._breadcrumb_slot_labels[idx] = ""
+            for btn in self.breadcrumb_buttons:
+                try:
+                    btn.grid_remove()
+                except (tk.TclError, AttributeError):
+                    pass
+            for sep in self.breadcrumb_separators:
+                try:
+                    sep.grid_remove()
+                except (tk.TclError, AttributeError):
+                    pass
+            if self.breadcrumb_search_label is not None:
+                try:
+                    self.breadcrumb_search_label.grid_remove()
+                except (tk.TclError, AttributeError):
+                    pass
+            return
+
+        eff_folder, _vis, mode = self.resolve_item_scope()
+        has_valid_back = any(
+            self.model.is_folder(fid) and fid != eff_folder for fid in self.back_stack
+        )
+        can_go_up = self.model.folder_parent(eff_folder) is not None
+        self._set_widget_state(self.btn_back, "normal" if has_valid_back else "disabled")
+        self._set_widget_state(self.btn_up, "normal" if can_go_up else "disabled")
+
+        segments = self.breadcrumb_segments()
+        labels = [lbl for _fid, lbl in segments]
+        show_search_tail = mode in ("global", "narrowed")
+        text_parts = [*labels, "Search Results"] if show_search_tail else labels
+        self._set_var(self.breadcrumb_var, " > ".join(text_parts))
+
+        seg_count = len(segments)
+        for idx in range(BREADCRUMB_SLOT_COUNT):
+            if idx < seg_count:
+                fid, lbl = segments[idx]
+                self._breadcrumb_slot_targets[idx] = fid
+                self._breadcrumb_slot_labels[idx] = lbl
+                if idx < len(self.breadcrumb_buttons):
+                    btn = self.breadcrumb_buttons[idx]
+                    try:
+                        btn.configure(text=lbl, state="normal")
+                        btn.grid()
+                    except (tk.TclError, AttributeError):
+                        pass
+                if idx < seg_count - 1 and idx < len(self.breadcrumb_separators) - 1:
+                    try:
+                        self.breadcrumb_separators[idx].grid()
+                    except (tk.TclError, AttributeError):
+                        pass
+                elif idx < len(self.breadcrumb_separators) - 1:
+                    try:
+                        self.breadcrumb_separators[idx].grid_remove()
+                    except (tk.TclError, AttributeError):
+                        pass
+            else:
+                self._breadcrumb_slot_targets[idx] = None
+                self._breadcrumb_slot_labels[idx] = ""
+                if idx < len(self.breadcrumb_buttons):
+                    try:
+                        self.breadcrumb_buttons[idx].grid_remove()
+                    except (tk.TclError, AttributeError):
+                        pass
+                if idx < len(self.breadcrumb_separators) - 1:
+                    try:
+                        self.breadcrumb_separators[idx].grid_remove()
+                    except (tk.TclError, AttributeError):
+                        pass
+
+        # Last separator (slot 3) precedes the fixed "Search Results" tail label.
+        tail_sep = (
+            self.breadcrumb_separators[BREADCRUMB_SLOT_COUNT - 1]
+            if len(self.breadcrumb_separators) >= BREADCRUMB_SLOT_COUNT
+            else None
+        )
+        if show_search_tail and seg_count > 0:
+            if tail_sep is not None:
+                try:
+                    tail_sep.grid()
+                except (tk.TclError, AttributeError):
+                    pass
+            if self.breadcrumb_search_label is not None:
+                try:
+                    self.breadcrumb_search_label.grid()
+                except (tk.TclError, AttributeError):
+                    pass
+        else:
+            if tail_sep is not None:
+                try:
+                    tail_sep.grid_remove()
+                except (tk.TclError, AttributeError):
+                    pass
+            if self.breadcrumb_search_label is not None:
+                try:
+                    self.breadcrumb_search_label.grid_remove()
+                except (tk.TclError, AttributeError):
+                    pass
+
+    def _on_breadcrumb_slot_click(self, slot_idx: int) -> bool:
+        if 0 <= slot_idx < len(self._breadcrumb_slot_targets):
+            target_fid = self._breadcrumb_slot_targets[slot_idx]
+            if target_fid:
+                return self.navigate_to(target_fid, push_history=True)
+        return False
+
+    def _breadcrumb_slot_tooltip(self, slot_idx: int) -> str:
+        if 0 <= slot_idx < len(self._breadcrumb_slot_labels):
+            lbl = self._breadcrumb_slot_labels[slot_idx]
+            fid = self._breadcrumb_slot_targets[slot_idx]
+            if lbl and fid:
+                if self._is_filtered() and fid == ROOT_ALL_ID:
+                    return f"Widen active search results back to '{lbl}' (all CDN roots)."
+                return f"Jump directly to folder '{lbl}' without changing selection."
+        return "Navigate to this folder segment in the CDN Explorer address bar."
+
+    def navigate_to(self, folder_id: str, *, push_history: bool = True) -> bool:
+        """Navigate to a valid folder node without altering selection."""
+        if self.model is None or not self.model.is_folder(folder_id):
+            return False
+
+        if self._is_filtered():
+            if (
+                folder_id == self.current_folder_id
+                and folder_id == self._search_scope_folder_id
+            ):
+                return False
+            if push_history and self.current_folder_id != folder_id:
+                if not self.back_stack or self.back_stack[-1] != self.current_folder_id:
+                    self.back_stack.append(self.current_folder_id)
+            self.current_folder_id = folder_id
+            self._search_scope_folder_id = folder_id
+            self._navigated_during_filter = True
+            self.page_offset = 0
+        else:
+            if folder_id == self.current_folder_id:
+                return False
+            if push_history:
+                if not self.back_stack or self.back_stack[-1] != self.current_folder_id:
+                    self.back_stack.append(self.current_folder_id)
+            self.current_folder_id = folder_id
+            self.page_offset = 0
+
+        eff_folder, _vis, _mode = self.resolve_item_scope()
+        highlight_target = (
+            eff_folder if eff_folder in self._materialized_folder_iids else ROOT_ALL_ID
+        )
+        self._highlight_left_folder(highlight_target)
+        self._render_item_page(scroll_top=True)
+        self._update_address_bar()
+        return True
+
+    def go_up(self) -> bool:
+        """Navigate up one folder level toward the virtual ``CDN`` root."""
+        if self.model is None:
+            return False
+        eff_folder, _vis, _mode = self.resolve_item_scope()
+        parent_id = self.model.folder_parent(eff_folder)
+        if parent_id is None:
+            return False
+        return self.navigate_to(parent_id, push_history=True)
+
+    def go_back(self) -> bool:
+        """Navigate back through the bounded history stack, skipping invalid entries."""
+        if self.model is None:
+            return False
+        eff_folder, _vis, _mode = self.resolve_item_scope()
+        while self.back_stack:
+            prev_fid = self.back_stack.pop()
+            if not self.model.is_folder(prev_fid):
+                continue
+            if prev_fid == eff_folder and prev_fid == self.current_folder_id:
+                continue
+            return self.navigate_to(prev_fid, push_history=False)
+        self._update_address_bar()
+        return False
+
+    # ------------------------------------------------------------------
+    # Pagination & sorting controls
+    # ------------------------------------------------------------------
+    def go_to_page(self, page_index: int) -> bool:
+        if self.model is None or self.current_page is None:
+            return False
+        max_idx = max(0, self.current_page.page_count - 1)
+        clamped_idx = max(0, min(int(page_index), max_idx))
+        new_offset = clamped_idx * self.page_size
+        if new_offset == self.page_offset:
+            return False
+        self.page_offset = new_offset
+        self._render_item_page(scroll_top=True)
+        return True
+
+    def go_first_page(self) -> bool:
+        return self.go_to_page(0)
+
+    def go_prev_page(self) -> bool:
+        if self.current_page is None:
+            return False
+        return self.go_to_page(self.current_page.page_index - 1)
+
+    def go_next_page(self) -> bool:
+        if self.current_page is None:
+            return False
+        return self.go_to_page(self.current_page.page_index + 1)
+
+    def go_last_page(self) -> bool:
+        if self.current_page is None:
+            return False
+        return self.go_to_page(self.current_page.page_count - 1)
+
+    def sort_by_column(self, col_id: str) -> None:
+        """Sort the Right-pane item list by heading click without touching history."""
+        if col_id == "#0":
+            mapped: ItemSortKey = "path" if self._show_raw_path() else "name"
+            self._user_sorted_primary_col = True
+        elif col_id in ("size", "type", "manifest", "folder"):
+            mapped = col_id  # type: ignore[assignment]
+            self._user_sorted_primary_col = False
+        else:
+            return
+
+        if self.sort_key == mapped:
+            self.sort_desc = not self.sort_desc
+        else:
+            self.sort_key = mapped
+            self.sort_desc = False
+        self.page_offset = 0
+        if self.model is not None:
+            self._render_item_page(scroll_top=True)
+        else:
+            self._update_sort_headings()
+
+    # ------------------------------------------------------------------
+    # Model lifecycle: set_tree / reset_tree / apply_filter
+    # ------------------------------------------------------------------
     def set_tree(self, model: CdnExplorerTree) -> None:
-        """Install a newly built ``CdnExplorerTree`` and render roots + prefix groups."""
+        """Install a newly built ``CdnExplorerTree`` and sync both panes safely."""
+        self._cancel_pending_search()
         previous = self.model
         previous_tv = previous.truth_version if previous is not None else None
-        self.model = model
-        if previous is not None and previous_tv is not None:
-            if model.truth_version == previous_tv:
-                if not model.get_checked_leaf_ids():
-                    model.restore_checked_leaf_ids(previous.get_checked_leaf_ids())
-            else:
-                model.clear_selection()
+        same_tv = (
+            previous is not None
+            and previous_tv is not None
+            and model.truth_version == previous_tv
+        )
 
+        if same_tv:
+            assert previous is not None
+            if not model.get_checked_leaf_ids():
+                model.restore_checked_leaf_ids(previous.get_checked_leaf_ids())
+            old_path = previous.folder_path(self.current_folder_id)
+            self.current_folder_id = model.nearest_existing_folder(old_path)
+            if self._pre_filter_folder_id is not None:
+                pre_path = previous.folder_path(self._pre_filter_folder_id)
+                self._pre_filter_folder_id = model.nearest_existing_folder(pre_path)
+            if self._search_scope_folder_id != ROOT_ALL_ID:
+                scope_path = previous.folder_path(self._search_scope_folder_id)
+                self._search_scope_folder_id = model.nearest_existing_folder(scope_path)
+
+            filtered_history: list[str] = []
+            for fid in self.back_stack:
+                if not model.is_folder(fid):
+                    continue
+                if filtered_history and filtered_history[-1] == fid:
+                    continue
+                filtered_history.append(fid)
+            while filtered_history and filtered_history[-1] == self.current_folder_id:
+                filtered_history.pop()
+            self.back_stack.clear()
+            self.back_stack.extend(filtered_history[-BACK_STACK_LIMIT:])
+        else:
+            self.model_generation += 1
+            model.clear_selection()
+            self.current_folder_id = ROOT_ALL_ID
+            self._pre_filter_folder_id = None
+            self._search_scope_folder_id = ROOT_ALL_ID
+            self._navigated_during_filter = False
+            self.back_stack.clear()
+            self.page_offset = 0
+
+        self.model = model
         if model.truth_version is not None:
-            self.truth_version_var.set(
+            self._set_var(
+                self.truth_version_var,
                 f"TruthVersion: {model.truth_version} · "
-                f"{model.total_file_count:,} files ({format_bytes(model.total_bytes)})"
+                f"{model.total_file_count:,} files ({format_bytes(model.total_bytes)})",
             )
         else:
-            self.truth_version_var.set(
-                f"Loaded: {model.total_file_count:,} files ({format_bytes(model.total_bytes)})"
+            self._set_var(
+                self.truth_version_var,
+                f"Loaded: {model.total_file_count:,} files ({format_bytes(model.total_bytes)})",
             )
 
-        self.apply_filter()
+        self.apply_filter(_preserve_same_tv_state=same_tv)
 
     def reset_tree(self, notice: str = "TruthVersion changed — click Load Manifests") -> None:
         """Clear a stale Explorer tree when Settings changes TruthVersion or output dir."""
         self._cancel_pending_search()
+        self.model_generation += 1
         self.model = None
         self.filter_result = None
-        self.truth_version_var.set(str(notice or "TruthVersion: not loaded"))
+        self.current_folder_id = ROOT_ALL_ID
+        self._pre_filter_folder_id = None
+        self._search_scope_folder_id = ROOT_ALL_ID
+        self._navigated_during_filter = False
+        self.back_stack.clear()
+        self.page_offset = 0
+        self._set_var(self.truth_version_var, str(notice or "TruthVersion: not loaded"))
         self._set_alias_banner("")
-        self._clear_tree_widget()
+        self._clear_all_panes()
         self.update_selection_bar()
 
-    def apply_filter(self, query: str | None = None) -> ExplorerFilterResult | None:
-        """Apply the active literal + Stage 1 AliasCatalog + glossary filter."""
+    def apply_filter(
+        self,
+        query: str | None = None,
+        *,
+        _preserve_same_tv_state: bool = False,
+    ) -> ExplorerFilterResult | None:
+        """Apply global literal + Stage 1 AliasCatalog + glossary filtering across all roots."""
         self._cancel_pending_search()
         if query is not None:
             self._suppress_search_trace = True
@@ -308,9 +1013,11 @@ class ExplorerTabWidgets:
         if self.model is None:
             self.filter_result = None
             self._set_alias_banner("")
+            self._clear_all_panes()
             self.update_selection_bar()
             return None
 
+        was_filtered = self._is_filtered()
         active_query = str(self.search_var.get() or "").strip()
         alias_catalog = None
         if active_query and callable(self.resolve_alias_catalog):
@@ -322,7 +1029,32 @@ class ExplorerTabWidgets:
         result = self.model.filter_tree(active_query, alias_catalog=alias_catalog)
         self.filter_result = result
         self._set_alias_banner(result.alias_banner_text)
-        self._render_tree()
+
+        if result.is_filtered:
+            if not was_filtered:
+                self._pre_filter_folder_id = self.current_folder_id
+                self._navigated_during_filter = False
+            if not _preserve_same_tv_state:
+                self._search_scope_folder_id = ROOT_ALL_ID
+                self.page_offset = 0
+        else:
+            if was_filtered and not _preserve_same_tv_state:
+                if (
+                    not self._navigated_during_filter
+                    and self._pre_filter_folder_id is not None
+                    and self.model.is_folder(self._pre_filter_folder_id)
+                ):
+                    self.current_folder_id = self._pre_filter_folder_id
+            self._pre_filter_folder_id = None
+            self._search_scope_folder_id = ROOT_ALL_ID
+            self._navigated_during_filter = False
+            if not _preserve_same_tv_state:
+                self.page_offset = 0
+
+        self._render_folder_pane()
+        self._render_item_page(scroll_top=not _preserve_same_tv_state)
+        self._update_address_bar()
+        self.update_selection_bar()
         return result
 
     def clear_search(self) -> None:
@@ -337,108 +1069,90 @@ class ExplorerTabWidgets:
                 pass
             self._search_after_id = None
 
+    def _cancel_pending_sash(self) -> None:
+        if self._sash_after_id is not None:
+            try:
+                self.container.after_cancel(self._sash_after_id)
+            except (tk.TclError, AttributeError, ValueError):
+                pass
+            self._sash_after_id = None
+
     def schedule_filter(self) -> None:
         if self._suppress_search_trace:
             return
         self._cancel_pending_search()
+        expected_gen = self.model_generation
         after_fn = getattr(self.container, "after", None)
         if callable(after_fn):
             try:
-                self._search_after_id = after_fn(SEARCH_DEBOUNCE_MS, self._run_debounced_filter)
+                self._search_after_id = after_fn(
+                    SEARCH_DEBOUNCE_MS,
+                    lambda gen=expected_gen: self._run_debounced_filter(gen),
+                )
                 return
             except (tk.TclError, AttributeError):
                 pass
         self.apply_filter()
 
-    def _run_debounced_filter(self) -> None:
+    def _run_debounced_filter(self, expected_gen: int | None = None) -> None:
         self._search_after_id = None
+        if expected_gen is not None and expected_gen != self.model_generation:
+            return
         self.apply_filter()
 
-    def on_tree_open(self, node_id: str | None = None) -> int:
-        """Lazily populate the first bounded page of children when a folder opens."""
+    # ------------------------------------------------------------------
+    # Selection toggles & in-place row refreshes (zero reinsert)
+    # ------------------------------------------------------------------
+    def handle_folder_toggle(self, folder_id: str | None = None) -> bool:
+        """Explicitly toggle tri-state selection for a Left-pane folder."""
         if self.model is None:
-            return 0
-        target_id = node_id
-        if target_id is None:
+            return False
+        target_id = folder_id
+        if target_id is None and self.folder_tree is not None:
             try:
-                target_id = str(self.tree.focus() or "")
+                target_id = str(self.folder_tree.focus() or "")
             except (tk.TclError, AttributeError):
-                return 0
-        if not target_id or is_sentinel_iid(target_id):
-            return 0
-        if target_id in self._populated_parents:
-            return 0
-        node = self.model.get_node(target_id)
-        if node is None or node.node_kind == "file":
-            return 0
+                return False
+        if not target_id or is_sentinel_iid(target_id) or not self.model.is_folder(target_id):
+            return False
+        return self.handle_item_activate(target_id)
 
-        placeholder_iid = f"{PLACEHOLDER_PREFIX}{target_id}"
-        self._delete_tree_iid(placeholder_iid)
-
-        self._populated_parents.add(target_id)
-        return self.load_more_children(target_id, 0)
-
-    def load_more_children(self, parent_id: str, offset: int) -> int:
-        """Insert the next bounded page of children and append a ``__more__`` sentinel if needed."""
-        if self.model is None or is_sentinel_iid(parent_id):
-            return 0
-        sentinel_iid = f"{LOAD_MORE_PREFIX}{parent_id}:{offset}"
-        self._delete_tree_iid(sentinel_iid)
-
-        visible_nodes = self._active_visible_node_ids()
-        all_children = self.model.get_children(parent_id, visible_node_ids=visible_nodes)
-        start = max(0, int(offset))
-        step = max(1, int(self.page_size))
-        batch = all_children[start : start + step]
-
-        inserted = 0
-        for child_id in batch:
-            if child_id in self._materialized_iids:
-                continue
-            self._insert_node_row(parent_id, child_id, open_node=False)
-            child_node = self.model.get_node(child_id)
-            if child_node is not None and child_node.node_kind != "file":
-                self._insert_placeholder_if_needed(child_id)
-            inserted += 1
-
-        next_offset = start + len(batch)
-        remaining = len(all_children) - next_offset
-        if remaining > 0:
-            next_sentinel = f"{LOAD_MORE_PREFIX}{parent_id}:{next_offset}"
-            next_chunk = min(step, remaining)
-            self.tree.insert(
-                parent_id,
-                "end",
-                iid=next_sentinel,
-                text=f"... Show next {next_chunk:,} item(s) ({remaining:,} remaining)",
-                values=("", "Click or press Enter to load more"),
-            )
-            self._materialized_iids.add(next_sentinel)
-        return inserted
+    def toggle_focused_check(self) -> bool:
+        """Toggle check state for the focused row in whichever pane last held focus."""
+        if self.model is None:
+            return False
+        if self._last_focus_pane == "folders" and self.folder_tree is not None:
+            try:
+                fid = str(self.folder_tree.focus() or "")
+            except (tk.TclError, AttributeError):
+                fid = ""
+            if fid and self.model.is_folder(fid):
+                return self.handle_item_activate(fid)
+        if self.tree is not None:
+            try:
+                iid = str(self.tree.focus() or "")
+            except (tk.TclError, AttributeError):
+                iid = ""
+            if iid:
+                return self.handle_item_activate(iid)
+        if self.folder_tree is not None:
+            try:
+                fid = str(self.folder_tree.focus() or "")
+            except (tk.TclError, AttributeError):
+                fid = ""
+            if fid:
+                return self.handle_item_activate(fid)
+        return False
 
     def handle_item_activate(self, iid: str | None = None) -> bool:
-        """Handle explicit toggle / pagination activation on a Treeview row safely."""
+        """Toggle selection for one file leaf or folder and update both panes in place."""
         if self.model is None:
             return False
         target_iid = iid
         if target_iid is None:
-            try:
-                target_iid = str(self.tree.focus() or "")
-            except (tk.TclError, AttributeError):
-                return False
-        if not target_iid:
+            return self.toggle_focused_check()
+        if not target_iid or is_sentinel_iid(target_iid):
             return False
-
-        # Refinement #3: __placeholder__ is always a safe no-op.
-        if target_iid.startswith(PLACEHOLDER_PREFIX):
-            return False
-
-        # Refinement #3: __more__ streams the next bounded page without toggling selection.
-        parsed_more = parse_load_more_iid(target_iid)
-        if parsed_more is not None:
-            parent_id, offset = parsed_more
-            self.load_more_children(parent_id, offset)
-            return True
 
         node = self.model.get_node(target_iid)
         if node is None:
@@ -449,13 +1163,156 @@ class ExplorerTabWidgets:
         )
         if not affected:
             return False
-        # File toggles touch <= 4 rows; folder toggles refresh only materialized rows in O(materialized).
+
         if node.node_kind == "file":
-            self.refresh_rendered_labels(affected)
+            self._refresh_item_rows((target_iid,))
+            self._refresh_folder_rows(affected)
         else:
-            self.refresh_rendered_labels(None)
+            self._refresh_folder_rows(affected)
+            self._refresh_item_rows(None)
         self.update_selection_bar()
         return True
+
+    def _refresh_folder_rows(self, node_ids: tuple[str, ...] | None = None) -> None:
+        if self.model is None or self.folder_tree is None:
+            return
+        if node_ids is None:
+            candidates = list(self._materialized_folder_iids)
+        else:
+            # Always include ROOT_ALL_ID when materialized so top-level state stays exact.
+            cand_set = [
+                nid for nid in node_ids if nid in self._materialized_folder_iids
+            ]
+            if ROOT_ALL_ID in self._materialized_folder_iids and ROOT_ALL_ID not in cand_set:
+                cand_set.append(ROOT_ALL_ID)
+            candidates = cand_set
+
+        for fid in candidates:
+            label, values = self._folder_row_payload(fid)
+            try:
+                self.folder_tree.item(fid, text=label, values=values)
+            except (tk.TclError, AttributeError, KeyError):
+                self._materialized_folder_iids.discard(fid)
+                continue
+
+    def _refresh_item_rows(self, node_ids: tuple[str, ...] | None = None) -> None:
+        if self.model is None or self.tree is None:
+            return
+        if node_ids is None:
+            candidates = [
+                iid for iid in self._materialized_iids if not is_sentinel_iid(iid)
+            ]
+        else:
+            candidates = [
+                iid
+                for iid in node_ids
+                if not is_sentinel_iid(iid) and iid in self._materialized_iids
+            ]
+
+        show_raw = self._show_raw_path()
+        for iid in candidates:
+            node = self.model.get_node(iid)
+            if node is None or node.target is None:
+                continue
+            state = self.model.get_check_state(iid)
+            name_text = node.target.raw_path if show_raw else node.target.asset_name
+            label = f"{CHECK_MARKERS[state]} {name_text}"
+            folder_lbl = self.model.qualified_folder_label(
+                node.parent_id or ROOT_ALL_ID, show_raw_path=show_raw
+            )
+            ikey = icon_key_for_target(node.target)
+            values = (
+                format_bytes(node.target.size),
+                _TYPE_DISPLAY_LABELS.get(ikey, "File"),
+                node.target.manifest_name,
+                folder_lbl,
+            )
+            try:
+                self.tree.item(iid, text=label, values=values)
+            except (tk.TclError, AttributeError, KeyError):
+                self._materialized_iids.discard(iid)
+                continue
+
+    def refresh_rendered_labels(self, node_ids: tuple[str, ...] | None = None) -> None:
+        """Refresh materialized rows across both panes in place without re-inserting."""
+        self._refresh_folder_rows(node_ids)
+        self._refresh_item_rows(node_ids)
+
+    # ------------------------------------------------------------------
+    # Pure event routers (Left folder pane & Right item pane)
+    # ------------------------------------------------------------------
+    def handle_folder_click(
+        self,
+        *,
+        region: str,
+        column: str,
+        iid: str,
+        element: str = "",
+    ) -> str | None:
+        """Left-pane click router: #1 (Sel) toggles check; #0/#2 navigate only."""
+        if not iid or is_sentinel_iid(iid) or self.model is None:
+            return None
+        if region == "heading":
+            return None
+        elem_lower = str(element or "").casefold()
+        if "indicator" in elem_lower or "disclosure" in elem_lower:
+            return None
+        if not self.model.is_folder(iid):
+            return None
+        self._last_focus_pane = "folders"
+        if column == "#1":
+            self.handle_folder_toggle(iid)
+            return "break"
+        self._programmatic_left_iid = None
+        self.navigate_to(iid, push_history=True)
+        return None
+
+    def on_folder_select(self, iid: str | None = None) -> bool:
+        """Handle keyboard/selection changes in Left folder pane while suppressing echoes."""
+        if self._suppress_folder_select_echo or self.model is None:
+            return False
+        target_iid = iid
+        if target_iid is None and self.folder_tree is not None:
+            try:
+                sel = self.folder_tree.selection()
+                target_iid = str(sel[0]) if sel else ""
+            except (tk.TclError, AttributeError, IndexError):
+                return False
+        if not target_iid or is_sentinel_iid(target_iid):
+            return False
+        if target_iid == self._programmatic_left_iid:
+            self._programmatic_left_iid = None
+            return False
+        self._programmatic_left_iid = None
+        if not self.model.is_folder(target_iid):
+            return False
+        self._last_focus_pane = "folders"
+        return self.navigate_to(target_iid, push_history=True)
+
+    def handle_folder_key(self, keysym: str, iid: str | None = None) -> str | None:
+        """Keyboard router for Left folder pane."""
+        key = str(keysym or "").casefold()
+        if key == "backspace":
+            self.go_back()
+            return "break"
+        target_iid = iid
+        if target_iid is None and self.folder_tree is not None:
+            try:
+                target_iid = str(self.folder_tree.focus() or "")
+            except (tk.TclError, AttributeError):
+                return "break"
+        if key == "space":
+            self._last_focus_pane = "folders"
+            if target_iid:
+                self.handle_folder_toggle(target_iid)
+            return "break"
+        if key in ("return", "kp_enter"):
+            self._last_focus_pane = "folders"
+            if target_iid and self.model is not None and self.model.is_folder(target_iid):
+                self._programmatic_left_iid = None
+                self.navigate_to(target_iid, push_history=True)
+            return "break"
+        return None
 
     def handle_tree_click(
         self,
@@ -464,19 +1321,16 @@ class ExplorerTabWidgets:
         iid: str,
         element: str = "",
     ) -> str | None:
-        """Pure click router: single-click checks files in #0, never bulk-checks folders."""
+        """Right-pane click router: single-click in #0 toggles file check in place."""
         self._suppress_next_double_click = False
         if not iid:
             return None
         elem_lower = str(element or "").casefold()
         if "indicator" in elem_lower or "disclosure" in elem_lower:
             return None
-        if iid.startswith(LOAD_MORE_PREFIX):
-            self.handle_item_activate(iid)
-            self._suppress_next_double_click = True
+        if is_sentinel_iid(iid):
             return "break"
-        if iid.startswith(PLACEHOLDER_PREFIX):
-            return "break"
+        self._last_focus_pane = "items"
         if region == "tree" and self.model is not None:
             node = self.model.get_node(iid)
             if node is not None and node.node_kind == "file":
@@ -490,7 +1344,7 @@ class ExplorerTabWidgets:
         iid: str,
         element: str = "",
     ) -> str | None:
-        """Pure double-click router: prevents file double-toggle and lets folders expand cleanly."""
+        """Right-pane double-click router: prevents double-toggle in #0, toggles in cell."""
         if self._suppress_next_double_click:
             self._suppress_next_double_click = False
             return "break"
@@ -499,21 +1353,17 @@ class ExplorerTabWidgets:
         elem_lower = str(element or "").casefold()
         if "indicator" in elem_lower or "disclosure" in elem_lower:
             return None
-        if iid.startswith(PLACEHOLDER_PREFIX):
-            return "break"
-        if iid.startswith(LOAD_MORE_PREFIX):
-            self.handle_item_activate(iid)
+        if is_sentinel_iid(iid):
             return "break"
         node = self.model.get_node(iid) if self.model is not None else None
         if node is not None and node.node_kind == "file":
-            # Click 1 in region=="tree" already toggled this file; do not undo on double-click.
             if region == "cell":
                 self.handle_item_activate(iid)
             return "break"
         return None
 
     def handle_tree_triple_click(self, *, iid: str) -> str | None:
-        """Prevent accidental triple-clicks on files or sentinels from triple-toggling."""
+        """Prevent accidental triple-clicks on files from triple-toggling."""
         if not iid:
             return None
         if is_sentinel_iid(iid):
@@ -523,140 +1373,103 @@ class ExplorerTabWidgets:
             return "break"
         return None
 
-    def handle_tree_key(self, keysym: str, iid: str | None = None) -> str:
-        """Keyboard router: Space toggles file or folder; Return expands folders & toggles files."""
+    def handle_tree_key(self, keysym: str, iid: str | None = None) -> str | None:
+        """Right-pane keyboard router: Space/Return toggle file; BackSpace goes back."""
+        key = str(keysym or "").casefold()
+        if key == "backspace":
+            self.go_back()
+            return "break"
         target_iid = iid
         if target_iid is None:
             try:
                 target_iid = str(self.tree.focus() or "")
             except (tk.TclError, AttributeError):
                 return "break"
-        key = str(keysym or "").casefold()
         if key == "space":
-            self.handle_item_activate(target_iid)
+            self._last_focus_pane = "items"
+            if target_iid:
+                self.handle_item_activate(target_iid)
             return "break"
         if key in ("return", "kp_enter"):
-            if not target_iid or target_iid.startswith(PLACEHOLDER_PREFIX):
-                return "break"
-            if target_iid.startswith(LOAD_MORE_PREFIX):
-                self.handle_item_activate(target_iid)
+            if not target_iid or is_sentinel_iid(target_iid):
                 return "break"
             node = self.model.get_node(target_iid) if self.model is not None else None
             if node is None:
                 return "break"
             if node.node_kind == "file":
+                self._last_focus_pane = "items"
                 self.handle_item_activate(target_iid)
                 return "break"
-            try:
-                current_open = bool(self.tree.item(target_iid, "open"))
-            except TypeError:
-                current_open = bool(self.tree.item(target_iid).get("open", False))
-            except (tk.TclError, AttributeError, KeyError):
-                current_open = False
-            new_open = not current_open
-            if new_open:
-                self.on_tree_open(target_iid)
-            try:
-                self.tree.item(target_iid, open=new_open)
-            except (tk.TclError, AttributeError, KeyError):
-                pass
+            if self.model is not None and self.model.is_folder(target_iid):
+                self.navigate_to(target_iid, push_history=True)
             return "break"
-        return "break"
+        return None
 
-    def refresh_rendered_labels(self, node_ids: tuple[str, ...] | None = None) -> None:
-        """Refresh checkbox markers and friendly/raw text for materialized rows in O(materialized)."""
-        if self.model is None:
-            return
-        visible_leaves = self._active_visible_leaf_ids()
-        show_raw = self._show_raw_path()
-
-        if node_ids is None or len(node_ids) > len(self._materialized_iids):
-            candidates = [
-                iid for iid in self._materialized_iids if not is_sentinel_iid(iid)
-            ]
-        else:
-            candidates = [
-                iid
-                for iid in node_ids
-                if not is_sentinel_iid(iid) and iid in self._materialized_iids
-            ]
-
-        for iid in candidates:
-            label = self.model.format_node_label(
-                iid,
-                show_raw_path=show_raw,
-                visible_leaf_ids=visible_leaves,
-            )
-            try:
-                self.tree.item(iid, text=label)
-            except (tk.TclError, AttributeError, KeyError):
-                self._materialized_iids.discard(iid)
-                continue
-
+    # ------------------------------------------------------------------
+    # Toolbar & selection bar actions
+    # ------------------------------------------------------------------
     def _iter_materialized_iids(self) -> list[str]:
+        """Return materialized iids across both panes (used by hygiene/smoke tests)."""
         result: list[str] = []
-        try:
-            stack = list(self.tree.get_children(""))
-        except TypeError:
-            stack = list(self.tree.get_children())
-        except (tk.TclError, AttributeError):
-            return result
-        while stack:
-            iid = stack.pop()
-            result.append(iid)
-            try:
-                stack.extend(self.tree.get_children(iid))
-            except (TypeError, tk.TclError, AttributeError):
+        for tv in (self.folder_tree, self.tree):
+            if tv is None:
                 continue
+            try:
+                stack = list(tv.get_children(""))
+            except TypeError:
+                stack = list(tv.get_children())
+            except (tk.TclError, AttributeError):
+                continue
+            while stack:
+                iid = stack.pop()
+                result.append(iid)
+                try:
+                    stack.extend(tv.get_children(iid))
+                except (TypeError, tk.TclError, AttributeError):
+                    continue
         return result
 
     def toggle_raw_path(self) -> None:
-        """Switch node display labels in-place between friendly names and raw CDN paths."""
-        self.refresh_rendered_labels(None)
+        """Switch folder/breadcrumb/item labels between friendly and raw CDN paths."""
+        if self.model is None:
+            return
+        needs_resort = False
+        if self._user_sorted_primary_col and self.sort_key in ("path", "name"):
+            new_key: ItemSortKey = "path" if self._show_raw_path() else "name"
+            if new_key != self.sort_key:
+                self.sort_key = new_key
+                needs_resort = True
+        elif self.sort_key == "folder":
+            needs_resort = True
+
+        self._refresh_folder_rows(None)
+        if needs_resort:
+            self._render_item_page(scroll_top=False)
+        else:
+            self._refresh_item_rows(None)
+            eff_folder, _vis, mode = self.resolve_item_scope()
+            total = self.current_page.total if self.current_page is not None else 0
+            self._update_right_header(eff_folder, mode, total)
+        self._update_address_bar()
 
     def expand_groups(self) -> None:
-        """Expand roots (and catch-all subgroup containers) without expanding leaf files."""
-        if self.model is None:
+        """Expand CDN roots and nested folder groups in the Left pane."""
+        if self.model is None or self.folder_tree is None:
             return
-        visible_nodes = self._active_visible_node_ids()
-        for root_id in self.model.root_ids:
-            if root_id not in self._materialized_iids:
-                continue
-            try:
-                self.tree.item(root_id, open=True)
-            except (tk.TclError, AttributeError):
-                pass
-            for group_id in self.model.get_children(root_id, visible_node_ids=visible_nodes):
-                if group_id not in self._materialized_iids:
+        for fid in list(self._materialized_folder_iids):
+            if self.model.folder_children(fid, visible_node_ids=self._active_visible_node_ids()):
+                try:
+                    self.folder_tree.item(fid, open=True)
+                except (tk.TclError, AttributeError, KeyError):
                     continue
-                group_children = self.model.get_children(
-                    group_id, visible_node_ids=visible_nodes
-                )
-                # Expand only folder-of-subgroups containers (e.g., catch-all "other"),
-                # never recursively expanding thousands of file leaves.
-                has_subgroups = any(
-                    (self.model.get_node(cid) is not None and self.model.get_node(cid).node_kind == "subgroup")
-                    for cid in group_children
-                )
-                if has_subgroups:
-                    self.on_tree_open(group_id)
-                    try:
-                        self.tree.item(group_id, open=True)
-                    except (tk.TclError, AttributeError):
-                        pass
 
     def collapse_all(self) -> None:
-        """Collapse all expanded folders back to the three top-level roots."""
-        if self.model is None:
+        """Collapse nested folders in the Left pane while keeping ``CDN`` open."""
+        if self.model is None or self.folder_tree is None:
             return
-        for iid in list(self._materialized_iids):
-            if is_sentinel_iid(iid):
-                continue
-            node = self.model.get_node(iid)
-            if node is None or node.node_kind == "file":
-                continue
+        for fid in list(self._materialized_folder_iids):
             try:
-                self.tree.item(iid, open=False)
+                self.folder_tree.item(fid, open=(fid == ROOT_ALL_ID))
             except (tk.TclError, AttributeError, KeyError):
                 continue
 
@@ -668,45 +1481,40 @@ class ExplorerTabWidgets:
         self.update_selection_bar()
 
     def update_selection_bar(self) -> None:
+        """Update bottom selection summary in O(1) using incremental model stats."""
         busy = self._is_busy()
         if self.model is None:
-            self.selection_summary_var.set("Selected: 0 files (0 B)")
+            self._set_var(self.selection_summary_var, "Selected: 0 files (0 B)")
             for btn in (
                 self.btn_send_to_download,
                 self.btn_clear_selection,
                 self.btn_toggle_check,
             ):
-                if btn is None:
-                    continue
-                try:
-                    btn.configure(state="disabled")
-                except (tk.TclError, AttributeError):
-                    pass
+                self._set_widget_state(btn, "disabled")
             return
 
-        summary = self.model.get_selection_summary(
+        stats = self.model.get_selection_stats(
             visible_leaf_ids=self._active_visible_leaf_ids()
         )
         notes: list[str] = []
-        if summary.hidden_selected_count > 0:
-            notes.append(f"{summary.hidden_selected_count:,} outside current filter")
-        if summary.cdb_targets:
-            notes.append(f"{len(summary.cdb_targets):,} CDB/sig isolated")
+        if stats.hidden_selected_count > 0:
+            notes.append(f"{stats.hidden_selected_count:,} outside current filter")
+        if stats.cdb_selected_count > 0:
+            notes.append(f"{stats.cdb_selected_count:,} CDB/sig isolated")
         suffix = f" · {'; '.join(notes)}" if notes else ""
-        self.selection_summary_var.set(
-            f"Selected: {summary.file_count:,} file(s) ({format_bytes(summary.total_bytes)}){suffix}"
+        self._set_var(
+            self.selection_summary_var,
+            f"Selected: {stats.selected_count:,} file(s) "
+            f"({format_bytes(stats.selected_bytes)}){suffix}",
         )
-        btn_state = "disabled" if busy or summary.file_count <= 0 else "normal"
+        btn_state = "disabled" if busy or stats.selected_count <= 0 else "normal"
         toggle_state = "disabled" if busy else "normal"
-        try:
-            self.btn_send_to_download.configure(state=btn_state)
-            self.btn_clear_selection.configure(state=btn_state)
-            if self.btn_toggle_check is not None:
-                self.btn_toggle_check.configure(state=toggle_state)
-        except (tk.TclError, AttributeError):
-            pass
+        self._set_widget_state(self.btn_send_to_download, btn_state)
+        self._set_widget_state(self.btn_clear_selection, btn_state)
+        self._set_widget_state(self.btn_toggle_check, toggle_state)
 
     def send_selection(self) -> ExplorerHandoffPlan:
+        """Build sorted target tuples ONLY when sending selection to Download."""
         if self._is_busy() or self.model is None:
             return ExplorerHandoffPlan(action="empty")
         targets = self.model.get_selected_targets()
@@ -715,9 +1523,69 @@ class ExplorerTabWidgets:
             self.on_send_selection(plan)
         return plan
 
+    # ------------------------------------------------------------------
+    # Sash placement, dynamic wraplength, and lifecycle cleanup
+    # ------------------------------------------------------------------
+    def place_initial_sash(self, width_override: int | None = None) -> int | None:
+        """Place the 2-pane sash once the PanedWindow has a real width (>= 200px)."""
+        self._sash_after_id = None
+        if self._sash_placed or self.paned is None:
+            return None
+        try:
+            exists_fn = getattr(self.paned, "winfo_exists", None)
+            if callable(exists_fn) and not exists_fn():
+                return None
+            width = (
+                int(width_override)
+                if width_override is not None
+                else int(self.paned.winfo_width())
+            )
+        except (tk.TclError, AttributeError, ValueError):
+            return None
+        if width < 200:
+            return None
+        sash_x = compute_initial_sash(
+            width,
+            self.left_min_px,
+            self.right_min_px,
+            self.sash_width_px,
+        )
+        try:
+            self.paned.sash_place(0, sash_x, 1)
+            self._sash_placed = True
+            return sash_x
+        except (tk.TclError, AttributeError):
+            return None
+
+    def _schedule_sash_placement(self) -> None:
+        if self._sash_placed or self.paned is None or self._sash_after_id is not None:
+            return
+        after_idle_fn = getattr(self.container, "after_idle", None)
+        if callable(after_idle_fn):
+            try:
+                self._sash_after_id = after_idle_fn(self.place_initial_sash)
+                return
+            except (tk.TclError, AttributeError):
+                pass
+        self.place_initial_sash()
+
+    def handle_container_configure(self, width: int) -> None:
+        wrap = compute_banner_wraplength(width)
+        if wrap != self._last_wraplength:
+            self._last_wraplength = wrap
+            try:
+                self.alias_banner_label.configure(wraplength=wrap)
+            except (tk.TclError, AttributeError):
+                pass
+        if not self._sash_placed:
+            self._schedule_sash_placement()
+
     def dispose(self) -> None:
-        """Cancel any pending debounced search timer cleanly on widget destroy."""
+        """Cancel pending timers and release per-instance Tk PhotoImage references."""
         self._cancel_pending_search()
+        self._cancel_pending_sash()
+        self._icon_images.clear()
+        self.back_stack.clear()
 
 
 def build_explorer_tab(
@@ -732,10 +1600,28 @@ def build_explorer_tab(
     border_color: str = DEFAULT_EXPLORER_BORDER_COLOR,
     surface_color: str = DEFAULT_EXPLORER_SURFACE_COLOR,
 ) -> ExplorerTabWidgets:
-    """Build the decoupled Explorer tab using grid geometry only."""
+    """Build the decoupled 2-pane Explorer tab using pure grid + PanedWindow.add()."""
     container = ttk.Frame(parent, padding=10)
     container.columnconfigure(0, weight=1)
-    container.rowconfigure(2, weight=1)
+    container.rowconfigure(3, weight=1)
+
+    # Startup-DPI metrics & dedicated Explorer.Treeview style (no icon clipping).
+    try:
+        tk_scaling = float(container.tk.call("tk", "scaling"))
+    except (tk.TclError, AttributeError, ValueError):
+        tk_scaling = STANDARD_TK_SCALING
+    icon_px = compute_icon_px(tk_scaling)
+    style = ttk.Style(container)
+    linespace = resolve_treeview_font_linespace(container, style)
+    rowheight_px = compute_explorer_rowheight(linespace, icon_px)
+    try:
+        style.configure("Explorer.Treeview", rowheight=rowheight_px)
+    except tk.TclError:
+        pass
+    left_min_px = _scale_px(DEFAULT_LEFT_PANE_MIN_PX, tk_scaling)
+    right_min_px = _scale_px(DEFAULT_RIGHT_PANE_MIN_PX, tk_scaling)
+    sash_width_px = _scale_px(DEFAULT_SASH_WIDTH_PX, tk_scaling)
+    icon_images = build_icon_images(container, icon_px)
 
     # Row 0: Toolbar (two compact grid rows inside Card.TFrame)
     toolbar = ttk.Frame(container, style="Card.TFrame", padding=8)
@@ -792,38 +1678,129 @@ def build_explorer_tab(
     btn_clear_selection = ttk.Button(toolbar, text="Clear Selection", state="disabled")
     btn_clear_selection.grid(row=1, column=7, sticky="e")
 
-    # Row 1: Dedicated alias resolution banner strictly OUTSIDE Treeview (G-06)
+    # Row 1: Dedicated alias resolution banner strictly OUTSIDE both Treeviews (G-06)
     alias_banner_var = tk.StringVar(value="")
     alias_banner_label = ttk.Label(
         container,
         textvariable=alias_banner_var,
         style="Muted.TLabel",
-        wraplength=920,
+        wraplength=600,
         justify="left",
     )
     alias_banner_label.grid(row=1, column=0, sticky="ew", padx=4, pady=(0, 6))
     alias_banner_label.grid_remove()
 
-    # Row 2: Virtual CDN Folder Treeview inside a 1px contrast border wrapper
-    tree_frame = build_bordered_tree_frame(
+    # Row 2: Top Read-Only Clickable Breadcrumb Address Bar (fixed 4-slot pool)
+    address_bar = ttk.Frame(container, style="Card.TFrame", padding=(6, 4))
+    address_bar.grid(row=2, column=0, sticky="ew", pady=(0, 6))
+    address_bar.columnconfigure(11, weight=1)
+
+    btn_back = ttk.Button(address_bar, text="< Back", width=7, state="disabled")
+    btn_back.grid(row=0, column=0, padx=(0, 4), sticky="w")
+
+    btn_up = ttk.Button(address_bar, text="^ Up", width=6, state="disabled")
+    btn_up.grid(row=0, column=1, padx=(0, 8), sticky="w")
+
+    breadcrumb_var = tk.StringVar(value="")
+    breadcrumb_buttons_list: list[ttk.Button] = []
+    breadcrumb_seps_list: list[ttk.Label] = []
+    for slot_idx in range(BREADCRUMB_SLOT_COUNT):
+        btn_col = 2 + slot_idx * 2
+        sep_col = btn_col + 1
+        seg_btn = ttk.Button(address_bar, text="", style="Toolbutton")
+        seg_btn.grid(row=0, column=btn_col, padx=(0, 2), sticky="w")
+        seg_btn.grid_remove()
+        breadcrumb_buttons_list.append(seg_btn)
+
+        sep_lbl = ttk.Label(address_bar, text=">", style="Muted.TLabel")
+        sep_lbl.grid(row=0, column=sep_col, padx=(2, 2), sticky="w")
+        sep_lbl.grid_remove()
+        breadcrumb_seps_list.append(sep_lbl)
+
+    breadcrumb_search_label = ttk.Label(
+        address_bar,
+        text="Search Results",
+        style="Section.TLabel",
+    )
+    breadcrumb_search_label.grid(row=0, column=10, padx=(2, 4), sticky="w")
+    breadcrumb_search_label.grid_remove()
+
+    # Row 3: 2-Pane Horizontal Split (classic tk.PanedWindow supports per-pane minsize)
+    paned = tk.PanedWindow(
         container,
+        orient="horizontal",
+        sashwidth=sash_width_px,
+        bg=surface_color,
+        bd=0,
+        relief="flat",
+        showhandle=False,
+    )
+    paned.grid(row=3, column=0, sticky="nsew")
+
+    # Left Pane: Virtual CDN Folder Tree (folders only, zero sentinels)
+    folder_tree_frame = build_bordered_tree_frame(
+        paned,
         border_color=border_color,
         surface_color=surface_color,
     )
-    tree_frame.grid(row=2, column=0, sticky="nsew")
+    folder_tree = ttk.Treeview(
+        folder_tree_frame,
+        columns=("check", "count"),
+        show="tree headings",
+        selectmode="browse",
+        style="Explorer.Treeview",
+    )
+    folder_tree.heading("#0", text="Folder", anchor="w")
+    folder_tree.heading("check", text="Sel", anchor="center")
+    folder_tree.heading("count", text="Items", anchor="e")
+    folder_tree.column("#0", width=_scale_px(170, tk_scaling), minwidth=_scale_px(110, tk_scaling), anchor="w", stretch=True)
+    folder_tree.column("check", width=_scale_px(36, tk_scaling), minwidth=_scale_px(32, tk_scaling), anchor="center", stretch=False)
+    folder_tree.column("count", width=_scale_px(72, tk_scaling), minwidth=_scale_px(56, tk_scaling), anchor="e", stretch=False)
+
+    f_vscroll = ttk.Scrollbar(folder_tree_frame, orient="vertical", command=folder_tree.yview)
+    f_hscroll = ttk.Scrollbar(folder_tree_frame, orient="horizontal", command=folder_tree.xview)
+    folder_tree.configure(yscrollcommand=f_vscroll.set, xscrollcommand=f_hscroll.set)
+    folder_tree.grid(row=0, column=0, sticky="nsew")
+    f_vscroll.grid(row=0, column=1, sticky="ns")
+    f_hscroll.grid(row=1, column=0, sticky="ew")
+
+    # Right Pane: Header + Bounded Item Treeview (<= 250 rows) + Compact Pager Strip
+    right_pane = ttk.Frame(paned)
+    right_pane.columnconfigure(0, weight=1)
+    right_pane.rowconfigure(1, weight=1)
+
+    right_header_var = tk.StringVar(value="")
+    right_header_label = ttk.Label(
+        right_pane,
+        textvariable=right_header_var,
+        style="Muted.TLabel",
+    )
+    right_header_label.grid(row=0, column=0, sticky="ew", padx=2, pady=(0, 4))
+
+    tree_frame = build_bordered_tree_frame(
+        right_pane,
+        border_color=border_color,
+        surface_color=surface_color,
+    )
+    tree_frame.grid(row=1, column=0, sticky="nsew")
 
     tree = ttk.Treeview(
         tree_frame,
-        columns=("count_size", "manifest_type"),
+        columns=("size", "type", "manifest", "folder"),
         show="tree headings",
         selectmode="browse",
+        style="Explorer.Treeview",
     )
-    tree.heading("#0", text="CDN Folder / Asset")
-    tree.heading("count_size", text="Items / Size")
-    tree.heading("manifest_type", text="Manifest / Type")
-    tree.column("#0", width=520, minwidth=240, anchor="w")
-    tree.column("count_size", width=180, minwidth=110, anchor="e", stretch=False)
-    tree.column("manifest_type", width=220, minwidth=140, anchor="w", stretch=False)
+    tree.heading("#0", text="Name / Path", anchor="w")
+    tree.heading("size", text="Size", anchor="e")
+    tree.heading("type", text="Type", anchor="w")
+    tree.heading("manifest", text="Manifest", anchor="w")
+    tree.heading("folder", text="Folder / Group", anchor="w")
+    tree.column("#0", width=_scale_px(300, tk_scaling), minwidth=_scale_px(180, tk_scaling), anchor="w", stretch=True)
+    tree.column("size", width=_scale_px(88, tk_scaling), minwidth=_scale_px(70, tk_scaling), anchor="e", stretch=False)
+    tree.column("type", width=_scale_px(84, tk_scaling), minwidth=_scale_px(68, tk_scaling), anchor="w", stretch=False)
+    tree.column("manifest", width=_scale_px(180, tk_scaling), minwidth=_scale_px(110, tk_scaling), anchor="w", stretch=False)
+    tree.column("folder", width=_scale_px(200, tk_scaling), minwidth=_scale_px(120, tk_scaling), anchor="w", stretch=False)
 
     v_scroll = ttk.Scrollbar(tree_frame, orient="vertical", command=tree.yview)
     h_scroll = ttk.Scrollbar(tree_frame, orient="horizontal", command=tree.xview)
@@ -832,9 +1809,39 @@ def build_explorer_tab(
     v_scroll.grid(row=0, column=1, sticky="ns")
     h_scroll.grid(row=1, column=0, sticky="ew")
 
-    # Row 3: Bottom selection summary bar
+    # Compact Right-pane fixed-window pagination bar (hidden when total <= page_size)
+    pager_frame = ttk.Frame(right_pane, padding=(2, 4, 2, 0))
+    pager_frame.grid(row=2, column=0, sticky="ew")
+    pager_frame.columnconfigure(2, weight=1)
+
+    btn_first_page = ttk.Button(pager_frame, text="|< First", width=8, state="disabled")
+    btn_first_page.grid(row=0, column=0, padx=(0, 4), sticky="w")
+
+    btn_prev_page = ttk.Button(pager_frame, text="< Prev", width=8, state="disabled")
+    btn_prev_page.grid(row=0, column=1, padx=(0, 8), sticky="w")
+
+    page_status_var = tk.StringVar(value="Page 1 / 1 (0 of 0)")
+    page_status_label = ttk.Label(
+        pager_frame,
+        textvariable=page_status_var,
+        style="Muted.TLabel",
+        anchor="center",
+    )
+    page_status_label.grid(row=0, column=2, sticky="ew")
+
+    btn_next_page = ttk.Button(pager_frame, text="Next >", width=8, state="disabled")
+    btn_next_page.grid(row=0, column=3, padx=(8, 4), sticky="e")
+
+    btn_last_page = ttk.Button(pager_frame, text="Last >|", width=8, state="disabled")
+    btn_last_page.grid(row=0, column=4, sticky="e")
+    pager_frame.grid_remove()
+
+    paned.add(folder_tree_frame, minsize=left_min_px, stretch="never")
+    paned.add(right_pane, minsize=right_min_px, stretch="always")
+
+    # Row 4: Bottom selection summary bar
     bottom = ttk.Frame(container, style="Card.TFrame", padding=8)
-    bottom.grid(row=3, column=0, sticky="ew", pady=(6, 0))
+    bottom.grid(row=4, column=0, sticky="ew", pady=(6, 0))
     bottom.columnconfigure(0, weight=1)
 
     selection_summary_var = tk.StringVar(value="Selected: 0 files (0 B)")
@@ -887,6 +1894,30 @@ def build_explorer_tab(
         is_busy=is_busy,
         btn_toggle_check=btn_toggle_check,
         tree_frame=tree_frame,
+        folder_tree=folder_tree,
+        folder_tree_frame=folder_tree_frame,
+        paned=paned,
+        btn_back=btn_back,
+        btn_up=btn_up,
+        breadcrumb_var=breadcrumb_var,
+        breadcrumb_buttons=tuple(breadcrumb_buttons_list),
+        breadcrumb_separators=tuple(breadcrumb_seps_list),
+        breadcrumb_search_label=breadcrumb_search_label,
+        right_header_var=right_header_var,
+        right_header_label=right_header_label,
+        pager_frame=pager_frame,
+        btn_first_page=btn_first_page,
+        btn_prev_page=btn_prev_page,
+        btn_next_page=btn_next_page,
+        btn_last_page=btn_last_page,
+        page_status_var=page_status_var,
+        page_status_label=page_status_label,
+        left_min_px=left_min_px,
+        right_min_px=right_min_px,
+        sash_width_px=sash_width_px,
+        icon_px=icon_px,
+        rowheight_px=rowheight_px,
+        _icon_images=icon_images,
     )
 
     # Wire widget callbacks
@@ -895,10 +1926,49 @@ def build_explorer_tab(
     btn_collapse_all.configure(command=widgets.collapse_all)
     btn_clear_search.configure(command=widgets.clear_search)
     btn_clear_selection.configure(command=widgets.clear_selection)
-    btn_toggle_check.configure(command=widgets.handle_item_activate)
+    btn_toggle_check.configure(command=widgets.toggle_focused_check)
     btn_send_to_download.configure(command=widgets.send_selection)
+    btn_back.configure(command=widgets.go_back)
+    btn_up.configure(command=widgets.go_up)
+    btn_first_page.configure(command=widgets.go_first_page)
+    btn_prev_page.configure(command=widgets.go_prev_page)
+    btn_next_page.configure(command=widgets.go_next_page)
+    btn_last_page.configure(command=widgets.go_last_page)
+    for slot_idx, seg_btn in enumerate(breadcrumb_buttons_list):
+        seg_btn.configure(command=lambda idx=slot_idx: widgets._on_breadcrumb_slot_click(idx))
+
+    for col_id in ("#0", "size", "type", "manifest", "folder"):
+        tree.heading(col_id, command=lambda c=col_id: widgets.sort_by_column(c))
+
     search_var.trace_add("write", lambda *_args: widgets.schedule_filter())
 
+    # Left folder pane bindings
+    def _on_folder_click(event: Any) -> str | None:
+        try:
+            region = str(folder_tree.identify_region(event.x, event.y) or "")
+            column = str(folder_tree.identify_column(event.x) or "")
+            iid = str(folder_tree.identify_row(event.y) or "")
+            element = str(folder_tree.identify_element(event.x, event.y) or "")
+        except (tk.TclError, AttributeError):
+            return None
+        return widgets.handle_folder_click(
+            region=region, column=column, iid=iid, element=element
+        )
+
+    def _on_folder_key(event: Any) -> str | None:
+        keysym = str(getattr(event, "keysym", "") or "")
+        return widgets.handle_folder_key(keysym)
+
+    folder_tree.bind("<FocusIn>", lambda _e: setattr(widgets, "_last_focus_pane", "folders"), add="+")
+    folder_tree.bind("<Button-1>", _on_folder_click, add="+")
+    folder_tree.bind("<<TreeviewSelect>>", lambda _e: widgets.on_folder_select(), add="+")
+    folder_tree.bind("<space>", _on_folder_key, add="+")
+    folder_tree.bind("<Return>", _on_folder_key, add="+")
+    folder_tree.bind("<BackSpace>", _on_folder_key, add="+")
+    folder_tree.bind("<Alt-Left>", lambda _e: (widgets.go_back(), "break")[1], add="+")
+    folder_tree.bind("<Alt-Up>", lambda _e: (widgets.go_up(), "break")[1], add="+")
+
+    # Right item list bindings
     def _on_tree_click(event: Any) -> str | None:
         try:
             region = str(tree.identify_region(event.x, event.y) or "")
@@ -924,78 +1994,155 @@ def build_explorer_tab(
             return None
         return widgets.handle_tree_triple_click(iid=iid)
 
-    def _on_tree_key(event: Any) -> str:
+    def _on_tree_key(event: Any) -> str | None:
         keysym = str(getattr(event, "keysym", "") or "")
         return widgets.handle_tree_key(keysym)
 
-    def _on_container_destroy(event: Any) -> None:
-        if getattr(event, "widget", None) is container:
-            widgets.dispose()
-
-    tree.bind("<<TreeviewOpen>>", lambda _e: widgets.on_tree_open(), add="+")
+    tree.bind("<FocusIn>", lambda _e: setattr(widgets, "_last_focus_pane", "items"), add="+")
     tree.bind("<Button-1>", _on_tree_click, add="+")
     tree.bind("<Double-Button-1>", _on_tree_double_click, add="+")
     tree.bind("<Triple-Button-1>", _on_tree_triple_click, add="+")
     tree.bind("<space>", _on_tree_key, add="+")
     tree.bind("<Return>", _on_tree_key, add="+")
+    tree.bind("<BackSpace>", _on_tree_key, add="+")
+    tree.bind("<Alt-Left>", lambda _e: (widgets.go_back(), "break")[1], add="+")
+    tree.bind("<Alt-Up>", lambda _e: (widgets.go_up(), "break")[1], add="+")
+
+    # Dynamic wraplength, post-map sash placement, and clean destroy
+    def _on_container_configure(event: Any) -> None:
+        if getattr(event, "widget", None) is container:
+            width = int(getattr(event, "width", 0) or 0)
+            if width > 0:
+                widgets.handle_container_configure(width)
+
+    def _on_paned_map_or_configure(_event: Any) -> None:
+        if not widgets._sash_placed:
+            widgets._schedule_sash_placement()
+
+    def _on_container_destroy(event: Any) -> None:
+        if getattr(event, "widget", None) is container:
+            widgets.dispose()
+
+    container.bind("<Configure>", _on_container_configure, add="+")
     container.bind("<Destroy>", _on_container_destroy, add="+")
+    paned.bind("<Map>", _on_paned_map_or_configure, add="+")
+    paned.bind("<Configure>", _on_paned_map_or_configure, add="+")
 
     if callable(bind_tooltip):
         bind_tooltip(
             btn_load_manifests,
             lambda _e: (
-                "Load the active TruthVersion CDN manifest indexes into the virtual folder tree. "
+                "Load the active TruthVersion CDN manifest indexes into the 2-pane Explorer. "
                 "Only small manifest index files are fetched; no game assets are downloaded."
             ),
         )
         bind_tooltip(
             btn_refresh_manifests,
-            lambda _e: "Force-refresh CDN manifest indexes from the server and rebuild the Explorer tree.",
+            lambda _e: "Force-refresh CDN manifest indexes from the server and rebuild the Explorer model.",
         )
         bind_tooltip(
             search_entry,
             lambda _e: (
-                "Filter CDN folders and files by filename, raw path, numeric ID, glossary term "
-                "(e.g. guildhouse, hatsune, subtitle), or character alias (e.g. karyl, s.kyouka)."
+                "Search globally across all CDN roots by filename, raw path, numeric ID, glossary term "
+                "(e.g. guildhouse, hatsune, subtitle), or character alias (e.g. karyl, s.kyouka). "
+                "Click any folder on the left to narrow matches."
             ),
         )
         bind_tooltip(
             btn_clear_search,
-            lambda _e: "Clear the Filter / Alias search box and restore the full loaded CDN folder tree.",
-        )
-        bind_tooltip(
-            tree,
-            lambda _e: (
-                "Click a folder arrow or double-click a folder to expand or collapse it (without bulk-selecting). "
-                "Single-click a file row to toggle its checkbox, or press Space (or Toggle Check) to bulk-check "
-                "or uncheck the focused folder or file. Checked [x] items—not just the focused/highlighted row—are "
-                "sent to Download."
-            ),
+            lambda _e: "Clear the Filter / Alias search box and restore unfiltered folder browsing.",
         )
         bind_tooltip(
             raw_path_check,
             lambda _e: (
-                "Toggle between friendly grouped folder labels and exact raw CDN paths (a/, v/, b/, s/, m/) "
-                "without changing underlying target identities."
+                "Toggle between friendly grouped labels and exact raw CDN paths (a/, v/, b/, s/, m/) "
+                "across folders, breadcrumbs, and items without changing underlying target identities."
             ),
         )
         bind_tooltip(
             btn_expand_groups,
-            lambda _e: "Expand the three CDN roots and catch-all prefix subgroups without expanding all file leaves.",
+            lambda _e: "Expand all CDN roots and prefix subgroups in the left folder pane.",
         )
         bind_tooltip(
             btn_collapse_all,
-            lambda _e: "Collapse all virtual CDN folders back to the top-level roots.",
+            lambda _e: "Collapse nested folders in the left pane back to the top-level CDN roots.",
         )
         bind_tooltip(
             btn_clear_selection,
-            lambda _e: "Clear every checked file in the Explorer tree.",
+            lambda _e: "Clear every checked file across the entire CDN Explorer.",
+        )
+        bind_tooltip(
+            btn_back,
+            lambda _e: "Return to the previously viewed CDN folder (Alt+Left or Backspace).",
+        )
+        bind_tooltip(
+            btn_up,
+            lambda _e: "Move up one level to the parent CDN folder (Alt+Up).",
+        )
+        for slot_idx, seg_btn in enumerate(breadcrumb_buttons_list):
+            bind_tooltip(
+                seg_btn,
+                lambda _e, idx=slot_idx: widgets._breadcrumb_slot_tooltip(idx),
+            )
+
+        def _folder_tree_tooltip(event: Any) -> str:
+            if event is not None:
+                try:
+                    region = str(folder_tree.identify_region(event.x, event.y) or "")
+                    if region == "heading":
+                        col = str(folder_tree.identify_column(event.x) or "")
+                        return _LEFT_HEADING_TOOLTIPS.get(
+                            col, "Virtual CDN folder hierarchy."
+                        )
+                except (tk.TclError, AttributeError):
+                    pass
+            return (
+                "Click a folder name or icon to browse its files in the right pane without bulk-selecting. "
+                "Click the Sel ([ ] / [-] / [x]) column or press Space (or Toggle Check) to check or uncheck "
+                "all matching files in a folder. Click a disclosure arrow to expand or collapse subfolders."
+            )
+
+        def _right_tree_tooltip(event: Any) -> str:
+            if event is not None:
+                try:
+                    region = str(tree.identify_region(event.x, event.y) or "")
+                    if region == "heading":
+                        col = str(tree.identify_column(event.x) or "")
+                        return _RIGHT_HEADING_TOOLTIPS.get(
+                            col, "Click a column heading to sort items."
+                        )
+                except (tk.TclError, AttributeError):
+                    pass
+            return (
+                "Files inside the active CDN folder (bounded to <=250 rows per page). "
+                "Single-click column #0 or double-click a row to toggle its checkbox, or press Space. "
+                "Click column headings to sort. Checked [x] items—not just the focused/highlighted row—are "
+                "sent to Download."
+            )
+
+        bind_tooltip(folder_tree, _folder_tree_tooltip)
+        bind_tooltip(tree, _right_tree_tooltip)
+        bind_tooltip(
+            btn_first_page,
+            lambda _e: "Jump to the first page of items in the current folder or search results.",
+        )
+        bind_tooltip(
+            btn_prev_page,
+            lambda _e: "Show the previous page of items (up to 250 items per page).",
+        )
+        bind_tooltip(
+            btn_next_page,
+            lambda _e: "Show the next page of items (up to 250 items per page).",
+        )
+        bind_tooltip(
+            btn_last_page,
+            lambda _e: "Jump to the last page of items in the current folder or search results.",
         )
         bind_tooltip(
             btn_toggle_check,
             lambda _e: (
-                "Check or uncheck the currently focused file or entire folder (same as pressing Space). "
-                "Double-clicking a folder expands or collapses it without bulk-selecting files."
+                "Check or uncheck the currently focused file (right pane) or entire folder (left pane), "
+                "same as pressing Space. Clicking a folder name navigates without bulk-selecting files."
             ),
         )
         bind_tooltip(
@@ -1010,15 +2157,24 @@ def build_explorer_tab(
 
 
 __all__ = [
+    "BACK_STACK_LIMIT",
+    "BREADCRUMB_SLOT_COUNT",
     "DEFAULT_CHILDREN_PAGE_SIZE",
     "DEFAULT_EXPLORER_BORDER_COLOR",
     "DEFAULT_EXPLORER_SURFACE_COLOR",
+    "DEFAULT_LEFT_PANE_MIN_PX",
+    "DEFAULT_RIGHT_PANE_MIN_PX",
+    "DEFAULT_SASH_WIDTH_PX",
     "ExplorerTabWidgets",
     "LOAD_MORE_PREFIX",
+    "MAX_ITEM_PAGE_SIZE",
     "PLACEHOLDER_PREFIX",
     "SEARCH_DEBOUNCE_MS",
+    "ScopeMode",
     "build_bordered_tree_frame",
     "build_explorer_tab",
+    "compute_banner_wraplength",
+    "compute_initial_sash",
     "is_sentinel_iid",
     "parse_load_more_iid",
 ]

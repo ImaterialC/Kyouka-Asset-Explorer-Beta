@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+import random
 import re
 import tempfile
 import threading
@@ -732,6 +733,604 @@ class CdnExplorerTreeTests(unittest.TestCase):
         )
         self.assertEqual(restored, 1)
         self.assertEqual(tree.get_checked_leaf_ids(), frozenset({vo_leaf}))
+
+    # ------------------------------------------------------------------
+    # Wave 5C (1.0.112) Model Upgrades (T-1..T-11, T-24..T-28)
+    # ------------------------------------------------------------------
+    def test_virtual_root_all_projection_and_folder_children_only_folders(self) -> None:
+        tree = cet.CdnExplorerTree.from_targets(_sample_targets(), truth_version=10071800)
+        self.assertEqual(tree.root_ids, ("root:asset_bundles", "root:sound", "root:movie"))
+        self.assertEqual(tree.top_folder_id, cet.ROOT_ALL_ID)
+        self.assertEqual(tree.folder_children(cet.ROOT_ALL_ID), tree.root_ids)
+
+        all_folders = tree.iter_folder_ids()
+        self.assertEqual(all_folders[0], cet.ROOT_ALL_ID)
+        self.assertEqual(tree.folder_count, len(all_folders))
+        for fid in all_folders:
+            self.assertTrue(tree.is_folder(fid))
+            self.assertNotIn("__placeholder__", fid)
+            self.assertNotIn("__more__", fid)
+            for child in tree.folder_children(fid):
+                self.assertTrue(tree.is_folder(child))
+                self.assertNotEqual(tree.get_node(child).node_kind, "file")
+
+        # Folder count stays invariant when file count scales 100x with identical prefixes.
+        def _build_scaled(count: int) -> cet.CdnExplorerTree:
+            items = [
+                cet.ExplorerTarget.create(
+                    root_key="asset_bundles",
+                    manifest_name="storydata_assetmanifest",
+                    raw_path=f"a/{('storydata', 'bg', 'unit')[idx % 3]}_{idx:06d}.unity3d",
+                    size=100,
+                    content_md5="a" * 32,
+                    pool_token=f"t{idx}",
+                )
+                for idx in range(count)
+            ]
+            return cet.CdnExplorerTree.from_targets(items, truth_version=10071800)
+
+        t_small = _build_scaled(600)
+        t_large = _build_scaled(60_000)
+        self.assertEqual(t_small.folder_count, t_large.folder_count)
+
+    def test_folder_parent_path_and_nearest_existing_ancestor(self) -> None:
+        tree = cet.CdnExplorerTree.from_targets(_sample_targets(), truth_version=10071800)
+        self.assertIsNone(tree.folder_parent(cet.ROOT_ALL_ID))
+        for rid in tree.root_ids:
+            self.assertEqual(tree.folder_parent(rid), cet.ROOT_ALL_ID)
+
+        sub_id = "sub:asset_bundles:other:comic"
+        self.assertEqual(
+            tree.folder_path(sub_id),
+            (cet.ROOT_ALL_ID, "root:asset_bundles", "grp:asset_bundles:other", sub_id),
+        )
+        self.assertEqual(
+            tree.qualified_folder_label(sub_id, show_raw_path=False),
+            "AssetBundles / Other / Four-Panel Comics (comic)",
+        )
+        self.assertEqual(tree.qualified_folder_label(sub_id, show_raw_path=True), "a/comic*")
+        self.assertEqual(
+            tree.qualified_folder_label("grp:sound:voice", show_raw_path=False),
+            "Sound / Character Voices (v/)",
+        )
+        self.assertEqual(tree.qualified_folder_label("grp:sound:voice", show_raw_path=True), "v/")
+
+        # nearest_existing_folder falls back sub -> grp -> root -> root:all cleanly.
+        self.assertEqual(
+            tree.nearest_existing_folder(
+                (cet.ROOT_ALL_ID, "root:asset_bundles", "grp:asset_bundles:other", "sub:asset_bundles:other:gone")
+            ),
+            "grp:asset_bundles:other",
+        )
+        self.assertEqual(
+            tree.nearest_existing_folder((cet.ROOT_ALL_ID, "root:missing", "grp:missing:x")),
+            cet.ROOT_ALL_ID,
+        )
+        self.assertEqual(tree.nearest_existing_folder(()), cet.ROOT_ALL_ID)
+
+    def test_get_item_page_bounds_offsets_clamp_and_determinism(self) -> None:
+        targets = [
+            cet.ExplorerTarget.create(
+                root_key="asset_bundles",
+                manifest_name="storydata_assetmanifest",
+                raw_path=f"a/storydata_{idx:05d}.unity3d",
+                size=100 + idx,
+                content_md5="a" * 32,
+                pool_token=f"tok_{idx}",
+            )
+            for idx in range(620)
+        ]
+        tree = cet.CdnExplorerTree.from_targets(targets, truth_version=10071800)
+        grp = "grp:asset_bundles:storydata"
+
+        p0 = tree.get_item_page(grp, offset=0, limit=250)
+        p1 = tree.get_item_page(grp, offset=250, limit=250)
+        p2 = tree.get_item_page(grp, offset=500, limit=250)
+        self.assertEqual((len(p0.rows), len(p1.rows), len(p2.rows)), (250, 250, 120))
+        self.assertEqual((p0.page_count, p0.start_display, p0.end_display), (3, 1, 250))
+        self.assertEqual((p2.page_index, p2.start_display, p2.end_display), (2, 501, 620))
+
+        # Oversized offset clamps to last page; oversized limit clamps to 250.
+        p_clamped = tree.get_item_page(grp, offset=9999, limit=10_000)
+        self.assertEqual(p_clamped.limit, cet.MAX_ITEM_PAGE_SIZE)
+        self.assertEqual(p_clamped.offset, 500)
+        self.assertEqual(p_clamped.rows, p2.rows)
+
+        # Empty folder returns total=0, page_count=1.
+        empty_page = tree.get_item_page("root:movie", offset=0, limit=250)
+        self.assertEqual(empty_page.total, 0)
+        self.assertEqual(empty_page.page_count, 1)
+        self.assertEqual(empty_page.start_display, 0)
+        self.assertEqual(empty_page.end_display, 0)
+
+        # Deterministic repeat call.
+        self.assertEqual(tree.get_item_page(grp, offset=250, limit=250), p1)
+
+    def test_get_item_page_sorting_cache_identity_and_invalidation(self) -> None:
+        tree = cet.CdnExplorerTree.from_targets(_sample_targets(), truth_version=10071800)
+
+        for key in ("path", "name", "size", "type", "manifest", "folder"):
+            asc = tree.get_item_page(cet.ROOT_ALL_ID, sort_key=key, sort_desc=False)  # type: ignore[arg-type]
+            desc = tree.get_item_page(cet.ROOT_ALL_ID, sort_key=key, sort_desc=True)  # type: ignore[arg-type]
+            self.assertEqual(asc.total, tree.total_file_count)
+            self.assertEqual(desc.total, tree.total_file_count)
+            if key == "size":
+                sizes_asc = [r.target.size for r in asc.rows]
+                sizes_desc = [r.target.size for r in desc.rows]
+                self.assertEqual(sizes_asc, sorted(sizes_asc))
+                self.assertEqual(sizes_desc, sorted(sizes_desc, reverse=True))
+            elif key == "type":
+                types_asc = [cet.icon_key_for_target(r.target) for r in asc.rows]
+                self.assertEqual(types_asc, sorted(types_asc))
+
+        # Cache hit returns exact same tuple object; LRU size stays <= 4.
+        ord1 = tree._ordered_folder_leaf_ids(cet.ROOT_ALL_ID, sort_key="size", sort_desc=False)
+        ord2 = tree._ordered_folder_leaf_ids(cet.ROOT_ALL_ID, sort_key="size", sort_desc=False)
+        self.assertIs(ord1, ord2)
+        self.assertLessEqual(len(tree._page_order_cache), cet.ITEM_PAGE_CACHE_MAX_SIZE)
+
+        # Distinct filter_tree results create distinct scoped entries.
+        flt1 = tree.filter_tree("103601")
+        flt2 = tree.filter_tree("hatsune")
+        sc1 = tree._ordered_folder_leaf_ids(
+            cet.ROOT_ALL_ID, visible_leaf_ids=flt1.visible_leaf_ids, sort_key="path"
+        )
+        sc2 = tree._ordered_folder_leaf_ids(
+            cet.ROOT_ALL_ID, visible_leaf_ids=flt2.visible_leaf_ids, sort_key="path"
+        )
+        self.assertNotEqual(sc1, sc2)
+        self.assertLessEqual(len(tree._page_order_cache), cet.ITEM_PAGE_CACHE_MAX_SIZE)
+
+        # "folder" sort reflects show_raw_path cleanly.
+        f_friendly = tree.get_item_page(cet.ROOT_ALL_ID, sort_key="folder", show_raw_path=False)
+        f_raw = tree.get_item_page(cet.ROOT_ALL_ID, sort_key="folder", show_raw_path=True)
+        lbl_f = [tree.qualified_folder_label(r.folder_id, show_raw_path=False).casefold() for r in f_friendly.rows]
+        lbl_r = [tree.qualified_folder_label(r.folder_id, show_raw_path=True).casefold() for r in f_raw.rows]
+        self.assertEqual(lbl_f, sorted(lbl_f))
+        self.assertEqual(lbl_r, sorted(lbl_r))
+
+    def test_get_item_page_global_vs_folder_narrowed_scope(self) -> None:
+        units = [
+            UnitAliasRecord(
+                unit_id=103601,
+                unit_name="Kyouka",
+                unit_name_jp="\u30ad\u30e7\u30a6\u30ab",
+                kana="\u304d\u3087\u3046\u304b",
+            )
+        ]
+        catalog = AliasCatalog(units=units)
+        tree = cet.CdnExplorerTree.from_targets(_sample_targets(), truth_version=10071800)
+
+        flt = tree.filter_tree("kyouka", alias_catalog=catalog)
+        self.assertIn(cet.ROOT_ALL_ID, flt.visible_node_ids)
+
+        global_page = tree.get_item_page(cet.ROOT_ALL_ID, visible_leaf_ids=flt.visible_leaf_ids)
+        global_paths = {r.target.raw_path for r in global_page.rows}
+        self.assertIn("a/unit_unit_103601.unity3d", global_paths)
+        self.assertIn("v/vo_cmn_103601.acb", global_paths)
+
+        voice_page = tree.get_item_page("grp:sound:voice", visible_leaf_ids=flt.visible_leaf_ids)
+        voice_paths = {r.target.raw_path for r in voice_page.rows}
+        self.assertEqual(voice_paths, {"v/vo_cmn_103601.acb"})
+
+    def test_incremental_counts_property_invariant_seeded(self) -> None:
+        rng = random.Random(0x5C112)
+        targets: list[cet.ExplorerTarget] = []
+        prefixes = ("storydata", "storydata_movie_", "bg", "unit", "comic", "wac", "tower")
+        for idx in range(600):
+            pfx = prefixes[idx % len(prefixes)]
+            targets.append(
+                cet.ExplorerTarget.create(
+                    root_key="asset_bundles",
+                    manifest_name=f"m{idx % 3}_assetmanifest",
+                    raw_path=f"a/{pfx}_{idx:05d}.unity3d",
+                    size=50 + (idx * 17) % 4096,
+                    content_md5="a" * 32,
+                    pool_token=f"ap{idx}",
+                )
+            )
+        for idx in range(100):
+            targets.append(
+                cet.ExplorerTarget.create(
+                    root_key="sound",
+                    manifest_name="soundmanifest",
+                    raw_path=f"{'v/vo_' if idx % 2 == 0 else 'b/bgm_'}{idx:04d}.acb",
+                    size=100 + idx,
+                    pool_token=f"sp{idx}",
+                )
+            )
+        for idx in range(80):
+            targets.append(
+                cet.ExplorerTarget.create(
+                    root_key="movie",
+                    manifest_name="movie2manifest",
+                    raw_path=f"m/movie_{idx:04d}.usm",
+                    size=1000 + idx,
+                    pool_token=f"mp{idx}",
+                )
+            )
+        for idx in range(10):
+            targets.append(
+                cet.ExplorerTarget.create(
+                    root_key="asset_bundles",
+                    manifest_name="masterdata_assetmanifest",
+                    raw_path=f"a/masterdata_master_{idx:04d}.cdb{'.sig' if idx % 2 else ''}",
+                    size=500 + idx,
+                    content_md5="b" * 32,
+                    pool_token=f"cp{idx}",
+                )
+            )
+        # Duplicate basenames across manifests/pool tokens.
+        for idx in range(6):
+            targets.append(
+                cet.ExplorerTarget.create(
+                    root_key="asset_bundles",
+                    manifest_name=f"dup_{idx % 2}_assetmanifest",
+                    raw_path="a/bg_shared.unity3d",
+                    size=256 + idx,
+                    content_md5="c" * 32,
+                    pool_token=f"dup_tok_{idx}",
+                )
+            )
+
+        tree = cet.CdnExplorerTree.from_targets(targets, truth_version=10071800)
+        all_leaves = list(tree._leaf_ids_by_node[cet.ROOT_ALL_ID])
+        all_folders = list(tree.iter_folder_ids())
+        queries = ["", "0001", "storydata", "vo_", "cdb", "no_match_zzz_999"]
+        active_flt = tree.filter_tree("")
+
+        def _brute_state(fid: str, scope: frozenset[str] | None) -> cet.CheckState:
+            leaves = tree._leaf_ids_by_node.get(fid, ())
+            if scope is not None:
+                leaves = tuple(lid for lid in leaves if lid in scope)
+            if not leaves:
+                return "unchecked"
+            cnt = sum(1 for lid in leaves if lid in tree._checked_leaf_ids)
+            if cnt == 0:
+                return "unchecked"
+            if cnt == len(leaves):
+                return "checked"
+            return "partial"
+
+        for step in range(3_000):
+            op = rng.random()
+            active_scope = active_flt.visible_leaf_ids if active_flt.is_filtered else None
+            if op < 0.45:
+                tree.toggle_node(rng.choice(all_leaves))
+            elif op < 0.72:
+                fid = rng.choice(all_folders)
+                use_scope = active_scope if rng.random() < 0.5 else None
+                tree.toggle_node(fid, visible_leaf_ids=use_scope)
+            elif op < 0.86:
+                active_flt = tree.filter_tree(rng.choice(queries))
+            elif op < 0.93:
+                tree.clear_selection()
+            else:
+                sample = rng.sample(all_leaves, k=rng.randint(1, 12)) + [
+                    "root:sound",
+                    "leaf:nonexistent|bogus",
+                ]
+                tree.restore_checked_leaf_ids(sample)
+
+            # Verify full invariants after every operation.
+            cur_scope = active_flt.visible_leaf_ids if active_flt.is_filtered else None
+            if step % 15 == 0 or step > 2_980:
+                summary = tree.get_selection_summary(visible_leaf_ids=cur_scope)
+                stats = tree.get_selection_stats(visible_leaf_ids=cur_scope)
+                self.assertEqual(stats.selected_count, summary.file_count)
+                self.assertEqual(stats.selected_bytes, summary.total_bytes)
+                self.assertEqual(stats.visible_selected_count, summary.visible_selected_count)
+                self.assertEqual(stats.hidden_selected_count, summary.hidden_selected_count)
+                self.assertEqual(stats.cdb_selected_count, len(summary.cdb_targets))
+                self.assertEqual(
+                    stats.cdb_selected_bytes, sum(t.size for t in summary.cdb_targets)
+                )
+                for fid in all_folders:
+                    self.assertEqual(tree.get_check_state(fid), _brute_state(fid, None))
+                    if cur_scope is not None:
+                        self.assertEqual(
+                            tree.get_check_state(fid, visible_leaf_ids=cur_scope),
+                            _brute_state(fid, cur_scope),
+                        )
+
+    def test_selection_stats_o1_never_builds_targets_at_50k(self) -> None:
+        targets = [
+            cet.ExplorerTarget.create(
+                root_key="asset_bundles",
+                manifest_name="storydata_assetmanifest",
+                raw_path=f"a/storydata_{idx:06d}.unity3d",
+                size=100,
+                content_md5="a" * 32,
+                pool_token=f"p{idx}",
+            )
+            for idx in range(50_000)
+        ]
+        tree = cet.CdnExplorerTree.from_targets(targets, truth_version=10071800)
+        tree.toggle_node(cet.ROOT_ALL_ID)
+        with patch.object(
+            tree, "get_selected_targets", side_effect=AssertionError("must not sort targets")
+        ), patch.object(
+            tree, "get_selection_summary", side_effect=AssertionError("must not build summary")
+        ):
+            stats = tree.get_selection_stats()
+        self.assertEqual(stats.selected_count, 50_000)
+        self.assertEqual(stats.selected_bytes, 5_000_000)
+        self.assertEqual(stats.cdb_selected_count, 0)
+
+    def test_50k_leaf_toggle_hot_path_does_not_scan_descendants(self) -> None:
+        targets = [
+            cet.ExplorerTarget.create(
+                root_key="asset_bundles",
+                manifest_name="storydata_assetmanifest",
+                raw_path=f"a/storydata_{idx:06d}.unity3d",
+                size=128,
+                content_md5="a" * 32,
+                pool_token=f"p{idx}",
+            )
+            for idx in range(50_000)
+        ]
+        tree = cet.CdnExplorerTree.from_targets(targets, truth_version=10071800)
+        flt = tree.filter_tree("00")
+        leaves = list(tree._leaf_ids_by_node[cet.ROOT_ALL_ID][:5_000])
+
+        t0 = time.monotonic()
+        with patch.object(
+            tree, "_active_descendant_leaves", side_effect=AssertionError("descendant scan!")
+        ), patch.object(
+            tree, "_build_scope_maps", side_effect=AssertionError("scope rebuild!")
+        ):
+            for lid in leaves:
+                tree.toggle_node(lid)
+                tree.get_check_state(cet.ROOT_ALL_ID)
+                tree.get_check_state("root:asset_bundles", visible_leaf_ids=flt.visible_leaf_ids)
+                tree.get_selection_stats(visible_leaf_ids=flt.visible_leaf_ids)
+        elapsed = time.monotonic() - t0
+        self.assertEqual(tree.get_selection_stats().selected_count, 5_000)
+        self.assertLess(elapsed, 2.0, msg=f"5000 leaf toggles took {elapsed:.2f}s")
+
+    def test_duplicate_basenames_distinct_ids_across_manifests_and_pool_tokens(self) -> None:
+        targets = [
+            cet.ExplorerTarget.create(
+                root_key="asset_bundles",
+                manifest_name="m1_assetmanifest",
+                raw_path="a/bg_common.unity3d",
+                size=100,
+                content_md5="1" * 32,
+                pool_token="tok_a",
+            ),
+            cet.ExplorerTarget.create(
+                root_key="asset_bundles",
+                manifest_name="m2_assetmanifest",
+                raw_path="a/bg_common.unity3d",
+                size=200,
+                content_md5="2" * 32,
+                pool_token="tok_a",
+            ),
+            cet.ExplorerTarget.create(
+                root_key="asset_bundles",
+                manifest_name="m2_assetmanifest",
+                raw_path="a/bg_common.unity3d",
+                size=300,
+                content_md5="3" * 32,
+                pool_token="tok_b",
+            ),
+        ]
+        tree = cet.CdnExplorerTree.from_targets(targets, truth_version=10071800)
+        page = tree.get_item_page("grp:asset_bundles:bg")
+        self.assertEqual(len(page.rows), 3)
+        leaf_ids = [r.leaf_id for r in page.rows]
+        self.assertEqual(len(set(leaf_ids)), 3)
+        for lid in leaf_ids:
+            tree.toggle_node(lid)
+        plan = cet.build_explorer_handoff_plan(tree.get_selected_targets())
+        self.assertEqual(len(plan.standard_targets), 3)
+        for t in plan.standard_targets:
+            self.assertNotEqual(t.raw_path, t.local_rel_path)
+            self.assertNotEqual(t.content_md5, t.pool_token)
+
+    def test_icon_key_for_target_is_g07_monotonic_and_generic_reachable(self) -> None:
+        cdb_cases = (
+            cet.ExplorerTarget.create(
+                root_key="asset_bundles",
+                manifest_name="masterdata_assetmanifest",
+                raw_path="a/masterdata_master_0003.cdb",
+                size=10,
+                is_cdb_or_sig=False,
+            ),
+            cet.ExplorerTarget.create(
+                root_key="asset_bundles",
+                manifest_name="masterdata_assetmanifest",
+                raw_path="a/masterdata_master_0003.cdb.sig",
+                size=10,
+                is_cdb_or_sig=False,
+            ),
+            cet.ExplorerTarget.create(
+                root_key="sound",
+                manifest_name="soundmanifest",
+                raw_path="v/foo.sig",
+                size=10,
+                is_cdb_or_sig=False,
+            ),
+        )
+        for t in cdb_cases:
+            self.assertEqual(cet.icon_key_for_target(t), "cdb_raw")
+
+        self.assertEqual(
+            cet.icon_key_for_target(
+                cet.ExplorerTarget.create(
+                    root_key="sound", manifest_name="soundmanifest", raw_path="v/vo_1.acb", size=1
+                )
+            ),
+            "audio",
+        )
+        self.assertEqual(
+            cet.icon_key_for_target(
+                cet.ExplorerTarget.create(
+                    root_key="sound", manifest_name="soundmanifest", raw_path="b/bgm_1.awb", size=1
+                )
+            ),
+            "audio",
+        )
+        self.assertEqual(
+            cet.icon_key_for_target(
+                cet.ExplorerTarget.create(
+                    root_key="movie", manifest_name="movie2manifest", raw_path="m/mv_1.usm", size=1
+                )
+            ),
+            "video",
+        )
+        self.assertEqual(
+            cet.icon_key_for_target(
+                cet.ExplorerTarget.create(
+                    root_key="asset_bundles",
+                    manifest_name="unit_assetmanifest",
+                    raw_path="a/unit_103601.unity3d",
+                    size=1,
+                )
+            ),
+            "unity_bundle",
+        )
+        # Non-.unity3d entry under asset_bundles cleanly reaches "generic".
+        self.assertEqual(
+            cet.icon_key_for_target(
+                cet.ExplorerTarget.create(
+                    root_key="asset_bundles",
+                    manifest_name="misc_assetmanifest",
+                    raw_path="a/notes_readme.txt",
+                    size=1,
+                )
+            ),
+            "generic",
+        )
+
+    def test_root_all_does_not_pollute_search_or_ancestors(self) -> None:
+        tree = cet.CdnExplorerTree.from_targets(_sample_targets(), truth_version=10071800)
+        flt = tree.filter_tree("cdn")
+        self.assertEqual(flt.matched_leaf_count, 0)
+        for lid in tree._leaf_ids_by_node[cet.ROOT_ALL_ID]:
+            self.assertNotIn(cet.ROOT_ALL_ID, tree.get_ancestors(lid))
+
+    def test_root_all_50k_toggle_and_clear_selection_zeroes_all_counters_including_scope(self) -> None:
+        targets = [
+            cet.ExplorerTarget.create(
+                root_key="asset_bundles",
+                manifest_name="storydata_assetmanifest",
+                raw_path=f"a/storydata_{idx:06d}.unity3d",
+                size=64,
+                content_md5="a" * 32,
+                pool_token=f"p{idx}",
+            )
+            for idx in range(50_000)
+        ]
+        tree = cet.CdnExplorerTree.from_targets(targets, truth_version=10071800)
+        flt = tree.filter_tree("000")
+        affected = tree.toggle_node(cet.ROOT_ALL_ID)
+        self.assertLess(len(affected), 100)
+        self.assertEqual(tree.get_check_state(cet.ROOT_ALL_ID), "checked")
+        self.assertEqual(
+            tree.get_check_state(cet.ROOT_ALL_ID, visible_leaf_ids=flt.visible_leaf_ids),
+            "checked",
+        )
+        self.assertEqual(tree.get_selection_stats().selected_count, 50_000)
+
+        tree.clear_selection()
+        self.assertEqual(tree.get_selection_stats().selected_count, 0)
+        self.assertEqual(tree.get_selection_stats().selected_bytes, 0)
+        self.assertEqual(tree.get_check_state(cet.ROOT_ALL_ID), "unchecked")
+        self.assertEqual(
+            tree.get_check_state(cet.ROOT_ALL_ID, visible_leaf_ids=flt.visible_leaf_ids),
+            "unchecked",
+        )
+        self.assertEqual(
+            tree.get_selection_stats(visible_leaf_ids=flt.visible_leaf_ids).visible_selected_count,
+            0,
+        )
+        self.assertTrue(all(v == 0 for v in tree._checked_count.values()))
+        self.assertEqual(len(tree._active_scope_checked), 0)
+
+    def test_zero_match_filter_frozenset_vs_none_and_noop_toggle(self) -> None:
+        tree = cet.CdnExplorerTree.from_targets(_sample_targets(), truth_version=10071800)
+        vo_leaf = tree.get_children("grp:sound:voice")[0]
+        tree.toggle_node(vo_leaf)
+
+        flt = tree.filter_tree("definitely_no_matches_xyz_999")
+        self.assertEqual(flt.matched_leaf_count, 0)
+        self.assertEqual(flt.visible_leaf_ids, frozenset())
+        self.assertIn(cet.ROOT_ALL_ID, flt.visible_node_ids)
+        self.assertEqual(flt.filtered_counts[cet.ROOT_ALL_ID], (0, 0))
+        self.assertEqual(
+            tree.get_check_state(cet.ROOT_ALL_ID, visible_leaf_ids=flt.visible_leaf_ids),
+            "unchecked",
+        )
+        self.assertEqual(
+            tree.toggle_node(cet.ROOT_ALL_ID, visible_leaf_ids=flt.visible_leaf_ids),
+            (),
+        )
+        stats = tree.get_selection_stats(visible_leaf_ids=flt.visible_leaf_ids)
+        self.assertEqual(stats.selected_count, 1)
+        self.assertEqual(stats.visible_selected_count, 0)
+        self.assertEqual(stats.hidden_selected_count, 1)
+        self.assertEqual(
+            tree.item_count(cet.ROOT_ALL_ID, visible_leaf_ids=flt.visible_leaf_ids), 0
+        )
+        page = tree.get_item_page(cet.ROOT_ALL_ID, visible_leaf_ids=flt.visible_leaf_ids)
+        self.assertEqual(page.total, 0)
+        self.assertEqual(page.rows, ())
+
+    def test_active_ui_scope_survives_external_arbitrary_visible_leaf_ids_queries(self) -> None:
+        tree = cet.CdnExplorerTree.from_targets(_sample_targets(), truth_version=10071800)
+        flt = tree.filter_tree("103601")
+        rebuilds_before = tree._scope_rebuild_count
+
+        # External query with an arbitrary frozenset uses the scratch slot.
+        arbitrary = frozenset(tree._leaf_ids_by_node[cet.ROOT_ALL_ID][:2])
+        _ = tree.get_selection_stats(visible_leaf_ids=arbitrary)
+        self.assertEqual(tree._scope_rebuild_count, rebuilds_before + 1)
+
+        # Subsequent UI calls using the active filter scope incur ZERO rebuilds.
+        rebuilds_after_ext = tree._scope_rebuild_count
+        for _ in range(50):
+            tree.get_check_state(cet.ROOT_ALL_ID, visible_leaf_ids=flt.visible_leaf_ids)
+            tree.get_selection_stats(visible_leaf_ids=flt.visible_leaf_ids)
+            tree.item_count("root:asset_bundles", visible_leaf_ids=flt.visible_leaf_ids)
+        self.assertEqual(tree._scope_rebuild_count, rebuilds_after_ext)
+
+    def test_catchall_subgroup_prefix_diversity_150_and_500_determinism(self) -> None:
+        for diversity in (150, 500):
+            targets = [
+                cet.ExplorerTarget.create(
+                    root_key="asset_bundles",
+                    manifest_name="misc_assetmanifest",
+                    raw_path=f"a/zgrp{idx:04d}_item.unity3d",
+                    size=100,
+                    content_md5="a" * 32,
+                    pool_token=f"t{idx}",
+                )
+                for idx in range(diversity)
+            ]
+            t1 = cet.CdnExplorerTree.from_targets(targets, truth_version=10071800)
+            t2 = cet.CdnExplorerTree.from_targets(reversed(targets), truth_version=10071800)
+            self.assertEqual(t1.iter_folder_ids(), t2.iter_folder_ids())
+            self.assertEqual(len(t1.folder_children("grp:asset_bundles:other")), diversity)
+
+    def test_page_size_bounds_zero_negative_one_250_and_10000(self) -> None:
+        targets = [
+            cet.ExplorerTarget.create(
+                root_key="asset_bundles",
+                manifest_name="storydata_assetmanifest",
+                raw_path=f"a/storydata_{idx:04d}.unity3d",
+                size=100,
+                content_md5="a" * 32,
+                pool_token=f"t{idx}",
+            )
+            for idx in range(300)
+        ]
+        tree = cet.CdnExplorerTree.from_targets(targets, truth_version=10071800)
+        self.assertEqual(tree.get_item_page(cet.ROOT_ALL_ID, limit=0).limit, 1)
+        self.assertEqual(tree.get_item_page(cet.ROOT_ALL_ID, limit=-1).limit, 1)
+        self.assertEqual(tree.get_item_page(cet.ROOT_ALL_ID, limit=1).limit, 1)
+        self.assertEqual(tree.get_item_page(cet.ROOT_ALL_ID, limit=250).limit, 250)
+        self.assertEqual(tree.get_item_page(cet.ROOT_ALL_ID, limit=10_000).limit, 250)
 
 
 if __name__ == "__main__":
