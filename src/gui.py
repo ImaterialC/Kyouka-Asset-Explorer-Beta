@@ -71,7 +71,7 @@ from .delta_update import (
     resolve_delta_targets,
     resolve_master_translation_records,
 )
-from .downloader import DownloadCancelledError, RobustDownloader
+from .downloader import DownloadCancelledError, RobustDownloader, TransferTelemetryMailbox
 from .manifests.asset_manifest import AssetManifest
 from .manifests.sound_manifest import SoundManifest
 from .manifests.movie_manifest import MovieManifest
@@ -97,6 +97,11 @@ from .preset_store import (
     load_user_presets,
     save_user_preset,
 )
+from .progress_telemetry import (
+    PipelineTelemetryState,
+    canonical_telemetry_target_id,
+    compute_proc_eligible,
+)
 from .ui import (
     CLOSE_ACTION_CANCEL_AND_EXIT,
     CLOSE_ACTION_MINIMIZE_TO_TRAY,
@@ -105,6 +110,7 @@ from .ui import (
     DownloadRightPanelWidgets,
     ExplorerTabWidgets,
     MetadataFooterWidgets,
+    ProgressTelemetryFooter,
     SubtreeScrollController,
     TRAY_ACTION_QUIT,
     TRAY_ACTION_RESTORE,
@@ -113,6 +119,7 @@ from .ui import (
     build_download_right_panel,
     build_explorer_tab,
     build_metadata_footer,
+    build_progress_telemetry_footer,
     flash_window,
     resolve_close_action,
     resolve_completion_attention,
@@ -720,6 +727,10 @@ class KyoukaAssetExplorerApp:
         self._run_started_monotonic: float | None = None
         self._in_tray: bool = False
         self._close_when_idle: bool = False
+        self._run_token: int = 0
+        self._transfer_mailbox: TransferTelemetryMailbox | None = None
+        self._pipeline_telemetry: PipelineTelemetryState | None = None
+        self._telemetry_footer: ProgressTelemetryFooter | None = None
         self._tray_controller = TrayController(
             on_enqueue_action=lambda action: self._queue_ui_event(action, None),
         )
@@ -746,6 +757,7 @@ class KyoukaAssetExplorerApp:
 
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self.root.bind("<Map>", self._on_root_mapped, add="+")
+        self.root.bind("<Unmap>", self._on_root_unmapped, add="+")
         self.root.after(60, self._drain_queue)
 
         # Show cached version immediately & detect latest in background without freezing UI
@@ -1818,46 +1830,19 @@ class KyoukaAssetExplorerApp:
 
         footer = ttk.Frame(self.root, style="Card.TFrame", padding=(10, 4))
         footer.grid(row=2, column=0, sticky="ew", padx=10, pady=(0, 8))
-        footer.columnconfigure(0, weight=1)
-        status_row = ttk.Frame(footer, style="Card.TFrame")
-        status_row.grid(row=0, column=0, sticky="ew")
-        status_row.columnconfigure(0, weight=1)
-        self.stage_var = tk.StringVar(value="Ready.")
-        ttk.Label(status_row, textvariable=self.stage_var, style="Section.TLabel").grid(
-            row=0, column=0, sticky="w"
+        self._telemetry_footer = build_progress_telemetry_footer(
+            footer,
+            colors=COLORS,
+            on_minimize_tray=self._minimize_to_tray,
+            on_cancel=self._request_cancel,
+            bind_tooltip=self._bind_tooltip_provider,
         )
-        self.stats_var = tk.StringVar(value="DL: 0  |  SKIP: 0  |  FAIL: 0  |  CONV: 0")
-        ttk.Label(status_row, textvariable=self.stats_var, style="Muted.TLabel").grid(
-            row=0, column=1, sticky="e", padx=(10, 0)
-        )
-        progress_row = ttk.Frame(footer, style="Card.TFrame")
-        progress_row.grid(row=1, column=0, sticky="ew", pady=(3, 0))
-        progress_row.columnconfigure(0, weight=1)
-        self.progress_bar = ttk.Progressbar(progress_row, mode="determinate", maximum=100)
-        self.progress_bar.grid(row=0, column=0, sticky="ew", padx=(0, 6))
-        self.progress_pct_var = tk.StringVar(value="0.00%")
-        ttk.Label(
-            progress_row, textvariable=self.progress_pct_var,
-            style="Card.TLabel", width=8, anchor="e",
-        ).grid(row=0, column=1, padx=(0, 6))
-        self.btn_minimize_tray = ttk.Button(
-            progress_row, text="Minimize to Tray",
-            command=self._minimize_to_tray, state="disabled",
-        )
-        self.btn_minimize_tray.grid(row=0, column=2, padx=(0, 6))
-        HoverTooltip(
-            self.btn_minimize_tray,
-            lambda _event: (
-                "Minimize Kyouka to the system tray (or taskbar if tray support is unavailable) "
-                "while the active download or conversion continues in the background."
-            ),
-            delay_ms=90,
-        )
-        self.btn_cancel = ttk.Button(
-            progress_row, text="Cancel", style="Danger.TButton",
-            command=self._request_cancel, state="disabled",
-        )
-        self.btn_cancel.grid(row=0, column=3)
+        self.stage_var = self._telemetry_footer.stage_var
+        self.stats_var = self._telemetry_footer.stats_var
+        self.progress_bar = self._telemetry_footer.compat_progress_facade()
+        self.progress_pct_var = self._telemetry_footer.total_pct_var
+        self.btn_minimize_tray = self._telemetry_footer.btn_minimize_tray
+        self.btn_cancel = self._telemetry_footer.btn_cancel
 
 
     def _build_tab_log(self) -> None:
@@ -2429,6 +2414,7 @@ class KyoukaAssetExplorerApp:
                 self.settings,
                 cancel_event=cancel,
                 on_log=cb.on_log,
+                telemetry=getattr(cb, "transfer_mailbox", None),
             )
             try:
                 manifests = dm.get_manifests(
@@ -4332,6 +4318,8 @@ class KyoukaAssetExplorerApp:
                     Path.cwd() / "master.db",
                     *bundled_database_candidates(),
                 )
+            if hasattr(updater, "set_telemetry"):
+                updater.set_telemetry(getattr(cb, "transfer_mailbox", None))
             path = updater.ensure_latest(
                 on_log=cb.on_log,
                 legacy_candidates=legacy_candidates,
@@ -5868,7 +5856,7 @@ class KyoukaAssetExplorerApp:
                 )
                 self._on_pipeline_finished(summary)
 
-            self._run_in_background(_task, on_done=_done, show_log=True)
+            self._run_in_background(_task, on_done=_done, show_log=True, pipeline_mode=True)
 
         if matches:
             ttk.Button(
@@ -6139,7 +6127,7 @@ class KyoukaAssetExplorerApp:
             self._refresh_metadata_queue_controls()
             self._on_pipeline_finished(summary)
 
-        self._run_in_background(_task, on_done=_done, show_log=True)
+        self._run_in_background(_task, on_done=_done, show_log=True, pipeline_mode=True)
 
     def _show_selected_metadata_record(self, _event: Any = None) -> None:
         selected = self.metadata_tree.selection()
@@ -7563,7 +7551,10 @@ class KyoukaAssetExplorerApp:
             dm = self._get_dataminer(callbacks, cancel)
             callbacks.on_stage(f"Loading current TruthVersion {dm.version} CDN manifests...")
             manifest_downloader = RobustDownloader(
-                self.settings, cancel_event=cancel, on_log=callbacks.on_log
+                self.settings,
+                cancel_event=cancel,
+                on_log=callbacks.on_log,
+                telemetry=getattr(callbacks, "transfer_mailbox", None),
             )
             try:
                 current_manifests = dm.get_manifests(
@@ -8181,7 +8172,36 @@ class KyoukaAssetExplorerApp:
                 )
             return aggregate
 
-        self._run_in_background(_task, on_done=self._on_pipeline_finished, show_log=True)
+        plan_dl = [
+            (
+                canonical_telemetry_target_id(
+                    item.kind,
+                    item.cdn_path,
+                    item.content_hash,
+                    item.manifest_name,
+                ),
+                max(0, int(item.size or 0)),
+            )
+            for item in selected
+        ]
+        stage2_needed = (
+            run_settings.asset_content_profile != BundleContentProfile.ALL.value
+        )
+        plan_proc = compute_proc_eligible(
+            [(item.kind, item) for item in selected],
+            settings=run_settings,
+            needs_stage2=stage2_needed,
+            target_id_fn=lambda k, it: canonical_telemetry_target_id(
+                k, it.cdn_path, it.content_hash, it.manifest_name
+            ),
+        )
+        self._run_in_background(
+            _task,
+            on_done=self._on_pipeline_finished,
+            show_log=True,
+            pipeline_mode=True,
+            initial_plan=(plan_dl, plan_proc),
+        )
 
     def _handle_preset_no_match(
         self,
@@ -8497,6 +8517,8 @@ class KyoukaAssetExplorerApp:
         on_done: Callable[[Any], None] | None = None,
         on_error: Callable[[Exception], None] | None = None,
         show_log: bool = False,
+        pipeline_mode: bool = False,
+        initial_plan: tuple[list[tuple[str, int]], list[str]] | None = None,
     ) -> None:
         if self._busy:
             messagebox.showinfo("Task in Progress", "Wait for the current task to finish or click Cancel.")
@@ -8510,16 +8532,45 @@ class KyoukaAssetExplorerApp:
         self._pipeline_download_progress = None
         self._pending_completion_data = None
         self._run_started_monotonic = time.monotonic()
+        run_token = int(getattr(self, "_run_token", 0)) + 1
+        self._run_token = run_token
+        mailbox = TransferTelemetryMailbox()
+        telemetry_state = PipelineTelemetryState(run_token=run_token)
+        if initial_plan is not None:
+            plan_dl, plan_proc = initial_plan
+            telemetry_state.declare_plan(
+                dl_targets=plan_dl,
+                proc_ids=plan_proc,
+                run_token=run_token,
+            )
+        else:
+            telemetry_state.set_single_bar(mode="indeterminate", run_token=run_token)
+        self._transfer_mailbox = mailbox
+        self._pipeline_telemetry = telemetry_state
+
         self._set_busy(True)
-        self.progress_bar.configure(mode="indeterminate")
-        self.progress_bar.start(12)
-        self.progress_pct_var.set("...")
+        footer = getattr(self, "_telemetry_footer", None)
+        if footer is not None:
+            footer.set_subbars_visible(bool(pipeline_mode))
+            footer.apply_snapshot(telemetry_state.snapshot(mailbox.snapshot()))
+        if initial_plan is None:
+            self.progress_bar.configure(mode="indeterminate")
+            self.progress_bar.start(12)
+            self.progress_pct_var.set("...")
+        else:
+            self.progress_bar.stop()
+            self.progress_bar.configure(mode="determinate")
+            self.progress_pct_var.set("0.00%")
 
         callbacks = DatamineCallbacks(
             on_log=lambda lvl, msg: self._queue_ui_event("log", (lvl, msg)),
             on_stage=lambda st: self._queue_ui_event("stage", st),
             on_progress=lambda stg, done, tot, item, summ: self._queue_ui_event(
                 "progress", (stg, done, tot, item, summ)
+            ),
+            transfer_mailbox=mailbox,
+            on_telemetry=lambda ev, state=telemetry_state, tok=run_token: state.handle_event(
+                ev, run_token=tok
             ),
         )
 
@@ -8562,6 +8613,69 @@ class KyoukaAssetExplorerApp:
             self.stage_var.set(str(payload))
         elif kind == "progress":
             stg, done, tot, item, summ = payload
+            footer = getattr(self, "_telemetry_footer", None)
+            tel_state = getattr(self, "_pipeline_telemetry", None)
+            mailbox = getattr(self, "_transfer_mailbox", None)
+            if footer is not None and tel_state is not None:
+                t_snap = mailbox.snapshot() if mailbox is not None else None
+                p_snap = tel_state.snapshot(t_snap)
+                if p_snap.mode == "pipeline":
+                    stage_label = str(stg or "").strip() or "Pipeline"
+                    if len(stage_label) > 16:
+                        stage_label = stage_label[:15] + "…"
+                    item_label = str(item or "").strip()
+                    if len(item_label) > 36:
+                        item_label = "…" + item_label[-35:]
+                    if p_snap.n_dl > 0:
+                        dl_pct = p_snap.dl_fraction * 100.0
+                        if p_snap.n_proc > 0 and p_snap.dl_done >= p_snap.n_dl:
+                            prefix = (
+                                f"DL {p_snap.dl_done:,}/{p_snap.n_dl:,} (100%) · "
+                                f"{stage_label} {p_snap.proc_resolved:,}/{p_snap.n_proc:,}"
+                            )
+                        elif p_snap.n_proc > 0:
+                            prefix = (
+                                f"DL {p_snap.dl_done:,}/{p_snap.n_dl:,} ({dl_pct:.1f}%) · "
+                                f"Proc {p_snap.proc_resolved:,}/{p_snap.n_proc:,}"
+                            )
+                        else:
+                            prefix = f"DL {p_snap.dl_done:,}/{p_snap.n_dl:,} ({dl_pct:.1f}%)"
+                    else:
+                        prefix = f"{stage_label} {p_snap.proc_resolved:,}/{p_snap.n_proc:,}"
+                    status_text = f"{prefix}: {item_label}" if item_label else prefix
+                    if len(status_text) > 84:
+                        status_text = status_text[:83] + "…"
+                    self.stage_var.set(status_text)
+                    footer.apply_snapshot(p_snap)
+                elif tot > 0:
+                    self.progress_bar.stop()
+                    self.progress_bar.configure(mode="determinate", maximum=tot, value=done)
+                    pct = (done / tot) * 100.0
+                    self.progress_pct_var.set(f"{pct:.2f}%")
+                    stage_label = str(stg or "").strip()
+                    if len(stage_label) > 28:
+                        stage_label = stage_label[:27] + "…"
+                    item_label = str(item or "").strip()
+                    if len(item_label) > 44:
+                        item_label = "…" + item_label[-43:]
+                    status_text = (
+                        f"{stage_label}: {item_label} — {pct:.2f}%"
+                        if item_label else f"{stage_label} — {pct:.2f}%"
+                    )
+                    if len(status_text) > 84:
+                        status_text = status_text[:83] + "…"
+                    self.stage_var.set(status_text)
+                    footer.set_activity(
+                        active_http_count=(t_snap.active_http_count if t_snap else 0),
+                        indeterminate=False,
+                    )
+                self.stats_var.set(
+                    f"DL: {summ.downloaded}  |  SKIP: {summ.skipped}  |  "
+                    f"FAIL DL: {summ.failed_downloads}  |  CONV: {summ.converted}  |  "
+                    f"FAIL CONV: {summ.failed_converts}"
+                )
+                return
+
             stage_key = str(stg or "").strip().casefold()
             dl_progress = getattr(self, "_pipeline_download_progress", None)
             if stage_key == "download" and tot > 0:
@@ -8625,16 +8739,43 @@ class KyoukaAssetExplorerApp:
             self._on_close(force_quit=True)
         elif kind == "done":
             self._pipeline_download_progress = None
+            cb, res = payload
+            cancel_ev = getattr(self, "_cancel_event", None)
+            was_cancelled = bool(getattr(res, "cancelled", False)) or bool(
+                cancel_ev is not None and cancel_ev.is_set()
+            )
+            tel_state = getattr(self, "_pipeline_telemetry", None)
+            footer = getattr(self, "_telemetry_footer", None)
+            if tel_state is not None:
+                tel_state.handle_event(
+                    {"kind": "run_finished", "cancelled": was_cancelled}
+                )
             self.progress_bar.stop()
             self.progress_bar.configure(mode="determinate")
+            if footer is not None:
+                if tel_state is not None:
+                    p_snap = tel_state.snapshot(None)
+                    footer.apply_snapshot(p_snap)
+                    if was_cancelled and p_snap.mode == "pipeline":
+                        self.progress_pct_var.set(f"{p_snap.total_fraction * 100.0:.2f}%")
+                footer.set_activity(active_http_count=0, indeterminate=False)
+                footer.set_subbars_visible(False)
             self._set_busy(False)
-            cb, res = payload
             if cb is not None:
                 cb(res)
         elif kind == "error":
             self._pipeline_download_progress = None
+            tel_state = getattr(self, "_pipeline_telemetry", None)
+            footer = getattr(self, "_telemetry_footer", None)
+            if tel_state is not None:
+                tel_state.mark_cancelled()
             self.progress_bar.stop()
             self.progress_bar.configure(mode="determinate")
+            if footer is not None:
+                if tel_state is not None:
+                    footer.apply_snapshot(tel_state.snapshot(None))
+                footer.set_activity(active_http_count=0, indeterminate=False)
+                footer.set_subbars_visible(False)
             self._set_busy(False)
             cb, exc = payload
             self._append_log("error", f"[ERROR] {exc}")
@@ -8692,6 +8833,14 @@ class KyoukaAssetExplorerApp:
                     "warn",
                     f"[GUI] {dropped:,} stale UI update(s) were discarded to keep the activity queue bounded.",
                 )
+
+            if getattr(self, "_busy", False):
+                footer = getattr(self, "_telemetry_footer", None)
+                tel_state = getattr(self, "_pipeline_telemetry", None)
+                mailbox = getattr(self, "_transfer_mailbox", None)
+                if footer is not None and tel_state is not None:
+                    t_snap = mailbox.snapshot() if mailbox is not None else None
+                    footer.apply_snapshot(tel_state.snapshot(t_snap))
         finally:
             # Always keep the Tk poll alive, even if one event callback fails.
             try:
@@ -9472,7 +9621,7 @@ class KyoukaAssetExplorerApp:
                             }
             return summary
 
-        self._run_in_background(_task, on_done=self._on_pipeline_finished, show_log=True)
+        self._run_in_background(_task, on_done=self._on_pipeline_finished, show_log=True, pipeline_mode=True)
 
     def _on_pipeline_finished(self, summary: DatamineSummary) -> None:
         self._refresh_failed_table()
@@ -9957,7 +10106,7 @@ class KyoukaAssetExplorerApp:
                 cancel_event=cancel,
             )
 
-        self._run_in_background(_task, on_done=self._on_pipeline_finished, show_log=True)
+        self._run_in_background(_task, on_done=self._on_pipeline_finished, show_log=True, pipeline_mode=True)
 
     # ------------------------------------------------------------------
     # Actions: Local Offline Converter
@@ -10023,7 +10172,7 @@ class KyoukaAssetExplorerApp:
                 cancel_event=cancel,
             )
 
-        self._run_in_background(_task, on_done=self._on_pipeline_finished, show_log=True)
+        self._run_in_background(_task, on_done=self._on_pipeline_finished, show_log=True, pipeline_mode=True)
 
     # ------------------------------------------------------------------
     # Actions: Glossary & Decoder
@@ -10098,7 +10247,7 @@ class KyoukaAssetExplorerApp:
                 settings=run_settings, callbacks=cb, cancel_event=cancel
             )
 
-        self._run_in_background(_task, on_done=self._on_pipeline_finished, show_log=True)
+        self._run_in_background(_task, on_done=self._on_pipeline_finished, show_log=True, pipeline_mode=True)
 
     # ------------------------------------------------------------------
     # Actions: Spine .skel Builder
@@ -10129,7 +10278,7 @@ class KyoukaAssetExplorerApp:
                 uid, settings=run_settings, callbacks=cb, cancel_event=cancel
             )
 
-        self._run_in_background(_task, on_done=self._on_pipeline_finished, show_log=True)
+        self._run_in_background(_task, on_done=self._on_pipeline_finished, show_log=True, pipeline_mode=True)
 
     def _start_build_skel(self) -> None:
         uid = self._validate_spine_uid()
@@ -10239,11 +10388,21 @@ class KyoukaAssetExplorerApp:
         pending_summary, pending_elapsed = pending
         self._show_completion_dialog(pending_summary, elapsed_seconds=pending_elapsed)
 
+    def _on_root_unmapped(self, event: Any = None) -> None:
+        if event is not None and getattr(event, "widget", None) is not self.root:
+            return
+        footer = getattr(self, "_telemetry_footer", None)
+        if footer is not None:
+            footer.set_paused(True)
+
     def _on_root_mapped(self, event: Any = None) -> None:
         if event is not None and getattr(event, "widget", None) is not self.root:
             return
         if getattr(self, "_in_tray", False) or self._is_window_minimized():
             return
+        footer = getattr(self, "_telemetry_footer", None)
+        if footer is not None:
+            footer.set_paused(False)
         self._consume_pending_completion_dialog()
 
     def _minimize_to_tray(self) -> None:
@@ -10256,6 +10415,9 @@ class KyoukaAssetExplorerApp:
                 tray.stop()
             else:
                 self._in_tray = True
+                footer = getattr(self, "_telemetry_footer", None)
+                if footer is not None:
+                    footer.set_paused(True)
                 if hasattr(self, "_append_log"):
                     self._append_log(
                         "info",
@@ -10281,6 +10443,9 @@ class KyoukaAssetExplorerApp:
             self.root.lift()
         except Exception:
             pass
+        footer = getattr(self, "_telemetry_footer", None)
+        if footer is not None:
+            footer.set_paused(False)
         self._consume_pending_completion_dialog()
 
     def _set_preview_text(self, text: str) -> None:

@@ -487,6 +487,11 @@ class DatabaseUpdater:
         self.tally_path = Path(tally_path).expanduser() if tally_path else None
         self.meta_path = self.db_path.with_name(self.db_path.name + ".meta.json")
         self.backup_path = self.db_path.with_name(self.db_path.name + ".bak")
+        self._telemetry: Any = None
+
+    def set_telemetry(self, telemetry: Any) -> None:
+        """Attach an optional TransferTelemetryMailbox for download activity tracking."""
+        self._telemetry = telemetry
 
     @classmethod
     def for_settings(
@@ -693,7 +698,11 @@ class DatabaseUpdater:
 
         _raise_if_cancelled(cancel_event)
         cache_dir = self._cdb_cache_dir()
-        dl = RobustDownloader(self._downloader_settings(), cancel_event=cancel_event)
+        dl = RobustDownloader(
+            self._downloader_settings(),
+            cancel_event=cancel_event,
+            telemetry=getattr(self, "_telemetry", None),
+        )
         try:
             asset_manifest = AssetManifest(truth_version, downloader=dl, base_dir=cache_dir)
             master_manifest = next(
@@ -1101,7 +1110,12 @@ class DatabaseUpdater:
                 manifest_name="masterdata_assetmanifest",
                 truth_version=int(remote.version or 0),
             )
-            dl = RobustDownloader(self._downloader_settings(), cancel_event=cancel_event, on_log=on_log)
+            dl = RobustDownloader(
+                self._downloader_settings(),
+                cancel_event=cancel_event,
+                on_log=on_log,
+                telemetry=getattr(self, "_telemetry", None),
+            )
             try:
                 dl.download(
                     remote.url or cdb_item.url,

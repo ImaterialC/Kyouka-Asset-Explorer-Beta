@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Generic, TypeVar
 
 from ..config import AssetType, Config, DownloadMode, ManifestType
-from ..downloader import DownloadStatus, RobustDownloader
+from ..downloader import DownloadStatus, RobustDownloader, TransferTelemetryMailbox
 from ..protocols import Downloadable
 from .abstract_file import AbstractFile
 
@@ -49,6 +49,8 @@ class AbstractManifestFile(
         *,
         mode: DownloadMode | None = None,
         quiet: bool = False,
+        telemetry: TransferTelemetryMailbox | None = None,
+        transfer_name: str | None = None,
     ) -> DownloadStatus:
         owns_downloader = downloader is None
         dl = downloader or RobustDownloader()
@@ -58,6 +60,8 @@ class AbstractManifestFile(
                 "expected_md5": str(getattr(self, "content_md5", "") or ""),
                 "mode": mode,
                 "quiet": quiet,
+                "telemetry": telemetry,
+                "transfer_name": transfer_name or self.name,
             }
             if self.size <= 0:
                 if self._type == AssetType.SOUND:

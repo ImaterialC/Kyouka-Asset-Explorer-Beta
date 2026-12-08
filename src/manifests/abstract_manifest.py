@@ -7,7 +7,7 @@ from typing import Generic, TypeVar
 
 from ..abc import AbstractFile
 from ..config import Config, DownloadMode, ManifestType
-from ..downloader import DownloadStatus, RobustDownloader
+from ..downloader import DownloadStatus, RobustDownloader, TransferTelemetryMailbox
 from ..files import FileContainer
 from ..protocols import Downloadable, File, Readable
 
@@ -139,6 +139,8 @@ class AbstractManifest(
         *,
         mode: DownloadMode | None = None,
         quiet: bool = False,
+        telemetry: TransferTelemetryMailbox | None = None,
+        transfer_name: str | None = None,
     ) -> DownloadStatus:
         active_dl = downloader or self._downloader
         owns_dl = active_dl is None
@@ -151,6 +153,8 @@ class AbstractManifest(
                 expected_size=self.size,
                 mode=active_mode,
                 quiet=quiet,
+                telemetry=telemetry,
+                transfer_name=transfer_name or self.name,
             )
         finally:
             if owns_dl:

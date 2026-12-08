@@ -7,7 +7,7 @@ from pathlib import Path, PurePosixPath
 from ..abc.abstract_manifest_file import AbstractManifestFile
 from ..asset_bundle import AssetBundle
 from ..config import DownloadMode, ManifestType
-from ..downloader import DownloadStatus, RobustDownloader
+from ..downloader import DownloadStatus, RobustDownloader, TransferTelemetryMailbox
 from ..files import CdbFile
 from .abstract_manifest import AbstractManifest, parse_manifest_row
 
@@ -53,9 +53,16 @@ class Manifest(
         *,
         mode: DownloadMode | None = None,
         quiet: bool = False,
+        telemetry: TransferTelemetryMailbox | None = None,
+        transfer_name: str | None = None,
     ) -> DownloadStatus:
         return AbstractManifest.download(
-            self, downloader=downloader, mode=mode, quiet=quiet
+            self,
+            downloader=downloader,
+            mode=mode,
+            quiet=quiet,
+            telemetry=telemetry,
+            transfer_name=transfer_name,
         )
 
     def _read(self) -> list[AssetBundle | CdbFile]:
