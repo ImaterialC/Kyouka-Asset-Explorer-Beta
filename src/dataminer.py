@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import gc
+import inspect
 import json
 import multiprocessing
 import os
@@ -12,9 +13,10 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterator, Mapping, Sequence
 
 from . import version_finder
+from .abc.abstract_manifest_file import AbstractManifestFile
 from .asset_bundle import AssetBundle
 from .asset_inventory import (
     AssetInventory,
@@ -36,7 +38,7 @@ from .config import (
 )
 from .cysp2skel import Cysp2Skel
 from .db_updater import DatabaseUpdater, MASTER_DB_PATH, bundled_database_candidates
-from .downloader import DownloadCancelledError, RobustDownloader
+from .downloader import DownloadCancelledError, RobustDownloader, TransferTelemetryMailbox
 from .files import CdbFile, MovieFile, SoundFile
 from .files.file_container import (
     compile_filter,
@@ -59,6 +61,11 @@ from .metadata_unity_links import (
     collect_metadata_japanese_texts,
 )
 from .process_control import ExternalProcessCancelledError
+from .progress_telemetry import (
+    canonical_telemetry_target_id,
+    compute_proc_eligible,
+    item_canonical_telemetry_id,
+)
 
 
 def _metadata_manifest_kind(manifest: object) -> str:
@@ -157,6 +164,8 @@ class DatamineCallbacks:
     on_log: Callable[[str, str], None] | None = None  # (level, message)
     on_stage: Callable[[str], None] | None = None
     on_progress: Callable[[str, int, int, str, DatamineSummary], None] | None = None
+    transfer_mailbox: TransferTelemetryMailbox | None = None
+    on_telemetry: Callable[[dict[str, Any]], None] | None = None
 
 
 def _preview_request_key(
@@ -700,6 +709,132 @@ def _emit_progress(
         callbacks.on_progress(stage, done, total, current_item, replace(summary))
 
 
+def _emit_telemetry(
+    callbacks: DatamineCallbacks | None,
+    event: dict[str, Any],
+) -> None:
+    on_tel = getattr(callbacks, "on_telemetry", None)
+    if on_tel is not None:
+        on_tel(event)
+
+
+def _download_accepts_target_id(download_fn: Any) -> bool:
+    """Return True when a bound download method accepts ``target_id``."""
+    func = getattr(download_fn, "__func__", download_fn)
+    if func is AbstractManifestFile.download:
+        return True
+    try:
+        sig = inspect.signature(download_fn)
+    except (TypeError, ValueError):
+        return False
+    for param in sig.parameters.values():
+        if param.kind == inspect.Parameter.VAR_KEYWORD or param.name == "target_id":
+            return True
+    return False
+
+
+def _is_external_process_cancelled(
+    error: BaseException | None,
+    worker_errors: Sequence[str],
+) -> bool:
+    """Return True when a conversion worker failed strictly due to cancellation."""
+    if error is not None:
+        return (
+            isinstance(error, ExternalProcessCancelledError)
+            or "ExternalProcessCancelledError" in f"{type(error).__name__}: {error}"
+        )
+    return bool(worker_errors) and all(
+        "ExternalProcessCancelledError" in err for err in worker_errors
+    )
+
+
+def _discover_local_conversion_files(paths: Sequence[Path | str]) -> list[Path]:
+    """Discover unique supported local raw assets in deterministic order."""
+    discovered: list[Path] = []
+    seen: set[str] = set()
+    supported_ext = {".unity3d", ".awb", ".usm"}
+    for raw in paths:
+        path = Path(raw)
+        candidates = (
+            [path]
+            if path.is_file()
+            else (sorted(path.rglob("*")) if path.is_dir() else [])
+        )
+        for child in candidates:
+            if not child.is_file() or child.suffix.lower() not in supported_ext:
+                continue
+            identity = str(child.resolve()).casefold()
+            if identity not in seen:
+                seen.add(identity)
+                discovered.append(child)
+    return discovered
+
+
+def _build_retry_target(
+    record: Mapping[str, Any],
+    *,
+    base_dir: Path,
+    fallback_version: int,
+    allow_local_path_fallback: bool = False,
+) -> tuple[str, AssetBundle | CdbFile | SoundFile | MovieFile]:
+    """Build and validate one retry target identically across planning and execution."""
+    kind = str(record.get("kind", "") or "")
+    raw_path = str(
+        (record.get("raw_path") or record.get("local_path") or "")
+        if allow_local_path_fallback
+        else (record.get("raw_path", "") or "")
+    )
+    if not raw_path:
+        raise ValueError("Record has no raw path.")
+    hash_ = str(record.get("hash", "") or "")
+    raw_size = record.get("size", 0)
+    if kind == "cdb" and isinstance(raw_size, bool):
+        raise ValueError("CDB manifest entries must declare a positive exact size.")
+    try:
+        size = max(0, int(raw_size or 0))
+    except (TypeError, ValueError, OverflowError) as exc:
+        if kind == "cdb":
+            raise ValueError(
+                "CDB manifest entries must declare a positive exact size."
+            ) from exc
+        size = 0
+
+    if kind == "asset_bundle":
+        item: AssetBundle | CdbFile | SoundFile | MovieFile = AssetBundle(
+            raw_path,
+            hash_,
+            size,
+            base_dir=base_dir,
+            manifest_name=str(record.get("manifest_name", "") or ""),
+            truth_version=record.get("truth_version"),
+            content_md5=str(record.get("content_md5", "") or ""),
+        )
+        _ = item.path
+        return kind, item
+    if kind == "cdb":
+        raw_truth_version = record.get("truth_version")
+        if isinstance(raw_truth_version, bool):
+            raise ValueError("CDB truth_version must be an integer.")
+        return kind, CdbFile(
+            raw_path,
+            hash_,
+            size,
+            base_dir=base_dir,
+            content_md5=str(record.get("content_md5", "") or ""),
+            manifest_name=str(record.get("manifest_name", "") or ""),
+            truth_version=int(raw_truth_version or fallback_version),
+        )
+    if kind == "sound":
+        item = SoundFile(raw_path, hash_, size, base_dir=base_dir)
+        _ = item.path
+        return kind, item
+    if kind == "movie":
+        item = MovieFile(raw_path, hash_, size, base_dir=base_dir)
+        _ = item.path
+        return kind, item
+    raise ValueError(f"Unsupported retry kind '{kind}'.")
+
+
 class Dataminer:
     _mdb: MDB | None = None
     _cysp2skel: Cysp2Skel | None = None
@@ -911,6 +1046,7 @@ class Dataminer:
             active,
             cancel_event=cancel_event,
             on_log=callbacks.on_log if callbacks else None,
+            telemetry=getattr(callbacks, "transfer_mailbox", None),
         )
         try:
             _emit_stage(callbacks, "Loading CDN manifests for metadata cross-reference...")
@@ -1318,6 +1454,7 @@ class Dataminer:
             active,
             cancel_event=cancel_event,
             on_log=callbacks.on_log if callbacks else None,
+            telemetry=getattr(callbacks, "transfer_mailbox", None),
         )
         try:
             manifests = self.get_manifests(
@@ -1342,11 +1479,35 @@ class Dataminer:
                 "movie": "MovieFile",
             }
 
+            def _emit_unmatched_failed(unmatched: MetadataAssetMatch) -> None:
+                rel_path = str(
+                    getattr(unmatched, "raw_path", "")
+                    or unmatched.path
+                    or unmatched.asset_name
+                )
+                _emit_telemetry(
+                    callbacks,
+                    {
+                        "kind": "dl_settled",
+                        "target_id": canonical_telemetry_target_id(
+                            unmatched.kind,
+                            rel_path,
+                            unmatched.hash,
+                            unmatched.manifest_name,
+                        ),
+                        "kind_name": unmatched.kind,
+                        "status": "failed",
+                        "expected_size": max(0, int(unmatched.size or 0)),
+                        "name": unmatched.asset_name,
+                    },
+                )
+
             for match in matches:
                 if cancel_event is not None and cancel_event.is_set():
                     return DatamineSummary(cancelled=True)
                 manifest = manifest_by_name.get(match.manifest_name)
                 if manifest is None:
+                    _emit_unmatched_failed(match)
                     raise ValueError(
                         f"Manifest '{match.manifest_name}' is no longer available. "
                         "Reload the metadata CDN search and try again."
@@ -1356,6 +1517,7 @@ class Dataminer:
                     "sound": "SoundManifest",
                     "movie": "MovieManifest",
                 }.get(match.kind):
+                    _emit_unmatched_failed(match)
                     raise ValueError(
                         f"Manifest type changed for '{match.manifest_name}'. "
                         "Reload the metadata CDN search and try again."
@@ -1393,6 +1555,7 @@ class Dataminer:
                     candidates.append(item)
 
                 if len(candidates) != 1:
+                    _emit_unmatched_failed(match)
                     reason = "not found" if not candidates else "ambiguous"
                     raise ValueError(
                         f"Selected CDN entry '{match.asset_name}' in "
@@ -1403,6 +1566,7 @@ class Dataminer:
                 item = candidates[0]
                 expected_class = expected_classes.get(match.kind)
                 if type(item).__name__ != expected_class:
+                    _emit_unmatched_failed(match)
                     raise ValueError(
                         f"Selected CDN entry '{match.asset_name}' has an unexpected "
                         "manifest item type. No files were queued."
@@ -1491,9 +1655,27 @@ class Dataminer:
                     if cached is None:
                         unknown_content_skipped += 1
                         pre_excluded_keys.append(bundle_key)
+                        _emit_telemetry(
+                            callbacks,
+                            {
+                                "kind": "prefilter_settled",
+                                "target_id": item_canonical_telemetry_id(
+                                    "asset_bundle", bundle
+                                ),
+                            },
+                        )
                     elif not cached.matches(requested_content_profile):
                         prefiltered_bundles += 1
                         pre_excluded_keys.append(bundle_key)
+                        _emit_telemetry(
+                            callbacks,
+                            {
+                                "kind": "prefilter_settled",
+                                "target_id": item_canonical_telemetry_id(
+                                    "asset_bundle", bundle
+                                ),
+                            },
+                        )
                     else:
                         kept_bundles.append(bundle)
                 bundles = kept_bundles
@@ -1590,6 +1772,7 @@ class Dataminer:
             active,
             cancel_event=cancel_event,
             on_log=callbacks.on_log if callbacks else None,
+            telemetry=getattr(callbacks, "transfer_mailbox", None),
         )
         mode = DownloadMode.REDOWNLOAD if force_refresh else DownloadMode.SKIP
         try:
@@ -1660,6 +1843,7 @@ class Dataminer:
             active,
             cancel_event=cancel_event,
             on_log=callbacks.on_log if callbacks else None,
+            telemetry=getattr(callbacks, "transfer_mailbox", None),
         )
         preview = DataminePreview(
             except_terms=except_terms,
@@ -2113,6 +2297,94 @@ class Dataminer:
                     f"[RETRY] Unknown CDN failure stage '{stage}' remains queued.",
                 )
 
+        base_dir = active.resolve_output_dir()
+        if getattr(callbacks, "on_telemetry", None) is not None:
+            plan_dl_targets: list[tuple[str, int]] = []
+            plan_proc_ids: list[str] = []
+            for (_ff, _lit, cp), paths in local_groups.items():
+                grp_settings = replace(
+                    active, enable_convert=True, asset_content_profile=cp
+                )
+                for child in _discover_local_conversion_files(paths):
+                    lkind = (
+                        "asset_bundle"
+                        if child.suffix.lower() == ".unity3d"
+                        else "sound" if child.suffix.lower() == ".awb" else "movie"
+                    )
+                    if _conversion_enabled_for_kind(lkind, grp_settings):
+                        plan_proc_ids.append(
+                            canonical_telemetry_target_id(
+                                lkind, str(child.resolve()), "", "local"
+                            )
+                        )
+            for (_ff, _lit, cp), group in cdn_download_groups.items():
+                grp_stage2 = cp != BundleContentProfile.ALL.value
+                for record in group:
+                    try:
+                        rkind, probe_item = _build_retry_target(
+                            record,
+                            base_dir=base_dir,
+                            fallback_version=self.version,
+                            allow_local_path_fallback=False,
+                        )
+                    except (ValueError, KeyError, TypeError, OverflowError):
+                        continue
+                    rtid = item_canonical_telemetry_id(rkind, probe_item)
+                    rsize = max(0, int(getattr(probe_item, "size", 0) or 0))
+                    plan_dl_targets.append((rtid, rsize))
+                    if rkind != "cdb" and (
+                        (rkind == "asset_bundle" and grp_stage2)
+                        or _conversion_enabled_for_kind(rkind, active)
+                    ):
+                        plan_proc_ids.append(rtid)
+            for (_ff, _lit, cp), group in cdn_conversion_groups.items():
+                conv_cfg = replace(
+                    active, enable_convert=True, asset_content_profile=cp
+                )
+                for record in group:
+                    rkind = str(record.get("kind", "") or "")
+                    if rkind not in {"asset_bundle", "sound", "movie"}:
+                        continue
+                    if not _conversion_enabled_for_kind(rkind, conv_cfg):
+                        continue
+                    paired = retry_task_key(record) in download_task_keys
+                    if paired and active.enable_convert:
+                        continue
+                    try:
+                        _, probe_item = _build_retry_target(
+                            record,
+                            base_dir=base_dir,
+                            fallback_version=self.version,
+                            allow_local_path_fallback=True,
+                        )
+                    except (ValueError, KeyError, TypeError, OverflowError):
+                        continue
+                    rtid = item_canonical_telemetry_id(rkind, probe_item)
+                    rsize = max(0, int(getattr(probe_item, "size", 0) or 0))
+                    if paired:
+                        plan_proc_ids.append(rtid)
+                        continue
+                    try:
+                        act_sz = (
+                            probe_item.path.stat().st_size
+                            if probe_item.path.is_file()
+                            else 0
+                        )
+                        is_curr = act_sz > 0 and (rsize <= 0 or act_sz == rsize)
+                    except OSError:
+                        is_curr = False
+                    if not is_curr:
+                        plan_dl_targets.append((rtid, rsize))
+                    plan_proc_ids.append(rtid)
+            _emit_telemetry(
+                callbacks,
+                {
+                    "kind": "plan",
+                    "dl_targets": plan_dl_targets,
+                    "proc_ids": plan_proc_ids,
+                },
+            )
+
         # Local failures are already raw files on disk. Keep the existing explicit
         # local-conversion behavior, including its per-type conversion toggles.
         for (file_filter, literal, content_profile), paths in local_groups.items():
@@ -2146,62 +2418,40 @@ class Dataminer:
             for record in group:
                 kind = str(record.get("kind", "") or "")
                 raw_path = str(record.get("raw_path", "") or "")
-                hash_ = str(record.get("hash", "") or "")
-                try:
-                    size = max(0, int(record.get("size", 0) or 0))
-                except (TypeError, ValueError):
-                    size = 0
                 if not raw_path:
                     _emit_log(callbacks, "warn", "[RETRY] A CDN download record has no raw path.")
-                elif kind == "asset_bundle":
-                    bundles.append(AssetBundle(
-                        raw_path,
-                        hash_,
-                        size,
-                        base_dir=base_dir,
-                        manifest_name=str(record.get("manifest_name", "") or ""),
-                        truth_version=record.get("truth_version"),
-                        content_md5=str(record.get("content_md5", "") or ""),
-                    ))
-                elif kind == "cdb":
-                    try:
-                        raw_size = record.get("size", 0)
-                        if isinstance(raw_size, bool):
-                            raise ValueError(
-                                "CDB manifest entries must declare a positive exact size."
-                            )
-                        raw_truth_version = record.get("truth_version")
-                        if isinstance(raw_truth_version, bool):
-                            raise ValueError("CDB truth_version must be an integer.")
-                        cdb_files.append(
-                            CdbFile(
-                                raw_path,
-                                hash_,
-                                size,
-                                base_dir=base_dir,
-                                content_md5=str(record.get("content_md5", "") or ""),
-                                manifest_name=str(record.get("manifest_name", "") or ""),
-                                truth_version=int(raw_truth_version or self.version),
-                            )
-                        )
-                    except (ValueError, KeyError, TypeError, OverflowError) as exc:
-                        _emit_log(
-                            callbacks,
-                            "warn",
-                            "[RETRY] Skipping unretryable CDB record "
-                            f"{record.get('name') or raw_path}: {exc}",
-                        )
-                        continue
-                elif kind == "sound":
-                    sounds.append(SoundFile(raw_path, hash_, size, base_dir=base_dir))
-                elif kind == "movie":
-                    movies.append(MovieFile(raw_path, hash_, size, base_dir=base_dir))
-                else:
+                    continue
+                if kind not in {"asset_bundle", "cdb", "sound", "movie"}:
                     _emit_log(
                         callbacks,
                         "warn",
                         f"[RETRY] Unsupported CDN download kind '{kind}' remains queued.",
                     )
+                    continue
+                try:
+                    built_kind, built_item = _build_retry_target(
+                        record,
+                        base_dir=base_dir,
+                        fallback_version=self.version,
+                        allow_local_path_fallback=False,
+                    )
+                except (ValueError, KeyError, TypeError, OverflowError) as exc:
+                    label = "CDB" if kind == "cdb" else kind
+                    _emit_log(
+                        callbacks,
+                        "warn",
+                        f"[RETRY] Skipping unretryable {label} record "
+                        f"{record.get('name') or raw_path}: {exc}",
+                    )
+                    continue
+                if built_kind == "asset_bundle" and isinstance(built_item, AssetBundle):
+                    bundles.append(built_item)
+                elif built_kind == "cdb" and isinstance(built_item, CdbFile):
+                    cdb_files.append(built_item)
+                elif built_kind == "sound" and isinstance(built_item, SoundFile):
+                    sounds.append(built_item)
+                elif built_kind == "movie" and isinstance(built_item, MovieFile):
+                    movies.append(built_item)
 
             if not (bundles or cdb_files or sounds or movies):
                 continue
@@ -2277,26 +2527,25 @@ class Dataminer:
                     )
                     continue
 
-                hash_ = str(record.get("hash", "") or "")
                 try:
-                    size = max(0, int(record.get("size", 0) or 0))
-                except (TypeError, ValueError):
-                    size = 0
-
-                if kind == "asset_bundle":
-                    item: AssetBundle | SoundFile | MovieFile = AssetBundle(
-                        raw_path,
-                        hash_,
-                        size,
+                    _, built = _build_retry_target(
+                        record,
                         base_dir=base_dir,
-                        manifest_name=str(record.get("manifest_name", "") or ""),
-                        truth_version=record.get("truth_version"),
-                        content_md5=str(record.get("content_md5", "") or ""),
+                        fallback_version=self.version,
+                        allow_local_path_fallback=True,
                     )
-                elif kind == "sound":
-                    item = SoundFile(raw_path, hash_, size, base_dir=base_dir)
-                else:
-                    item = MovieFile(raw_path, hash_, size, base_dir=base_dir)
+                except (ValueError, KeyError, TypeError, OverflowError) as exc:
+                    _emit_log(
+                        callbacks,
+                        "warn",
+                        f"[RETRY] Skipping unretryable CDN conversion record "
+                        f"{record.get('name') or raw_path}: {exc}",
+                    )
+                    continue
+                if not isinstance(built, (AssetBundle, SoundFile, MovieFile)):
+                    continue
+                item: AssetBundle | SoundFile | MovieFile = built
+                size = max(0, int(getattr(item, "size", 0) or 0))
 
                 try:
                     actual_size = item.path.stat().st_size if item.path.is_file() else 0
@@ -2315,6 +2564,15 @@ class Dataminer:
                         f"[RETRY] {item.name}: raw file is still missing or does not match "
                         "the manifest size after the download retry; conversion remains queued.",
                     )
+                    _emit_telemetry(
+                        callbacks,
+                        {
+                            "kind": "proc_settled",
+                            "target_id": item_canonical_telemetry_id(kind, item),
+                            "outcome": "failed_download",
+                            "name": item.name,
+                        },
+                    )
                 else:
                     missing_targets.append(record)
 
@@ -2323,27 +2581,21 @@ class Dataminer:
                 sounds: list[SoundFile] = []
                 movies: list[MovieFile] = []
                 for record in missing_targets:
-                    kind = str(record.get("kind", "") or "")
-                    raw_path = str(record.get("raw_path") or record.get("local_path") or "")
-                    hash_ = str(record.get("hash", "") or "")
                     try:
-                        size = max(0, int(record.get("size", 0) or 0))
-                    except (TypeError, ValueError):
-                        size = 0
-                    if kind == "asset_bundle":
-                        bundles.append(AssetBundle(
-                            raw_path,
-                            hash_,
-                            size,
+                        m_kind, m_item = _build_retry_target(
+                            record,
                             base_dir=base_dir,
-                            manifest_name=str(record.get("manifest_name", "") or ""),
-                            truth_version=record.get("truth_version"),
-                            content_md5=str(record.get("content_md5", "") or ""),
-                        ))
-                    elif kind == "sound":
-                        sounds.append(SoundFile(raw_path, hash_, size, base_dir=base_dir))
-                    elif kind == "movie":
-                        movies.append(MovieFile(raw_path, hash_, size, base_dir=base_dir))
+                            fallback_version=self.version,
+                            allow_local_path_fallback=True,
+                        )
+                    except (ValueError, KeyError, TypeError, OverflowError):
+                        continue
+                    if m_kind == "asset_bundle" and isinstance(m_item, AssetBundle):
+                        bundles.append(m_item)
+                    elif m_kind == "sound" and isinstance(m_item, SoundFile):
+                        sounds.append(m_item)
+                    elif m_kind == "movie" and isinstance(m_item, MovieFile):
+                        movies.append(m_item)
 
                 if bundles or sounds or movies:
                     _emit_log(
@@ -2415,17 +2667,46 @@ class Dataminer:
                     kind, item, original_record = ready_targets[index]
                     worker_errors: list[str] = []
                     if error is not None:
+                        if _is_external_process_cancelled(error, ()):
+                            aggregate.cancelled = True
+                            _emit_telemetry(
+                                callbacks,
+                                {
+                                    "kind": "proc_settled",
+                                    "target_id": item_canonical_telemetry_id(kind, item),
+                                    "outcome": "cancelled",
+                                    "name": item.name,
+                                },
+                            )
+                            continue
                         worker_errors.append(
                             f"Conversion worker failed for {item.name}: "
                             f"{type(error).__name__}: {error}"
                         )
                     else:
                         result = result or {}
+                        raw_errors = [
+                            str(value) for value in result.get("errors", ()) or ()
+                        ]
+                        if _is_external_process_cancelled(None, raw_errors):
+                            aggregate.cancelled = True
+                            for level, message in result.get("logs", ()) or ():
+                                _emit_log(callbacks, level, message)
+                            _emit_telemetry(
+                                callbacks,
+                                {
+                                    "kind": "proc_settled",
+                                    "target_id": item_canonical_telemetry_id(kind, item),
+                                    "outcome": "cancelled",
+                                    "name": item.name,
+                                },
+                            )
+                            continue
                         aggregate.converted += int(result.get("converted", 0) or 0)
                         aggregate.skipped_convert += int(result.get("skipped", 0) or 0)
                         for level, message in result.get("logs", ()) or ():
                             _emit_log(callbacks, level, message)
-                        worker_errors.extend(str(value) for value in result.get("errors", ()) or ())
+                        worker_errors.extend(raw_errors)
 
                     if worker_errors:
                         aggregate.failed_converts += len(worker_errors)
@@ -2438,6 +2719,23 @@ class Dataminer:
                     else:
                         resolved_records.append(original_record)
 
+                    _emit_telemetry(
+                        callbacks,
+                        {
+                            "kind": "proc_settled",
+                            "target_id": item_canonical_telemetry_id(kind, item),
+                            "outcome": (
+                                "failed_convert"
+                                if worker_errors
+                                else (
+                                    "converted"
+                                    if int((result or {}).get("converted", 0) or 0) > 0
+                                    else "skipped_convert"
+                                )
+                            ),
+                            "name": item.name,
+                        },
+                    )
                     _emit_progress(
                         callbacks,
                         "convert",
@@ -2481,22 +2779,7 @@ class Dataminer:
     ) -> DatamineSummary:
         """Convert local raw assets offline using bounded parallel worker processes."""
         active = replace(settings or RuntimeSettings(), enable_convert=True)
-        discovered: list[Path] = []
-        seen: set[str] = set()
-        supported_ext = {".unity3d", ".awb", ".usm"}
-
-        for raw in paths:
-            path = Path(raw)
-            candidates = [path] if path.is_file() else (
-                sorted(path.rglob("*")) if path.is_dir() else []
-            )
-            for child in candidates:
-                if not child.is_file() or child.suffix.lower() not in supported_ext:
-                    continue
-                identity = str(child.resolve()).casefold()
-                if identity not in seen:
-                    seen.add(identity)
-                    discovered.append(child)
+        discovered = _discover_local_conversion_files(paths)
 
         summary = DatamineSummary(total_targets=len(discovered))
         if not discovered:
@@ -2535,6 +2818,21 @@ class Dataminer:
             )
             for path in discovered
         ]
+        _emit_telemetry(
+            callbacks,
+            {
+                "kind": "batch_start",
+                "dl_targets": [],
+                "proc_ids": [
+                    canonical_telemetry_target_id(
+                        job[0], str(Path(job[1]).resolve()), "", "local"
+                    )
+                    for job in jobs
+                    if _conversion_enabled_for_kind(job[0], active)
+                ],
+                "stage2_enabled": False,
+            },
+        )
 
         completed = 0
         local_failed_records: list[dict[str, Any]] = []
@@ -2551,16 +2849,50 @@ class Dataminer:
                 kind = jobs[index][0]
                 worker_errors: list[str] = []
                 if error is not None:
+                    if _is_external_process_cancelled(error, ()):
+                        summary.cancelled = True
+                        _emit_telemetry(
+                            callbacks,
+                            {
+                                "kind": "proc_settled",
+                                "target_id": canonical_telemetry_target_id(
+                                    kind, str(file_path.resolve()), "", "local"
+                                ),
+                                "outcome": "cancelled",
+                                "name": file_path.name,
+                            },
+                        )
+                        continue
                     worker_errors.append(
                         f"Conversion worker failed for {file_path.name}: "
                         f"{type(error).__name__}: {error}"
                     )
                 else:
+                    result = result or {}
+                    raw_errors = [
+                        str(value) for value in (result.get("errors") or ())
+                    ]
+                    if _is_external_process_cancelled(None, raw_errors):
+                        summary.cancelled = True
+                        for level, message in result.get("logs", ()) or ():
+                            _emit_log(callbacks, level, message)
+                        _emit_telemetry(
+                            callbacks,
+                            {
+                                "kind": "proc_settled",
+                                "target_id": canonical_telemetry_target_id(
+                                    kind, str(file_path.resolve()), "", "local"
+                                ),
+                                "outcome": "cancelled",
+                                "name": file_path.name,
+                            },
+                        )
+                        continue
                     summary.converted += int(result["converted"])
                     summary.skipped_convert += int(result["skipped"])
                     for level, message in result["logs"]:
                         _emit_log(callbacks, level, message)
-                    worker_errors.extend(str(value) for value in result["errors"] or ())
+                    worker_errors.extend(raw_errors)
 
                 if worker_errors:
                     summary.failed_converts += len(worker_errors)
@@ -2587,6 +2919,25 @@ class Dataminer:
                     else:
                         resolved_local_records.append(record)
 
+                _emit_telemetry(
+                    callbacks,
+                    {
+                        "kind": "proc_settled",
+                        "target_id": canonical_telemetry_target_id(
+                            kind, str(file_path.resolve()), "", "local"
+                        ),
+                        "outcome": (
+                            "failed_convert"
+                            if worker_errors
+                            else (
+                                "converted"
+                                if int(result.get("converted", 0) or 0) > 0
+                                else "skipped_convert"
+                            )
+                        ),
+                        "name": file_path.name,
+                    },
+                )
                 _emit_progress(
                     callbacks, "convert", completed, len(discovered), file_path.name, summary
                 )
@@ -2958,6 +3309,24 @@ class Dataminer:
             settings,
             cancel_event=effective_cancel_event,
             on_log=callbacks.on_log if callbacks else None,
+            telemetry=getattr(callbacks, "transfer_mailbox", None),
+        )
+        _emit_telemetry(
+            callbacks,
+            {
+                "kind": "batch_start",
+                "dl_targets": [
+                    (
+                        item_canonical_telemetry_id(k, it),
+                        max(0, int(getattr(it, "size", 0) or 0)),
+                    )
+                    for k, it in targets
+                ],
+                "proc_ids": compute_proc_eligible(
+                    targets, settings=settings, needs_stage2=needs_stage2
+                ),
+                "stage2_enabled": needs_stage2,
+            },
         )
 
         cdb_attempt_records: list[tuple[CdbFile, str, str, str]] = []
@@ -3047,7 +3416,17 @@ class Dataminer:
                 if kind == "cdb" and item_mode == DownloadMode.SKIP_ANY:
                     # CDB acquisition never permits the explicit cache-integrity bypass.
                     item_mode = DownloadMode.SKIP
-                status = item.download(downloader=dl, mode=item_mode, quiet=True)
+                if isinstance(item, AbstractManifestFile) and _download_accepts_target_id(
+                    item.download
+                ):
+                    status = item.download(
+                        downloader=dl,
+                        mode=item_mode,
+                        quiet=True,
+                        target_id=item_canonical_telemetry_id(kind, item),
+                    )
+                else:
+                    status = item.download(downloader=dl, mode=item_mode, quiet=True)
                 return kind, item, status, ""
             except DownloadCancelledError as exc:
                 return kind, item, "cancelled", str(exc)
@@ -3078,6 +3457,19 @@ class Dataminer:
             else:
                 summary.skipped_convert += 1
             convert_done += 1
+            _emit_telemetry(
+                callbacks,
+                {
+                    "kind": "proc_settled",
+                    "target_id": item_canonical_telemetry_id(kind, item),
+                    "outcome": (
+                        "failed_convert"
+                        if _conversion_enabled_for_kind(kind, settings)
+                        else "skipped_convert"
+                    ),
+                    "name": item.name,
+                },
+            )
             _emit_progress(
                 callbacks,
                 "convert",
@@ -3097,6 +3489,18 @@ class Dataminer:
                 key = _item_key(kind, item)
                 if key not in scan_failed_keys:
                     summary.satisfied_target_keys.append(key)
+                if kind == "asset_bundle" and (needs_stage2 or index_asset_inventory):
+                    _emit_telemetry(
+                        callbacks,
+                        {
+                            "kind": "proc_settled",
+                            "target_id": item_canonical_telemetry_id(kind, item),
+                            "outcome": (
+                                "skipped_convert" if needs_stage2 else "inventory_failed"
+                            ),
+                            "name": item.name,
+                        },
+                    )
                 return
             convert_scheduled_total += 1
             if convert_pool_broken:
@@ -3158,10 +3562,28 @@ class Dataminer:
                         f"[CONTENT INDEX] Cannot safely remove non-matching bundle "
                         f"{item.name}; retaining the raw file: {exc}",
                     )
+                    _emit_telemetry(
+                        callbacks,
+                        {
+                            "kind": "proc_settled",
+                            "target_id": item_canonical_telemetry_id("asset_bundle", item),
+                            "outcome": "content_filtered",
+                            "name": item.name,
+                        },
+                    )
                     return
 
             summary.content_filtered_bundles += 1
             summary.excluded_target_keys.append(_item_key("asset_bundle", item))
+            _emit_telemetry(
+                callbacks,
+                {
+                    "kind": "proc_settled",
+                    "target_id": item_canonical_telemetry_id("asset_bundle", item),
+                    "outcome": "content_filtered",
+                    "name": item.name,
+                },
+            )
             _emit_log(
                 callbacks,
                 "info",
@@ -3547,12 +3969,23 @@ class Dataminer:
             result: Any,
             error: BaseException | None,
         ) -> None:
-            nonlocal convert_done
+            nonlocal convert_done, cancelled
             if error is not None:
                 if isinstance(error, BrokenProcessPool):
                     _handle_broken_convert_pool(error, (kind, item))
                     return
-                if cancelled and "ExternalProcessCancelledError" in f"{type(error).__name__}: {error}":
+                if _is_external_process_cancelled(error, ()):
+                    cancelled = True
+                    summary.cancelled = True
+                    _emit_telemetry(
+                        callbacks,
+                        {
+                            "kind": "proc_settled",
+                            "target_id": item_canonical_telemetry_id(kind, item),
+                            "outcome": "cancelled",
+                            "name": item.name,
+                        },
+                    )
                     return
                 _record_conversion_failure(
                     kind,
@@ -3566,11 +3999,20 @@ class Dataminer:
             worker_errors = [
                 str(value) for value in (result.get("errors", ()) or ())
             ]
-            if cancelled and worker_errors and all(
-                "ExternalProcessCancelledError" in err for err in worker_errors
-            ):
+            if _is_external_process_cancelled(None, worker_errors):
+                cancelled = True
+                summary.cancelled = True
                 for level, message in result.get("logs", ()) or ():
                     _emit_log(callbacks, level, message)
+                _emit_telemetry(
+                    callbacks,
+                    {
+                        "kind": "proc_settled",
+                        "target_id": item_canonical_telemetry_id(kind, item),
+                        "outcome": "cancelled",
+                        "name": item.name,
+                    },
+                )
                 return
 
             convert_done += 1
@@ -3612,6 +4054,23 @@ class Dataminer:
                 if key not in scan_failed_keys:
                     summary.satisfied_target_keys.append(key)
 
+            _emit_telemetry(
+                callbacks,
+                {
+                    "kind": "proc_settled",
+                    "target_id": item_canonical_telemetry_id(kind, item),
+                    "outcome": (
+                        "failed_convert"
+                        if worker_errors
+                        else (
+                            "converted"
+                            if int(result.get("converted", 0) or 0) > 0
+                            else "skipped_convert"
+                        )
+                    ),
+                    "name": item.name,
+                },
+            )
             _emit_progress(
                 callbacks,
                 "convert",
@@ -3852,6 +4311,17 @@ class Dataminer:
                         pending_failed_records,
                         callbacks,
                         content_profile,
+                    )
+                    _emit_telemetry(
+                        callbacks,
+                        {
+                            "kind": "dl_settled",
+                            "target_id": item_canonical_telemetry_id(k, obj),
+                            "kind_name": k,
+                            "status": status,
+                            "expected_size": max(0, int(getattr(obj, "size", 0) or 0)),
+                            "name": obj.name,
+                        },
                     )
                     if status == "cancelled":
                         _initiate_cancel()

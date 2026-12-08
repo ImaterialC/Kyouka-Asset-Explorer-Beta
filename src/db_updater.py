@@ -487,6 +487,24 @@ class DatabaseUpdater:
         self.tally_path = Path(tally_path).expanduser() if tally_path else None
         self.meta_path = self.db_path.with_name(self.db_path.name + ".meta.json")
         self.backup_path = self.db_path.with_name(self.db_path.name + ".bak")
+        self._telemetry: Any = None
+
+    def set_telemetry(self, telemetry: Any) -> None:
+        """Attach an optional TransferTelemetryMailbox for download activity tracking."""
+        self._telemetry = telemetry
+
+    @contextmanager
+    def _tracked_https_open(self, request: Request) -> Iterator[Any]:
+        """Open a direct HTTPS request while tracking active HTTP activity in telemetry."""
+        tel = getattr(self, "_telemetry", None)
+        if tel is not None:
+            tel.begin_http()
+        try:
+            with _open_https_url(request, timeout=self.timeout) as response:
+                yield response
+        finally:
+            if tel is not None:
+                tel.end_http()
 
     @classmethod
     def for_settings(
@@ -693,7 +711,11 @@ class DatabaseUpdater:
 
         _raise_if_cancelled(cancel_event)
         cache_dir = self._cdb_cache_dir()
-        dl = RobustDownloader(self._downloader_settings(), cancel_event=cancel_event)
+        dl = RobustDownloader(
+            self._downloader_settings(),
+            cancel_event=cancel_event,
+            telemetry=getattr(self, "_telemetry", None),
+        )
         try:
             asset_manifest = AssetManifest(truth_version, downloader=dl, base_dir=cache_dir)
             master_manifest = next(
@@ -806,7 +828,7 @@ class DatabaseUpdater:
             method="HEAD",
         )
         try:
-            with _open_https_url(request, timeout=self.timeout) as response:
+            with self._tracked_https_open(request) as response:
                 info = parse_remote_database_info(response.headers, self.remote_url)
         except Exception as exc:
             raise DatabaseUpdateError(
@@ -1101,7 +1123,12 @@ class DatabaseUpdater:
                 manifest_name="masterdata_assetmanifest",
                 truth_version=int(remote.version or 0),
             )
-            dl = RobustDownloader(self._downloader_settings(), cancel_event=cancel_event, on_log=on_log)
+            dl = RobustDownloader(
+                self._downloader_settings(),
+                cancel_event=cancel_event,
+                on_log=on_log,
+                telemetry=getattr(self, "_telemetry", None),
+            )
             try:
                 dl.download(
                     remote.url or cdb_item.url,
@@ -1307,7 +1334,7 @@ class DatabaseUpdater:
         headers: Mapping[str, str] = {}
 
         try:
-            with _open_https_url(request, timeout=self.timeout) as response:
+            with self._tracked_https_open(request) as response:
                 headers = response.headers
                 response_info = parse_remote_database_info(headers, remote.url)
                 _enforce_master_db_download_limit(
