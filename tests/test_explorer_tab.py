@@ -836,6 +836,79 @@ class ExplorerTabHeadlessTests(unittest.TestCase):
             except tk.TclError:
                 pass
 
+    def test_wave5a_explorer_tooltips_and_1px_contrast_border(self) -> None:
+        from tkinter import ttk
+        from src.gui import COLORS, KyoukaAssetExplorerApp
+        from src.ui.explorer_tab import build_bordered_tree_frame
+
+        try:
+            root = tk.Tk()
+            root.withdraw()
+        except tk.TclError as exc:
+            self.skipTest(f"Tk display unavailable: {exc}")
+
+        try:
+            app = object.__new__(KyoukaAssetExplorerApp)
+            app.root = root
+            app._busy = False
+            app._explicit_widget_tooltips = {}
+            app.notebook = ttk.Notebook(root)
+            app.notebook.pack(fill="both", expand=True)
+
+            KyoukaAssetExplorerApp._build_tab_explorer(app)
+            root.update_idletasks()
+
+            widgets = app._explorer_tab_widgets
+            # 5A.6: 1px contrast border via tk.Frame (reusable for Wave 5C)
+            self.assertIsInstance(widgets.tree_frame, tk.Frame)
+            self.assertEqual(int(widgets.tree_frame.cget("highlightthickness")), 1)
+            self.assertEqual(str(widgets.tree_frame.cget("highlightbackground")), COLORS["border"])
+            self.assertEqual(int(widgets.tree_frame.cget("bd")), 0)
+
+            reusable = build_bordered_tree_frame(root, border_color="#123456", surface_color="#FFFFFF")
+            self.assertIsInstance(reusable, tk.Frame)
+            self.assertEqual(int(reusable.cget("highlightthickness")), 1)
+            self.assertEqual(str(reusable.cget("highlightbackground")), "#123456")
+
+            # 5A.1: Every interactive descendant in Explorer has explicit tooltip & zero fallback phrases
+            descendants: list[tk.Misc] = []
+            stack = [widgets.container]
+            while stack:
+                w = stack.pop()
+                descendants.append(w)
+                try:
+                    stack.extend(w.winfo_children())
+                except tk.TclError:
+                    pass
+
+            banned = ("Run the '", "Select one or more rows", "Save Settings", "Enter or choose")
+            interactive_types = (ttk.Button, ttk.Checkbutton, ttk.Entry, ttk.Treeview)
+            interactive = [w for w in descendants if isinstance(w, interactive_types)]
+            self.assertGreaterEqual(len(interactive), 11)
+            for w in interactive:
+                self.assertIn(w, app._explicit_widget_tooltips)
+                self.assertTrue(getattr(w, "_kyouka_tooltip_attached", False))
+                tip = KyoukaAssetExplorerApp._tooltip_widget_text(app, w)
+                self.assertTrue(tip.strip())
+                for phrase in banned:
+                    self.assertNotIn(phrase, tip)
+
+            clear_tip = KyoukaAssetExplorerApp._tooltip_widget_text(app, widgets.btn_clear_search).casefold()
+            self.assertIn("clear", clear_tip)
+            self.assertIn("filter", clear_tip)
+
+            tree_tip = KyoukaAssetExplorerApp._tooltip_widget_text(app, widgets.tree).casefold()
+            self.assertIn("expand", tree_tip)
+            self.assertIn("collapse", tree_tip)
+            self.assertIn("space", tree_tip)
+            self.assertIn("checked", tree_tip)
+            self.assertIn("focused", tree_tip)
+        finally:
+            try:
+                root.destroy()
+            except tk.TclError:
+                pass
+
 
 if __name__ == "__main__":
     unittest.main()

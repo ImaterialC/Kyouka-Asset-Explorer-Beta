@@ -20,7 +20,9 @@ from src.ui.completion_dialog import (
     DEFAULT_DONE_GIF_PATH,
     DownloadCompleteDialog,
     MAX_GIF_FRAMES,
+    MAX_GIF_SIZE,
     build_completion_header,
+    compute_gif_budget,
     format_elapsed_duration,
     resolve_completion_output_dir,
 )
@@ -65,9 +67,20 @@ class _FakeWidget:
         self._after_counter = 0
         self.active_afters: dict[str, object] = {}
         self.cancelled_afters: list[str] = []
+        self.pack_calls: list[dict] = []
+        self.inserted_text: list[tuple[str, str]] = []
 
-    def pack(self, **_kwargs) -> None:
+    def set(self, *_args) -> None:
         pass
+
+    def pack(self, **kwargs) -> None:
+        self.pack_calls.append(dict(kwargs))
+
+    def insert(self, index: str, text: str) -> None:
+        self.inserted_text.append((index, text))
+
+    def yview(self, *_args) -> tuple[float, float]:
+        return (0.0, 1.0)
 
     def grid(self, **_kwargs) -> None:
         pass
@@ -145,6 +158,7 @@ class _FakeWidget:
 
 class CompletionPopupAndTrayTests(unittest.TestCase):
     def test_done1_gif_exists_and_under_500kb_budget(self) -> None:
+        self.assertEqual(MAX_GIF_SIZE, (420, 200))
         self.assertTrue(DEFAULT_DONE_GIF_PATH.is_file(), f"Missing {DEFAULT_DONE_GIF_PATH}")
         size_bytes = DEFAULT_DONE_GIF_PATH.stat().st_size
         self.assertLessEqual(size_bytes, 512_000, f"Done1.gif exceeds 500 KiB: {size_bytes}")
@@ -152,8 +166,7 @@ class CompletionPopupAndTrayTests(unittest.TestCase):
             n_frames = int(getattr(img, "n_frames", 1))
             self.assertGreater(n_frames, 1)
             self.assertLessEqual(n_frames, MAX_GIF_FRAMES)
-            self.assertLessEqual(img.width, 280)
-            self.assertLessEqual(img.height, 280)
+            self.assertEqual((img.width, img.height), (240, 130))
 
     def test_architecture_isolation_and_no_eager_pystray_import(self) -> None:
         for rel in ("src/ui/completion_dialog.py", "src/ui/tray_controller.py"):
@@ -290,6 +303,8 @@ class CompletionPopupAndTrayTests(unittest.TestCase):
             patch("src.ui.completion_dialog.tk.Toplevel", side_effect=make_toplevel),
             patch("src.ui.completion_dialog.tk.Frame", side_effect=lambda *a, **k: _FakeWidget(*a, **k)),
             patch("src.ui.completion_dialog.tk.Label", side_effect=make_label),
+            patch("src.ui.completion_dialog.tk.Text", side_effect=lambda *a, **k: _FakeWidget(*a, **k)),
+            patch("src.ui.completion_dialog.ttk.Scrollbar", side_effect=lambda *a, **k: _FakeWidget(*a, **k)),
             patch("src.ui.completion_dialog.ttk.Button", side_effect=make_button),
             patch("PIL.ImageTk.PhotoImage", side_effect=_fake_photo),
         ):
@@ -361,6 +376,8 @@ class CompletionPopupAndTrayTests(unittest.TestCase):
             patch("src.ui.completion_dialog.tk.Toplevel", side_effect=make_toplevel),
             patch("src.ui.completion_dialog.tk.Frame", side_effect=lambda *a, **k: _FakeWidget(*a, **k)),
             patch("src.ui.completion_dialog.tk.Label", side_effect=make_label),
+            patch("src.ui.completion_dialog.tk.Text", side_effect=lambda *a, **k: _FakeWidget(*a, **k)),
+            patch("src.ui.completion_dialog.ttk.Scrollbar", side_effect=lambda *a, **k: _FakeWidget(*a, **k)),
             patch("src.ui.completion_dialog.ttk.Button", side_effect=make_button),
             patch("PIL.ImageTk.PhotoImage", side_effect=lambda img, **_kw: f"photo:{id(img)}"),
         ):
@@ -850,6 +867,219 @@ class CompletionPopupAndTrayTests(unittest.TestCase):
                 root.destroy()
             except tk.TclError:
                 pass
+
+    def test_completion_dialog_high_dpi_gif_cap_scrollable_cdb_and_bottom_first_actions(self) -> None:
+        # 1. Dynamic DPI / screen-height GIF budget matrix (100%, 125%, 150%)
+        self.assertEqual(compute_gif_budget(1080, has_cdb=False), (420, 200))
+        self.assertEqual(compute_gif_budget(1080, has_cdb=True), (420, 200))
+        self.assertEqual(compute_gif_budget(864, has_cdb=False), (420, 200))
+        self.assertEqual(compute_gif_budget(864, has_cdb=True), (420, 176))
+        self.assertEqual(compute_gif_budget(720, has_cdb=False), (420, 180))
+        self.assertEqual(compute_gif_budget(720, has_cdb=True), (420, 140))
+
+        # 2. Synthetic 600x320 GIF + 10-category CDB summary under simulated 150% DPI (720px height)
+        with tempfile.TemporaryDirectory() as td:
+            synth_gif = Path(td) / "big.gif"
+            frames = [
+                Image.new("RGBA", (600, 320), (140, 110, 200, 255)),
+                Image.new("RGBA", (600, 320), (180, 130, 220, 255)),
+            ]
+            frames[0].save(
+                synth_gif,
+                save_all=True,
+                append_images=frames[1:],
+                duration=120,
+                loop=0,
+            )
+
+            summary_10_cat = DatamineSummary(
+                total_targets=1,
+                downloaded=1,
+                cdb_post_summary={
+                    "outcome": "partial",
+                    "first_failed_stage": "signature",
+                    "reused_identical": False,
+                    "sqlite_path": f"{td}/masterdata_master_0003.sqlite",
+                    "export_nonstory": True,
+                    "export_dir": f"{td}/cdb_nonstory_export/run_20261208_150000",
+                    "total_exported_entries": 1000,
+                    "by_category": {
+                        cat: {"exported_entries": 100}
+                        for cat in (
+                            "homescreen",
+                            "guildhouse",
+                            "skill",
+                            "monster",
+                            "item",
+                            "equipment",
+                            "ex_equipment",
+                            "furniture",
+                            "caravan",
+                            "profile_ui",
+                        )
+                    },
+                    "category_statuses": {"caravan": "optional_missing"},
+                    "warnings": ["Optional table caravan_dish absent."],
+                    "message": "Read-only export completed with skip_signature=True.",
+                },
+            )
+
+            created_frames: list[_FakeWidget] = []
+            created_texts: list[_FakeWidget] = []
+            captured_sizes: list[tuple[int, int]] = []
+
+            class _FakeWin720(_FakeWidget):
+                def winfo_screenheight(self) -> int:
+                    return 720
+
+            def _make_frame(*args, **kwargs):
+                w = _FakeWidget(*args, **kwargs)
+                created_frames.append(w)
+                return w
+
+            def _make_text(*args, **kwargs):
+                w = _FakeWidget(*args, **kwargs)
+                created_texts.append(w)
+                return w
+
+            with (
+                patch("src.ui.completion_dialog.tk.Toplevel", side_effect=lambda *a, **k: _FakeWin720(*a, **k)),
+                patch("src.ui.completion_dialog.tk.Frame", side_effect=_make_frame),
+                patch("src.ui.completion_dialog.tk.Label", side_effect=lambda *a, **k: _FakeWidget(*a, **k)),
+                patch("src.ui.completion_dialog.tk.Text", side_effect=_make_text),
+                patch("src.ui.completion_dialog.ttk.Scrollbar", side_effect=lambda *a, **k: _FakeWidget(*a, **k)),
+                patch("src.ui.completion_dialog.ttk.Button", side_effect=lambda *a, **k: _FakeWidget(*a, **k)),
+                patch("PIL.ImageTk.PhotoImage", side_effect=lambda img, **_kw: captured_sizes.append(img.size) or f"p:{id(img)}"),
+            ):
+                dlg = DownloadCompleteDialog(
+                    _FakeWidget(),
+                    summary_10_cat,
+                    elapsed_seconds=12.3,
+                    output_dir=Path(td),
+                    gif_path=synth_gif,
+                )
+
+                # Dynamic height cap (140px at 720px screen + CDB) applied preserving aspect ratio
+                gif_sizes = captured_sizes[-len(dlg._frames):]
+                self.assertEqual(dlg._gif_budget, (420, 140))
+                self.assertEqual(len(gif_sizes), 2)
+                for w_px, h_px in gif_sizes:
+                    self.assertLessEqual(w_px, 420)
+                    self.assertLessEqual(h_px, 140)
+                    self.assertGreater(w_px, h_px)
+
+                # actions_frame packed bottom-first inside body (created_frames[0] is body, [1] is actions_frame)
+                self.assertIs(dlg.actions_frame, created_frames[1])
+                self.assertEqual(dlg.actions_frame.pack_calls[0].get("side"), "bottom")
+
+                # >6 line CDB summary uses bounded height=6 disabled tk.Text
+                self.assertIsNone(dlg.cdb_detail_label)
+                self.assertIsNotNone(dlg.cdb_detail_text)
+                self.assertEqual(dlg.cdb_detail_text.kwargs.get("height"), 6)
+                self.assertEqual(dlg.cdb_detail_text.configured.get("state"), "disabled")
+                self.assertEqual(len(created_texts), 1)
+
+                dlg.window.destroy()
+                self.assertEqual(dlg._frames, [])
+                self.assertIsNone(dlg._anim_after_id)
+
+            # DPI-aware GIF budget: 150% DPI reduces height budget vs 100% DPI
+            self.assertEqual(compute_gif_budget(1080, has_cdb=True, dpi_scale=1.0), (420, 200))
+            self.assertEqual(compute_gif_budget(1080, has_cdb=True, dpi_scale=1.5), (420, 140))
+
+            # Embedded newlines inside cdb_info["message"] trigger bounded height=6 tk.Text
+            multiline_summary = DatamineSummary(
+                total_targets=1,
+                downloaded=1,
+                cdb_post_summary={
+                    "outcome": "partial",
+                    "message": "Line 1\nLine 2\nLine 3\nLine 4\nLine 5\nLine 6",
+                },
+            )
+            short_summary = DatamineSummary(
+                total_targets=1,
+                downloaded=1,
+                cdb_post_summary={
+                    "outcome": "complete",
+                    "message": "All done.",
+                },
+            )
+            with (
+                patch("src.ui.completion_dialog.tk.Toplevel", side_effect=lambda *a, **k: _FakeWin720(*a, **k)),
+                patch("src.ui.completion_dialog.tk.Frame", side_effect=_make_frame),
+                patch("src.ui.completion_dialog.tk.Label", side_effect=lambda *a, **k: _FakeWidget(*a, **k)),
+                patch("src.ui.completion_dialog.tk.Text", side_effect=_make_text),
+                patch("src.ui.completion_dialog.ttk.Scrollbar", side_effect=lambda *a, **k: _FakeWidget(*a, **k)),
+                patch("src.ui.completion_dialog.ttk.Button", side_effect=lambda *a, **k: _FakeWidget(*a, **k)),
+            ):
+                dlg_multi = DownloadCompleteDialog(
+                    _FakeWidget(),
+                    multiline_summary,
+                    gif_path=Path("nonexistent_missing.gif"),
+                )
+                self.assertIsNone(dlg_multi.cdb_detail_label)
+                self.assertIsNotNone(dlg_multi.cdb_detail_text)
+                dlg_multi.window.destroy()
+
+                dlg_short = DownloadCompleteDialog(
+                    _FakeWidget(),
+                    short_summary,
+                    gif_path=Path("nonexistent_missing.gif"),
+                )
+                self.assertIsNotNone(dlg_short.cdb_detail_label)
+                self.assertIsNone(dlg_short.cdb_detail_text)
+                dlg_short.window.destroy()
+
+            # 3. Real-Tk verification for zero-clipping & read-only scrollable CDB text
+            try:
+                root = tk.Tk()
+                try:
+                    root.attributes("-alpha", 0.0)
+                except tk.TclError:
+                    root.withdraw()
+            except tk.TclError as exc:
+                self.skipTest(f"Real Tk display unavailable: {exc}")
+            try:
+                with patch.object(tk.Toplevel, "winfo_screenheight", return_value=720):
+                    real_dlg = DownloadCompleteDialog(
+                        root,
+                        summary_10_cat,
+                        elapsed_seconds=15.0,
+                        output_dir=Path(td),
+                        gif_path=synth_gif,
+                        grab=False,
+                    )
+                    try:
+                        real_dlg.window.attributes("-alpha", 0.0)
+                    except tk.TclError:
+                        pass
+                    real_dlg.window.update()
+                    self.assertIsNotNone(real_dlg.cdb_detail_text)
+                    self.assertEqual(int(real_dlg.cdb_detail_text.cget("height")), 6)
+                    self.assertEqual(str(real_dlg.cdb_detail_text.cget("state")), "disabled")
+                    self.assertEqual(real_dlg.actions_frame.pack_info().get("side"), "bottom")
+                    self.assertEqual(real_dlg.btn_open_output.winfo_manager(), "pack")
+                    self.assertEqual(real_dlg.btn_explore_again.winfo_manager(), "pack")
+                    self.assertGreater(real_dlg.btn_open_output.winfo_reqheight(), 1)
+                    self.assertGreater(real_dlg.btn_explore_again.winfo_reqheight(), 1)
+                    self.assertLessEqual(real_dlg.window.winfo_reqheight(), 720 - 40)
+                    if real_dlg.btn_open_output.winfo_ismapped():
+                        dlg_h = real_dlg.window.winfo_height()
+                        btn_bottom = (
+                            real_dlg.btn_open_output.winfo_rooty()
+                            - real_dlg.window.winfo_rooty()
+                            + real_dlg.btn_open_output.winfo_height()
+                        )
+                        self.assertLessEqual(btn_bottom, dlg_h)
+                    real_dlg.window.destroy()
+                    root.update_idletasks()
+                    self.assertEqual(real_dlg._frames, [])
+                    self.assertIsNone(real_dlg._anim_after_id)
+            finally:
+                try:
+                    root.destroy()
+                except tk.TclError:
+                    pass
 
 
 if __name__ == "__main__":

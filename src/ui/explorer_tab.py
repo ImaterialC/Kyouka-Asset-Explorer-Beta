@@ -22,6 +22,28 @@ DEFAULT_CHILDREN_PAGE_SIZE = 250
 PLACEHOLDER_PREFIX = "__placeholder__:"
 LOAD_MORE_PREFIX = "__more__:"
 SEARCH_DEBOUNCE_MS = 150
+DEFAULT_EXPLORER_BORDER_COLOR = "#D8CDE9"
+DEFAULT_EXPLORER_SURFACE_COLOR = "#FFFFFF"
+
+
+def build_bordered_tree_frame(
+    parent: tk.Misc,
+    *,
+    border_color: str = DEFAULT_EXPLORER_BORDER_COLOR,
+    surface_color: str = DEFAULT_EXPLORER_SURFACE_COLOR,
+) -> tk.Frame:
+    """Wrap a Treeview and its scrollbars in a crisp 1px contrast-bordered tk.Frame."""
+    frame = tk.Frame(
+        parent,
+        bg=surface_color,
+        bd=0,
+        highlightthickness=1,
+        highlightbackground=border_color,
+        highlightcolor=border_color,
+    )
+    frame.columnconfigure(0, weight=1)
+    frame.rowconfigure(0, weight=1)
+    return frame
 
 
 def is_sentinel_iid(iid: str) -> bool:
@@ -77,6 +99,7 @@ class ExplorerTabWidgets:
     page_size: int = DEFAULT_CHILDREN_PAGE_SIZE
     is_busy: Callable[[], bool] | None = None
     btn_toggle_check: Any = None
+    tree_frame: Any = None
 
     model: CdnExplorerTree | None = field(default=None, init=False)
     filter_result: ExplorerFilterResult | None = field(default=None, init=False)
@@ -706,6 +729,8 @@ def build_explorer_tab(
     bind_tooltip: Callable[[tk.Widget, Callable[[Any], str]], None] | None = None,
     page_size: int = DEFAULT_CHILDREN_PAGE_SIZE,
     is_busy: Callable[[], bool] | None = None,
+    border_color: str = DEFAULT_EXPLORER_BORDER_COLOR,
+    surface_color: str = DEFAULT_EXPLORER_SURFACE_COLOR,
 ) -> ExplorerTabWidgets:
     """Build the decoupled Explorer tab using grid geometry only."""
     container = ttk.Frame(parent, padding=10)
@@ -779,11 +804,13 @@ def build_explorer_tab(
     alias_banner_label.grid(row=1, column=0, sticky="ew", padx=4, pady=(0, 6))
     alias_banner_label.grid_remove()
 
-    # Row 2: Virtual CDN Folder Treeview
-    tree_frame = ttk.Frame(container)
+    # Row 2: Virtual CDN Folder Treeview inside a 1px contrast border wrapper
+    tree_frame = build_bordered_tree_frame(
+        container,
+        border_color=border_color,
+        surface_color=surface_color,
+    )
     tree_frame.grid(row=2, column=0, sticky="nsew")
-    tree_frame.columnconfigure(0, weight=1)
-    tree_frame.rowconfigure(0, weight=1)
 
     tree = ttk.Treeview(
         tree_frame,
@@ -859,6 +886,7 @@ def build_explorer_tab(
         page_size=page_size,
         is_busy=is_busy,
         btn_toggle_check=btn_toggle_check,
+        tree_frame=tree_frame,
     )
 
     # Wire widget callbacks
@@ -932,6 +960,19 @@ def build_explorer_tab(
             ),
         )
         bind_tooltip(
+            btn_clear_search,
+            lambda _e: "Clear the Filter / Alias search box and restore the full loaded CDN folder tree.",
+        )
+        bind_tooltip(
+            tree,
+            lambda _e: (
+                "Click a folder arrow or double-click a folder to expand or collapse it (without bulk-selecting). "
+                "Single-click a file row to toggle its checkbox, or press Space (or Toggle Check) to bulk-check "
+                "or uncheck the focused folder or file. Checked [x] items—not just the focused/highlighted row—are "
+                "sent to Download."
+            ),
+        )
+        bind_tooltip(
             raw_path_check,
             lambda _e: (
                 "Toggle between friendly grouped folder labels and exact raw CDN paths (a/, v/, b/, s/, m/) "
@@ -970,10 +1011,13 @@ def build_explorer_tab(
 
 __all__ = [
     "DEFAULT_CHILDREN_PAGE_SIZE",
+    "DEFAULT_EXPLORER_BORDER_COLOR",
+    "DEFAULT_EXPLORER_SURFACE_COLOR",
     "ExplorerTabWidgets",
     "LOAD_MORE_PREFIX",
     "PLACEHOLDER_PREFIX",
     "SEARCH_DEBOUNCE_MS",
+    "build_bordered_tree_frame",
     "build_explorer_tab",
     "is_sentinel_iid",
     "parse_load_more_iid",

@@ -22,14 +22,57 @@ CDB_EXPORT_CATEGORY_LABELS: tuple[tuple[str, str], ...] = (
     ("monster", "Monster"),
     ("item", "Item"),
     ("equipment", "Equipment"),
-    ("ex_equipment", "EX Equip (opt)"),
+    ("ex_equipment", "EX Equip"),
     ("furniture", "Furniture"),
-    ("caravan", "Caravan (opt)"),
+    ("caravan", "Caravan"),
     ("profile_ui", "Profile / UI"),
 )
 _CDB_C2_CORE_CATEGORIES: frozenset[str] = frozenset(
     {"homescreen", "guildhouse", "skill", "monster"}
 )
+_CDB_CATEGORY_TOOLTIPS: dict[str, str] = {
+    "homescreen": "Include Homescreen unit comments (unit_comments) in the non-Story CDB export.",
+    "guildhouse": "Include Guildhouse / Room unit comments (room_unit_comments) in the non-Story CDB export.",
+    "skill": "Include Skill names, descriptions, and skill action text (skill_data, skill_action) in the non-Story CDB export.",
+    "monster": "Include Monster / Enemy names, descriptions, and comment overrides (unit_enemy_data, enemy_comment_override) in the non-Story CDB export.",
+    "item": "Include Item names and descriptions (item_data) in the non-Story CDB export.",
+    "equipment": "Include Equipment and Unique Equipment names and descriptions (equipment_data, unique_equipment_data) in the non-Story CDB export.",
+    "ex_equipment": (
+        "Include EX Equipment names, descriptions, and categories (ex_equipment_data, ex_equipment_category). "
+        "These tables are version-gated and safely reported as optional_missing when absent in older 0003.cdb databases."
+    ),
+    "furniture": "Include Guildhouse furniture / room item names, descriptions, and level details (room_item, room_item_detail) in the non-Story CDB export.",
+    "caravan": (
+        "Include Caravan dish names, descriptions, and effects (caravan_dish). "
+        "This table is version-gated and safely reported as optional_missing when absent in older 0003.cdb databases."
+    ),
+    "profile_ui": "Include Profile / UI text (unit profiles, emblems, tips, quests, quest areas, and daily missions: unit_profile, emblem_data, tips, quest_data, quest_area_data, daily_mission_data) in the non-Story CDB export.",
+}
+
+_QUICK_CONV_TOOLTIPS: dict[str, str] = {
+    "convert_images": (
+        "Convert Texture2D and Sprite assets inside downloaded .unity3d bundles into "
+        ".png / .webp images when Enable conversion after download is active."
+    ),
+    "convert_storydata": (
+        "Parse downloaded storydata TextAsset bytes into readable structured .json files "
+        "while preserving the canonical raw .unity3d bundle."
+    ),
+    "convert_text": (
+        "Extract plain TextAsset entries from downloaded .unity3d bundles into .txt files "
+        "while keeping the raw .unity3d bundle untouched."
+    ),
+    "convert_spine": (
+        "Extract Spine CYSP / atlas / skeleton assets (.cysp / .skel) from downloaded "
+        ".unity3d bundles."
+    ),
+    "convert_audio": (
+        "Decode downloaded .awb / CRI audio files into .wav using vgmstream-cli when configured."
+    ),
+    "convert_video": (
+        "Convert downloaded .usm video files into .mp4 using UsmToolkit / ffmpeg when configured."
+    ),
+}
 
 _EXISTING_FILE_MODE_CHOICES: tuple[str, ...] = (
     "skip — Skip when file size matches (recommended)",
@@ -138,6 +181,43 @@ class DownloadRightPanelWidgets:
     quick_prefix_filenames_check: ttk.Checkbutton
     _cdb_default_output_dir: str = "."
     cdb_category_toggle_buttons: tuple[ttk.Button, ...] = ()
+    cdb_info_banner: ttk.Label | None = None
+    delta_info_label: ttk.Label | None = None
+    delta_baseline_status_label: ttk.Label | None = None
+    delta_options_hint_label: ttk.Label | None = None
+    _last_wrap_width: int | None = None
+
+    def update_wraplengths(self, available_width: int) -> None:
+        """Adjust wrapped label wraplengths dynamically to match panel width."""
+        try:
+            width = int(available_width)
+        except (TypeError, ValueError):
+            return
+        if width <= 0:
+            return
+        prev = getattr(self, "_last_wrap_width", None)
+        if prev is not None and abs(width - prev) < 4:
+            return
+        self._last_wrap_width = width
+
+        targets = (
+            ("delta_info_label", 28),
+            ("delta_baseline_status_label", 28),
+            ("delta_legacy_scope_label", 28),
+            ("delta_options_hint_label", 28),
+            ("cdb_info_banner", 16),
+            ("cdb_output_sqlite_hint_label", 44),
+            ("cdb_export_dir_hint_label", 44),
+            ("quick_flatten_warn_label", 44),
+        )
+        for attr, inset in targets:
+            widget = getattr(self, attr, None)
+            if widget is None:
+                continue
+            try:
+                widget.configure(wraplength=max(220, width - inset))
+            except (tk.TclError, AttributeError):
+                continue
 
     def update_cdb_default_path_hints(self, output_dir: Path | str) -> None:
         """Refresh muted default path hints for Output SQLite and Export Directory."""
@@ -156,7 +236,8 @@ class DownloadRightPanelWidgets:
         if hasattr(self, "cdb_export_dir_hint_var"):
             self.cdb_export_dir_hint_var.set(
                 f"Default when blank: {default_export} "
-                "(auto-uses run_YYYYMMDD_HHMMSS subfolder if occupied)"
+                "(auto-uses run_YYYYMMDD_HHMMSS only when target export/provenance files exist with Overwrite off; "
+                "explicit custom folder with Overwrite off fails safely instead)"
             )
 
     def sync_cdb_option_states(self) -> None:
@@ -359,7 +440,7 @@ def build_download_right_panel(
     )
     delta_info_box.grid(row=0, column=0, sticky="ew")
     delta_info_box.columnconfigure(0, weight=1)
-    ttk.Label(
+    delta_info_label = ttk.Label(
         delta_info_box,
         text=(
             "Compare the active TruthVersion CDN manifests and validated Master DB against your saved "
@@ -368,14 +449,16 @@ def build_download_right_panel(
         style="Muted.TLabel",
         wraplength=520,
         justify="left",
-    ).grid(row=0, column=0, sticky="ew", pady=(0, 6))
-    ttk.Label(
+    )
+    delta_info_label.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+    delta_baseline_status_label = ttk.Label(
         delta_info_box,
         textvariable=delta_baseline_status_var,
         style="Section.TLabel",
         wraplength=520,
         justify="left",
-    ).grid(row=1, column=0, sticky="ew")
+    )
+    delta_baseline_status_label.grid(row=1, column=0, sticky="ew")
 
     delta_options = ttk.LabelFrame(delta_panel, text="Delta Options & Action", padding=(10, 8))
     delta_options.grid(row=1, column=0, sticky="ew", pady=(8, 0))
@@ -404,7 +487,7 @@ def build_download_right_panel(
     )
     btn_run_delta.grid(row=1, column=1, sticky="e", pady=2)
 
-    ttk.Label(
+    delta_options_hint_label = ttk.Label(
         delta_options,
         text=(
             "Configure Include A/V, Filter by Bundle Content, and Download Options below. "
@@ -413,7 +496,8 @@ def build_download_right_panel(
         style="Muted.TLabel",
         wraplength=520,
         justify="left",
-    ).grid(row=2, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+    )
+    delta_options_hint_label.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(6, 0))
 
     bind_tooltip(
         delta_include_media_check,
@@ -440,36 +524,29 @@ def build_download_right_panel(
     cdb_panel.grid(row=0, column=0, sticky="nsew")
     cdb_panel.columnconfigure(0, weight=1)
 
-    cdb_target_box = ttk.LabelFrame(
-        cdb_panel, text="Master Data (CDB) — Locked Stage A Targets", padding=(8, 6)
-    )
-    cdb_target_box.grid(row=0, column=0, sticky="ew")
-    cdb_target_box.columnconfigure(1, weight=1)
-    for row_idx, (field_label, field_value) in enumerate(
-        (
-            ("CDN Root:", f"{CDB_CDN_PATH_FILTER} — Unity AssetBundles (locked)"),
-            ("Manifest Filter:", CDB_MANIFEST_FILTER),
-            ("Target Pattern:", CDB_ASSETBUNDLE_FILTER),
-        )
-    ):
-        ttk.Label(cdb_target_box, text=field_label, style="Section.TLabel").grid(
-            row=row_idx, column=0, sticky="w", padx=(0, 8), pady=2
-        )
-        locked_entry = ttk.Entry(cdb_target_box)
-        locked_entry.insert(0, field_value)
-        locked_entry.configure(state="readonly")
-        locked_entry.grid(row=row_idx, column=1, sticky="ew", pady=2)
-
-    ttk.Label(
-        cdb_target_box,
-        text="0004.cdb and detached .sig remain raw/unsupported; zero UnityPy or CDB repacking.",
+    cdb_info_banner = ttk.Label(
+        cdb_panel,
+        text=(
+            "Stage A targets are locked to official Master Data CDB/signature manifest files. "
+            "0004.cdb and detached .sig remain raw/unsupported; zero UnityPy or CDB repacking."
+        ),
         style="Muted.TLabel",
         wraplength=520,
         justify="left",
-    ).grid(row=3, column=0, columnspan=2, sticky="ew", pady=(5, 0))
+    )
+    cdb_info_banner.grid(row=0, column=0, sticky="ew", padx=2, pady=(0, 6))
+    bind_tooltip(
+        cdb_info_banner,
+        lambda _e: (
+            f"Locked Stage A filters — CDN Root: {CDB_CDN_PATH_FILTER} (Unity AssetBundles) | "
+            f"Manifest Filter: {CDB_MANIFEST_FILTER} | "
+            f"Target Pattern: {CDB_ASSETBUNDLE_FILTER}. "
+            "0004.cdb and detached .sig remain raw/unsupported; zero UnityPy or CDB repacking."
+        ),
+    )
 
     cdb_dl_box = ttk.LabelFrame(cdb_panel, text="Stage A Raw Download Mode", padding=(8, 6))
-    cdb_dl_box.grid(row=1, column=0, sticky="ew", pady=(6, 0))
+    cdb_dl_box.grid(row=1, column=0, sticky="ew", pady=(0, 0))
     cdb_dl_box.columnconfigure(1, weight=1)
     ttk.Label(cdb_dl_box, text="Existing File Mode:", style="Card.TLabel").grid(
         row=0, column=0, sticky="w", padx=(0, 8)
@@ -482,6 +559,14 @@ def build_download_right_panel(
     )
     cdb_mode_combo.grid(row=0, column=1, sticky="ew")
     cdb_mode_combo.bind("<<ComboboxSelected>>", lambda _e: on_quick_mode_changed())
+    bind_tooltip(
+        cdb_mode_combo,
+        lambda _e: (
+            "Stage A Existing File Mode for raw CDB/.sig downloads: Skip reuses an existing file when size "
+            "and MD5 match; Skip Any trusts any non-empty existing file; Redownload forces a fresh download "
+            "and atomic replacement."
+        ),
+    )
 
     cdb_c12_box = ttk.LabelFrame(
         cdb_panel,
@@ -503,7 +588,11 @@ def build_download_right_panel(
     cdb_export_format_var = tk.StringVar(value="csv")
     cdb_export_dir_var = tk.StringVar(value="")
     cdb_export_dir_hint_var = tk.StringVar(
-        value="Default when blank: ./cdb_nonstory_export (auto-uses run_YYYYMMDD_HHMMSS subfolder if occupied)"
+        value=(
+            "Default when blank: ./cdb_nonstory_export "
+            "(auto-uses run_YYYYMMDD_HHMMSS only when target export/provenance files exist with Overwrite off; "
+            "explicit custom folder with Overwrite off fails safely instead)"
+        )
     )
     cdb_skip_signature_var = tk.BooleanVar(value=False)
     cdb_overwrite_var = tk.BooleanVar(value=False)
@@ -598,6 +687,10 @@ def build_download_right_panel(
         )
         chk.grid(row=grid_row, column=grid_col, sticky="w", padx=(0, 8), pady=1)
         cdb_category_checks[cat_key] = chk
+        bind_tooltip(
+            chk,
+            lambda _e, tip=_CDB_CATEGORY_TOOLTIPS[cat_key]: tip,
+        )
 
     ttk.Label(cdb_c12_box, text="Export Format:", style="Card.TLabel").grid(
         row=5, column=0, sticky="w", padx=(16, 6), pady=2
@@ -725,8 +818,8 @@ def build_download_right_panel(
         cdb_export_nonstory_check,
         lambda _e: (
             "Extract non-Story text from decoded 0003.cdb using cryptographic anchor fingerprinting "
-            "(Homescreen, Guildhouse, Skill, Monster, Item, Equipment, EX Equipment [optional], "
-            "Furniture, Caravan [optional], Profile / UI) into formula-hardened CSV/TSV/JSON."
+            "(Homescreen, Guildhouse, Skill, Monster, Item, Equipment, EX Equipment, "
+            "Furniture, Caravan, Profile / UI) into formula-hardened CSV/TSV/JSON."
         ),
     )
     bind_tooltip(
@@ -741,6 +834,106 @@ def build_download_right_panel(
         lambda _e: (
             "Run Phase C1 inspection and/or Phase C2 non-Story export on an already-downloaded "
             "masterdata_master_0003.cdb in a background thread without blocking the GUI."
+        ),
+    )
+    bind_tooltip(
+        cdb_output_sqlite_entry,
+        lambda _e: (
+            "Optional path for the read-only decoded 0003.cdb SQLite database (--cdb-output). "
+            "Leave blank to use the default path shown below. Raw .cdb bytes are never altered."
+        ),
+    )
+    bind_tooltip(
+        cdb_output_sqlite_browse_btn,
+        lambda _e: (
+            "Choose where to save the read-only decoded 0003.cdb SQLite file (--cdb-output). "
+            "Leave the field blank to use the default path."
+        ),
+    )
+    bind_tooltip(
+        btn_cdb_cat_all,
+        lambda _e: "Select all 10 non-Story CDB export-category checkboxes.",
+    )
+    bind_tooltip(
+        btn_cdb_cat_c2,
+        lambda _e: "Select only the 4 Phase C2 core categories (Homescreen, Guildhouse, Skill, Monster).",
+    )
+    bind_tooltip(
+        btn_cdb_cat_none,
+        lambda _e: (
+            "Clear all export-category checkboxes without changing the CDB source, "
+            "Stage A download filters, or backend capability."
+        ),
+    )
+    bind_tooltip(
+        cdb_export_format_combo,
+        lambda _e: (
+            "Output format for Phase C2/C3 non-Story CDB export: csv, tsv, json, or all "
+            "(writes all three formats). Exported scalars are formula-hardened."
+        ),
+    )
+    bind_tooltip(
+        cdb_export_dir_entry,
+        lambda _e: (
+            "Optional custom Export Directory for non-Story CDB text. Leave blank to use Settings Output Folder "
+            "(<output_dir>/cdb_nonstory_export): when Overwrite is unchecked, a fresh run_YYYYMMDD_HHMMSS "
+            "subfolder is created automatically only when a requested category output file or "
+            "cdb_text_export_provenance.json already exists (unrelated files do not trigger it). "
+            "An explicit custom folder with Overwrite unchecked fails safely rather than overwriting existing "
+            "export files (no auto run_* subfolder)."
+        ),
+    )
+    bind_tooltip(
+        cdb_export_dir_browse_btn,
+        lambda _e: (
+            "Pick a custom Export Directory for non-Story CDB text. With Overwrite unchecked, an explicit "
+            "custom folder fails safely instead of overwriting existing export files (no auto run_* subfolder); "
+            "leave the field blank to use Settings Output Folder (<output_dir>/cdb_nonstory_export) with "
+            "automatic run_YYYYMMDD_HHMMSS collision handling."
+        ),
+    )
+    bind_tooltip(
+        cdb_cert_entry,
+        lambda _e: (
+            "Optional path to a 472-byte Coneshell V3 RSA-2048 certificate file used when signature "
+            "verification is enabled (supply either a 472-byte certificate or a 524-byte tally, not both)."
+        ),
+    )
+    bind_tooltip(
+        cdb_cert_browse_btn,
+        lambda _e: (
+            "Pick a 472-byte Coneshell V3 RSA-2048 certificate file (.bin/.cert/.der) for 0003.cdb "
+            "signature verification (use either a 472-byte certificate or a 524-byte tally, not both)."
+        ),
+    )
+    bind_tooltip(
+        cdb_tally_entry,
+        lambda _e: (
+            "Optional path to a 524-byte Coneshell V3 tally file (embeds the certificate) used as an "
+            "alternative to the 472-byte certificate when signature verification is enabled — do not "
+            "supply both."
+        ),
+    )
+    bind_tooltip(
+        cdb_tally_browse_btn,
+        lambda _e: (
+            "Pick a 524-byte Coneshell V3 tally file (.bin/.tally) for 0003.cdb signature verification. "
+            "The tally embeds the certificate as an alternative to the 472-byte certificate — do not "
+            "supply both."
+        ),
+    )
+    bind_tooltip(
+        cdb_local_input_entry,
+        lambda _e: (
+            "Optional path to a local masterdata_master_0003.cdb file for offline Decode / Export "
+            "without downloading. Leave blank to use the Stage A 0003.cdb under your Output Folder."
+        ),
+    )
+    bind_tooltip(
+        cdb_local_input_browse_btn,
+        lambda _e: (
+            "Pick a local masterdata_master_0003.cdb file to decode or export offline without "
+            "downloading from the CDN."
         ),
     )
 
@@ -975,6 +1168,7 @@ def build_download_right_panel(
         cb.grid(row=index // 3, column=index % 3, sticky="w", padx=(0, 10), pady=2)
         quick_conv_checks.append(cb)
         quick_conv_checks_by_field[field_name] = cb
+        bind_tooltip(cb, lambda _event, text=_QUICK_CONV_TOOLTIPS[field_name]: text)
 
     quick_flatten_output_var = tk.BooleanVar(value=False)
     quick_prefix_filenames_var = tk.BooleanVar(value=False)
@@ -1130,6 +1324,10 @@ def build_download_right_panel(
         quick_prefix_filenames_var=quick_prefix_filenames_var,
         quick_prefix_filenames_check=quick_prefix_filenames_check,
         cdb_category_toggle_buttons=cdb_category_toggle_buttons,
+        cdb_info_banner=cdb_info_banner,
+        delta_info_label=delta_info_label,
+        delta_baseline_status_label=delta_baseline_status_label,
+        delta_options_hint_label=delta_options_hint_label,
     )
 
     cdb_decode_sqlite_check.configure(command=widgets.sync_cdb_option_states)
