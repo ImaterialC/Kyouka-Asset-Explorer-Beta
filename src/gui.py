@@ -19,6 +19,7 @@ import sys
 import threading
 import time
 import tkinter as tk
+import weakref
 import webbrowser
 from dataclasses import replace
 from datetime import datetime
@@ -104,9 +105,11 @@ from .ui import (
     DownloadRightPanelWidgets,
     ExplorerTabWidgets,
     MetadataFooterWidgets,
+    SubtreeScrollController,
     TRAY_ACTION_QUIT,
     TRAY_ACTION_RESTORE,
     TrayController,
+    attach_subtree_mousewheel,
     build_download_right_panel,
     build_explorer_tab,
     build_metadata_footer,
@@ -400,6 +403,17 @@ COLORS = {
 class HoverTooltip:
     """Small delayed tooltip helper used for dense tables and preset descriptions."""
 
+    _active_tooltips: "weakref.WeakSet[HoverTooltip]" = weakref.WeakSet()
+
+    @classmethod
+    def hide_all(cls) -> None:
+        """Hide any currently visible or pending HoverTooltip popups."""
+        for tip in list(cls._active_tooltips):
+            try:
+                tip._hide()
+            except Exception:
+                pass
+
     def __init__(
         self,
         widget: tk.Widget,
@@ -418,6 +432,7 @@ class HoverTooltip:
         widget.bind("<Motion>", self._on_motion, add="+")
         widget.bind("<Leave>", self._hide, add="+")
         widget.bind("<ButtonPress>", self._hide, add="+")
+        widget.bind("<Destroy>", self._hide, add="+")
 
     def _on_motion(self, event: Any) -> None:
         try:
@@ -433,12 +448,14 @@ class HoverTooltip:
             return
         self._hide()
         self._pending_text = content
+        HoverTooltip._active_tooltips.add(self)
         try:
             self._after_id = self.widget.after(
                 self.delay_ms, lambda value=content: self._show(value)
             )
         except tk.TclError:
             self._after_id = None
+            HoverTooltip._active_tooltips.discard(self)
 
     def _show(self, content: str) -> None:
         self._after_id = None
@@ -519,11 +536,13 @@ class HoverTooltip:
             popup.geometry(f"+{x}+{y}")
             self._window = popup
             self._visible_text = content
+            HoverTooltip._active_tooltips.add(self)
         except tk.TclError:
             self._window = None
             self._visible_text = ""
 
     def _hide(self, _event: Any = None) -> None:
+        HoverTooltip._active_tooltips.discard(self)
         if self._after_id is not None:
             try:
                 self.widget.after_cancel(self._after_id)
@@ -805,6 +824,17 @@ class KyoukaAssetExplorerApp:
                     self.preset_tree.selection_set(str(index))
                     break
 
+    def _bind_tooltip_provider(
+        self, widget: tk.Widget, provider: Callable[[Any], str]
+    ) -> HoverTooltip:
+        """Bind HoverTooltip and store the explicit provider for lookup/testing."""
+        registry = getattr(self, "_explicit_widget_tooltips", None)
+        if registry is None:
+            registry = {}
+            self._explicit_widget_tooltips = registry
+        registry[widget] = provider
+        return HoverTooltip(widget, provider, delay_ms=90)
+
     def _register_widget_tooltip(self, widget: tk.Misc, text: str) -> None:
         """Register an explicit per-widget tooltip and bind HoverTooltip directly."""
         registry = getattr(self, "_explicit_widget_tooltips", None)
@@ -823,7 +853,13 @@ class KyoukaAssetExplorerApp:
         """Return explicit per-widget tooltip if registered, or beginner fallback text."""
         registry = getattr(self, "_explicit_widget_tooltips", None)
         if isinstance(registry, dict) and widget in registry:
-            return registry[widget]
+            entry = registry[widget]
+            if callable(entry):
+                try:
+                    return str(entry(None) or "")
+                except Exception:
+                    return ""
+            return str(entry)
         context: list[str] = []
         parent = widget.master
         while parent is not None:
@@ -897,7 +933,7 @@ class KyoukaAssetExplorerApp:
             "Add Selected to Download Queue": "Add the selected exact CDN entries to the Download tab's metadata queue. You can review the combined selection before downloading.",
             "Use as Download Target": "Transfer the selected exact CDN entry into the Download tab as a target so you can preview and process it there.",
             "Copy Local Bundle Path": "Copy the local filesystem path of the selected Unity bundle to the clipboard.",
-            "Browse...": "Open a file/folder picker for the setting shown beside this button. The chosen path is saved only after you press Save Settings.",
+            "Browse...": "Open a file or folder picker for the path field beside this button.",
             "Double-click preset": "For an ordinary Quick Target Preset, double-click verifies the current TruthVersion against live manifests and applies the resolved filters only. A saved download recipe restores its filters and processing choices. Neither action opens Preview or starts a download; press Preview Targets and Start Download yourself. Delta recipes use the separate Run Delta Update action.",
             "Run Delta Update": "Run the live Delta comparison, not a static filename preset. It checks the selected Master DB source and current CDN snapshot against saved baselines, applies your Bundle Content, Include A/V, and Download Options, exports changed Japanese DB rows, then presents the target breakdown for review and confirmation. This does not replace Start Download for manual filters.",
             "Save Preset…": "Save the current Manifest/AssetBundle/File filters, exclusions, RegEx choice, content profile, existing-file mode, and conversion options as a reusable download recipe.",
@@ -1993,8 +2029,10 @@ class KyoukaAssetExplorerApp:
                 needs_scroll = right.winfo_reqheight() > right_canvas.winfo_height() + 2
                 if needs_scroll and not right_scroll.winfo_ismapped():
                     right_scroll.grid(row=0, column=1, sticky="ns")
-                elif not needs_scroll and right_scroll.winfo_ismapped():
-                    right_scroll.grid_remove()
+                elif not needs_scroll:
+                    if right_scroll.winfo_ismapped():
+                        right_scroll.grid_remove()
+                    right_canvas.yview_moveto(0.0)
             except tk.TclError:
                 return
 
@@ -2033,10 +2071,15 @@ class KyoukaAssetExplorerApp:
             on_push_quick_settings=self._push_quick_settings,
             on_run_delta=self._start_delta_update,
             on_run_cdb_local=self._start_cdb_local_action,
-            bind_tooltip=lambda widget, provider: HoverTooltip(widget, provider, delay_ms=90),
+            bind_tooltip=self._bind_tooltip_provider,
             on_flatten_toggled=self._on_flatten_toggled,
         )
         self._download_right_panel: DownloadRightPanelWidgets = panel
+        self._right_scroll_controller: SubtreeScrollController = attach_subtree_mousewheel(
+            right_canvas,
+            right,
+            on_scroll=HoverTooltip.hide_all,
+        )
 
         self.delta_scope_var = panel.delta_scope_var
         self.delta_legacy_scope_var = panel.delta_legacy_scope_var
@@ -2225,10 +2268,10 @@ class KyoukaAssetExplorerApp:
             ),
             on_send_selection=self._handle_explorer_send_to_download,
             resolve_alias_catalog=self._get_explorer_alias_catalog,
-            bind_tooltip=lambda widget, text_fn: HoverTooltip(
-                widget, text_fn, delay_ms=90
-            ),
+            bind_tooltip=self._bind_tooltip_provider,
             is_busy=lambda: bool(getattr(self, "_busy", False)),
+            border_color=COLORS["border"],
+            surface_color=COLORS["surface"],
         )
         self.explorer_tab = widgets.container
         self._explorer_tab_widgets = widgets
@@ -3851,7 +3894,7 @@ class KyoukaAssetExplorerApp:
             on_find_related_cdn=self._start_metadata_asset_search,
             on_cross_reference_unity=self._start_metadata_unity_cross_reference,
             on_menu_hint=lambda hint: self.stage_var.set(hint) if hasattr(self, "stage_var") else None,
-            bind_tooltip=lambda widget, provider: HoverTooltip(widget, provider, delay_ms=90),
+            bind_tooltip=self._bind_tooltip_provider,
         )
         self._metadata_footer.container.grid(
             row=3, column=0, columnspan=2, sticky="ew", pady=(8, 0)
@@ -6670,6 +6713,9 @@ class KyoukaAssetExplorerApp:
                 sync_fn = getattr(self, "_sync_right_filter_scroll_fn", None)
                 if callable(sync_fn):
                     sync_fn()
+                scroll_ctrl = getattr(self, "_right_scroll_controller", None)
+                if scroll_ctrl is not None and hasattr(scroll_ctrl, "tag_subtree"):
+                    scroll_ctrl.tag_subtree()
                 self._install_control_tooltips(canvas)
             except tk.TclError:
                 return
@@ -6728,7 +6774,9 @@ class KyoukaAssetExplorerApp:
         self, profile: CapabilityProfile | None = None
     ) -> None:
         active = profile or self._active_capability_profile()
+        prev_mode = getattr(self, "_last_right_panel_mode", None)
         self._active_capability = active
+        self._last_right_panel_mode = active.panel_mode
         panel = getattr(self, "_download_right_panel", None)
         if panel is not None:
             if active.panel_mode == "delta" and hasattr(self, "settings"):
@@ -6741,6 +6789,13 @@ class KyoukaAssetExplorerApp:
             elif active.panel_mode == "cdb":
                 self._refresh_cdb_default_path_hints()
             panel.apply_capability(active)
+            if prev_mode is not None and active.panel_mode != prev_mode:
+                canvas = getattr(self, "download_filter_canvas", None)
+                if canvas is not None:
+                    try:
+                        canvas.yview_moveto(0.0)
+                    except (tk.TclError, AttributeError):
+                        pass
             self._move_focus_from_unmapped_widget(active)
             self._schedule_download_panel_refresh()
 

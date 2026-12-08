@@ -2097,6 +2097,135 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
         self.assertIn("caravan=0 (optional_missing)", gui_detail)
         self.assertIn("(+2 more)", gui_detail)
 
+    def test_wave5a_cdb_panel_simplification_tooltips_and_neutral_browse_fallback(self) -> None:
+        from src.ui.download_right_panel import CDB_EXPORT_CATEGORY_LABELS
+
+        # 5A.2: (opt) removed from UI labels while backend optional_missing remains intact
+        labels_by_key = dict(CDB_EXPORT_CATEGORY_LABELS)
+        self.assertEqual(labels_by_key["ex_equipment"], "EX Equip")
+        self.assertEqual(labels_by_key["caravan"], "Caravan")
+
+        try:
+            root = tk.Tk()
+            root.withdraw()
+        except tk.TclError as exc:
+            self.skipTest(f"Real Tk display unavailable in this environment: {exc}")
+
+        try:
+            app = object.__new__(KyoukaAssetExplorerApp)
+            app.root = root
+            app.settings = RuntimeSettings()
+            app._user_presets = []
+            app._preset_entries = [dict(DELTA_PRESET), *[{**p, "preset_type": "builtin"} for p in PRESETS]]
+            app._preset_status_by_index = {}
+            app._busy = False
+            app._last_preview = None
+            app._last_preview_key = None
+            app._exact_target_requires_all_content = False
+            app._metadata_download_queue = []
+            app._explicit_widget_tooltips = {}
+            app.version_var = tk.StringVar(value="10071800")
+            app.stage_var = tk.StringVar(value="Ready.")
+            app.notebook = ttk.Notebook(root)
+            app.notebook.pack(fill="both", expand=True)
+
+            KyoukaAssetExplorerApp._build_tab_download(app)
+            app.preset_tree.selection_set("1")  # CDB
+            KyoukaAssetExplorerApp._on_preset_selected(app)
+            root.update_idletasks()
+
+            panel = app._download_right_panel
+            # 5A.3: Locked Stage A Targets LabelFrame & readonly regex Entry widgets removed
+            descendants: list[tk.Misc] = []
+            stack = [panel.cdb_panel]
+            while stack:
+                w = stack.pop()
+                descendants.append(w)
+                try:
+                    stack.extend(w.winfo_children())
+                except tk.TclError:
+                    pass
+
+            labelframes = [w for w in descendants if isinstance(w, ttk.LabelFrame)]
+            self.assertFalse(any("Locked Stage A Targets" in str(lf.cget("text")) for lf in labelframes))
+            readonly_entries = [
+                w for w in descendants
+                if isinstance(w, ttk.Entry)
+                and not isinstance(w, ttk.Combobox)
+                and str(w.cget("state")) == "readonly"
+            ]
+            self.assertEqual(readonly_entries, [])
+
+            # Single concise visible Stage A + 0004.cdb/.sig boundary banner remains
+            self.assertIsNotNone(panel.cdb_info_banner)
+            banner_text = str(panel.cdb_info_banner.cget("text"))
+            self.assertIn("locked", banner_text.casefold())
+            self.assertIn("0004.cdb", banner_text)
+            self.assertIn(".sig", banner_text)
+            self.assertIn("UnityPy", banner_text)
+            banner_tip = KyoukaAssetExplorerApp._tooltip_widget_text(app, panel.cdb_info_banner)
+            self.assertIn(CDB_CDN_PATH_FILTER, banner_tip)
+            self.assertIn(CDB_MANIFEST_FILTER, banner_tip)
+            self.assertIn(CDB_ASSETBUNDLE_FILTER, banner_tip)
+
+            # 5A.4: Export Directory hint distinguishes blank auto-run_* vs explicit custom override
+            panel.update_cdb_default_path_hints(Path("D:/Out5A"))
+            hint_text = panel.cdb_export_dir_hint_var.get()
+            self.assertIn("Default when blank:", hint_text)
+            self.assertIn("run_YYYYMMDD_HHMMSS", hint_text)
+            self.assertIn("Overwrite off", hint_text)
+            self.assertIn("fails safely", hint_text)
+
+            # 5A.1: Every interactive descendant of CDB panel has explicit tooltip (zero generic/misleading phrases)
+            banned_phrases = ("Run the '", "Select one or more rows", "Save Settings", "Enter or choose")
+            interactive_types = (ttk.Button, ttk.Checkbutton, ttk.Entry, ttk.Combobox)
+            interactive_cdb = [w for w in descendants if isinstance(w, interactive_types)]
+            self.assertGreaterEqual(len(interactive_cdb), 28)
+            for widget in interactive_cdb:
+                self.assertIn(widget, app._explicit_widget_tooltips)
+                self.assertTrue(getattr(widget, "_kyouka_tooltip_attached", False))
+                tip = KyoukaAssetExplorerApp._tooltip_widget_text(app, widget)
+                self.assertTrue(tip.strip())
+                for banned in banned_phrases:
+                    self.assertNotIn(banned, tip, msg=f"Banned phrase {banned!r} in tooltip {tip!r}")
+
+            # Specific assertions on CDB buttons, Browse buttons, Entries, Combos, and Category checkboxes
+            _btn_all, _btn_c2, btn_none = panel.cdb_category_toggle_buttons
+            none_tip = KyoukaAssetExplorerApp._tooltip_widget_text(app, btn_none).casefold()
+            self.assertIn("checkbox", none_tip)
+            self.assertIn("stage a", none_tip)
+            self.assertIn("capability", none_tip)
+
+            ex_chk = panel.cdb_category_checks["ex_equipment"]
+            caravan_chk = panel.cdb_category_checks["caravan"]
+            ex_tip = KyoukaAssetExplorerApp._tooltip_widget_text(app, ex_chk)
+            caravan_tip = KyoukaAssetExplorerApp._tooltip_widget_text(app, caravan_chk)
+            self.assertIn("version-gated", ex_tip)
+            self.assertIn("optional_missing", ex_tip)
+            self.assertIn("version-gated", caravan_tip)
+            self.assertIn("optional_missing", caravan_tip)
+
+            # Renaming checkbox label does not break per-widget tooltip lookup
+            ex_chk.configure(text="Renamed EX")
+            self.assertEqual(KyoukaAssetExplorerApp._tooltip_widget_text(app, ex_chk), ex_tip)
+
+            export_entry_tip = KyoukaAssetExplorerApp._tooltip_widget_text(app, panel.cdb_export_dir_entry)
+            self.assertIn("run_YYYYMMDD_HHMMSS", export_entry_tip)
+            self.assertIn("cdb_text_export_provenance.json", export_entry_tip)
+            self.assertIn("fails safely", export_entry_tip)
+
+            # Global "Browse..." fallback outside Settings is workspace-neutral
+            other_frame = ttk.Frame(root)
+            plain_browse = ttk.Button(other_frame, text="Browse...")
+            fallback_tip = KyoukaAssetExplorerApp._tooltip_widget_text(app, plain_browse)
+            self.assertTrue(fallback_tip.strip())
+            self.assertNotIn("Save Settings", fallback_tip)
+        finally:
+            try:
+                root.destroy()
+            except tk.TclError:
+                pass
+
 
 if __name__ == "__main__":
     unittest.main()

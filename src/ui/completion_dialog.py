@@ -8,7 +8,18 @@ from typing import Any, Callable, Mapping
 
 DEFAULT_DONE_GIF_PATH = Path(__file__).resolve().parents[2] / "assets" / "Done1.gif"
 MAX_GIF_FRAMES = 40
-MAX_GIF_SIZE = (280, 180)
+MAX_GIF_SIZE = (420, 200)
+
+
+def compute_gif_budget(screen_height: int, *, has_cdb: bool = False) -> tuple[int, int]:
+    """Return ``(max_width, max_height)`` ceiling capped for live screen height and DPI."""
+    max_w, base_max_h = MAX_GIF_SIZE
+    try:
+        sh = max(360, int(screen_height))
+    except (TypeError, ValueError):
+        sh = 1080
+    cap_h = min(base_max_h, max(120, int(sh * 0.25) - (40 if has_cdb else 0)))
+    return (max_w, cap_h)
 
 
 def format_elapsed_duration(elapsed_seconds: float | None) -> str:
@@ -151,6 +162,33 @@ class DownloadCompleteDialog:
         body = tk.Frame(self.window, bg=self.BG, padx=20, pady=16)
         body.pack(fill="both", expand=True)
 
+        cdb_info = getattr(self.summary, "cdb_post_summary", None)
+        self.resolved_output_path = resolve_completion_output_dir(
+            self.output_dir,
+            cdb_info if isinstance(cdb_info, Mapping) else None,
+        )
+
+        # Pack action buttons FIRST anchored to the bottom so High-DPI or long
+        # CDB summaries can never clip Open Kyouka Output / Explore Again.
+        actions = tk.Frame(body, bg=self.BG)
+        actions.pack(side="bottom", fill="x", pady=(8, 0))
+        self.actions_frame = actions
+
+        self.btn_open_output = ttk.Button(
+            actions,
+            text="Open Kyouka Output",
+            style="Primary.TButton",
+            command=self._handle_open_output,
+        )
+        self.btn_open_output.pack(side="left", fill="x", expand=True, padx=(0, 6))
+
+        self.btn_explore_again = ttk.Button(
+            actions,
+            text="Explore Again",
+            command=self._handle_explore_again,
+        )
+        self.btn_explore_again.pack(side="left", fill="x", expand=True, padx=(6, 0))
+
         # Animated GIF banner area
         self.banner_frame = tk.Frame(
             body,
@@ -262,7 +300,8 @@ class DownloadCompleteDialog:
 
         # Optional unified CDB C1/C2 post-download section
         self.cdb_section_text = ""
-        cdb_info = getattr(self.summary, "cdb_post_summary", None)
+        self.cdb_detail_label: tk.Label | None = None
+        self.cdb_detail_text: tk.Text | None = None
         if isinstance(cdb_info, Mapping):
             cdb_lines = self._format_cdb_lines(cdb_info)
             self.cdb_section_text = "\n".join(cdb_lines)
@@ -284,41 +323,48 @@ class DownloadCompleteDialog:
                 anchor="w",
             )
             cdb_title.pack(fill="x")
-            self.cdb_detail_label = tk.Label(
-                cdb_box,
-                text=self.cdb_section_text,
-                font=("Segoe UI", 9),
-                fg=self.TEXT,
-                bg=self.SURFACE_ALT,
-                justify="left",
-                anchor="w",
-                wraplength=460,
+            estimated_visual_lines = sum(
+                max(1, (len(line) + 63) // 64) for line in cdb_lines
             )
-            self.cdb_detail_label.pack(fill="x", pady=(4, 0))
-
-        # Action buttons
-        actions = tk.Frame(body, bg=self.BG)
-        actions.pack(fill="x", pady=(2, 0))
-
-        self.resolved_output_path = resolve_completion_output_dir(
-            self.output_dir,
-            cdb_info if isinstance(cdb_info, Mapping) else None,
-        )
-
-        self.btn_open_output = ttk.Button(
-            actions,
-            text="Open Kyouka Output",
-            style="Primary.TButton",
-            command=self._handle_open_output,
-        )
-        self.btn_open_output.pack(side="left", fill="x", expand=True, padx=(0, 6))
-
-        self.btn_explore_again = ttk.Button(
-            actions,
-            text="Explore Again",
-            command=self._handle_explore_again,
-        )
-        self.btn_explore_again.pack(side="left", fill="x", expand=True, padx=(6, 0))
+            if len(cdb_lines) > 6 or estimated_visual_lines > 6:
+                cdb_text_frame = tk.Frame(cdb_box, bg=self.SURFACE_ALT)
+                cdb_text_frame.pack(fill="x", pady=(4, 0))
+                self.cdb_detail_text = tk.Text(
+                    cdb_text_frame,
+                    height=6,
+                    width=58,
+                    wrap="word",
+                    font=("Segoe UI", 9),
+                    fg=self.TEXT,
+                    bg=self.SURFACE_ALT,
+                    relief="flat",
+                    bd=0,
+                    highlightthickness=0,
+                    padx=0,
+                    pady=0,
+                )
+                cdb_scroll = ttk.Scrollbar(
+                    cdb_text_frame,
+                    orient="vertical",
+                    command=self.cdb_detail_text.yview,
+                )
+                self.cdb_detail_text.configure(yscrollcommand=cdb_scroll.set)
+                cdb_scroll.pack(side="right", fill="y")
+                self.cdb_detail_text.pack(side="left", fill="both", expand=True)
+                self.cdb_detail_text.insert("1.0", self.cdb_section_text)
+                self.cdb_detail_text.configure(state="disabled")
+            else:
+                self.cdb_detail_label = tk.Label(
+                    cdb_box,
+                    text=self.cdb_section_text,
+                    font=("Segoe UI", 9),
+                    fg=self.TEXT,
+                    bg=self.SURFACE_ALT,
+                    justify="left",
+                    anchor="w",
+                    wraplength=460,
+                )
+                self.cdb_detail_label.pack(fill="x", pady=(4, 0))
 
     @staticmethod
     def _format_cdb_lines(cdb_info: Mapping[str, Any]) -> list[str]:
@@ -384,6 +430,16 @@ class DownloadCompleteDialog:
         try:
             from PIL import Image, ImageSequence, ImageTk
 
+            try:
+                screen_h = int(self.window.winfo_screenheight())
+            except Exception:
+                screen_h = 1080
+            gif_budget = compute_gif_budget(
+                screen_h,
+                has_cdb=bool(self.cdb_section_text),
+            )
+            self._gif_budget = gif_budget
+
             decoded_frames: list[Any] = []
             durations: list[int] = []
             with Image.open(self._gif_path) as img:
@@ -398,7 +454,7 @@ class DownloadCompleteDialog:
                     bg = Image.new("RGBA", rgba.size, self.SURFACE)
                     bg.alpha_composite(rgba)
                     rgb = bg.convert("RGB")
-                    rgb.thumbnail(MAX_GIF_SIZE, Image.Resampling.LANCZOS)
+                    rgb.thumbnail(gif_budget, Image.Resampling.LANCZOS)
                     photo = ImageTk.PhotoImage(rgb, master=self.window)
                     decoded_frames.append(photo)
                     raw_dur = int(
