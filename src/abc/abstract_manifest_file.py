@@ -51,6 +51,7 @@ class AbstractManifestFile(
         quiet: bool = False,
         telemetry: TransferTelemetryMailbox | None = None,
         transfer_name: str | None = None,
+        target_id: str = "",
     ) -> DownloadStatus:
         owns_downloader = downloader is None
         dl = downloader or RobustDownloader()
@@ -63,6 +64,8 @@ class AbstractManifestFile(
                 "telemetry": telemetry,
                 "transfer_name": transfer_name or self.name,
             }
+            if target_id:
+                download_options["target_id"] = target_id
             if self.size <= 0:
                 if self._type == AssetType.SOUND:
                     download_options["max_bytes"] = (

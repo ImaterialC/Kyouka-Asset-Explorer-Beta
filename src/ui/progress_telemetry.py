@@ -82,6 +82,7 @@ class GradientProgressBar(ttk.Frame):
         self,
         parent: tk.Misc,
         *,
+        width: int = 80,
         height: int = 14,
         segments: int = DEFAULT_GRADIENT_SEGMENTS,
         track_bg: str = "#FCFAFF",
@@ -92,6 +93,7 @@ class GradientProgressBar(ttk.Frame):
         self.columnconfigure(0, weight=1)
         self.rowconfigure(0, weight=1)
 
+        self._requested_width = max(8, int(width))
         self._height = max(6, int(height))
         self._segments = max(8, int(segments))
         self._track_bg = track_bg
@@ -99,12 +101,13 @@ class GradientProgressBar(ttk.Frame):
         self._mode: str = "determinate"
         self._fraction: float = 0.0
         self._indeterminate_phase: float = 0.0
-        self._width_hint: int = 240
+        self._width_hint: int = self._requested_width
         self._resize_after_id: str | None = None
         self._destroyed: bool = False
 
         self._canvas = tk.Canvas(
             self,
+            width=self._requested_width,
             height=self._height,
             highlightthickness=0,
             bd=0,
@@ -146,9 +149,9 @@ class GradientProgressBar(ttk.Frame):
             height = int(getattr(event, "height", 0) or 0)
         except (TypeError, ValueError):
             return
-        if width > 0:
+        if width > 1:
             self._width_hint = width
-        if height > 0:
+        if height > 1:
             self._height = height
         if self._resize_after_id is None:
             try:
@@ -163,10 +166,12 @@ class GradientProgressBar(ttk.Frame):
         if self._destroyed:
             return
         try:
-            width = int(self._canvas.winfo_width() or self._width_hint)
-            height = int(self._canvas.winfo_height() or self._height)
+            raw_w = int(self._canvas.winfo_width() or 0)
+            raw_h = int(self._canvas.winfo_height() or 0)
         except tk.TclError:
             return
+        width = raw_w if raw_w > 1 else self._width_hint
+        height = raw_h if raw_h > 1 else self._height
         self._relayout(width=max(8, width), height=max(6, height))
 
     def _on_destroy(self, event: Any = None) -> None:
@@ -197,10 +202,8 @@ class GradientProgressBar(ttk.Frame):
         n = len(self._slice_ids)
         try:
             for idx, rect_id in enumerate(self._slice_ids):
-                x0 = ix0 + round((idx * inner_w) / n)
-                x1 = ix0 + round(((idx + 1) * inner_w) / n)
-                if x1 <= x0:
-                    x1 = x0 + 1
+                x0 = min(ix1 - 1, max(ix0, ix0 + round((idx * inner_w) / n)))
+                x1 = min(ix1, max(x0 + 1, ix0 + round(((idx + 1) * inner_w) / n)))
                 self._canvas.coords(rect_id, x0, iy0, x1, iy1)
             self._canvas.coords(
                 self._border_rect,
@@ -341,11 +344,40 @@ class ProgressBarFacade:
 
     def __init__(self, footer: "ProgressTelemetryFooter") -> None:
         self._footer = footer
+        self._single_bar_observer: Callable[[str, float, float], None] | None = None
         self._state: dict[str, Any] = {
             "mode": "determinate",
             "maximum": 100.0,
             "value": 0.0,
         }
+
+    def set_single_bar_observer(
+        self, observer: Callable[[str, float, float], None] | None
+    ) -> None:
+        self._single_bar_observer = observer
+
+    def reset(
+        self,
+        *,
+        mode: str = "determinate",
+        value: float = 0.0,
+        maximum: float = 100.0,
+    ) -> None:
+        norm_mode = str(mode or "determinate").strip().casefold()
+        if norm_mode not in {"determinate", "indeterminate"}:
+            norm_mode = "determinate"
+        self._state["mode"] = norm_mode
+        self._state["maximum"] = max(1.0, float(maximum or 100.0))
+        self._state["value"] = max(0.0, min(self._state["maximum"], float(value or 0.0)))
+
+    def _notify_observer(self) -> None:
+        observer = self._single_bar_observer
+        if observer is not None:
+            observer(
+                str(self._state["mode"]),
+                float(self._state["value"]),
+                float(self._state["maximum"]),
+            )
 
     def configure(self, **kwargs: Any) -> None:
         if "mode" in kwargs and kwargs["mode"] is not None:
@@ -376,6 +408,9 @@ class ProgressBarFacade:
             )
             self._footer.total_bar.set_fraction(frac)
 
+        if "mode" in kwargs or "value" in kwargs or "maximum" in kwargs:
+            self._notify_observer()
+
     config = configure
 
     def cget(self, key: str) -> Any:
@@ -390,11 +425,13 @@ class ProgressBarFacade:
         del interval
         self._state["mode"] = "indeterminate"
         self._footer.set_indeterminate(True)
+        self._notify_observer()
 
     def stop(self) -> None:
         if self._state["mode"] == "indeterminate":
             self._state["mode"] = "determinate"
         self._footer.set_indeterminate(False)
+        self._notify_observer()
 
 
 class ProgressTelemetryFooter:
@@ -418,6 +455,7 @@ class ProgressTelemetryFooter:
         conv_detail_var: tk.StringVar,
         btn_minimize_tray: ttk.Button,
         btn_cancel: ttk.Button,
+        can_resume: Callable[[], bool] | None = None,
     ) -> None:
         self.container = container
         self.status_row = status_row
@@ -434,6 +472,7 @@ class ProgressTelemetryFooter:
         self.conv_detail_var = conv_detail_var
         self.btn_minimize_tray = btn_minimize_tray
         self.btn_cancel = btn_cancel
+        self._can_resume = can_resume
 
         self._subbars_visible: bool = False
         self._active_http_count: int = 0
@@ -514,14 +553,44 @@ class ProgressTelemetryFooter:
                     indeterminate=self._indeterminate,
                 )
 
+    def reset_for_run(
+        self,
+        *,
+        pipeline_mode: bool,
+        indeterminate: bool,
+    ) -> None:
+        """Clear all bar fills, facade state, and detail strings before a new run."""
+        if self._destroyed:
+            return
+        self._active_http_count = 0
+        self._indeterminate = bool(indeterminate)
+        self._facade.reset(
+            mode="indeterminate" if indeterminate else "determinate",
+            value=0.0,
+            maximum=100.0,
+        )
+        self.total_bar.set_fraction(0.0)
+        self.dl_bar.set_fraction(0.0)
+        self.conv_bar.set_fraction(0.0)
+        self.dl_detail_var.set("0/0")
+        self.conv_detail_var.set("Disabled / Raw only")
+        self.total_pct_var.set("..." if indeterminate else "0.00%")
+        self.set_subbars_visible(bool(pipeline_mode and not indeterminate))
+        self._sync_animation_timer()
+        if not self._indeterminate:
+            self.signal_canvas.set_idle()
+
     def apply_snapshot(self, snapshot: TelemetrySnapshot) -> None:
         if self._destroyed:
             return
-        self._active_http_count = max(0, int(snapshot.active_http_count))
-        self._indeterminate = snapshot.mode == "indeterminate"
+        terminal = bool(snapshot.completed or snapshot.cancelled or snapshot.failed)
+        self._active_http_count = (
+            0 if terminal else max(0, int(snapshot.active_http_count))
+        )
+        self._indeterminate = snapshot.mode == "indeterminate" and not terminal
 
         if snapshot.mode == "pipeline":
-            if not self._subbars_visible and not snapshot.completed:
+            if not self._subbars_visible and not terminal:
                 self.set_subbars_visible(True)
             self.total_bar.set_fraction(snapshot.total_fraction)
             self.total_pct_var.set(f"{snapshot.total_fraction * 100.0:.2f}%")
@@ -552,8 +621,13 @@ class ProgressTelemetryFooter:
                 )
         elif snapshot.mode == "single":
             self.total_bar.set_fraction(snapshot.total_fraction)
+            if not terminal:
+                self.total_pct_var.set(f"{snapshot.total_fraction * 100.0:.2f}%")
         elif snapshot.mode == "idle":
             self.total_bar.set_fraction(0.0)
+        else:
+            if not self._indeterminate:
+                self.total_bar.set_fraction(snapshot.total_fraction)
 
         self._sync_animation_timer()
         if self._active_http_count <= 0 and not self._indeterminate:
@@ -611,6 +685,8 @@ class ProgressTelemetryFooter:
     def _on_container_map(self, event: Any = None) -> None:
         if event is not None and getattr(event, "widget", None) is not self.container:
             return
+        if self._can_resume is not None and not self._can_resume():
+            return
         self.set_paused(False)
 
     def _on_container_destroy(self, event: Any = None) -> None:
@@ -627,6 +703,7 @@ def build_progress_telemetry_footer(
     on_minimize_tray: Callable[[], None],
     on_cancel: Callable[[], None],
     bind_tooltip: Callable[[tk.Widget, Callable[[Any], str]], None] | None = None,
+    can_resume: Callable[[], bool] | None = None,
 ) -> ProgressTelemetryFooter:
     """Build the compact Little Lyrical footer using pure ``grid()`` layout."""
     palette = colors or {}
@@ -676,6 +753,7 @@ def build_progress_telemetry_footer(
     )
     total_bar = GradientProgressBar(
         progress_row,
+        width=120,
         height=14,
         segments=DEFAULT_GRADIENT_SEGMENTS,
         track_bg=track_bg,
@@ -712,14 +790,15 @@ def build_progress_telemetry_footer(
 
     subbars_row = ttk.Frame(parent, style="Card.TFrame")
     subbars_row.grid(row=2, column=0, sticky="ew", pady=(3, 0))
-    subbars_row.columnconfigure(1, weight=1)
-    subbars_row.columnconfigure(4, weight=1)
+    subbars_row.columnconfigure(1, weight=1, uniform="subbar")
+    subbars_row.columnconfigure(4, weight=1, uniform="subbar")
 
     ttk.Label(subbars_row, text="DL", style="Muted.TLabel").grid(
         row=0, column=0, sticky="w", padx=(0, 4)
     )
     dl_bar = GradientProgressBar(
         subbars_row,
+        width=80,
         height=8,
         segments=DEFAULT_GRADIENT_SEGMENTS,
         track_bg=track_bg,
@@ -733,6 +812,7 @@ def build_progress_telemetry_footer(
         subbars_row,
         textvariable=dl_detail_var,
         style="Muted.TLabel",
+        width=-28,
         anchor="w",
     ).grid(row=0, column=2, sticky="w", padx=(0, 12))
 
@@ -741,6 +821,7 @@ def build_progress_telemetry_footer(
     )
     conv_bar = GradientProgressBar(
         subbars_row,
+        width=80,
         height=8,
         segments=DEFAULT_GRADIENT_SEGMENTS,
         track_bg=track_bg,
@@ -754,6 +835,7 @@ def build_progress_telemetry_footer(
         subbars_row,
         textvariable=conv_detail_var,
         style="Muted.TLabel",
+        width=-19,
         anchor="w",
     ).grid(row=0, column=5, sticky="w")
 
@@ -773,6 +855,7 @@ def build_progress_telemetry_footer(
         conv_detail_var=conv_detail_var,
         btn_minimize_tray=btn_minimize_tray,
         btn_cancel=btn_cancel,
+        can_resume=can_resume,
     )
 
     if bind_tooltip is not None:
@@ -781,6 +864,13 @@ def build_progress_telemetry_footer(
             lambda _event: (
                 "Minimize Kyouka to the system tray (or taskbar if tray support is unavailable) "
                 "while the active download or conversion continues in the background."
+            ),
+        )
+        bind_tooltip(
+            btn_cancel,
+            lambda _event: (
+                "Request safe cancellation. Active downloads/processes finish or stop at their "
+                "next safe boundary and temporary partial files are cleaned up."
             ),
         )
         bind_tooltip(
@@ -794,8 +884,8 @@ def build_progress_telemetry_footer(
         bind_tooltip(
             total_bar.canvas,
             lambda _event: (
-                "Overall job progress combining fixed-denominator download progress and "
-                "Stage 2/3 inspection or conversion tasks without mid-job resets."
+                "Overall job progress combining fixed-denominator per-target download work units "
+                "and Stage 2/3 inspection or conversion tasks without mid-job resets."
             ),
         )
         bind_tooltip(
@@ -808,9 +898,10 @@ def build_progress_telemetry_footer(
         bind_tooltip(
             conv_bar.canvas,
             lambda _event: (
-                "Inspection and conversion stage progress counting each eligible non-CDB asset once "
-                "when resolved (converted, skipped, content-filtered, or failed). Displays "
-                "'Disabled / Raw only' when no Stage 2 or conversion work is scheduled."
+                "Stage 2 bundle inventory/content indexing and Stage 3 conversion progress, "
+                "counting each eligible non-CDB asset once when resolved (converted, skipped, "
+                "content-filtered, or failed). Displays 'Disabled / Raw only' when no Stage 2 "
+                "or conversion work is scheduled."
             ),
         )
 

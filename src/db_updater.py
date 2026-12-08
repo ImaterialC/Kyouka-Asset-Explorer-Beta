@@ -493,6 +493,19 @@ class DatabaseUpdater:
         """Attach an optional TransferTelemetryMailbox for download activity tracking."""
         self._telemetry = telemetry
 
+    @contextmanager
+    def _tracked_https_open(self, request: Request) -> Iterator[Any]:
+        """Open a direct HTTPS request while tracking active HTTP activity in telemetry."""
+        tel = getattr(self, "_telemetry", None)
+        if tel is not None:
+            tel.begin_http()
+        try:
+            with _open_https_url(request, timeout=self.timeout) as response:
+                yield response
+        finally:
+            if tel is not None:
+                tel.end_http()
+
     @classmethod
     def for_settings(
         cls,
@@ -815,7 +828,7 @@ class DatabaseUpdater:
             method="HEAD",
         )
         try:
-            with _open_https_url(request, timeout=self.timeout) as response:
+            with self._tracked_https_open(request) as response:
                 info = parse_remote_database_info(response.headers, self.remote_url)
         except Exception as exc:
             raise DatabaseUpdateError(
@@ -1321,7 +1334,7 @@ class DatabaseUpdater:
         headers: Mapping[str, str] = {}
 
         try:
-            with _open_https_url(request, timeout=self.timeout) as response:
+            with self._tracked_https_open(request) as response:
                 headers = response.headers
                 response_info = parse_remote_database_info(headers, remote.url)
                 _enforce_master_db_download_limit(

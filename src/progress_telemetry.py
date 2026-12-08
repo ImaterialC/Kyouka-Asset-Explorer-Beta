@@ -7,11 +7,11 @@ Local Converter) as well as single-bar discovery/update tasks.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import threading
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
-from .downloader import TransferSnapshot
+from .downloader import InFlightTransfer, TransferSnapshot
 
 
 def canonical_telemetry_target_id(
@@ -29,7 +29,7 @@ def canonical_telemetry_target_id(
         elif norm_kind == "movie":
             norm_manifest = "movie2manifest"
     raw_norm = str(rel_path or "").replace("\\", "/").strip()
-    norm_path = raw_norm.casefold()
+    norm_path = PurePosixPath(raw_norm).as_posix().casefold() if raw_norm else ""
     norm_token = str(pool_token or "").strip().casefold()
     return f"{norm_kind}|{norm_manifest}|{norm_path}|{norm_token}"
 
@@ -47,11 +47,8 @@ def item_canonical_telemetry_id(kind: str, item: Any) -> str:
     raw_path = getattr(item, "raw_path", None)
     if raw_path is None or not str(raw_path).strip():
         raw_path = getattr(item, "_path", "")
-    rel_path = (
-        Path(raw_path).as_posix()
-        if raw_path
-        else str(getattr(item, "name", "") or "")
-    )
+    raw_text = str(raw_path or "").strip()
+    rel_path = raw_text if raw_text else str(getattr(item, "name", "") or "")
     pool_token = str(getattr(item, "hash", "") or "")
     return canonical_telemetry_target_id(kind, rel_path, pool_token, manifest_name)
 
@@ -119,6 +116,7 @@ class TelemetrySnapshot:
     single_value: float
     single_maximum: float
     stage_hint: str
+    failed: bool = False
 
 
 class PipelineTelemetryState:
@@ -135,6 +133,7 @@ class PipelineTelemetryState:
         self._max_dl_fraction: float = 0.0
         self._max_total_fraction: float = 0.0
         self._cancelled: bool = False
+        self._failed: bool = False
         self._completed: bool = False
         self._single_value: float = 0.0
         self._single_maximum: float = 100.0
@@ -232,6 +231,8 @@ class PipelineTelemetryState:
             elif kind == "run_finished":
                 if bool(event.get("cancelled", False)):
                     self._cancelled = True
+                elif bool(event.get("failed", False)):
+                    self._failed = True
                 else:
                     self._completed = True
 
@@ -246,11 +247,13 @@ class PipelineTelemetryState:
         with self._lock:
             if not self._token_matches_locked(run_token):
                 return
+            if self._mode == "pipeline":
+                return
             norm_mode = str(mode or "determinate").strip().casefold()
             if norm_mode == "indeterminate":
                 self._mode = "indeterminate"
                 return
-            self._mode = "single" if self._mode != "pipeline" else self._mode
+            self._mode = "single"
             self._single_maximum = max(1.0, float(maximum or 100.0))
             self._single_value = max(0.0, min(self._single_maximum, float(value or 0.0)))
 
@@ -259,6 +262,12 @@ class PipelineTelemetryState:
             if not self._token_matches_locked(run_token):
                 return
             self._cancelled = True
+
+    def mark_failed(self, *, run_token: int | None = None) -> None:
+        with self._lock:
+            if not self._token_matches_locked(run_token):
+                return
+            self._failed = True
 
     def snapshot(
         self,
@@ -275,13 +284,19 @@ class PipelineTelemetryState:
                 if transfer_snapshot is not None
                 else ()
             )
-            inflight_count = len(inflight)
-            inflight_label = inflight[0].name if inflight else ""
 
             if self._mode in {"idle", "indeterminate", "single"} and not (
                 self._dl_targets or self._proc_eligible
             ):
-                if self._mode == "single":
+                inflight_count = len(inflight)
+                inflight_label = inflight[0].name if inflight else ""
+                effective_mode = self._mode
+                if effective_mode == "indeterminate" and (
+                    self._cancelled or self._failed
+                ):
+                    effective_mode = "single"
+                    frac = 0.0
+                elif effective_mode == "single":
                     frac = max(
                         0.0,
                         min(1.0, self._single_value / max(1.0, self._single_maximum)),
@@ -290,7 +305,7 @@ class PipelineTelemetryState:
                     frac = 0.0
                 return TelemetrySnapshot(
                     run_token=self._run_token,
-                    mode=self._mode,
+                    mode=effective_mode,
                     total_fraction=frac,
                     dl_fraction=0.0,
                     proc_fraction=0.0,
@@ -309,6 +324,7 @@ class PipelineTelemetryState:
                     single_value=self._single_value,
                     single_maximum=self._single_maximum,
                     stage_hint=self._stage_hint,
+                    failed=self._failed,
                 )
 
             n_dl = len(self._dl_targets)
@@ -316,40 +332,60 @@ class PipelineTelemetryState:
             n_proc = len(self._proc_eligible)
             proc_resolved = len(self._proc_resolved)
 
+            matched_inflight: dict[str, InFlightTransfer] = {}
+            if not self._cancelled and not self._failed and not self._completed:
+                for transfer in inflight:
+                    tid = str(getattr(transfer, "target_id", "") or "")
+                    if not tid or tid not in self._dl_targets or tid in self._dl_settled:
+                        continue
+                    existing = matched_inflight.get(tid)
+                    if existing is None or int(transfer.bytes_written) >= int(existing.bytes_written):
+                        matched_inflight[tid] = transfer
+
+            inflight_count = len(matched_inflight)
+            inflight_label = (
+                next(iter(matched_inflight.values())).name if matched_inflight else ""
+            )
+
             known_total = 0
             known_count = 0
             unknown_count = 0
             settled_known_bytes = 0
             settled_unknown_count = 0
+            inflight_known_bytes = 0
+            inflight_unknown_units = 0.0
+            dl_work_units = 0.0
 
             for tid, expected_size in self._dl_targets.items():
                 settled = tid in self._dl_settled
+                active_transfer = None if settled else matched_inflight.get(tid)
                 if expected_size > 0:
                     known_total += expected_size
                     known_count += 1
                     if settled:
                         settled_known_bytes += expected_size
+                        dl_work_units += 1.0
+                    elif active_transfer is not None:
+                        written = max(0, int(active_transfer.bytes_written))
+                        cap = max(0, int(expected_size * 0.99))
+                        inflight_known_bytes += min(written, cap)
+                        dl_work_units += min(0.99, written / float(expected_size))
                 else:
                     unknown_count += 1
                     if settled:
                         settled_unknown_count += 1
-
-            inflight_known_bytes = 0
-            inflight_unknown_units = 0.0
-            if not self._cancelled and not self._completed:
-                for transfer in inflight:
-                    written = max(0, int(transfer.bytes_written))
-                    exp = max(0, int(transfer.expected_bytes))
-                    if exp > 0 and known_total > 0 and unknown_count == 0:
-                        cap = max(0, int(exp * 0.99))
-                        inflight_known_bytes += min(written, cap)
-                    elif exp > 0 and known_total > 0 and written <= exp:
-                        cap = max(0, int(exp * 0.99))
-                        inflight_known_bytes += min(written, cap)
-                    else:
+                        dl_work_units += 1.0
+                    elif active_transfer is not None:
+                        written = max(0, int(active_transfer.bytes_written))
+                        exp = max(0, int(active_transfer.expected_bytes))
                         if written > 0:
-                            denom = max(written + 64 * 1024, exp)
-                            inflight_unknown_units += min(0.95, written / float(denom))
+                            if exp > 0 and written <= exp:
+                                unit_frac = min(0.95, written / float(exp))
+                            else:
+                                denom = max(written + 64 * 1024, exp)
+                                unit_frac = min(0.95, written / float(denom))
+                            inflight_unknown_units += unit_frac
+                            dl_work_units += unit_frac
 
             capped_inflight_bytes = min(
                 max(0, known_total - settled_known_bytes),
@@ -386,8 +422,11 @@ class PipelineTelemetryState:
                 )
 
             raw_dl_fraction = max(0.0, min(1.0, raw_dl_fraction))
-            self._max_dl_fraction = max(self._max_dl_fraction, raw_dl_fraction)
-            dl_fraction = self._max_dl_fraction
+            if self._cancelled or self._failed:
+                dl_fraction = raw_dl_fraction
+            else:
+                self._max_dl_fraction = max(self._max_dl_fraction, raw_dl_fraction)
+                dl_fraction = self._max_dl_fraction
 
             proc_disabled = n_proc <= 0
             proc_fraction = (
@@ -398,16 +437,20 @@ class PipelineTelemetryState:
 
             total_denom = n_dl + n_proc
             if total_denom > 0:
-                raw_total = ((dl_fraction * n_dl) + proc_resolved) / float(total_denom)
+                raw_total = (dl_work_units + proc_resolved) / float(total_denom)
                 raw_total = max(0.0, min(1.0, raw_total))
-                self._max_total_fraction = max(self._max_total_fraction, raw_total)
-                total_fraction = self._max_total_fraction
+                if self._cancelled or self._failed:
+                    total_fraction = raw_total
+                else:
+                    self._max_total_fraction = max(self._max_total_fraction, raw_total)
+                    total_fraction = self._max_total_fraction
             else:
-                total_fraction = (
-                    1.0
-                    if self._completed and not self._cancelled
-                    else self._max_total_fraction
-                )
+                if self._completed and not self._cancelled and not self._failed:
+                    total_fraction = 1.0
+                elif self._cancelled or self._failed:
+                    total_fraction = 0.0
+                else:
+                    total_fraction = self._max_total_fraction
 
             return TelemetrySnapshot(
                 run_token=self._run_token,
@@ -430,4 +473,5 @@ class PipelineTelemetryState:
                 single_value=self._single_value,
                 single_maximum=self._single_maximum,
                 stage_hint=self._stage_hint,
+                failed=self._failed,
             )

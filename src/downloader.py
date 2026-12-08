@@ -7,6 +7,7 @@ import re
 import tempfile
 import threading
 import time
+import weakref
 from pathlib import Path
 from typing import Any, Callable, Literal
 
@@ -27,6 +28,7 @@ class InFlightTransfer:
     bytes_written: int
     expected_bytes: int
     updated_at: float
+    target_id: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,6 +77,8 @@ class TransferTelemetryMailbox:
         token: int,
         name: str,
         expected_bytes: int = 0,
+        *,
+        target_id: str = "",
     ) -> None:
         now = time.monotonic()
         with self._lock:
@@ -84,6 +88,7 @@ class TransferTelemetryMailbox:
                 bytes_written=0,
                 expected_bytes=max(0, int(expected_bytes or 0)),
                 updated_at=now,
+                target_id=str(target_id or ""),
             )
 
     def update_transfer(
@@ -92,6 +97,8 @@ class TransferTelemetryMailbox:
         name: str,
         bytes_written: int,
         expected_bytes: int = 0,
+        *,
+        target_id: str = "",
     ) -> None:
         now = time.monotonic()
         with self._lock:
@@ -101,6 +108,7 @@ class TransferTelemetryMailbox:
                 bytes_written=max(0, int(bytes_written or 0)),
                 expected_bytes=max(0, int(expected_bytes or 0)),
                 updated_at=now,
+                target_id=str(target_id or ""),
             )
 
     def reset_transfer(self, token: int) -> None:
@@ -114,6 +122,7 @@ class TransferTelemetryMailbox:
                     bytes_written=0,
                     expected_bytes=existing.expected_bytes,
                     updated_at=now,
+                    target_id=existing.target_id,
                 )
 
     def finish_transfer(self, token: int) -> None:
@@ -348,19 +357,59 @@ class RobustDownloader:
             active_tel.end_http()
             raise
 
-        orig_close = resp.close
-        close_lock = threading.Lock()
-        released = False
+        release_lock = threading.Lock()
+        released = [False]
 
-        def _tracked_close() -> None:
-            nonlocal released
+        def _release_http(
+            lock: threading.Lock = release_lock,
+            state: list[bool] = released,
+            tel: TransferTelemetryMailbox = active_tel,
+        ) -> None:
+            with lock:
+                if not state[0]:
+                    state[0] = True
+                    tel.end_http()
+
+        try:
+            finalizer: Callable[[], Any] = weakref.finalize(resp, _release_http)
+        except TypeError:
+            finalizer = _release_http
+
+        unbound_close = (
+            getattr(type(resp), "close", None)
+            if "close" not in getattr(resp, "__dict__", {})
+            else None
+        )
+        resp_ref: weakref.ReferenceType[Any] | None = None
+        if callable(unbound_close):
             try:
-                orig_close()
-            finally:
-                with close_lock:
-                    if not released:
-                        released = True
-                        active_tel.end_http()
+                resp_ref = weakref.ref(resp)
+            except TypeError:
+                resp_ref = None
+
+        if callable(unbound_close) and resp_ref is not None:
+            def _tracked_close(
+                _ref: weakref.ReferenceType[Any] = resp_ref,
+                _unbound: Callable[[Any], Any] = unbound_close,
+                _fin: Callable[[], Any] = finalizer,
+            ) -> None:
+                try:
+                    target = _ref()
+                    if target is not None:
+                        _unbound(target)
+                finally:
+                    _fin()
+        else:
+            orig_close = resp.close
+
+            def _tracked_close(
+                _orig: Callable[[], Any] = orig_close,
+                _fin: Callable[[], Any] = finalizer,
+            ) -> None:
+                try:
+                    _orig()
+                finally:
+                    _fin()
 
         resp.close = _tracked_close  # type: ignore[method-assign]
         return resp
@@ -377,6 +426,7 @@ class RobustDownloader:
         max_bytes: int | None = None,
         telemetry: TransferTelemetryMailbox | None = None,
         transfer_name: str | None = None,
+        target_id: str = "",
     ) -> DownloadStatus:
         """Download `url` into `dest` with optional streaming byte ceiling."""
         if max_bytes is not None:
@@ -409,9 +459,7 @@ class RobustDownloader:
         active_tel = telemetry if telemetry is not None else self._telemetry
         transfer_token: int | None = None
         transfer_label = str(transfer_name or dest.name)
-        if active_tel is not None:
-            transfer_token = active_tel.allocate_token()
-            active_tel.start_transfer(transfer_token, transfer_label, expected_size)
+        transfer_target_id = str(target_id or "")
 
         dest.parent.mkdir(parents=True, exist_ok=True)
         # Keep the temporary file on the destination filesystem so os.replace
@@ -427,6 +475,14 @@ class RobustDownloader:
 
                 try:
                     if active_tel is not None:
+                        if transfer_token is None:
+                            transfer_token = active_tel.allocate_token()
+                        active_tel.start_transfer(
+                            transfer_token,
+                            transfer_label,
+                            expected_size,
+                            target_id=transfer_target_id,
+                        )
                         active_tel.begin_http()
                     try:
                         with self._get_session().get(url, stream=True, timeout=timeout) as resp:
@@ -466,6 +522,7 @@ class RobustDownloader:
                                     transfer_label,
                                     0,
                                     display_expected,
+                                    target_id=transfer_target_id,
                                 )
 
                             bytes_written = 0
@@ -505,6 +562,7 @@ class RobustDownloader:
                                                     transfer_label,
                                                     bytes_written,
                                                     display_expected,
+                                                    target_id=transfer_target_id,
                                                 )
                                                 last_reported_bytes = bytes_written
                                                 last_reported_at = now
@@ -540,7 +598,7 @@ class RobustDownloader:
                 except Exception as exc:
                     part_path.unlink(missing_ok=True)
                     if active_tel is not None and transfer_token is not None:
-                        active_tel.reset_transfer(transfer_token)
+                        active_tel.finish_transfer(transfer_token)
                     if not self._is_retryable_error(exc) or attempt >= attempts:
                         raise
 

@@ -1836,10 +1836,14 @@ class KyoukaAssetExplorerApp:
             on_minimize_tray=self._minimize_to_tray,
             on_cancel=self._request_cancel,
             bind_tooltip=self._bind_tooltip_provider,
+            can_resume=lambda: not (
+                getattr(self, "_in_tray", False) or self._is_window_minimized()
+            ),
         )
         self.stage_var = self._telemetry_footer.stage_var
         self.stats_var = self._telemetry_footer.stats_var
         self.progress_bar = self._telemetry_footer.compat_progress_facade()
+        self.progress_bar.set_single_bar_observer(self._on_single_bar_changed)
         self.progress_pct_var = self._telemetry_footer.total_pct_var
         self.btn_minimize_tray = self._telemetry_footer.btn_minimize_tray
         self.btn_cancel = self._telemetry_footer.btn_cancel
@@ -5513,6 +5517,7 @@ class KyoukaAssetExplorerApp:
                 on_done=_done,
                 on_error=_error,
                 show_log=True,
+                pipeline_mode=True,
             )
 
         def _on_link_selection_changed(_event: Any = None) -> None:
@@ -7502,9 +7507,12 @@ class KyoukaAssetExplorerApp:
                         Path.cwd() / "master.db",
                         *bundled_database_candidates(),
                     )
-                master_db = DatabaseUpdater.for_settings(
+                updater = DatabaseUpdater.for_settings(
                     self.settings, active_db
-                ).ensure_latest(
+                )
+                if hasattr(updater, "set_telemetry"):
+                    updater.set_telemetry(getattr(callbacks, "transfer_mailbox", None))
+                master_db = updater.ensure_latest(
                     on_log=callbacks.on_log,
                     legacy_candidates=legacy_candidates,
                     cancel_event=cancel,
@@ -8184,9 +8192,10 @@ class KyoukaAssetExplorerApp:
             )
             for item in selected
         ]
-        stage2_needed = (
-            run_settings.asset_content_profile != BundleContentProfile.ALL.value
-        )
+        # download_cdn_assets() always passes index_asset_inventory=bool(bundles),
+        # so every Delta AssetBundle participates in Stage 2 inspection even when
+        # asset_content_profile == ALL and enable_convert == False.
+        stage2_needed = True
         plan_proc = compute_proc_eligible(
             [(item.kind, item) for item in selected],
             settings=run_settings,
@@ -8510,6 +8519,41 @@ class KyoukaAssetExplorerApp:
             except (tk.TclError, AttributeError):
                 pass
 
+    def _on_single_bar_changed(
+        self,
+        mode: str,
+        value: float,
+        maximum: float,
+    ) -> None:
+        """Keep single-bar telemetry in sync with ProgressBarFacade updates."""
+        tel_state = getattr(self, "_pipeline_telemetry", None)
+        if tel_state is not None:
+            tel_state.set_single_bar(
+                mode=mode,
+                value=value,
+                maximum=maximum,
+                run_token=getattr(self, "_run_token", None),
+            )
+
+    def _purge_stale_ui_progress_events(self) -> None:
+        """Drop leftover stage/progress updates while preserving queued log events."""
+        ui_queue = getattr(self, "_ui_queue", None)
+        if ui_queue is None:
+            return
+        preserved_logs: list[tuple[str, Any]] = []
+        while True:
+            try:
+                item = ui_queue.get_nowait()
+            except queue.Empty:
+                break
+            if isinstance(item, tuple) and len(item) == 2 and item[0] == "log":
+                preserved_logs.append(item)
+        for log_event in preserved_logs:
+            try:
+                ui_queue.put_nowait(log_event)
+            except queue.Full:
+                break
+
     def _run_in_background(
         self,
         task_fn: Callable[[DatamineCallbacks, threading.Event], Any],
@@ -8528,6 +8572,7 @@ class KyoukaAssetExplorerApp:
             self.notebook.select(self.log_tab)
             self.log_text.see("end")
 
+        self._purge_stale_ui_progress_events()
         self._cancel_event.clear()
         self._pipeline_download_progress = None
         self._pending_completion_data = None
@@ -8551,23 +8596,47 @@ class KyoukaAssetExplorerApp:
         self._set_busy(True)
         footer = getattr(self, "_telemetry_footer", None)
         if footer is not None:
-            footer.set_subbars_visible(bool(pipeline_mode))
-            footer.apply_snapshot(telemetry_state.snapshot(mailbox.snapshot()))
-        if initial_plan is None:
-            self.progress_bar.configure(mode="indeterminate")
-            self.progress_bar.start(12)
-            self.progress_pct_var.set("...")
+            if pipeline_mode and hasattr(self, "stats_var"):
+                self.stats_var.set(
+                    "DL: 0  |  SKIP: 0  |  FAIL DL: 0  |  CONV: 0  |  FAIL CONV: 0"
+                )
+            footer.reset_for_run(
+                pipeline_mode=bool(pipeline_mode),
+                indeterminate=(initial_plan is None),
+            )
+            if initial_plan is not None:
+                footer.apply_snapshot(telemetry_state.snapshot(mailbox.snapshot()))
         else:
-            self.progress_bar.stop()
-            self.progress_bar.configure(mode="determinate")
-            self.progress_pct_var.set("0.00%")
+            if initial_plan is None:
+                self.progress_bar.configure(mode="indeterminate")
+                self.progress_bar.start(12)
+                self.progress_pct_var.set("...")
+            else:
+                self.progress_bar.stop()
+                self.progress_bar.configure(mode="determinate")
+                self.progress_pct_var.set("0.00%")
+
+        def _on_stage(st: str, tok: int = run_token) -> None:
+            if tok != getattr(self, "_run_token", tok):
+                return
+            self._queue_ui_event("stage", st)
+
+        def _on_progress(
+            stg: str,
+            done: int,
+            tot: int,
+            item: str,
+            summ: DatamineSummary,
+            tok: int = run_token,
+        ) -> None:
+            if tok != getattr(self, "_run_token", tok):
+                return
+            self._queue_ui_event("progress", (stg, done, tot, item, summ))
 
         callbacks = DatamineCallbacks(
             on_log=lambda lvl, msg: self._queue_ui_event("log", (lvl, msg)),
-            on_stage=lambda st: self._queue_ui_event("stage", st),
-            on_progress=lambda stg, done, tot, item, summ: self._queue_ui_event(
-                "progress", (stg, done, tot, item, summ)
-            ),
+            on_stage=_on_stage,
+            on_progress=_on_progress,
             transfer_mailbox=mailbox,
             on_telemetry=lambda ev, state=telemetry_state, tok=run_token: state.handle_event(
                 ev, run_token=tok
@@ -8648,6 +8717,12 @@ class KyoukaAssetExplorerApp:
                     self.stage_var.set(status_text)
                     footer.apply_snapshot(p_snap)
                 elif tot > 0:
+                    tel_state.set_single_bar(
+                        mode="determinate",
+                        value=done,
+                        maximum=tot,
+                        run_token=getattr(self, "_run_token", None),
+                    )
                     self.progress_bar.stop()
                     self.progress_bar.configure(mode="determinate", maximum=tot, value=done)
                     pct = (done / tot) * 100.0
@@ -8746,18 +8821,35 @@ class KyoukaAssetExplorerApp:
             )
             tel_state = getattr(self, "_pipeline_telemetry", None)
             footer = getattr(self, "_telemetry_footer", None)
-            if tel_state is not None:
-                tel_state.handle_event(
-                    {"kind": "run_finished", "cancelled": was_cancelled}
-                )
+            pre_mode = tel_state.snapshot(None).mode if tel_state is not None else ""
             self.progress_bar.stop()
-            self.progress_bar.configure(mode="determinate")
+            if pre_mode == "indeterminate":
+                end_val = 0.0 if was_cancelled else 100.0
+                self.progress_bar.configure(
+                    mode="determinate", maximum=100.0, value=end_val
+                )
+                if tel_state is not None:
+                    tel_state.set_single_bar(
+                        mode="determinate", value=end_val, maximum=100.0
+                    )
+                    tel_state.handle_event(
+                        {"kind": "run_finished", "cancelled": was_cancelled}
+                    )
+                self.progress_pct_var.set("Cancelled" if was_cancelled else "100%")
+            else:
+                if tel_state is not None:
+                    tel_state.handle_event(
+                        {"kind": "run_finished", "cancelled": was_cancelled}
+                    )
+                self.progress_bar.configure(mode="determinate")
             if footer is not None:
                 if tel_state is not None:
                     p_snap = tel_state.snapshot(None)
                     footer.apply_snapshot(p_snap)
                     if was_cancelled and p_snap.mode == "pipeline":
-                        self.progress_pct_var.set(f"{p_snap.total_fraction * 100.0:.2f}%")
+                        self.progress_pct_var.set(
+                            f"{p_snap.total_fraction * 100.0:.2f}%"
+                        )
                 footer.set_activity(active_http_count=0, indeterminate=False)
                 footer.set_subbars_visible(False)
             self._set_busy(False)
@@ -8767,13 +8859,23 @@ class KyoukaAssetExplorerApp:
             self._pipeline_download_progress = None
             tel_state = getattr(self, "_pipeline_telemetry", None)
             footer = getattr(self, "_telemetry_footer", None)
+            pre_mode = tel_state.snapshot(None).mode if tel_state is not None else ""
             if tel_state is not None:
-                tel_state.mark_cancelled()
+                tel_state.mark_failed()
             self.progress_bar.stop()
-            self.progress_bar.configure(mode="determinate")
+            if pre_mode == "indeterminate":
+                self.progress_bar.configure(mode="determinate", maximum=100.0, value=0.0)
+                self.progress_pct_var.set("Failed")
+            else:
+                self.progress_bar.configure(mode="determinate")
             if footer is not None:
                 if tel_state is not None:
-                    footer.apply_snapshot(tel_state.snapshot(None))
+                    p_snap = tel_state.snapshot(None)
+                    footer.apply_snapshot(p_snap)
+                    if p_snap.mode in {"pipeline", "single"} and pre_mode != "indeterminate":
+                        self.progress_pct_var.set(
+                            f"{p_snap.total_fraction * 100.0:.2f}%"
+                        )
                 footer.set_activity(active_http_count=0, indeterminate=False)
                 footer.set_subbars_visible(False)
             self._set_busy(False)

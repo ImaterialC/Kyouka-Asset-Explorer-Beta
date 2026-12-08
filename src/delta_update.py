@@ -196,6 +196,7 @@ class ManifestTarget:
             matched_queries=tuple(self.evidence),
             match_roles=self.tags,
             match_evidence=self.evidence,
+            raw_path=self.cdn_path,
         )
 
 
