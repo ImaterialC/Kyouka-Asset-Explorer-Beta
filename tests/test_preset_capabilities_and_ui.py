@@ -2176,8 +2176,15 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
             self.assertIn("Overwrite off", hint_text)
             self.assertIn("fails safely", hint_text)
 
-            # 5A.1: Every interactive descendant of CDB panel has explicit tooltip (zero generic/misleading phrases)
-            banned_phrases = ("Run the '", "Select one or more rows", "Save Settings", "Enter or choose")
+            # 5A.1: Every interactive descendant across CDB, Delta, Standard, Content, Run boxes,
+            # and btn_download has an explicit tooltip (zero generic/misleading phrases)
+            banned_phrases = (
+                "Run the '",
+                "Select one or more rows",
+                "Save Settings",
+                "Enter or choose",
+                "Turn on or off:",
+            )
             interactive_types = (ttk.Button, ttk.Checkbutton, ttk.Entry, ttk.Combobox)
             interactive_cdb = [w for w in descendants if isinstance(w, interactive_types)]
             self.assertGreaterEqual(len(interactive_cdb), 28)
@@ -2188,6 +2195,96 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
                 self.assertTrue(tip.strip())
                 for banned in banned_phrases:
                     self.assertNotIn(banned, tip, msg=f"Banned phrase {banned!r} in tooltip {tip!r}")
+
+            for container in (panel.delta_panel, panel.standard_panel, panel.content_box, panel.run_box):
+                c_stack = [container]
+                while c_stack:
+                    cw = c_stack.pop()
+                    try:
+                        c_stack.extend(cw.winfo_children())
+                    except tk.TclError:
+                        pass
+                    if isinstance(cw, interactive_types):
+                        self.assertIn(cw, app._explicit_widget_tooltips)
+                        self.assertTrue(getattr(cw, "_kyouka_tooltip_attached", False))
+                        ctip = KyoukaAssetExplorerApp._tooltip_widget_text(app, cw)
+                        self.assertTrue(ctip.strip())
+                        for banned in banned_phrases:
+                            self.assertNotIn(
+                                banned, ctip, msg=f"Banned phrase {banned!r} in tooltip {ctip!r}"
+                            )
+
+            # All 6 shared conversion checkbuttons have specific format/tooltips
+            for field_name, cb in panel.quick_conv_checks_by_field.items():
+                self.assertIn(cb, app._explicit_widget_tooltips)
+                cb_tip = KyoukaAssetExplorerApp._tooltip_widget_text(app, cb)
+                self.assertTrue(cb_tip.strip(), msg=f"Missing tooltip for {field_name}")
+
+            # btn_download dynamic tooltip in both CDB and Standard modes
+            cdb_dl_tip = KyoukaAssetExplorerApp._tooltip_widget_text(app, app.btn_download)
+            self.assertIn("Stage A", cdb_dl_tip)
+            self.assertIn("0003.cdb", cdb_dl_tip)
+            self.assertIn(".sig", cdb_dl_tip)
+            for banned in banned_phrases:
+                self.assertNotIn(banned, cdb_dl_tip)
+
+            story_idx = next(
+                i
+                for i, p in enumerate(app._preset_entries)
+                if p.get("cdn") == "a/" and p.get("target_family") != "cdb"
+            )
+            app.preset_tree.selection_set(str(story_idx))
+            KyoukaAssetExplorerApp._on_preset_selected(app)
+            root.update_idletasks()
+            std_dl_tip = KyoukaAssetExplorerApp._tooltip_widget_text(app, app.btn_download)
+            self.assertIn("Manifest", std_dl_tip)
+            self.assertIn("AssetBundle", std_dl_tip)
+            self.assertNotIn("Stage A", std_dl_tip)
+
+            # CDB category tooltips match CATEGORY_LOGICAL_TABLES and tally/cert warn against supplying both
+            from src.cdb_anchor_map import CATEGORY_LOGICAL_TABLES
+            from src.ui.download_right_panel import _CDB_CATEGORY_TOOLTIPS
+
+            for table_name in CATEGORY_LOGICAL_TABLES["profile_ui"]:
+                self.assertIn(table_name, _CDB_CATEGORY_TOOLTIPS["profile_ui"])
+            for bogus in ("title_data", "stamp_data", "profile_data", "tips_data"):
+                self.assertNotIn(bogus, _CDB_CATEGORY_TOOLTIPS["profile_ui"])
+            for table_name in CATEGORY_LOGICAL_TABLES["equipment"]:
+                self.assertIn(table_name, _CDB_CATEGORY_TOOLTIPS["equipment"])
+            self.assertNotIn("craft recipes", _CDB_CATEGORY_TOOLTIPS["equipment"])
+
+            for w in (panel.cdb_tally_entry, panel.cdb_tally_browse_btn):
+                t_tip = KyoukaAssetExplorerApp._tooltip_widget_text(app, w).casefold()
+                self.assertNotIn("paired with", t_tip)
+                self.assertIn("not supply both", t_tip)
+
+            # Dynamic wraplength scaling with >= 4px delta threshold
+            panel.update_wraplengths(600)
+            self.assertEqual(int(panel.cdb_info_banner.cget("wraplength")), 584)
+            self.assertEqual(int(panel.quick_flatten_warn_label.cget("wraplength")), 556)
+            panel.update_wraplengths(602)  # < 4px delta -> no-op
+            self.assertEqual(int(panel.cdb_info_banner.cget("wraplength")), 584)
+            panel.update_wraplengths(360)
+            self.assertEqual(int(panel.cdb_info_banner.cget("wraplength")), 344)
+            self.assertEqual(int(panel.cdb_output_sqlite_hint_label.cget("wraplength")), 316)
+
+            # _explicit_widget_tooltips weak-key hygiene & _bind_tooltip_provider idempotency
+            import gc
+            import weakref
+
+            weak_app = object.__new__(KyoukaAssetExplorerApp)
+            weak_app._explicit_widget_tooltips = weakref.WeakKeyDictionary()
+            temp_btn = ttk.Button(root, text="Temp")
+            tip1 = KyoukaAssetExplorerApp._bind_tooltip_provider(weak_app, temp_btn, lambda _e: "first")
+            tip2 = KyoukaAssetExplorerApp._bind_tooltip_provider(weak_app, temp_btn, lambda _e: "second")
+            self.assertIs(tip1, tip2)
+            self.assertEqual(KyoukaAssetExplorerApp._tooltip_widget_text(weak_app, temp_btn), "second")
+            temp_ref = weakref.ref(temp_btn)
+            temp_btn.destroy()
+            del temp_btn, tip1, tip2
+            gc.collect()
+            self.assertIsNone(temp_ref())
+            self.assertEqual(len(weak_app._explicit_widget_tooltips), 0)
 
             # Specific assertions on CDB buttons, Browse buttons, Entries, Combos, and Category checkboxes
             _btn_all, _btn_c2, btn_none = panel.cdb_category_toggle_buttons

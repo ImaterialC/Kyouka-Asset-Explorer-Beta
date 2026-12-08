@@ -36,7 +36,7 @@ _CDB_CATEGORY_TOOLTIPS: dict[str, str] = {
     "skill": "Include Skill names, descriptions, and skill action text (skill_data, skill_action) in the non-Story CDB export.",
     "monster": "Include Monster / Enemy names, descriptions, and comment overrides (unit_enemy_data, enemy_comment_override) in the non-Story CDB export.",
     "item": "Include Item names and descriptions (item_data) in the non-Story CDB export.",
-    "equipment": "Include Equipment names, descriptions, and craft recipes (equipment_data) in the non-Story CDB export.",
+    "equipment": "Include Equipment and Unique Equipment names and descriptions (equipment_data, unique_equipment_data) in the non-Story CDB export.",
     "ex_equipment": (
         "Include EX Equipment names, descriptions, and categories (ex_equipment_data, ex_equipment_category). "
         "These tables are version-gated and safely reported as optional_missing when absent in older 0003.cdb databases."
@@ -46,7 +46,32 @@ _CDB_CATEGORY_TOOLTIPS: dict[str, str] = {
         "Include Caravan dish names, descriptions, and effects (caravan_dish). "
         "This table is version-gated and safely reported as optional_missing when absent in older 0003.cdb databases."
     ),
-    "profile_ui": "Include Profile / UI text (titles, stamps, profile unlock text, and tips: title_data, stamp_data, profile_data, tips_data) in the non-Story CDB export.",
+    "profile_ui": "Include Profile / UI text (unit profiles, emblems, tips, quests, quest areas, and daily missions: unit_profile, emblem_data, tips, quest_data, quest_area_data, daily_mission_data) in the non-Story CDB export.",
+}
+
+_QUICK_CONV_TOOLTIPS: dict[str, str] = {
+    "convert_images": (
+        "Convert Texture2D and Sprite assets inside downloaded .unity3d bundles into "
+        ".png / .webp images when Enable conversion after download is active."
+    ),
+    "convert_storydata": (
+        "Parse downloaded storydata TextAsset bytes into readable structured .json files "
+        "while preserving the canonical raw .unity3d bundle."
+    ),
+    "convert_text": (
+        "Extract plain TextAsset entries from downloaded .unity3d bundles into .txt files "
+        "while keeping the raw .unity3d bundle untouched."
+    ),
+    "convert_spine": (
+        "Extract Spine CYSP / atlas / skeleton assets (.cysp / .skel) from downloaded "
+        ".unity3d bundles."
+    ),
+    "convert_audio": (
+        "Decode downloaded .awb / CRI audio files into .wav using vgmstream-cli when configured."
+    ),
+    "convert_video": (
+        "Convert downloaded .usm video files into .mp4 using UsmToolkit / ffmpeg when configured."
+    ),
 }
 
 _EXISTING_FILE_MODE_CHOICES: tuple[str, ...] = (
@@ -157,6 +182,42 @@ class DownloadRightPanelWidgets:
     _cdb_default_output_dir: str = "."
     cdb_category_toggle_buttons: tuple[ttk.Button, ...] = ()
     cdb_info_banner: ttk.Label | None = None
+    delta_info_label: ttk.Label | None = None
+    delta_baseline_status_label: ttk.Label | None = None
+    delta_options_hint_label: ttk.Label | None = None
+    _last_wrap_width: int | None = None
+
+    def update_wraplengths(self, available_width: int) -> None:
+        """Adjust wrapped label wraplengths dynamically to match panel width."""
+        try:
+            width = int(available_width)
+        except (TypeError, ValueError):
+            return
+        if width <= 0:
+            return
+        prev = getattr(self, "_last_wrap_width", None)
+        if prev is not None and abs(width - prev) < 4:
+            return
+        self._last_wrap_width = width
+
+        targets = (
+            ("delta_info_label", 28),
+            ("delta_baseline_status_label", 28),
+            ("delta_legacy_scope_label", 28),
+            ("delta_options_hint_label", 28),
+            ("cdb_info_banner", 16),
+            ("cdb_output_sqlite_hint_label", 44),
+            ("cdb_export_dir_hint_label", 44),
+            ("quick_flatten_warn_label", 44),
+        )
+        for attr, inset in targets:
+            widget = getattr(self, attr, None)
+            if widget is None:
+                continue
+            try:
+                widget.configure(wraplength=max(220, width - inset))
+            except (tk.TclError, AttributeError):
+                continue
 
     def update_cdb_default_path_hints(self, output_dir: Path | str) -> None:
         """Refresh muted default path hints for Output SQLite and Export Directory."""
@@ -379,7 +440,7 @@ def build_download_right_panel(
     )
     delta_info_box.grid(row=0, column=0, sticky="ew")
     delta_info_box.columnconfigure(0, weight=1)
-    ttk.Label(
+    delta_info_label = ttk.Label(
         delta_info_box,
         text=(
             "Compare the active TruthVersion CDN manifests and validated Master DB against your saved "
@@ -388,14 +449,16 @@ def build_download_right_panel(
         style="Muted.TLabel",
         wraplength=520,
         justify="left",
-    ).grid(row=0, column=0, sticky="ew", pady=(0, 6))
-    ttk.Label(
+    )
+    delta_info_label.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+    delta_baseline_status_label = ttk.Label(
         delta_info_box,
         textvariable=delta_baseline_status_var,
         style="Section.TLabel",
         wraplength=520,
         justify="left",
-    ).grid(row=1, column=0, sticky="ew")
+    )
+    delta_baseline_status_label.grid(row=1, column=0, sticky="ew")
 
     delta_options = ttk.LabelFrame(delta_panel, text="Delta Options & Action", padding=(10, 8))
     delta_options.grid(row=1, column=0, sticky="ew", pady=(8, 0))
@@ -424,7 +487,7 @@ def build_download_right_panel(
     )
     btn_run_delta.grid(row=1, column=1, sticky="e", pady=2)
 
-    ttk.Label(
+    delta_options_hint_label = ttk.Label(
         delta_options,
         text=(
             "Configure Include A/V, Filter by Bundle Content, and Download Options below. "
@@ -433,7 +496,8 @@ def build_download_right_panel(
         style="Muted.TLabel",
         wraplength=520,
         justify="left",
-    ).grid(row=2, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+    )
+    delta_options_hint_label.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(6, 0))
 
     bind_tooltip(
         delta_include_media_check,
@@ -754,8 +818,8 @@ def build_download_right_panel(
         cdb_export_nonstory_check,
         lambda _e: (
             "Extract non-Story text from decoded 0003.cdb using cryptographic anchor fingerprinting "
-            "(Homescreen, Guildhouse, Skill, Monster, Item, Equipment, EX Equipment [optional], "
-            "Furniture, Caravan [optional], Profile / UI) into formula-hardened CSV/TSV/JSON."
+            "(Homescreen, Guildhouse, Skill, Monster, Item, Equipment, EX Equipment, "
+            "Furniture, Caravan, Profile / UI) into formula-hardened CSV/TSV/JSON."
         ),
     )
     bind_tooltip(
@@ -831,29 +895,31 @@ def build_download_right_panel(
     bind_tooltip(
         cdb_cert_entry,
         lambda _e: (
-            "Optional path to the 472-byte Coneshell V3 RSA-2048 certificate file used when signature "
-            "verification is enabled."
+            "Optional path to a 472-byte Coneshell V3 RSA-2048 certificate file used when signature "
+            "verification is enabled (supply either a 472-byte certificate or a 524-byte tally, not both)."
         ),
     )
     bind_tooltip(
         cdb_cert_browse_btn,
         lambda _e: (
             "Pick a 472-byte Coneshell V3 RSA-2048 certificate file (.bin/.cert/.der) for 0003.cdb "
-            "signature verification."
+            "signature verification (use either a 472-byte certificate or a 524-byte tally, not both)."
         ),
     )
     bind_tooltip(
         cdb_tally_entry,
         lambda _e: (
-            "Optional path to the 524-byte Coneshell V3 tally file paired with the certificate when "
-            "signature verification is enabled."
+            "Optional path to a 524-byte Coneshell V3 tally file (embeds the certificate) used as an "
+            "alternative to the 472-byte certificate when signature verification is enabled — do not "
+            "supply both."
         ),
     )
     bind_tooltip(
         cdb_tally_browse_btn,
         lambda _e: (
-            "Pick a 524-byte Coneshell V3 tally file (.bin/.tally) paired with the certificate for "
-            "0003.cdb signature verification."
+            "Pick a 524-byte Coneshell V3 tally file (.bin/.tally) for 0003.cdb signature verification. "
+            "The tally embeds the certificate as an alternative to the 472-byte certificate — do not "
+            "supply both."
         ),
     )
     bind_tooltip(
@@ -1102,6 +1168,7 @@ def build_download_right_panel(
         cb.grid(row=index // 3, column=index % 3, sticky="w", padx=(0, 10), pady=2)
         quick_conv_checks.append(cb)
         quick_conv_checks_by_field[field_name] = cb
+        bind_tooltip(cb, lambda _event, text=_QUICK_CONV_TOOLTIPS[field_name]: text)
 
     quick_flatten_output_var = tk.BooleanVar(value=False)
     quick_prefix_filenames_var = tk.BooleanVar(value=False)
@@ -1258,6 +1325,9 @@ def build_download_right_panel(
         quick_prefix_filenames_check=quick_prefix_filenames_check,
         cdb_category_toggle_buttons=cdb_category_toggle_buttons,
         cdb_info_banner=cdb_info_banner,
+        delta_info_label=delta_info_label,
+        delta_baseline_status_label=delta_baseline_status_label,
+        delta_options_hint_label=delta_options_hint_label,
     )
 
     cdb_decode_sqlite_check.configure(command=widgets.sync_cdb_option_states)

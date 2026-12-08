@@ -9,6 +9,7 @@ scrollable widgets (``Treeview``, ``Text``, ``Listbox``, ``Spinbox``,
 """
 from __future__ import annotations
 
+import itertools
 import sys
 import time
 import tkinter as tk
@@ -19,6 +20,8 @@ import weakref
 DEFAULT_SCROLL_STEP_PX = 24
 DEFAULT_UNITS_PER_NOTCH = 3.0
 DEFAULT_IDLE_RESET_SECONDS = 0.25
+
+_BINDTAG_COUNTER = itertools.count(1)
 
 _PASSTHROUGH_CLASSES: frozenset[str] = frozenset(
     {
@@ -69,6 +72,23 @@ def _safe_bindtags(widget: Any) -> tuple[str, ...]:
         return ()
 
 
+def _is_valid_screen_coord(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0
+
+
+def _is_combobox_popdown_mapped(combobox: Any) -> bool:
+    try:
+        tk_interp = getattr(combobox, "tk", None)
+        if tk_interp is None:
+            return False
+        popdown = tk_interp.call("ttk::combobox::PopdownWindow", str(combobox))
+        if not popdown:
+            return False
+        return bool(int(tk_interp.call("winfo", "ismapped", popdown)))
+    except (tk.TclError, AttributeError, TypeError, ValueError):
+        return False
+
+
 class SubtreeScrollController:
     """Manage subtree-scoped mousewheel scrolling for a Canvas + content frame."""
 
@@ -84,6 +104,13 @@ class SubtreeScrollController:
         platform_name: str | None = None,
         clock: Callable[[], float] | None = None,
     ) -> None:
+        previous = getattr(canvas, "_kyouka_scroll_controller", None)
+        if previous is not None and previous is not self and hasattr(previous, "cleanup"):
+            try:
+                previous.cleanup()
+            except Exception:
+                pass
+
         self.canvas = canvas
         self.content = content
         self.scroll_step_px = max(1, int(scroll_step_px))
@@ -93,7 +120,7 @@ class SubtreeScrollController:
         self._platform = platform_name if platform_name is not None else sys.platform
         self._clock = clock if clock is not None else time.monotonic
 
-        self.bindtag = f"kyouka_scroll_{id(canvas)}"
+        self.bindtag = f"kyouka_scroll_{id(canvas)}_{next(_BINDTAG_COUNTER)}"
         self._accum_y = 0.0
         self._accum_x = 0.0
         self._last_wheel_y = 0.0
@@ -102,6 +129,11 @@ class SubtreeScrollController:
         self._tracked_weak: weakref.WeakSet[Any] = weakref.WeakSet()
         self._tracked_strong: list[Any] = []
 
+        try:
+            setattr(canvas, "_kyouka_scroll_controller", self)
+        except AttributeError:
+            pass
+
         self._configure_canvas()
         self._bind_class_handlers()
         self.tag_subtree()
@@ -109,7 +141,10 @@ class SubtreeScrollController:
 
     def _configure_canvas(self) -> None:
         try:
-            self.canvas.configure(yscrollincrement=self.scroll_step_px)
+            self.canvas.configure(
+                yscrollincrement=self.scroll_step_px,
+                xscrollincrement=self.scroll_step_px,
+            )
         except (tk.TclError, AttributeError):
             pass
 
@@ -255,6 +290,38 @@ class SubtreeScrollController:
                 continue
         self._tracked_weak.clear()
         self._tracked_strong.clear()
+        if getattr(self.canvas, "_kyouka_scroll_controller", None) is self:
+            try:
+                setattr(self.canvas, "_kyouka_scroll_controller", None)
+            except AttributeError:
+                pass
+
+    def _is_in_subtree(self, widget: Any) -> bool:
+        cur = widget
+        visited: set[int] = set()
+        while cur is not None and id(cur) not in visited:
+            visited.add(id(cur))
+            if cur is self.canvas or cur is self.content:
+                return True
+            cur = getattr(cur, "master", None)
+        return False
+
+    def _pointer_widget_in_subtree(self, event: Any) -> Any:
+        x_root = getattr(event, "x_root", None)
+        y_root = getattr(event, "y_root", None)
+        if not (
+            hasattr(self.canvas, "winfo_containing")
+            and _is_valid_screen_coord(x_root)
+            and _is_valid_screen_coord(y_root)
+        ):
+            return None
+        try:
+            pointed = self.canvas.winfo_containing(int(x_root), int(y_root))
+        except (tk.TclError, AttributeError, TypeError, ValueError):
+            return None
+        if pointed is not None and self._is_in_subtree(pointed):
+            return pointed
+        return None
 
     def _resolve_target_widget(self, event: Any) -> Any:
         event_widget = getattr(event, "widget", None)
@@ -262,22 +329,13 @@ class SubtreeScrollController:
         y_root = getattr(event, "y_root", None)
         if (
             hasattr(self.canvas, "winfo_containing")
-            and isinstance(x_root, (int, float))
-            and isinstance(y_root, (int, float))
+            and _is_valid_screen_coord(x_root)
+            and _is_valid_screen_coord(y_root)
         ):
-            try:
-                pointed = self.canvas.winfo_containing(int(x_root), int(y_root))
-            except (tk.TclError, AttributeError, TypeError, ValueError):
-                pointed = None
-            if pointed is not None:
-                pointed_tags = _safe_bindtags(pointed)
-                if (
-                    pointed is self.canvas
-                    or pointed is self.content
-                    or self.bindtag in pointed_tags
-                ):
-                    return pointed
-        return event_widget
+            return self._pointer_widget_in_subtree(event)
+        if event_widget is not None and self._is_in_subtree(event_widget):
+            return event_widget
+        return None
 
     def _classify_target(self, target: Any) -> str:
         """Return ``'passthrough'``, ``'combobox'``, or ``'scroll'``."""
@@ -288,6 +346,8 @@ class SubtreeScrollController:
             if isinstance(cur, _PASSTHROUGH_TYPES) or _safe_winfo_class(cur) in _PASSTHROUGH_CLASSES:
                 return "passthrough"
             if isinstance(cur, ttk.Combobox) or _safe_winfo_class(cur) in _COMBOBOX_CLASSES:
+                if _is_combobox_popdown_mapped(cur):
+                    return "passthrough"
                 return "combobox"
             if cur is self.content or cur is self.canvas:
                 break
@@ -368,10 +428,34 @@ class SubtreeScrollController:
                 pass
         return True
 
+    def route_external_wheel(self, event: Any, *, horizontal: bool = False) -> str | None:
+        """Forward a wheel event from a sibling widget when the pointer is over this subtree."""
+        if self._cleaned_up:
+            return None
+        if self._pointer_widget_in_subtree(event) is None:
+            return None
+        return self._handle_wheel(event, horizontal=horizontal)
+
+    def route_external_button_scroll(
+        self,
+        event: Any,
+        *,
+        direction: int,
+        horizontal: bool = False,
+    ) -> str | None:
+        """Forward a Button-4/5 event from a sibling widget when the pointer is over this subtree."""
+        if self._cleaned_up:
+            return None
+        if self._pointer_widget_in_subtree(event) is None:
+            return None
+        return self._handle_button_scroll(event, direction=direction, horizontal=horizontal)
+
     def _handle_wheel(self, event: Any, *, horizontal: bool) -> str | None:
         if self._cleaned_up:
             return None
         target = self._resolve_target_widget(event)
+        if target is None:
+            return None
         kind = self._classify_target(target)
         if kind == "passthrough":
             return None
@@ -402,6 +486,8 @@ class SubtreeScrollController:
         if self._cleaned_up:
             return None
         target = self._resolve_target_widget(event)
+        if target is None:
+            return None
         kind = self._classify_target(target)
         if kind == "passthrough":
             return None

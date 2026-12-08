@@ -120,11 +120,23 @@ class ScrollHelperTests(unittest.TestCase):
 
         ctrl = attach_subtree_mousewheel(canvas, content)
         self.assertEqual(canvas.configured.get("yscrollincrement"), DEFAULT_SCROLL_STEP_PX)
+        self.assertEqual(canvas.configured.get("xscrollincrement"), DEFAULT_SCROLL_STEP_PX)
         for widget in (canvas, content, lbl, combo):
             tags = widget.bindtags()
             self.assertIn(ctrl.bindtag, tags)
             cls_idx = tags.index(widget.winfo_class())
             self.assertLess(tags.index(ctrl.bindtag), cls_idx)
+
+        # Re-attaching a new controller on the same canvas cleans up the prior one
+        # and generates a distinct monotonic bindtag.
+        ctrl_reattached = attach_subtree_mousewheel(canvas, content)
+        self.assertNotEqual(ctrl_reattached.bindtag, ctrl.bindtag)
+        self.assertTrue(ctrl._cleaned_up)
+        for widget in (canvas, content, lbl, combo):
+            tags = widget.bindtags()
+            self.assertNotIn(ctrl.bindtag, tags)
+            self.assertIn(ctrl_reattached.bindtag, tags)
+        ctrl = ctrl_reattached
 
         # Dynamic child created later
         late_entry = _FakeWidget("TEntry", master=content)
@@ -443,6 +455,205 @@ class ScrollHelperTests(unittest.TestCase):
             with patch.object(app2.download_filter_canvas, "winfo_height", return_value=2000):
                 app2._sync_right_filter_scroll_fn()
             self.assertEqual(app2.download_filter_canvas.yview()[0], 0.0)
+        finally:
+            try:
+                root.destroy()
+            except tk.TclError:
+                pass
+
+    def test_out_of_subtree_pointer_open_combobox_popdown_and_route_external_wheel(self) -> None:
+        outside_tree = _FakeWidget("Treeview")
+        popdown_listbox = _FakeWidget("Listbox")
+        canvas = _FakeCanvas(yview_range=(0.2, 0.8))
+        content = _FakeWidget("TFrame", master=canvas)
+        entry = _FakeWidget("TEntry", master=content)
+        combo = _FakeWidget("TCombobox", master=content)
+
+        # Fake Tk interp on combo to simulate mapped vs unmapped Combobox popdown
+        popdown_mapped = [0]
+
+        class _FakeTk:
+            def call(self, *args):
+                if args[:1] == ("ttk::combobox::PopdownWindow",):
+                    return ".popdown"
+                if args[:2] == ("winfo", "ismapped"):
+                    return popdown_mapped[0]
+                return ""
+
+        combo.tk = _FakeTk()
+
+        pointed_widget = [outside_tree]
+        canvas.winfo_containing = lambda _x, _y: pointed_widget[0]
+
+        ctrl = SubtreeScrollController(canvas, content, platform_name="win32")
+
+        # 1. Pointer over preset_tree while focus/event.widget is right-panel Entry -> MUST return None and not scroll
+        before = list(canvas.y_scrolls)
+        self.assertIsNone(
+            ctrl._handle_wheel(
+                SimpleNamespace(widget=entry, delta=-120, x_root=50, y_root=50),
+                horizontal=False,
+            )
+        )
+        self.assertEqual(canvas.y_scrolls, before)
+
+        # 2. Pointer over external Combobox popdown Listbox while event.widget is right-panel Combobox -> MUST return None
+        pointed_widget[0] = popdown_listbox
+        self.assertIsNone(
+            ctrl._handle_wheel(
+                SimpleNamespace(widget=combo, delta=-120, x_root=120, y_root=120),
+                horizontal=False,
+            )
+        )
+        self.assertEqual(canvas.y_scrolls, before)
+
+        # 3. Mapped Combobox popdown classifies as passthrough even when pointer is on the Combobox itself
+        pointed_widget[0] = combo
+        popdown_mapped[0] = 1
+        self.assertEqual(ctrl._classify_target(combo), "passthrough")
+        self.assertIsNone(
+            ctrl._handle_wheel(
+                SimpleNamespace(widget=combo, delta=-120, x_root=120, y_root=120),
+                horizontal=False,
+            )
+        )
+        self.assertEqual(canvas.y_scrolls, before)
+
+        # Unmapped Combobox classifies as "combobox" and consumes wheel
+        popdown_mapped[0] = 0
+        self.assertEqual(ctrl._classify_target(combo), "combobox")
+        self.assertEqual(
+            ctrl._handle_wheel(
+                SimpleNamespace(widget=combo, delta=-120, x_root=120, y_root=120),
+                horizontal=False,
+            ),
+            "break",
+        )
+        self.assertEqual(len(canvas.y_scrolls), len(before) + 1)
+
+        # 4. route_external_wheel forwards when pointer is inside right panel, ignores over preset_tree
+        pointed_widget[0] = outside_tree
+        before2 = list(canvas.y_scrolls)
+        self.assertIsNone(
+            ctrl.route_external_wheel(
+                SimpleNamespace(widget=outside_tree, delta=-120, x_root=40, y_root=40),
+                horizontal=False,
+            )
+        )
+        self.assertEqual(canvas.y_scrolls, before2)
+
+        pointed_widget[0] = entry
+        self.assertEqual(
+            ctrl.route_external_wheel(
+                SimpleNamespace(widget=outside_tree, delta=-120, x_root=240, y_root=140),
+                horizontal=False,
+            ),
+            "break",
+        )
+        self.assertEqual(len(canvas.y_scrolls), len(before2) + 1)
+        self.assertEqual(
+            ctrl.route_external_button_scroll(
+                SimpleNamespace(widget=outside_tree, x_root=240, y_root=140),
+                direction=1,
+                horizontal=False,
+            ),
+            "break",
+        )
+        self.assertEqual(len(canvas.y_scrolls), len(before2) + 2)
+
+    def test_real_tk_no_bind_all_independent_toplevel_treeview_and_kind_reset(self) -> None:
+        from unittest.mock import patch
+
+        try:
+            root = tk.Tk()
+            root.withdraw()
+        except tk.TclError as exc:
+            self.skipTest(f"Real Tk display unavailable: {exc}")
+
+        try:
+            # Zero bind_all("<MouseWheel>") registered globally
+            self.assertEqual(root.bind_all("<MouseWheel>"), "")
+
+            root.geometry("420x220+0+0")
+            c1 = tk.Canvas(root, width=380, height=180)
+            c1.pack(fill="both", expand=True)
+            f1 = ttk.Frame(c1)
+            w1 = c1.create_window((0, 0), window=f1, anchor="nw")
+            tree = ttk.Treeview(f1, columns=("name",), show="headings", height=4)
+            tree.heading("name", text="Name")
+            for idx in range(20):
+                tree.insert("", "end", values=(f"Item {idx}",))
+            tree.pack(fill="x")
+            for idx in range(18):
+                ttk.Label(f1, text=f"Line {idx}").pack(anchor="w")
+
+            c1.update_idletasks()
+            c1.itemconfigure(w1, width=360)
+            c1.configure(scrollregion=c1.bbox("all"))
+            ctrl1 = attach_subtree_mousewheel(c1, f1)
+
+            # Independent second Toplevel with its own Canvas & controller
+            top2 = tk.Toplevel(root)
+            top2.geometry("300x160+450+0")
+            c2 = tk.Canvas(top2, width=260, height=120)
+            c2.pack(fill="both", expand=True)
+            f2 = ttk.Frame(c2)
+            w2 = c2.create_window((0, 0), window=f2, anchor="nw")
+            lbl2 = ttk.Label(f2, text="Top2 target")
+            lbl2.pack(anchor="w")
+            for idx in range(14):
+                ttk.Label(f2, text=f"Top2 row {idx}").pack(anchor="w")
+            c2.update_idletasks()
+            c2.itemconfigure(w2, width=240)
+            c2.configure(scrollregion=c2.bbox("all"))
+            ctrl2 = attach_subtree_mousewheel(c2, f2)
+            self.assertNotEqual(ctrl1.bindtag, ctrl2.bindtag)
+            self.assertEqual(root.bind_all("<MouseWheel>"), "")
+
+            # Button-4/5 on Treeview passes through without scrolling c1
+            y1_before = c1.yview()[0]
+            tree.event_generate("<Button-5>")
+            root.update_idletasks()
+            self.assertEqual(c1.yview()[0], y1_before)
+
+            # Button-5 on c1 content scrolls c1, NOT c2
+            y2_before = c2.yview()[0]
+            f1.event_generate("<Button-5>")
+            root.update_idletasks()
+            self.assertGreater(c1.yview()[0], y1_before)
+            self.assertEqual(c2.yview()[0], y2_before)
+
+            # Wheel over second Toplevel scrolls c2 without hijacking c1
+            y1_mid = c1.yview()[0]
+            lbl2.event_generate("<MouseWheel>", delta=-120)
+            root.update_idletasks()
+            self.assertGreater(c2.yview()[0], y2_before)
+            self.assertEqual(c1.yview()[0], y1_mid)
+
+            # Out-of-subtree pointer in top2 while event.widget is inside c1 must NOT scroll c1
+            with patch.object(c1, "winfo_containing", return_value=lbl2):
+                res = ctrl1._handle_wheel(
+                    SimpleNamespace(widget=f1, delta=-120, x_root=500, y_root=50),
+                    horizontal=False,
+                )
+            self.assertIsNone(res)
+            self.assertEqual(c1.yview()[0], y1_mid)
+
+            # active.kind change (ASSET_BUNDLE -> SOUND, both panel_mode=="standard") resets yview
+            app = object.__new__(KyoukaAssetExplorerApp)
+            app._last_right_panel_mode = "standard"
+            app._last_right_panel_kind = resolve_preset_capability({"cdn": "a/"}).kind
+            app.download_filter_canvas = Mock()
+            app._download_right_panel = Mock()
+            app._move_focus_from_unmapped_widget = Mock()
+            app._schedule_download_panel_refresh = Mock()
+            app._validate_filters_live = Mock()
+            app._update_download_action_summary = Mock()
+
+            KyoukaAssetExplorerApp._sync_download_capability_ui(
+                app, resolve_preset_capability({"cdn": "v/"})
+            )
+            app.download_filter_canvas.yview_moveto.assert_called_once_with(0.0)
         finally:
             try:
                 root.destroy()

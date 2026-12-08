@@ -11,14 +11,24 @@ MAX_GIF_FRAMES = 40
 MAX_GIF_SIZE = (420, 200)
 
 
-def compute_gif_budget(screen_height: int, *, has_cdb: bool = False) -> tuple[int, int]:
+def compute_gif_budget(
+    screen_height: int,
+    *,
+    has_cdb: bool = False,
+    dpi_scale: float = 1.0,
+) -> tuple[int, int]:
     """Return ``(max_width, max_height)`` ceiling capped for live screen height and DPI."""
     max_w, base_max_h = MAX_GIF_SIZE
     try:
         sh = max(360, int(screen_height))
     except (TypeError, ValueError):
         sh = 1080
-    cap_h = min(base_max_h, max(120, int(sh * 0.25) - (40 if has_cdb else 0)))
+    try:
+        scale = max(1.0, float(dpi_scale))
+    except (TypeError, ValueError):
+        scale = 1.0
+    effective_h = max(360, int(sh / scale))
+    cap_h = min(base_max_h, max(120, int(effective_h * 0.25) - (40 if has_cdb else 0)))
     return (max_w, cap_h)
 
 
@@ -323,10 +333,14 @@ class DownloadCompleteDialog:
                 anchor="w",
             )
             cdb_title.pack(fill="x")
+            dpi_scale = self._dpi_scale()
+            chars_per_line = max(32, int(60 / dpi_scale))
+            visual_source_lines = self.cdb_section_text.splitlines() or [""]
             estimated_visual_lines = sum(
-                max(1, (len(line) + 63) // 64) for line in cdb_lines
+                max(1, (len(line) + chars_per_line - 1) // chars_per_line)
+                for line in visual_source_lines
             )
-            if len(cdb_lines) > 6 or estimated_visual_lines > 6:
+            if len(visual_source_lines) > 6 or estimated_visual_lines > 6:
                 cdb_text_frame = tk.Frame(cdb_box, bg=self.SURFACE_ALT)
                 cdb_text_frame.pack(fill="x", pady=(4, 0))
                 self.cdb_detail_text = tk.Text(
@@ -365,6 +379,12 @@ class DownloadCompleteDialog:
                     wraplength=460,
                 )
                 self.cdb_detail_label.pack(fill="x", pady=(4, 0))
+
+    def _dpi_scale(self) -> float:
+        try:
+            return max(1.0, float(self.window.winfo_fpixels("1i")) / 96.0)
+        except Exception:
+            return 1.0
 
     @staticmethod
     def _format_cdb_lines(cdb_info: Mapping[str, Any]) -> list[str]:
@@ -437,6 +457,7 @@ class DownloadCompleteDialog:
             gif_budget = compute_gif_budget(
                 screen_h,
                 has_cdb=bool(self.cdb_section_text),
+                dpi_scale=self._dpi_scale(),
             )
             self._gif_budget = gif_budget
 
@@ -561,20 +582,22 @@ class DownloadCompleteDialog:
             self.window.update_idletasks()
             screen_w = max(480, int(self.window.winfo_screenwidth()))
             screen_h = max(480, int(self.window.winfo_screenheight()))
+            dpi_scale = self._dpi_scale()
+            margin_y = max(80, int(72 * dpi_scale))
             req_w = max(480, int(self.window.winfo_reqwidth()))
             req_h = max(360, int(self.window.winfo_reqheight()))
             width = min(req_w, max(440, screen_w - 40))
-            height = min(req_h, max(360, screen_h - 40))
+            height = min(req_h, max(360, screen_h - margin_y))
             px = int(parent.winfo_rootx()) if hasattr(parent, "winfo_rootx") else 0
             py = int(parent.winfo_rooty()) if hasattr(parent, "winfo_rooty") else 0
             pw = int(parent.winfo_width()) if hasattr(parent, "winfo_width") else 0
             ph = int(parent.winfo_height()) if hasattr(parent, "winfo_height") else 0
             if pw > 100 and ph > 100:
                 x = max(0, min(screen_w - width, px + (pw - width) // 2))
-                y = max(0, min(screen_h - height, py + (ph - height) // 2))
+                y = max(0, min(screen_h - margin_y - height, py + (ph - height) // 2))
             else:
                 x = max(0, (screen_w - width) // 2)
-                y = max(0, (screen_h - height) // 2)
+                y = max(0, min(screen_h - margin_y - height, (screen_h - height) // 2))
             self.window.geometry(f"{width}x{height}+{x}+{y}")
         except Exception:
             pass

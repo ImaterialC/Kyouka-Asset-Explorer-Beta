@@ -983,6 +983,53 @@ class CompletionPopupAndTrayTests(unittest.TestCase):
                 self.assertEqual(dlg._frames, [])
                 self.assertIsNone(dlg._anim_after_id)
 
+            # DPI-aware GIF budget: 150% DPI reduces height budget vs 100% DPI
+            self.assertEqual(compute_gif_budget(1080, has_cdb=True, dpi_scale=1.0), (420, 200))
+            self.assertEqual(compute_gif_budget(1080, has_cdb=True, dpi_scale=1.5), (420, 140))
+
+            # Embedded newlines inside cdb_info["message"] trigger bounded height=6 tk.Text
+            multiline_summary = DatamineSummary(
+                total_targets=1,
+                downloaded=1,
+                cdb_post_summary={
+                    "outcome": "partial",
+                    "message": "Line 1\nLine 2\nLine 3\nLine 4\nLine 5\nLine 6",
+                },
+            )
+            short_summary = DatamineSummary(
+                total_targets=1,
+                downloaded=1,
+                cdb_post_summary={
+                    "outcome": "complete",
+                    "message": "All done.",
+                },
+            )
+            with (
+                patch("src.ui.completion_dialog.tk.Toplevel", side_effect=lambda *a, **k: _FakeWin720(*a, **k)),
+                patch("src.ui.completion_dialog.tk.Frame", side_effect=_make_frame),
+                patch("src.ui.completion_dialog.tk.Label", side_effect=lambda *a, **k: _FakeWidget(*a, **k)),
+                patch("src.ui.completion_dialog.tk.Text", side_effect=_make_text),
+                patch("src.ui.completion_dialog.ttk.Scrollbar", side_effect=lambda *a, **k: _FakeWidget(*a, **k)),
+                patch("src.ui.completion_dialog.ttk.Button", side_effect=lambda *a, **k: _FakeWidget(*a, **k)),
+            ):
+                dlg_multi = DownloadCompleteDialog(
+                    _FakeWidget(),
+                    multiline_summary,
+                    gif_path=Path("nonexistent_missing.gif"),
+                )
+                self.assertIsNone(dlg_multi.cdb_detail_label)
+                self.assertIsNotNone(dlg_multi.cdb_detail_text)
+                dlg_multi.window.destroy()
+
+                dlg_short = DownloadCompleteDialog(
+                    _FakeWidget(),
+                    short_summary,
+                    gif_path=Path("nonexistent_missing.gif"),
+                )
+                self.assertIsNotNone(dlg_short.cdb_detail_label)
+                self.assertIsNone(dlg_short.cdb_detail_text)
+                dlg_short.window.destroy()
+
             # 3. Real-Tk verification for zero-clipping & read-only scrollable CDB text
             try:
                 root = tk.Tk()

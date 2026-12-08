@@ -959,8 +959,18 @@ class CdbAnchorMapTests(unittest.TestCase):
                 default_dir,
             )
 
-            # Leftover provenance JSON triggers clean run_YYYYMMDD_HHMMSS subfolder
+            # Unrelated files in default_dir do NOT trigger a run_YYYYMMDD_HHMMSS subfolder
             default_dir.mkdir(parents=True)
+            (default_dir / "notes.txt").write_text("unrelated", encoding="utf-8")
+            (default_dir / "item.csv").write_text("unrelated", encoding="utf-8")
+            self.assertEqual(
+                cam.resolve_default_cdb_export_dir(
+                    default_dir, categories=["homescreen"], export_format="csv", overwrite=False
+                ),
+                default_dir,
+            )
+
+            # Leftover provenance JSON triggers clean run_YYYYMMDD_HHMMSS subfolder
             (default_dir / cam.PROVENANCE_FILENAME).write_text("{}", encoding="utf-8")
             sub1 = cam.resolve_default_cdb_export_dir(
                 default_dir, categories=["homescreen"], export_format="csv", overwrite=False
