@@ -76,6 +76,7 @@ class _FakeTree:
         self._headings: dict[str, dict] = {}
         self._config: dict[str, object] = {}
         self.yview_calls: list[float] = []
+        self.focus_set_calls: int = 0
         self.exists_calls: int = 0
         self.item_calls: int = 0
         self.insert_calls: int = 0
@@ -148,6 +149,9 @@ class _FakeTree:
         if iid is not None:
             self._focus = iid
         return self._focus
+
+    def focus_set(self) -> None:
+        self.focus_set_calls += 1
 
     def selection_set(self, *items: str) -> None:
         if len(items) == 1 and isinstance(items[0], (tuple, list)):
@@ -1072,7 +1076,7 @@ class ExplorerTabHeadlessTests(unittest.TestCase):
         widgets.navigate_to("grp:movie:movie")
         widgets.apply_filter("kyouka")
         self.assertEqual(widgets.resolve_item_scope()[2], "global")
-        self.assertIn("Search Results in CDN for 'kyouka'", widgets.right_header_var.get())
+        self.assertIn("CDN Search (2): 'kyouka'", widgets.right_header_var.get())
         self.assertEqual(widgets.breadcrumb_var.get(), "CDN > Search Results")
         self.assertEqual(widgets.btn_up.state, "disabled")
         self.assertIn("folder", widgets.tree.cget("displaycolumns"))
@@ -1087,7 +1091,7 @@ class ExplorerTabHeadlessTests(unittest.TestCase):
         self.assertEqual(len(widgets.tree.get_children("")), 1)
 
         # Path 2: Global search -> click Left folder to narrow -> click root:all -> Clear Filter stays
-        # on navigated folder, and Back returns to prior folder!
+        # on navigated folder, and Back returns to pre-search folder then earlier history!
         widgets.apply_filter("kyouka")
         widgets.handle_folder_click(
             region="tree", column="#0", iid="grp:sound:voice", element="text"
@@ -1103,30 +1107,283 @@ class ExplorerTabHeadlessTests(unittest.TestCase):
         self.assertEqual(widgets.resolve_item_scope()[2], "global")
         self.assertEqual(len(widgets.tree.get_children("")), 2)
 
-        # Narrow again to grp:sound:voice, then Clear Filter stays on grp:sound:voice unfiltered.
+        # Narrow again to grp:sound:voice, then Clear Filter stays on grp:sound:voice unfiltered
+        # and pushes pre-search grp:movie:movie onto unfiltered back_stack.
         widgets.handle_folder_click(
             region="tree", column="#0", iid="grp:sound:voice", element="text"
         )
         widgets.clear_search()
         self.assertEqual(widgets.current_folder_id, "grp:sound:voice")
         self.assertTrue(widgets.go_back())
+        self.assertEqual(widgets.current_folder_id, "grp:movie:movie")
+        self.assertTrue(widgets.go_back())
         self.assertEqual(widgets.current_folder_id, cet.ROOT_ALL_ID)
 
-        # Clicking already-highlighted root:all in global mode commits navigation cleanly.
+        # Clicking already-active root:all in global mode is a pure no-op preserving Clear Filter.
         widgets.navigate_to("grp:movie:movie")
         widgets.apply_filter("kyouka")
         self.assertEqual(widgets.folder_tree.selection(), (cet.ROOT_ALL_ID,))
-        widgets.handle_folder_click(
-            region="tree", column="#0", iid=cet.ROOT_ALL_ID, element="text"
+        self.assertIsNone(
+            widgets.handle_folder_click(
+                region="tree", column="#0", iid=cet.ROOT_ALL_ID, element="text"
+            )
         )
-        self.assertEqual(widgets.current_folder_id, cet.ROOT_ALL_ID)
-        self.assertTrue(widgets._navigated_during_filter)
+        self.assertFalse(widgets._navigated_during_filter)
+        self.assertEqual(widgets.btn_back.state, "disabled")
+        widgets.clear_search()
+        self.assertEqual(widgets.current_folder_id, "grp:movie:movie")
 
         # Zero-match search still renders root:all at 0/N without crashing.
         widgets.apply_filter("no_such_match_xyz")
         self.assertIn(cet.ROOT_ALL_ID, widgets._materialized_folder_iids)
         self.assertEqual(widgets.folder_tree.item(cet.ROOT_ALL_ID)["values"][1], "0/3")
         self.assertEqual(len(widgets.tree.get_children("")), 0)
+
+    def test_filtered_navigation_matrix_traces_and_set_tree_hygiene(self) -> None:
+        units = [
+            UnitAliasRecord(
+                unit_id=103601,
+                unit_name="Kyouka",
+                unit_name_jp="\u30ad\u30e7\u30a6\u30ab",
+                kana="\u304d\u3087\u3046\u304b",
+            )
+        ]
+        catalog = AliasCatalog(units=units)
+        targets = [
+            cet.ExplorerTarget.create(
+                root_key="asset_bundles",
+                manifest_name="unit_assetmanifest",
+                raw_path="a/unit_unit_103601.unity3d",
+                size=100,
+                content_md5="a" * 32,
+                pool_token="u1",
+            ),
+            cet.ExplorerTarget.create(
+                root_key="asset_bundles",
+                manifest_name="misc_assetmanifest",
+                raw_path="a/comic_001.unity3d",
+                size=110,
+                content_md5="b" * 32,
+                pool_token="c1",
+            ),
+            cet.ExplorerTarget.create(
+                root_key="sound",
+                manifest_name="soundmanifest",
+                raw_path="v/vo_cmn_103601.acb",
+                size=200,
+                pool_token="v1",
+            ),
+            cet.ExplorerTarget.create(
+                root_key="movie",
+                manifest_name="movie2manifest",
+                raw_path="m/movie_999.usm",
+                size=300,
+                pool_token="m1",
+            ),
+        ]
+        model = cet.CdnExplorerTree.from_targets(targets, truth_version=10071800)
+        widgets = _make_headless_explorer_widgets(
+            resolve_alias_catalog=lambda: catalog, page_size=1
+        )
+        widgets.set_tree(model)
+
+        # Trace A: unfiltered grp:asset_bundles:unit -> apply_filter("kyouka") -> narrow to grp:sound:voice
+        # -> < Back returns to global "CDN > Search Results" (NOT sideways to grp:asset_bundles:unit).
+        widgets.navigate_to("grp:asset_bundles:unit")
+        widgets.apply_filter("kyouka")
+        self.assertEqual(widgets.btn_back.state, "disabled")
+        self.assertTrue(widgets.navigate_to("grp:sound:voice"))
+        self.assertEqual(list(widgets._filter_back_stack), [cet.ROOT_ALL_ID])
+        self.assertEqual(widgets.btn_back.state, "normal")
+        self.assertTrue(widgets.go_back())
+        self.assertEqual(widgets.resolve_item_scope()[2], "global")
+        self.assertEqual(widgets.breadcrumb_var.get(), "CDN > Search Results")
+        self.assertEqual(widgets.btn_back.state, "disabled")
+
+        # Trace B: unfiltered grp:sound:voice -> apply_filter("kyouka") -> click grp:sound:voice
+        # -> btn_back MUST be enabled and return to "CDN > Search Results".
+        widgets.clear_search()
+        widgets.navigate_to("grp:sound:voice")
+        widgets.apply_filter("kyouka")
+        self.assertEqual(widgets.btn_back.state, "disabled")
+        self.assertIsNone(
+            widgets.handle_folder_click(
+                region="tree", column="#0", iid="grp:sound:voice", element="text"
+            )
+        )
+        self.assertEqual(widgets.resolve_item_scope()[2], "narrowed")
+        self.assertEqual(widgets.btn_back.state, "normal")
+        self.assertTrue(widgets.go_back())
+        self.assertEqual(widgets.resolve_item_scope()[2], "global")
+        self.assertEqual(widgets.breadcrumb_var.get(), "CDN > Search Results")
+
+        # go_up() while filtered walks grp:sound:voice -> root:sound -> ROOT_ALL_ID via _filter_back_stack.
+        self.assertTrue(widgets.navigate_to("grp:sound:voice"))
+        self.assertTrue(widgets.go_up())
+        self.assertEqual(widgets.resolve_item_scope()[0], "root:sound")
+        self.assertTrue(widgets.go_up())
+        self.assertEqual(widgets.resolve_item_scope()[0], cet.ROOT_ALL_ID)
+        self.assertFalse(widgets.go_up())
+
+        # Query edit while already filtered clears _filter_back_stack & resets narrowed scope.
+        self.assertTrue(widgets.navigate_to("grp:sound:voice"))
+        self.assertTrue(widgets._filter_back_stack)
+        widgets.apply_filter("103601")
+        self.assertEqual(list(widgets._filter_back_stack), [])
+        self.assertEqual(widgets._search_scope_folder_id, cet.ROOT_ALL_ID)
+        self.assertFalse(widgets._navigated_during_filter)
+        self.assertEqual(widgets.page_offset, 0)
+
+        # Trace C: mixed valid + 0-match unfiltered history stays intact via dedicated _filter_back_stack.
+        widgets.clear_search()
+        widgets.back_stack.clear()
+        widgets.navigate_to("grp:asset_bundles:unit")
+        widgets.navigate_to("sub:asset_bundles:other:comic")
+        widgets.navigate_to("grp:sound:voice")
+        unfiltered_hist_before = list(widgets.back_stack)
+        widgets.apply_filter("movie_999")
+        self.assertEqual(widgets.btn_back.state, "disabled")
+        self.assertFalse(widgets.go_back())
+        # Zero-match non-root folders are not navigable while filtered.
+        self.assertFalse(widgets.navigate_to("grp:asset_bundles:unit"))
+        self.assertFalse(widgets.navigate_to("sub:asset_bundles:other:comic"))
+        self.assertEqual(list(widgets.back_stack), unfiltered_hist_before)
+        # Clear Filter restores pre-filter folder and full unfiltered back_stack.
+        widgets.clear_search()
+        self.assertEqual(widgets.current_folder_id, "grp:sound:voice")
+        self.assertEqual(list(widgets.back_stack), unfiltered_hist_before)
+
+        # set_tree(same_tv=True): 0-match fallback normalizes scope to ROOT_ALL_ID & resets page_offset.
+        widgets.apply_filter("103601")
+        widgets.navigate_to("grp:sound:voice")
+        self.assertEqual(widgets._search_scope_folder_id, "grp:sound:voice")
+        widgets.page_offset = 1
+        # Remove voice 103601 in same-TV refresh -> grp:sound:voice disappears/0-match.
+        model_no_voice = cet.CdnExplorerTree.from_targets([targets[0], targets[1]], truth_version=10071800)
+        widgets.set_tree(model_no_voice)
+        self.assertEqual(widgets._search_scope_folder_id, cet.ROOT_ALL_ID)
+        self.assertEqual(widgets.resolve_item_scope()[0], cet.ROOT_ALL_ID)
+        self.assertEqual(widgets.page_offset, 0)
+
+        # set_tree(same_tv=False): clears stale filter_result even with active query in search_var.
+        widgets.navigate_to("grp:asset_bundles:unit")
+        model_v2 = cet.CdnExplorerTree.from_targets(targets, truth_version=10071900)
+        widgets.set_tree(model_v2)
+        self.assertIsNotNone(widgets.filter_result)
+        self.assertEqual(widgets._search_scope_folder_id, cet.ROOT_ALL_ID)
+        self.assertFalse(widgets._navigated_during_filter)
+        self.assertEqual(list(widgets._filter_back_stack), [])
+
+    def test_primary_column_first_click_flip_raw_toggle_and_breadcrumbs(self) -> None:
+        targets = [
+            cet.ExplorerTarget.create(
+                root_key="asset_bundles",
+                manifest_name="misc_assetmanifest",
+                raw_path="a/comic_001.unity3d",
+                size=100,
+                content_md5="a" * 32,
+                pool_token="c1",
+            ),
+            cet.ExplorerTarget.create(
+                root_key="asset_bundles",
+                manifest_name="misc_assetmanifest",
+                raw_path="a/comic_002.unity3d",
+                size=200,
+                content_md5="b" * 32,
+                pool_token="c2",
+            ),
+            cet.ExplorerTarget.create(
+                root_key="asset_bundles",
+                manifest_name="misc_assetmanifest",
+                raw_path="a/comic_003.unity3d",
+                size=300,
+                content_md5="c" * 32,
+                pool_token="c3",
+            ),
+        ]
+        model = cet.CdnExplorerTree.from_targets(targets, truth_version=10071800)
+        widgets = _make_headless_explorer_widgets(page_size=2)
+        widgets.set_tree(model)
+
+        # First click on #0 in default friendly mode flips immediately instead of visual no-op.
+        self.assertEqual(widgets.sort_key, "path")
+        self.assertFalse(widgets.sort_desc)
+        widgets.sort_by_column("#0")
+        self.assertEqual(widgets.sort_key, "name")
+        self.assertTrue(widgets.sort_desc)
+        self.assertEqual(widgets.tree.heading("#0")["text"], "Name / Path v")
+        self.assertEqual(
+            [widgets.tree.item(iid)["text"] for iid in widgets.tree.get_children("")],
+            ["[ ] comic_003.unity3d", "[ ] comic_002.unity3d"],
+        )
+
+        # Second click flips back ascending.
+        widgets.sort_by_column("#0")
+        self.assertEqual(widgets.sort_key, "name")
+        self.assertFalse(widgets.sort_desc)
+        self.assertEqual(widgets.tree.heading("#0")["text"], "Name / Path ^")
+
+        # Raw toggle remaps "name" -> "path" and resets page_offset to 0 on resort.
+        widgets.go_next_page()
+        self.assertEqual(widgets.page_offset, 2)
+        widgets.raw_path_var.set(True)
+        widgets.toggle_raw_path()
+        self.assertEqual(widgets.sort_key, "path")
+        self.assertEqual(widgets.page_offset, 0)
+
+        # Switching from another column to #0 starts ascending.
+        widgets.sort_by_column("size")
+        self.assertEqual(widgets.sort_key, "size")
+        widgets.sort_by_column("#0")
+        self.assertEqual(widgets.sort_key, "path")
+        self.assertFalse(widgets.sort_desc)
+
+        # truncate_breadcrumb_label edge cases 0..18.
+        sample_lbl = "Story & Bond CG Illustrations (still)"
+        self.assertEqual(explorer_tab_module.truncate_breadcrumb_label(sample_lbl, 0), "")
+        self.assertEqual(explorer_tab_module.truncate_breadcrumb_label(sample_lbl, 1), "S")
+        self.assertEqual(explorer_tab_module.truncate_breadcrumb_label(sample_lbl, 2), "St")
+        self.assertEqual(explorer_tab_module.truncate_breadcrumb_label(sample_lbl, 3), "Sto")
+        for n in range(4, 19):
+            trunc = explorer_tab_module.truncate_breadcrumb_label(sample_lbl, n)
+            self.assertLessEqual(len(trunc), n)
+            self.assertTrue(trunc.endswith("..."))
+        self.assertEqual(explorer_tab_module.truncate_breadcrumb_label("CDN", 15), "CDN")
+
+        # Breadcrumb button shows truncated label while tooltip & breadcrumb_var keep full labels.
+        widgets.raw_path_var.set(False)
+        widgets.toggle_raw_path()
+        widgets.navigate_to("sub:asset_bundles:other:comic")
+        self.assertIn("Four-Panel Comics (comic)", widgets.breadcrumb_var.get())
+        self.assertIn("Four-Panel Comics (comic)", widgets._breadcrumb_slot_tooltip(3))
+        self.assertLessEqual(
+            len(widgets.breadcrumb_buttons[3].configured[-1]["text"]),
+            explorer_tab_module.BREADCRUMB_MAX_LABEL_CHARS,
+        )
+
+        # Headless #1 click moves focus & calls focus_set() without changing selection(); double-click breaks.
+        widgets.folder_tree.reset_call_counts()
+        sel_before = widgets.folder_tree.selection()
+        self.assertEqual(
+            widgets.handle_folder_click(
+                region="cell", column="#1", iid="grp:asset_bundles:other", element="text"
+            ),
+            "break",
+        )
+        self.assertEqual(widgets.folder_tree.focus(), "grp:asset_bundles:other")
+        self.assertGreaterEqual(widgets.folder_tree.focus_set_calls, 1)
+        self.assertEqual(widgets.folder_tree.selection(), sel_before)
+        self.assertEqual(
+            widgets.handle_folder_double_click(
+                region="cell", column="#1", iid="grp:asset_bundles:other", element="text"
+            ),
+            "break",
+        )
+        self.assertIsNone(
+            widgets.handle_folder_double_click(
+                region="tree", column="#0", iid="grp:asset_bundles:other", element="text"
+            )
+        )
 
     def test_zero_auto_download_on_navigation_paging_sort_filter_reload(self) -> None:
         on_load = Mock()
@@ -1226,11 +1483,10 @@ class ExplorerTabHeadlessTests(unittest.TestCase):
         self.assertEqual(explorer_tab_module.compute_banner_wraplength(10), 1)
 
         # Sash degrades proportionally on narrow widths and clamps cleanly on wide widths.
-        self.assertEqual(explorer_tab_module.compute_initial_sash(500, 180, 320, 6), 140)
-        self.assertEqual(explorer_tab_module.compute_initial_sash(640, 180, 320, 6), 180)
-        self.assertEqual(explorer_tab_module.compute_initial_sash(646, 180, 320, 6), 181)
-        self.assertEqual(explorer_tab_module.compute_initial_sash(960, 180, 320, 6), 269)
-        self.assertEqual(explorer_tab_module.compute_initial_sash(1200, 180, 320, 6), 336)
+        self.assertEqual(explorer_tab_module.compute_initial_sash(500, 216, 320, 6), 140)
+        self.assertEqual(explorer_tab_module.compute_initial_sash(770, 216, 320, 6), 216)
+        self.assertEqual(explorer_tab_module.compute_initial_sash(960, 216, 320, 6), 269)
+        self.assertEqual(explorer_tab_module.compute_initial_sash(1200, 216, 320, 6), 336)
 
         # Startup DPI icon sizing & rowheight.
         self.assertEqual(explorer_icons_module.compute_icon_px(96.0 / 72.0), 16)
@@ -1269,11 +1525,27 @@ class ExplorerTabHeadlessTests(unittest.TestCase):
                     self.assertLessEqual(y1, px)
                     self.assertGreater(x1, x0)
                     self.assertGreater(y1, y0)
-            # Pixel-level check: outer opaque pixels include dark-ink border at 16/20/24.
+            # Pixel-level outer-perimeter silhouette check: every opaque outer-edge pixel
+            # (adjacent to transparent or out-of-bounds 4-neighbor) must equal dark-ink border.
             for px in (16, 20, 24):
                 grid = explorer_icons_module.rasterize_icon_grid(key, px)
                 opaque = [c for row in grid for c in row if c is not None]
                 self.assertIn(border, opaque)
+                for y in range(px):
+                    for x in range(px):
+                        color = grid[y][x]
+                        if color is None:
+                            continue
+                        is_outer = any(
+                            nx < 0 or ny < 0 or nx >= px or ny >= px or grid[ny][nx] is None
+                            for nx, ny in ((x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1))
+                        )
+                        if is_outer:
+                            self.assertEqual(
+                                color,
+                                border,
+                                msg=f"{key}@{px} pixel ({x},{y}) expected border {border}, got {color}",
+                            )
 
     def test_real_tk_two_pane_icons_dpi_smoke(self) -> None:
         try:
@@ -1281,7 +1553,7 @@ class ExplorerTabHeadlessTests(unittest.TestCase):
         except tk.TclError as exc:
             self.skipTest(f"Tk display unavailable: {exc}")
         try:
-            root.withdraw()
+            root.geometry("980x680+9000+9000")
             from tkinter import ttk
 
             sent: list[cet.ExplorerHandoffPlan] = []
@@ -1291,6 +1563,11 @@ class ExplorerTabHeadlessTests(unittest.TestCase):
                 on_send_selection=sent.append,
                 page_size=250,
             )
+            widgets.container.pack(fill="both", expand=True)
+            # Unmapped place_initial_sash() without width_override returns None and does not lock.
+            self.assertIsNone(widgets.place_initial_sash())
+            self.assertFalse(widgets._sash_placed)
+
             # 2-pane tk.PanedWindow with explicit minsizes & post-map sash placement.
             self.assertIsInstance(widgets.paned, tk.PanedWindow)
             self.assertEqual(len(widgets.paned.panes()), 2)
@@ -1298,8 +1575,14 @@ class ExplorerTabHeadlessTests(unittest.TestCase):
                 int(widgets.paned.panecget(widgets.folder_tree_frame, "minsize")),
                 widgets.left_min_px,
             )
+            # Narrow width_override places proportionally without locking _sash_placed.
+            narrow_x = widgets.place_initial_sash(width_override=260)
+            self.assertIsNotNone(narrow_x)
+            self.assertFalse(widgets._sash_placed)
+
             sash_x = widgets.place_initial_sash(width_override=1000)
             self.assertIsNotNone(sash_x)
+            self.assertTrue(widgets._sash_placed)
             self.assertGreaterEqual(sash_x, widgets.left_min_px)
             self.assertLessEqual(sash_x, 1000 - widgets.right_min_px - widgets.sash_width_px)
 
@@ -1331,6 +1614,7 @@ class ExplorerTabHeadlessTests(unittest.TestCase):
             ]
             model = cet.CdnExplorerTree.from_targets(targets, truth_version=10071800)
             widgets.set_tree(model)
+            root.update()
             children = widgets.tree.get_children("")
             self.assertEqual(len(children), 250)
             self.assertIn("|", children[0])
@@ -1343,15 +1627,50 @@ class ExplorerTabHeadlessTests(unittest.TestCase):
             self.assertEqual(str(widgets.search_entry.bind("<Return>") or ""), "")
 
             # Real-Tk identify_column / identify_element calls succeed cleanly on both panes.
-            root.update_idletasks()
             self.assertIsInstance(str(widgets.folder_tree.identify_column(10)), str)
             self.assertIsInstance(str(widgets.folder_tree.identify_element(10, 10)), str)
             self.assertIsInstance(str(widgets.tree.identify_column(10)), str)
             self.assertIsInstance(str(widgets.tree.identify_element(10, 10)), str)
 
+            # Real-Tk #1 (Sel) click moves focus from search_entry -> folder_tree without navigating,
+            # lets Space & Toggle Check act on clicked folder, and blocks double/triple-click expand.
+            try:
+                root.focus_force()
+            except tk.TclError:
+                pass
+            widgets.search_entry.focus_set()
+            root.update()
+            grp_id = "grp:asset_bundles:storydata"
+            widgets.folder_tree.item(grp_id, open=False)
+            root.update()
+            bbox = widgets.folder_tree.bbox(grp_id, "check")
+            self.assertTrue(bool(bbox))
+            cx = bbox[0] + max(1, bbox[2] // 2)
+            cy = bbox[1] + max(1, bbox[3] // 2)
+            widgets.folder_tree.event_generate("<Button-1>", x=cx, y=cy)
+            root.update()
+            self.assertEqual(widgets.folder_tree.focus(), grp_id)
+            self.assertIs(widgets.container.focus_lastfor(), widgets.folder_tree)
+            self.assertEqual(widgets.current_folder_id, cet.ROOT_ALL_ID)
+            self.assertEqual(model.get_selection_stats().selected_count, 600)
+
+            # Space toggles clicked folder back to 0 without typing into search_entry.
+            widgets.folder_tree.event_generate("<space>")
+            root.update()
+            self.assertEqual(model.get_selection_stats().selected_count, 0)
+            self.assertEqual(widgets.search_var.get(), "")
+
+            # Rapid double/triple click on #1 never flips folder open state.
+            for _ in range(4):
+                widgets.folder_tree.event_generate("<Button-1>", x=cx, y=cy)
+                widgets.folder_tree.event_generate("<ButtonRelease-1>", x=cx, y=cy)
+            root.update()
+            self.assertFalse(bool(widgets.folder_tree.item(grp_id, "open")))
+            widgets.clear_selection()
+
             # Toggle Check button follows _last_focus_pane (folders vs items).
             widgets._last_focus_pane = "folders"
-            widgets.folder_tree.focus("grp:asset_bundles:storydata")
+            widgets.folder_tree.focus(grp_id)
             self.assertTrue(widgets.toggle_focused_check())
             self.assertEqual(model.get_selection_stats().selected_count, 600)
             widgets._last_focus_pane = "items"
@@ -1359,18 +1678,116 @@ class ExplorerTabHeadlessTests(unittest.TestCase):
             self.assertTrue(widgets.toggle_focused_check())
             self.assertEqual(model.get_selection_stats().selected_count, 599)
 
-            # Pending search timer & per-instance PhotoImages clear on container destroy.
+            # Multi-highlight <<TreeviewSelect>> flush does not push history or navigate.
+            hist_before = list(widgets.back_stack)
+            widgets.apply_filter("storydata_000")
+            widgets._highlight_left_folder("root:asset_bundles")
+            widgets._highlight_left_folder(cet.ROOT_ALL_ID)
+            root.update()
+            self.assertEqual(list(widgets.back_stack), hist_before)
+            self.assertFalse(widgets._navigated_during_filter)
+            self.assertEqual(widgets._search_scope_folder_id, cet.ROOT_ALL_ID)
+
+            # Pending search timer, search_var write trace & PhotoImages clear idempotently on destroy.
+            self.assertTrue(bool(widgets.search_var.trace_info()))
             widgets.schedule_filter()
             self.assertIsNotNone(widgets._search_after_id)
             widgets.container.destroy()
-            root.update_idletasks()
+            root.update()
+            widgets.dispose()  # Idempotent second call.
             self.assertIsNone(widgets._search_after_id)
             self.assertEqual(widgets._icon_images, {})
+            self.assertEqual(widgets.search_var.trace_info(), [])
         finally:
             try:
                 root.destroy()
             except tk.TclError:
                 pass
+
+    def test_real_tk_narrow_980x680_and_150_dpi_geometry(self) -> None:
+        from tkinter import ttk
+
+        targets = [
+            cet.ExplorerTarget.create(
+                root_key="asset_bundles",
+                manifest_name="misc_assetmanifest",
+                raw_path=f"a/comic_{idx:04d}.unity3d",
+                size=100 + idx,
+                content_md5="a" * 32,
+                pool_token=f"t{idx}",
+            )
+            for idx in range(600)
+        ]
+
+        for scaling_override in (None, 2.0):
+            try:
+                root = tk.Tk()
+            except tk.TclError as exc:
+                self.skipTest(f"Tk display unavailable: {exc}")
+            orig_scaling = float(root.tk.call("tk", "scaling"))
+            try:
+                root.geometry("980x680+9000+9000")
+                if scaling_override is not None:
+                    root.tk.call("tk", "scaling", scaling_override)
+                widgets = explorer_tab_module.build_explorer_tab(
+                    root,
+                    on_load_manifests=lambda _f: None,
+                    on_send_selection=lambda _p: None,
+                    page_size=250,
+                )
+                widgets.container.pack(fill="both", expand=True)
+                model = cet.CdnExplorerTree.from_targets(targets, truth_version=10071800)
+                widgets.set_tree(model)
+                widgets.apply_filter("comic")
+                root.update_idletasks()
+                address_bar = widgets.btn_back.master
+                self.assertLessEqual(widgets.container.winfo_reqwidth(), 940)
+                self.assertLessEqual(address_bar.winfo_reqwidth(), 940)
+                self.assertLessEqual(
+                    widgets.folder_tree_frame.winfo_reqwidth(),
+                    widgets.left_min_px,
+                )
+                self.assertLessEqual(
+                    widgets.pager_frame.winfo_reqwidth(),
+                    widgets.right_min_px,
+                )
+
+                # Deep 4-level path + Search Results still stays within 940px / 980px window.
+                widgets.navigate_to("sub:asset_bundles:other:comic")
+                root.update_idletasks()
+                self.assertLessEqual(widgets.container.winfo_reqwidth(), 940)
+                self.assertLessEqual(address_bar.winfo_reqwidth(), 940)
+                root.update()
+                self.assertLessEqual(widgets.container.winfo_width(), 980)
+                self.assertLessEqual(address_bar.winfo_reqwidth(), 940)
+                self.assertLessEqual(
+                    widgets.folder_tree_frame.winfo_reqwidth(),
+                    widgets.left_min_px,
+                )
+                self.assertLessEqual(
+                    widgets.pager_frame.winfo_reqwidth(),
+                    widgets.right_min_px,
+                )
+
+                # Scoped ExplorerBreadcrumb.Toolbutton background matches Card.TFrame or surface.
+                style = ttk.Style(widgets.container)
+                expected_bg = (
+                    str(style.lookup("Card.TFrame", "background") or "").strip()
+                    or explorer_tab_module.DEFAULT_EXPLORER_SURFACE_COLOR
+                )
+                self.assertEqual(
+                    str(style.lookup("ExplorerBreadcrumb.Toolbutton", "background") or ""),
+                    expected_bg,
+                )
+            finally:
+                try:
+                    root.tk.call("tk", "scaling", orig_scaling)
+                except tk.TclError:
+                    pass
+                try:
+                    root.destroy()
+                except tk.TclError:
+                    pass
 
     def test_wave5a_5c_explorer_tooltips_and_1px_contrast_borders(self) -> None:
         from tkinter import ttk
@@ -1379,7 +1796,7 @@ class ExplorerTabHeadlessTests(unittest.TestCase):
 
         try:
             root = tk.Tk()
-            root.withdraw()
+            root.geometry("980x680+9000+9000")
         except tk.TclError as exc:
             self.skipTest(f"Tk display unavailable: {exc}")
 
@@ -1420,7 +1837,8 @@ class ExplorerTabHeadlessTests(unittest.TestCase):
             ]
             widgets.set_tree(cet.CdnExplorerTree.from_targets(sample, truth_version=10071800))
             widgets.navigate_to("sub:asset_bundles:other:comic")
-            root.update_idletasks()
+            widgets.place_initial_sash(width_override=960)
+            root.update()
 
             descendants: list[tk.Misc] = []
             stack = [widgets.container]
@@ -1446,6 +1864,16 @@ class ExplorerTabHeadlessTests(unittest.TestCase):
                 for phrase in banned:
                     self.assertNotIn(phrase, tip)
 
+            # Truncated labels also expose full-text tooltips.
+            for lbl_widget in (
+                widgets.truth_version_label,
+                widgets.right_header_label,
+                widgets.page_status_label,
+                widgets.selection_summary_label,
+            ):
+                self.assertIn(lbl_widget, app._explicit_widget_tooltips)
+                self.assertTrue(KyoukaAssetExplorerApp._tooltip_widget_text(app, lbl_widget).strip())
+
             folder_tip = KyoukaAssetExplorerApp._tooltip_widget_text(app, widgets.folder_tree).casefold()
             self.assertIn("expand", folder_tip)
             self.assertIn("collapse", folder_tip)
@@ -1457,6 +1885,34 @@ class ExplorerTabHeadlessTests(unittest.TestCase):
             self.assertIn("checked", tree_tip)
             self.assertIn("focused", tree_tip)
             self.assertIn("sort", tree_tip)
+
+            # Heading-region tooltips with synthetic non-None events across all columns.
+            left_provider = app._explicit_widget_tooltips[widgets.folder_tree]
+            left_cols: dict[str, str] = {}
+            for x in range(4, max(20, widgets.folder_tree.winfo_width()), 8):
+                if widgets.folder_tree.identify_region(x, 8) == "heading":
+                    col = str(widgets.folder_tree.identify_column(x) or "")
+                    if col and col not in left_cols:
+                        left_cols[col] = left_provider(SimpleNamespace(x=x, y=8))
+            self.assertEqual(set(left_cols.keys()), {"#0", "#1", "#2"})
+            for tip_text in left_cols.values():
+                self.assertTrue(tip_text.strip())
+
+            # Show all 5 Right columns (global mode) and probe heading-region tooltips.
+            widgets.apply_filter("comic")
+            right_provider = app._explicit_widget_tooltips[widgets.tree]
+            right_cols: dict[str, str] = {}
+            for scroll_pos in (0.0, 1.0):
+                widgets.tree.xview_moveto(scroll_pos)
+                root.update()
+                for x in range(4, max(20, widgets.tree.winfo_width()), 8):
+                    if widgets.tree.identify_region(x, 8) == "heading":
+                        col = str(widgets.tree.identify_column(x) or "")
+                        if col and col not in right_cols:
+                            right_cols[col] = right_provider(SimpleNamespace(x=x, y=8))
+            self.assertEqual(set(right_cols.keys()), {"#0", "#1", "#2", "#3", "#4"})
+            for tip_text in right_cols.values():
+                self.assertTrue(tip_text.strip())
         finally:
             try:
                 root.destroy()

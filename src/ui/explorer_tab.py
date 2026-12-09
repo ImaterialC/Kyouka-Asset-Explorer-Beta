@@ -36,10 +36,11 @@ from .explorer_icons import (
 DEFAULT_CHILDREN_PAGE_SIZE = MAX_ITEM_PAGE_SIZE
 BACK_STACK_LIMIT = 50
 BREADCRUMB_SLOT_COUNT = 4
+BREADCRUMB_MAX_LABEL_CHARS = 15
 SEARCH_DEBOUNCE_MS = 150
 DEFAULT_EXPLORER_BORDER_COLOR = "#D8CDE9"
 DEFAULT_EXPLORER_SURFACE_COLOR = "#FFFFFF"
-DEFAULT_LEFT_PANE_MIN_PX = 180
+DEFAULT_LEFT_PANE_MIN_PX = 216
 DEFAULT_RIGHT_PANE_MIN_PX = 320
 DEFAULT_SASH_WIDTH_PX = 6
 
@@ -84,6 +85,22 @@ _LEFT_HEADING_TOOLTIPS: dict[str, str] = {
 def compute_banner_wraplength(width: int) -> int:
     """Compute dynamic alias-banner wraplength that never exceeds container width."""
     return max(1, int(width) - 36)
+
+
+def truncate_breadcrumb_label(
+    text: str,
+    max_chars: int = BREADCRUMB_MAX_LABEL_CHARS,
+) -> str:
+    """Truncate a visible breadcrumb segment label while preserving full tooltip text."""
+    clean = str(text or "")
+    limit = int(max_chars)
+    if limit <= 0:
+        return ""
+    if len(clean) <= limit:
+        return clean
+    if limit <= 3:
+        return clean[:limit]
+    return f"{clean[: limit - 3].rstrip()}..."
 
 
 def compute_initial_sash(
@@ -222,6 +239,9 @@ class ExplorerTabWidgets:
     back_stack: deque[str] = field(
         default_factory=lambda: deque(maxlen=BACK_STACK_LIMIT), init=False
     )
+    _filter_back_stack: deque[str] = field(
+        default_factory=lambda: deque(maxlen=BACK_STACK_LIMIT), init=False
+    )
     model_generation: int = field(default=0, init=False)
     page_offset: int = field(default=0, init=False)
     sort_key: ItemSortKey = field(default="path", init=False)
@@ -231,10 +251,11 @@ class ExplorerTabWidgets:
     _materialized_folder_iids: set[str] = field(default_factory=set, init=False)
     _materialized_iids: set[str] = field(default_factory=set, init=False)
     _suppress_folder_select_echo: bool = field(default=False, init=False)
-    _programmatic_left_iid: str | None = field(default=None, init=False)
+    _programmatic_left_iids: set[str] = field(default_factory=set, init=False)
     _last_focus_pane: Literal["folders", "items"] = field(default="items", init=False)
     _search_after_id: Any = field(default=None, init=False)
     _sash_after_id: Any = field(default=None, init=False)
+    _search_trace_id: str | None = field(default=None, init=False)
     _sash_placed: bool = field(default=False, init=False)
     _last_wraplength: int = field(default=0, init=False)
     _breadcrumb_slot_targets: list[str | None] = field(
@@ -245,7 +266,6 @@ class ExplorerTabWidgets:
     )
     _suppress_search_trace: bool = field(default=False, init=False)
     _busy: bool = field(default=False, init=False)
-    _suppress_next_double_click: bool = field(default=False, init=False)
 
     def __post_init__(self) -> None:
         try:
@@ -329,6 +349,21 @@ class ExplorerTabWidgets:
         except (tk.TclError, AttributeError):
             pass
 
+    def _is_navigable_in_scope(self, folder_id: str) -> bool:
+        """Return True iff ``folder_id`` is a valid navigable destination in the active scope."""
+        if self.model is None or not self.model.is_folder(folder_id):
+            return False
+        if not self._is_filtered() or folder_id == ROOT_ALL_ID:
+            return True
+        assert self.filter_result is not None
+        return self.filter_result.filtered_counts.get(folder_id, (0, 0))[0] > 0
+
+    def _active_back_stack(self) -> deque[str]:
+        return self._filter_back_stack if self._is_filtered() else self.back_stack
+
+    def _is_valid_back_candidate(self, folder_id: str, eff_folder: str) -> bool:
+        return folder_id != eff_folder and self._is_navigable_in_scope(folder_id)
+
     def resolve_item_scope(self) -> tuple[str, frozenset[str] | None, ScopeMode]:
         """Resolve (effective_folder_id, visible_leaf_ids_or_None, mode) purely."""
         if not self._is_filtered():
@@ -336,11 +371,7 @@ class ExplorerTabWidgets:
         assert self.filter_result is not None
         vis_leaves = self.filter_result.visible_leaf_ids
         scope_fid = self._search_scope_folder_id
-        if scope_fid == ROOT_ALL_ID:
-            return (ROOT_ALL_ID, vis_leaves, "global")
-        if self.model is None or not self.model.is_folder(scope_fid):
-            return (ROOT_ALL_ID, vis_leaves, "global")
-        if self.filter_result.filtered_counts.get(scope_fid, (0, 0))[0] == 0:
+        if scope_fid == ROOT_ALL_ID or not self._is_navigable_in_scope(scope_fid):
             return (ROOT_ALL_ID, vis_leaves, "global")
         return (scope_fid, vis_leaves, "narrowed")
 
@@ -475,14 +506,23 @@ class ExplorerTabWidgets:
             )
 
     def _highlight_left_folder(self, fid: str) -> None:
+        """Select and focus ``fid`` in the Left pane while guarding async Tk echoes.
+
+        Tk queues ``<<TreeviewSelect>>`` asynchronously and may deliver multiple
+        queued notifications for sequential ``selection_set()`` calls; tracking
+        pending targets in ``_programmatic_left_iids`` suppresses stale echoes.
+        """
         if self.folder_tree is None or fid not in self._materialized_folder_iids:
             return
-        self._programmatic_left_iid = fid
         self._suppress_folder_select_echo = True
         try:
-            sel_fn = getattr(self.folder_tree, "selection_set", None)
-            if callable(sel_fn):
-                sel_fn(fid)
+            sel_get = getattr(self.folder_tree, "selection", None)
+            current_sel = tuple(sel_get()) if callable(sel_get) else ()
+            if current_sel != (fid,):
+                self._programmatic_left_iids.add(fid)
+                sel_fn = getattr(self.folder_tree, "selection_set", None)
+                if callable(sel_fn):
+                    sel_fn(fid)
             focus_fn = getattr(self.folder_tree, "focus", None)
             if callable(focus_fn):
                 focus_fn(fid)
@@ -610,11 +650,11 @@ class ExplorerTabWidgets:
         )
         query = self.filter_result.query if self.filter_result is not None else ""
         if mode == "global":
-            text = f"Search Results in CDN for '{query}' · {total:,} match(es)"
+            text = f"CDN Search ({total:,}): '{query}'"
         elif mode == "narrowed":
-            text = f"Matches in {folder_lbl} for '{query}' · {total:,} match(es)"
+            text = f"Matches ({total:,}): {folder_lbl} · '{query}'"
         else:
-            text = f"{folder_lbl} · {total:,} item(s)"
+            text = f"{folder_lbl} ({total:,})"
         self._set_var(self.right_header_var, text)
 
     def _update_pager_ui(self) -> None:
@@ -703,8 +743,9 @@ class ExplorerTabWidgets:
             return
 
         eff_folder, _vis, mode = self.resolve_item_scope()
+        active_stack = self._active_back_stack()
         has_valid_back = any(
-            self.model.is_folder(fid) and fid != eff_folder for fid in self.back_stack
+            self._is_valid_back_candidate(fid, eff_folder) for fid in active_stack
         )
         can_go_up = self.model.folder_parent(eff_folder) is not None
         self._set_widget_state(self.btn_back, "normal" if has_valid_back else "disabled")
@@ -724,8 +765,9 @@ class ExplorerTabWidgets:
                 self._breadcrumb_slot_labels[idx] = lbl
                 if idx < len(self.breadcrumb_buttons):
                     btn = self.breadcrumb_buttons[idx]
+                    short_lbl = truncate_breadcrumb_label(lbl, BREADCRUMB_MAX_LABEL_CHARS)
                     try:
-                        btn.configure(text=lbl, state="normal")
+                        btn.configure(text=short_lbl, state="normal")
                         btn.grid()
                     except (tk.TclError, AttributeError):
                         pass
@@ -800,19 +842,17 @@ class ExplorerTabWidgets:
         return "Navigate to this folder segment in the CDN Explorer address bar."
 
     def navigate_to(self, folder_id: str, *, push_history: bool = True) -> bool:
-        """Navigate to a valid folder node without altering selection."""
-        if self.model is None or not self.model.is_folder(folder_id):
+        """Navigate to a valid folder node in the active scope without altering selection."""
+        if not self._is_navigable_in_scope(folder_id):
             return False
 
+        eff_folder, _vis, _mode = self.resolve_item_scope()
         if self._is_filtered():
-            if (
-                folder_id == self.current_folder_id
-                and folder_id == self._search_scope_folder_id
-            ):
+            if folder_id == eff_folder == self._search_scope_folder_id:
                 return False
-            if push_history and self.current_folder_id != folder_id:
-                if not self.back_stack or self.back_stack[-1] != self.current_folder_id:
-                    self.back_stack.append(self.current_folder_id)
+            if push_history and eff_folder != folder_id:
+                if not self._filter_back_stack or self._filter_back_stack[-1] != eff_folder:
+                    self._filter_back_stack.append(eff_folder)
             self.current_folder_id = folder_id
             self._search_scope_folder_id = folder_id
             self._navigated_during_filter = True
@@ -826,9 +866,9 @@ class ExplorerTabWidgets:
             self.current_folder_id = folder_id
             self.page_offset = 0
 
-        eff_folder, _vis, _mode = self.resolve_item_scope()
+        next_eff, _next_vis, _next_mode = self.resolve_item_scope()
         highlight_target = (
-            eff_folder if eff_folder in self._materialized_folder_iids else ROOT_ALL_ID
+            next_eff if next_eff in self._materialized_folder_iids else ROOT_ALL_ID
         )
         self._highlight_left_folder(highlight_target)
         self._render_item_page(scroll_top=True)
@@ -846,15 +886,17 @@ class ExplorerTabWidgets:
         return self.navigate_to(parent_id, push_history=True)
 
     def go_back(self) -> bool:
-        """Navigate back through the bounded history stack, skipping invalid entries."""
+        """Navigate back through the active bounded history stack without dead pops."""
         if self.model is None:
             return False
         eff_folder, _vis, _mode = self.resolve_item_scope()
-        while self.back_stack:
-            prev_fid = self.back_stack.pop()
-            if not self.model.is_folder(prev_fid):
-                continue
-            if prev_fid == eff_folder and prev_fid == self.current_folder_id:
+        stack = self._active_back_stack()
+        if not any(self._is_valid_back_candidate(fid, eff_folder) for fid in stack):
+            self._update_address_bar()
+            return False
+        while stack:
+            prev_fid = stack.pop()
+            if not self._is_valid_back_candidate(prev_fid, eff_folder):
                 continue
             return self.navigate_to(prev_fid, push_history=False)
         self._update_address_bar()
@@ -898,17 +940,23 @@ class ExplorerTabWidgets:
         if col_id == "#0":
             mapped: ItemSortKey = "path" if self._show_raw_path() else "name"
             self._user_sorted_primary_col = True
+            if self.sort_key in ("path", "name"):
+                self.sort_desc = not self.sort_desc
+                self.sort_key = mapped
+            else:
+                self.sort_key = mapped
+                self.sort_desc = False
         elif col_id in ("size", "type", "manifest", "folder"):
             mapped = col_id  # type: ignore[assignment]
             self._user_sorted_primary_col = False
+            if self.sort_key == mapped:
+                self.sort_desc = not self.sort_desc
+            else:
+                self.sort_key = mapped
+                self.sort_desc = False
         else:
             return
 
-        if self.sort_key == mapped:
-            self.sort_desc = not self.sort_desc
-        else:
-            self.sort_key = mapped
-            self.sort_desc = False
         self.page_offset = 0
         if self.model is not None:
             self._render_item_page(scroll_top=True)
@@ -933,14 +981,20 @@ class ExplorerTabWidgets:
             assert previous is not None
             if not model.get_checked_leaf_ids():
                 model.restore_checked_leaf_ids(previous.get_checked_leaf_ids())
+            old_current = self.current_folder_id
             old_path = previous.folder_path(self.current_folder_id)
             self.current_folder_id = model.nearest_existing_folder(old_path)
+            if self.current_folder_id != old_current:
+                self.page_offset = 0
             if self._pre_filter_folder_id is not None:
                 pre_path = previous.folder_path(self._pre_filter_folder_id)
                 self._pre_filter_folder_id = model.nearest_existing_folder(pre_path)
             if self._search_scope_folder_id != ROOT_ALL_ID:
+                old_scope = self._search_scope_folder_id
                 scope_path = previous.folder_path(self._search_scope_folder_id)
                 self._search_scope_folder_id = model.nearest_existing_folder(scope_path)
+                if self._search_scope_folder_id != old_scope:
+                    self.page_offset = 0
 
             filtered_history: list[str] = []
             for fid in self.back_stack:
@@ -953,14 +1007,26 @@ class ExplorerTabWidgets:
                 filtered_history.pop()
             self.back_stack.clear()
             self.back_stack.extend(filtered_history[-BACK_STACK_LIMIT:])
+
+            filtered_scope_history: list[str] = []
+            for fid in self._filter_back_stack:
+                if not model.is_folder(fid):
+                    continue
+                if filtered_scope_history and filtered_scope_history[-1] == fid:
+                    continue
+                filtered_scope_history.append(fid)
+            self._filter_back_stack.clear()
+            self._filter_back_stack.extend(filtered_scope_history[-BACK_STACK_LIMIT:])
         else:
             self.model_generation += 1
             model.clear_selection()
+            self.filter_result = None
             self.current_folder_id = ROOT_ALL_ID
             self._pre_filter_folder_id = None
             self._search_scope_folder_id = ROOT_ALL_ID
             self._navigated_during_filter = False
             self.back_stack.clear()
+            self._filter_back_stack.clear()
             self.page_offset = 0
 
         self.model = model
@@ -977,6 +1043,36 @@ class ExplorerTabWidgets:
             )
 
         self.apply_filter(_preserve_same_tv_state=same_tv)
+        if same_tv and self._is_filtered():
+            scope_changed = False
+            if (
+                self._search_scope_folder_id != ROOT_ALL_ID
+                and not self._is_navigable_in_scope(self._search_scope_folder_id)
+            ):
+                self._search_scope_folder_id = ROOT_ALL_ID
+                self.current_folder_id = ROOT_ALL_ID
+                self.page_offset = 0
+                scope_changed = True
+            eff_folder, _vis, _mode = self.resolve_item_scope()
+            pruned_filter_stack: list[str] = []
+            for fid in self._filter_back_stack:
+                if not self._is_navigable_in_scope(fid):
+                    continue
+                if pruned_filter_stack and pruned_filter_stack[-1] == fid:
+                    continue
+                pruned_filter_stack.append(fid)
+            while pruned_filter_stack and pruned_filter_stack[-1] == eff_folder:
+                pruned_filter_stack.pop()
+            if list(self._filter_back_stack) != pruned_filter_stack:
+                self._filter_back_stack.clear()
+                self._filter_back_stack.extend(pruned_filter_stack[-BACK_STACK_LIMIT:])
+                scope_changed = True
+            if scope_changed:
+                self._highlight_left_folder(
+                    eff_folder if eff_folder in self._materialized_folder_iids else ROOT_ALL_ID
+                )
+                self._render_item_page(scroll_top=True)
+                self._update_address_bar()
 
     def reset_tree(self, notice: str = "TruthVersion changed — click Load Manifests") -> None:
         """Clear a stale Explorer tree when Settings changes TruthVersion or output dir."""
@@ -988,7 +1084,9 @@ class ExplorerTabWidgets:
         self._pre_filter_folder_id = None
         self._search_scope_folder_id = ROOT_ALL_ID
         self._navigated_during_filter = False
+        self._programmatic_left_iids.clear()
         self.back_stack.clear()
+        self._filter_back_stack.clear()
         self.page_offset = 0
         self._set_var(self.truth_version_var, str(notice or "TruthVersion: not loaded"))
         self._set_alias_banner("")
@@ -1034,10 +1132,16 @@ class ExplorerTabWidgets:
             if not was_filtered:
                 self._pre_filter_folder_id = self.current_folder_id
                 self._navigated_during_filter = False
-            if not _preserve_same_tv_state:
+                self._filter_back_stack.clear()
                 self._search_scope_folder_id = ROOT_ALL_ID
                 self.page_offset = 0
+            elif not _preserve_same_tv_state:
+                self._filter_back_stack.clear()
+                self._search_scope_folder_id = ROOT_ALL_ID
+                self._navigated_during_filter = False
+                self.page_offset = 0
         else:
+            self._filter_back_stack.clear()
             if was_filtered and not _preserve_same_tv_state:
                 if (
                     not self._navigated_during_filter
@@ -1045,6 +1149,14 @@ class ExplorerTabWidgets:
                     and self.model.is_folder(self._pre_filter_folder_id)
                 ):
                     self.current_folder_id = self._pre_filter_folder_id
+                elif (
+                    self._navigated_during_filter
+                    and self._pre_filter_folder_id is not None
+                    and self.model.is_folder(self._pre_filter_folder_id)
+                    and self._pre_filter_folder_id != self.current_folder_id
+                ):
+                    if not self.back_stack or self.back_stack[-1] != self._pre_filter_folder_id:
+                        self.back_stack.append(self._pre_filter_folder_id)
             self._pre_filter_folder_id = None
             self._search_scope_folder_id = ROOT_ALL_ID
             self._navigated_during_filter = False
@@ -1261,10 +1373,45 @@ class ExplorerTabWidgets:
             return None
         self._last_focus_pane = "folders"
         if column == "#1":
+            # Move Treeview keyboard focus without selection_set() so Space and
+            # Toggle Check act on the clicked row without triggering navigation.
+            if self.folder_tree is not None:
+                focus_fn = getattr(self.folder_tree, "focus", None)
+                if callable(focus_fn):
+                    try:
+                        focus_fn(iid)
+                    except (tk.TclError, AttributeError):
+                        pass
+                focus_set_fn = getattr(self.folder_tree, "focus_set", None)
+                if callable(focus_set_fn):
+                    try:
+                        focus_set_fn()
+                    except (tk.TclError, AttributeError):
+                        pass
             self.handle_folder_toggle(iid)
             return "break"
-        self._programmatic_left_iid = None
+        self._programmatic_left_iids.clear()
         self.navigate_to(iid, push_history=True)
+        return None
+
+    def handle_folder_double_click(
+        self,
+        *,
+        region: str,
+        column: str,
+        iid: str,
+        element: str = "",
+    ) -> str | None:
+        """Suppress Tk expand/collapse on rapid double/triple clicks in Left #1 (Sel)."""
+        if not iid or is_sentinel_iid(iid) or self.model is None:
+            return None
+        if region == "heading":
+            return None
+        elem_lower = str(element or "").casefold()
+        if "indicator" in elem_lower or "disclosure" in elem_lower:
+            return None
+        if column == "#1":
+            return "break"
         return None
 
     def on_folder_select(self, iid: str | None = None) -> bool:
@@ -1280,11 +1427,10 @@ class ExplorerTabWidgets:
                 return False
         if not target_iid or is_sentinel_iid(target_iid):
             return False
-        if target_iid == self._programmatic_left_iid:
-            self._programmatic_left_iid = None
+        if target_iid in self._programmatic_left_iids:
+            self._programmatic_left_iids.discard(target_iid)
             return False
-        self._programmatic_left_iid = None
-        if not self.model.is_folder(target_iid):
+        if not self._is_navigable_in_scope(target_iid):
             return False
         self._last_focus_pane = "folders"
         return self.navigate_to(target_iid, push_history=True)
@@ -1308,8 +1454,8 @@ class ExplorerTabWidgets:
             return "break"
         if key in ("return", "kp_enter"):
             self._last_focus_pane = "folders"
-            if target_iid and self.model is not None and self.model.is_folder(target_iid):
-                self._programmatic_left_iid = None
+            if target_iid and self._is_navigable_in_scope(target_iid):
+                self._programmatic_left_iids.clear()
                 self.navigate_to(target_iid, push_history=True)
             return "break"
         return None
@@ -1322,7 +1468,6 @@ class ExplorerTabWidgets:
         element: str = "",
     ) -> str | None:
         """Right-pane click router: single-click in #0 toggles file check in place."""
-        self._suppress_next_double_click = False
         if not iid:
             return None
         elem_lower = str(element or "").casefold()
@@ -1345,9 +1490,6 @@ class ExplorerTabWidgets:
         element: str = "",
     ) -> str | None:
         """Right-pane double-click router: prevents double-toggle in #0, toggles in cell."""
-        if self._suppress_next_double_click:
-            self._suppress_next_double_click = False
-            return "break"
         if not iid:
             return None
         elem_lower = str(element or "").casefold()
@@ -1444,7 +1586,8 @@ class ExplorerTabWidgets:
 
         self._refresh_folder_rows(None)
         if needs_resort:
-            self._render_item_page(scroll_top=False)
+            self.page_offset = 0
+            self._render_item_page(scroll_top=True)
         else:
             self._refresh_item_rows(None)
             eff_folder, _vis, mode = self.resolve_item_scope()
@@ -1535,11 +1678,13 @@ class ExplorerTabWidgets:
             exists_fn = getattr(self.paned, "winfo_exists", None)
             if callable(exists_fn) and not exists_fn():
                 return None
-            width = (
-                int(width_override)
-                if width_override is not None
-                else int(self.paned.winfo_width())
-            )
+            if width_override is None:
+                mapped_fn = getattr(self.paned, "winfo_ismapped", None)
+                if callable(mapped_fn) and not mapped_fn():
+                    return None
+                width = int(self.paned.winfo_width())
+            else:
+                width = int(width_override)
         except (tk.TclError, AttributeError, ValueError):
             return None
         if width < 200:
@@ -1552,7 +1697,8 @@ class ExplorerTabWidgets:
         )
         try:
             self.paned.sash_place(0, sash_x, 1)
-            self._sash_placed = True
+            if width >= self.left_min_px + self.right_min_px + self.sash_width_px:
+                self._sash_placed = True
             return sash_x
         except (tk.TclError, AttributeError):
             return None
@@ -1581,11 +1727,21 @@ class ExplorerTabWidgets:
             self._schedule_sash_placement()
 
     def dispose(self) -> None:
-        """Cancel pending timers and release per-instance Tk PhotoImage references."""
+        """Cancel pending timers, detach traces, and release Tk PhotoImage references."""
         self._cancel_pending_search()
         self._cancel_pending_sash()
+        if self._search_trace_id is not None and self.search_var is not None:
+            trace_remove = getattr(self.search_var, "trace_remove", None)
+            if callable(trace_remove):
+                try:
+                    trace_remove("write", self._search_trace_id)
+                except (tk.TclError, AttributeError, ValueError):
+                    pass
+            self._search_trace_id = None
         self._icon_images.clear()
+        self._programmatic_left_iids.clear()
         self.back_stack.clear()
+        self._filter_back_stack.clear()
 
 
 def build_explorer_tab(
@@ -1618,6 +1774,28 @@ def build_explorer_tab(
         style.configure("Explorer.Treeview", rowheight=rowheight_px)
     except tk.TclError:
         pass
+    try:
+        card_bg = str(style.lookup("Card.TFrame", "background") or "").strip()
+    except tk.TclError:
+        card_bg = ""
+    crumb_bg = card_bg or surface_color
+    try:
+        style.configure(
+            "ExplorerBreadcrumb.Toolbutton",
+            background=crumb_bg,
+            padding=(4, 2),
+        )
+        style.map(
+            "ExplorerBreadcrumb.Toolbutton",
+            background=[
+                ("pressed", border_color),
+                ("active", border_color),
+                ("disabled", crumb_bg),
+            ],
+        )
+        style.configure("ExplorerPager.TButton", padding=(3, 2))
+    except tk.TclError:
+        pass
     left_min_px = _scale_px(DEFAULT_LEFT_PANE_MIN_PX, tk_scaling)
     right_min_px = _scale_px(DEFAULT_RIGHT_PANE_MIN_PX, tk_scaling)
     sash_width_px = _scale_px(DEFAULT_SASH_WIDTH_PX, tk_scaling)
@@ -1648,8 +1826,10 @@ def build_explorer_tab(
         toolbar,
         textvariable=truth_version_var,
         style="Muted.TLabel",
+        width=1,
+        anchor="w",
     )
-    truth_version_label.grid(row=0, column=2, columnspan=3, sticky="w", pady=(0, 6))
+    truth_version_label.grid(row=0, column=2, columnspan=3, sticky="ew", padx=(0, 6), pady=(0, 6))
 
     raw_path_var = tk.BooleanVar(value=False)
     raw_path_check = ttk.Checkbutton(
@@ -1707,7 +1887,11 @@ def build_explorer_tab(
     for slot_idx in range(BREADCRUMB_SLOT_COUNT):
         btn_col = 2 + slot_idx * 2
         sep_col = btn_col + 1
-        seg_btn = ttk.Button(address_bar, text="", style="Toolbutton")
+        seg_btn = ttk.Button(
+            address_bar,
+            text="",
+            style="ExplorerBreadcrumb.Toolbutton",
+        )
         seg_btn.grid(row=0, column=btn_col, padx=(0, 2), sticky="w")
         seg_btn.grid_remove()
         breadcrumb_buttons_list.append(seg_btn)
@@ -1753,9 +1937,9 @@ def build_explorer_tab(
     folder_tree.heading("#0", text="Folder", anchor="w")
     folder_tree.heading("check", text="Sel", anchor="center")
     folder_tree.heading("count", text="Items", anchor="e")
-    folder_tree.column("#0", width=_scale_px(170, tk_scaling), minwidth=_scale_px(110, tk_scaling), anchor="w", stretch=True)
-    folder_tree.column("check", width=_scale_px(36, tk_scaling), minwidth=_scale_px(32, tk_scaling), anchor="center", stretch=False)
-    folder_tree.column("count", width=_scale_px(72, tk_scaling), minwidth=_scale_px(56, tk_scaling), anchor="e", stretch=False)
+    folder_tree.column("#0", width=_scale_px(96, tk_scaling), minwidth=_scale_px(80, tk_scaling), anchor="w", stretch=True)
+    folder_tree.column("check", width=_scale_px(34, tk_scaling), minwidth=_scale_px(30, tk_scaling), anchor="center", stretch=False)
+    folder_tree.column("count", width=_scale_px(60, tk_scaling), minwidth=_scale_px(50, tk_scaling), anchor="e", stretch=False)
 
     f_vscroll = ttk.Scrollbar(folder_tree_frame, orient="vertical", command=folder_tree.yview)
     f_hscroll = ttk.Scrollbar(folder_tree_frame, orient="horizontal", command=folder_tree.xview)
@@ -1774,6 +1958,8 @@ def build_explorer_tab(
         right_pane,
         textvariable=right_header_var,
         style="Muted.TLabel",
+        width=1,
+        anchor="w",
     )
     right_header_label.grid(row=0, column=0, sticky="ew", padx=2, pady=(0, 4))
 
@@ -1796,11 +1982,11 @@ def build_explorer_tab(
     tree.heading("type", text="Type", anchor="w")
     tree.heading("manifest", text="Manifest", anchor="w")
     tree.heading("folder", text="Folder / Group", anchor="w")
-    tree.column("#0", width=_scale_px(300, tk_scaling), minwidth=_scale_px(180, tk_scaling), anchor="w", stretch=True)
-    tree.column("size", width=_scale_px(88, tk_scaling), minwidth=_scale_px(70, tk_scaling), anchor="e", stretch=False)
-    tree.column("type", width=_scale_px(84, tk_scaling), minwidth=_scale_px(68, tk_scaling), anchor="w", stretch=False)
-    tree.column("manifest", width=_scale_px(180, tk_scaling), minwidth=_scale_px(110, tk_scaling), anchor="w", stretch=False)
-    tree.column("folder", width=_scale_px(200, tk_scaling), minwidth=_scale_px(120, tk_scaling), anchor="w", stretch=False)
+    tree.column("#0", width=_scale_px(110, tk_scaling), minwidth=_scale_px(84, tk_scaling), anchor="w", stretch=True)
+    tree.column("size", width=_scale_px(56, tk_scaling), minwidth=_scale_px(48, tk_scaling), anchor="e", stretch=False)
+    tree.column("type", width=_scale_px(54, tk_scaling), minwidth=_scale_px(48, tk_scaling), anchor="w", stretch=False)
+    tree.column("manifest", width=_scale_px(70, tk_scaling), minwidth=_scale_px(56, tk_scaling), anchor="w", stretch=False)
+    tree.column("folder", width=_scale_px(70, tk_scaling), minwidth=_scale_px(56, tk_scaling), anchor="w", stretch=False)
 
     v_scroll = ttk.Scrollbar(tree_frame, orient="vertical", command=tree.yview)
     h_scroll = ttk.Scrollbar(tree_frame, orient="horizontal", command=tree.xview)
@@ -1814,25 +2000,34 @@ def build_explorer_tab(
     pager_frame.grid(row=2, column=0, sticky="ew")
     pager_frame.columnconfigure(2, weight=1)
 
-    btn_first_page = ttk.Button(pager_frame, text="|< First", width=8, state="disabled")
-    btn_first_page.grid(row=0, column=0, padx=(0, 4), sticky="w")
+    btn_first_page = ttk.Button(
+        pager_frame, text="|<", width=3, style="ExplorerPager.TButton", state="disabled"
+    )
+    btn_first_page.grid(row=0, column=0, padx=(0, 2), sticky="w")
 
-    btn_prev_page = ttk.Button(pager_frame, text="< Prev", width=8, state="disabled")
-    btn_prev_page.grid(row=0, column=1, padx=(0, 8), sticky="w")
+    btn_prev_page = ttk.Button(
+        pager_frame, text="< Prev", width=6, style="ExplorerPager.TButton", state="disabled"
+    )
+    btn_prev_page.grid(row=0, column=1, padx=(0, 4), sticky="w")
 
     page_status_var = tk.StringVar(value="Page 1 / 1 (0 of 0)")
     page_status_label = ttk.Label(
         pager_frame,
         textvariable=page_status_var,
         style="Muted.TLabel",
-        anchor="center",
+        width=1,
+        anchor="w",
     )
     page_status_label.grid(row=0, column=2, sticky="ew")
 
-    btn_next_page = ttk.Button(pager_frame, text="Next >", width=8, state="disabled")
-    btn_next_page.grid(row=0, column=3, padx=(8, 4), sticky="e")
+    btn_next_page = ttk.Button(
+        pager_frame, text="Next >", width=6, style="ExplorerPager.TButton", state="disabled"
+    )
+    btn_next_page.grid(row=0, column=3, padx=(4, 2), sticky="e")
 
-    btn_last_page = ttk.Button(pager_frame, text="Last >|", width=8, state="disabled")
+    btn_last_page = ttk.Button(
+        pager_frame, text=">|", width=3, style="ExplorerPager.TButton", state="disabled"
+    )
     btn_last_page.grid(row=0, column=4, sticky="e")
     pager_frame.grid_remove()
 
@@ -1849,8 +2044,10 @@ def build_explorer_tab(
         bottom,
         textvariable=selection_summary_var,
         style="Section.TLabel",
+        width=1,
+        anchor="w",
     )
-    selection_summary_label.grid(row=0, column=0, sticky="w")
+    selection_summary_label.grid(row=0, column=0, sticky="ew", padx=(0, 6))
 
     btn_toggle_check = ttk.Button(
         bottom,
@@ -1940,7 +2137,9 @@ def build_explorer_tab(
     for col_id in ("#0", "size", "type", "manifest", "folder"):
         tree.heading(col_id, command=lambda c=col_id: widgets.sort_by_column(c))
 
-    search_var.trace_add("write", lambda *_args: widgets.schedule_filter())
+    widgets._search_trace_id = search_var.trace_add(
+        "write", lambda *_args: widgets.schedule_filter()
+    )
 
     # Left folder pane bindings
     def _on_folder_click(event: Any) -> str | None:
@@ -1955,12 +2154,26 @@ def build_explorer_tab(
             region=region, column=column, iid=iid, element=element
         )
 
+    def _on_folder_double_click(event: Any) -> str | None:
+        try:
+            region = str(folder_tree.identify_region(event.x, event.y) or "")
+            column = str(folder_tree.identify_column(event.x) or "")
+            iid = str(folder_tree.identify_row(event.y) or "")
+            element = str(folder_tree.identify_element(event.x, event.y) or "")
+        except (tk.TclError, AttributeError):
+            return None
+        return widgets.handle_folder_double_click(
+            region=region, column=column, iid=iid, element=element
+        )
+
     def _on_folder_key(event: Any) -> str | None:
         keysym = str(getattr(event, "keysym", "") or "")
         return widgets.handle_folder_key(keysym)
 
     folder_tree.bind("<FocusIn>", lambda _e: setattr(widgets, "_last_focus_pane", "folders"), add="+")
     folder_tree.bind("<Button-1>", _on_folder_click, add="+")
+    folder_tree.bind("<Double-Button-1>", _on_folder_double_click, add="+")
+    folder_tree.bind("<Triple-Button-1>", _on_folder_double_click, add="+")
     folder_tree.bind("<<TreeviewSelect>>", lambda _e: widgets.on_folder_select(), add="+")
     folder_tree.bind("<space>", _on_folder_key, add="+")
     folder_tree.bind("<Return>", _on_folder_key, add="+")
@@ -2146,6 +2359,34 @@ def build_explorer_tab(
             ),
         )
         bind_tooltip(
+            truth_version_label,
+            lambda _e: str(
+                widgets.truth_version_var.get()
+                or "Loaded TruthVersion and manifest file count."
+            ),
+        )
+        bind_tooltip(
+            right_header_label,
+            lambda _e: str(
+                widgets.right_header_var.get()
+                or "Active CDN folder or search result summary."
+            ),
+        )
+        bind_tooltip(
+            page_status_label,
+            lambda _e: str(
+                widgets.page_status_var.get()
+                or "Current bounded item page status."
+            ),
+        )
+        bind_tooltip(
+            selection_summary_label,
+            lambda _e: str(
+                widgets.selection_summary_var.get()
+                or "Currently checked CDN files ready for Download handoff."
+            ),
+        )
+        bind_tooltip(
             btn_send_to_download,
             lambda _e: (
                 "Send checked targets to the Download tab for preview or queued download without starting "
@@ -2158,6 +2399,7 @@ def build_explorer_tab(
 
 __all__ = [
     "BACK_STACK_LIMIT",
+    "BREADCRUMB_MAX_LABEL_CHARS",
     "BREADCRUMB_SLOT_COUNT",
     "DEFAULT_CHILDREN_PAGE_SIZE",
     "DEFAULT_EXPLORER_BORDER_COLOR",
@@ -2177,4 +2419,5 @@ __all__ = [
     "compute_initial_sash",
     "is_sentinel_iid",
     "parse_load_more_iid",
+    "truncate_breadcrumb_label",
 ]

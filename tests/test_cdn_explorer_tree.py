@@ -847,21 +847,123 @@ class CdnExplorerTreeTests(unittest.TestCase):
         self.assertEqual(tree.get_item_page(grp, offset=250, limit=250), p1)
 
     def test_get_item_page_sorting_cache_identity_and_invalidation(self) -> None:
-        tree = cet.CdnExplorerTree.from_targets(_sample_targets(), truth_version=10071800)
+        base_targets = list(_sample_targets()) + [
+            # Duplicate raw_path / same-size / same-type across manifests & pool tokens
+            cet.ExplorerTarget.create(
+                root_key="asset_bundles",
+                manifest_name="a_manifest",
+                raw_path="a/unit_unit_103601.unity3d",
+                size=100,
+                content_md5="d" * 32,
+                pool_token="tok_z",
+            ),
+            cet.ExplorerTarget.create(
+                root_key="asset_bundles",
+                manifest_name="z_manifest",
+                raw_path="a/unit_unit_103601.unity3d",
+                size=100,
+                content_md5="e" * 32,
+                pool_token="tok_a",
+            ),
+            cet.ExplorerTarget.create(
+                root_key="asset_bundles",
+                manifest_name="a_manifest",
+                raw_path="a/unit_unit_103601.unity3d",
+                size=100,
+                content_md5="f" * 32,
+                pool_token="tok_a",
+            ),
+            cet.ExplorerTarget.create(
+                root_key="sound",
+                manifest_name="soundmanifest",
+                raw_path="b/bgm_M01.awb",
+                size=256,
+                pool_token="bgm_0",
+            ),
+            cet.ExplorerTarget.create(
+                root_key="movie",
+                manifest_name="movie2manifest",
+                raw_path="m/mv_001.usm",
+                size=512,
+                pool_token="mv_0",
+            ),
+        ]
+        rng = random.Random(0x5C5047)
+        shuffled = list(base_targets)
+        rng.shuffle(shuffled)
 
-        for key in ("path", "name", "size", "type", "manifest", "folder"):
-            asc = tree.get_item_page(cet.ROOT_ALL_ID, sort_key=key, sort_desc=False)  # type: ignore[arg-type]
-            desc = tree.get_item_page(cet.ROOT_ALL_ID, sort_key=key, sort_desc=True)  # type: ignore[arg-type]
-            self.assertEqual(asc.total, tree.total_file_count)
-            self.assertEqual(desc.total, tree.total_file_count)
-            if key == "size":
-                sizes_asc = [r.target.size for r in asc.rows]
-                sizes_desc = [r.target.size for r in desc.rows]
-                self.assertEqual(sizes_asc, sorted(sizes_asc))
-                self.assertEqual(sizes_desc, sorted(sizes_desc, reverse=True))
-            elif key == "type":
-                types_asc = [cet.icon_key_for_target(r.target) for r in asc.rows]
-                self.assertEqual(types_asc, sorted(types_asc))
+        tree = cet.CdnExplorerTree.from_targets(base_targets, truth_version=10071800)
+        tree_rev = cet.CdnExplorerTree.from_targets(reversed(base_targets), truth_version=10071800)
+        tree_shuf = cet.CdnExplorerTree.from_targets(shuffled, truth_version=10071800)
+
+        def _expected_order(
+            folder_id: str,
+            *,
+            key: cet.ItemSortKey,
+            desc: bool,
+            show_raw: bool = False,
+        ) -> list[str]:
+            nodes = tree._nodes
+            leaves = list(tree._leaf_ids_by_node[folder_id])
+
+            def _tie(lid: str) -> tuple[str, str, str]:
+                t = nodes[lid].target
+                assert t is not None
+                return (t.raw_path.casefold(), t.manifest_name.casefold(), t.pool_token)
+
+            def _primary(lid: str):
+                t = nodes[lid].target
+                assert t is not None
+                if key == "path":
+                    return t.raw_path.casefold()
+                if key == "name":
+                    return t.asset_name.casefold()
+                if key == "size":
+                    return t.size
+                if key == "type":
+                    return cet.icon_key_for_target(t)
+                if key == "manifest":
+                    return t.manifest_name.casefold()
+                return tree.qualified_folder_label(
+                    nodes[lid].parent_id or cet.ROOT_ALL_ID, show_raw_path=show_raw
+                ).casefold()
+
+            if not desc:
+                return [
+                    lid
+                    for lid in sorted(leaves, key=lambda l: (_primary(l), *_tie(l)))
+                ]
+            tie_sorted = sorted(leaves, key=_tie)
+            tie_sorted.sort(key=_primary, reverse=True)
+            return tie_sorted
+
+        for folder_id in (cet.ROOT_ALL_ID, "root:asset_bundles", "root:sound", "root:movie"):
+            for key in ("path", "name", "size", "type", "manifest", "folder"):
+                for desc in (False, True):
+                    page = tree.get_item_page(folder_id, sort_key=key, sort_desc=desc)  # type: ignore[arg-type]
+                    got = [r.leaf_id for r in page.rows]
+                    self.assertEqual(
+                        got,
+                        _expected_order(folder_id, key=key, desc=desc),
+                        msg=f"Mismatch for folder={folder_id}, key={key}, desc={desc}",
+                    )
+                    self.assertEqual(
+                        [r.leaf_id for r in tree_rev.get_item_page(folder_id, sort_key=key, sort_desc=desc).rows],  # type: ignore[arg-type]
+                        got,
+                    )
+                    self.assertEqual(
+                        [r.leaf_id for r in tree_shuf.get_item_page(folder_id, sort_key=key, sort_desc=desc).rows],  # type: ignore[arg-type]
+                        got,
+                    )
+
+        # Unscoped _ordered_folder_leaf_ids never calls _active_descendant_leaves.
+        with patch.object(
+            tree, "_active_descendant_leaves", side_effect=AssertionError("unscoped scan!")
+        ):
+            unscoped_asc = tree._ordered_folder_leaf_ids(cet.ROOT_ALL_ID, sort_key="path", sort_desc=False)
+            unscoped_desc = tree._ordered_folder_leaf_ids(cet.ROOT_ALL_ID, sort_key="path", sort_desc=True)
+        self.assertEqual(list(unscoped_asc), _expected_order(cet.ROOT_ALL_ID, key="path", desc=False))
+        self.assertEqual(list(unscoped_desc), _expected_order(cet.ROOT_ALL_ID, key="path", desc=True))
 
         # Cache hit returns exact same tuple object; LRU size stays <= 4.
         ord1 = tree._ordered_folder_leaf_ids(cet.ROOT_ALL_ID, sort_key="size", sort_desc=False)
@@ -871,23 +973,28 @@ class CdnExplorerTreeTests(unittest.TestCase):
 
         # Distinct filter_tree results create distinct scoped entries.
         flt1 = tree.filter_tree("103601")
-        flt2 = tree.filter_tree("hatsune")
         sc1 = tree._ordered_folder_leaf_ids(
             cet.ROOT_ALL_ID, visible_leaf_ids=flt1.visible_leaf_ids, sort_key="path"
         )
+        flt2 = tree.filter_tree("hatsune")
         sc2 = tree._ordered_folder_leaf_ids(
             cet.ROOT_ALL_ID, visible_leaf_ids=flt2.visible_leaf_ids, sort_key="path"
         )
         self.assertNotEqual(sc1, sc2)
         self.assertLessEqual(len(tree._page_order_cache), cet.ITEM_PAGE_CACHE_MAX_SIZE)
 
-        # "folder" sort reflects show_raw_path cleanly.
-        f_friendly = tree.get_item_page(cet.ROOT_ALL_ID, sort_key="folder", show_raw_path=False)
-        f_raw = tree.get_item_page(cet.ROOT_ALL_ID, sort_key="folder", show_raw_path=True)
-        lbl_f = [tree.qualified_folder_label(r.folder_id, show_raw_path=False).casefold() for r in f_friendly.rows]
-        lbl_r = [tree.qualified_folder_label(r.folder_id, show_raw_path=True).casefold() for r in f_raw.rows]
-        self.assertEqual(lbl_f, sorted(lbl_f))
-        self.assertEqual(lbl_r, sorted(lbl_r))
+        # "folder" sort reflects show_raw_path cleanly for both asc and desc.
+        for desc in (False, True):
+            f_friendly = tree.get_item_page(cet.ROOT_ALL_ID, sort_key="folder", sort_desc=desc, show_raw_path=False)
+            f_raw = tree.get_item_page(cet.ROOT_ALL_ID, sort_key="folder", sort_desc=desc, show_raw_path=True)
+            self.assertEqual(
+                [r.leaf_id for r in f_friendly.rows],
+                _expected_order(cet.ROOT_ALL_ID, key="folder", desc=desc, show_raw=False),
+            )
+            self.assertEqual(
+                [r.leaf_id for r in f_raw.rows],
+                _expected_order(cet.ROOT_ALL_ID, key="folder", desc=desc, show_raw=True),
+            )
 
     def test_get_item_page_global_vs_folder_narrowed_scope(self) -> None:
         units = [
@@ -978,6 +1085,7 @@ class CdnExplorerTreeTests(unittest.TestCase):
         all_folders = list(tree.iter_folder_ids())
         queries = ["", "0001", "storydata", "vo_", "cdb", "no_match_zzz_999"]
         active_flt = tree.filter_tree("")
+        ext_scratch_scope = frozenset(rng.sample(all_leaves, k=max(1, len(all_leaves) // 5)))
 
         def _brute_state(fid: str, scope: frozenset[str] | None) -> cet.CheckState:
             leaves = tree._leaf_ids_by_node.get(fid, ())
@@ -992,17 +1100,23 @@ class CdnExplorerTreeTests(unittest.TestCase):
                 return "checked"
             return "partial"
 
-        for step in range(3_000):
+        for step in range(1_200):
             op = rng.random()
             active_scope = active_flt.visible_leaf_ids if active_flt.is_filtered else None
-            if op < 0.45:
+            if op < 0.42:
                 tree.toggle_node(rng.choice(all_leaves))
-            elif op < 0.72:
+            elif op < 0.68:
                 fid = rng.choice(all_folders)
                 use_scope = active_scope if rng.random() < 0.5 else None
                 tree.toggle_node(fid, visible_leaf_ids=use_scope)
-            elif op < 0.86:
+            elif op < 0.80:
                 active_flt = tree.filter_tree(rng.choice(queries))
+            elif op < 0.87:
+                # Interleave external scratch-scope toggle/query alongside active filter.
+                if rng.random() < 0.5:
+                    tree.toggle_node(rng.choice(all_folders), visible_leaf_ids=ext_scratch_scope)
+                else:
+                    _ = tree.get_selection_stats(visible_leaf_ids=ext_scratch_scope)
             elif op < 0.93:
                 tree.clear_selection()
             else:
@@ -1012,11 +1126,42 @@ class CdnExplorerTreeTests(unittest.TestCase):
                 ]
                 tree.restore_checked_leaf_ids(sample)
 
-            # Verify full invariants after every operation.
+            # Verify full brute-force O(N) invariants on 100% of steps.
             cur_scope = active_flt.visible_leaf_ids if active_flt.is_filtered else None
-            if step % 15 == 0 or step > 2_980:
+            stats = tree.get_selection_stats(visible_leaf_ids=cur_scope)
+            checked_ids = tree._checked_leaf_ids
+            expected_bytes = sum(tree._nodes[lid].total_bytes for lid in checked_ids)
+            expected_cdb_count = sum(1 for lid in checked_ids if lid in tree._cdb_leaf_ids)
+            expected_cdb_bytes = sum(
+                tree._nodes[lid].total_bytes for lid in checked_ids if lid in tree._cdb_leaf_ids
+            )
+            self.assertEqual(stats.selected_count, len(checked_ids))
+            self.assertEqual(stats.selected_bytes, expected_bytes)
+            self.assertEqual(stats.cdb_selected_count, expected_cdb_count)
+            self.assertEqual(stats.cdb_selected_bytes, expected_cdb_bytes)
+            if cur_scope is not None:
+                exp_vis = sum(1 for lid in checked_ids if lid in cur_scope)
+                self.assertEqual(stats.visible_selected_count, exp_vis)
+                self.assertEqual(stats.hidden_selected_count, len(checked_ids) - exp_vis)
+            else:
+                self.assertEqual(stats.visible_selected_count, len(checked_ids))
+                self.assertEqual(stats.hidden_selected_count, 0)
+
+            for fid in all_folders:
+                self.assertEqual(tree.get_check_state(fid), _brute_state(fid, None))
+                if cur_scope is not None:
+                    self.assertEqual(
+                        tree.get_check_state(fid, visible_leaf_ids=cur_scope),
+                        _brute_state(fid, cur_scope),
+                    )
+                if step % 10 == 0:
+                    self.assertEqual(
+                        tree.get_check_state(fid, visible_leaf_ids=ext_scratch_scope),
+                        _brute_state(fid, ext_scratch_scope),
+                    )
+
+            if step % 20 == 0 or step > 1_180:
                 summary = tree.get_selection_summary(visible_leaf_ids=cur_scope)
-                stats = tree.get_selection_stats(visible_leaf_ids=cur_scope)
                 self.assertEqual(stats.selected_count, summary.file_count)
                 self.assertEqual(stats.selected_bytes, summary.total_bytes)
                 self.assertEqual(stats.visible_selected_count, summary.visible_selected_count)
@@ -1025,13 +1170,6 @@ class CdnExplorerTreeTests(unittest.TestCase):
                 self.assertEqual(
                     stats.cdb_selected_bytes, sum(t.size for t in summary.cdb_targets)
                 )
-                for fid in all_folders:
-                    self.assertEqual(tree.get_check_state(fid), _brute_state(fid, None))
-                    if cur_scope is not None:
-                        self.assertEqual(
-                            tree.get_check_state(fid, visible_leaf_ids=cur_scope),
-                            _brute_state(fid, cur_scope),
-                        )
 
     def test_selection_stats_o1_never_builds_targets_at_50k(self) -> None:
         targets = [
@@ -1331,6 +1469,55 @@ class CdnExplorerTreeTests(unittest.TestCase):
         self.assertEqual(tree.get_item_page(cet.ROOT_ALL_ID, limit=1).limit, 1)
         self.assertEqual(tree.get_item_page(cet.ROOT_ALL_ID, limit=250).limit, 250)
         self.assertEqual(tree.get_item_page(cet.ROOT_ALL_ID, limit=10_000).limit, 250)
+
+    def test_filter_tree_evicts_scoped_lru_clears_scratch_and_compacts_large_counts(self) -> None:
+        targets = [
+            cet.ExplorerTarget.create(
+                root_key="asset_bundles",
+                manifest_name="storydata_assetmanifest",
+                raw_path=f"a/storydata_{idx:05d}.unity3d",
+                size=100,
+                content_md5="a" * 32,
+                pool_token=f"t{idx}",
+            )
+            for idx in range(15_000)
+        ]
+        tree = cet.CdnExplorerTree.from_targets(targets, truth_version=10071800)
+
+        # Seed unscoped cache entry, scoped cache entry, and scratch scope.
+        _ = tree.get_item_page(cet.ROOT_ALL_ID, sort_key="size")
+        flt = tree.filter_tree("storydata_1")
+        _ = tree.get_item_page(cet.ROOT_ALL_ID, visible_leaf_ids=flt.visible_leaf_ids, sort_key="path")
+        arbitrary = frozenset(tree._leaf_ids_by_node[cet.ROOT_ALL_ID][:5])
+        _ = tree.get_selection_stats(visible_leaf_ids=arbitrary)
+        self.assertIs(tree._scratch_scope_key, arbitrary)
+        self.assertTrue(any(v[0] is not None for v in tree._page_order_cache.values()))
+        self.assertTrue(any(v[0] is None for v in tree._page_order_cache.values()))
+
+        # Compact matched count uses k-suffix at >= 10,000.
+        flt_large = tree.filter_tree("storydata_")
+        self.assertEqual(
+            tree.format_folder_compact_count(cet.ROOT_ALL_ID, filter_result=flt_large),
+            "15k/15k",
+        )
+        # Non-empty filter_tree already evicted prior scoped LRU entries while keeping unscoped.
+        self.assertFalse(any(v[0] is not None for v in tree._page_order_cache.values()))
+        self.assertTrue(any(v[0] is None for v in tree._page_order_cache.values()))
+
+        # Re-populate scoped entry and scratch, then clear with filter_tree("").
+        _ = tree.get_item_page(
+            cet.ROOT_ALL_ID, visible_leaf_ids=flt_large.visible_leaf_ids, sort_key="name"
+        )
+        _ = tree.get_selection_stats(visible_leaf_ids=arbitrary)
+        tree.filter_tree("")
+        self.assertIsNone(tree._active_scope_key)
+        self.assertEqual(tree._active_scope_total, {})
+        self.assertEqual(tree._active_scope_checked, {})
+        self.assertIsNone(tree._scratch_scope_key)
+        self.assertEqual(tree._scratch_scope_total, {})
+        self.assertEqual(tree._scratch_scope_checked, {})
+        self.assertFalse(any(v[0] is not None for v in tree._page_order_cache.values()))
+        self.assertTrue(any(v[0] is None for v in tree._page_order_cache.values()))
 
 
 if __name__ == "__main__":

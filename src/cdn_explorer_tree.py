@@ -1032,39 +1032,56 @@ class CdnExplorerTree:
         self._scratch_scope_checked: dict[str, int] = {}
         self._scope_rebuild_count: int = 0
 
+        # Sort every container's leaf tuple once by (raw_path, manifest_name, pool_token)
+        # while leaving node.child_ids and folder_children() order untouched.
+        nodes = self._nodes
+
+        def _path_sort_key(lid: str) -> tuple[str, str, str]:
+            node = nodes.get(lid)
+            target = node.target if node is not None else None
+            if target is None:
+                return ("", "", "")
+            return (
+                target.raw_path.casefold(),
+                target.manifest_name.casefold(),
+                target.pool_token,
+            )
+
+        for cid in self._container_ids:
+            leaves = self._leaf_ids_by_node.get(cid, ())
+            if len(leaves) > 1:
+                self._leaf_ids_by_node[cid] = tuple(sorted(leaves, key=_path_sort_key))
+
         # Bounded 4-entry LRU cache for sorted/scoped item page IDs.
         self._page_order_cache: OrderedDict[
             tuple[str, int, str, bool, bool],
             tuple[frozenset[str] | None, tuple[str, ...]],
         ] = OrderedDict()
 
-        # Precompute leaf order, CDB leaf set, and normalized search index.
+        # Precompute leaf order from ROOT_ALL_ID, CDB leaf set, and normalized search index.
         self._leaf_search_index: list[tuple[str, str, str, str, str]] = []
         self._leaf_order: dict[str, int] = {}
         cdb_leaves: set[str] = set()
-        order_idx = 0
-        for root_id in self._root_ids:
-            for leaf_id in self._leaf_ids_by_node.get(root_id, ()):
-                leaf = self._nodes[leaf_id]
-                target = leaf.target
-                assert target is not None
-                self._leaf_order[leaf_id] = order_idx
-                order_idx += 1
-                if _is_target_cdb(target):
-                    cdb_leaves.add(leaf_id)
-                anc_labels = " ".join(
-                    self._nodes[aid].friendly_label.casefold()
-                    for aid in self.get_ancestors(leaf_id)
+        for order_idx, leaf_id in enumerate(self._leaf_ids_by_node.get(ROOT_ALL_ID, ())):
+            leaf = self._nodes[leaf_id]
+            target = leaf.target
+            assert target is not None
+            self._leaf_order[leaf_id] = order_idx
+            if _is_target_cdb(target):
+                cdb_leaves.add(leaf_id)
+            anc_labels = " ".join(
+                self._nodes[aid].friendly_label.casefold()
+                for aid in self.get_ancestors(leaf_id)
+            )
+            self._leaf_search_index.append(
+                (
+                    leaf_id,
+                    target.raw_path.casefold(),
+                    target.asset_name.casefold(),
+                    target.manifest_name.casefold(),
+                    anc_labels,
                 )
-                self._leaf_search_index.append(
-                    (
-                        leaf_id,
-                        target.raw_path.casefold(),
-                        target.asset_name.casefold(),
-                        target.manifest_name.casefold(),
-                        anc_labels,
-                    )
-                )
+            )
         self._cdb_leaf_ids: frozenset[str] = frozenset(cdb_leaves)
 
     @property
@@ -1778,13 +1795,25 @@ class CdnExplorerTree:
             self._page_order_cache.move_to_end(cache_key)
             return cached[1]
 
-        leaves = self._active_descendant_leaves(folder_id, visible_leaf_ids)
+        if visible_leaf_ids is None:
+            leaves = self._leaf_ids_by_node.get(folder_id, ())
+        else:
+            leaves = self._active_descendant_leaves(folder_id, visible_leaf_ids)
+        nodes = self._nodes
         if not leaves:
             ordered: tuple[str, ...] = ()
         elif sort_key == "path":
-            ordered = tuple(reversed(leaves)) if sort_desc else leaves
+            if sort_desc:
+                ordered = tuple(
+                    sorted(
+                        leaves,
+                        key=lambda lid: nodes[lid].target.raw_path.casefold(),  # type: ignore[union-attr]
+                        reverse=True,
+                    )
+                )
+            else:
+                ordered = leaves
         else:
-            nodes = self._nodes
             if sort_key == "size":
                 if sort_desc:
                     ordered = tuple(
@@ -1956,7 +1985,7 @@ class CdnExplorerTree:
             return ""
         if filter_result is not None and filter_result.is_filtered:
             matched_cnt, _ = filter_result.filtered_counts.get(node_id, (0, 0))
-            return f"{matched_cnt:,}/{_compact_count_text(node.file_count)}"
+            return f"{_compact_count_text(matched_cnt)}/{_compact_count_text(node.file_count)}"
         return f"{node.file_count:,}"
 
     def filter_tree(
@@ -1966,12 +1995,20 @@ class CdnExplorerTree:
         alias_catalog: AliasCatalog | None = None,
     ) -> ExplorerFilterResult:
         """Filter tree nodes globally across all roots and prime the active scope cache."""
+        for cache_key in [
+            ck for ck, entry in self._page_order_cache.items() if entry[0] is not None
+        ]:
+            self._page_order_cache.pop(cache_key, None)
+
         cleaned = str(query or "").strip()
         total_leaves = len(self._leaf_search_index)
         if not cleaned:
             self._active_scope_key = None
             self._active_scope_total.clear()
             self._active_scope_checked.clear()
+            self._scratch_scope_key = None
+            self._scratch_scope_total.clear()
+            self._scratch_scope_checked.clear()
             all_nodes = frozenset(self._nodes.keys())
             all_leaves = frozenset(item[0] for item in self._leaf_search_index)
             counts = {
