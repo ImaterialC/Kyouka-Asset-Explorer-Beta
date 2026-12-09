@@ -42,21 +42,27 @@ class GuiLocalizationContractTests(unittest.TestCase):
                 self.assertNotIn(label, source)
 
     def test_quick_guide_and_presets_are_english_and_non_empty(self) -> None:
+        import re
         from src.cli import PRESETS
         from src.gui import QUICK_GUIDE_SECTIONS
 
         forbidden_tokens = ("terakhir", "jalankan", "pilih", "bantuan", "unduh")
+        cjk_kana_re = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff]")
         for heading, body in QUICK_GUIDE_SECTIONS:
             self.assertTrue(heading.strip())
             self.assertTrue(body.strip())
-            lowered = f"{heading}\n{body}".casefold()
+            combined = f"{heading}\n{body}"
+            self.assertIsNone(cjk_kana_re.search(combined))
+            lowered = combined.casefold()
             for token in forbidden_tokens:
                 self.assertNotIn(token, lowered)
 
         for preset in PRESETS:
             self.assertTrue(preset["label"].strip())
             self.assertTrue(preset["desc"].strip())
-            lowered = f"{preset['label']}\n{preset['desc']}".casefold()
+            combined = f"{preset['label']}\n{preset['desc']}"
+            self.assertIsNone(cjk_kana_re.search(combined))
+            lowered = combined.casefold()
             for token in forbidden_tokens:
                 self.assertNotIn(token, lowered)
 

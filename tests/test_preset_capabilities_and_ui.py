@@ -506,10 +506,16 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
         app.preset_tree = FakeTreeview()
         app._preset_entries = [
             dict(DELTA_PRESET),
-            dict(PRESETS[0]),  # CDB
-            dict(PRESETS[6]),  # Sound (v/)
-            dict(PRESETS[9]),  # Movie (m/)
-            dict(PRESETS[1]),  # AssetBundle (a/)
+            dict(next(p for p in PRESETS if p.get("target_family") == "cdb")),
+            dict(next(p for p in PRESETS if p.get("cdn") == "v/")),
+            dict(next(p for p in PRESETS if p.get("cdn") == "m/")),
+            dict(
+                next(
+                    p
+                    for p in PRESETS
+                    if p.get("cdn") == "a/" and p.get("target_family") != "cdb"
+                )
+            ),
         ]
 
         # DELTA must clear manual filters and flatten/prefix, while honoring Bundle Content & conversions
@@ -1123,21 +1129,40 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
             KyoukaAssetExplorerApp._build_tab_metadata(app)
             root.update_idletasks()
 
-            # Cycle preset selections in live preset_tree (Delta -> CDB -> Sound -> Movie -> Custom)
-            custom_idx = str(
-                next(
-                    i
-                    for i, entry in enumerate(app._preset_entries)
-                    if entry.get("manifest_filter") == "__CUSTOM__"
+            # Cycle preset selections in live preset_tree (Delta -> CDB -> AssetBundle -> Sound -> Movie -> Custom)
+            def _find_entry_idx(kind: PresetCapabilityKind) -> str:
+                return str(
+                    next(
+                        i
+                        for i, entry in enumerate(app._preset_entries)
+                        if resolve_preset_capability(entry).kind == kind
+                    )
                 )
-            )
+
+            delta_idx = _find_entry_idx(PresetCapabilityKind.DELTA)
+            cdb_idx = _find_entry_idx(PresetCapabilityKind.CDB)
+            asset_idx = _find_entry_idx(PresetCapabilityKind.ASSET_BUNDLE)
+            sound_idx = _find_entry_idx(PresetCapabilityKind.SOUND)
+            movie_idx = _find_entry_idx(PresetCapabilityKind.MOVIE)
+            custom_idx = _find_entry_idx(PresetCapabilityKind.CUSTOM)
             self.assertFalse(hasattr(panel, "delta_scope_combo"))
             self.assertFalse(panel.delta_legacy_scope_label.winfo_ismapped())
-            for idx in ("0", "1", "7", "10", custom_idx):
+            for idx, expected_kind in (
+                (delta_idx, PresetCapabilityKind.DELTA),
+                (cdb_idx, PresetCapabilityKind.CDB),
+                (asset_idx, PresetCapabilityKind.ASSET_BUNDLE),
+                (sound_idx, PresetCapabilityKind.SOUND),
+                (movie_idx, PresetCapabilityKind.MOVIE),
+                (custom_idx, PresetCapabilityKind.CUSTOM),
+            ):
                 app.preset_tree.selection_set(idx)
                 KyoukaAssetExplorerApp._on_preset_selected(app)
                 root.update_idletasks()
-            app.preset_tree.selection_set("0")
+                self.assertEqual(
+                    KyoukaAssetExplorerApp._active_capability_profile(app).kind,
+                    expected_kind,
+                )
+            app.preset_tree.selection_set(delta_idx)
             KyoukaAssetExplorerApp._on_preset_selected(app)
             root.update()
             app_panel = app._download_right_panel
@@ -1160,10 +1185,10 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
             self.assertIn("OutB", panel.cdb_output_sqlite_hint_var.get())
             self.assertIn("OutB", panel.cdb_export_dir_hint_var.get())
 
-            app.preset_tree.selection_set("1")  # CDB
+            app.preset_tree.selection_set(cdb_idx)  # CDB
             KyoukaAssetExplorerApp._on_preset_selected(app)
             self.assertEqual(str(app.btn_download.cget("text")), "Download / Update Raw CDB")
-            app.preset_tree.selection_set("2")  # AssetBundle
+            app.preset_tree.selection_set(asset_idx)  # AssetBundle
             KyoukaAssetExplorerApp._on_preset_selected(app)
             self.assertEqual(str(app.btn_download.cget("text")), "Start Download")
         finally:
@@ -1900,53 +1925,164 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
             finally:
                 root.destroy()
 
-    def test_five_probe3_verified_builtin_presets_contract(self) -> None:
+    def test_stage2_pruned_builtin_presets_contract(self) -> None:
         from src.asset_bundle import AssetBundle
         from src.preset_resolver import resolve_preset_targets
 
-        expected_presets = {
-            "UI & System Text (consttext)": ("consttext2_assetmanifest", "consttext_consttext.unity3d"),
-            "NGUI UI Texture Atlases (atlasngui)": ("atlasngui2_assetmanifest", "atlasngui_ui.unity3d"),
-            "Movie Subtitles (storydata_movie_)": ("storydata2_assetmanifest", "storydata_movie_210800901.unity3d"),
-            "Character Icons & Skill Icons (icon)": ("icon2_assetmanifest", "icon_item_1001.unity3d"),
-            "Character Unit Sprites & Models (unit)": ("unit2_assetmanifest", "unit_100101.unity3d"),
+        expected_asset_presets = {
+            "Story Dialogue Scripts (storydata -> .json)": (
+                "storydata2_assetmanifest",
+                "storydata_1036001.unity3d",
+                "storydata_still_103600701.unity3d",
+            ),
+            "Movie Subtitles (storydata_movie_)": (
+                "storydata2_assetmanifest",
+                "storydata_movie_210800901.unity3d",
+                "storydata_1036001.unity3d",
+            ),
+            "UI & System Text (consttext)": (
+                "consttext2_assetmanifest",
+                "consttext_consttext.unity3d",
+                "consttext_other.unity3d",
+            ),
+            "NGUI UI Texture Atlases (atlasngui)": (
+                "atlasngui2_assetmanifest",
+                "atlasngui_ui.unity3d",
+                "other_atlasngui.unity3d",
+            ),
+            "Story & Bond CG Illustrations (storydata_still_*)": (
+                "storydata2_assetmanifest",
+                "storydata_still_103600701.unity3d",
+                "storydata_spine_still_103600701.unity3d",
+            ),
+            "Visual Novel Backgrounds (bg_bg_*)": (
+                "bg2_assetmanifest",
+                "bg_bg_500001.unity3d",
+                "bg_still_unit_103631.unity3d",
+            ),
+            "Spine2D Chibi Rigs (spine)": (
+                "spine2_assetmanifest",
+                "spine_sdnormal_103631.unity3d",
+                "other_spine_103631.unity3d",
+            ),
         }
+        expected_media_presets = {
+            "Character Voice Audio (v/ - vo_*)": (
+                "SoundManifest",
+                "soundmanifest",
+                "v/",
+                PresetCapabilityKind.SOUND,
+                "vo_cmn_103601.awb",
+                "bgm_0001.awb",
+            ),
+            "Background Music / BGM (b/ - bgm_*)": (
+                "SoundManifest",
+                "soundmanifest",
+                "b/",
+                PresetCapabilityKind.SOUND,
+                "bgm_0001.awb",
+                "se_btl_001.acb",
+            ),
+            "Sound Effects / SE (s/ - se_*)": (
+                "SoundManifest",
+                "soundmanifest",
+                "s/",
+                PresetCapabilityKind.SOUND,
+                "se_btl_001.acb",
+                "amb_adv_bugs_noise_01.acb",
+            ),
+            "Union Burst Cut-Ins (m/ - cutin_*)": (
+                "MovieManifest",
+                "movie2manifest",
+                "m/",
+                PresetCapabilityKind.MOVIE,
+                "cutin_103601.usm",
+                "story_000044201.usm",
+            ),
+            "Story Cutscene Videos (m/ - story_*)": (
+                "MovieManifest",
+                "movie2manifest",
+                "m/",
+                PresetCapabilityKind.MOVIE,
+                "story_000044201.usm",
+                "cutin_103601.usm",
+            ),
+        }
+
         by_label = {preset["label"]: preset for preset in PRESETS}
-        self.assertFalse(any("card2_assetmanifest" in str(p) for p in PRESETS))
+        self.assertEqual(len(PRESETS), 14)
+        self.assertEqual(PRESETS[0].get("target_family"), "cdb")
+        self.assertEqual(PRESETS[-1].get("manifest_filter"), "__CUSTOM__")
+        for removed in ("card2_assetmanifest", "hatsune", "shiori", "mypage", "icon2_assetmanifest", "unit2_assetmanifest"):
+            self.assertFalse(any(removed in str(p) for p in PRESETS), f"Unexpected legacy token {removed!r}")
 
-        for label, (manifest_name, sample_bundle_name) in expected_presets.items():
-            self.assertIn(label, by_label)
-            preset = by_label[label]
-            self.assertEqual(preset["cdn"], "a/")
-            self.assertEqual(
-                resolve_preset_capability(preset).kind,
-                PresetCapabilityKind.ASSET_BUNDLE,
-            )
-            re.compile(preset["manifest_filter"])
-            re.compile(preset["assetbundle_filter"])
+        for label, (manifest_name, good_name, bad_name) in expected_asset_presets.items():
+            with self.subTest(label=label):
+                self.assertIn(label, by_label)
+                preset = by_label[label]
+                self.assertEqual(preset["cdn"], "a/")
+                self.assertEqual(preset["file_filter"], "")
+                self.assertTrue(preset["assetbundle_filter"])
+                self.assertEqual(
+                    resolve_preset_capability(preset).kind,
+                    PresetCapabilityKind.ASSET_BUNDLE,
+                )
+                re.compile(preset["manifest_filter"])
+                re.compile(preset["assetbundle_filter"])
 
-            class FakeManifest:
-                def __init__(self, m_name: str, b_name: str) -> None:
-                    self.name = m_name
-                    self._bundle = AssetBundle(
-                        f"a/{b_name}",
-                        "hash",
-                        123,
-                        manifest_name=m_name,
-                    )
+                class FakeManifest:
+                    def __init__(self, m_name: str, names: tuple[str, ...]) -> None:
+                        self.name = m_name
+                        self._bundles = [
+                            AssetBundle(f"a/{n}", "hash", 123, manifest_name=m_name)
+                            for n in names
+                        ]
 
-                def get_files(self, pattern: str = "") -> list[AssetBundle]:
-                    if not pattern or re.search(pattern, self._bundle.name, re.IGNORECASE):
-                        return [self._bundle]
-                    return []
+                    def get_files(self, pattern: str = "") -> list[AssetBundle]:
+                        return [
+                            b for b in self._bundles
+                            if not pattern or re.search(pattern, b.name)
+                        ]
 
-            FakeManifest.__name__ = "Manifest"
-            resolution = resolve_preset_targets(
-                preset,
-                [FakeManifest(manifest_name, sample_bundle_name)],
-            )
-            self.assertEqual(resolution.total_targets, 1)
-            self.assertEqual(resolution.manifest_names, (manifest_name,))
+                FakeManifest.__name__ = "Manifest"
+                resolution = resolve_preset_targets(
+                    preset,
+                    [FakeManifest(manifest_name, (good_name, bad_name))],
+                )
+                self.assertEqual(resolution.total_targets, 1)
+                self.assertEqual(resolution.manifest_names, (manifest_name,))
+
+        for label, (m_kind, manifest_name, cdn, cap_kind, good_name, bad_name) in expected_media_presets.items():
+            with self.subTest(label=label):
+                self.assertIn(label, by_label)
+                preset = by_label[label]
+                self.assertEqual(preset["cdn"], cdn)
+                self.assertEqual(preset["assetbundle_filter"], "")
+                self.assertTrue(preset["file_filter"])
+                self.assertEqual(resolve_preset_capability(preset).kind, cap_kind)
+                re.compile(preset["manifest_filter"])
+                re.compile(preset["file_filter"])
+
+                class FakeMediaManifest:
+                    def __init__(self, m_name: str, root: str, names: tuple[str, ...]) -> None:
+                        self.name = m_name
+                        self._items = [
+                            SimpleNamespace(name=n, raw_path=f"{root}{n}") for n in names
+                        ]
+
+                    def get_files(self, pattern: str = "") -> list[object]:
+                        return [
+                            item for item in self._items
+                            if not pattern or re.search(pattern, item.name)
+                        ]
+
+                FakeMediaManifest.__name__ = m_kind
+                resolution = resolve_preset_targets(
+                    preset,
+                    [FakeMediaManifest(manifest_name, cdn, (good_name, bad_name))],
+                )
+                self.assertEqual(resolution.total_targets, 1)
+                self.assertEqual(resolution.manifest_names, (manifest_name,))
 
     def test_real_tk_cdb_panel_renders_10_categories_toggles_and_legacy_apply(self) -> None:
         import tkinter as tk
