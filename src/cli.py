@@ -25,6 +25,7 @@ from .config import (
     normalize_image_format,
 )
 from .dataminer import DataminePreview, Dataminer, DatamineSummary
+from .files.file_container import compile_filter
 from .glossary import (
     ASSET_GLOSSARY,
     decode_unit_id,
@@ -49,146 +50,137 @@ PRESETS: list[dict[str, str]] = [
         ),
     },
     {
-        "label": "Story / Dialog Visual Novel (storydata -> .json)",
-        "manifest_filter": "story",
-        "assetbundle_filter": "storydata",
+        "label": "Story Dialogue Scripts (storydata -> .json)",
+        "manifest_filter": r"^storydata2_assetmanifest$",
+        "assetbundle_filter": r"^storydata_\d+\.unity3d$",
         "file_filter": "",
         "cdn": "a/",
-        "desc": "ADV story dialogue scripts (a primary target for translation).",
+        "desc": (
+            "ADV story dialogue script bundles only (~9,541 targets / ~76.9 MiB; excludes CGs, Spine, "
+            "and movie subtitles). Pair with Storydata (.json) conversion."
+        ),
     },
     {
-        "label": "Story Event Assets (hatsune)",
-        "manifest_filter": "hatsune",
-        "assetbundle_filter": "",
+        "label": "Movie Subtitles (storydata_movie_)",
+        "manifest_filter": r"^storydata2_assetmanifest$",
+        "assetbundle_filter": r"^storydata_movie_",
         "file_filter": "",
         "cdn": "a/",
-        "desc": "Monthly Story Event assets (Cygames codename: hatsune).",
-    },
-    {
-        "label": "Side Stories / Permanent Event Archive (shiori)",
-        "manifest_filter": "shiori",
-        "assetbundle_filter": "",
-        "file_filter": "",
-        "cdn": "a/",
-        "desc": "Permanent Side Story archive assets (Cygames codename: shiori).",
-    },
-    {
-        "label": "Story & Bond CG Illustrations (still)",
-        "manifest_filter": "story|bg",
-        "assetbundle_filter": "still",
-        "file_filter": "",
-        "cdn": "a/",
-        "desc": "Full-screen CG illustrations for story and character bond episodes.",
-    },
-    {
-        "label": "Story & Menu Backgrounds (bg)",
-        "manifest_filter": "bg",
-        "assetbundle_filter": "",
-        "file_filter": "",
-        "cdn": "a/",
-        "desc": "All visual novel backgrounds (bg_adv) and UI assets.",
-    },
-    {
-        "label": "Character Voice Audio (v/ - vo_*)",
-        "manifest_filter": "^soundmanifest$",
-        "assetbundle_filter": "",
-        "file_filter": r"vo_",
-        "cdn": "v/",
-        "desc": "Story dialogue and character voice audio (.acb/.awb).",
-    },
-    {
-        "label": "Background Music / BGM (b/ - bgm_*)",
-        "manifest_filter": "^soundmanifest$",
-        "assetbundle_filter": "",
-        "file_filter": r"bgm_",
-        "cdn": "b/",
-        "desc": "Game background music (.acb/.awb).",
-    },
-    {
-        "label": "Sound Effects / SE (s/ - se_*)",
-        "manifest_filter": "^soundmanifest$",
-        "assetbundle_filter": "",
-        "file_filter": r"se_",
-        "cdn": "s/",
-        "desc": "UI, battle, and ambient sound effects (.acb/.awb).",
-    },
-    {
-        "label": "Video Cutscene / Union Burst (.usm)",
-        "manifest_filter": "movie2manifest",
-        "assetbundle_filter": "",
-        "file_filter": "",
-        "cdn": "m/",
-        "desc": "Downloads raw Criware .usm video targets from movie2manifest. MP4 conversion is optional and requires UsmToolkit; subtitles are separate a/ AssetBundles.",
-    },
-    {
-        "label": "Spine2D Chibi Animation Rig (spine)",
-        "manifest_filter": "spine",
-        "assetbundle_filter": "",
-        "file_filter": "",
-        "cdn": "a/",
-        "desc": "2D chibi skeletal animation assets (.cysp/.atlas/.png) for battles and the Guildhouse.",
-    },
-    {
-        "label": "Guildhouse / Furniture (room) & MyPage (mypage)",
-        "manifest_filter": r"room|mypage",
-        "assetbundle_filter": "",
-        "file_filter": "",
-        "cdn": "a/",
-        "desc": "Guildhouse (room) and Home screen (mypage) assets.",
+        "desc": (
+            "Anime and cutscene subtitle bundles from storydata2_assetmanifest (~477 targets / ~1.17 MiB). "
+            "Enable Storydata (.json) or TextAssets (.txt) conversion to export .subtitle.json files."
+        ),
     },
     {
         "label": "UI & System Text (consttext)",
         "manifest_filter": r"^consttext2_assetmanifest$",
-        "assetbundle_filter": "consttext_consttext",
+        "assetbundle_filter": r"^consttext_consttext\.unity3d$",
         "file_filter": "",
         "cdn": "a/",
         "desc": (
-            "UI and system constant text bundle from consttext2_assetmanifest (~0.19 MiB). "
+            "UI and system constant text bundle from consttext2_assetmanifest (~1 target / ~0.19 MiB). "
             "Tip: pair with the Text only content profile and TextAssets (.txt) conversion."
         ),
     },
     {
         "label": "NGUI UI Texture Atlases (atlasngui)",
         "manifest_filter": r"^atlasngui2_assetmanifest$",
-        "assetbundle_filter": "atlasngui",
+        "assetbundle_filter": r"^atlasngui_",
         "file_filter": "",
         "cdn": "a/",
         "desc": (
-            "NGUI UI texture atlas bundles from atlasngui2_assetmanifest (~580 targets / ~138 MiB). "
+            "NGUI UI texture atlas bundles from atlasngui2_assetmanifest (~580 targets / ~138.4 MiB). "
             "Enable Images conversion to export sprite textures and .atlas.json metadata."
         ),
     },
     {
-        "label": "Movie Subtitles (storydata_movie_)",
+        "label": "Story & Bond CG Illustrations (storydata_still_*)",
         "manifest_filter": r"^storydata2_assetmanifest$",
-        "assetbundle_filter": "storydata_movie_",
+        "assetbundle_filter": r"^storydata_still_",
         "file_filter": "",
         "cdn": "a/",
         "desc": (
-            "Anime and cutscene subtitle bundles from storydata2_assetmanifest (~477 targets / ~1.17 MiB). "
-            "Enable Storydata (.json) or TextAssets (.txt) conversion to export Elements.SubtitleData .subtitle.json files."
+            "Static story and character bond CG illustrations only (~3,232 targets / ~714.7 MiB; "
+            "excludes Spine animated stills). Enable Images (.png/.webp); use Explorer for one character."
         ),
     },
     {
-        "label": "Character Icons & Skill Icons (icon)",
-        "manifest_filter": r"^icon2_assetmanifest$",
-        "assetbundle_filter": "icon",
+        "label": "Visual Novel Backgrounds (bg_bg_*)",
+        "manifest_filter": r"^bg2_assetmanifest$",
+        "assetbundle_filter": r"^bg_bg_",
         "file_filter": "",
         "cdn": "a/",
         "desc": (
-            "Character, equipment, and skill icon bundles from icon2_assetmanifest. "
-            "Large target set (~20,056 targets / ~305 MiB): use Preview Targets or add an AssetBundle Filter first."
+            "Story and menu background bundles only (~5,638 targets / ~1,372.2 MiB; excludes unit stills "
+            "and profile cards). Enable Images (.png/.webp) conversion."
         ),
     },
     {
-        "label": "Character Unit Sprites & Models (unit)",
-        "manifest_filter": r"^unit2_assetmanifest$",
-        "assetbundle_filter": "unit",
+        "label": "Spine2D Chibi Rigs (spine)",
+        "manifest_filter": r"^spine2_assetmanifest$",
+        "assetbundle_filter": r"^spine_",
         "file_filter": "",
         "cdn": "a/",
         "desc": (
-            "Character unit sprites, chibi assets, and models from unit2_assetmanifest. "
-            "Large target set (~5,466 targets / ~288 MiB): use Preview Targets or filter by Unit ID first."
+            "2D chibi skeletal animation bundles from spine2_assetmanifest (~8,563 targets / ~856.4 MiB). "
+            "Use the Spine tab to assemble .skel rigs, or use Explorer for a single character."
+        ),
+    },
+    {
+        "label": "Character Voice Audio (v/ - vo_*)",
+        "manifest_filter": r"^soundmanifest$",
+        "assetbundle_filter": "",
+        "file_filter": r"^vo_",
+        "cdn": "v/",
+        "desc": (
+            "Story dialogue and character voice audio (.acb/.awb). Very large set (~25,038 targets / "
+            "~30.2 GiB): narrow File Filter (e.g. ^vo_cmn_ or Unit ID) or use Explorer for one character."
+        ),
+    },
+    {
+        "label": "Background Music / BGM (b/ - bgm_*)",
+        "manifest_filter": r"^soundmanifest$",
+        "assetbundle_filter": "",
+        "file_filter": r"^bgm_",
+        "cdn": "b/",
+        "desc": (
+            "Game background music (.acb/.awb) from soundmanifest (~2,504 targets / ~4.0 GiB). "
+            "Enable Audio (.wav) and configure Audio Codec via Settings -> Auto-Detect to convert."
+        ),
+    },
+    {
+        "label": "Sound Effects / SE (s/ - se_*)",
+        "manifest_filter": r"^soundmanifest$",
+        "assetbundle_filter": "",
+        "file_filter": r"^se_",
+        "cdn": "s/",
+        "desc": (
+            "UI, battle, and cutscene sound effects (.acb/.awb; ~3,345 targets / ~1.5 GiB; excludes "
+            "ambient loops). Enable Audio (.wav) with vgmstream-cli to convert."
+        ),
+    },
+    {
+        "label": "Union Burst Cut-Ins (m/ - cutin_*)",
+        "manifest_filter": r"^movie2manifest$",
+        "assetbundle_filter": "",
+        "file_filter": r"^cutin_",
+        "cdn": "m/",
+        "desc": (
+            "Character Union Burst cut-in videos (.usm) from movie2manifest (~375 targets / ~993.5 MiB). "
+            "Enable Video (.mp4) with UsmToolkit to convert. For per-character ★3/★6 character_* "
+            "animations or one character, use Explorer's UB / Char chip."
+        ),
+    },
+    {
+        "label": "Story Cutscene Videos (m/ - story_*)",
+        "manifest_filter": r"^movie2manifest$",
+        "assetbundle_filter": "",
+        "file_filter": r"^story_",
+        "cdn": "m/",
+        "desc": (
+            "Anime and story cutscene videos (.usm) from movie2manifest. Very large set (~1,057 targets / "
+            "~63.7 GiB): preview or add a File Filter first, or pick episodes in Explorer; subtitles live "
+            "in Movie Subtitles."
         ),
     },
     {
@@ -200,6 +192,24 @@ PRESETS: list[dict[str, str]] = [
         "desc": "Desktop UI: clear all target filters and include every CDN root. CLI: enter custom filters manually.",
     },
 ]
+
+
+def _compose_preset_extra_filter(base_filter: str, extra: str) -> str:
+    """Safely narrow an anchored preset regex with an additional CLI pattern.
+
+    Validates ``extra`` standalone, composes a lookahead so ``$``-anchored base
+    patterns remain matchable, and validates the final composed regex.
+    """
+    cleaned_extra = str(extra or "").strip()
+    cleaned_base = str(base_filter or "").strip()
+    if not cleaned_extra:
+        return cleaned_base
+    compile_filter(cleaned_extra)
+    if not cleaned_base:
+        return cleaned_extra
+    composed = f"(?=.*(?:{cleaned_extra})){cleaned_base}"
+    compile_filter(composed)
+    return composed
 
 
 def _format_bytes(num_bytes: int) -> str:
@@ -511,7 +521,7 @@ def _preset_download_menu(dm: Dataminer, settings: RuntimeSettings) -> None:
         print(f"            {preset['desc']}")
     print("  [ 0] Back")
 
-    raw = input("\nChoose a number [0-12]: ").strip()
+    raw = input(f"\nChoose a number [0-{len(PRESETS)}]: ").strip()
     if raw == "0" or not raw:
         return
     if not raw.isdigit() or not (1 <= int(raw) <= len(PRESETS)):
@@ -521,7 +531,7 @@ def _preset_download_menu(dm: Dataminer, settings: RuntimeSettings) -> None:
     selected = PRESETS[int(raw) - 1]
     if selected["manifest_filter"] == "__CUSTOM__":
         print("\nTips: Use Python regular expressions, or leave the field empty to match everything.")
-        print("      Example manifests: bg, story, hatsune, shiori, spine, sound, movie")
+        print("      Example manifests: bg, storydata, event, spine, unit, icon, sound, movie")
         manifest_filter = input("  manifest_filter    : ").strip()
         assetbundle_filter = input("  assetbundle_filter : ").strip()
         file_filter = input("  file_filter        : ").strip()
@@ -545,16 +555,24 @@ def _preset_download_menu(dm: Dataminer, settings: RuntimeSettings) -> None:
             f"{len(resolution.manifest_names)} exact manifest(s): "
             f"{', '.join(resolution.manifest_names[:5])}"
         )
-        extra = input(
-            "Optional additional name pattern (bundle filename for a/ assets; target filename for audio/video; leave blank for all): "
-        ).strip()
-        if extra:
-            if selected["cdn"] in ("v/", "b/", "s/", "m/"):
-                file_filter = f"{file_filter}.*{extra}" if file_filter else extra
-            else:
-                assetbundle_filter = (
-                    f"{assetbundle_filter}.*{extra}" if assetbundle_filter else extra
-                )
+        if selected.get("target_family") == "cdb":
+            print("Stage A Master Data (CDB) targets are locked to exact .cdb/.sig files.")
+        else:
+            extra = input(
+                "Optional additional name pattern (bundle filename for a/ assets; target filename for audio/video; leave blank for all): "
+            ).strip()
+            if extra:
+                try:
+                    if selected["cdn"] in ("v/", "b/", "s/", "m/"):
+                        file_filter = _compose_preset_extra_filter(file_filter, extra)
+                    else:
+                        assetbundle_filter = _compose_preset_extra_filter(
+                            assetbundle_filter, extra
+                        )
+                except ValueError as exc:
+                    print(f"Invalid additional name pattern: {exc}")
+                    print("No download was started.")
+                    return
 
     except_filter = input(
         "Optional Except keywords (comma-separated; matching downloadable filenames are skipped): "

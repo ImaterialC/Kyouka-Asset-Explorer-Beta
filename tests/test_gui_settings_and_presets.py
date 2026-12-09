@@ -447,7 +447,7 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         app.preset_tree = Mock()
         app.preset_tree.selection.return_value = (str(
             next(i for i, preset in enumerate(PRESETS)
-                 if preset["label"].startswith("Video Cutscene"))
+                 if preset["cdn"] == "m/")
         ),)
         app.preset_desc_var = FakeValue("")
         app.btn_delete_preset = Mock()
@@ -612,10 +612,11 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         self.assertIn("No filter was changed", warning.call_args.args[1])
 
     def test_preset_tooltip_shows_last_verification_status(self) -> None:
+        bgm_idx = next(i for i, preset in enumerate(PRESETS) if preset.get("cdn") == "b/")
         app = object.__new__(KyoukaAssetExplorerApp)
         app.preset_tree = Mock()
-        app.preset_tree.identify_row.return_value = "6"
-        app._preset_status_by_index = {6: "Verified · 2,504 target(s)"}
+        app.preset_tree.identify_row.return_value = str(bgm_idx)
+        app._preset_status_by_index = {bgm_idx: "Verified · 2,504 target(s)"}
 
         tooltip = KyoukaAssetExplorerApp._preset_tooltip_text(
             app, SimpleNamespace(y=12)
@@ -625,9 +626,14 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
 
 
     def test_double_clicking_preset_triggers_verification_and_application(self) -> None:
+        std_idx = next(
+            i
+            for i, preset in enumerate(PRESETS)
+            if preset.get("cdn") == "a/" and preset.get("target_family") != "cdb"
+        )
         app = object.__new__(KyoukaAssetExplorerApp)
         app.preset_tree = Mock()
-        app.preset_tree.identify_row.return_value = "2"
+        app.preset_tree.identify_row.return_value = str(std_idx)
         app._busy = False
         app._preset_entries = PRESETS
         app._on_preset_selected = Mock()
@@ -638,7 +644,7 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         )
 
         self.assertEqual(result, "break")
-        app.preset_tree.selection_set.assert_called_once_with("2")
+        app.preset_tree.selection_set.assert_called_once_with(str(std_idx))
         app._on_preset_selected.assert_called_once()
         app._apply_selected_quick_preset.assert_called_once()
 
@@ -1322,6 +1328,47 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         self.assertEqual(app.version_var.get(), "12345678")
         self.assertIn("Keeping cached TruthVersion 12345678", app._startup_status)
         self.assertNotIn("Ready · TruthVersion 99999999", app._startup_status)
+
+    def test_legacy_user_presets_coexist_nondestructively_with_stage2_builtins(self) -> None:
+        import json
+        from src.preset_store import load_user_presets
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            preset_file = Path(temp_dir) / "user_presets.json"
+            legacy_recipes = [
+                {
+                    "id": "legacy-icon-recipe",
+                    "name": "My Icon Hunt",
+                    "manifest_filter": r"^icon2_assetmanifest$",
+                    "assetbundle_filter": r"^icon_unit_plate_1036",
+                    "file_filter": "",
+                    "cdn_path_filter": "a/",
+                },
+                {
+                    "id": "legacy-room-recipe",
+                    "name": "My Guildhouse",
+                    "manifest_filter": r"^room2_assetmanifest$",
+                    "assetbundle_filter": r"^roomitem_",
+                    "file_filter": "",
+                    "cdn_path_filter": "a/",
+                },
+            ]
+            preset_file.write_text(json.dumps(legacy_recipes), encoding="utf-8")
+
+            loaded = load_user_presets(preset_file)
+            self.assertEqual([item["id"] for item in loaded], ["legacy-icon-recipe", "legacy-room-recipe"])
+
+            app = object.__new__(KyoukaAssetExplorerApp)
+            with patch("src.gui.load_user_presets", return_value=loaded):
+                KyoukaAssetExplorerApp._refresh_preset_entries(app)
+
+            self.assertEqual(len(app._preset_entries), 1 + len(PRESETS) + len(loaded))
+            self.assertEqual(app._preset_entries[0]["preset_type"], "delta")
+            self.assertEqual(app._preset_entries[1].get("target_family"), "cdb")
+            self.assertEqual(app._preset_entries[len(PRESETS)]["manifest_filter"], "__CUSTOM__")
+            saved_tail = app._preset_entries[-2:]
+            self.assertEqual([entry["name"] for entry in saved_tail], ["My Icon Hunt", "My Guildhouse"])
+            self.assertTrue(all(entry["preset_type"] == "custom" for entry in saved_tail))
 
 
 if __name__ == "__main__":

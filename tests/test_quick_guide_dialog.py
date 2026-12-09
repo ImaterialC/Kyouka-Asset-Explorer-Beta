@@ -12,14 +12,14 @@ from src.cli import PRESETS
 from src.gui import DELTA_PRESET, QUICK_GUIDE_SECTIONS, KyoukaAssetExplorerApp
 
 EXPECTED_SECTION_HEADINGS = (
-    "Quick Start — Preset-First Workflow (Download Tab)",
-    "What's New — Delta Update",
-    "Story Scripts, Events, CGs & Backgrounds",
-    "UI Text, NGUI Atlases & Movie Subtitles",
-    "Character Units, Icons, Spine & Guildhouse",
-    "Voices, Music, Sound Effects & Videos",
-    "Master Data (CDB) & Master DB Explorer",
-    "Other Tools, Settings & Help",
+    "Find One Character or Event (Explorer Tab)",
+    "What's New After a Game Patch (Delta Update)",
+    "Master Data (CDB) & Master DB Search",
+    "Bulk Translation & UI Assets (Download Presets)",
+    "Bulk CG Illustrations, Backgrounds & Spine Rigs",
+    "Bulk Audio & Video Cutscenes (v/ b/ s/ m/)",
+    "Custom Filters, Saved Recipes & Glossary Search Aliases",
+    "Other Workspaces, Settings & Shortcuts",
 )
 
 
@@ -258,8 +258,14 @@ class QuickGuideDialogRegressionTests(unittest.TestCase):
         expected_labels = {DELTA_PRESET["label"], *(preset["label"] for preset in PRESETS)}
         self.assertEqual(set(referenced), expected_labels)
         expected_counts = {label: 1 for label in expected_labels}
-        expected_counts["Movie Subtitles (storydata_movie_)"] = 2
         self.assertEqual(Counter(referenced), Counter(expected_counts))
+
+        # Task-first coverage: Stage 1 Explorer chips/aliases first and Glossary Search Aliases documented
+        first_heading, first_body = QUICK_GUIDE_SECTIONS[0]
+        self.assertIn("Explorer", first_heading)
+        for token in ("UB / Char", "Bond Story", "CG / Still", "Event", "Alias Inspector", "Send to Download"):
+            self.assertIn(token, first_body)
+        self.assertIn("Glossary -> Search Aliases", all_body_text)
 
     def test_show_help_constructs_real_tk_dialog_when_display_available(self) -> None:
         try:

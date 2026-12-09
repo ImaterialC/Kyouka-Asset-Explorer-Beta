@@ -252,62 +252,62 @@ DELTA_PRESET = {
 
 QUICK_GUIDE_SECTIONS: tuple[tuple[str, str], ...] = (
     (
-        "Quick Start — Preset-First Workflow (Download Tab)",
-        "1. Open the Download tab and choose a category in Quick Target Presets.\n"
-        "2. Double-click any ordinary preset to verify matches against the active TruthVersion and populate filters.\n"
-        "3. Use Filter by Bundle Content and Download Options to choose content filtering, existing-file mode, and conversions.\n"
-        "4. Click Preview Targets to inspect exact files and byte sizes, then click Start Download.\n"
-        "5. To clear all filters and enter custom RegEx or literal patterns manually, double-click `All CDN Targets (* — clear filters)`.",
+        "Find One Character or Event (Explorer Tab)",
+        "1. Open the Explorer tab to hunt a specific character (UB / Bond Story / CG / Unit / Spine / Voice) or event without writing RegEx.\n"
+        "2. Type a character name, nickname, Romaji/Kana, costume prefix (e.g. s.kyouka or 6* kyouka), or event title/ID in the search box.\n"
+        "3. Click What chips (All, UB / Char, Bond Story, CG / Still, Unit / Icon, Spine, Voice, Event) and Variant chips to narrow matches.\n"
+        "4. Check the files or folders you want, inspect exact counts and byte sizes, and click Send to Download.\n"
+        "5. Click Alias Inspector or Edit Aliases... in the search status banner to review Candidate DB/Event links or add custom nicknames.",
     ),
     (
-        "What's New — Delta Update",
-        "1. Select `Delta Update — New / Changed Content` in the Download tab.\n"
+        "What's New After a Game Patch (Delta Update)",
+        "1. Select `Delta Update — New / Changed Content` at the top of Quick Target Presets in the Download tab.\n"
         "2. Optionally check Include A/V (.awb / .usm), then configure Filter by Bundle Content and Download Options.\n"
         "3. Click Run Delta Update to compare live CDN manifests and Master DB snapshots against saved baselines.\n"
         "4. Review the paginated target breakdown, adjust checkmarks, and confirm.\n"
         "Unselected, failed, or content-filtered bundles stay queued in .kyouka_delta_state.json for later runs.",
     ),
     (
-        "Story Scripts, Events, CGs & Backgrounds",
-        "• Story dialogue scripts: double-click `Story / Dialog Visual Novel (storydata -> .json)` and enable Storydata (.json).\n"
-        "• Monthly event assets: double-click `Story Event Assets (hatsune)`.\n"
-        "• Permanent Side Stories: double-click `Side Stories / Permanent Event Archive (shiori)`.\n"
-        "• Full-screen CGs: double-click `Story & Bond CG Illustrations (still)` and enable Images (.png/.webp).\n"
-        "• Visual novel & UI backgrounds: double-click `Story & Menu Backgrounds (bg)`.",
+        "Master Data (CDB) & Master DB Search",
+        "• Raw CDN Master Data: select `Master Data (CDB) — Raw CDN acquisition` to preview and download locked raw .cdb/.sig files, or run read-only 0003.cdb SQLite decode and non-Story text export (0004.cdb and .sig remain opaque raw files).\n"
+        "• Master DB search & exports: use the Metadata tab to search master.db or derived 0003.cdb tables, inspect Candidate DB-to-CDN links, and export translation files via Export...",
     ),
     (
-        "UI Text, NGUI Atlases & Movie Subtitles",
-        "• UI & system constant text: double-click `UI & System Text (consttext)` (~0.19 MiB; pair with Text only content profile and TextAssets (.txt)).\n"
-        "• NGUI UI texture atlases: double-click `NGUI UI Texture Atlases (atlasngui)` (~580 targets / ~138 MiB; enable Images to export sprites + .atlas.json).\n"
-        "• Anime/cutscene subtitles: double-click `Movie Subtitles (storydata_movie_)` (~477 targets / ~1.17 MiB; enable Storydata (.json) or TextAssets (.txt) to export Elements.SubtitleData .subtitle.json files).",
+        "Bulk Translation & UI Assets (Download Presets)",
+        "Double-click any Download preset to verify matches against the active TruthVersion and populate filters (never auto-downloads), then click Preview Targets and Start Download:\n"
+        "• Story dialogue scripts: `Story Dialogue Scripts (storydata -> .json)` (~76.9 MiB scripts only; enable Storydata (.json)).\n"
+        "• Anime & cutscene subtitles: `Movie Subtitles (storydata_movie_)` (~1.17 MiB; enable Storydata (.json) or TextAssets (.txt) to export .subtitle.json).\n"
+        "• UI & system constant text: `UI & System Text (consttext)` (~0.19 MiB; pair with Text only content profile and TextAssets (.txt)).\n"
+        "• NGUI UI texture atlases: `NGUI UI Texture Atlases (atlasngui)` (~138.4 MiB; enable Images to export sprites + .atlas.json).",
     ),
     (
-        "Character Units, Icons, Spine & Guildhouse",
-        "• Character & skill icons: double-click `Character Icons & Skill Icons (icon)` (large set ~20,056 targets / ~305 MiB — preview or narrow AssetBundle Filter first).\n"
-        "• Character unit sprites & models: double-click `Character Unit Sprites & Models (unit)` (large set ~5,466 targets / ~288 MiB — filter by Unit ID or preview first).\n"
-        "• Chibi animations: double-click `Spine2D Chibi Animation Rig (spine)` (or use the Spine tab to build .skel).\n"
-        "• Guildhouse & Home screen: double-click `Guildhouse / Furniture (room) & MyPage (mypage)`.",
+        "Bulk CG Illustrations, Backgrounds & Spine Rigs",
+        "• Static story & bond CGs: `Story & Bond CG Illustrations (storydata_still_*)` (~714.7 MiB static CGs only, excluding Spine stills; enable Images (.png/.webp) or use Explorer for one character).\n"
+        "• Visual novel & menu backgrounds: `Visual Novel Backgrounds (bg_bg_*)` (~1,372.2 MiB backgrounds only; enable Images (.png/.webp)).\n"
+        "• 2D chibi skeletal rigs: `Spine2D Chibi Rigs (spine)` (~856.4 MiB; assemble .skel rigs in the Spine tab, or pick one character in Explorer).",
     ),
     (
-        "Voices, Music, Sound Effects & Videos",
-        "• Character voices: double-click `Character Voice Audio (v/ - vo_*)`.\n"
-        "• Background music: double-click `Background Music / BGM (b/ - bgm_*)`.\n"
-        "• Sound effects: double-click `Sound Effects / SE (s/ - se_*)`.\n"
-        "  Audio presets download raw .awb files; enable Audio (.wav) and configure Audio Codec via Settings -> Auto-Detect to convert.\n"
-        "• Videos: double-click `Video Cutscene / Union Burst (.usm)`; enable Video (.mp4) + Video Codec via Settings -> Auto-Detect to convert (subtitles live in `Movie Subtitles (storydata_movie_)`).",
+        "Bulk Audio & Video Cutscenes (v/ b/ s/ m/)",
+        "• Character voices: `Character Voice Audio (v/ - vo_*)` (~30.2 GiB total — narrow File Filter such as ^vo_cmn_ / Unit ID, or use Explorer for one character).\n"
+        "• Background music: `Background Music / BGM (b/ - bgm_*)` (~4.0 GiB).\n"
+        "• Sound effects: `Sound Effects / SE (s/ - se_*)` (~1.5 GiB; excludes ambient loops).\n"
+        "  Enable Audio (.wav) and configure Audio Codec via Settings -> Auto-Detect to convert downloaded .awb files.\n"
+        "• Union Burst cut-ins: `Union Burst Cut-Ins (m/ - cutin_*)` (~993.5 MiB; for per-character ★3/★6 character_* animations, use Explorer's UB / Char chip).\n"
+        "• Story cutscene videos: `Story Cutscene Videos (m/ - story_*)` (~63.7 GiB total — preview, filter, or pick episodes in Explorer; subtitles live in Movie Subtitles).\n"
+        "  Enable Video (.mp4) and configure Video Codec via Settings -> Auto-Detect to convert downloaded .usm files.",
     ),
     (
-        "Master Data (CDB) & Master DB Explorer",
-        "• Raw CDN Master Data: select `Master Data (CDB) — Raw CDN acquisition` to preview and download locked raw .cdb/.sig files, or run read-only 0003.cdb SQLite decode & non-Story text export.\n"
-        "• Master DB search & corpora: use the Metadata tab to search master.db, inspect DB/CDN/Unity cross-references, and export translation files.\n"
-        "• Raw CDN index browsing: use the Manifests tab to inspect manifests and send individual exact targets to Download.",
+        "Custom Filters, Saved Recipes & Glossary Search Aliases",
+        "• Custom RegEx or literal filters: double-click `All CDN Targets (* — clear filters)` to clear every filter and include all CDN roots, or save your active filters and conversion flags as a reusable recipe in user_presets.json.\n"
+        "• Glossary -> Search Aliases: inspect Official Codenames, Built-in Aliases & Intents, User Aliases, and Event Registry / DB entries with Candidate provenance.\n"
+        "• Edit user_aliases.json via Options -> Edit User Aliases (user_aliases.json)... and apply changes live with Options -> Reload Aliases.",
     ),
     (
-        "Other Tools, Settings & Help",
-        "• Converter converts local .unity3d, .awb, and .usm files already on disk.\n"
+        "Other Workspaces, Settings & Shortcuts",
+        "• Manifests inspects raw CDN manifest indices and sends individual exact targets to Download; Preview lists exact matched files and byte sizes.\n"
+        "• Converter converts local .unity3d, .awb, and .usm files already on disk; Spine assembles .cysp/.skel rigs.\n"
         "• Failed lists retryable download/conversion errors without discarding valid raw files.\n"
-        "• Glossary decodes Unit IDs, Story IDs, and asset paths.\n"
-        "• Settings configures output paths, Audio/Video Codec Auto-Detect, workers, timeouts, and Master DB source.\n"
+        "• Settings configures output paths, Audio/Video Codec Auto-Detect, workers, timeouts, tray behavior, and Master DB source.\n"
         "Hover any control for a tooltip, or press F1 anytime to reopen this Quick Guide.",
     ),
 )

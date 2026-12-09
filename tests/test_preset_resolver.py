@@ -310,6 +310,256 @@ class PresetResolverTests(unittest.TestCase):
                 [],
             )
 
+    def test_builtin_presets_catalog_pins_boundaries_and_enforces_filter_box_discipline(self) -> None:
+        from src.cli import PRESETS
+
+        self.assertEqual(len(PRESETS), 14)
+        self.assertEqual(PRESETS[0].get("target_family"), "cdb")
+        self.assertEqual(PRESETS[0]["manifest_filter"], "assetmanifest")
+        self.assertEqual(PRESETS[-1]["manifest_filter"], "__CUSTOM__")
+        self.assertEqual(PRESETS[-1]["cdn"], "*")
+
+        labels = [preset["label"] for preset in PRESETS]
+        self.assertEqual(len(labels), len(set(labels)))
+
+        for preset in PRESETS:
+            mf = preset["manifest_filter"]
+            af = preset["assetbundle_filter"]
+            ff = preset["file_filter"]
+            cdn = preset["cdn"]
+            for legacy in ("hatsune", "shiori", "mypage"):
+                self.assertNotIn(legacy, mf.casefold())
+            if mf == "__CUSTOM__":
+                self.assertEqual(af, "")
+                self.assertEqual(ff, "")
+                continue
+            re.compile(mf)
+            if cdn == "a/":
+                self.assertTrue(af, f"a/ preset missing assetbundle_filter: {preset['label']}")
+                self.assertEqual(ff, "", f"a/ preset must leave file_filter empty: {preset['label']}")
+                self.assertFalse(af.startswith("^a/"), f"a/ preset regex must match basename, not raw_path: {af}")
+                re.compile(af)
+            else:
+                self.assertIn(cdn, ("v/", "b/", "s/", "m/"))
+                self.assertTrue(ff, f"A/V preset missing file_filter: {preset['label']}")
+                self.assertEqual(af, "", f"A/V preset must leave assetbundle_filter empty: {preset['label']}")
+                self.assertFalse(re.match(r"^\^[vbsm]/", ff), f"A/V preset regex must match basename: {ff}")
+                re.compile(ff)
+
+        ub_preset = next(p for p in PRESETS if p["file_filter"] == r"^cutin_")
+        self.assertIn("UB / Char", ub_preset["desc"])
+        self.assertIn("character_*", ub_preset["desc"])
+
+    def test_builtin_presets_prevent_cross_family_leakage(self) -> None:
+        from src.cli import PRESETS
+
+        by_label = {preset["label"]: preset for preset in PRESETS}
+
+        class CaseSensitiveManifest(Manifest):
+            def get_files(self, pattern: str = "") -> list[object]:
+                self.last_filter = pattern
+                if not pattern:
+                    matches = list(self._files)
+                else:
+                    compiled = re.compile(pattern)
+                    matches = [
+                        item for item in self._files
+                        if compiled.search(str(getattr(item, "name", item)))
+                    ]
+                return [
+                    item if not isinstance(item, str) else SimpleNamespace(name=item, raw_path="a/" + item)
+                    for item in matches
+                ]
+
+        CaseSensitiveManifest.__name__ = "Manifest"
+
+        class CaseSensitiveSound(CaseSensitiveManifest):
+            def get_files(self, pattern: str = "") -> list[object]:
+                self.last_filter = pattern
+                compiled = re.compile(pattern) if pattern else None
+                return [
+                    item for item in self._files
+                    if compiled is None or compiled.search(item.name)
+                ]
+
+        CaseSensitiveSound.__name__ = "SoundManifest"
+
+        class CaseSensitiveMovie(CaseSensitiveSound):
+            pass
+
+        CaseSensitiveMovie.__name__ = "MovieManifest"
+
+        story_manifest = CaseSensitiveManifest(
+            "storydata2_assetmanifest",
+            [
+                "storydata_1036001.unity3d",
+                "storydata_still_103600701.unity3d",
+                "storydata_still_8000000.unity3d",
+                "storydata_spine_still_103600701.unity3d",
+                "storydata_spine_103601.unity3d",
+                "storydata_movie_180100301.unity3d",
+                "storydata_icon_1036001.unity3d",
+                "storydata_fx_01.unity3d",
+            ],
+        )
+        bg_manifest = CaseSensitiveManifest(
+            "bg2_assetmanifest",
+            [
+                "bg_bg_500001.unity3d",
+                "bg_still_unit_103631.unity3d",
+                "bg_thumb_001.unity3d",
+                "bg_myprofilecard_001.unity3d",
+            ],
+        )
+        sound_manifest = CaseSensitiveSound(
+            "soundmanifest",
+            [
+                SimpleNamespace(name="vo_cmn_103601.awb", raw_path="v/vo_cmn_103601.awb"),
+                SimpleNamespace(name="bgm_0001.awb", raw_path="b/bgm_0001.awb"),
+                SimpleNamespace(name="se_btl_hit_01.acb", raw_path="s/se_btl_hit_01.acb"),
+                SimpleNamespace(name="amb_adv_bugs_noise_01.acb", raw_path="s/amb_adv_bugs_noise_01.acb"),
+                SimpleNamespace(name="amb_adv_chophouse_01.awb", raw_path="s/amb_adv_chophouse_01.awb"),
+            ],
+        )
+        movie_manifest = CaseSensitiveMovie(
+            "movie2manifest",
+            [
+                SimpleNamespace(name="cutin_103601.usm", raw_path="m/cutin_103601.usm"),
+                SimpleNamespace(name="story_000044201.usm", raw_path="m/story_000044201.usm"),
+                SimpleNamespace(name="story_extra_00001.usm", raw_path="m/story_extra_00001.usm"),
+                SimpleNamespace(name="character_103631_000001.usm", raw_path="m/character_103631_000001.usm"),
+                SimpleNamespace(name="view_gacha_100001.usm", raw_path="m/view_gacha_100001.usm"),
+                SimpleNamespace(name="view_story_chapter_2000.usm", raw_path="m/view_story_chapter_2000.usm"),
+                SimpleNamespace(name="arcade_1001.usm", raw_path="m/arcade_1001.usm"),
+            ],
+        )
+        all_manifests = [story_manifest, bg_manifest, sound_manifest, movie_manifest]
+
+        # Story dialogue scripts: only storydata_<digits>.unity3d
+        res_story = resolve_preset_targets(
+            by_label["Story Dialogue Scripts (storydata -> .json)"], all_manifests
+        )
+        self.assertEqual(res_story.manifest_names, ("storydata2_assetmanifest",))
+        self.assertEqual(res_story.total_targets, 1)
+
+        # Story & Bond CGs: only storydata_still_* (never spine_still or bg_still)
+        res_cg = resolve_preset_targets(
+            by_label["Story & Bond CG Illustrations (storydata_still_*)"], all_manifests
+        )
+        self.assertEqual(res_cg.manifest_names, ("storydata2_assetmanifest",))
+        self.assertEqual(res_cg.total_targets, 2)
+
+        # Visual Novel Backgrounds: only bg_bg_* (never bg_still/thumb/profilecard)
+        res_bg = resolve_preset_targets(
+            by_label["Visual Novel Backgrounds (bg_bg_*)"], all_manifests
+        )
+        self.assertEqual(res_bg.manifest_names, ("bg2_assetmanifest",))
+        self.assertEqual(res_bg.total_targets, 1)
+
+        # Sound Effects: only ^se_ (never amb_adv_*noise* / chophouse)
+        res_se = resolve_preset_targets(
+            by_label["Sound Effects / SE (s/ - se_*)"], all_manifests
+        )
+        self.assertEqual(res_se.manifest_names, ("soundmanifest",))
+        self.assertEqual(res_se.total_targets, 1)
+
+        # Union Burst Cut-Ins: only ^cutin_
+        res_ub = resolve_preset_targets(
+            by_label["Union Burst Cut-Ins (m/ - cutin_*)"], all_manifests
+        )
+        self.assertEqual(res_ub.manifest_names, ("movie2manifest",))
+        self.assertEqual(res_ub.total_targets, 1)
+
+        # Story Cutscene Videos: only ^story_ (never view_story_chapter_ or cutin_)
+        res_sm = resolve_preset_targets(
+            by_label["Story Cutscene Videos (m/ - story_*)"], all_manifests
+        )
+        self.assertEqual(res_sm.manifest_names, ("movie2manifest",))
+        self.assertEqual(res_sm.total_targets, 2)
+
+    def test_compose_preset_extra_filter_preserves_dollar_anchors_and_validates_composed_regex(self) -> None:
+        from src.cli import _compose_preset_extra_filter
+
+        composed = _compose_preset_extra_filter(r"^storydata_\d+\.unity3d$", "1036")
+        self.assertIsNotNone(re.search(composed, "storydata_1036001.unity3d"))
+        self.assertIsNone(re.search(composed, "storydata_still_103600701.unity3d"))
+        self.assertIsNone(re.search(composed, "storydata_1001001.unity3d"))
+
+        anchored_extra = _compose_preset_extra_filter(r"^storydata_\d+\.unity3d$", "^storydata_1036")
+        self.assertIsNotNone(re.search(anchored_extra, "storydata_1036001.unity3d"))
+        self.assertIsNone(re.search(anchored_extra, "storydata_1001001.unity3d"))
+
+        self.assertEqual(_compose_preset_extra_filter(r"^cutin_", ""), r"^cutin_")
+        self.assertEqual(_compose_preset_extra_filter("", "1036"), "1036")
+
+        with self.assertRaises(ValueError):
+            _compose_preset_extra_filter(r"^storydata_\d+\.unity3d$", "[unclosed")
+        # Inline global flag is valid standalone, but invalid inside non-initial lookahead group;
+        # final composed regex validation must catch it cleanly.
+        with self.assertRaises(ValueError):
+            _compose_preset_extra_filter(r"^storydata_\d+\.unity3d$", "(?i)1036")
+
+    def test_cli_preset_menu_uses_dynamic_bounds_locks_cdb_and_rejects_bad_extra(self) -> None:
+        import contextlib
+        import io
+        from unittest.mock import Mock, patch
+        from src.cli import PRESETS, _preset_download_menu
+        from src.config import RuntimeSettings
+        from src.preset_resolver import PresetResolution
+
+        # 1. CDB preset skips extra prompt and shows dynamic [0-N] menu bounds
+        prompts: list[str] = []
+        answers = iter(["1", ""])
+
+        def fake_input(prompt: str) -> str:
+            prompts.append(prompt)
+            return next(answers)
+
+        dm = Mock()
+        dm.get_manifests.return_value = []
+        fake_resolution = PresetResolution(
+            manifest_filter="^(?:masterdata_assetmanifest)$",
+            manifest_names=("masterdata_assetmanifest",),
+            target_counts=(3,),
+        )
+        buf = io.StringIO()
+        with (
+            contextlib.redirect_stdout(buf),
+            patch("builtins.input", side_effect=fake_input),
+            patch("src.cli.resolve_preset_targets", return_value=fake_resolution),
+            patch("src.cli._confirm_and_run") as confirm_mock,
+        ):
+            _preset_download_menu(dm, RuntimeSettings())
+
+        self.assertTrue(any(f"[0-{len(PRESETS)}]" in p for p in prompts))
+        self.assertFalse(any("additional name pattern" in p for p in prompts))
+        confirm_mock.assert_called_once()
+        self.assertEqual(
+            confirm_mock.call_args.kwargs["assetbundle_filter"],
+            PRESETS[0]["assetbundle_filter"],
+        )
+
+        # 2. Non-CDB preset aborts cleanly when extra pattern is invalid
+        bad_answers = iter(["2", "(?i)1036"])
+        err_buf = io.StringIO()
+        with (
+            contextlib.redirect_stdout(err_buf),
+            patch("builtins.input", side_effect=lambda _p: next(bad_answers)),
+            patch(
+                "src.cli.resolve_preset_targets",
+                return_value=PresetResolution(
+                    manifest_filter="^(?:storydata2_assetmanifest)$",
+                    manifest_names=("storydata2_assetmanifest",),
+                    target_counts=(9541,),
+                ),
+            ),
+            patch("src.cli._confirm_and_run") as bad_confirm_mock,
+        ):
+            _preset_download_menu(dm, RuntimeSettings())
+
+        bad_confirm_mock.assert_not_called()
+        self.assertIn("Invalid additional name pattern", err_buf.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer
 
-**Version 1.0.113** · A desktop and command-line toolkit for discovering, downloading, inspecting, and extracting Princess Connect! Re:Dive assets.
+**Version 1.0.114** · A desktop and command-line toolkit for discovering, downloading, inspecting, and extracting Princess Connect! Re:Dive assets.
 
 Kyouka brings CDN manifests, Master DB metadata, and local Unity AssetBundle inspection into one workflow. It helps you find the files behind game content and examine them locally.
 
@@ -20,7 +20,7 @@ This is an independent community project. It is not affiliated with, endorsed by
 
 ## Typical workflow
 
-1. Choose a Quick Target Preset or search the available CDN manifests.
+1. Hunt a specific character or event in the **Explorer** tab (search + What/Variant chips -> **Send to Download**), or choose a bulk **Quick Target Preset** in the **Download** tab.
 2. Select **Preview Targets** and review the exact files and filters.
 3. Select **Start Download** to acquire the chosen assets.
 4. Inspect local Unity bundles and extract supported content.
