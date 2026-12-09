@@ -30,6 +30,7 @@ from ..intent_resolver import (
     FACET_ORDER,
     FACET_SPECS,
     FacetKey,
+    detect_query_facet,
 )
 from .explorer_icons import (
     STANDARD_TK_SCALING,
@@ -46,6 +47,7 @@ BREADCRUMB_MAX_LABEL_CHARS = 15
 SEARCH_DEBOUNCE_MS = 150
 DEFAULT_EXPLORER_BORDER_COLOR = "#D8CDE9"
 DEFAULT_EXPLORER_SURFACE_COLOR = "#FFFFFF"
+DEFAULT_EXPLORER_ACCENT_COLOR = "#9474C8"
 DEFAULT_LEFT_PANE_MIN_PX = 216
 DEFAULT_RIGHT_PANE_MIN_PX = 320
 DEFAULT_SASH_WIDTH_PX = 6
@@ -312,6 +314,7 @@ class ExplorerTabWidgets:
     _last_focus_pane: Literal["folders", "items"] = field(default="items", init=False)
     _search_after_id: Any = field(default=None, init=False)
     _sash_after_id: Any = field(default=None, init=False)
+    _chip_reflow_after_id: Any = field(default=None, init=False)
     _search_trace_id: str | None = field(default=None, init=False)
     _sash_placed: bool = field(default=False, init=False)
     _last_wraplength: int = field(default=0, init=False)
@@ -319,6 +322,9 @@ class ExplorerTabWidgets:
     active_facet: FacetKey = field(default="all", init=False)
     _explicit_facet: FacetKey | None = field(default=None, init=False)
     selected_variant_ids: frozenset[int] | None = field(default=None, init=False)
+    _variant_override_all: bool = field(default=False, init=False)
+    _total_variant_count: int = field(default=0, init=False)
+    _active_variant_ids: tuple[int, ...] = field(default=(), init=False)
     _last_applied_query: str = field(default="", init=False)
     _last_variant_signature: tuple[str, str, int | None] = field(
         default=("", "", None), init=False
@@ -447,9 +453,13 @@ class ExplorerTabWidgets:
             pass
 
     def _reset_chip_and_variant_state(self) -> None:
+        self._cancel_pending_chip_reflow()
         self.active_facet = "all"
         self._explicit_facet = None
         self.selected_variant_ids = None
+        self._variant_override_all = False
+        self._total_variant_count = 0
+        self._active_variant_ids = ()
         self._last_applied_query = ""
         self._last_variant_signature = ("", "", None)
         self._displayed_variants = ()
@@ -473,6 +483,62 @@ class ExplorerTabWidgets:
             except (tk.TclError, AttributeError):
                 pass
 
+    def _estimate_chip_width(self, widget: Any) -> int:
+        """Compute deterministic chip width (safe before Tk idle geometry updates)."""
+        req_w = 0
+        try:
+            req_w = int(widget.winfo_reqwidth())
+        except (tk.TclError, AttributeError, ValueError):
+            req_w = 0
+        text = ""
+        try:
+            text = str(widget.cget("text") or "")
+        except (tk.TclError, AttributeError):
+            text = ""
+        measured = 0
+        if text:
+            try:
+                from tkinter import font as tkfont
+
+                base_font = tkfont.nametofont("TkDefaultFont")
+                measured = int(round(base_font.measure(text) * 1.12)) + 28
+            except Exception:
+                measured = len(text) * 8 + 28
+        return max(44, req_w, measured)
+
+    def _cancel_pending_chip_reflow(self) -> None:
+        if self._chip_reflow_after_id is not None:
+            try:
+                self.container.after_cancel(self._chip_reflow_after_id)
+            except (tk.TclError, AttributeError, ValueError):
+                pass
+            self._chip_reflow_after_id = None
+
+    def _schedule_chip_reflow(self) -> None:
+        self._cancel_pending_chip_reflow()
+        after_idle_fn = getattr(self.container, "after_idle", None)
+        if callable(after_idle_fn):
+            try:
+                self._chip_reflow_after_id = after_idle_fn(self._run_scheduled_chip_reflow)
+            except (tk.TclError, AttributeError):
+                self._chip_reflow_after_id = None
+
+    def _run_scheduled_chip_reflow(self) -> None:
+        self._chip_reflow_after_id = None
+        try:
+            exists_fn = getattr(self.container, "winfo_exists", None)
+            if callable(exists_fn) and not exists_fn():
+                return
+            w = int(self.container.winfo_width())
+        except (tk.TclError, AttributeError, ValueError):
+            w = 0
+        reflow_w = (
+            w
+            if w >= 200
+            else (self._last_chip_reflow_width if self._last_chip_reflow_width > 0 else 560)
+        )
+        self._reflow_all_chips(reflow_w)
+
     def _reflow_chip_pool(
         self,
         buttons: Sequence[Any],
@@ -481,13 +547,7 @@ class ExplorerTabWidgets:
     ) -> None:
         if not buttons or not row_frames:
             return
-        widths: list[int] = []
-        for btn in buttons:
-            try:
-                w = int(btn.winfo_reqwidth())
-            except (tk.TclError, AttributeError, ValueError):
-                w = 72
-            widths.append(max(44, w))
+        widths = [self._estimate_chip_width(btn) for btn in buttons]
         placements = compute_chip_grid_layout(
             widths,
             max_width,
@@ -547,11 +607,15 @@ class ExplorerTabWidgets:
         total_count: int,
         active_ids: Sequence[int],
     ) -> None:
+        self._total_variant_count = max(0, int(total_count))
+        self._active_variant_ids = tuple(active_ids)
         if self.variant_chip_container is None:
             self._displayed_variants = tuple(variants[:MAX_VARIANT_CHIPS])
             return
         if len(variants) < 2:
             self._displayed_variants = ()
+            self._total_variant_count = 0
+            self._active_variant_ids = ()
             for idx in range(MAX_VARIANT_CHIPS):
                 self._variant_slot_unit_ids[idx] = None
                 self._variant_slot_tooltips[idx] = ""
@@ -589,8 +653,10 @@ class ExplorerTabWidgets:
             visible_variants = tuple(variants)
 
         self._displayed_variants = visible_variants
-        all_selected = self.selected_variant_ids is None and (
-            not active_set or len(active_set) >= len(variants)
+        full_count = max(len(variants), int(total_count))
+        all_selected = self._variant_override_all or (
+            self.selected_variant_ids is None
+            and (not active_set or len(active_set) >= full_count)
         )
 
         if self.variant_all_button is not None:
@@ -648,6 +714,7 @@ class ExplorerTabWidgets:
 
         reflow_w = self._last_chip_reflow_width if self._last_chip_reflow_width > 0 else 560
         self._reflow_all_chips(reflow_w)
+        self._schedule_chip_reflow()
 
     def _variant_slot_tooltip(self, slot_idx: int) -> str:
         if 0 <= slot_idx < len(self._variant_slot_tooltips) and self._variant_slot_tooltips[slot_idx]:
@@ -659,27 +726,49 @@ class ExplorerTabWidgets:
         if self._is_busy() or facet_key not in FACET_SPECS:
             return None
         self._explicit_facet = facet_key
+        if facet_key == "event":
+            cur_intent = (
+                self.filter_result.intent_resolution
+                if self.filter_result is not None
+                else None
+            )
+            if cur_intent is not None and cur_intent.collision_kind == "char_vs_event":
+                self.selected_variant_ids = None
+                self._variant_override_all = False
         return self.apply_filter(origin="facet_chip")
 
     def toggle_variant(self, unit_id: int) -> ExplorerFilterResult | None:
         """Toggle a single costume variant chip in the active variant set."""
         if self._is_busy() or not self._displayed_variants:
             return None
-        all_ids = {v.unit_id for v in self._displayed_variants}
-        if unit_id not in all_ids:
+        displayed_ids = {v.unit_id for v in self._displayed_variants}
+        if unit_id not in displayed_ids:
             return None
-        if self.selected_variant_ids is None:
+        total_count = max(self._total_variant_count, len(displayed_ids))
+        active_set = set(self._active_variant_ids)
+        currently_all = self._variant_override_all or (
+            self.selected_variant_ids is None
+            and (not active_set or len(active_set) >= total_count)
+        )
+        if currently_all:
             self.selected_variant_ids = frozenset({unit_id})
+            self._variant_override_all = False
         else:
-            next_set = set(self.selected_variant_ids)
+            next_set = (
+                set(self.selected_variant_ids)
+                if self.selected_variant_ids is not None
+                else set(active_set)
+            )
             if unit_id in next_set:
                 next_set.discard(unit_id)
             else:
                 next_set.add(unit_id)
-            if not next_set or next_set >= all_ids:
+            if not next_set or len(next_set) >= total_count:
                 self.selected_variant_ids = None
+                self._variant_override_all = True
             else:
                 self.selected_variant_ids = frozenset(next_set)
+                self._variant_override_all = False
         return self.apply_filter(origin="variant_chip")
 
     def _on_variant_slot_click(self, slot_idx: int) -> None:
@@ -689,10 +778,11 @@ class ExplorerTabWidgets:
                 self.toggle_variant(uid)
 
     def select_all_variants(self) -> ExplorerFilterResult | None:
-        """Reset Variant chip selection back to all costume variants."""
+        """Reset Variant chip selection back to all costume variants (overriding typed variant)."""
         if self._is_busy():
             return None
         self.selected_variant_ids = None
+        self._variant_override_all = True
         return self.apply_filter(origin="variant_chip")
 
     def _is_navigable_in_scope(self, folder_id: str) -> bool:
@@ -1479,10 +1569,15 @@ class ExplorerTabWidgets:
 
         active_query = str(self.search_var.get() or "").strip()
 
-        # Tempering Lock 3: clear explicit facet override ONLY when query text actually changes.
+        # Preserve a locked non-"all" What chip when typing a character/literal query;
+        # clear _explicit_facet only when the new query specifies a What facet or overrides "all".
         query_changed = active_query != self._last_applied_query
         if origin == "query" and query_changed:
-            self._explicit_facet = None
+            if self._explicit_facet == "all":
+                self._explicit_facet = None
+            elif self._explicit_facet is not None:
+                if detect_query_facet(active_query) != "all":
+                    self._explicit_facet = None
         self._last_applied_query = active_query
 
         if self.model is None:
@@ -1509,10 +1604,33 @@ class ExplorerTabWidgets:
             except Exception:
                 alias_catalog = None
 
-        # Check variant reset signature before applying selected_variant_ids on query changes.
+        # Check variant reset signature before applying selected_variant_ids on query changes
+        # so same-character edits (e.g. "kyouka" -> "kyouka ub") stay synchronized.
         effective_selected_variants = self.selected_variant_ids
+        effective_override_all = self._variant_override_all
         if origin == "query" and query_changed:
-            effective_selected_variants = None
+            if (
+                intent_resolver is not None
+                and self._last_variant_signature != ("", "", None)
+                and (effective_selected_variants is not None or effective_override_all)
+            ):
+                try:
+                    probe = intent_resolver.resolve_intent(
+                        active_query,
+                        facet_filter=self._explicit_facet,
+                    )
+                    if (
+                        probe.variant_reset_signature != self._last_variant_signature
+                        or len(probe.all_variants) < 2
+                    ):
+                        effective_selected_variants = None
+                        effective_override_all = False
+                except Exception:
+                    effective_selected_variants = None
+                    effective_override_all = False
+            else:
+                effective_selected_variants = None
+                effective_override_all = False
 
         result = self.model.filter_tree(
             active_query,
@@ -1520,6 +1638,7 @@ class ExplorerTabWidgets:
             intent_resolver=intent_resolver,
             facet_filter=self._explicit_facet,
             selected_variant_ids=effective_selected_variants,
+            variant_override_all=effective_override_all,
         )
 
         # Sync What & Variant chips from IntentResolution without mutating search_var.
@@ -1528,19 +1647,31 @@ class ExplorerTabWidgets:
         self._update_what_chip_styles()
 
         if intent is not None and len(intent.all_variants) >= 2:
-            new_sig = intent.variant_reset_signature
-            if origin == "query" and new_sig != self._last_variant_signature:
+            if effective_selected_variants is not None:
+                active_set = frozenset(intent.active_variant_ids)
+                if (
+                    active_set
+                    and active_set <= effective_selected_variants
+                    and len(active_set) < intent.total_variant_count
+                ):
+                    self.selected_variant_ids = active_set
+                    self._variant_override_all = False
+                else:
+                    self.selected_variant_ids = None
+                    self._variant_override_all = False
+            else:
                 self.selected_variant_ids = None
-            self._last_variant_signature = new_sig
+                self._variant_override_all = bool(effective_override_all)
+            self._last_variant_signature = intent.variant_reset_signature
             self._render_variant_chips(
                 intent.all_variants,
                 total_count=intent.total_variant_count,
                 active_ids=intent.active_variant_ids,
             )
         else:
-            if origin == "query":
-                self.selected_variant_ids = None
-                self._last_variant_signature = ("", "", None)
+            self.selected_variant_ids = None
+            self._variant_override_all = False
+            self._last_variant_signature = ("", "", None)
             self._render_variant_chips((), total_count=0, active_ids=())
 
         self.filter_result = result
@@ -1600,6 +1731,7 @@ class ExplorerTabWidgets:
         self._cancel_pending_search()
         self._explicit_facet = None
         self.selected_variant_ids = None
+        self._variant_override_all = False
         self._last_variant_signature = ("", "", None)
         self.apply_filter("", origin="query")
 
@@ -2171,6 +2303,7 @@ class ExplorerTabWidgets:
         """Cancel pending timers, detach traces, and release Tk PhotoImage references."""
         self._cancel_pending_search()
         self._cancel_pending_sash()
+        self._cancel_pending_chip_reflow()
         if self._search_trace_id is not None and self.search_var is not None:
             trace_remove = getattr(self.search_var, "trace_remove", None)
             if callable(trace_remove):
@@ -2238,15 +2371,38 @@ def build_explorer_tab(
             ],
         )
         style.configure("ExplorerPager.TButton", padding=(3, 2))
+        accent_bg = (
+            str(style.lookup("Primary.TButton", "background") or "").strip()
+            or DEFAULT_EXPLORER_ACCENT_COLOR
+        )
+        accent_fg = (
+            str(style.lookup("Primary.TButton", "foreground") or "").strip()
+            or "#FFFFFF"
+        )
+        try:
+            from tkinter import font as tkfont
+
+            base_f = tkfont.nametofont("TkDefaultFont")
+            actual = base_f.actual()
+            chip_bold_font: Any = (
+                actual.get("family", "TkDefaultFont"),
+                actual.get("size", 9),
+                "bold",
+            )
+        except Exception:
+            chip_bold_font = ("TkDefaultFont", 9, "bold")
         style.configure("ExplorerChip.TButton", padding=(5, 1))
         style.configure(
             "ExplorerChipActive.TButton",
             padding=(5, 1),
-            background=border_color,
+            background=accent_bg,
+            foreground=accent_fg,
+            font=chip_bold_font,
         )
         style.map(
             "ExplorerChipActive.TButton",
-            background=[("active", border_color), ("!disabled", border_color)],
+            background=[("active", accent_bg), ("!disabled", accent_bg)],
+            foreground=[("active", accent_fg), ("!disabled", accent_fg)],
         )
         style.configure("ExplorerLink.Toolbutton", background=crumb_bg, padding=(4, 1))
     except tk.TclError:

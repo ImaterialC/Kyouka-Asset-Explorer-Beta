@@ -1218,8 +1218,6 @@ class KyoukaAssetExplorerApp:
         """Clear cached AliasCatalog & IntentResolver instances, reload user_aliases.json, and refresh Glossary, Explorer, and Metadata."""
         MetadataCatalog.clear_japanese_text_cache()
         self._invalidate_explorer_alias_cache()
-        if hasattr(self, "_refresh_glossary_aliases_panel"):
-            self._refresh_glossary_aliases_panel()
         catalog = AliasCatalog()
         warnings = catalog.warnings
         if warnings:

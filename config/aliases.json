@@ -172,7 +172,7 @@
       "terms": ["hatsune", "event_story_detail", "seven_story_data", "event_navi_comment"],
       "tables": ["event_story_detail", "seven_story_data", "event_navi_comment", "seven_navi_comment"],
       "categories": ["Story metadata", "Caravan / event navigation comments"],
-      "cdn_prefixes": ["a/event_", "a/storydata_5", "m/event_", "hatsune"],
+      "cdn_prefixes": ["a/event_", "a/storydata_5", "a/storydata_still_5", "m/event_", "hatsune"],
       "glossary_codes": ["hatsune"]
     },
     "side_story": {

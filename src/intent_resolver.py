@@ -71,6 +71,7 @@ MAX_INTENT_VARIANTS = 24
 MAX_DB_STORY_IDS = 500
 MAX_DB_STILL_IDS = 500
 MAX_DB_EVENT_ROWS = 500
+MAX_DB_SCAN_ROWS = 50_000
 
 PLAYABLE_UNIT_ID_MIN = 100100
 PLAYABLE_UNIT_ID_MAX = 199999
@@ -205,16 +206,16 @@ FACET_SPECS: dict[FacetKey, FacetSpec] = {
         triggers=(
             "spine2d",
             "spine",
-            "chibi",
             "skel",
             "cysp",
             "rigs",
             "rig",
+            "sd",
         ),
         cdn_groups=("spine",),
         cdn_prefixes=("a/spine_full_", "a/spine_sdnormal_", "a/spine_sdshadow_", "a/spine_"),
         character_scoped=True,
-        description="Character Spine2D battle and chibi rigs (a/spine_full_*, a/spine_sdnormal_*, a/spine_sdshadow_*).",
+        description="Character Spine2D battle and SD rigs (a/spine_full_*, a/spine_sdnormal_*, a/spine_sdshadow_*).",
     ),
     "voice": FacetSpec(
         key="voice",
@@ -323,6 +324,7 @@ class DerivedCdnPatterns:
     event_story_ids: frozenset[str] = frozenset()
     event_still_ids: frozenset[str] = frozenset()
     event_shiori_ids: frozenset[str] = frozenset()
+    event_movie_ids: frozenset[str] = frozenset()
     event_cdn_slugs: frozenset[str] = frozenset()
     collision_codename_prefixes: tuple[str, ...] = ()
     evidence_notes: tuple[str, ...] = ()
@@ -345,6 +347,7 @@ class DerivedCdnPatterns:
             or self.event_story_ids
             or self.event_still_ids
             or self.event_shiori_ids
+            or self.event_movie_ids
             or self.event_cdn_slugs
         )
 
@@ -407,6 +410,82 @@ def _is_raw_path_or_filename(text: str) -> bool:
     if _FILE_EXT_RE.search(cleaned):
         return True
     return False
+
+
+def _extract_edge_ascii_facet(
+    trimmed: str,
+) -> tuple[str, FacetKey, bool, str]:
+    """Extract a leading or trailing whitespace-delimited ASCII facet trigger."""
+    raw_tokens = [tok for tok in _WHITESPACE_RE.split(trimmed) if tok]
+    if len(raw_tokens) < 2:
+        return trimmed, "all", False, ""
+    lower_tokens = [tok.casefold() for tok in raw_tokens]
+    for trig_tokens, fkey, trig_str in _FACET_TRIGGER_TABLE:
+        tlen = len(trig_tokens)
+        if tlen >= len(lower_tokens):
+            continue
+        if tuple(lower_tokens[:tlen]) == trig_tokens:
+            rem = " ".join(raw_tokens[tlen:]).strip()
+            return rem, fkey, (trig_str in _UB_STRICT_TRIGGERS), trig_str
+        if tuple(lower_tokens[len(lower_tokens) - tlen :]) == trig_tokens:
+            rem = " ".join(raw_tokens[: len(lower_tokens) - tlen]).strip()
+            return rem, fkey, (trig_str in _UB_STRICT_TRIGGERS), trig_str
+    return trimmed, "all", False, ""
+
+
+def _extract_facet_and_rarity_tokens(
+    trimmed: str,
+) -> tuple[str, FacetKey, bool, int | None, str]:
+    """Whitespace-only order-insensitive extraction of What facet and 6* rarity."""
+    raw_tokens = [tok for tok in _WHITESPACE_RE.split(trimmed) if tok]
+    if not raw_tokens:
+        return "", "all", False, None, ""
+
+    lower_tokens = [tok.casefold() for tok in raw_tokens]
+    detected_facet: FacetKey = "all"
+    ub_strict_movie = False
+    matched_trigger = ""
+
+    for trig_tokens, fkey, trig_str in _FACET_TRIGGER_TABLE:
+        tlen = len(trig_tokens)
+        if tlen > len(lower_tokens):
+            continue
+        found_idx = -1
+        for start in range(0, len(lower_tokens) - tlen + 1):
+            if tuple(lower_tokens[start : start + tlen]) == trig_tokens:
+                found_idx = start
+                break
+        if found_idx >= 0:
+            detected_facet = fkey
+            matched_trigger = trig_str
+            ub_strict_movie = trig_str in _UB_STRICT_TRIGGERS
+            del raw_tokens[found_idx : found_idx + tlen]
+            del lower_tokens[found_idx : found_idx + tlen]
+            break
+
+    rarity_hint: int | None = None
+    kept_tokens: list[str] = []
+    for tok, low in zip(raw_tokens, lower_tokens):
+        if low in _RARITY_SIX_TOKENS:
+            rarity_hint = 6
+        else:
+            kept_tokens.append(tok)
+
+    return " ".join(kept_tokens).strip(), detected_facet, ub_strict_movie, rarity_hint, matched_trigger
+
+
+def detect_query_facet(query: str) -> FacetKey:
+    """Return the What-facet detected purely from ``query`` text (zero DB I/O)."""
+    trimmed = unicodedata.normalize("NFKC", str(query or "")).strip()
+    if not trimmed or len(trimmed) > MAX_QUERY_LENGTH or _is_raw_path_or_filename(trimmed):
+        return "all"
+    if trimmed.isascii() and trimmed.isdigit():
+        return "all"
+    if _contains_japanese(trimmed):
+        _rem, detected, _ub_strict, _trig = _extract_edge_ascii_facet(trimmed)
+        return detected
+    _who, detected, _ub_strict, _rarity, _trig = _extract_facet_and_rarity_tokens(trimmed)
+    return detected
 
 
 def _is_playable_unit_id(uid: int) -> bool:
@@ -619,8 +698,8 @@ class _LazyMasterDbCache:
                     f'SELECT "story_id", {req_expr}, {grp_expr} '
                     f'FROM "story_detail" '
                     f'WHERE "story_id" >= ? AND "story_id" <= ? '
-                    f'ORDER BY "story_id" ASC',
-                    (BOND_STORY_ID_MIN, BOND_STORY_ID_MAX),
+                    f'ORDER BY "story_id" ASC LIMIT ?',
+                    (BOND_STORY_ID_MIN, BOND_STORY_ID_MAX, MAX_DB_SCAN_ROWS),
                 )
                 for sid_raw, req_raw, grp_raw in rows:
                     if isinstance(sid_raw, bool) or not isinstance(sid_raw, int):
@@ -651,7 +730,8 @@ class _LazyMasterDbCache:
                 rows = query(
                     f'SELECT {", ".join(select_cols)} FROM "still" '
                     f'WHERE "still_id" IS NOT NULL AND "still_id" > 0 '
-                    f'ORDER BY "still_id" ASC'
+                    f'ORDER BY "still_id" ASC LIMIT ?',
+                    (MAX_DB_SCAN_ROWS,),
                 )
                 for row in rows:
                     still_id = row[0]
@@ -741,7 +821,8 @@ class _LazyMasterDbCache:
                     f'SELECT "story_group_id", "story_id", {title_expr}, {sub_expr} '
                     f'FROM "event_story_detail" '
                     f'WHERE "story_group_id" IS NOT NULL AND "story_group_id" > 0 '
-                    f'ORDER BY "story_group_id" ASC, "story_id" ASC'
+                    f'ORDER BY "story_group_id" ASC, "story_id" ASC LIMIT ?',
+                    (MAX_DB_SCAN_ROWS,),
                 )
                 for gid, sid, title_val, sub_val in rows:
                     if isinstance(gid, bool) or not isinstance(gid, int) or gid <= 0:
@@ -772,7 +853,8 @@ class _LazyMasterDbCache:
                     f'SELECT "event_id", "story_id", {title_expr}, {sub_expr} '
                     f'FROM "seven_story_data" '
                     f'WHERE "event_id" IS NOT NULL AND "event_id" > 0 '
-                    f'ORDER BY "event_id" ASC, "story_id" ASC'
+                    f'ORDER BY "event_id" ASC, "story_id" ASC LIMIT ?',
+                    (MAX_DB_SCAN_ROWS,),
                 )
                 for eid, sid, title_val, sub_val in rows:
                     if isinstance(eid, bool) or not isinstance(eid, int) or eid <= 0:
@@ -799,23 +881,52 @@ class _LazyMasterDbCache:
         for shiori_eid in sorted(shiori_events.keys()):
             orig_id = shiori_events[shiori_eid].get("original_event_id", 0)
             eid_tuple = tuple(dict.fromkeys(x for x in (shiori_eid, orig_id) if x > 0))
-            # Check if event_story_detail group 5000 + (orig_id % 1000) or direct seven_story_data exists
+            ev_group_id = (5000 + (orig_id % 1000)) if orig_id > 0 else 0
+            ev_group = grouped_event_stories.get(ev_group_id) if ev_group_id > 0 else None
             seven = grouped_seven_stories.get(shiori_eid) or grouped_seven_stories.get(orig_id)
-            s_ids = tuple(seven["story_ids"]) if seven else ()
-            st_ids = tuple(seven["still_ids"]) if seven else ()
+
+            grp_ids: list[int] = []
+            s_ids_list: list[int] = []
+            st_ids_list: list[int] = []
+            titles_list: list[str] = []
+
+            if ev_group is not None:
+                grp_ids.append(ev_group_id)
+                for sid in ev_group["story_ids"]:
+                    if sid not in s_ids_list:
+                        s_ids_list.append(sid)
+                for st_id in ev_group["still_ids"]:
+                    if st_id not in st_ids_list:
+                        st_ids_list.append(st_id)
+                for t_lbl in ev_group["titles"]:
+                    if t_lbl not in titles_list:
+                        titles_list.append(t_lbl)
+
+            if seven is not None:
+                for sid in seven["story_ids"]:
+                    if sid not in s_ids_list:
+                        s_ids_list.append(sid)
+                for st_id in seven["still_ids"]:
+                    if st_id not in st_ids_list:
+                        st_ids_list.append(st_id)
+                for t_lbl in seven["titles"]:
+                    if t_lbl not in titles_list:
+                        titles_list.append(t_lbl)
+
             title_lbl = (
-                seven["titles"][0]
-                if seven and seven["titles"]
+                titles_list[0]
+                if titles_list
                 else f"Side Story Event #{shiori_eid}"
             )
             entries.append(
                 EventRegistryEntry(
                     key=f"shiori:{shiori_eid}",
                     title=title_lbl,
-                    aliases=tuple(seven["titles"]) if seven else (),
+                    aliases=tuple(titles_list),
                     event_ids=eid_tuple,
-                    story_ids=s_ids,
-                    still_ids=st_ids,
+                    story_group_ids=tuple(grp_ids),
+                    story_ids=tuple(s_ids_list),
+                    still_ids=tuple(st_ids_list),
                     shiori_event_ids=(shiori_eid,),
                     source=self.source_label,
                     evidence="Candidate",
@@ -883,6 +994,10 @@ class _LazyMasterDbCache:
         if len(entries) > MAX_DB_EVENT_ROWS:
             self.events_truncated = True
             entries = entries[:MAX_DB_EVENT_ROWS]
+        if self.events_truncated:
+            self.table_notices.append(
+                f"Event Registry truncated to {MAX_DB_EVENT_ROWS} entries; additional Master DB events may be omitted."
+            )
         self.db_events = entries
 
 
@@ -1075,14 +1190,35 @@ class IntentResolver:
                 _add(self._db_event_romaji_map.get(rom, ()))
 
         # Literal NFKC casefolded substring fallback across curated & DB titles (Kanji-safe).
-        if not hits and len(cleaned) >= 2:
-            needle = cleaned.casefold()
-            for ent in (*self._curated_events, *self._db_cache.db_events):
-                haystacks = (ent.title, *ent.aliases)
-                if any(needle in h.casefold() for h in haystacks if h):
-                    _add((ent,))
-                    if len(hits) >= 12:
-                        break
+        # Require len >= 3 for ASCII (and whole-word boundary at len == 3) so short character
+        # aliases like "an" or "rin" do not false-match English event titles.
+        if not hits:
+            if cleaned.isascii():
+                if len(cleaned) >= 3:
+                    needle = cleaned.casefold()
+                    word_re = (
+                        re.compile(rf"(?<![a-z0-9]){re.escape(needle)}(?![a-z0-9])")
+                        if len(cleaned) == 3
+                        else None
+                    )
+                    for ent in (*self._curated_events, *self._db_cache.db_events):
+                        haystacks = (ent.title, *ent.aliases)
+                        if word_re is not None:
+                            matched = any(word_re.search(h.casefold()) for h in haystacks if h)
+                        else:
+                            matched = any(needle in h.casefold() for h in haystacks if h)
+                        if matched:
+                            _add((ent,))
+                            if len(hits) >= 12:
+                                break
+            elif len(cleaned) >= 2:
+                needle = cleaned.casefold()
+                for ent in (*self._curated_events, *self._db_cache.db_events):
+                    haystacks = (ent.title, *ent.aliases)
+                    if any(needle in h.casefold() for h in haystacks if h):
+                        _add((ent,))
+                        if len(hits) >= 12:
+                            break
         return tuple(hits[:12])
 
     def _extract_facet_and_rarity(
@@ -1092,45 +1228,7 @@ class IntentResolver:
 
         Returns ``(remaining_who_query, detected_facet, ub_strict_movie, rarity_hint, matched_trigger)``.
         """
-        raw_tokens = [tok for tok in _WHITESPACE_RE.split(trimmed) if tok]
-        if not raw_tokens:
-            return "", "all", False, None, ""
-
-        lower_tokens = [tok.casefold() for tok in raw_tokens]
-        detected_facet: FacetKey = "all"
-        ub_strict_movie = False
-        matched_trigger = ""
-
-        # Extract longest matching What facet trigger from anywhere in the token list.
-        # Only consume a trigger when either it is the sole phrase OR leaves/joins
-        # other tokens; never split inside '_' tokens because splitting is whitespace-only.
-        for trig_tokens, fkey, trig_str in _FACET_TRIGGER_TABLE:
-            tlen = len(trig_tokens)
-            if tlen > len(lower_tokens):
-                continue
-            found_idx = -1
-            for start in range(0, len(lower_tokens) - tlen + 1):
-                if tuple(lower_tokens[start : start + tlen]) == trig_tokens:
-                    found_idx = start
-                    break
-            if found_idx >= 0:
-                detected_facet = fkey
-                matched_trigger = trig_str
-                ub_strict_movie = trig_str in _UB_STRICT_TRIGGERS
-                del raw_tokens[found_idx : found_idx + tlen]
-                del lower_tokens[found_idx : found_idx + tlen]
-                break
-
-        # Extract rarity_hint == 6 BEFORE calling AliasCatalog so "6* hw.kyouka spine" works.
-        rarity_hint: int | None = None
-        kept_tokens: list[str] = []
-        for tok, low in zip(raw_tokens, lower_tokens):
-            if low in _RARITY_SIX_TOKENS:
-                rarity_hint = 6
-            else:
-                kept_tokens.append(tok)
-
-        return " ".join(kept_tokens).strip(), detected_facet, ub_strict_movie, rarity_hint, matched_trigger
+        return _extract_facet_and_rarity_tokens(trimmed)
 
     def _is_char_vs_event_collision(self, who_query: str) -> bool:
         norm = _normalize_ascii_phrase(who_query)
@@ -1217,10 +1315,11 @@ class IntentResolver:
         bond_cg_id_strs = frozenset(str(st_id) for st_id in bond_cgs_list)
 
         evidence_notes: list[str] = []
-        if bond_story_id_strs:
-            evidence_notes.append(f"story_detail ({len(bond_story_id_strs)} Candidate)")
-        if bond_cg_id_strs:
-            evidence_notes.append(f"still ({len(bond_cg_id_strs)} Candidate)")
+        if rarity_hint != 6:
+            if bond_story_id_strs:
+                evidence_notes.append(f"story_detail ({len(bond_story_id_strs)} Candidate)")
+            if bond_cg_id_strs:
+                evidence_notes.append(f"still ({len(bond_cg_id_strs)} Candidate)")
 
         return (
             DerivedCdnPatterns(
@@ -1244,11 +1343,14 @@ class IntentResolver:
     def _build_event_patterns(
         self,
         events: Sequence[EventRegistryEntry],
+        *,
+        collision_codename_prefixes: tuple[str, ...] = (),
     ) -> DerivedCdnPatterns:
         story_groups: set[str] = set()
         story_ids: set[str] = set()
         still_ids: set[str] = set()
         shiori_ids: set[str] = set()
+        movie_ids: set[str] = set()
         slugs: set[str] = set()
         sources: list[str] = []
 
@@ -1263,6 +1365,9 @@ class IntentResolver:
                 still_ids.add(str(st_id))
             for sh_id in ent.shiori_event_ids:
                 shiori_ids.add(str(sh_id))
+            for eid in ent.event_ids:
+                if int(eid) > 0:
+                    movie_ids.add(str(eid))
             for slug in ent.cdn_slugs:
                 slugs.add(slug.casefold())
 
@@ -1276,7 +1381,9 @@ class IntentResolver:
             event_story_ids=frozenset(story_ids),
             event_still_ids=frozenset(still_ids),
             event_shiori_ids=frozenset(shiori_ids),
+            event_movie_ids=frozenset(movie_ids),
             event_cdn_slugs=frozenset(slugs),
+            collision_codename_prefixes=collision_codename_prefixes,
             evidence_notes=ev_notes,
         )
 
@@ -1286,6 +1393,7 @@ class IntentResolver:
         *,
         facet_filter: FacetKey | None = None,
         selected_variant_ids: frozenset[int] | None = None,
+        variant_override_all: bool = False,
     ) -> IntentResolution:
         """Resolve a user query + optional UI facet/variant overrides deterministically."""
         raw_query = str(query or "")
@@ -1331,19 +1439,34 @@ class IntentResolver:
                 warnings=tuple(self._warnings),
             )
 
-        # Pure numeric IDs or Japanese text go directly to literal (or Event Registry if event chip).
+        # Pure numeric IDs or Japanese text: extract leading/trailing ASCII facet triggers
+        # before short-circuiting to Event Registry / literal-x-What.
         if (trimmed.isascii() and trimmed.isdigit()) or _contains_japanese(trimmed):
-            eff = explicit_facet or "all"
-            if eff == "event":
-                matched_events = self._lookup_events(trimmed)
+            if _contains_japanese(trimmed):
+                jp_who, jp_detected_facet, jp_ub_strict, _jp_trig = _extract_edge_ascii_facet(
+                    trimmed
+                )
+            else:
+                jp_who, jp_detected_facet, jp_ub_strict = trimmed, "all", False
+            eff = explicit_facet if explicit_facet is not None else jp_detected_facet
+            if explicit_facet is not None:
+                jp_ub_strict = (
+                    explicit_facet == "ub_video"
+                    and jp_detected_facet == "ub_video"
+                    and jp_ub_strict
+                )
+            if eff in ("event", "cg_still", "voice"):
+                matched_events = self._lookup_events(jp_who)
                 if matched_events:
                     ev_patterns = self._build_event_patterns(matched_events)
                     return IntentResolution(
                         original_query=raw_query,
                         normalized_query=trimmed,
-                        who_query=trimmed,
-                        detected_facet="all",
-                        effective_facet="event",
+                        who_query=jp_who,
+                        canonical_who_key=f"event:{matched_events[0].key}",
+                        detected_facet=jp_detected_facet,
+                        effective_facet=eff,
+                        ub_strict_movie=jp_ub_strict,
                         matched_events=matched_events,
                         patterns=ev_patterns,
                         is_composite_and=True,
@@ -1359,9 +1482,10 @@ class IntentResolver:
             return IntentResolution(
                 original_query=raw_query,
                 normalized_query=trimmed,
-                who_query=trimmed,
-                detected_facet="all",
+                who_query=jp_who,
+                detected_facet=jp_detected_facet,
                 effective_facet=eff,
+                ub_strict_movie=jp_ub_strict,
                 is_literal_x_what=(eff != "all"),
                 warnings=tuple(self._warnings),
             )
@@ -1432,6 +1556,19 @@ class IntentResolver:
                 and selected_variant_ids is None
             ):
                 feat_res = self._catalog.resolve(who_norm, prefer_character=False)
+                if who_norm == "hatsune":
+                    codename_prefixes: tuple[str, ...] = ("a/event_hatsune", "a/hatsune")
+                elif who_norm == "shiori":
+                    codename_prefixes = ("a/event_shiori_teaser_", "a/shiori")
+                else:
+                    codename_prefixes = tuple(
+                        p for p in feat_res.cdn_prefixes if p.casefold() != "a/event_"
+                    )
+                matched_events = self._lookup_events(who_part)
+                ev_patterns = self._build_event_patterns(
+                    matched_events,
+                    collision_codename_prefixes=codename_prefixes,
+                )
                 note = (
                     f"Resolved '{who_part}' as Event / Side Story codename; "
                     "pick a character chip (e.g. Unit / Icon, UB / Char, CG / Still) for the character."
@@ -1443,9 +1580,18 @@ class IntentResolver:
                     detected_facet=detected_facet,
                     effective_facet="event",
                     alias_resolution=feat_res,
+                    matched_events=matched_events,
+                    patterns=ev_patterns,
+                    is_composite_and=True,
                     collision_kind="char_vs_event",
                     disambiguation_note=note,
-                    warnings=tuple(self._warnings),
+                    candidate_evidence_label=(
+                        f"Candidate ({', '.join(ev_patterns.evidence_notes)})"
+                        if ev_patterns.evidence_notes
+                        else ""
+                    ),
+                    db_available=self._db_cache.db_available,
+                    warnings=self.warnings,
                     summary_note=note,
                 )
 
@@ -1464,6 +1610,7 @@ class IntentResolver:
                 ub_strict_movie=ub_strict_movie,
                 rarity_hint=rarity_hint,
                 selected_variant_ids=selected_variant_ids,
+                variant_override_all=variant_override_all,
                 collision_kind="char_vs_event",
                 collision_bare_dual=(not char_wins),
             )
@@ -1521,6 +1668,7 @@ class IntentResolver:
                     ub_strict_movie=False,
                     rarity_hint=rarity_hint,
                     selected_variant_ids=selected_variant_ids,
+                    variant_override_all=variant_override_all,
                     precomputed_char_res=char_res,
                     character_plus_event_conflict=True,
                 )
@@ -1533,11 +1681,12 @@ class IntentResolver:
                 ub_strict_movie=ub_strict_movie,
                 rarity_hint=rarity_hint,
                 selected_variant_ids=selected_variant_ids,
+                variant_override_all=variant_override_all,
                 precomputed_char_res=char_res,
             )
 
-        # Check curated/DB Event Registry even without explicit "event" keyword
-        if effective_facet == "all" and rarity_hint is None:
+        # Check curated/DB Event Registry under all, cg_still, or voice when no character resolves
+        if effective_facet in ("all", "cg_still", "voice") and rarity_hint is None:
             matched_events = self._lookup_events(who_part)
             if matched_events:
                 ev_patterns = self._build_event_patterns(matched_events)
@@ -1547,9 +1696,10 @@ class IntentResolver:
                     who_query=who_part,
                     canonical_who_key=f"event:{matched_events[0].key}",
                     detected_facet=detected_facet,
-                    effective_facet="all",
+                    effective_facet=effective_facet,
                     matched_events=matched_events,
                     patterns=ev_patterns,
+                    is_composite_and=(effective_facet != "all"),
                     candidate_evidence_label=(
                         f"Candidate ({', '.join(ev_patterns.evidence_notes)})"
                         if ev_patterns.evidence_notes
@@ -1595,6 +1745,7 @@ class IntentResolver:
         ub_strict_movie: bool,
         rarity_hint: int | None,
         selected_variant_ids: frozenset[int] | None,
+        variant_override_all: bool = False,
         precomputed_char_res: AliasResolution | None = None,
         collision_kind: CollisionKind = "none",
         collision_bare_dual: bool = False,
@@ -1607,28 +1758,52 @@ class IntentResolver:
         )
         effective_rarity = rarity_hint if rarity_hint is not None else char_res.rarity_hint
 
-        # Determine base character lookup query so typed variants (e.g. "s.kyouka")
-        # still enumerate all costume variants for the Variant chip bar.
+        # Determine base character lookup query so typed variants (e.g. "s.kyouka",
+        # "hw.kyouka", "6* hw.kyouka spine") always enumerate all costume variants
+        # with matching canonical_who_key on both English and real JP Master DBs.
         base_lookup = who_part
-        if char_res.variant_terms and char_res.candidates:
-            first_cand = char_res.candidates[0]
-            base_jp, _ = _strip_variant_suffix(first_cand.unit_name_jp or first_cand.unit_name)
-            base_en, _ = _strip_variant_suffix(first_cand.unit_name)
-            if first_cand.kana:
-                base_lookup = first_cand.kana
-            elif base_en and base_en.isascii():
-                base_lookup = base_en
-            elif base_jp:
-                base_lookup = base_jp
-        elif char_res.variant_terms:
-            # Strip matched variant token when DB has no units loaded
+        if char_res.variant_terms:
             splits = self._catalog._split_composite_query(who_part)
-            if splits:
-                base_lookup = splits[0][1]
+            chosen_base = ""
+            for _vphrase, base_part, _vspec in splits:
+                cand_recs, _cand_names, _cand_coll = self._catalog.enumerate_character_variants(
+                    base_part, playable_only=True
+                )
+                if cand_recs:
+                    chosen_base = base_part
+                    break
+            if not chosen_base and splits:
+                chosen_base = splits[0][1]
+            if chosen_base:
+                base_lookup = chosen_base
+            elif char_res.candidates:
+                first_cand = char_res.candidates[0]
+                base_jp, _ = _strip_variant_suffix(first_cand.unit_name_jp or first_cand.unit_name)
+                base_en, _ = _strip_variant_suffix(first_cand.unit_name)
+                if base_en and base_en.isascii():
+                    base_lookup = base_en
+                elif base_jp:
+                    base_lookup = base_jp
+                elif first_cand.kana:
+                    base_lookup = first_cand.kana
 
         all_recs, canonical_names, _collided = self._catalog.enumerate_character_variants(
             base_lookup, playable_only=True
         )
+        if not all_recs and char_res.candidates:
+            first_cand = char_res.candidates[0]
+            base_jp, _ = _strip_variant_suffix(first_cand.unit_name_jp or first_cand.unit_name)
+            for fb in (base_jp, first_cand.kana):
+                if fb and fb != base_lookup:
+                    fb_recs, fb_names, _fb_coll = self._catalog.enumerate_character_variants(
+                        fb, playable_only=True
+                    )
+                    if fb_recs:
+                        all_recs = fb_recs
+                        if fb_names:
+                            canonical_names = fb_names
+                        base_lookup = fb
+                        break
         total_variant_count = len(all_recs)
         variants_truncated = total_variant_count > MAX_INTENT_VARIANTS
         total_unit_count = total_variant_count
@@ -1674,12 +1849,13 @@ class IntentResolver:
             bounded_variants = tuple(all_variant_infos)
 
         # Determine active variant IDs for pattern generation (never capped at MAX_RESOLVED_UNIT_IDS).
-        valid_pool = set(all_playable_ids)
         if selected_variant_ids is not None:
             filtered_sel = tuple(
                 uid for uid in all_playable_ids if uid in selected_variant_ids
             )
             active_variant_ids = filtered_sel if filtered_sel else all_playable_ids
+        elif variant_override_all:
+            active_variant_ids = all_playable_ids
         elif typed_variant_ids:
             active_variant_ids = typed_variant_ids
         else:
@@ -1732,9 +1908,20 @@ class IntentResolver:
             collision_codename_prefixes=codename_prefixes,
         )
 
-        # Honest DB-unavailable notice for DB-dependent facets
+        # Honest DB-unavailable or non-playable unit notice
         db_notice = ""
-        if not self._db_cache.db_available and effective_facet in ("bond_story", "cg_still"):
+        if not patterns.has_who_patterns and not character_plus_event_conflict:
+            if char_res.resolved_unit_ids:
+                db_notice = (
+                    f"No playable unit IDs (100100-199999) found for '{who_part}'; "
+                    "character asset patterns are unavailable for non-playable units."
+                )
+            else:
+                db_notice = (
+                    f"Master DB not loaded: playable unit IDs for '{who_part}' are unavailable; "
+                    "load a Master DB to resolve character assets."
+                )
+        elif not self._db_cache.db_available and effective_facet in ("bond_story", "cg_still"):
             db_notice = (
                 f"Master DB not loaded: {FACET_SPECS[effective_facet].label} links require "
                 "active Master DB (story_detail / still); showing literal matches only."
@@ -1797,9 +1984,11 @@ __all__ = [
     "IntentResolution",
     "IntentResolver",
     "MAX_DB_EVENT_ROWS",
+    "MAX_DB_SCAN_ROWS",
     "MAX_DB_STILL_IDS",
     "MAX_DB_STORY_IDS",
     "MAX_INTENT_VARIANTS",
     "PLAYABLE_UNIT_ID_MAX",
     "PLAYABLE_UNIT_ID_MIN",
+    "detect_query_facet",
 ]

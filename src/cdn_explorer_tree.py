@@ -271,14 +271,15 @@ _STEM_UNIT_ART_RE = re.compile(
     r"^a/(?:unit_icon_unit_|icon_unit_plate_|spine_full_|spine_sdnormal_|spine_sdshadow_)(\d{6})(?!\d)"
 )
 _STEM_UNIT_EXACT_RE = re.compile(
-    r"^a/(?:unit_|icon_unit_|spine_)[a-z0-9_]*?(\d{6})(?!\d)"
+    r"^a/(?:unit_|icon_unit_|spine_)(?:[a-z0-9_]*_)?(\d{6})(?!\d)"
 )
 _STEM_VO_CMN_4D_RE = re.compile(r"^v/vo_cmn_(\d{4})\.(?:acb|awb)$")
 _STEM_VO_CMN_BTL_6D_RE = re.compile(r"^v/vo_(?:cmn|btl)_(\d{6})(?!\d)")
-_STEM_VO_EXACT_RE = re.compile(r"^v/vo_[a-z0-9_]*?(\d{6})(?!\d)")
+_STEM_VO_EXACT_RE = re.compile(r"^v/vo_(?:[a-z0-9_]*_)?(\d{6})(?!\d)")
 _STEM_VO_ADV_7D_RE = re.compile(r"^v/(?:t/)?vo_adv_(\d{7})(?!\d)")
 _STEM_CUTIN_6D_RE = re.compile(r"^m/cutin_(\d{6})(?!\d)")
 _STEM_CHAR_MOVIE_6D_RE = re.compile(r"^m/character_(\d{6})(?!\d)")
+_STEM_EVENT_MOVIE_RE = re.compile(r"^m/event_(\d+)(?!\d)")
 _STEM_STORYDATA_7D_RE = re.compile(r"^a/storydata_(?:storydata_)?(\d{7})(?!\d)")
 _STEM_STORYDATA_1_7D_RE = re.compile(r"^a/storydata_(?:storydata_)?(1\d{6})(?!\d)")
 _STEM_VO_ADV_1_7D_RE = re.compile(r"^v/(?:t/)?vo_adv_(1\d{6})(?!\d)")
@@ -1068,15 +1069,11 @@ def _leaf_matches_what(
             return group_key in ("cutin", "character")
         return group_key in ("cutin", "character", "new_character")
     if facet == "bond_story":
-        is_story = root_key == "asset_bundles" and group_key == "storydata"
-        is_vo_adv = root_key == "sound" and raw_lower.startswith(("v/vo_adv_", "v/t/vo_adv_"))
-        if not (is_story or is_vo_adv):
-            return False
-        if who_empty:
-            if is_story:
-                return bool(_STEM_STORYDATA_1_7D_RE.match(raw_lower))
+        if root_key == "asset_bundles" and group_key == "storydata":
+            return bool(_STEM_STORYDATA_1_7D_RE.match(raw_lower))
+        if root_key == "sound" and raw_lower.startswith(("v/vo_adv_", "v/t/vo_adv_")):
             return bool(_STEM_VO_ADV_1_7D_RE.match(raw_lower))
-        return True
+        return False
     if facet == "cg_still":
         return root_key == "asset_bundles" and group_key == "still"
     if facet == "unit_icon":
@@ -1176,29 +1173,44 @@ def _leaf_matches_event_patterns(
     patterns: DerivedCdnPatterns,
 ) -> bool:
     """O(1) Event Registry pattern matcher (strictly scoped to matched entry IDs/slugs)."""
-    if root_key != "asset_bundles":
+    if root_key == "asset_bundles":
+        if group_key == "storydata" and (patterns.event_story_ids or patterns.event_story_group_ids):
+            m_sd = _STEM_STORYDATA_7D_RE.match(raw_lower)
+            if m_sd is not None:
+                sid = m_sd.group(1)
+                if sid in patterns.event_story_ids or sid[:4] in patterns.event_story_group_ids:
+                    return True
+            return False
+        if group_key == "still" and patterns.event_still_ids:
+            m_st = _STEM_STILL_9D_RE.match(raw_lower)
+            return m_st is not None and m_st.group(1) in patterns.event_still_ids
+        if group_key == "event":
+            if patterns.event_shiori_ids:
+                m_sh = _STEM_SHIORI_TEASER_5D_RE.match(raw_lower)
+                if m_sh is not None and m_sh.group(1) in patterns.event_shiori_ids:
+                    return True
+            if patterns.event_cdn_slugs:
+                for slug in patterns.event_cdn_slugs:
+                    if raw_lower.startswith(f"a/event_{slug}_") or raw_lower.startswith(
+                        f"a/event_{slug}."
+                    ):
+                        return True
         return False
-    if group_key == "storydata" and (patterns.event_story_ids or patterns.event_story_group_ids):
-        m_sd = _STEM_STORYDATA_7D_RE.match(raw_lower)
-        if m_sd is not None:
-            sid = m_sd.group(1)
-            if sid in patterns.event_story_ids or sid[:4] in patterns.event_story_group_ids:
-                return True
-        return False
-    if group_key == "still" and patterns.event_still_ids:
-        m_st = _STEM_STILL_9D_RE.match(raw_lower)
-        return m_st is not None and m_st.group(1) in patterns.event_still_ids
-    if group_key == "event":
-        if patterns.event_shiori_ids:
-            m_sh = _STEM_SHIORI_TEASER_5D_RE.match(raw_lower)
-            if m_sh is not None and m_sh.group(1) in patterns.event_shiori_ids:
-                return True
-        if patterns.event_cdn_slugs:
-            for slug in patterns.event_cdn_slugs:
-                if raw_lower.startswith(f"a/event_{slug}_") or raw_lower.startswith(
-                    f"a/event_{slug}."
+    if root_key == "movie":
+        if group_key == "event" and patterns.event_movie_ids:
+            m_ev = _STEM_EVENT_MOVIE_RE.match(raw_lower)
+            if m_ev is not None:
+                mid = m_ev.group(1)
+                if mid in patterns.event_movie_ids or (
+                    len(mid) > 2 and mid[:-2] in patterns.event_movie_ids
                 ):
                     return True
+        return False
+    if root_key == "sound":
+        if group_key == "voice" and patterns.event_story_ids:
+            m_adv = _STEM_VO_ADV_7D_RE.match(raw_lower)
+            return m_adv is not None and m_adv.group(1) in patterns.event_story_ids
+        return False
     return False
 
 
@@ -2427,6 +2439,7 @@ class CdnExplorerTree:
         intent_resolver: IntentResolver | None = None,
         facet_filter: FacetKey | None = None,
         selected_variant_ids: frozenset[int] | None = None,
+        variant_override_all: bool = False,
     ) -> ExplorerFilterResult:
         """Filter tree nodes globally across all roots with Who x What AND intersection."""
         for cache_key in [
@@ -2506,6 +2519,7 @@ class CdnExplorerTree:
                     cleaned,
                     facet_filter=explicit_facet,
                     selected_variant_ids=selected_variant_ids,
+                    variant_override_all=variant_override_all,
                 )
                 if resolution is None:
                     resolution = intent.alias_resolution
@@ -2547,25 +2561,50 @@ class CdnExplorerTree:
         matched_leaves: set[str] = set()
 
         # Mode dispatch (evaluated once outside the 50k leaf loop)
-        if intent is not None and intent.is_character_plus_event_conflict:
-            # Explicit Character + Event chip conflict -> 0 matches with clear G-06 notice.
+        if intent is not None and (
+            intent.is_character_plus_event_conflict or intent.blocked_reason
+        ):
+            # Explicit Character + Event chip conflict or blocked query -> 0 matches with G-06 notice.
             matched_leaves = set()
         elif (
             intent is not None
             and intent.collision_kind == "char_vs_event"
             and active_facet == "event"
-            and cdn_prefixes
+            and (patterns.collision_codename_prefixes or patterns.has_event_patterns)
         ):
-            # hatsune/shiori Rule 2 (Event wins): scoped strictly to the codename's prefixes.
-            for leaf_id, raw_lower, _name_lower, manifest_lower, _anc_labels, _rk, _gk in self._leaf_search_index:
-                if leaf_id in cdb_set:
-                    continue
-                if _matches_cdn_prefixes(raw_lower, manifest_lower, cdn_prefixes):
-                    matched_leaves.add(leaf_id)
-        elif intent is not None and patterns.has_event_patterns:
-            # Specific Event Registry entry resolved (strictly scoped to entry IDs/slugs).
+            # hatsune/shiori Rule 2 (Event wins): scoped strictly to the codename's prefixes
+            # plus any matching Event Registry entries (never blanket a/event_).
             for leaf_id, raw_lower, _name_lower, _manifest_lower, _anc_labels, rk, gk in self._leaf_search_index:
                 if leaf_id in cdb_set:
+                    continue
+                hit = False
+                if patterns.collision_codename_prefixes:
+                    hit = any(
+                        raw_lower.startswith(pfx)
+                        for pfx in patterns.collision_codename_prefixes
+                    )
+                if not hit and patterns.has_event_patterns:
+                    hit = _leaf_matches_event_patterns(
+                        root_key=rk, group_key=gk, raw_lower=raw_lower, patterns=patterns
+                    )
+                if hit:
+                    matched_leaves.add(leaf_id)
+        elif intent is not None and patterns.has_event_patterns:
+            # Specific Event Registry entry resolved (strictly scoped to entry IDs/slugs,
+            # intersected with active_facet when cg_still/voice is active).
+            require_what = active_facet not in ("all", "event")
+            for leaf_id, raw_lower, _name_lower, _manifest_lower, _anc_labels, rk, gk in self._leaf_search_index:
+                if leaf_id in cdb_set:
+                    continue
+                if require_what and not _leaf_matches_what(
+                    root_key=rk,
+                    group_key=gk,
+                    raw_lower=raw_lower,
+                    facet=active_facet,
+                    who_empty=False,
+                    ub_strict_movie=ub_strict_movie,
+                    rarity_hint=rarity_hint,
+                ):
                     continue
                 if _leaf_matches_event_patterns(
                     root_key=rk, group_key=gk, raw_lower=raw_lower, patterns=patterns
@@ -2636,8 +2675,10 @@ class CdnExplorerTree:
                     lit_hit = _matches_cdn_prefixes(raw_lower, manifest_lower, cdn_prefixes)
                 if lit_hit:
                     matched_leaves.add(leaf_id)
-        elif active_facet != "all":
-            # What-only / chip-only mode (who is empty).
+        elif active_facet != "all" and (
+            not cleaned or (intent is not None and not intent.who_query)
+        ):
+            # What-only / chip-only mode (strictly gated on empty who_query).
             for leaf_id, raw_lower, _name_lower, _manifest_lower, _anc_labels, rk, gk in self._leaf_search_index:
                 if leaf_id in cdb_set:
                     continue
@@ -2651,6 +2692,10 @@ class CdnExplorerTree:
                     rarity_hint=rarity_hint,
                 ):
                     matched_leaves.add(leaf_id)
+        elif active_facet != "all":
+            # Non-empty Who/Event query resolved without playable unit IDs or Event patterns:
+            # never flood What-only mode; return 0 matches with explicit db_notice in banner.
+            matched_leaves = set()
         else:
             # Literal-first + non-facet Layer 3 feature + conservative glossary fallback.
             duck_uid_re: re.Pattern[str] | None = None

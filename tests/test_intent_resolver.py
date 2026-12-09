@@ -390,6 +390,164 @@ class IntentResolverTests(unittest.TestCase):
             self.assertTrue(conflict.intent_resolution.is_character_plus_event_conflict)
             self.assertIn("Event chip", conflict.alias_banner_text)
 
+    def test_polish_jp_variant_enumeration_anti_flood_shiori_join_and_collision_fixes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "master.db"
+            _create_synthetic_master_db(db_path)
+            # Add extra English & JP event titles to exercise short-ASCII guard and JP facet triggers.
+            conn = sqlite3.connect(db_path)
+            try:
+                conn.execute(
+                    "INSERT INTO event_story_detail VALUES (5002001, 5002, 'Grand Spring Adventure', 'Prologue')"
+                )
+                conn.execute(
+                    "INSERT INTO event_story_detail VALUES (5003001, 5003, '\u30cf\u30c4\u30cd\u306e\u30d7\u30ec\u30bc\u30f3\u30c8', '\u7b2c1\u8a71')"
+                )
+                conn.execute(
+                    "INSERT INTO still VALUES (500300101, 5003001, 0, 101001, 0)"
+                )
+                conn.execute("INSERT INTO hatsune_schedule VALUES (10088, 10088, 0)")
+                conn.commit()
+            finally:
+                conn.close()
+
+            catalog = AliasCatalog.from_sqlite(db_path, user_path=Path(tmp) / "user_aliases.json")
+            resolver = IntentResolver(alias_catalog=catalog, sqlite_path=db_path, event_aliases_path=None)
+
+            # 1. Real JP DB variant enumeration: s.kyouka, hw.kyouka, 6* hw.kyouka spine, & direct Kana/JP
+            bare = resolver.resolve_intent("kyouka")
+            sk = resolver.resolve_intent("s.kyouka")
+            hw = resolver.resolve_intent("hw.kyouka")
+            hw6 = resolver.resolve_intent("6* hw.kyouka spine")
+            self.assertEqual(bare.total_variant_count, 4)
+            self.assertEqual(sk.total_variant_count, 4)
+            self.assertEqual(hw.total_variant_count, 4)
+            self.assertEqual(hw6.total_variant_count, 4)
+            self.assertEqual(sk.canonical_who_key, bare.canonical_who_key)
+            self.assertEqual(hw.canonical_who_key, bare.canonical_who_key)
+            self.assertEqual(hw6.canonical_who_key, bare.canonical_who_key)
+            self.assertEqual(sk.active_variant_ids, (122701,))
+            self.assertEqual(hw.active_variant_ids, (109701,))
+            self.assertEqual(hw6.active_variant_ids, (109701,))
+            # No story_detail / still evidence_notes when rarity_hint == 6
+            self.assertEqual(hw6.patterns.evidence_notes, ())
+            self.assertEqual(hw6.candidate_evidence_label, "")
+
+            # Direct Kana/JP base queries in enumerate_character_variants
+            recs_hira, names_hira, _ = catalog.enumerate_character_variants("\u304d\u3087\u3046\u304b")
+            recs_kata, names_kata, _ = catalog.enumerate_character_variants("\u30ad\u30e7\u30a6\u30ab")
+            self.assertEqual([r.unit_id for r in recs_hira], [103601, 109701, 120601, 122701])
+            self.assertEqual([r.unit_id for r in recs_kata], [103601, 109701, 120601, 122701])
+            self.assertEqual(names_hira, ["\u30ad\u30e7\u30a6\u30ab"])
+            self.assertEqual(names_kata, ["\u30ad\u30e7\u30a6\u30ab"])
+
+            # 2. Anti-flood: no-DB character, non-playable Yuuki (100000), hatsune_schedule-only event
+            targets = list(_rich_cdn_targets()) + [
+                cet.ExplorerTarget.create(root_key="asset_bundles", manifest_name="storydata2_assetmanifest", raw_path="a/storydata_5003001.unity3d", size=100, content_md5="1" * 32, pool_token="jp_ev_sd"),
+                cet.ExplorerTarget.create(root_key="asset_bundles", manifest_name="storydata2_assetmanifest", raw_path="a/storydata_still_500300101.unity3d", size=100, content_md5="2" * 32, pool_token="jp_ev_st"),
+                cet.ExplorerTarget.create(root_key="sound", manifest_name="soundmanifest", raw_path="v/vo_room_103601.acb", size=100, pool_token="gh_chibi"),
+            ]
+            tree = cet.CdnExplorerTree.from_targets(targets, truth_version=10071800)
+
+            no_db_resolver = IntentResolver(
+                alias_catalog=AliasCatalog(units=[]),
+                sqlite_path=None,
+                event_aliases_path=None,
+            )
+            nodb_res = tree.filter_tree("kyouka ub", intent_resolver=no_db_resolver)
+            self.assertEqual(nodb_res.matched_leaf_count, 0)
+            self.assertTrue(nodb_res.intent_resolution.db_notice)
+            self.assertIn("Master DB not loaded", nodb_res.alias_banner_text)
+
+            yuuki_res = tree.filter_tree("yuuki ub", intent_resolver=resolver)
+            self.assertEqual(yuuki_res.matched_leaf_count, 0)
+            self.assertIn("100100-199999", yuuki_res.intent_resolution.db_notice)
+
+            sched_only_res = tree.filter_tree("10088", intent_resolver=resolver, facet_filter="event")
+            self.assertEqual(sched_only_res.matched_leaf_count, 0)
+            self.assertEqual(sched_only_res.intent_resolution.patterns.event_movie_ids, frozenset({"10088"}))
+
+            # 3. shiori_event_list joined to grouped_event_stories (5000 + orig_id % 1000 == 5001) + m/event_<id> + vo_adv
+            shiori_ev = tree.filter_tree("20001", intent_resolver=resolver, facet_filter="event")
+            shiori_paths = {tree.get_node(l).target.raw_path for l in shiori_ev.visible_leaf_ids}
+            self.assertIn("a/event_shiori_teaser_20001.unity3d", shiori_paths)
+            self.assertIn("a/storydata_5001001.unity3d", shiori_paths)
+            self.assertIn("a/storydata_still_500100401.unity3d", shiori_paths)
+            self.assertIn("m/event_1000101.usm", shiori_paths)
+            self.assertIn("v/t/vo_adv_5001001.acb", shiori_paths)
+
+            # Event Registry lookup under cg_still & voice intersects with active facet
+            ev_cg = tree.filter_tree("Hatsune Present cg", intent_resolver=resolver)
+            self.assertEqual(
+                {tree.get_node(l).target.raw_path for l in ev_cg.visible_leaf_ids},
+                {"a/storydata_still_500100401.unity3d"},
+            )
+            ev_vo = tree.filter_tree("Hatsune Present voice", intent_resolver=resolver)
+            self.assertEqual(
+                {tree.get_node(l).target.raw_path for l in ev_vo.visible_leaf_ids},
+                {"v/t/vo_adv_5001001.acb"},
+            )
+
+            # 4. hatsune event Rule 2 excludes a/event_abd.unity3d (never blanket a/event_)
+            h_ev = tree.filter_tree("hatsune event", intent_resolver=resolver)
+            h_ev_paths = {tree.get_node(l).target.raw_path for l in h_ev.visible_leaf_ids}
+            self.assertIn("a/event_hatsuneeffect.unity3d", h_ev_paths)
+            self.assertNotIn("a/event_abd.unity3d", h_ev_paths)
+            self.assertIn("a/storydata_still_5", catalog.packaged_payload["features"]["event"]["cdn_prefixes"])
+
+            # 5. Short ASCII "an" / "rin" + Event chip hit Character+Event conflict (no English title false match)
+            for short_char in ("an", "rin"):
+                c_res = tree.filter_tree(short_char, intent_resolver=resolver, facet_filter="event")
+                self.assertEqual(c_res.matched_leaf_count, 0, msg=f"{short_char} false-matched event")
+                self.assertTrue(c_res.intent_resolution.is_character_plus_event_conflict)
+
+            # 6. Leading/trailing ASCII facet triggers on Japanese queries
+            jp_ev1 = tree.filter_tree("\u30cf\u30c4\u30cd\u306e\u30d7\u30ec\u30bc\u30f3\u30c8 event", intent_resolver=resolver)
+            jp_ev2 = tree.filter_tree("event \u30cf\u30c4\u30cd\u306e\u30d7\u30ec\u30bc\u30f3\u30c8", intent_resolver=resolver)
+            jp_cg = tree.filter_tree("\u30cf\u30c4\u30cd\u306e\u30d7\u30ec\u30bc\u30f3\u30c8 cg", intent_resolver=resolver)
+            self.assertEqual(
+                {tree.get_node(l).target.raw_path for l in jp_ev1.visible_leaf_ids},
+                {"a/storydata_5003001.unity3d", "a/storydata_still_500300101.unity3d"},
+            )
+            self.assertEqual(jp_ev1.visible_leaf_ids, jp_ev2.visible_leaf_ids)
+            self.assertEqual(
+                {tree.get_node(l).target.raw_path for l in jp_cg.visible_leaf_ids},
+                {"a/storydata_still_500300101.unity3d"},
+            )
+
+            # 7. "chibi" preserves guildhouse parity; "sd" triggers spine
+            chibi_intent = resolver.resolve_intent("chibi")
+            self.assertEqual(chibi_intent.effective_facet, "all")
+            self.assertIsNotNone(chibi_intent.alias_resolution)
+            self.assertIn("vo_room_", chibi_intent.alias_resolution.cdn_prefixes)
+            sd_intent = resolver.resolve_intent("kyouka sd")
+            self.assertEqual(sd_intent.effective_facet, "spine")
+
+    def test_events_truncated_appends_table_notice(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "many_events.db"
+            conn = sqlite3.connect(db_path)
+            try:
+                conn.execute(
+                    "CREATE TABLE hatsune_schedule (event_id INTEGER PRIMARY KEY, original_event_id INTEGER, series_event_id INTEGER)"
+                )
+                conn.executemany(
+                    "INSERT INTO hatsune_schedule VALUES (?, ?, 0)",
+                    [(10001 + i, 10001 + i) for i in range(520)],
+                )
+                conn.commit()
+            finally:
+                conn.close()
+            resolver = IntentResolver(
+                alias_catalog=AliasCatalog(units=[]),
+                sqlite_path=db_path,
+                event_aliases_path=None,
+            )
+            self.assertEqual(len(resolver.get_all_event_entries()), 500)
+            self.assertTrue(
+                any("truncated" in n.casefold() for n in resolver.db_table_notices)
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1210,9 +1210,61 @@ class AliasCatalog:
     ) -> tuple[list[UnitAliasRecord], list[str], bool]:
         """Enumerate all matching ``unit_data`` variants without truncating at ``MAX_RESOLVED_UNIT_IDS``.
 
+        Supports ASCII/Romaji, Kana, and Japanese base-name queries cleanly.
         Returns ``(records_sorted_by_unit_id, canonical_names, romaji_collided)``.
         """
-        names, records, _matched, collided = self._resolve_base_unit(base_query)
+        self._ensure_units_loaded()
+        cleaned = unicodedata.normalize("NFKC", str(base_query or "")).strip()
+        if not cleaned:
+            return [], [], False
+
+        names, records, _matched, collided = self._resolve_base_unit(cleaned)
+
+        if not records:
+            seen_ids: set[int] = set()
+            direct_records: list[UnitAliasRecord] = []
+            direct_names: list[str] = []
+
+            def _add_direct(rec: UnitAliasRecord) -> None:
+                if rec.unit_id not in seen_ids:
+                    seen_ids.add(rec.unit_id)
+                    direct_records.append(rec)
+
+            cf = cleaned.casefold()
+            for rec in self._base_name_to_units.get(cf, ()):
+                _add_direct(rec)
+
+            # Expand via canonical Japanese base name(s) found on direct matches so
+            # variants missing a kana value are still enumerated without cross-character folding.
+            distinct_jp_bases: list[str] = []
+            for rec in list(direct_records):
+                base_jp, _ = _strip_variant_suffix(rec.unit_name_jp or rec.unit_name)
+                if base_jp:
+                    if base_jp not in distinct_jp_bases:
+                        distinct_jp_bases.append(base_jp)
+                    if base_jp not in direct_names:
+                        direct_names.append(base_jp)
+                    jp_cf = unicodedata.normalize("NFKC", base_jp).casefold()
+                    for peer in self._base_name_to_units.get(jp_cf, ()):
+                        _add_direct(peer)
+
+            if direct_records:
+                records = direct_records
+                if direct_names:
+                    names = list(dict.fromkeys((*names, *direct_names)))
+                if len(distinct_jp_bases) > 1 or len(names) > 1:
+                    collided = True
+            elif _is_pure_kana(cleaned):
+                rom_from_kana = kana_to_romaji(cleaned)
+                if rom_from_kana:
+                    k_names, k_records, _k_matched, k_collided = self._resolve_base_unit(
+                        rom_from_kana
+                    )
+                    if k_records or k_names:
+                        records = k_records
+                        names = k_names
+                        collided = k_collided
+
         if playable_only:
             records = [rec for rec in records if 100100 <= rec.unit_id <= 199999]
         records = sorted(records, key=lambda r: r.unit_id)

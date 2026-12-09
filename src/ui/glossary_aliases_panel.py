@@ -24,6 +24,7 @@ SECTION_OFFICIAL = "Official Codenames"
 SECTION_BUILTIN = "Built-in Aliases & Intents"
 SECTION_USER = "User Aliases"
 SECTION_EVENTS = "Event Registry / DB"
+SEARCH_DEBOUNCE_MS = 120
 
 GLOSSARY_ALIAS_SECTIONS: tuple[str, ...] = (
     SECTION_ALL,
@@ -178,8 +179,8 @@ def build_glossary_alias_rows(
     event_entries = resolver.get_all_event_entries()
     if not resolver.db_available:
         notices.append("Master DB not loaded — showing packaged/user event entries only.")
-    for tnotice in resolver.db_table_notices:
-        if tnotice not in notices:
+    for tnotice in (*resolver.db_table_notices, *resolver.warnings):
+        if tnotice and tnotice not in notices:
             notices.append(tnotice)
     for ent in event_entries:
         pattern_parts: list[str] = []
@@ -219,12 +220,36 @@ def filter_glossary_alias_rows(
     keyword: str = "",
     section: str = SECTION_ALL,
 ) -> tuple[GlossaryAliasRow, ...]:
-    """Filter Search Aliases rows by section and case-insensitive substring."""
+    """Filter Search Aliases rows by section and case-insensitive substring.
+
+    In ``All Sections`` mode, user-defined events that appear under both
+    ``User Aliases`` and ``Event Registry / DB`` are deduplicated so each
+    user event renders once.
+    """
     kw = str(keyword or "").strip().casefold()
     sec = str(section or SECTION_ALL).strip()
+    dedup_all = not sec or sec == SECTION_ALL
+    user_event_keys: set[str] = (
+        {
+            row.key[len("event:") :]
+            for row in rows
+            if row.section == SECTION_USER
+            and row.source == "user_aliases"
+            and row.key.startswith("event:")
+        }
+        if dedup_all
+        else set()
+    )
     out: list[GlossaryAliasRow] = []
     for row in rows:
         if sec and sec != SECTION_ALL and row.section != sec:
+            continue
+        if (
+            dedup_all
+            and row.section == SECTION_EVENTS
+            and row.source == "user_aliases"
+            and row.key in user_event_keys
+        ):
             continue
         if kw:
             haystack = f"{row.section} {row.key} {row.aliases} {row.source} {row.evidence} {row.notes}".casefold()
@@ -257,10 +282,55 @@ class GlossaryAliasesPanelWidgets:
     _all_rows: tuple[GlossaryAliasRow, ...] = field(default=(), init=False)
     _notices: tuple[str, ...] = field(default=(), init=False)
     _populated: bool = field(default=False, init=False)
+    _search_after_id: Any = field(default=None, init=False)
+    _search_trace_id: str | None = field(default=None, init=False)
 
     @property
     def is_populated(self) -> bool:
         return self._populated
+
+    def _cancel_pending_search(self) -> None:
+        if self._search_after_id is not None:
+            try:
+                self.container.after_cancel(self._search_after_id)
+            except (tk.TclError, AttributeError, ValueError):
+                pass
+            self._search_after_id = None
+
+    def _schedule_filtered_render(self) -> None:
+        self._cancel_pending_search()
+        after_fn = getattr(self.container, "after", None)
+        if callable(after_fn):
+            try:
+                self._search_after_id = after_fn(
+                    SEARCH_DEBOUNCE_MS, self._flush_debounced_search
+                )
+                return
+            except (tk.TclError, AttributeError):
+                self._search_after_id = None
+        self._render_filtered()
+
+    def _flush_debounced_search(self) -> None:
+        self._search_after_id = None
+        try:
+            exists_fn = getattr(self.container, "winfo_exists", None)
+            if callable(exists_fn) and not exists_fn():
+                return
+        except (tk.TclError, AttributeError):
+            return
+        self._render_filtered()
+
+    def dispose(self) -> None:
+        """Cancel pending debounce timers and detach StringVar traces cleanly."""
+        self._cancel_pending_search()
+        if self._search_trace_id is not None and self.search_var is not None:
+            trace_remove = getattr(self.search_var, "trace_remove", None)
+            if callable(trace_remove):
+                try:
+                    trace_remove("write", self._search_trace_id)
+                except (tk.TclError, AttributeError, ValueError):
+                    pass
+            self._search_trace_id = None
 
     def ensure_populated(self) -> None:
         """Lazily populate rows on first open (avoiding startup SQLite I/O)."""
@@ -269,6 +339,7 @@ class GlossaryAliasesPanelWidgets:
 
     def refresh(self) -> None:
         """Rebuild rows from the active IntentResolver and re-render the Treeview."""
+        self._cancel_pending_search()
         resolver = self.resolve_intent_resolver()
         rows, notices = build_glossary_alias_rows(resolver)
         self._all_rows = rows
@@ -314,15 +385,18 @@ class GlossaryAliasesPanelWidgets:
             SECTION_USER: sum(1 for r in self._all_rows if r.section == SECTION_USER),
             SECTION_EVENTS: sum(1 for r in self._all_rows if r.section == SECTION_EVENTS),
         }
+        total_unique = len(filter_glossary_alias_rows(self._all_rows, section=SECTION_ALL))
         summary = (
-            f"Showing {len(matched):,} of {len(self._all_rows):,} entries "
+            f"Showing {len(matched):,} of {total_unique:,} entries "
             f"(Official: {counts_by_sec[SECTION_OFFICIAL]}, "
             f"Built-in: {counts_by_sec[SECTION_BUILTIN]}, "
             f"User: {counts_by_sec[SECTION_USER]}, "
             f"Events: {counts_by_sec[SECTION_EVENTS]})"
         )
         if self._notices:
-            summary += f" · Notice: {self._notices[0]}"
+            joined_notices = " | ".join(self._notices)
+            notice_lbl = "Notices" if len(self._notices) > 1 else "Notice"
+            summary += f" · {notice_lbl}: {joined_notices}"
         try:
             self.status_var.set(summary)
         except (tk.TclError, AttributeError):
@@ -345,7 +419,7 @@ def build_glossary_aliases_panel(
     container.columnconfigure(0, weight=1)
     container.rowconfigure(2, weight=1)
 
-    # Row 0: Filter + Section selector + Options-shared alias actions
+    # Row 0: Two compact rows (Row 0a: Filter + Section; Row 0b: Edit / Open Folder / Reload)
     bar = ttk.Frame(container, style="Card.TFrame")
     bar.grid(row=0, column=0, sticky="ew", pady=(0, 6))
     bar.columnconfigure(1, weight=1)
@@ -366,24 +440,27 @@ def build_glossary_aliases_panel(
         textvariable=section_var,
         values=GLOSSARY_ALIAS_SECTIONS,
         state="readonly",
-        width=24,
+        width=20,
     )
-    section_combo.grid(row=0, column=3, padx=(0, 8), sticky="w")
+    section_combo.grid(row=0, column=3, sticky="e")
+
+    actions_row = ttk.Frame(bar, style="Card.TFrame")
+    actions_row.grid(row=1, column=0, columnspan=4, sticky="w", pady=(4, 0))
 
     btn_edit_aliases = ttk.Button(
-        bar, text="Edit User Aliases...", command=on_edit_user_aliases
+        actions_row, text="Edit User Aliases...", command=on_edit_user_aliases
     )
-    btn_edit_aliases.grid(row=0, column=4, padx=(0, 4), sticky="e")
+    btn_edit_aliases.grid(row=0, column=0, padx=(0, 6), sticky="w")
 
     btn_open_folder = ttk.Button(
-        bar, text="Open Alias Folder...", command=on_open_alias_folder
+        actions_row, text="Open Alias Folder...", command=on_open_alias_folder
     )
-    btn_open_folder.grid(row=0, column=5, padx=(0, 4), sticky="e")
+    btn_open_folder.grid(row=0, column=1, padx=(0, 6), sticky="w")
 
     btn_reload_aliases = ttk.Button(
-        bar, text="Reload Aliases", style="Primary.TButton", command=on_reload_aliases
+        actions_row, text="Reload Aliases", style="Primary.TButton", command=on_reload_aliases
     )
-    btn_reload_aliases.grid(row=0, column=6, sticky="e")
+    btn_reload_aliases.grid(row=0, column=2, sticky="w")
 
     # Row 1: Section summary & provenance / warning status line
     status_var = tk.StringVar(value="Open this tab to load Search Aliases and Event Registry.")
@@ -416,12 +493,12 @@ def build_glossary_aliases_panel(
     tree.heading("evidence", text="Evidence", anchor="w")
     tree.heading("notes", text="Notes / CDN Patterns", anchor="w")
 
-    tree.column("section", width=155, minwidth=110, anchor="w", stretch=False)
-    tree.column("key", width=140, minwidth=95, anchor="w", stretch=False)
-    tree.column("aliases", width=210, minwidth=120, anchor="w", stretch=True)
-    tree.column("source", width=125, minwidth=95, anchor="w", stretch=False)
-    tree.column("evidence", width=125, minwidth=95, anchor="w", stretch=False)
-    tree.column("notes", width=240, minwidth=140, anchor="w", stretch=True)
+    tree.column("section", width=100, minwidth=80, anchor="w", stretch=False)
+    tree.column("key", width=95, minwidth=75, anchor="w", stretch=False)
+    tree.column("aliases", width=125, minwidth=95, anchor="w", stretch=True)
+    tree.column("source", width=80, minwidth=70, anchor="w", stretch=False)
+    tree.column("evidence", width=80, minwidth=70, anchor="w", stretch=False)
+    tree.column("notes", width=120, minwidth=95, anchor="w", stretch=True)
 
     vscroll = ttk.Scrollbar(tree_frame, orient="vertical", command=tree.yview)
     hscroll = ttk.Scrollbar(tree_frame, orient="horizontal", command=tree.xview)
@@ -448,12 +525,23 @@ def build_glossary_aliases_panel(
         on_reload_aliases=on_reload_aliases,
     )
 
-    search_var.trace_add("write", lambda *_: widgets._render_filtered() if widgets.is_populated else None)
-    section_combo.bind(
-        "<<ComboboxSelected>>",
-        lambda _e: widgets._render_filtered() if widgets.is_populated else None,
-        add="+",
+    widgets._search_trace_id = search_var.trace_add(
+        "write",
+        lambda *_: widgets._schedule_filtered_render() if widgets.is_populated else None,
     )
+
+    def _on_section_selected(_event: Any) -> None:
+        if widgets.is_populated:
+            widgets._cancel_pending_search()
+            widgets._render_filtered()
+
+    section_combo.bind("<<ComboboxSelected>>", _on_section_selected, add="+")
+
+    def _on_container_destroy(event: Any) -> None:
+        if getattr(event, "widget", None) is container:
+            widgets.dispose()
+
+    container.bind("<Destroy>", _on_container_destroy, add="+")
 
     if callable(bind_tooltip):
         bind_tooltip(
@@ -477,6 +565,13 @@ def build_glossary_aliases_panel(
             lambda _e: "Reload user_aliases.json and refresh Glossary, Explorer, and Metadata alias caches together.",
         )
         bind_tooltip(
+            status_label,
+            lambda _e: str(
+                widgets.status_var.get()
+                or "Search Aliases and Event Registry summary and provenance notices."
+            ),
+        )
+        bind_tooltip(
             tree,
             lambda _e: "Read-only Search Aliases & Event Registry table with explicit source and Candidate evidence provenance.",
         )
@@ -488,6 +583,7 @@ __all__ = [
     "GLOSSARY_ALIAS_SECTIONS",
     "GlossaryAliasRow",
     "GlossaryAliasesPanelWidgets",
+    "SEARCH_DEBOUNCE_MS",
     "SECTION_ALL",
     "SECTION_BUILTIN",
     "SECTION_EVENTS",
