@@ -349,6 +349,13 @@ class PresetResolverTests(unittest.TestCase):
         ub_preset = next(p for p in PRESETS if p["file_filter"] == r"^cutin_")
         self.assertIn("UB / Char", ub_preset["desc"])
         self.assertIn("character_*", ub_preset["desc"])
+        self.assertIn("3*/6*", ub_preset["desc"])
+
+        for preset in PRESETS:
+            for field in ("label", "desc"):
+                value = preset[field]
+                self.assertNotIn("★", value, f"Non-cp1252 star found in {preset['label']}[{field}]")
+                value.encode("cp1252")
 
     def test_builtin_presets_prevent_cross_family_leakage(self) -> None:
         from src.cli import PRESETS
@@ -411,6 +418,18 @@ class PresetResolverTests(unittest.TestCase):
                 "bg_myprofilecard_001.unity3d",
             ],
         )
+        consttext_manifest = CaseSensitiveManifest(
+            "consttext2_assetmanifest",
+            ["consttext_consttext.unity3d", "consttext_extra.unity3d"],
+        )
+        atlas_manifest = CaseSensitiveManifest(
+            "atlasngui2_assetmanifest",
+            ["atlasngui_atlasadv.unity3d", "other_atlasngui_x.unity3d"],
+        )
+        spine_manifest = CaseSensitiveManifest(
+            "spine2_assetmanifest",
+            ["spine_sdnormal_103601.unity3d", "other_spine_103601.unity3d"],
+        )
         sound_manifest = CaseSensitiveSound(
             "soundmanifest",
             [
@@ -433,49 +452,100 @@ class PresetResolverTests(unittest.TestCase):
                 SimpleNamespace(name="arcade_1001.usm", raw_path="m/arcade_1001.usm"),
             ],
         )
-        all_manifests = [story_manifest, bg_manifest, sound_manifest, movie_manifest]
+        all_manifests = [
+            story_manifest,
+            bg_manifest,
+            consttext_manifest,
+            atlas_manifest,
+            spine_manifest,
+            sound_manifest,
+            movie_manifest,
+        ]
+        manifest_by_name = {m.name: m for m in all_manifests}
+
+        def assert_preset_matches(label: str, expected_manifest: str, expected_names: list[str]) -> None:
+            preset = by_label[label]
+            res = resolve_preset_targets(preset, all_manifests)
+            self.assertEqual(res.manifest_names, (expected_manifest,))
+            self.assertEqual(res.total_targets, len(expected_names))
+            pattern = preset["assetbundle_filter"] if preset["cdn"] == "a/" else preset["file_filter"]
+            matched = [
+                item.name
+                for item in manifest_by_name[expected_manifest].get_files(pattern)
+                if item.raw_path.startswith(preset["cdn"])
+            ]
+            self.assertEqual(matched, expected_names)
 
         # Story dialogue scripts: only storydata_<digits>.unity3d
-        res_story = resolve_preset_targets(
-            by_label["Story Dialogue Scripts (storydata -> .json)"], all_manifests
+        assert_preset_matches(
+            "Story Dialogue Scripts (storydata -> .json)",
+            "storydata2_assetmanifest",
+            ["storydata_1036001.unity3d"],
         )
-        self.assertEqual(res_story.manifest_names, ("storydata2_assetmanifest",))
-        self.assertEqual(res_story.total_targets, 1)
-
-        # Story & Bond CGs: only storydata_still_* (never spine_still or bg_still)
-        res_cg = resolve_preset_targets(
-            by_label["Story & Bond CG Illustrations (storydata_still_*)"], all_manifests
+        # Movie subtitles: only storydata_movie_*
+        assert_preset_matches(
+            "Movie Subtitles (storydata_movie_)",
+            "storydata2_assetmanifest",
+            ["storydata_movie_180100301.unity3d"],
         )
-        self.assertEqual(res_cg.manifest_names, ("storydata2_assetmanifest",))
-        self.assertEqual(res_cg.total_targets, 2)
-
+        # Constant text: only exact consttext_consttext.unity3d
+        assert_preset_matches(
+            "UI & System Text (consttext)",
+            "consttext2_assetmanifest",
+            ["consttext_consttext.unity3d"],
+        )
+        # NGUI UI atlases: only ^atlasngui_
+        assert_preset_matches(
+            "NGUI UI Texture Atlases (atlasngui)",
+            "atlasngui2_assetmanifest",
+            ["atlasngui_atlasadv.unity3d"],
+        )
+        # Story & Bond CGs: only storydata_still_* (both 9-digit and 7-digit static CGs; never spine_still or bg_still)
+        assert_preset_matches(
+            "Story & Bond CG Illustrations (storydata_still_*)",
+            "storydata2_assetmanifest",
+            ["storydata_still_103600701.unity3d", "storydata_still_8000000.unity3d"],
+        )
         # Visual Novel Backgrounds: only bg_bg_* (never bg_still/thumb/profilecard)
-        res_bg = resolve_preset_targets(
-            by_label["Visual Novel Backgrounds (bg_bg_*)"], all_manifests
+        assert_preset_matches(
+            "Visual Novel Backgrounds (bg_bg_*)",
+            "bg2_assetmanifest",
+            ["bg_bg_500001.unity3d"],
         )
-        self.assertEqual(res_bg.manifest_names, ("bg2_assetmanifest",))
-        self.assertEqual(res_bg.total_targets, 1)
-
-        # Sound Effects: only ^se_ (never amb_adv_*noise* / chophouse)
-        res_se = resolve_preset_targets(
-            by_label["Sound Effects / SE (s/ - se_*)"], all_manifests
+        # Spine2D Chibi Rigs: only ^spine_
+        assert_preset_matches(
+            "Spine2D Chibi Rigs (spine)",
+            "spine2_assetmanifest",
+            ["spine_sdnormal_103601.unity3d"],
         )
-        self.assertEqual(res_se.manifest_names, ("soundmanifest",))
-        self.assertEqual(res_se.total_targets, 1)
-
+        # Voices, BGM, and Sound Effects (never amb_adv_*noise* / chophouse)
+        assert_preset_matches(
+            "Character Voice Audio (v/ - vo_*)",
+            "soundmanifest",
+            ["vo_cmn_103601.awb"],
+        )
+        assert_preset_matches(
+            "Background Music / BGM (b/ - bgm_*)",
+            "soundmanifest",
+            ["bgm_0001.awb"],
+        )
+        assert_preset_matches(
+            "Sound Effects / SE (s/ - se_*)",
+            "soundmanifest",
+            ["se_btl_hit_01.acb"],
+        )
         # Union Burst Cut-Ins: only ^cutin_
-        res_ub = resolve_preset_targets(
-            by_label["Union Burst Cut-Ins (m/ - cutin_*)"], all_manifests
+        assert_preset_matches(
+            "Union Burst Cut-Ins (m/ - cutin_*)",
+            "movie2manifest",
+            ["cutin_103601.usm"],
         )
-        self.assertEqual(res_ub.manifest_names, ("movie2manifest",))
-        self.assertEqual(res_ub.total_targets, 1)
-
         # Story Cutscene Videos: only ^story_ (never view_story_chapter_ or cutin_)
-        res_sm = resolve_preset_targets(
-            by_label["Story Cutscene Videos (m/ - story_*)"], all_manifests
+        assert_preset_matches(
+            "Story Cutscene Videos (m/ - story_*)",
+            "movie2manifest",
+            ["story_000044201.usm", "story_extra_00001.usm"],
         )
-        self.assertEqual(res_sm.manifest_names, ("movie2manifest",))
-        self.assertEqual(res_sm.total_targets, 2)
 
     def test_compose_preset_extra_filter_preserves_dollar_anchors_and_validates_composed_regex(self) -> None:
         from src.cli import _compose_preset_extra_filter
@@ -489,17 +559,43 @@ class PresetResolverTests(unittest.TestCase):
         self.assertIsNotNone(re.search(anchored_extra, "storydata_1036001.unity3d"))
         self.assertIsNone(re.search(anchored_extra, "storydata_1001001.unity3d"))
 
+        dollar_extra = _compose_preset_extra_filter(r"^storydata_\d+\.unity3d$", r"001\.unity3d$")
+        self.assertIsNotNone(re.search(dollar_extra, "storydata_1036001.unity3d"))
+        self.assertIsNone(re.search(dollar_extra, "storydata_1036002.unity3d"))
+
+        alt_extra = _compose_preset_extra_filter(r"^storydata_\d+\.unity3d$", r"1036|1058")
+        self.assertIsNotNone(re.search(alt_extra, "storydata_1058001.unity3d"))
+        self.assertIsNone(re.search(alt_extra, "storydata_1001001.unity3d"))
+
+        # Top-level | in base_filter stays isolated inside (?:...)
+        alt_base = _compose_preset_extra_filter(r"^foo|^bar", "1036")
+        self.assertIsNotNone(re.search(alt_base, "foo_1036"))
+        self.assertIsNotNone(re.search(alt_base, "bar_1036"))
+        self.assertIsNone(re.search(alt_base, "bar_9999"))
+
+        # Unanchored base_filter works regardless of whether extra precedes or follows base
+        unanchored = _compose_preset_extra_filter(r"storydata", "1036")
+        self.assertIsNotNone(re.search(unanchored, "x_1036_storydata.unity3d"))
+        self.assertIsNotNone(re.search(unanchored, "storydata_1036.unity3d"))
+        self.assertIsNone(re.search(unanchored, "storydata_9999.unity3d"))
+
+        unanchored_caret = _compose_preset_extra_filter(r"storydata", "^1036")
+        self.assertIsNotNone(re.search(unanchored_caret, "1036_storydata.unity3d"))
+        self.assertIsNone(re.search(unanchored_caret, "storydata_1036.unity3d"))
+
         self.assertEqual(_compose_preset_extra_filter(r"^cutin_", ""), r"^cutin_")
         self.assertEqual(_compose_preset_extra_filter("", "1036"), "1036")
 
         with self.assertRaises(ValueError):
             _compose_preset_extra_filter(r"^storydata_\d+\.unity3d$", "[unclosed")
+        with self.assertRaises(ValueError):
+            _compose_preset_extra_filter(r"[unclosed_base", "1036")
         # Inline global flag is valid standalone, but invalid inside non-initial lookahead group;
         # final composed regex validation must catch it cleanly.
         with self.assertRaises(ValueError):
             _compose_preset_extra_filter(r"^storydata_\d+\.unity3d$", "(?i)1036")
 
-    def test_cli_preset_menu_uses_dynamic_bounds_locks_cdb_and_rejects_bad_extra(self) -> None:
+    def test_cli_preset_menu_uses_dynamic_bounds_locks_cdb_and_narrows_presets(self) -> None:
         import contextlib
         import io
         from unittest.mock import Mock, patch
@@ -507,9 +603,9 @@ class PresetResolverTests(unittest.TestCase):
         from src.config import RuntimeSettings
         from src.preset_resolver import PresetResolution
 
-        # 1. CDB preset skips extra prompt and shows dynamic [0-N] menu bounds
+        # 1. CDB preset skips both extra and except_filter prompts and shows dynamic [0-N] bounds
         prompts: list[str] = []
-        answers = iter(["1", ""])
+        answers = iter(["1"])
 
         def fake_input(prompt: str) -> str:
             prompts.append(prompt)
@@ -533,14 +629,77 @@ class PresetResolverTests(unittest.TestCase):
 
         self.assertTrue(any(f"[0-{len(PRESETS)}]" in p for p in prompts))
         self.assertFalse(any("additional name pattern" in p for p in prompts))
+        self.assertFalse(any("Except keywords" in p for p in prompts))
         confirm_mock.assert_called_once()
         self.assertEqual(
             confirm_mock.call_args.kwargs["assetbundle_filter"],
             PRESETS[0]["assetbundle_filter"],
         )
+        self.assertEqual(confirm_mock.call_args.kwargs["except_filter"], "")
 
-        # 2. Non-CDB preset aborts cleanly when extra pattern is invalid
-        bad_answers = iter(["2", "(?i)1036"])
+        # 2. Happy path (a/ $-anchored preset): Story Dialogue Scripts narrowed with "1036" + except "002"
+        story_idx = next(
+            i for i, p in enumerate(PRESETS, start=1)
+            if p["assetbundle_filter"] == r"^storydata_\d+\.unity3d$"
+        )
+        story_answers = iter([str(story_idx), "1036", "002"])
+        with (
+            contextlib.redirect_stdout(io.StringIO()),
+            patch("builtins.input", side_effect=lambda _p: next(story_answers)),
+            patch(
+                "src.cli.resolve_preset_targets",
+                return_value=PresetResolution(
+                    manifest_filter="^(?:storydata2_assetmanifest)$",
+                    manifest_names=("storydata2_assetmanifest",),
+                    target_counts=(9541,),
+                ),
+            ),
+            patch("src.cli._confirm_and_run") as story_confirm_mock,
+        ):
+            _preset_download_menu(dm, RuntimeSettings())
+
+        story_confirm_mock.assert_called_once()
+        story_kwargs = story_confirm_mock.call_args.kwargs
+        self.assertEqual(story_kwargs["cdn_path_filter"], "a/")
+        self.assertEqual(story_kwargs["file_filter"], "")
+        self.assertEqual(story_kwargs["except_filter"], "002")
+        story_rx = re.compile(story_kwargs["assetbundle_filter"])
+        self.assertIsNotNone(story_rx.search("storydata_1036001.unity3d"))
+        self.assertIsNone(story_rx.search("storydata_still_103600701.unity3d"))
+        self.assertIsNone(story_rx.search("storydata_1001001.unity3d"))
+
+        # 3. Happy path (m/ video preset): Union Burst Cut-Ins narrowed with "1036"
+        ub_idx = next(
+            i for i, p in enumerate(PRESETS, start=1)
+            if p["file_filter"] == r"^cutin_"
+        )
+        ub_answers = iter([str(ub_idx), "1036", ""])
+        with (
+            contextlib.redirect_stdout(io.StringIO()),
+            patch("builtins.input", side_effect=lambda _p: next(ub_answers)),
+            patch(
+                "src.cli.resolve_preset_targets",
+                return_value=PresetResolution(
+                    manifest_filter="^(?:movie2manifest)$",
+                    manifest_names=("movie2manifest",),
+                    target_counts=(375,),
+                ),
+            ),
+            patch("src.cli._confirm_and_run") as ub_confirm_mock,
+        ):
+            _preset_download_menu(dm, RuntimeSettings())
+
+        ub_confirm_mock.assert_called_once()
+        ub_kwargs = ub_confirm_mock.call_args.kwargs
+        self.assertEqual(ub_kwargs["cdn_path_filter"], "m/")
+        self.assertEqual(ub_kwargs["assetbundle_filter"], "")
+        ub_rx = re.compile(ub_kwargs["file_filter"])
+        self.assertIsNotNone(ub_rx.search("cutin_103601.usm"))
+        self.assertIsNone(ub_rx.search("character_103631_000001.usm"))
+        self.assertIsNone(ub_rx.search("cutin_100101.usm"))
+
+        # 4. Non-CDB preset aborts cleanly when extra pattern is invalid
+        bad_answers = iter([str(story_idx), "(?i)1036"])
         err_buf = io.StringIO()
         with (
             contextlib.redirect_stdout(err_buf),

@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — Implementation Status
 
-**Verified main baseline:** application 1.0.88 · proposed 1.0.89 · commit `7bc0df1beb77dd37e8123a9bf2f475de1eefcd8e` · 4 December 2026.  
+**Verified main baseline:** application 1.0.113 · proposed 1.0.114 · commit `c3d0ddde7c7dcdd4f620337888e0ac30b02c2a47` · 10 December 2026.  
 **Purpose:** compact capability index. This file answers *what exists and how complete it is*. Technical contracts live in one relevant file under [LEDGER.md](LEDGER.md); approved next work lives in [ROADMAP.md](ROADMAP.md).
 
 ## Status key

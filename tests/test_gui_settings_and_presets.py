@@ -517,6 +517,29 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         self.assertIn("UsmToolkit", help_text)
         self.assertIn(".mp4", help_text)
 
+    def test_describe_filter_scope_handles_mixed_manifests_audio_acb_and_cdn_roots(self) -> None:
+        audio_text = describe_filter_scope("^soundmanifest$", "v/")
+        self.assertIn("AUDIO MODE", audio_text)
+        self.assertIn(".acb/.awb", audio_text)
+
+        # Multi-manifest combinations (e.g. Explorer Send to Download) must not claim VIDEO MODE
+        mixed_asset_movie = describe_filter_scope("^(?:storydata2_assetmanifest|movie2manifest)$")
+        self.assertIn("MIXED / ALL CDN MODE", mixed_asset_movie)
+        self.assertNotIn("AssetBundle Filter is not used here", mixed_asset_movie)
+
+        mixed_sound_movie = describe_filter_scope("^(?:soundmanifest|movie2manifest)$")
+        self.assertIn("MIXED / ALL CDN MODE", mixed_sound_movie)
+
+        # Mistyped storydata_movie_ is an asset bundle prefix, not movie2manifest
+        self.assertIn("ASSET MODE", describe_filter_scope("storydata_movie_"))
+
+        # Empty manifest filter respects CDN root selector
+        self.assertIn("MIXED / ALL CDN MODE", describe_filter_scope("", "*"))
+        self.assertIn("MIXED / ALL CDN MODE", describe_filter_scope(""))
+        self.assertIn("VIDEO MODE", describe_filter_scope("", "m/"))
+        self.assertIn("AUDIO MODE", describe_filter_scope("", "v/"))
+        self.assertIn("ASSET MODE", describe_filter_scope("", "a/"))
+
     def test_all_cdn_paths_preset_clears_target_filters_and_bundle_content_limits(self) -> None:
         app = object.__new__(KyoukaAssetExplorerApp)
         app._busy = False

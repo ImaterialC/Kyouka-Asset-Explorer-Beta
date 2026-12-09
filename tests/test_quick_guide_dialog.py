@@ -266,6 +266,13 @@ class QuickGuideDialogRegressionTests(unittest.TestCase):
         for token in ("UB / Char", "Bond Story", "CG / Still", "Event", "Alias Inspector", "Send to Download"):
             self.assertIn(token, first_body)
         self.assertIn("Glossary -> Search Aliases", all_body_text)
+        self.assertIn("ID Decoder", all_body_text)
+        self.assertIn("ordinary built-in preset", all_body_text)
+        self.assertIn("^vo_.*1036", all_body_text)
+        self.assertIn("3*/6*", all_body_text)
+        self.assertNotIn("★", all_body_text)
+        for reachable in ("storydata_spine_", "bg_still_unit_", "room2_assetmanifest"):
+            self.assertIn(reachable, all_body_text)
 
     def test_show_help_constructs_real_tk_dialog_when_display_available(self) -> None:
         try:

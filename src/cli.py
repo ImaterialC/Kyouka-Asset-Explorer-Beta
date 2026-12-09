@@ -167,7 +167,7 @@ PRESETS: list[dict[str, str]] = [
         "cdn": "m/",
         "desc": (
             "Character Union Burst cut-in videos (.usm) from movie2manifest (~375 targets / ~993.5 MiB). "
-            "Enable Video (.mp4) with UsmToolkit to convert. For per-character ★3/★6 character_* "
+            "Enable Video (.mp4) with UsmToolkit to convert. For per-character 3*/6* character_* "
             "animations or one character, use Explorer's UB / Char chip."
         ),
     },
@@ -195,19 +195,22 @@ PRESETS: list[dict[str, str]] = [
 
 
 def _compose_preset_extra_filter(base_filter: str, extra: str) -> str:
-    """Safely narrow an anchored preset regex with an additional CLI pattern.
+    """Safely narrow a preset regex with an additional CLI pattern.
 
-    Validates ``extra`` standalone, composes a lookahead so ``$``-anchored base
-    patterns remain matchable, and validates the final composed regex.
+    Validates ``base_filter`` and ``extra`` standalone, anchors and isolates
+    both sides in lookaheads so top-level ``|``, ``$``-anchored bases, and
+    unanchored bases all compose cleanly, and validates the final regex.
     """
     cleaned_extra = str(extra or "").strip()
     cleaned_base = str(base_filter or "").strip()
+    if cleaned_base:
+        compile_filter(cleaned_base)
     if not cleaned_extra:
         return cleaned_base
     compile_filter(cleaned_extra)
     if not cleaned_base:
         return cleaned_extra
-    composed = f"(?=.*(?:{cleaned_extra})){cleaned_base}"
+    composed = f"^(?=.*?(?:{cleaned_base}))(?=.*?(?:{cleaned_extra}))"
     compile_filter(composed)
     return composed
 
@@ -574,9 +577,12 @@ def _preset_download_menu(dm: Dataminer, settings: RuntimeSettings) -> None:
                     print("No download was started.")
                     return
 
-    except_filter = input(
-        "Optional Except keywords (comma-separated; matching downloadable filenames are skipped): "
-    ).strip()
+    if selected.get("target_family") == "cdb":
+        except_filter = ""
+    else:
+        except_filter = input(
+            "Optional Except keywords (comma-separated; matching downloadable filenames are skipped): "
+        ).strip()
     _confirm_and_run(
         dm,
         settings,

@@ -207,27 +207,74 @@ def _master_db_source_key(label: str) -> str:
     return MASTER_DB_SOURCE_OFFICIAL_CDB
 
 
-def describe_filter_scope(manifest_filter: str) -> str:
-    """Explain how File Filter behaves for the currently selected CDN manifest."""
-    selected = (manifest_filter or "").casefold()
-    if "movie" in selected:
-        return (
-            "VIDEO MODE — File Filter matches .usm target filenames BEFORE download. "
-            "Leave it empty to download every video in movie2manifest. AssetBundle Filter is not used here. "
-            "Raw .usm downloads do not need UsmToolkit; converting to .mp4 requires conversion to be enabled "
-            "and UsmToolkit to be configured."
-        )
-    if "sound" in selected:
-        return (
-            "AUDIO MODE — File Filter matches .awb target filenames BEFORE download. "
-            "Leave it empty to download every sound entry. AssetBundle Filter is not used "
-            "by soundmanifest."
-        )
-    return (
+def describe_filter_scope(manifest_filter: str, cdn_path_filter: str = "") -> str:
+    """Explain how File Filter behaves for the active CDN manifest and root."""
+    selected = (manifest_filter or "").strip().casefold()
+    cdn = (cdn_path_filter or "").strip().casefold()
+
+    video_msg = (
+        "VIDEO MODE — File Filter matches .usm target filenames BEFORE download. "
+        "Leave it empty to download every video in movie2manifest. AssetBundle Filter is not used here. "
+        "Raw .usm downloads do not need UsmToolkit; converting to .mp4 requires conversion to be enabled "
+        "and UsmToolkit to be configured."
+    )
+    audio_msg = (
+        "AUDIO MODE — File Filter matches .acb/.awb target filenames BEFORE download. "
+        "Leave it empty to download every sound entry. AssetBundle Filter is not used "
+        "by soundmanifest."
+    )
+    asset_msg = (
         "ASSET MODE — AssetBundle Filter selects .unity3d files BEFORE download. "
         "File Filter selects Unity object names INSIDE each downloaded bundle, so it only "
         "limits extraction and does not reduce the number of .unity3d downloads."
     )
+    mixed_msg = (
+        "MIXED / ALL CDN MODE — AssetBundle Filter selects .unity3d bundles (a/) BEFORE download. "
+        "File Filter matches .acb/.awb/.usm target filenames BEFORE download for sound/movie manifests, "
+        "and Unity object names INSIDE downloaded .unity3d bundles."
+    )
+
+    if cdn == "a/":
+        return asset_msg
+    if cdn == "m/":
+        return video_msg
+    if cdn in {"v/", "b/", "s/", "v/|b/|s/"}:
+        return audio_msg
+
+    if not selected:
+        return mixed_msg
+
+    inner = selected
+    if inner.startswith("^"):
+        inner = inner[1:]
+    if inner.endswith("$"):
+        inner = inner[:-1]
+    if inner.startswith("(?:") and inner.endswith(")"):
+        inner = inner[3:-1]
+    elif inner.startswith("(") and inner.endswith(")"):
+        inner = inner[1:-1]
+
+    branches = [part.strip() for part in inner.split("|") if part.strip()] or [inner]
+    has_asset = False
+    has_sound = False
+    has_movie = False
+    for branch in branches:
+        if "assetmanifest" in branch or "storydata" in branch:
+            has_asset = True
+        elif "movie" in branch:
+            has_movie = True
+        elif "sound" in branch:
+            has_sound = True
+        else:
+            has_asset = True
+
+    if (int(has_asset) + int(has_sound) + int(has_movie)) > 1:
+        return mixed_msg
+    if has_movie:
+        return video_msg
+    if has_sound:
+        return audio_msg
+    return asset_msg
 
 
 DELTA_PRESET = {
@@ -274,7 +321,7 @@ QUICK_GUIDE_SECTIONS: tuple[tuple[str, str], ...] = (
     ),
     (
         "Bulk Translation & UI Assets (Download Presets)",
-        "Double-click any Download preset to verify matches against the active TruthVersion and populate filters (never auto-downloads), then click Preview Targets and Start Download:\n"
+        "Double-click any ordinary built-in preset to verify matches against the active TruthVersion and populate filters (never auto-downloads), then click Preview Targets and Start Download:\n"
         "• Story dialogue scripts: `Story Dialogue Scripts (storydata -> .json)` (~76.9 MiB scripts only; enable Storydata (.json)).\n"
         "• Anime & cutscene subtitles: `Movie Subtitles (storydata_movie_)` (~1.17 MiB; enable Storydata (.json) or TextAssets (.txt) to export .subtitle.json).\n"
         "• UI & system constant text: `UI & System Text (consttext)` (~0.19 MiB; pair with Text only content profile and TextAssets (.txt)).\n"
@@ -284,15 +331,16 @@ QUICK_GUIDE_SECTIONS: tuple[tuple[str, str], ...] = (
         "Bulk CG Illustrations, Backgrounds & Spine Rigs",
         "• Static story & bond CGs: `Story & Bond CG Illustrations (storydata_still_*)` (~714.7 MiB static CGs only, excluding Spine stills; enable Images (.png/.webp) or use Explorer for one character).\n"
         "• Visual novel & menu backgrounds: `Visual Novel Backgrounds (bg_bg_*)` (~1,372.2 MiB backgrounds only; enable Images (.png/.webp)).\n"
-        "• 2D chibi skeletal rigs: `Spine2D Chibi Rigs (spine)` (~856.4 MiB; assemble .skel rigs in the Spine tab, or pick one character in Explorer).",
+        "• 2D chibi skeletal rigs: `Spine2D Chibi Rigs (spine)` (~856.4 MiB; assemble .skel rigs in the Spine tab, or pick one character in Explorer).\n"
+        "• Other art & Guildhouse families: browse Explorer's CG / Still or Story Scripts folders for storydata_spine_* (or AssetBundle Filter ^storydata_spine_ on ^storydata2_assetmanifest$), Backgrounds (bg) or character search for bg_still_unit_* (or ^bg_still_unit_ on ^bg2_assetmanifest$), and Guildhouse / Room (room) for room assets (or Manifest Filter ^room2_assetmanifest$).",
     ),
     (
         "Bulk Audio & Video Cutscenes (v/ b/ s/ m/)",
-        "• Character voices: `Character Voice Audio (v/ - vo_*)` (~30.2 GiB total — narrow File Filter such as ^vo_cmn_ / Unit ID, or use Explorer for one character).\n"
+        "• Character voices: `Character Voice Audio (v/ - vo_*)` (~30.2 GiB total — narrow File Filter, e.g. ^vo_cmn_ or ^vo_.*1036, or use Explorer for one character).\n"
         "• Background music: `Background Music / BGM (b/ - bgm_*)` (~4.0 GiB).\n"
         "• Sound effects: `Sound Effects / SE (s/ - se_*)` (~1.5 GiB; excludes ambient loops).\n"
         "  Enable Audio (.wav) and configure Audio Codec via Settings -> Auto-Detect to convert downloaded .awb files.\n"
-        "• Union Burst cut-ins: `Union Burst Cut-Ins (m/ - cutin_*)` (~993.5 MiB; for per-character ★3/★6 character_* animations, use Explorer's UB / Char chip).\n"
+        "• Union Burst cut-ins: `Union Burst Cut-Ins (m/ - cutin_*)` (~993.5 MiB; for per-character 3*/6* character_* animations, use Explorer's UB / Char chip).\n"
         "• Story cutscene videos: `Story Cutscene Videos (m/ - story_*)` (~63.7 GiB total — preview, filter, or pick episodes in Explorer; subtitles live in Movie Subtitles).\n"
         "  Enable Video (.mp4) and configure Video Codec via Settings -> Auto-Detect to convert downloaded .usm files.",
     ),
@@ -307,6 +355,7 @@ QUICK_GUIDE_SECTIONS: tuple[tuple[str, str], ...] = (
         "• Manifests inspects raw CDN manifest indices and sends individual exact targets to Download; Preview lists exact matched files and byte sizes.\n"
         "• Converter converts local .unity3d, .awb, and .usm files already on disk; Spine assembles .cysp/.skel rigs.\n"
         "• Failed lists retryable download/conversion errors without discarding valid raw files.\n"
+        "• Glossary decodes Unit IDs, Story IDs, and asset paths (ID Decoder) alongside the Search Aliases sub-tab.\n"
         "• Settings configures output paths, Audio/Video Codec Auto-Detect, workers, timeouts, tray behavior, and Master DB source.\n"
         "Hover any control for a tooltip, or press F1 anytime to reopen this Quick Guide.",
     ),
@@ -2088,7 +2137,7 @@ class KyoukaAssetExplorerApp:
             colors=COLORS,
             cdn_path_choices=CDN_PATH_CHOICES,
             bundle_content_options=bundle_content_options,
-            initial_filter_scope=describe_filter_scope("story"),
+            initial_filter_scope=describe_filter_scope("story", "a/"),
             initial_mode=DownloadMode.SKIP.value,
             on_manual_filter_edit=self._on_manual_filter_edit,
             on_validate_filters=self._validate_filters_live,
@@ -2208,6 +2257,9 @@ class KyoukaAssetExplorerApp:
         self.quick_prefix_filenames_var = panel.quick_prefix_filenames_var
 
         self.manifest_filter_var.trace_add(
+            "write", lambda *_: self._update_filter_scope_hint()
+        )
+        self.cdn_path_display_var.trace_add(
             "write", lambda *_: self._update_filter_scope_hint()
         )
 
@@ -6762,10 +6814,15 @@ class KyoukaAssetExplorerApp:
             self._validate_filters_live()
 
     def _update_filter_scope_hint(self) -> None:
-        """Refresh the File Filter explanation when the manifest scope changes."""
+        """Refresh the File Filter explanation when the manifest or CDN root changes."""
         if hasattr(self, "filter_scope_var"):
+            cdn_filter = (
+                self._cdn_path_filter_value()
+                if hasattr(self, "cdn_path_display_var")
+                else ""
+            )
             self.filter_scope_var.set(
-                describe_filter_scope(self.manifest_filter_var.get())
+                describe_filter_scope(self.manifest_filter_var.get(), cdn_filter)
             )
 
     def _preset_tooltip_text(self, event: Any) -> str:
