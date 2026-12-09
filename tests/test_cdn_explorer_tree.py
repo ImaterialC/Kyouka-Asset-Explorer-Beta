@@ -196,7 +196,7 @@ class CdnExplorerTreeTests(unittest.TestCase):
         self.assertEqual(vo_target.content_md5, "")
         self.assertEqual(vo_target.pool_token, "pool_vo_kyouka")
 
-        movie_leaf = tree.get_children("grp:movie:movie")[0]
+        movie_leaf = tree.get_children("grp:movie:other_movie")[0]
         movie_target = tree.get_node(movie_leaf).target
         self.assertEqual(movie_target.raw_path, "m/movie_210800901.usm")
         self.assertEqual(movie_target.local_rel_path, "m/usm/movie_210800901.usm")
@@ -326,7 +326,7 @@ class CdnExplorerTreeTests(unittest.TestCase):
     def test_tri_state_folder_toggle_under_active_filter_scopes_to_visible_leaves_only(self) -> None:
         tree = cet.CdnExplorerTree.from_targets(_sample_targets())
         # First check one file outside the upcoming filter (movie).
-        movie_leaf = tree.get_children("grp:movie:movie")[0]
+        movie_leaf = tree.get_children("grp:movie:other_movie")[0]
         tree.toggle_node(movie_leaf)
 
         # Now filter for "hatsune" (only matches a/hatsune_event_001.unity3d).
@@ -1518,6 +1518,251 @@ class CdnExplorerTreeTests(unittest.TestCase):
         self.assertEqual(tree._scratch_scope_checked, {})
         self.assertFalse(any(v[0] is not None for v in tree._page_order_cache.values()))
         self.assertTrue(any(v[0] is None for v in tree._page_order_cache.values()))
+
+    def test_stage1_census_classification_still_event_and_eight_movie_groups(self) -> None:
+        targets = [
+            # CGs must land in still BEFORE storydata; subtitles stay in storydata_movie_
+            cet.ExplorerTarget.create(
+                root_key="asset_bundles",
+                manifest_name="storydata2_assetmanifest",
+                raw_path="a/storydata_still_103600701.unity3d",
+                size=100,
+                content_md5="a" * 32,
+                pool_token="st1",
+            ),
+            cet.ExplorerTarget.create(
+                root_key="asset_bundles",
+                manifest_name="storydata2_assetmanifest",
+                raw_path="a/storydata_spine_still_103600701.unity3d",
+                size=110,
+                content_md5="b" * 32,
+                pool_token="st2",
+            ),
+            cet.ExplorerTarget.create(
+                root_key="asset_bundles",
+                manifest_name="storydata2_assetmanifest",
+                raw_path="a/storydata_1036001.unity3d",
+                size=120,
+                content_md5="c" * 32,
+                pool_token="sd1",
+            ),
+            cet.ExplorerTarget.create(
+                root_key="asset_bundles",
+                manifest_name="storydata2_assetmanifest",
+                raw_path="a/storydata_movie_210800901.unity3d",
+                size=130,
+                content_md5="d" * 32,
+                pool_token="sm1",
+            ),
+            # Event Assets (event_) auto-subgroups + numeric misc + hatsune/shiori fallback
+            cet.ExplorerTarget.create(
+                root_key="asset_bundles",
+                manifest_name="event2_assetmanifest",
+                raw_path="a/event_shiori_teaser_20001.unity3d",
+                size=200,
+                content_md5="e" * 32,
+                pool_token="ev1",
+            ),
+            cet.ExplorerTarget.create(
+                root_key="asset_bundles",
+                manifest_name="event2_assetmanifest",
+                raw_path="a/event_hatsuneeffect.unity3d",
+                size=210,
+                content_md5="f" * 32,
+                pool_token="ev2",
+            ),
+            cet.ExplorerTarget.create(
+                root_key="asset_bundles",
+                manifest_name="event2_assetmanifest",
+                raw_path="a/event_abd.unity3d",
+                size=220,
+                content_md5="1" * 32,
+                pool_token="ev3",
+            ),
+            cet.ExplorerTarget.create(
+                root_key="asset_bundles",
+                manifest_name="event2_assetmanifest",
+                raw_path="a/event_acn_banner_logo.unity3d",
+                size=230,
+                content_md5="2" * 32,
+                pool_token="ev4",
+            ),
+            cet.ExplorerTarget.create(
+                root_key="asset_bundles",
+                manifest_name="event2_assetmanifest",
+                raw_path="a/event_12345.unity3d",
+                size=240,
+                content_md5="3" * 32,
+                pool_token="ev5",
+            ),
+            cet.ExplorerTarget.create(
+                root_key="asset_bundles",
+                manifest_name="hatsune_assetmanifest",
+                raw_path="a/hatsune_legacy_001.unity3d",
+                size=250,
+                content_md5="4" * 32,
+                pool_token="ev6",
+            ),
+            cet.ExplorerTarget.create(
+                root_key="asset_bundles",
+                manifest_name="shiori_assetmanifest",
+                raw_path="a/shiori_legacy_001.unity3d",
+                size=260,
+                content_md5="5" * 32,
+                pool_token="ev7",
+            ),
+            # 8 census-verified Movie (m/) groups + non-m/ fallback -> other_movie
+            cet.ExplorerTarget.create(root_key="movie", manifest_name="movie2manifest", raw_path="m/cutin_103601.usm", size=10, pool_token="m1"),
+            cet.ExplorerTarget.create(root_key="movie", manifest_name="movie2manifest", raw_path="m/character_103631_000001.usm", size=11, pool_token="m2"),
+            cet.ExplorerTarget.create(root_key="movie", manifest_name="movie2manifest", raw_path="m/new_character_3007101.usm", size=12, pool_token="m3"),
+            cet.ExplorerTarget.create(root_key="movie", manifest_name="movie2manifest", raw_path="m/story_000044201.usm", size=13, pool_token="m4"),
+            cet.ExplorerTarget.create(root_key="movie", manifest_name="movie2manifest", raw_path="m/story_extra_00001.usm", size=14, pool_token="m5"),
+            cet.ExplorerTarget.create(root_key="movie", manifest_name="movie2manifest", raw_path="m/event_1000101.usm", size=15, pool_token="m6"),
+            cet.ExplorerTarget.create(root_key="movie", manifest_name="movie2manifest", raw_path="m/p_skill_normal_1801001_1.usm", size=16, pool_token="m7"),
+            cet.ExplorerTarget.create(root_key="movie", manifest_name="movie2manifest", raw_path="m/p_skill_shadow_1801001_1.usm", size=17, pool_token="m8"),
+            cet.ExplorerTarget.create(root_key="movie", manifest_name="movie2manifest", raw_path="m/view_gacha_pickup_300072.usm", size=18, pool_token="m9"),
+            cet.ExplorerTarget.create(root_key="movie", manifest_name="movie2manifest", raw_path="m/view_quest.usm", size=19, pool_token="m10"),
+            cet.ExplorerTarget.create(root_key="movie", manifest_name="movie2manifest", raw_path="m/arcade_1001.usm", size=20, pool_token="m11"),
+            cet.ExplorerTarget.create(root_key="movie", manifest_name="movie2manifest", raw_path="other/cutin_999901.usm", size=21, pool_token="m12"),
+        ]
+        tree = cet.CdnExplorerTree.from_targets(targets, truth_version=10071800)
+
+        still_paths = {tree.get_node(l).target.raw_path for l in tree.get_children("grp:asset_bundles:still")}
+        self.assertEqual(
+            still_paths,
+            {"a/storydata_still_103600701.unity3d", "a/storydata_spine_still_103600701.unity3d"},
+        )
+        story_paths = {tree.get_node(l).target.raw_path for l in tree.get_children("grp:asset_bundles:storydata")}
+        self.assertEqual(story_paths, {"a/storydata_1036001.unity3d"})
+        sub_paths = {tree.get_node(l).target.raw_path for l in tree.get_children("grp:asset_bundles:storydata_movie_")}
+        self.assertEqual(sub_paths, {"a/storydata_movie_210800901.unity3d"})
+
+        event_subs = tree.get_children("grp:asset_bundles:event")
+        self.assertEqual(
+            set(event_subs),
+            {
+                "sub:asset_bundles:event:shiori_teaser",
+                "sub:asset_bundles:event:hatsune",
+                "sub:asset_bundles:event:abd",
+                "sub:asset_bundles:event:acn",
+                "sub:asset_bundles:event:misc",
+            },
+        )
+        # Honest raw_label for numeric/misc fallback (Tempering Lock 2)
+        self.assertEqual(tree.get_node("sub:asset_bundles:event:misc").raw_label, "a/event_* (misc)")
+        self.assertIn("grp:asset_bundles:hatsune", tree.get_children("root:asset_bundles"))
+        self.assertIn("grp:asset_bundles:shiori", tree.get_children("root:asset_bundles"))
+
+        movie_groups = tree.get_children("root:movie")
+        self.assertEqual(
+            movie_groups,
+            (
+                "grp:movie:cutin",
+                "grp:movie:character",
+                "grp:movie:new_character",
+                "grp:movie:story",
+                "grp:movie:event",
+                "grp:movie:p_skill",
+                "grp:movie:view",
+                "grp:movie:other_movie",
+            ),
+        )
+        # Non-m/ movie target must land in other_movie even if basename starts with cutin_
+        other_m_paths = {tree.get_node(l).target.raw_path for l in tree.get_children("grp:movie:other_movie")}
+        self.assertEqual(other_m_paths, {"m/arcade_1001.usm", "other/cutin_999901.usm"})
+
+    def test_stage1_g07_cdb_exclusion_on_facets_variants_and_50k_composite_budget(self) -> None:
+        from src.intent_resolver import IntentResolver
+
+        units = [
+            UnitAliasRecord(unit_id=103601, unit_name="Kyouka", unit_name_jp="\u30ad\u30e7\u30a6\u30ab", kana="\u304d\u3087\u3046\u304b"),
+            UnitAliasRecord(unit_id=122701, unit_name="Kyouka (Summer)", unit_name_jp="\u30ad\u30e7\u30a6\u30ab\uff08\u30b5\u30de\u30fc\uff09", kana="\u304d\u3087\u3046\u304b"),
+        ]
+        resolver = IntentResolver(alias_catalog=AliasCatalog(units=units), event_aliases_path=None)
+
+        targets = [
+            cet.ExplorerTarget.create(root_key="asset_bundles", manifest_name="masterdata_assetmanifest", raw_path="a/masterdata_master_0003.cdb", size=500, content_md5="a" * 32, pool_token="cdb1"),
+            cet.ExplorerTarget.create(root_key="asset_bundles", manifest_name="masterdata_assetmanifest", raw_path="a/masterdata_master_0004.cdb.sig", size=64, content_md5="b" * 32, pool_token="cdb2"),
+            cet.ExplorerTarget.create(root_key="asset_bundles", manifest_name="unit2_assetmanifest", raw_path="a/unit_icon_unit_103661.unity3d", size=100, content_md5="c" * 32, pool_token="u1"),
+            cet.ExplorerTarget.create(root_key="asset_bundles", manifest_name="spine2_assetmanifest", raw_path="a/spine_sdnormal_103661.unity3d", size=100, content_md5="d" * 32, pool_token="s1"),
+            cet.ExplorerTarget.create(root_key="movie", manifest_name="movie2manifest", raw_path="m/cutin_103601.usm", size=100, pool_token="mv1"),
+            cet.ExplorerTarget.create(root_key="movie", manifest_name="movie2manifest", raw_path="m/character_103661_000002.usm", size=100, pool_token="mv2"),
+        ]
+        tree = cet.CdnExplorerTree.from_targets(targets, truth_version=10071800)
+
+        # G-07: CDB/sig NEVER matched under any facet chip or variant selection, even on literal "0003"/"masterdata"!
+        for fkey in ("ub_video", "bond_story", "cg_still", "unit_icon", "spine", "voice", "event"):
+            for q in ("", "0003", "masterdata", "kyouka"):
+                res = tree.filter_tree(q, intent_resolver=resolver, facet_filter=fkey)
+                for lid in res.visible_leaf_ids:
+                    self.assertFalse(tree.get_node(lid).target.is_cdb_or_sig, msg=f"CDB leaked for {fkey}/{q}")
+
+        res_var = tree.filter_tree("0003", intent_resolver=resolver, selected_variant_ids=frozenset({103601}))
+        self.assertEqual(res_var.matched_leaf_count, 0)
+
+        # Unfiltered literal "0003" with All chip still locates CDB for inspection/handoff isolation
+        res_lit = tree.filter_tree("0003", intent_resolver=resolver)
+        self.assertEqual(res_lit.matched_leaf_count, 1)
+
+        # 50,000-entry composite AND filter performance check
+        big_targets = [
+            cet.ExplorerTarget.create(
+                root_key="asset_bundles",
+                manifest_name="spine2_assetmanifest",
+                raw_path=f"a/spine_sdnormal_{200000 + idx:06d}.unity3d",
+                size=100,
+                content_md5="e" * 32,
+                pool_token=f"p{idx}",
+            )
+            for idx in range(49_998)
+        ]
+        big_targets.extend(targets[3:5])
+        big_tree = cet.CdnExplorerTree.from_targets(big_targets, truth_version=10071800)
+        t0 = time.perf_counter()
+        flt = big_tree.filter_tree("6* kyouka spine", intent_resolver=resolver)
+        elapsed = time.perf_counter() - t0
+        self.assertEqual(flt.matched_leaf_count, 1)
+        self.assertLess(elapsed, 1.5, f"50k composite filter exceeded budget: {elapsed:.3f}s")
+
+    def test_stage1_digit_boundary_regex_and_unconditional_bond_story_guard(self) -> None:
+        from src.intent_resolver import IntentResolver
+
+        units = [
+            UnitAliasRecord(
+                unit_id=103601,
+                unit_name="\u30ad\u30e7\u30a6\u30ab",
+                unit_name_jp="\u30ad\u30e7\u30a6\u30ab",
+                kana="\u304d\u3087\u3046\u304b",
+            ),
+        ]
+        resolver = IntentResolver(alias_catalog=AliasCatalog(units=units), event_aliases_path=None)
+        targets = [
+            cet.ExplorerTarget.create(root_key="asset_bundles", manifest_name="unit2_assetmanifest", raw_path="a/unit_foo_103601.unity3d", size=100, content_md5="a" * 32, pool_token="u_ok"),
+            cet.ExplorerTarget.create(root_key="asset_bundles", manifest_name="unit2_assetmanifest", raw_path="a/unit_foo_9103601.unity3d", size=100, content_md5="b" * 32, pool_token="u_bad"),
+            cet.ExplorerTarget.create(root_key="sound", manifest_name="soundmanifest", raw_path="v/vo_room_103601.acb", size=100, pool_token="v_ok"),
+            cet.ExplorerTarget.create(root_key="sound", manifest_name="soundmanifest", raw_path="v/vo_adv_5103601.acb", size=100, pool_token="v_bad"),
+            cet.ExplorerTarget.create(root_key="asset_bundles", manifest_name="storydata2_assetmanifest", raw_path="a/storydata_5001001.unity3d", size=100, content_md5="c" * 32, pool_token="st_ev"),
+            cet.ExplorerTarget.create(root_key="sound", manifest_name="soundmanifest", raw_path="v/t/vo_adv_5001001.acb", size=100, pool_token="vo_ev"),
+            cet.ExplorerTarget.create(root_key="asset_bundles", manifest_name="storydata2_assetmanifest", raw_path="a/storydata_1036001.unity3d", size=100, content_md5="d" * 32, pool_token="st_bd"),
+        ]
+        tree = cet.CdnExplorerTree.from_targets(targets, truth_version=10071800)
+
+        # Leading digit-boundary: 9103601 and 5103601 must NEVER false-match 103601
+        res_k = tree.filter_tree("kyouka", intent_resolver=resolver)
+        k_paths = {tree.get_node(l).target.raw_path for l in res_k.visible_leaf_ids}
+        self.assertIn("a/unit_foo_103601.unity3d", k_paths)
+        self.assertIn("v/vo_room_103601.acb", k_paths)
+        self.assertNotIn("a/unit_foo_9103601.unity3d", k_paths)
+        self.assertNotIn("v/vo_adv_5103601.acb", k_paths)
+
+        # Unconditional 1xxxxxx guard for bond_story even on Mode 1b ("5001" + Bond Story)
+        res_5001_bond = tree.filter_tree("5001", intent_resolver=resolver, facet_filter="bond_story")
+        self.assertEqual(res_5001_bond.matched_leaf_count, 0)
+
+        # Valid 1xxxxxx literal + Bond Story still matches
+        res_1036_bond = tree.filter_tree("1036", intent_resolver=resolver, facet_filter="bond_story")
+        b_paths = {tree.get_node(l).target.raw_path for l in res_1036_bond.visible_leaf_ids}
+        self.assertEqual(b_paths, {"a/storydata_1036001.unity3d"})
 
 
 if __name__ == "__main__":

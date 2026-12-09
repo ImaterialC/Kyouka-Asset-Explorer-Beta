@@ -152,19 +152,27 @@
       "glossary_codes": ["unit_enemy", "enemy_parameter"]
     },
     "skill": {
-      "aliases": ["skill", "skills", "ub", "union burst", "unionburst", "ex skill"],
+      "aliases": ["skill", "skills", "ex skill"],
       "terms": ["skill_data", "skill_action", "unit_skill_data", "unit_skill_data_rf"],
       "tables": ["skill_data", "skill_action", "unit_skill_data", "unit_skill_data_rf"],
       "categories": ["Unit skills"],
       "cdn_prefixes": ["icon_skill_"],
       "glossary_codes": []
     },
+    "union_burst": {
+      "aliases": ["ub", "union burst", "unionburst", "cutin", "cut-in", "cut in"],
+      "terms": ["skill_data", "skill_action", "unit_skill_data", "cutin_"],
+      "tables": ["skill_data", "skill_action", "unit_skill_data", "unit_skill_data_rf"],
+      "categories": ["Unit skills"],
+      "cdn_prefixes": ["m/cutin_", "m/character_"],
+      "glossary_codes": ["m/"]
+    },
     "event": {
       "aliases": ["event", "story event", "hatsune"],
       "terms": ["hatsune", "event_story_detail", "seven_story_data", "event_navi_comment"],
       "tables": ["event_story_detail", "seven_story_data", "event_navi_comment", "seven_navi_comment"],
       "categories": ["Story metadata", "Caravan / event navigation comments"],
-      "cdn_prefixes": ["hatsune", "a/hatsune"],
+      "cdn_prefixes": ["a/event_", "a/storydata_5", "a/storydata_still_5", "m/event_", "hatsune"],
       "glossary_codes": ["hatsune"]
     },
     "side_story": {
@@ -172,7 +180,7 @@
       "terms": ["shiori", "event_story_detail", "seven_story_data"],
       "tables": ["event_story_detail", "seven_story_data"],
       "categories": ["Story metadata"],
-      "cdn_prefixes": ["shiori", "a/shiori"],
+      "cdn_prefixes": ["a/event_shiori_teaser_", "shiori"],
       "glossary_codes": ["shiori"]
     },
     "subtitle": {
@@ -188,7 +196,7 @@
       "terms": ["still", "story_detail"],
       "tables": ["still", "story_detail"],
       "categories": ["Story metadata"],
-      "cdn_prefixes": ["still", "a/still"],
+      "cdn_prefixes": ["a/storydata_still_", "a/storydata_spine_still_", "still"],
       "glossary_codes": ["still"]
     },
     "clan_battle": {

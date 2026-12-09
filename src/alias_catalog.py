@@ -213,27 +213,35 @@ _BUILTIN_FALLBACK_CATALOG: dict[str, Any] = {
             "glossary_codes": ["unit_enemy", "enemy_parameter"],
         },
         "skill": {
-            "aliases": ["skill", "ub", "union burst"],
+            "aliases": ["skill", "skills", "ex skill"],
             "terms": ["skill_data", "skill_action", "unit_skill_data"],
             "tables": ["skill_data", "skill_action", "unit_skill_data", "unit_skill_data_rf"],
             "categories": ["Unit skills"],
             "cdn_prefixes": ["icon_skill_"],
             "glossary_codes": [],
         },
+        "union_burst": {
+            "aliases": ["ub", "union burst", "unionburst", "cutin", "cut-in", "cut in"],
+            "terms": ["skill_data", "skill_action", "unit_skill_data", "cutin_"],
+            "tables": ["skill_data", "skill_action", "unit_skill_data", "unit_skill_data_rf"],
+            "categories": ["Unit skills"],
+            "cdn_prefixes": ["m/cutin_", "m/character_"],
+            "glossary_codes": ["m/"],
+        },
         "event": {
-            "aliases": ["event", "hatsune"],
+            "aliases": ["event", "story event", "hatsune"],
             "terms": ["hatsune", "event_story_detail", "seven_story_data"],
             "tables": ["event_story_detail", "seven_story_data", "event_navi_comment", "seven_navi_comment"],
             "categories": ["Story metadata"],
-            "cdn_prefixes": ["hatsune", "a/hatsune"],
+            "cdn_prefixes": ["a/event_", "a/storydata_5", "m/event_", "hatsune"],
             "glossary_codes": ["hatsune"],
         },
         "side_story": {
-            "aliases": ["side story", "shiori"],
+            "aliases": ["side story", "sidestory", "shiori"],
             "terms": ["shiori", "event_story_detail", "seven_story_data"],
             "tables": ["event_story_detail", "seven_story_data"],
             "categories": ["Story metadata"],
-            "cdn_prefixes": ["shiori", "a/shiori"],
+            "cdn_prefixes": ["a/event_shiori_teaser_", "shiori"],
             "glossary_codes": ["shiori"],
         },
         "subtitle": {
@@ -563,6 +571,87 @@ def _normalize_str_list(raw: Any, *, max_items: int, max_len: int) -> list[str]:
     return cleaned
 
 
+_EVENT_SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9_-]{0,38}[a-z0-9])?$")
+
+
+def _normalize_positive_int_list(raw: Any, *, max_items: int) -> list[int]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise AliasStoreError("Event ID list must be a JSON array of positive integers.")
+    cleaned: list[int] = []
+    seen: set[int] = set()
+    for item in raw[:max_items]:
+        if isinstance(item, bool) or not isinstance(item, int) or item <= 0 or item > 999_999_999:
+            raise AliasStoreError("Event ID entries must be positive integers.")
+        if item not in seen:
+            seen.add(item)
+            cleaned.append(item)
+    return cleaned
+
+
+def _normalize_event_slug_list(raw: Any, *, max_items: int) -> list[str]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise AliasStoreError("Event cdn_slugs must be a JSON array of strings.")
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for item in raw[:max_items]:
+        if not isinstance(item, str):
+            raise AliasStoreError("Event cdn_slugs entries must be strings.")
+        val = unicodedata.normalize("NFKC", item).strip().casefold()
+        if not val:
+            continue
+        if not _EVENT_SLUG_RE.fullmatch(val):
+            raise AliasStoreError(
+                f"Invalid event cdn_slug {item!r}; must be 1-40 lowercase ASCII alphanumerics/underscores/hyphens with no trailing '_' or '-'."
+            )
+        if val not in seen:
+            seen.add(val)
+            cleaned.append(val)
+    return cleaned
+
+
+def _validate_events_mapping(raw_events: Any) -> dict[str, dict[str, Any]]:
+    if raw_events is None:
+        return {}
+    if not isinstance(raw_events, dict):
+        raise AliasStoreError("'events' must be an object.")
+    events: dict[str, dict[str, Any]] = {}
+    for idx, (event_key, spec) in enumerate(raw_events.items()):
+        if idx >= MAX_USER_TARGETS:
+            break
+        ekey = unicodedata.normalize("NFKC", str(event_key or "")).strip()
+        if not ekey or len(ekey) > MAX_ALIAS_LENGTH or not isinstance(spec, dict):
+            raise AliasStoreError(f"Event entry {event_key!r} must be an object.")
+        notes_raw = spec.get("notes", "")
+        if notes_raw is not None and not isinstance(notes_raw, str):
+            raise AliasStoreError(f"Event entry {event_key!r} 'notes' must be a string.")
+        notes_val = unicodedata.normalize("NFKC", str(notes_raw or "")).strip()[:240]
+        events[ekey] = {
+            "aliases": _normalize_str_list(
+                spec.get("aliases", []),
+                max_items=MAX_ALIASES_PER_TARGET,
+                max_len=MAX_ALIAS_LENGTH,
+            ),
+            "event_ids": _normalize_positive_int_list(
+                spec.get("event_ids", []),
+                max_items=MAX_ALIASES_PER_TARGET,
+            ),
+            "story_group_ids": _normalize_positive_int_list(
+                spec.get("story_group_ids", []),
+                max_items=MAX_ALIASES_PER_TARGET,
+            ),
+            "cdn_slugs": _normalize_event_slug_list(
+                spec.get("cdn_slugs", []),
+                max_items=MAX_ALIASES_PER_TARGET,
+            ),
+            "notes": notes_val,
+        }
+    return events
+
+
 def _validate_catalog_payload(raw: Any) -> dict[str, Any]:
     if not isinstance(raw, dict):
         raise AliasStoreError("Alias JSON root must be an object.")
@@ -623,12 +712,15 @@ def _validate_catalog_payload(raw: Any) -> dict[str, Any]:
             "glossary_codes": _normalize_str_list(spec.get("glossary_codes", []), max_items=MAX_ALIASES_PER_TARGET, max_len=MAX_ALIAS_LENGTH),
         }
 
-    return {
+    result: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "characters": characters,
         "variants": variants,
         "features": features,
     }
+    if "events" in raw:
+        result["events"] = _validate_events_mapping(raw.get("events"))
+    return result
 
 
 def _read_user_aliases_with_status(
@@ -1063,6 +1155,10 @@ class AliasCatalog:
         self._romaji_to_units: dict[str, list[UnitAliasRecord]] = {}
         self._base_name_to_units: dict[str, list[UnitAliasRecord]] = {}
 
+        self._packaged_payload: dict[str, Any] = {}
+        self._user_payload: dict[str, Any] = {}
+        self._user_warning: str | None = None
+
         self._load_catalog_definitions()
         if units is not None:
             self._index_units(units)
@@ -1070,6 +1166,113 @@ class AliasCatalog:
     @property
     def warnings(self) -> tuple[str, ...]:
         return tuple(self._warnings)
+
+    @property
+    def packaged_payload(self) -> dict[str, Any]:
+        return dict(self._packaged_payload)
+
+    @property
+    def user_payload(self) -> dict[str, Any]:
+        return dict(self._user_payload)
+
+    @property
+    def user_warning(self) -> str | None:
+        return self._user_warning
+
+    @property
+    def feature_specs(self) -> dict[str, FeatureAliasSpec]:
+        seen: dict[str, FeatureAliasSpec] = {}
+        for spec in self._feature_phrase_map.values():
+            seen.setdefault(spec.key, spec)
+        return seen
+
+    def is_feature_phrase(self, query: str) -> bool:
+        return _normalize_ascii_phrase(query) in self._feature_phrase_map
+
+    def has_character_mapping(self, query: str) -> bool:
+        self._ensure_units_loaded()
+        ascii_key = _compact_ascii_key(query)
+        if len(ascii_key) < 2:
+            return False
+        if ascii_key in self._char_exact_map or ascii_key in self._hepburn_to_units:
+            return True
+        if len(ascii_key) >= MIN_ASCII_ALIAS_LENGTH:
+            rom_key = normalize_romaji(query)
+            if rom_key and (rom_key in self._char_romaji_map or rom_key in self._romaji_to_units):
+                return True
+        return False
+
+    def enumerate_character_variants(
+        self,
+        base_query: str,
+        *,
+        playable_only: bool = True,
+    ) -> tuple[list[UnitAliasRecord], list[str], bool]:
+        """Enumerate all matching ``unit_data`` variants without truncating at ``MAX_RESOLVED_UNIT_IDS``.
+
+        Supports ASCII/Romaji, Kana, and Japanese base-name queries cleanly.
+        Returns ``(records_sorted_by_unit_id, canonical_names, romaji_collided)``.
+        """
+        self._ensure_units_loaded()
+        cleaned = unicodedata.normalize("NFKC", str(base_query or "")).strip()
+        if not cleaned:
+            return [], [], False
+
+        names, records, _matched, collided = self._resolve_base_unit(cleaned)
+
+        if not records:
+            seen_ids: set[int] = set()
+            direct_records: list[UnitAliasRecord] = []
+            direct_names: list[str] = []
+
+            def _add_direct(rec: UnitAliasRecord) -> None:
+                if rec.unit_id not in seen_ids:
+                    seen_ids.add(rec.unit_id)
+                    direct_records.append(rec)
+
+            cf = cleaned.casefold()
+            for rec in self._base_name_to_units.get(cf, ()):
+                _add_direct(rec)
+
+            # Expand via canonical Japanese base name(s) found on direct matches so
+            # variants missing a kana value are still enumerated without cross-character folding.
+            distinct_jp_bases: list[str] = []
+            for rec in list(direct_records):
+                base_jp, _ = _strip_variant_suffix(rec.unit_name_jp or rec.unit_name)
+                if base_jp:
+                    if base_jp not in distinct_jp_bases:
+                        distinct_jp_bases.append(base_jp)
+                    if base_jp not in direct_names:
+                        direct_names.append(base_jp)
+                    jp_cf = unicodedata.normalize("NFKC", base_jp).casefold()
+                    for peer in self._base_name_to_units.get(jp_cf, ()):
+                        _add_direct(peer)
+
+            if direct_records:
+                records = direct_records
+                if direct_names:
+                    names = list(dict.fromkeys((*names, *direct_names)))
+                if len(distinct_jp_bases) > 1 or len(names) > 1:
+                    collided = True
+            elif _is_pure_kana(cleaned):
+                rom_from_kana = kana_to_romaji(cleaned)
+                if rom_from_kana:
+                    k_names, k_records, _k_matched, k_collided = self._resolve_base_unit(
+                        rom_from_kana
+                    )
+                    if k_records or k_names:
+                        records = k_records
+                        names = k_names
+                        collided = k_collided
+
+        if playable_only:
+            records = [rec for rec in records if 100100 <= rec.unit_id <= 199999]
+        records = sorted(records, key=lambda r: r.unit_id)
+        return records, names, collided
+
+    def resolve_character_only(self, query: str) -> AliasResolution:
+        """Resolve a query as character/variant (bypassing Layer 3 feature precedence)."""
+        return self.resolve(query, prefer_character=True)
 
     @classmethod
     def from_mdb(
@@ -1186,9 +1389,12 @@ class AliasCatalog:
                 )
 
         user_payload, user_warning = load_user_aliases(self._user_path)
+        self._user_warning = user_warning
         if user_warning:
             self._warnings.append(user_warning)
 
+        self._packaged_payload = dict(packaged)
+        self._user_payload = dict(user_payload)
         self._build_layer2_and_layer3(packaged, user_payload)
 
     def _build_layer2_and_layer3(
@@ -1423,7 +1629,7 @@ class AliasCatalog:
                     hints.append(entry)
         return tuple(hints[:4])
 
-    def resolve(self, query: str) -> AliasResolution:
+    def resolve(self, query: str, *, prefer_character: bool = False) -> AliasResolution:
         """Resolve a user query deterministically across Layers 1, 2, and 3."""
         raw_query = str(query or "")
         trimmed = unicodedata.normalize("NFKC", raw_query).strip()
@@ -1459,7 +1665,7 @@ class AliasCatalog:
         compact_ascii = _compact_ascii_key(trimmed)
 
         # Layer 3: Exact feature/category/codename phrase match first (includes "ub", "side story", etc.)
-        if norm_phrase in self._feature_phrase_map:
+        if not prefer_character and norm_phrase in self._feature_phrase_map:
             spec = self._feature_phrase_map[norm_phrase]
             expanded = tuple(spec.terms[:MAX_ALIAS_EXPANSIONS])
             hints = self._build_glossary_hints(spec)
@@ -1705,6 +1911,7 @@ __all__ = [
     "MIN_ASCII_ALIAS_LENGTH",
     "SCHEMA_VERSION",
     "UnitAliasRecord",
+    "_validate_events_mapping",
     "delete_user_alias_character",
     "ensure_user_aliases_template",
     "kana_to_romaji",

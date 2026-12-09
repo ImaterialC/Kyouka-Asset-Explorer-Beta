@@ -193,7 +193,8 @@ class AliasCatalogResolutionTests(unittest.TestCase):
                 ("monster", "unit_enemy_data", ""),
                 ("boss", "unit_enemy_data", ""),
                 ("skill", "skill_data", "icon_skill_"),
-                ("ub", "skill_data", "icon_skill_"),
+                ("ub", "skill_data", "m/cutin_"),
+                ("union burst", "skill_data", "m/cutin_"),
                 ("event", "event_story_detail", "hatsune"),
                 ("side story", "event_story_detail", "shiori"),
                 ("subtitle", "story_detail", "storydata_movie_"),
@@ -577,6 +578,48 @@ class CliResolveAliasTests(unittest.TestCase):
             check=False,
         )
         self.assertEqual(proc.returncode, 0, msg=proc.stderr or proc.stdout)
+
+    def test_user_events_preserved_on_character_save_delete_and_slug_validation(self) -> None:
+        from src.alias_catalog import AliasStoreError, _validate_events_mapping, load_user_aliases
+
+        with tempfile.TemporaryDirectory() as tmp:
+            user_path = Path(tmp) / "user_aliases.json"
+            user_path.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "characters": {},
+                        "variants": {},
+                        "features": {},
+                        "events": {
+                            "my_event": {
+                                "aliases": ["myev"],
+                                "event_ids": [10001],
+                                "story_group_ids": [5001],
+                                "cdn_slugs": ["abd", "shiori_teaser"],
+                                "notes": "custom event",
+                            }
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            save_user_alias_character("TestChar", ["testc"], path=user_path)
+            payload, warn = load_user_aliases(user_path)
+            self.assertIsNone(warn)
+            self.assertIn("my_event", payload.get("events", {}))
+            self.assertEqual(payload["events"]["my_event"]["cdn_slugs"], ["abd", "shiori_teaser"])
+
+            self.assertTrue(delete_user_alias_character("TestChar", path=user_path))
+            payload2, warn2 = load_user_aliases(user_path)
+            self.assertIsNone(warn2)
+            self.assertIn("my_event", payload2.get("events", {}))
+
+        # Trailing '_' or '-' in cdn_slugs must be rejected (Tempering Lock 5).
+        for bad_slug in ("abd_", "acn-", "_lead", "-lead", "bad/slug"):
+            with self.subTest(bad_slug=bad_slug):
+                with self.assertRaises(AliasStoreError):
+                    _validate_events_mapping({"ev": {"cdn_slugs": [bad_slug]}})
 
 
 @unittest.skipUnless(LOCAL_MASTER_DB.is_file(), "Optional local master.db not present")

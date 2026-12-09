@@ -30,6 +30,7 @@ from typing import Any, Callable, Mapping, MutableMapping
 from . import __version__, version_finder
 from assets import KyoukaSplashScreen, SupportAuthorDialog, apply_window_icon
 from .alias_catalog import AliasCatalog, ensure_user_aliases_template
+from .intent_resolver import IntentResolver
 from .cdb_anchor_map import (
     EXPORT_CATEGORIES as CDB_EXPORT_CATEGORIES,
     export_cdb_nonstory_texts,
@@ -109,6 +110,7 @@ from .ui import (
     DownloadCompleteDialog,
     DownloadRightPanelWidgets,
     ExplorerTabWidgets,
+    GlossaryAliasesPanelWidgets,
     MetadataFooterWidgets,
     ProgressTelemetryFooter,
     SubtreeScrollController,
@@ -118,6 +120,7 @@ from .ui import (
     attach_subtree_mousewheel,
     build_download_right_panel,
     build_explorer_tab,
+    build_glossary_aliases_panel,
     build_metadata_footer,
     build_progress_telemetry_footer,
     flash_window,
@@ -720,6 +723,8 @@ class KyoukaAssetExplorerApp:
         self._explorer_tab_widgets: ExplorerTabWidgets | None = None
         self._explorer_load_token: int = 0
         self._explorer_alias_catalog_cache: AliasCatalog | None = None
+        self._intent_resolver_cache: IntentResolver | None = None
+        self._glossary_aliases_widgets: GlossaryAliasesPanelWidgets | None = None
         self._local_paths: list[Path] = []
         self._support_dialog: SupportAuthorDialog | None = None
         self._completion_dialog: DownloadCompleteDialog | None = None
@@ -1210,7 +1215,7 @@ class KyoukaAssetExplorerApp:
             )
 
     def _reload_aliases(self) -> None:
-        """Clear cached AliasCatalog instances, reload user_aliases.json, and refresh status."""
+        """Clear cached AliasCatalog & IntentResolver instances, reload user_aliases.json, and refresh Glossary, Explorer, and Metadata."""
         MetadataCatalog.clear_japanese_text_cache()
         self._invalidate_explorer_alias_cache()
         catalog = AliasCatalog()
@@ -2353,6 +2358,9 @@ class KyoukaAssetExplorerApp:
             ),
             on_send_selection=self._handle_explorer_send_to_download,
             resolve_alias_catalog=self._get_explorer_alias_catalog,
+            resolve_intent_resolver=self._get_intent_resolver,
+            on_open_alias_inspector=self._open_glossary_search_aliases,
+            on_edit_user_aliases=self._edit_user_aliases,
             bind_tooltip=self._bind_tooltip_provider,
             is_busy=lambda: bool(getattr(self, "_busy", False)),
             border_color=COLORS["border"],
@@ -2364,17 +2372,32 @@ class KyoukaAssetExplorerApp:
 
     def _invalidate_explorer_alias_cache(self) -> None:
         self._explorer_alias_catalog_cache = None
+        self._intent_resolver_cache = None
         widgets = getattr(self, "_explorer_tab_widgets", None)
         if widgets is not None and getattr(widgets, "model", None) is not None:
-            try:
-                active_query = str(widgets.search_var.get() or "").strip()
-            except (tk.TclError, AttributeError):
-                active_query = ""
-            if active_query:
+            has_filter = False
+            if callable(getattr(widgets, "has_active_filter", None)):
                 try:
-                    widgets.apply_filter()
+                    has_filter = bool(widgets.has_active_filter())
+                except (tk.TclError, AttributeError):
+                    has_filter = False
+            else:
+                try:
+                    has_filter = bool(str(widgets.search_var.get() or "").strip())
+                except (tk.TclError, AttributeError):
+                    has_filter = False
+            if has_filter:
+                try:
+                    widgets.apply_filter(origin="refresh")
+                except TypeError:
+                    try:
+                        widgets.apply_filter()
+                    except (tk.TclError, AttributeError):
+                        pass
                 except (tk.TclError, AttributeError):
                     pass
+        if hasattr(self, "_refresh_glossary_aliases_panel"):
+            self._refresh_glossary_aliases_panel()
 
     def _get_explorer_alias_catalog(self) -> AliasCatalog:
         cached = getattr(self, "_explorer_alias_catalog_cache", None)
@@ -2392,6 +2415,48 @@ class KyoukaAssetExplorerApp:
             catalog = AliasCatalog()
         self._explorer_alias_catalog_cache = catalog
         return catalog
+
+    def _get_intent_resolver(self) -> IntentResolver:
+        cached = getattr(self, "_intent_resolver_cache", None)
+        if cached is not None:
+            return cached
+        catalog = self._get_explorer_alias_catalog()
+        sqlite_path: Path | None = None
+        if hasattr(self, "_active_master_db_path"):
+            try:
+                active_db = self._active_master_db_path()
+                if active_db.is_file():
+                    sqlite_path = active_db
+            except Exception:
+                sqlite_path = None
+        resolver = IntentResolver(
+            alias_catalog=catalog,
+            sqlite_path=sqlite_path,
+        )
+        self._intent_resolver_cache = resolver
+        return resolver
+
+    def _refresh_glossary_aliases_panel(self) -> None:
+        widgets = getattr(self, "_glossary_aliases_widgets", None)
+        if widgets is not None and getattr(widgets, "is_populated", False):
+            try:
+                widgets.refresh()
+            except (tk.TclError, AttributeError):
+                pass
+
+    def _open_glossary_search_aliases(self) -> None:
+        """Jump from Explorer's G-06 banner straight to Glossary -> Search Aliases."""
+        glossary_tab = getattr(self, "glossary_tab", None)
+        sub_nb = getattr(self, "glossary_subnotebook", None)
+        widgets = getattr(self, "_glossary_aliases_widgets", None)
+        try:
+            if glossary_tab is not None and hasattr(self, "notebook"):
+                self.notebook.select(glossary_tab)
+            if sub_nb is not None and widgets is not None:
+                sub_nb.select(widgets.container)
+                widgets.ensure_populated()
+        except (tk.TclError, AttributeError):
+            pass
 
     def _start_load_explorer_manifests(self, *, force_refresh: bool = False) -> None:
         if getattr(self, "_busy", False):
@@ -2766,6 +2831,7 @@ class KyoukaAssetExplorerApp:
     # ------------------------------------------------------------------
     def _build_tab_glossary(self) -> None:
         tab = ttk.Frame(self.notebook, padding=10)
+        self.glossary_tab = tab
         self.notebook.add(tab, text="Glossary")
         tab.columnconfigure(0, weight=1)
         tab.rowconfigure(1, weight=1)
@@ -2804,11 +2870,15 @@ class KyoukaAssetExplorerApp:
         self.decode_output.grid(row=1, column=0, sticky="ew", pady=(8, 0))
         self._run_decoder()
 
-        # Glossary Table Card
-        gloss = ttk.LabelFrame(tab, text="CDN Folder & Cygames Developer Codename Glossary", padding=10)
-        gloss.grid(row=1, column=0, sticky="nsew")
+        # Inner Notebook: Developer Codenames + Search Aliases (lazy-populated on first open)
+        self.glossary_subnotebook = ttk.Notebook(tab)
+        self.glossary_subnotebook.grid(row=1, column=0, sticky="nsew")
+
+        # Sub-tab 1: Developer Codenames (preserves self.gloss_search_var & self.gloss_tree)
+        gloss = ttk.Frame(self.glossary_subnotebook, padding=8)
         gloss.columnconfigure(0, weight=1)
         gloss.rowconfigure(1, weight=1)
+        self.glossary_subnotebook.add(gloss, text="Developer Codenames")
 
         search_row = ttk.Frame(gloss, style="Card.TFrame")
         search_row.grid(row=0, column=0, sticky="ew", pady=(0, 6))
@@ -2843,6 +2913,30 @@ class KyoukaAssetExplorerApp:
         self.gloss_tree.configure(yscrollcommand=g_scroll.set)
         self.gloss_tree.grid(row=0, column=0, sticky="nsew")
         g_scroll.grid(row=0, column=1, sticky="ns")
+
+        # Sub-tab 2: Search Aliases (Official Codenames, Built-in Intents, User Aliases, Event Registry)
+        aliases_panel = build_glossary_aliases_panel(
+            self.glossary_subnotebook,
+            resolve_intent_resolver=self._get_intent_resolver,
+            on_edit_user_aliases=self._edit_user_aliases,
+            on_open_alias_folder=self._open_alias_folder,
+            on_reload_aliases=self._reload_aliases,
+            bind_tooltip=self._bind_tooltip_provider,
+            border_color=COLORS["border"],
+            surface_color=COLORS["surface"],
+        )
+        self._glossary_aliases_widgets = aliases_panel
+        self.glossary_subnotebook.add(aliases_panel.container, text="Search Aliases")
+
+        def _on_glossary_subtab_changed(_event: Any = None) -> None:
+            try:
+                selected_id = str(self.glossary_subnotebook.select() or "")
+                if selected_id == str(aliases_panel.container):
+                    aliases_panel.ensure_populated()
+            except (tk.TclError, AttributeError):
+                pass
+
+        self.glossary_subnotebook.bind("<<NotebookTabChanged>>", _on_glossary_subtab_changed, add="+")
 
     # ------------------------------------------------------------------
     # Tab 5: Retry Failed Downloads
