@@ -122,5 +122,6 @@ Splash artwork convention: assets/Splash_1.jpg, Splash_2.jpg, and so on. assets/
 | Translation | src/translation_export.py, src/master_db_translation.py | Japanese detection, stable entry IDs, provenance/context, category-scoped streaming, and typed DB relationship enrichment. |
 | Story payload | src/story_deserializer.py | Decode binary story command streams. |
 | Spine | src/cysp2skel.py | Build skeleton buffers/files from CYSP data and Master DB mappings. |
-| Glossary | src/glossary.py | Explain CDN prefixes/codenames and decode Unit/Story IDs. |
+| Glossary & Aliases | src/glossary.py, src/alias_catalog.py, src/intent_resolver.py, src/ui/glossary_aliases_panel.py, config/aliases.json, config/event_aliases.json | Explain CDN prefixes/codenames, decode Unit/Story IDs, resolve Romaji/character/event aliases (`IntentResolver` wraps `AliasCatalog` for Explorer and Glossary), and inspect Search Aliases with provenance. |
+| CDN Explorer | src/cdn_explorer_tree.py, src/ui/explorer_tab.py, src/ui/explorer_icons.py | Headless virtual 3-root CDN folder model, AND-intersected Who x What filtering, 2-pane Tkinter Explorer UI with chip toolbar, and `G-07`-isolated Download handoff. |
 | Branding | assets/* | Icon, splash, and creator-support artwork/dialog. |

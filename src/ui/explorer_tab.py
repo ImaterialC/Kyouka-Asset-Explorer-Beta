@@ -10,7 +10,7 @@ from collections import deque
 from dataclasses import dataclass, field
 import tkinter as tk
 from tkinter import ttk
-from typing import Any, Callable, Literal
+from typing import Any, Callable, Literal, Sequence
 
 from ..cdn_explorer_tree import (
     CHECK_MARKERS,
@@ -24,6 +24,12 @@ from ..cdn_explorer_tree import (
     build_explorer_handoff_plan,
     format_bytes,
     icon_key_for_target,
+)
+from ..intent_resolver import (
+    CharacterVariantInfo,
+    FACET_ORDER,
+    FACET_SPECS,
+    FacetKey,
 )
 from .explorer_icons import (
     STANDARD_TK_SCALING,
@@ -43,6 +49,10 @@ DEFAULT_EXPLORER_SURFACE_COLOR = "#FFFFFF"
 DEFAULT_LEFT_PANE_MIN_PX = 216
 DEFAULT_RIGHT_PANE_MIN_PX = 320
 DEFAULT_SASH_WIDTH_PX = 6
+MAX_VARIANT_CHIPS = 10
+MAX_CHIP_WRAP_ROWS = 4
+DEFAULT_INITIAL_BANNER_WRAPLENGTH = 420
+DEFAULT_CHIP_GAP_PX = 4
 
 # Deprecated since Wave 5C (1.0.112): kept exported for backward compatibility only.
 # The 2-pane Explorer never materializes placeholder or load-more sentinel rows.
@@ -50,6 +60,7 @@ PLACEHOLDER_PREFIX = "__placeholder__:"
 LOAD_MORE_PREFIX = "__more__:"
 
 ScopeMode = Literal["folder", "narrowed", "global"]
+FilterOrigin = Literal["query", "facet_chip", "variant_chip", "refresh"]
 
 _TYPE_DISPLAY_LABELS: dict[str, str] = {
     "unity_bundle": "Unity3D",
@@ -85,6 +96,36 @@ _LEFT_HEADING_TOOLTIPS: dict[str, str] = {
 def compute_banner_wraplength(width: int) -> int:
     """Compute dynamic alias-banner wraplength that never exceeds container width."""
     return max(1, int(width) - 36)
+
+
+def compute_chip_grid_layout(
+    chip_widths: Sequence[int],
+    max_width: int,
+    *,
+    gap_px: int = DEFAULT_CHIP_GAP_PX,
+    max_rows: int = MAX_CHIP_WRAP_ROWS,
+) -> tuple[tuple[int, int], ...]:
+    """Compute deterministic wrapped ``(row_idx, col_idx)`` placements for chip buttons."""
+    if not chip_widths:
+        return ()
+    limit = max(1, int(max_width))
+    gap = max(0, int(gap_px))
+    row_cap = max(1, int(max_rows))
+    placements: list[tuple[int, int]] = []
+    row = 0
+    col = 0
+    cursor_x = 0
+    for raw_w in chip_widths:
+        w = max(1, int(raw_w))
+        needed = w if col == 0 else (cursor_x + gap + w)
+        if col > 0 and needed > limit and row + 1 < row_cap:
+            row += 1
+            col = 0
+            cursor_x = 0
+        placements.append((row, col))
+        cursor_x = w if col == 0 else (cursor_x + gap + w)
+        col += 1
+    return tuple(placements)
 
 
 def truncate_breadcrumb_label(
@@ -201,9 +242,25 @@ class ExplorerTabWidgets:
     on_load_manifests: Callable[[bool], None]
     on_send_selection: Callable[[ExplorerHandoffPlan], None]
     resolve_alias_catalog: Callable[[], Any] | None = None
+    resolve_intent_resolver: Callable[[], Any] | None = None
+    on_open_alias_inspector: Callable[[], None] | None = None
+    on_edit_user_aliases: Callable[[], None] | None = None
     page_size: int = DEFAULT_CHILDREN_PAGE_SIZE
     is_busy: Callable[[], bool] | None = None
     btn_toggle_check: Any = None
+    alias_banner_frame: Any = None
+    btn_alias_inspector: Any = None
+    btn_edit_aliases: Any = None
+    chip_toolbar_frame: Any = None
+    what_chip_container: Any = None
+    what_row_frames: tuple[Any, ...] = ()
+    what_chip_buttons: dict[FacetKey, Any] = field(default_factory=dict)
+    variant_chip_container: Any = None
+    variant_row_frames: tuple[Any, ...] = ()
+    variant_all_button: Any = None
+    variant_chip_buttons: tuple[Any, ...] = ()
+    variant_overflow_label: Any = None
+    variant_overflow_var: Any = None
     tree_frame: Any = None  # Right-pane bordered tk.Frame
     folder_tree: Any = None  # Left-pane folder Treeview
     folder_tree_frame: Any = None  # Left-pane bordered tk.Frame
@@ -258,6 +315,21 @@ class ExplorerTabWidgets:
     _search_trace_id: str | None = field(default=None, init=False)
     _sash_placed: bool = field(default=False, init=False)
     _last_wraplength: int = field(default=0, init=False)
+    _last_chip_reflow_width: int = field(default=0, init=False)
+    active_facet: FacetKey = field(default="all", init=False)
+    _explicit_facet: FacetKey | None = field(default=None, init=False)
+    selected_variant_ids: frozenset[int] | None = field(default=None, init=False)
+    _last_applied_query: str = field(default="", init=False)
+    _last_variant_signature: tuple[str, str, int | None] = field(
+        default=("", "", None), init=False
+    )
+    _displayed_variants: tuple[CharacterVariantInfo, ...] = field(default=(), init=False)
+    _variant_slot_unit_ids: list[int | None] = field(
+        default_factory=lambda: [None] * MAX_VARIANT_CHIPS, init=False
+    )
+    _variant_slot_tooltips: list[str] = field(
+        default_factory=lambda: [""] * MAX_VARIANT_CHIPS, init=False
+    )
     _breadcrumb_slot_targets: list[str | None] = field(
         default_factory=lambda: [None] * BREADCRUMB_SLOT_COUNT, init=False
     )
@@ -290,15 +362,39 @@ class ExplorerTabWidgets:
     def set_busy(self, busy: bool) -> None:
         """Synchronize Explorer controls with the application's busy state (G-12)."""
         self._busy = bool(busy)
-        load_state = "disabled" if self._is_busy() else "normal"
-        for btn in (self.btn_load_manifests, self.btn_refresh_manifests):
+        ctrl_state = "disabled" if self._is_busy() else "normal"
+        for btn in (
+            self.btn_load_manifests,
+            self.btn_refresh_manifests,
+            self.variant_all_button,
+            self.btn_alias_inspector,
+            self.btn_edit_aliases,
+            *self.what_chip_buttons.values(),
+            *self.variant_chip_buttons,
+        ):
             if btn is None:
                 continue
             try:
-                btn.configure(state=load_state)
+                btn.configure(state=ctrl_state)
             except (tk.TclError, AttributeError):
                 pass
         self.update_selection_bar()
+
+    def has_active_filter(self) -> bool:
+        """Return True if search text, facet chip, or variant chip filter is active."""
+        try:
+            text = str(self.search_var.get() or "").strip()
+        except (tk.TclError, AttributeError):
+            text = ""
+        if text:
+            return True
+        if self.active_facet != "all":
+            return True
+        if self._explicit_facet not in (None, "all"):
+            return True
+        if self.selected_variant_ids is not None:
+            return True
+        return self._is_filtered()
 
     def _is_filtered(self) -> bool:
         return self.filter_result is not None and self.filter_result.is_filtered
@@ -341,13 +437,263 @@ class ExplorerTabWidgets:
     def _set_alias_banner(self, text: str) -> None:
         clean = str(text or "").strip()
         self._set_var(self.alias_banner_var, clean)
+        target = self.alias_banner_frame if self.alias_banner_frame is not None else self.alias_banner_label
         try:
             if clean:
-                self.alias_banner_label.grid()
+                target.grid()
             else:
-                self.alias_banner_label.grid_remove()
+                target.grid_remove()
         except (tk.TclError, AttributeError):
             pass
+
+    def _reset_chip_and_variant_state(self) -> None:
+        self.active_facet = "all"
+        self._explicit_facet = None
+        self.selected_variant_ids = None
+        self._last_applied_query = ""
+        self._last_variant_signature = ("", "", None)
+        self._displayed_variants = ()
+        for idx in range(MAX_VARIANT_CHIPS):
+            self._variant_slot_unit_ids[idx] = None
+            self._variant_slot_tooltips[idx] = ""
+        self._update_what_chip_styles()
+        self._render_variant_chips((), total_count=0, active_ids=())
+
+    def _update_what_chip_styles(self) -> None:
+        for fkey, btn in self.what_chip_buttons.items():
+            if btn is None:
+                continue
+            style_name = (
+                "ExplorerChipActive.TButton"
+                if fkey == self.active_facet
+                else "ExplorerChip.TButton"
+            )
+            try:
+                btn.configure(style=style_name)
+            except (tk.TclError, AttributeError):
+                pass
+
+    def _reflow_chip_pool(
+        self,
+        buttons: Sequence[Any],
+        row_frames: Sequence[Any],
+        max_width: int,
+    ) -> None:
+        if not buttons or not row_frames:
+            return
+        widths: list[int] = []
+        for btn in buttons:
+            try:
+                w = int(btn.winfo_reqwidth())
+            except (tk.TclError, AttributeError, ValueError):
+                w = 72
+            widths.append(max(44, w))
+        placements = compute_chip_grid_layout(
+            widths,
+            max_width,
+            gap_px=DEFAULT_CHIP_GAP_PX,
+            max_rows=len(row_frames),
+        )
+        used_rows: set[int] = set()
+        for btn, (r_idx, c_idx) in zip(buttons, placements):
+            used_rows.add(r_idx)
+            try:
+                btn.grid(
+                    in_=row_frames[r_idx],
+                    row=0,
+                    column=c_idx,
+                    padx=(0, DEFAULT_CHIP_GAP_PX),
+                    pady=1,
+                    sticky="w",
+                )
+            except (tk.TclError, AttributeError):
+                pass
+        for r_idx, rframe in enumerate(row_frames):
+            try:
+                if r_idx in used_rows:
+                    rframe.grid()
+                else:
+                    rframe.grid_remove()
+            except (tk.TclError, AttributeError):
+                pass
+
+    def _reflow_all_chips(self, container_width: int) -> None:
+        usable = min(840, max(240, int(container_width) - 72))
+        what_btns = [
+            self.what_chip_buttons[k]
+            for k in FACET_ORDER
+            if k in self.what_chip_buttons and self.what_chip_buttons[k] is not None
+        ]
+        self._reflow_chip_pool(what_btns, self.what_row_frames, usable)
+        if self._displayed_variants and self.variant_chip_container is not None:
+            active_var_btns: list[Any] = []
+            if self.variant_all_button is not None:
+                active_var_btns.append(self.variant_all_button)
+            for idx in range(len(self._displayed_variants)):
+                if idx < len(self.variant_chip_buttons) and self.variant_chip_buttons[idx] is not None:
+                    active_var_btns.append(self.variant_chip_buttons[idx])
+            if (
+                self.variant_overflow_label is not None
+                and self.variant_overflow_var is not None
+                and str(self.variant_overflow_var.get() or "").strip()
+            ):
+                active_var_btns.append(self.variant_overflow_label)
+            self._reflow_chip_pool(active_var_btns, self.variant_row_frames, usable)
+
+    def _render_variant_chips(
+        self,
+        variants: Sequence[CharacterVariantInfo],
+        *,
+        total_count: int,
+        active_ids: Sequence[int],
+    ) -> None:
+        if self.variant_chip_container is None:
+            self._displayed_variants = tuple(variants[:MAX_VARIANT_CHIPS])
+            return
+        if len(variants) < 2:
+            self._displayed_variants = ()
+            for idx in range(MAX_VARIANT_CHIPS):
+                self._variant_slot_unit_ids[idx] = None
+                self._variant_slot_tooltips[idx] = ""
+            for btn in self.variant_chip_buttons:
+                try:
+                    btn.grid_remove()
+                except (tk.TclError, AttributeError):
+                    pass
+            if self.variant_all_button is not None:
+                try:
+                    self.variant_all_button.grid_remove()
+                except (tk.TclError, AttributeError):
+                    pass
+            if self.variant_overflow_label is not None:
+                self._set_var(self.variant_overflow_var, "")
+                try:
+                    self.variant_overflow_label.grid_remove()
+                except (tk.TclError, AttributeError):
+                    pass
+            try:
+                self.variant_chip_container.grid_remove()
+            except (tk.TclError, AttributeError):
+                pass
+            return
+
+        # Tempering Lock 3: always include active/typed variants in visible MAX_VARIANT_CHIPS pool.
+        active_set = set(active_ids)
+        if len(variants) > MAX_VARIANT_CHIPS:
+            pinned = [v for v in variants if v.unit_id in active_set]
+            others = [v for v in variants if v.unit_id not in active_set]
+            visible_variants = tuple(
+                sorted((pinned + others)[:MAX_VARIANT_CHIPS], key=lambda v: v.unit_id)
+            )
+        else:
+            visible_variants = tuple(variants)
+
+        self._displayed_variants = visible_variants
+        all_selected = self.selected_variant_ids is None and (
+            not active_set or len(active_set) >= len(variants)
+        )
+
+        if self.variant_all_button is not None:
+            all_style = (
+                "ExplorerChipActive.TButton" if all_selected else "ExplorerChip.TButton"
+            )
+            try:
+                self.variant_all_button.configure(
+                    text=f"All ({total_count})",
+                    style=all_style,
+                )
+            except (tk.TclError, AttributeError):
+                pass
+
+        for idx, btn in enumerate(self.variant_chip_buttons):
+            if idx < len(visible_variants):
+                vinfo = visible_variants[idx]
+                self._variant_slot_unit_ids[idx] = vinfo.unit_id
+                self._variant_slot_tooltips[idx] = (
+                    f"Filter to costume variant {vinfo.variant_tag} (unit_id {vinfo.unit_id}). "
+                    "Click again to toggle; click All to include every variant."
+                )
+                is_active = (not all_selected) and (vinfo.unit_id in active_set)
+                chip_style = (
+                    "ExplorerChipActive.TButton" if is_active else "ExplorerChip.TButton"
+                )
+                short_tag = truncate_breadcrumb_label(vinfo.variant_tag, 14)
+                try:
+                    btn.configure(text=short_tag, style=chip_style)
+                except (tk.TclError, AttributeError):
+                    pass
+            else:
+                self._variant_slot_unit_ids[idx] = None
+                self._variant_slot_tooltips[idx] = ""
+                try:
+                    btn.grid_remove()
+                except (tk.TclError, AttributeError):
+                    pass
+
+        hidden_more = max(0, int(total_count) - len(visible_variants))
+        if self.variant_overflow_label is not None:
+            if hidden_more > 0:
+                self._set_var(self.variant_overflow_var, f"+{hidden_more} more")
+            else:
+                self._set_var(self.variant_overflow_var, "")
+                try:
+                    self.variant_overflow_label.grid_remove()
+                except (tk.TclError, AttributeError):
+                    pass
+
+        try:
+            self.variant_chip_container.grid()
+        except (tk.TclError, AttributeError):
+            pass
+
+        reflow_w = self._last_chip_reflow_width if self._last_chip_reflow_width > 0 else 560
+        self._reflow_all_chips(reflow_w)
+
+    def _variant_slot_tooltip(self, slot_idx: int) -> str:
+        if 0 <= slot_idx < len(self._variant_slot_tooltips) and self._variant_slot_tooltips[slot_idx]:
+            return self._variant_slot_tooltips[slot_idx]
+        return "Toggle this costume variant filter for the resolved character."
+
+    def select_facet(self, facet_key: FacetKey) -> ExplorerFilterResult | None:
+        """Select a What facet chip explicitly (supports explicit All override)."""
+        if self._is_busy() or facet_key not in FACET_SPECS:
+            return None
+        self._explicit_facet = facet_key
+        return self.apply_filter(origin="facet_chip")
+
+    def toggle_variant(self, unit_id: int) -> ExplorerFilterResult | None:
+        """Toggle a single costume variant chip in the active variant set."""
+        if self._is_busy() or not self._displayed_variants:
+            return None
+        all_ids = {v.unit_id for v in self._displayed_variants}
+        if unit_id not in all_ids:
+            return None
+        if self.selected_variant_ids is None:
+            self.selected_variant_ids = frozenset({unit_id})
+        else:
+            next_set = set(self.selected_variant_ids)
+            if unit_id in next_set:
+                next_set.discard(unit_id)
+            else:
+                next_set.add(unit_id)
+            if not next_set or next_set >= all_ids:
+                self.selected_variant_ids = None
+            else:
+                self.selected_variant_ids = frozenset(next_set)
+        return self.apply_filter(origin="variant_chip")
+
+    def _on_variant_slot_click(self, slot_idx: int) -> None:
+        if 0 <= slot_idx < len(self._variant_slot_unit_ids):
+            uid = self._variant_slot_unit_ids[slot_idx]
+            if uid is not None:
+                self.toggle_variant(uid)
+
+    def select_all_variants(self) -> ExplorerFilterResult | None:
+        """Reset Variant chip selection back to all costume variants."""
+        if self._is_busy():
+            return None
+        self.selected_variant_ids = None
+        return self.apply_filter(origin="variant_chip")
 
     def _is_navigable_in_scope(self, folder_id: str) -> bool:
         """Return True iff ``folder_id`` is a valid navigable destination in the active scope."""
@@ -649,10 +995,30 @@ class ExplorerTabWidgets:
             else "CDN"
         )
         query = self.filter_result.query if self.filter_result is not None else ""
+        facet_lbl = (
+            FACET_SPECS[self.active_facet].label
+            if self.active_facet != "all"
+            else ""
+        )
+        if query and facet_lbl:
+            scope_desc = f"'{query}' · {facet_lbl}"
+        elif query:
+            scope_desc = f"'{query}'"
+        elif facet_lbl:
+            scope_desc = facet_lbl
+        else:
+            scope_desc = ""
+
         if mode == "global":
-            text = f"CDN Search ({total:,}): '{query}'"
+            if scope_desc:
+                text = f"CDN Search ({total:,}): {scope_desc}"
+            else:
+                text = f"CDN Search ({total:,})"
         elif mode == "narrowed":
-            text = f"Matches ({total:,}): {folder_lbl} · '{query}'"
+            if scope_desc:
+                text = f"Matches ({total:,}): {folder_lbl} · {scope_desc}"
+            else:
+                text = f"Matches ({total:,}): {folder_lbl}"
         else:
             text = f"{folder_lbl} ({total:,})"
         self._set_var(self.right_header_var, text)
@@ -1028,6 +1394,7 @@ class ExplorerTabWidgets:
             self.back_stack.clear()
             self._filter_back_stack.clear()
             self.page_offset = 0
+            self._reset_chip_and_variant_state()
 
         self.model = model
         if model.truth_version is not None:
@@ -1042,7 +1409,7 @@ class ExplorerTabWidgets:
                 f"Loaded: {model.total_file_count:,} files ({format_bytes(model.total_bytes)})",
             )
 
-        self.apply_filter(_preserve_same_tv_state=same_tv)
+        self.apply_filter(_preserve_same_tv_state=same_tv, origin="refresh")
         if same_tv and self._is_filtered():
             scope_changed = False
             if (
@@ -1088,6 +1455,7 @@ class ExplorerTabWidgets:
         self.back_stack.clear()
         self._filter_back_stack.clear()
         self.page_offset = 0
+        self._reset_chip_and_variant_state()
         self._set_var(self.truth_version_var, str(notice or "TruthVersion: not loaded"))
         self._set_alias_banner("")
         self._clear_all_panes()
@@ -1098,8 +1466,9 @@ class ExplorerTabWidgets:
         query: str | None = None,
         *,
         _preserve_same_tv_state: bool = False,
+        origin: FilterOrigin = "query",
     ) -> ExplorerFilterResult | None:
-        """Apply global literal + Stage 1 AliasCatalog + glossary filtering across all roots."""
+        """Apply global literal + IntentResolver + facet/variant filtering across all roots."""
         self._cancel_pending_search()
         if query is not None:
             self._suppress_search_trace = True
@@ -1108,23 +1477,72 @@ class ExplorerTabWidgets:
             finally:
                 self._suppress_search_trace = False
 
+        active_query = str(self.search_var.get() or "").strip()
+
+        # Tempering Lock 3: clear explicit facet override ONLY when query text actually changes.
+        query_changed = active_query != self._last_applied_query
+        if origin == "query" and query_changed:
+            self._explicit_facet = None
+        self._last_applied_query = active_query
+
         if self.model is None:
             self.filter_result = None
+            self.active_facet = self._explicit_facet or "all"
+            self._update_what_chip_styles()
+            self._render_variant_chips((), total_count=0, active_ids=())
             self._set_alias_banner("")
             self._clear_all_panes()
             self.update_selection_bar()
             return None
 
         was_filtered = self._is_filtered()
-        active_query = str(self.search_var.get() or "").strip()
+        intent_resolver = None
         alias_catalog = None
-        if active_query and callable(self.resolve_alias_catalog):
+        if callable(self.resolve_intent_resolver):
+            try:
+                intent_resolver = self.resolve_intent_resolver()
+            except Exception:
+                intent_resolver = None
+        if intent_resolver is None and (active_query or self._explicit_facet not in (None, "all")) and callable(self.resolve_alias_catalog):
             try:
                 alias_catalog = self.resolve_alias_catalog()
             except Exception:
                 alias_catalog = None
 
-        result = self.model.filter_tree(active_query, alias_catalog=alias_catalog)
+        # Check variant reset signature before applying selected_variant_ids on query changes.
+        effective_selected_variants = self.selected_variant_ids
+        if origin == "query" and query_changed:
+            effective_selected_variants = None
+
+        result = self.model.filter_tree(
+            active_query,
+            alias_catalog=alias_catalog,
+            intent_resolver=intent_resolver,
+            facet_filter=self._explicit_facet,
+            selected_variant_ids=effective_selected_variants,
+        )
+
+        # Sync What & Variant chips from IntentResolution without mutating search_var.
+        intent = result.intent_resolution
+        self.active_facet = result.active_facet
+        self._update_what_chip_styles()
+
+        if intent is not None and len(intent.all_variants) >= 2:
+            new_sig = intent.variant_reset_signature
+            if origin == "query" and new_sig != self._last_variant_signature:
+                self.selected_variant_ids = None
+            self._last_variant_signature = new_sig
+            self._render_variant_chips(
+                intent.all_variants,
+                total_count=intent.total_variant_count,
+                active_ids=intent.active_variant_ids,
+            )
+        else:
+            if origin == "query":
+                self.selected_variant_ids = None
+                self._last_variant_signature = ("", "", None)
+            self._render_variant_chips((), total_count=0, active_ids=())
+
         self.filter_result = result
         self._set_alias_banner(result.alias_banner_text)
 
@@ -1135,6 +1553,15 @@ class ExplorerTabWidgets:
                 self._filter_back_stack.clear()
                 self._search_scope_folder_id = ROOT_ALL_ID
                 self.page_offset = 0
+            elif origin in ("facet_chip", "variant_chip"):
+                # Tempering Lock 3: preserve narrowed in-filter folder if still non-empty.
+                cur_scope = self._search_scope_folder_id
+                if cur_scope != ROOT_ALL_ID and result.filtered_counts.get(cur_scope, (0, 0))[0] > 0:
+                    self.page_offset = 0
+                else:
+                    self._search_scope_folder_id = ROOT_ALL_ID
+                    self.current_folder_id = ROOT_ALL_ID
+                    self.page_offset = 0
             elif not _preserve_same_tv_state:
                 self._filter_back_stack.clear()
                 self._search_scope_folder_id = ROOT_ALL_ID
@@ -1171,7 +1598,10 @@ class ExplorerTabWidgets:
 
     def clear_search(self) -> None:
         self._cancel_pending_search()
-        self.apply_filter("")
+        self._explicit_facet = None
+        self.selected_variant_ids = None
+        self._last_variant_signature = ("", "", None)
+        self.apply_filter("", origin="query")
 
     def _cancel_pending_search(self) -> None:
         if self._search_after_id is not None:
@@ -1716,13 +2146,24 @@ class ExplorerTabWidgets:
         self.place_initial_sash()
 
     def handle_container_configure(self, width: int) -> None:
-        wrap = compute_banner_wraplength(width)
+        action_reserve = 0
+        for btn in (self.btn_alias_inspector, self.btn_edit_aliases):
+            if btn is not None:
+                try:
+                    if btn.winfo_manager():
+                        action_reserve += max(60, int(btn.winfo_reqwidth()) + 6)
+                except (tk.TclError, AttributeError, ValueError):
+                    pass
+        wrap = min(700, compute_banner_wraplength(max(120, int(width) - action_reserve - 24)))
         if wrap != self._last_wraplength:
             self._last_wraplength = wrap
             try:
                 self.alias_banner_label.configure(wraplength=wrap)
             except (tk.TclError, AttributeError):
                 pass
+        if abs(int(width) - self._last_chip_reflow_width) >= 12:
+            self._last_chip_reflow_width = int(width)
+            self._reflow_all_chips(int(width))
         if not self._sash_placed:
             self._schedule_sash_placement()
 
@@ -1750,6 +2191,9 @@ def build_explorer_tab(
     on_load_manifests: Callable[[bool], None],
     on_send_selection: Callable[[ExplorerHandoffPlan], None],
     resolve_alias_catalog: Callable[[], Any] | None = None,
+    resolve_intent_resolver: Callable[[], Any] | None = None,
+    on_open_alias_inspector: Callable[[], None] | None = None,
+    on_edit_user_aliases: Callable[[], None] | None = None,
     bind_tooltip: Callable[[tk.Widget, Callable[[Any], str]], None] | None = None,
     page_size: int = DEFAULT_CHILDREN_PAGE_SIZE,
     is_busy: Callable[[], bool] | None = None,
@@ -1759,7 +2203,7 @@ def build_explorer_tab(
     """Build the decoupled 2-pane Explorer tab using pure grid + PanedWindow.add()."""
     container = ttk.Frame(parent, padding=10)
     container.columnconfigure(0, weight=1)
-    container.rowconfigure(3, weight=1)
+    container.rowconfigure(4, weight=1)
 
     # Startup-DPI metrics & dedicated Explorer.Treeview style (no icon clipping).
     try:
@@ -1794,6 +2238,17 @@ def build_explorer_tab(
             ],
         )
         style.configure("ExplorerPager.TButton", padding=(3, 2))
+        style.configure("ExplorerChip.TButton", padding=(5, 1))
+        style.configure(
+            "ExplorerChipActive.TButton",
+            padding=(5, 1),
+            background=border_color,
+        )
+        style.map(
+            "ExplorerChipActive.TButton",
+            background=[("active", border_color), ("!disabled", border_color)],
+        )
+        style.configure("ExplorerLink.Toolbutton", background=crumb_bg, padding=(4, 1))
     except tk.TclError:
         pass
     left_min_px = _scale_px(DEFAULT_LEFT_PANE_MIN_PX, tk_scaling)
@@ -1858,21 +2313,117 @@ def build_explorer_tab(
     btn_clear_selection = ttk.Button(toolbar, text="Clear Selection", state="disabled")
     btn_clear_selection.grid(row=1, column=7, sticky="e")
 
-    # Row 1: Dedicated alias resolution banner strictly OUTSIDE both Treeviews (G-06)
+    # Row 1: Wrap-aware What & Dynamic Variant Chip Toolbar (per-row ttk.Frames)
+    chip_toolbar_frame = ttk.Frame(container, style="Card.TFrame", padding=(6, 4))
+    chip_toolbar_frame.grid(row=1, column=0, sticky="ew", pady=(0, 4))
+    chip_toolbar_frame.columnconfigure(0, weight=1)
+
+    what_chip_container = ttk.Frame(chip_toolbar_frame, style="Card.TFrame")
+    what_chip_container.grid(row=0, column=0, sticky="ew")
+    what_row_frames = tuple(
+        ttk.Frame(what_chip_container, style="Card.TFrame")
+        for _ in range(MAX_CHIP_WRAP_ROWS)
+    )
+    for r_idx, rframe in enumerate(what_row_frames):
+        rframe.grid(row=r_idx, column=0, sticky="w")
+        if r_idx > 1:
+            rframe.grid_remove()
+
+    what_chip_buttons: dict[FacetKey, ttk.Button] = {}
+    for idx, fkey in enumerate(FACET_ORDER):
+        spec = FACET_SPECS[fkey]
+        btn = ttk.Button(
+            what_chip_container,
+            text=spec.label,
+            width=0,
+            style="ExplorerChipActive.TButton" if fkey == "all" else "ExplorerChip.TButton",
+        )
+        # Conservative initial 2-row wrap (4 chips/row) keeps 150%-DPI reqwidth <= 940.
+        init_r = 0 if idx < 4 else 1
+        init_c = idx if idx < 4 else (idx - 4)
+        btn.grid(
+            in_=what_row_frames[init_r],
+            row=0,
+            column=init_c,
+            padx=(0, DEFAULT_CHIP_GAP_PX),
+            pady=1,
+            sticky="w",
+        )
+        what_chip_buttons[fkey] = btn
+
+    variant_chip_container = ttk.Frame(chip_toolbar_frame, style="Card.TFrame")
+    variant_chip_container.grid(row=1, column=0, sticky="ew", pady=(3, 0))
+    variant_row_frames = tuple(
+        ttk.Frame(variant_chip_container, style="Card.TFrame")
+        for _ in range(MAX_CHIP_WRAP_ROWS)
+    )
+    for r_idx, rframe in enumerate(variant_row_frames):
+        rframe.grid(row=r_idx, column=0, sticky="w")
+        rframe.grid_remove()
+
+    variant_all_button = ttk.Button(
+        variant_chip_container,
+        text="All",
+        width=0,
+        style="ExplorerChipActive.TButton",
+    )
+    variant_chip_buttons = tuple(
+        ttk.Button(
+            variant_chip_container,
+            text="",
+            width=0,
+            style="ExplorerChip.TButton",
+        )
+        for _ in range(MAX_VARIANT_CHIPS)
+    )
+    variant_overflow_var = tk.StringVar(value="")
+    variant_overflow_label = ttk.Label(
+        variant_chip_container,
+        textvariable=variant_overflow_var,
+        style="Muted.TLabel",
+    )
+    variant_chip_container.grid_remove()
+
+    # Row 2: Dedicated alias/intent banner strictly OUTSIDE both Treeviews (G-06)
+    alias_banner_frame = ttk.Frame(container, padding=(4, 0))
+    alias_banner_frame.grid(row=2, column=0, sticky="ew", pady=(0, 4))
+    alias_banner_frame.columnconfigure(0, weight=1)
+
     alias_banner_var = tk.StringVar(value="")
     alias_banner_label = ttk.Label(
-        container,
+        alias_banner_frame,
         textvariable=alias_banner_var,
         style="Muted.TLabel",
-        wraplength=600,
+        wraplength=DEFAULT_INITIAL_BANNER_WRAPLENGTH,
         justify="left",
     )
-    alias_banner_label.grid(row=1, column=0, sticky="ew", padx=4, pady=(0, 6))
-    alias_banner_label.grid_remove()
+    alias_banner_label.grid(row=0, column=0, sticky="ew", padx=(0, 6))
 
-    # Row 2: Top Read-Only Clickable Breadcrumb Address Bar (fixed 4-slot pool)
+    btn_alias_inspector: ttk.Button | None = None
+    btn_edit_aliases: ttk.Button | None = None
+    if callable(on_open_alias_inspector):
+        btn_alias_inspector = ttk.Button(
+            alias_banner_frame,
+            text="Alias Inspector",
+            width=0,
+            style="ExplorerLink.Toolbutton",
+            command=on_open_alias_inspector,
+        )
+        btn_alias_inspector.grid(row=0, column=1, sticky="e", padx=(0, 4))
+    if callable(on_edit_user_aliases):
+        btn_edit_aliases = ttk.Button(
+            alias_banner_frame,
+            text="Edit Aliases...",
+            width=0,
+            style="ExplorerLink.Toolbutton",
+            command=on_edit_user_aliases,
+        )
+        btn_edit_aliases.grid(row=0, column=2, sticky="e")
+    alias_banner_frame.grid_remove()
+
+    # Row 3: Top Read-Only Clickable Breadcrumb Address Bar (fixed 4-slot pool)
     address_bar = ttk.Frame(container, style="Card.TFrame", padding=(6, 4))
-    address_bar.grid(row=2, column=0, sticky="ew", pady=(0, 6))
+    address_bar.grid(row=3, column=0, sticky="ew", pady=(0, 6))
     address_bar.columnconfigure(11, weight=1)
 
     btn_back = ttk.Button(address_bar, text="< Back", width=7, state="disabled")
@@ -1909,7 +2460,7 @@ def build_explorer_tab(
     breadcrumb_search_label.grid(row=0, column=10, padx=(2, 4), sticky="w")
     breadcrumb_search_label.grid_remove()
 
-    # Row 3: 2-Pane Horizontal Split (classic tk.PanedWindow supports per-pane minsize)
+    # Row 4: 2-Pane Horizontal Split (classic tk.PanedWindow supports per-pane minsize)
     paned = tk.PanedWindow(
         container,
         orient="horizontal",
@@ -1919,7 +2470,7 @@ def build_explorer_tab(
         relief="flat",
         showhandle=False,
     )
-    paned.grid(row=3, column=0, sticky="nsew")
+    paned.grid(row=4, column=0, sticky="nsew")
 
     # Left Pane: Virtual CDN Folder Tree (folders only, zero sentinels)
     folder_tree_frame = build_bordered_tree_frame(
@@ -2034,9 +2585,9 @@ def build_explorer_tab(
     paned.add(folder_tree_frame, minsize=left_min_px, stretch="never")
     paned.add(right_pane, minsize=right_min_px, stretch="always")
 
-    # Row 4: Bottom selection summary bar
+    # Row 5: Bottom selection summary bar
     bottom = ttk.Frame(container, style="Card.TFrame", padding=8)
-    bottom.grid(row=4, column=0, sticky="ew", pady=(6, 0))
+    bottom.grid(row=5, column=0, sticky="ew", pady=(6, 0))
     bottom.columnconfigure(0, weight=1)
 
     selection_summary_var = tk.StringVar(value="Selected: 0 files (0 B)")
@@ -2087,9 +2638,25 @@ def build_explorer_tab(
         on_load_manifests=on_load_manifests,
         on_send_selection=on_send_selection,
         resolve_alias_catalog=resolve_alias_catalog,
+        resolve_intent_resolver=resolve_intent_resolver,
+        on_open_alias_inspector=on_open_alias_inspector,
+        on_edit_user_aliases=on_edit_user_aliases,
         page_size=page_size,
         is_busy=is_busy,
         btn_toggle_check=btn_toggle_check,
+        alias_banner_frame=alias_banner_frame,
+        btn_alias_inspector=btn_alias_inspector,
+        btn_edit_aliases=btn_edit_aliases,
+        chip_toolbar_frame=chip_toolbar_frame,
+        what_chip_container=what_chip_container,
+        what_row_frames=what_row_frames,
+        what_chip_buttons=what_chip_buttons,
+        variant_chip_container=variant_chip_container,
+        variant_row_frames=variant_row_frames,
+        variant_all_button=variant_all_button,
+        variant_chip_buttons=variant_chip_buttons,
+        variant_overflow_label=variant_overflow_label,
+        variant_overflow_var=variant_overflow_var,
         tree_frame=tree_frame,
         folder_tree=folder_tree,
         folder_tree_frame=folder_tree_frame,
@@ -2131,6 +2698,11 @@ def build_explorer_tab(
     btn_prev_page.configure(command=widgets.go_prev_page)
     btn_next_page.configure(command=widgets.go_next_page)
     btn_last_page.configure(command=widgets.go_last_page)
+    for fkey, chip_btn in what_chip_buttons.items():
+        chip_btn.configure(command=lambda fk=fkey: widgets.select_facet(fk))
+    variant_all_button.configure(command=widgets.select_all_variants)
+    for v_idx, v_btn in enumerate(variant_chip_buttons):
+        v_btn.configure(command=lambda idx=v_idx: widgets._on_variant_slot_click(idx))
     for slot_idx, seg_btn in enumerate(breadcrumb_buttons_list):
         seg_btn.configure(command=lambda idx=slot_idx: widgets._on_breadcrumb_slot_click(idx))
 
@@ -2292,6 +2864,33 @@ def build_explorer_tab(
             btn_up,
             lambda _e: "Move up one level to the parent CDN folder (Alt+Up).",
         )
+        for fkey, chip_btn in what_chip_buttons.items():
+            desc = FACET_SPECS[fkey].description
+            bind_tooltip(
+                chip_btn,
+                lambda _e, d=desc, lbl=FACET_SPECS[fkey].label: (
+                    f"Filter Explorer results by '{lbl}': {d}"
+                ),
+            )
+        bind_tooltip(
+            variant_all_button,
+            lambda _e: "Include all enumerated costume variants for the resolved character.",
+        )
+        for v_idx, v_btn in enumerate(variant_chip_buttons):
+            bind_tooltip(
+                v_btn,
+                lambda _e, idx=v_idx: widgets._variant_slot_tooltip(idx),
+            )
+        if btn_alias_inspector is not None:
+            bind_tooltip(
+                btn_alias_inspector,
+                lambda _e: "Open the Glossary Search Aliases sub-tab to inspect official codenames, built-in intents, user aliases, and Event Registry entries.",
+            )
+        if btn_edit_aliases is not None:
+            bind_tooltip(
+                btn_edit_aliases,
+                lambda _e: "Open user_aliases.json in your editor to add or customize character, variant, feature, or event aliases.",
+            )
         for slot_idx, seg_btn in enumerate(breadcrumb_buttons_list):
             bind_tooltip(
                 seg_btn,
@@ -2402,20 +3001,26 @@ __all__ = [
     "BREADCRUMB_MAX_LABEL_CHARS",
     "BREADCRUMB_SLOT_COUNT",
     "DEFAULT_CHILDREN_PAGE_SIZE",
+    "DEFAULT_CHIP_GAP_PX",
     "DEFAULT_EXPLORER_BORDER_COLOR",
     "DEFAULT_EXPLORER_SURFACE_COLOR",
+    "DEFAULT_INITIAL_BANNER_WRAPLENGTH",
     "DEFAULT_LEFT_PANE_MIN_PX",
     "DEFAULT_RIGHT_PANE_MIN_PX",
     "DEFAULT_SASH_WIDTH_PX",
     "ExplorerTabWidgets",
+    "FilterOrigin",
     "LOAD_MORE_PREFIX",
+    "MAX_CHIP_WRAP_ROWS",
     "MAX_ITEM_PAGE_SIZE",
+    "MAX_VARIANT_CHIPS",
     "PLACEHOLDER_PREFIX",
     "SEARCH_DEBOUNCE_MS",
     "ScopeMode",
     "build_bordered_tree_frame",
     "build_explorer_tab",
     "compute_banner_wraplength",
+    "compute_chip_grid_layout",
     "compute_initial_sash",
     "is_sentinel_iid",
     "parse_load_more_iid",

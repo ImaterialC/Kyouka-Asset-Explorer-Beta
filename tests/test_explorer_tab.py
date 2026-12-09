@@ -1073,7 +1073,7 @@ class ExplorerTabHeadlessTests(unittest.TestCase):
         widgets.set_tree(model)
 
         # Path 1: Untouched search -> Clear Filter returns to pre-search folder.
-        widgets.navigate_to("grp:movie:movie")
+        widgets.navigate_to("grp:movie:other_movie")
         widgets.apply_filter("kyouka")
         self.assertEqual(widgets.resolve_item_scope()[2], "global")
         self.assertIn("CDN Search (2): 'kyouka'", widgets.right_header_var.get())
@@ -1081,12 +1081,12 @@ class ExplorerTabHeadlessTests(unittest.TestCase):
         self.assertEqual(widgets.btn_up.state, "disabled")
         self.assertIn("folder", widgets.tree.cget("displaycolumns"))
         self.assertEqual(len(widgets.tree.get_children("")), 2)
-        self.assertNotIn("grp:movie:movie", widgets._materialized_folder_iids)
+        self.assertNotIn("grp:movie:other_movie", widgets._materialized_folder_iids)
         self.assertTrue(widgets.alias_banner_label.mapped)
         self.assertTrue(all(not i.startswith("banner") for i in widgets._iter_materialized_iids()))
 
         widgets.clear_search()
-        self.assertEqual(widgets.current_folder_id, "grp:movie:movie")
+        self.assertEqual(widgets.current_folder_id, "grp:movie:other_movie")
         self.assertEqual(widgets.resolve_item_scope()[2], "folder")
         self.assertEqual(len(widgets.tree.get_children("")), 1)
 
@@ -1108,19 +1108,19 @@ class ExplorerTabHeadlessTests(unittest.TestCase):
         self.assertEqual(len(widgets.tree.get_children("")), 2)
 
         # Narrow again to grp:sound:voice, then Clear Filter stays on grp:sound:voice unfiltered
-        # and pushes pre-search grp:movie:movie onto unfiltered back_stack.
+        # and pushes pre-search grp:movie:other_movie onto unfiltered back_stack.
         widgets.handle_folder_click(
             region="tree", column="#0", iid="grp:sound:voice", element="text"
         )
         widgets.clear_search()
         self.assertEqual(widgets.current_folder_id, "grp:sound:voice")
         self.assertTrue(widgets.go_back())
-        self.assertEqual(widgets.current_folder_id, "grp:movie:movie")
+        self.assertEqual(widgets.current_folder_id, "grp:movie:other_movie")
         self.assertTrue(widgets.go_back())
         self.assertEqual(widgets.current_folder_id, cet.ROOT_ALL_ID)
 
         # Clicking already-active root:all in global mode is a pure no-op preserving Clear Filter.
-        widgets.navigate_to("grp:movie:movie")
+        widgets.navigate_to("grp:movie:other_movie")
         widgets.apply_filter("kyouka")
         self.assertEqual(widgets.folder_tree.selection(), (cet.ROOT_ALL_ID,))
         self.assertIsNone(
@@ -1131,7 +1131,7 @@ class ExplorerTabHeadlessTests(unittest.TestCase):
         self.assertFalse(widgets._navigated_during_filter)
         self.assertEqual(widgets.btn_back.state, "disabled")
         widgets.clear_search()
-        self.assertEqual(widgets.current_folder_id, "grp:movie:movie")
+        self.assertEqual(widgets.current_folder_id, "grp:movie:other_movie")
 
         # Zero-match search still renders root:all at 0/N without crashing.
         widgets.apply_filter("no_such_match_xyz")
@@ -1759,6 +1759,7 @@ class ExplorerTabHeadlessTests(unittest.TestCase):
                 self.assertLessEqual(address_bar.winfo_reqwidth(), 940)
                 root.update()
                 self.assertLessEqual(widgets.container.winfo_width(), 980)
+                self.assertGreaterEqual(widgets.paned.winfo_height(), 120)
                 self.assertLessEqual(address_bar.winfo_reqwidth(), 940)
                 self.assertLessEqual(
                     widgets.folder_tree_frame.winfo_reqwidth(),
@@ -1913,7 +1914,150 @@ class ExplorerTabHeadlessTests(unittest.TestCase):
             self.assertEqual(set(right_cols.keys()), {"#0", "#1", "#2", "#3", "#4"})
             for tip_text in right_cols.values():
                 self.assertTrue(tip_text.strip())
+
+            # Stage 1: Verify explicit English tooltips on all pooled chip buttons & banner links.
+            for fkey, chip_btn in widgets.what_chip_buttons.items():
+                self.assertIn(chip_btn, app._explicit_widget_tooltips, msg=f"Missing tooltip for chip {fkey}")
+                self.assertTrue(app._explicit_widget_tooltips[chip_btn](None).strip())
+            self.assertIn(widgets.variant_all_button, app._explicit_widget_tooltips)
+            for v_btn in widgets.variant_chip_buttons:
+                self.assertIn(v_btn, app._explicit_widget_tooltips)
+                self.assertTrue(app._explicit_widget_tooltips[v_btn](None).strip())
+            if widgets.btn_alias_inspector is not None:
+                self.assertIn(widgets.btn_alias_inspector, app._explicit_widget_tooltips)
+            if widgets.btn_edit_aliases is not None:
+                self.assertIn(widgets.btn_edit_aliases, app._explicit_widget_tooltips)
         finally:
+            try:
+                root.destroy()
+            except tk.TclError:
+                pass
+
+    def test_stage1_chip_layout_helper_and_state_machine_sync(self) -> None:
+        from src.intent_resolver import IntentResolver
+
+        # Pure chip wrapping helper
+        layout = explorer_tab_module.compute_chip_grid_layout(
+            [100, 100, 100, 100], max_width=210, gap_px=4
+        )
+        self.assertEqual(layout, ((0, 0), (0, 1), (1, 0), (1, 1)))
+
+        units = [
+            UnitAliasRecord(unit_id=103601, unit_name="Kyouka", unit_name_jp="\u30ad\u30e7\u30a6\u30ab", kana="\u304d\u3087\u3046\u304b"),
+            UnitAliasRecord(unit_id=109701, unit_name="Kyouka (Halloween)", unit_name_jp="\u30ad\u30e7\u30a6\u30ab\uff08\u30cf\u30ed\u30a6\u30a3\u30f3\uff09", kana="\u304d\u3087\u3046\u304b"),
+            UnitAliasRecord(unit_id=122701, unit_name="Kyouka (Summer)", unit_name_jp="\u30ad\u30e7\u30a6\u30ab\uff08\u30b5\u30de\u30fc\uff09", kana="\u304d\u3087\u3046\u304b"),
+        ]
+        resolver = IntentResolver(alias_catalog=AliasCatalog(units=units), event_aliases_path=None)
+        targets = [
+            cet.ExplorerTarget.create(root_key="asset_bundles", manifest_name="unit2_assetmanifest", raw_path="a/unit_icon_unit_103611.unity3d", size=100, content_md5="a" * 32, pool_token="u1"),
+            cet.ExplorerTarget.create(root_key="asset_bundles", manifest_name="unit2_assetmanifest", raw_path="a/unit_icon_unit_122711.unity3d", size=100, content_md5="b" * 32, pool_token="u2"),
+            cet.ExplorerTarget.create(root_key="movie", manifest_name="movie2manifest", raw_path="m/cutin_103601.usm", size=200, pool_token="mv1"),
+            cet.ExplorerTarget.create(root_key="movie", manifest_name="movie2manifest", raw_path="m/cutin_122701.usm", size=200, pool_token="mv2"),
+        ]
+        model = cet.CdnExplorerTree.from_targets(targets, truth_version=10071800)
+        widgets = _make_headless_explorer_widgets(resolve_alias_catalog=lambda: resolver.alias_catalog)
+        widgets.resolve_intent_resolver = lambda: resolver
+        widgets.set_tree(model)
+
+        # Typing "kyouka ub" syncs active_facet -> ub_video without mutating search_var
+        widgets.apply_filter("kyouka ub")
+        self.assertEqual(widgets.active_facet, "ub_video")
+        self.assertEqual(widgets.search_var.get(), "kyouka ub")
+        self.assertEqual(widgets.filter_result.matched_leaf_count, 2)
+        self.assertTrue(widgets.has_active_filter())
+
+        # Clicking explicit All chip overrides typed "ub" (no deadlock — Tempering Lock 3!)
+        widgets.select_facet("all")
+        self.assertEqual(widgets.active_facet, "all")
+        self.assertEqual(widgets._explicit_facet, "all")
+        self.assertEqual(widgets.filter_result.matched_leaf_count, 4)
+
+        # Narrowing folder then toggling variant preserves narrowed folder if non-empty
+        widgets.handle_folder_click(region="tree", column="#0", iid="grp:movie:cutin", element="text")
+        self.assertEqual(widgets.resolve_item_scope()[0], "grp:movie:cutin")
+        widgets.toggle_variant(122701)
+        self.assertEqual(widgets.resolve_item_scope()[0], "grp:movie:cutin")
+        self.assertEqual(widgets.filter_result.matched_leaf_count, 2)
+
+        # Query change "kyouka" -> "s.kyouka" -> "kyouka" resets/syncs variants cleanly
+        widgets.apply_filter("s.kyouka")
+        self.assertEqual(widgets.filter_result.intent_resolution.active_variant_ids, (122701,))
+        widgets.apply_filter("kyouka")
+        self.assertEqual(widgets.filter_result.intent_resolution.active_variant_ids, (103601, 109701, 122701))
+
+        # Chip-only filter formats right header without empty '' quotes
+        widgets.clear_search()
+        self.assertFalse(widgets.has_active_filter())
+        widgets.select_facet("ub_video")
+        self.assertTrue(widgets.has_active_filter())
+        self.assertNotIn("''", widgets.right_header_var.get())
+        self.assertIn("UB / Char", widgets.right_header_var.get())
+
+        # reset_tree resets chips/variants
+        widgets.reset_tree()
+        self.assertEqual(widgets.active_facet, "all")
+        self.assertIsNone(widgets._explicit_facet)
+        self.assertIsNone(widgets.selected_variant_ids)
+
+    def test_stage1_real_tk_chips_variants_banner_980x680_and_150_dpi(self) -> None:
+        from src.intent_resolver import IntentResolver
+
+        units = [
+            UnitAliasRecord(unit_id=103601, unit_name="Kyouka", unit_name_jp="\u30ad\u30e7\u30a6\u30ab", kana="\u304d\u3087\u3046\u304b"),
+            UnitAliasRecord(unit_id=109701, unit_name="Kyouka (Halloween)", unit_name_jp="\u30ad\u30e7\u30a6\u30ab\uff08\u30cf\u30ed\u30a6\u30a3\u30f3\uff09", kana="\u304d\u3087\u3046\u304b"),
+            UnitAliasRecord(unit_id=122701, unit_name="Kyouka (Summer)", unit_name_jp="\u30ad\u30e7\u30a6\u30ab\uff08\u30b5\u30de\u30fc\uff09", kana="\u304d\u3087\u3046\u304b"),
+        ]
+        resolver = IntentResolver(alias_catalog=AliasCatalog(units=units), event_aliases_path=None)
+        targets = [
+            cet.ExplorerTarget.create(root_key="asset_bundles", manifest_name="unit2_assetmanifest", raw_path="a/unit_icon_unit_103611.unity3d", size=100, content_md5="a" * 32, pool_token="u1"),
+            cet.ExplorerTarget.create(root_key="movie", manifest_name="movie2manifest", raw_path="m/cutin_103601.usm", size=200, pool_token="mv1"),
+        ]
+        inspector_called = []
+        edit_called = []
+        try:
+            root = tk.Tk()
+        except tk.TclError as exc:
+            self.skipTest(f"Tk display unavailable: {exc}")
+        orig_scaling = float(root.tk.call("tk", "scaling"))
+        try:
+            root.geometry("980x680+9000+9000")
+            root.tk.call("tk", "scaling", 2.0)
+            widgets = explorer_tab_module.build_explorer_tab(
+                root,
+                on_load_manifests=lambda _f: None,
+                on_send_selection=lambda _p: None,
+                resolve_intent_resolver=lambda: resolver,
+                on_open_alias_inspector=lambda: inspector_called.append(True),
+                on_edit_user_aliases=lambda: edit_called.append(True),
+            )
+            widgets.container.pack(fill="both", expand=True)
+            model = cet.CdnExplorerTree.from_targets(targets, truth_version=10071800)
+            widgets.set_tree(model)
+            widgets.apply_filter("kyouka ub")
+            root.update()
+
+            # Tempering Lock 6: both reqwidth <= 940 AND paned height >= 120 at 980x680 @ 150% DPI
+            self.assertLessEqual(widgets.container.winfo_reqwidth(), 940)
+            self.assertGreaterEqual(widgets.paned.winfo_height(), 120)
+            self.assertTrue(bool(widgets.variant_chip_container.winfo_manager()))
+            self.assertTrue(bool(widgets.alias_banner_frame.winfo_manager()))
+
+            # G-12: set_busy(True) disables chips & banner links
+            widgets.set_busy(True)
+            for btn in widgets.what_chip_buttons.values():
+                self.assertEqual(str(btn.cget("state")), "disabled")
+            self.assertEqual(str(widgets.variant_all_button.cget("state")), "disabled")
+            widgets.set_busy(False)
+
+            widgets.btn_alias_inspector.invoke()
+            widgets.btn_edit_aliases.invoke()
+            self.assertEqual(inspector_called, [True])
+            self.assertEqual(edit_called, [True])
+        finally:
+            try:
+                root.tk.call("tk", "scaling", orig_scaling)
+            except tk.TclError:
+                pass
             try:
                 root.destroy()
             except tk.TclError:
