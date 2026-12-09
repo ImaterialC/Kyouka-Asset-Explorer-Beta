@@ -16,13 +16,21 @@ from .completion_dialog import (
     resolve_completion_output_dir,
 )
 from .download_right_panel import DownloadRightPanelWidgets, build_download_right_panel
+from .explorer_icons import (
+    EXPLORER_ICON_KEYS,
+    compute_explorer_rowheight,
+    compute_icon_px,
+)
 from .explorer_tab import (
     DEFAULT_CHILDREN_PAGE_SIZE,
     ExplorerTabWidgets,
     LOAD_MORE_PREFIX,
+    MAX_ITEM_PAGE_SIZE,
     PLACEHOLDER_PREFIX,
     build_bordered_tree_frame,
     build_explorer_tab,
+    compute_banner_wraplength,
+    compute_initial_sash,
     is_sentinel_iid,
     parse_load_more_iid,
 )
@@ -82,12 +90,14 @@ __all__ = [
     "DEFAULT_UNITS_PER_NOTCH",
     "DownloadCompleteDialog",
     "DownloadRightPanelWidgets",
+    "EXPLORER_ICON_KEYS",
     "ExplorerTabWidgets",
     "GRADIENT_STOPS",
     "GradientProgressBar",
     "LOAD_MORE_PREFIX",
     "MAX_GIF_FRAMES",
     "MAX_GIF_SIZE",
+    "MAX_ITEM_PAGE_SIZE",
     "METADATA_EXPORT_DESCRIPTIONS",
     "METADATA_EXPORT_LABELS",
     "MetadataFooterWidgets",
@@ -107,7 +117,11 @@ __all__ = [
     "build_gradient_palette",
     "build_metadata_footer",
     "build_progress_telemetry_footer",
+    "compute_banner_wraplength",
+    "compute_explorer_rowheight",
     "compute_gif_budget",
+    "compute_icon_px",
+    "compute_initial_sash",
     "flash_window",
     "format_compact_bytes",
     "is_sentinel_iid",

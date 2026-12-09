@@ -1003,7 +1003,7 @@ class KyoukaAssetExplorerApp:
             return ""
         descriptions = {
             "Download": "One continuous target-selection workspace. Double-click an ordinary preset to verify/apply its filters only; edit Manifest, AssetBundle, and File filters, set filename exclusions, post-download bundle content, and download options. Use the separate Preview tab, then Start Download.",
-            "Explorer": "Browse all CDN manifests (AssetBundles, Sound, Movie) as a virtual folder tree with alias/glossary filtering, Raw CDN Path toggle, tri-state checkboxes, and exact handoff to Download without blanket CDN downloads.",
+            "Explorer": "Browse all CDN manifests (AssetBundles, Sound, Movie) in a 2-pane folder-and-file Explorer with clickable breadcrumbs, global alias/glossary search, Raw CDN Path toggle, tri-state checkboxes, bounded pagination, and exact handoff to Download without blanket CDN downloads.",
             "Manifests": "Browse the CDN manifest index for the active TruthVersion. Load or refresh manifest lists, inspect individual entries, and send exact targets to Download.",
             "Converter": "Convert existing .unity3d, .awb, and .usm files from disk without downloading them from the CDN.",
             "Glossary": "Decode common asset paths, Story IDs, Unit IDs, and project naming conventions. Use this when a filename or identifier is unfamiliar.",
