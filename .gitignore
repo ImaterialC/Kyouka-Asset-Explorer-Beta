@@ -8,6 +8,7 @@
 !tests/**
 !.github
 !.github/**
+!ai-code-slices
 !example.py
 !pae_gui.py
 !kyouka_asset_explorer.py
