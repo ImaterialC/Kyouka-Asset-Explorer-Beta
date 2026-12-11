@@ -1,0 +1,605 @@
+    def resolve_intent(
+        self,
+        query: str,
+        *,
+        facet_filter: FacetKey | None = None,
+        selected_variant_ids: frozenset[int] | None = None,
+        variant_override_all: bool = False,
+    ) -> IntentResolution:
+        """Resolve a user query + optional UI facet/variant overrides deterministically."""
+        raw_query = str(query or "")
+        trimmed = unicodedata.normalize("NFKC", raw_query).strip()
+        explicit_facet: FacetKey | None = (
+            facet_filter if facet_filter in FACET_SPECS else None
+        )
+
+        # Empty query: pure chip-only filter or unfiltered.
+        if not trimmed:
+            eff = explicit_facet or "all"
+            return IntentResolution(
+                original_query=raw_query,
+                normalized_query="",
+                detected_facet="all",
+                effective_facet=eff,
+                db_available=self._db_cache.db_available if self._db_cache._loaded else False,
+                warnings=tuple(self._warnings),
+                summary_note=(
+                    f"Facet filter: {FACET_SPECS[eff].label}" if eff != "all" else ""
+                ),
+            )
+
+        if len(trimmed) > MAX_QUERY_LENGTH:
+            return IntentResolution(
+                original_query=raw_query,
+                normalized_query=trimmed[:MAX_QUERY_LENGTH],
+                effective_facet=explicit_facet or "all",
+                blocked_reason="query_too_long",
+                warnings=tuple(self._warnings),
+            )
+
+        # Raw CDN paths / filenames with extensions never split into Who x What.
+        if _is_raw_path_or_filename(trimmed):
+            eff = explicit_facet or "all"
+            return IntentResolution(
+                original_query=raw_query,
+                normalized_query=_normalize_ascii_phrase(trimmed),
+                who_query=trimmed,
+                detected_facet="all",
+                effective_facet=eff,
+                is_literal_x_what=(eff != "all"),
+                warnings=tuple(self._warnings),
+            )
+
+        # Pure numeric IDs or Japanese text: extract leading/trailing ASCII facet triggers
+        # before short-circuiting to Event Registry / literal-x-What.
+        if (trimmed.isascii() and trimmed.isdigit()) or _contains_japanese(trimmed):
+            if _contains_japanese(trimmed):
+                jp_who, jp_detected_facet, jp_ub_strict, _jp_trig = _extract_edge_ascii_facet(
+                    trimmed
+                )
+            else:
+                jp_who, jp_detected_facet, jp_ub_strict = trimmed, "all", False
+            eff = explicit_facet if explicit_facet is not None else jp_detected_facet
+            if explicit_facet is not None:
+                jp_ub_strict = (
+                    explicit_facet == "ub_video"
+                    and jp_detected_facet == "ub_video"
+                    and jp_ub_strict
+                )
+            if eff in ("event", "cg_still", "voice"):
+                matched_events = self._lookup_events(jp_who)
+                if matched_events:
+                    ev_patterns = self._build_event_patterns(matched_events)
+                    return IntentResolution(
+                        original_query=raw_query,
+                        normalized_query=trimmed,
+                        who_query=jp_who,
+                        canonical_who_key=f"event:{matched_events[0].key}",
+                        detected_facet=jp_detected_facet,
+                        effective_facet=eff,
+                        ub_strict_movie=jp_ub_strict,
+                        matched_events=matched_events,
+                        patterns=ev_patterns,
+                        is_composite_and=True,
+                        candidate_evidence_label=(
+                            f"Candidate ({', '.join(ev_patterns.evidence_notes)})"
+                            if ev_patterns.evidence_notes
+                            else "Candidate (Event Registry)"
+                        ),
+                        db_available=self._db_cache.db_available,
+                        warnings=self.warnings,
+                        summary_note=f"Event match: {matched_events[0].title}",
+                    )
+            return IntentResolution(
+                original_query=raw_query,
+                normalized_query=trimmed,
+                who_query=jp_who,
+                detected_facet=jp_detected_facet,
+                effective_facet=eff,
+                ub_strict_movie=jp_ub_strict,
+                is_literal_x_what=(eff != "all"),
+                warnings=tuple(self._warnings),
+            )
+
+        # Extract What facet and 6* rarity (whitespace-only, order-insensitive).
+        who_part, detected_facet, ub_strict_movie, rarity_hint, _trig = (
+            self._extract_facet_and_rarity(trimmed)
+        )
+        effective_facet: FacetKey = (
+            explicit_facet if explicit_facet is not None else detected_facet
+        )
+        # If explicit facet overrode ub_video with a non-ub chip or explicit "ub_video" chip:
+        if explicit_facet is not None:
+            ub_strict_movie = (explicit_facet == "ub_video" and detected_facet == "ub_video" and ub_strict_movie)
+
+        norm_full = _normalize_ascii_phrase(trimmed)
+
+        # Standalone rarity token without character (e.g. "6*")
+        if not who_part and rarity_hint == 6:
+            if effective_facet != "all":
+                return IntentResolution(
+                    original_query=raw_query,
+                    normalized_query=norm_full,
+                    detected_facet=detected_facet,
+                    effective_facet=effective_facet,
+                    ub_strict_movie=ub_strict_movie,
+                    rarity_hint=6,
+                    blocked_reason="standalone_variant_requires_base_unit",
+                    warnings=tuple(self._warnings),
+                )
+            return IntentResolution(
+                original_query=raw_query,
+                normalized_query=norm_full,
+                detected_facet=detected_facet,
+                effective_facet="all",
+                rarity_hint=6,
+                blocked_reason="standalone_variant_requires_base_unit",
+                warnings=tuple(self._warnings),
+            )
+
+        # Pure What-only query (e.g. "ub", "cg", "bond story", "event", "side story")
+        if not who_part:
+            # Resolve through AliasCatalog for backward-compatible feature metadata (tables, prefixes)
+            alias_res = self._catalog.resolve(trimmed)
+            return IntentResolution(
+                original_query=raw_query,
+                normalized_query=norm_full,
+                detected_facet=detected_facet,
+                effective_facet=effective_facet,
+                ub_strict_movie=ub_strict_movie,
+                alias_resolution=alias_res if alias_res.has_expansion else None,
+                warnings=tuple(self._warnings),
+                summary_note=(
+                    f"Facet: {FACET_SPECS[effective_facet].label}"
+                    if effective_facet != "all"
+                    else ""
+                ),
+            )
+
+        # Check hatsune / shiori (or any dual character + event feature) collision.
+        is_collision = self._is_char_vs_event_collision(who_part)
+        if is_collision:
+            who_norm = _normalize_ascii_phrase(who_part)
+            # Rule 2: Event wins when effective_facet == "event" and no variant chip / rarity override
+            if (
+                effective_facet == "event"
+                and rarity_hint is None
+                and selected_variant_ids is None
+            ):
+                feat_res = self._catalog.resolve(who_norm, prefer_character=False)
+                if who_norm == "hatsune":
+                    codename_prefixes: tuple[str, ...] = ("a/event_hatsune", "a/hatsune")
+                elif who_norm == "shiori":
+                    codename_prefixes = ("a/event_shiori_teaser_", "a/shiori")
+                else:
+                    codename_prefixes = tuple(
+                        p for p in feat_res.cdn_prefixes if p.casefold() != "a/event_"
+                    )
+                matched_events = self._lookup_events(who_part)
+                ev_patterns = self._build_event_patterns(
+                    matched_events,
+                    collision_codename_prefixes=codename_prefixes,
+                )
+                note = (
+                    f"Resolved '{who_part}' as Event / Side Story codename; "
+                    "pick a character chip (e.g. Unit / Icon, UB / Char, CG / Still) for the character."
+                )
+                return IntentResolution(
+                    original_query=raw_query,
+                    normalized_query=norm_full,
+                    who_query=who_part,
+                    detected_facet=detected_facet,
+                    effective_facet="event",
+                    alias_resolution=feat_res,
+                    matched_events=matched_events,
+                    patterns=ev_patterns,
+                    is_composite_and=True,
+                    collision_kind="char_vs_event",
+                    disambiguation_note=note,
+                    candidate_evidence_label=(
+                        f"Candidate ({', '.join(ev_patterns.evidence_notes)})"
+                        if ev_patterns.evidence_notes
+                        else ""
+                    ),
+                    db_available=self._db_cache.db_available,
+                    warnings=self.warnings,
+                    summary_note=note,
+                )
+
+            # Rule 1 (character wins) vs Rule 3 (bare dual mode when effective_facet == "all" and no variant chip/rarity)
+            char_wins = (
+                effective_facet in CHARACTER_SCOPED_FACETS
+                or rarity_hint is not None
+                or selected_variant_ids is not None
+            )
+            return self._resolve_character_intent(
+                raw_query=raw_query,
+                norm_full=norm_full,
+                who_part=who_part,
+                detected_facet=detected_facet,
+                effective_facet=effective_facet,
+                ub_strict_movie=ub_strict_movie,
+                rarity_hint=rarity_hint,
+                selected_variant_ids=selected_variant_ids,
+                variant_override_all=variant_override_all,
+                collision_kind="char_vs_event",
+                collision_bare_dual=(not char_wins),
+            )
+
+        # Event-scoped query or curated Event Registry alias lookup
+        if effective_facet == "event" or detected_facet == "event":
+            matched_events = self._lookup_events(who_part)
+            if matched_events:
+                ev_patterns = self._build_event_patterns(matched_events)
+                return IntentResolution(
+                    original_query=raw_query,
+                    normalized_query=norm_full,
+                    who_query=who_part,
+                    canonical_who_key=f"event:{matched_events[0].key}",
+                    detected_facet=detected_facet,
+                    effective_facet="event",
+                    matched_events=matched_events,
+                    patterns=ev_patterns,
+                    is_composite_and=True,
+                    candidate_evidence_label=(
+                        f"Candidate ({', '.join(ev_patterns.evidence_notes)})"
+                        if ev_patterns.evidence_notes
+                        else "Candidate (Event Registry)"
+                    ),
+                    db_available=self._db_cache.db_available,
+                    warnings=self.warnings,
+                    summary_note=f"Event match: {matched_events[0].title}",
+                )
+
+        # Check non-facet Layer 3 feature phrase when effective_facet == "all" (e.g. "guildhouse", "skill", "subtitle")
+        if effective_facet == "all" and rarity_hint is None and self._catalog.is_feature_phrase(who_part):
+            feat_res = self._catalog.resolve(who_part, prefer_character=False)
+            return IntentResolution(
+                original_query=raw_query,
+                normalized_query=norm_full,
+                who_query=who_part,
+                detected_facet=detected_facet,
+                effective_facet="all",
+                alias_resolution=feat_res,
+                warnings=tuple(self._warnings),
+                summary_note=feat_res.summary_note,
+            )
+
+        # Check Character resolution (via AliasCatalog prefer_character=True)
+        char_res = self._catalog.resolve_character_only(who_part)
+        if char_res.has_expansion and not char_res.blocked_reason:
+            # Tempering Lock 4: Character + Event chip conflict -> clear notice instead of silent 0-match
+            if effective_facet == "event":
+                return self._resolve_character_intent(
+                    raw_query=raw_query,
+                    norm_full=norm_full,
+                    who_part=who_part,
+                    detected_facet=detected_facet,
+                    effective_facet="event",
+                    ub_strict_movie=False,
+                    rarity_hint=rarity_hint,
+                    selected_variant_ids=selected_variant_ids,
+                    variant_override_all=variant_override_all,
+                    precomputed_char_res=char_res,
+                    character_plus_event_conflict=True,
+                )
+            return self._resolve_character_intent(
+                raw_query=raw_query,
+                norm_full=norm_full,
+                who_part=who_part,
+                detected_facet=detected_facet,
+                effective_facet=effective_facet,
+                ub_strict_movie=ub_strict_movie,
+                rarity_hint=rarity_hint,
+                selected_variant_ids=selected_variant_ids,
+                variant_override_all=variant_override_all,
+                precomputed_char_res=char_res,
+            )
+
+        # Check curated/DB Event Registry under all, cg_still, or voice when no character resolves
+        if effective_facet in ("all", "cg_still", "voice") and rarity_hint is None:
+            matched_events = self._lookup_events(who_part)
+            if matched_events:
+                ev_patterns = self._build_event_patterns(matched_events)
+                return IntentResolution(
+                    original_query=raw_query,
+                    normalized_query=norm_full,
+                    who_query=who_part,
+                    canonical_who_key=f"event:{matched_events[0].key}",
+                    detected_facet=detected_facet,
+                    effective_facet=effective_facet,
+                    matched_events=matched_events,
+                    patterns=ev_patterns,
+                    is_composite_and=(effective_facet != "all"),
+                    candidate_evidence_label=(
+                        f"Candidate ({', '.join(ev_patterns.evidence_notes)})"
+                        if ev_patterns.evidence_notes
+                        else "Candidate (Event Registry)"
+                    ),
+                    db_available=self._db_cache.db_available,
+                    warnings=self.warnings,
+                    summary_note=f"Event match: {matched_events[0].title}",
+                )
+
+        # Non-facet Layer 3 feature paired with a What chip (e.g. "skill" + Unit / Icon, or "guildhouse")
+        feat_res: AliasResolution | None = None
+        if self._catalog.is_feature_phrase(who_part):
+            feat_res = self._catalog.resolve(who_part, prefer_character=False)
+        elif char_res.blocked_reason:
+            feat_res = char_res
+
+        # Mode 1b (Tempering Lock 4): Literal x What AND when who_query is non-empty,
+        # neither Character nor Event resolved, and effective_facet != "all".
+        return IntentResolution(
+            original_query=raw_query,
+            normalized_query=norm_full,
+            who_query=who_part,
+            detected_facet=detected_facet,
+            effective_facet=effective_facet,
+            ub_strict_movie=ub_strict_movie,
+            alias_resolution=feat_res,
+            rarity_hint=rarity_hint,
+            is_literal_x_what=(effective_facet != "all"),
+            blocked_reason=char_res.blocked_reason if (feat_res is char_res) else "",
+            warnings=tuple(self._warnings),
+            summary_note=(feat_res.summary_note if feat_res is not None else ""),
+        )
+
+    def _resolve_character_intent(
+        self,
+        *,
+        raw_query: str,
+        norm_full: str,
+        who_part: str,
+        detected_facet: FacetKey,
+        effective_facet: FacetKey,
+        ub_strict_movie: bool,
+        rarity_hint: int | None,
+        selected_variant_ids: frozenset[int] | None,
+        variant_override_all: bool = False,
+        precomputed_char_res: AliasResolution | None = None,
+        collision_kind: CollisionKind = "none",
+        collision_bare_dual: bool = False,
+        character_plus_event_conflict: bool = False,
+    ) -> IntentResolution:
+        char_res = (
+            precomputed_char_res
+            if precomputed_char_res is not None
+            else self._catalog.resolve_character_only(who_part)
+        )
+        effective_rarity = rarity_hint if rarity_hint is not None else char_res.rarity_hint
+
+        # Determine base character lookup query so typed variants (e.g. "s.kyouka",
+        # "hw.kyouka", "6* hw.kyouka spine") always enumerate all costume variants
+        # with matching canonical_who_key on both English and real JP Master DBs.
+        base_lookup = who_part
+        if char_res.variant_terms:
+            splits = self._catalog._split_composite_query(who_part)
+            chosen_base = ""
+            for _vphrase, base_part, _vspec in splits:
+                cand_recs, _cand_names, _cand_coll = self._catalog.enumerate_character_variants(
+                    base_part, playable_only=True
+                )
+                if cand_recs:
+                    chosen_base = base_part
+                    break
+            if not chosen_base and splits:
+                chosen_base = splits[0][1]
+            if chosen_base:
+                base_lookup = chosen_base
+            elif char_res.candidates:
+                first_cand = char_res.candidates[0]
+                base_jp, _ = _strip_variant_suffix(first_cand.unit_name_jp or first_cand.unit_name)
+                base_en, _ = _strip_variant_suffix(first_cand.unit_name)
+                if base_en and base_en.isascii():
+                    base_lookup = base_en
+                elif base_jp:
+                    base_lookup = base_jp
+                elif first_cand.kana:
+                    base_lookup = first_cand.kana
+
+        all_recs, canonical_names, _collided = self._catalog.enumerate_character_variants(
+            base_lookup, playable_only=True
+        )
+        if not all_recs and char_res.candidates:
+            first_cand = char_res.candidates[0]
+            base_jp, _ = _strip_variant_suffix(first_cand.unit_name_jp or first_cand.unit_name)
+            for fb in (base_jp, first_cand.kana):
+                if fb and fb != base_lookup:
+                    fb_recs, fb_names, _fb_coll = self._catalog.enumerate_character_variants(
+                        fb, playable_only=True
+                    )
+                    if fb_recs:
+                        all_recs = fb_recs
+                        if fb_names:
+                            canonical_names = fb_names
+                        base_lookup = fb
+                        break
+        total_variant_count = len(all_recs)
+        variants_truncated = total_variant_count > MAX_INTENT_VARIANTS
+        total_unit_count = total_variant_count
+        unit_ids_truncated = total_variant_count > MAX_RESOLVED_UNIT_IDS
+
+        # Typed variant IDs (subset if user typed e.g. "s.kyouka" or "6* hw.kyouka")
+        non_rarity_variants = tuple(
+            v for v in char_res.variant_terms if v != "\u26056"
+        )
+        typed_variant_key = "|".join(non_rarity_variants)
+        typed_variant_ids: tuple[int, ...] = ()
+        if non_rarity_variants:
+            typed_ids_list = [
+                c.unit_id for c in char_res.candidates if _is_playable_unit_id(c.unit_id)
+            ]
+            if not typed_ids_list:
+                typed_ids_list = [
+                    uid for uid in char_res.resolved_unit_ids if _is_playable_unit_id(uid)
+                ]
+            typed_variant_ids = tuple(dict.fromkeys(typed_ids_list))
+
+        all_playable_ids = tuple(rec.unit_id for rec in all_recs)
+        if not all_playable_ids:
+            all_playable_ids = tuple(
+                uid for uid in char_res.resolved_unit_ids if _is_playable_unit_id(uid)
+            )
+            total_variant_count = len(all_playable_ids)
+            total_unit_count = len(char_res.resolved_unit_ids)
+
+        # Build bounded CharacterVariantInfo list; always include active/typed variants first if > MAX_INTENT_VARIANTS.
+        all_variant_infos = [_format_variant_info(rec, self._variant_en_map) for rec in all_recs]
+        priority_ids = set(selected_variant_ids or ()) | set(typed_variant_ids)
+        if len(all_variant_infos) > MAX_INTENT_VARIANTS:
+            pinned = [v for v in all_variant_infos if v.unit_id in priority_ids]
+            others = [v for v in all_variant_infos if v.unit_id not in priority_ids]
+            bounded_variants = tuple(
+                sorted(
+                    (pinned + others)[:MAX_INTENT_VARIANTS],
+                    key=lambda v: v.unit_id,
+                )
+            )
+        else:
+            bounded_variants = tuple(all_variant_infos)
+
+        # Determine active variant IDs for pattern generation (never capped at MAX_RESOLVED_UNIT_IDS).
+        if selected_variant_ids is not None:
+            filtered_sel = tuple(
+                uid for uid in all_playable_ids if uid in selected_variant_ids
+            )
+            active_variant_ids = filtered_sel if filtered_sel else all_playable_ids
+        elif variant_override_all:
+            active_variant_ids = all_playable_ids
+        elif typed_variant_ids:
+            active_variant_ids = typed_variant_ids
+        else:
+            active_variant_ids = all_playable_ids
+
+        # Canonical Who key for UI variant-reset signature
+        canonical_who_key = (
+            "|".join(canonical_names)
+            if canonical_names
+            else (
+                "|".join(str(uid) for uid in all_playable_ids[:4])
+                or _normalize_ascii_phrase(base_lookup)
+            )
+        )
+
+        # Collision codename prefixes (Rule 3 bare dual mode ONLY)
+        codename_prefixes: tuple[str, ...] = ()
+        disambiguation_note = ""
+        if collision_kind == "char_vs_event":
+            who_low = _normalize_ascii_phrase(who_part)
+            if collision_bare_dual:
+                if who_low == "hatsune":
+                    codename_prefixes = ("a/event_hatsune", "a/hatsune")
+                elif who_low == "shiori":
+                    codename_prefixes = ("a/event_shiori_teaser_", "a/shiori")
+                disambiguation_note = (
+                    f"Ambiguous codename '{who_part}': matches both character and event codename. "
+                    "Click a What chip (e.g. UB / Char, Unit / Icon, or Event) or a Variant chip to narrow."
+                )
+            else:
+                scope_lbl = (
+                    FACET_SPECS[effective_facet].label
+                    if effective_facet != "all"
+                    else ("6* rarity" if effective_rarity == 6 else "selected variant")
+                )
+                disambiguation_note = (
+                    f"Resolved '{who_part}' as character ({scope_lbl}); "
+                    "click Event chip for Story Event / Side Story assets."
+                )
+
+        if character_plus_event_conflict:
+            disambiguation_note = (
+                f"'{who_part}' is a character; the Event chip filters Story Event / Side Story assets "
+                "(not character packs). Switch to All or a character chip (UB / Char, Bond Story, CG / Still)."
+            )
+
+        patterns, stories_trunc, cgs_trunc = self._build_character_patterns(
+            active_unit_ids=active_variant_ids,
+            rarity_hint=effective_rarity,
+            collision_codename_prefixes=codename_prefixes,
+        )
+
+        # Honest DB-unavailable or non-playable unit notice
+        db_notice = ""
+        if not patterns.has_who_patterns and not character_plus_event_conflict:
+            if char_res.resolved_unit_ids:
+                db_notice = (
+                    f"No playable unit IDs (100100-199999) found for '{who_part}'; "
+                    "character asset patterns are unavailable for non-playable units."
+                )
+            else:
+                db_notice = (
+                    f"Master DB not loaded: playable unit IDs for '{who_part}' are unavailable; "
+                    "load a Master DB to resolve character assets."
+                )
+        elif not self._db_cache.db_available and effective_facet in ("bond_story", "cg_still"):
+            db_notice = (
+                f"Master DB not loaded: {FACET_SPECS[effective_facet].label} links require "
+                "active Master DB (story_detail / still); showing literal matches only."
+            )
+
+        cand_label = ""
+        if patterns.evidence_notes:
+            cand_label = f"Candidate ({', '.join(patterns.evidence_notes)})"
+
+        is_composite_and = (effective_facet != "all") and not character_plus_event_conflict
+
+        return IntentResolution(
+            original_query=raw_query,
+            normalized_query=norm_full,
+            who_query=who_part,
+            canonical_who_key=canonical_who_key,
+            typed_variant_key=typed_variant_key,
+            detected_facet=detected_facet,
+            effective_facet=effective_facet,
+            ub_strict_movie=ub_strict_movie,
+            alias_resolution=char_res,
+            all_variants=bounded_variants,
+            total_variant_count=total_variant_count,
+            variants_truncated=variants_truncated,
+            total_unit_count=total_unit_count,
+            unit_ids_truncated=unit_ids_truncated,
+            typed_variant_ids=typed_variant_ids,
+            active_variant_ids=active_variant_ids,
+            rarity_hint=effective_rarity,
+            patterns=patterns,
+            is_composite_and=is_composite_and,
+            is_character_plus_event_conflict=character_plus_event_conflict,
+            collision_kind=collision_kind,
+            disambiguation_note=disambiguation_note,
+            candidate_evidence_label=cand_label,
+            db_available=self._db_cache.db_available,
+            db_notice=db_notice,
+            bond_stories_truncated=stories_trunc,
+            bond_cgs_truncated=cgs_trunc,
+            warnings=self.warnings,
+            summary_note=char_res.summary_note,
+        )
+
+
+__all__ = [
+    "BOND_STILL_ID_MAX",
+    "BOND_STILL_ID_MIN",
+    "BOND_STORY_ID_MAX",
+    "BOND_STORY_ID_MIN",
+    "CHARACTER_SCOPED_FACETS",
+    "CharacterVariantInfo",
+    "CollisionKind",
+    "DEFAULT_EVENT_ALIASES_PATH",
+    "DerivedCdnPatterns",
+    "EventRegistryEntry",
+    "FACET_ORDER",
+    "FACET_SPECS",
+    "FacetKey",
+    "FacetSpec",
+    "IntentResolution",
+    "IntentResolver",
+    "MAX_DB_EVENT_ROWS",
+    "MAX_DB_SCAN_ROWS",
+    "MAX_DB_STILL_IDS",
+    "MAX_DB_STORY_IDS",
+    "MAX_INTENT_VARIANTS",
+    "PLAYABLE_UNIT_ID_MAX",
+    "PLAYABLE_UNIT_ID_MIN",
+    "detect_query_facet",
+]

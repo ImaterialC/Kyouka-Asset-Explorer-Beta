@@ -1,0 +1,304 @@
+    def test_windows_reserved_names_and_260_char_ceiling(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            parent = SimpleNamespace(
+                path=root / "a" / "assetbundle" / "b.unity3d",
+                name="b.unity3d",
+                raw_path="a/b.unity3d",
+                base_dir=root,
+            )
+            settings_flat = RuntimeSettings(
+                output_dir=str(root),
+                enable_convert=True,
+                convert_text=True,
+                flatten_extracted_output=True,
+            )
+            for reserved in ("CON", "AUX", "NUL", "COM1", "LPT9"):
+                obj = FakeUnityObject("TextAsset", reserved, script=b"hi", path_id=50)
+                bf = BundleFile(parent, obj)
+                with self.subTest(reserved=reserved):
+                    with self.assertRaisesRegex(ValueError, "reserved device names"):
+                        bf.resolve_target_path(settings=settings_flat, claim=False)
+
+            # Near-260-char target directory + long filename must truncate safely below 259 including temp overhead
+            deep_dir = root / ("d" * 120)
+            deep_dir.mkdir(parents=True)
+            long_name = ("very_long_asset_name_" * 6) + ".json"
+            safe = enforce_windows_path_ceiling(
+                deep_dir,
+                long_name,
+                source_identity="bundle|a/long.unity3d|99|TextAsset",
+            )
+            full_len = len(str((deep_dir / safe).resolve()))
+            self.assertLessEqual(full_len + MAX_TEMP_OVERHEAD, WINDOWS_MAX_PATH)
+            self.assertTrue(safe.endswith(".json"))
+
+    def test_sound_and_movie_flatten_prefix_and_two_run_skip(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            awb_path = root / "v" / "vo_navi" / "awb" / "vo_navi.awb"
+            usm_path = root / "m" / "movie_01" / "usm" / "movie_01.usm"
+            awb_path.parent.mkdir(parents=True)
+            usm_path.parent.mkdir(parents=True)
+            awb_path.write_bytes(b"AWB")
+            usm_path.write_bytes(b"USM")
+
+            fake_vgm = root / "vgmstream-cli.exe"
+            fake_usm = root / "UsmToolkit.exe"
+            fake_vgm.write_bytes(b"exe")
+            fake_usm.write_bytes(b"exe")
+
+            settings = RuntimeSettings(
+                output_dir=str(root),
+                download_mode=DownloadMode.SKIP.value,
+                enable_convert=True,
+                convert_audio=True,
+                convert_video=True,
+                vgmstream_path=str(fake_vgm),
+                usmtoolkit_path=str(fake_usm),
+                flatten_extracted_output=True,
+                prefix_extracted_filenames=True,
+            )
+
+            sf = SoundFile("v/vo_navi/awb/vo_navi.awb", "h1", 3, base_dir=root, raw_path="v/vo_navi.awb")
+            mf = MovieFile("m/movie_01/usm/movie_01.usm", "h2", 3, base_dir=root, raw_path="m/movie_01.usm")
+            self.assertEqual(sf.path, awb_path)
+            self.assertEqual(mf.path, usm_path)
+
+            def fake_run_proc(cmd, **_kw):
+                cmd_str = " ".join(cmd)
+                if "vgmstream" in cmd_str:
+                    out_pat = Path(cmd[-1])
+                    (out_pat.parent / "vo_navi;1.wav").write_bytes(b"WAVDATA")
+                else:
+                    out_dir = Path(cmd[cmd.index("-o") + 1])
+                    (out_dir / "movie_01.mp4").write_bytes(b"MP4DATA")
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            with (
+                patch("src.files.sound_file.run_external_process", side_effect=fake_run_proc),
+                patch("src.files.movie_file.run_external_process", side_effect=fake_run_proc),
+            ):
+                self.assertEqual(sf.convert(settings=settings), "converted")
+                self.assertEqual(mf.convert(settings=settings), "converted")
+                self.assertTrue((root / "vo_navi__vo_navi.wav").is_file())
+                self.assertTrue((root / "movie_01__movie_01.mp4").is_file())
+
+                # Run 2 Skip mode -> skips without invoking external tools again!
+                with (
+                    patch("src.files.sound_file.run_external_process", side_effect=AssertionError("should skip")),
+                    patch("src.files.movie_file.run_external_process", side_effect=AssertionError("should skip")),
+                ):
+                    self.assertEqual(sf.convert(settings=settings), "skipped")
+                    self.assertEqual(mf.convert(settings=settings), "skipped")
+
+    def test_two_bundles_with_same_skel_name_both_extract_when_flattened(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            b1_path = root / "a" / "unit" / "assetbundle" / "u1.unity3d"
+            b2_path = root / "a" / "icon" / "assetbundle" / "u2.unity3d"
+            b1_path.parent.mkdir(parents=True)
+            b2_path.parent.mkdir(parents=True)
+            b1_path.write_bytes(b"bundle1")
+            b2_path.write_bytes(b"bundle2")
+
+            skel1 = b"\x01\x02\x03\x04\x05\x06\x07\x08\x063.8.99\x00one"
+            skel2 = b"\x01\x02\x03\x04\x05\x06\x07\x08\x063.8.99\x00two"
+            obj1 = FakeUnityObject(
+                "TextAsset",
+                "hero.skel",
+                script=skel1,
+                path_id=10,
+                container="assets/_elementsresources/resources/spine/u1/hero.skel",
+            )
+            obj2 = FakeUnityObject(
+                "TextAsset",
+                "hero.skel",
+                script=skel2,
+                path_id=10,
+                container="assets/_elementsresources/resources/spine/u2/hero.skel",
+            )
+
+            ab1 = AssetBundle("a/unit/u1.unity3d", "t1", 7, base_dir=root)
+            ab2 = AssetBundle("a/icon/u2.unity3d", "t2", 7, base_dir=root)
+            ab1._local_override = b1_path
+            ab2._local_override = b2_path
+
+            settings = RuntimeSettings(
+                output_dir=str(root),
+                download_mode=DownloadMode.SKIP.value,
+                enable_convert=True,
+                convert_spine=True,
+                flatten_extracted_output=True,
+                prefix_extracted_filenames=False,
+            )
+
+            with patch(
+                "src.asset_bundle.UnityPy",
+                SimpleNamespace(load=lambda p: FakeUnityEnvironment([obj1] if "u1" in p else [obj2])),
+            ):
+                ex1, sk1, er1 = ab1.extract_matching(settings=settings)
+                ex2, sk2, er2 = ab2.extract_matching(settings=settings)
+
+            self.assertEqual((ex1, sk1, er1), (1, 0, []))
+            self.assertEqual((ex2, sk2, er2), (1, 0, []))
+            skels = sorted(root.glob("*.skel"))
+            self.assertEqual(len(skels), 2)
+            self.assertTrue((root / "hero.skel").is_file())
+            self.assertEqual((root / "hero.skel").read_bytes(), skel1)
+            disambig = [p for p in skels if p.name != "hero.skel"]
+            self.assertEqual(len(disambig), 1)
+            self.assertTrue(disambig[0].name.startswith("hero__"))
+            self.assertEqual(disambig[0].read_bytes(), skel2)
+
+            # Rerun in Skip mode skips both cleanly without creating duplicates
+            with patch(
+                "src.asset_bundle.UnityPy",
+                SimpleNamespace(load=lambda p: FakeUnityEnvironment([obj1] if "u1" in p else [obj2])),
+            ):
+                self.assertEqual(ab1.extract_matching(settings=settings), (0, 1, []))
+                self.assertEqual(ab2.extract_matching(settings=settings), (0, 1, []))
+            self.assertEqual(sorted(p.name for p in root.glob("*.skel")), [p.name for p in skels])
+
+    def test_flattened_same_stem_awb_files_from_different_dirs_both_convert_and_skip_on_rerun(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            awb1 = root / "v" / "dir1" / "awb" / "vo_1001.awb"
+            awb2 = root / "v" / "dir2" / "awb" / "vo_1001.awb"
+            awb1.parent.mkdir(parents=True)
+            awb2.parent.mkdir(parents=True)
+            awb1.write_bytes(b"AWB1")
+            awb2.write_bytes(b"AWB2")
+
+            fake_vgm = root / "vgmstream-cli.exe"
+            fake_vgm.write_bytes(b"exe")
+
+            settings = RuntimeSettings(
+                output_dir=str(root),
+                download_mode=DownloadMode.SKIP.value,
+                enable_convert=True,
+                convert_audio=True,
+                vgmstream_path=str(fake_vgm),
+                flatten_extracted_output=True,
+                prefix_extracted_filenames=False,
+            )
+
+            sf1 = SoundFile("v/dir1/awb/vo_1001.awb", "h1", 4, base_dir=root, raw_path="v/dir1/vo_1001.awb")
+            sf2 = SoundFile("v/dir2/awb/vo_1001.awb", "h2", 4, base_dir=root, raw_path="v/dir2/vo_1001.awb")
+
+            def fake_run_proc(cmd, **_kw):
+                out_pat = Path(cmd[-1])
+                src_awb = Path(cmd[3])
+                tag = b"WAV_ONE" if "dir1" in str(src_awb) else b"WAV_TWO"
+                (out_pat.parent / "vo_1001;1.wav").write_bytes(tag)
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            with patch("src.files.sound_file.run_external_process", side_effect=fake_run_proc):
+                self.assertEqual(sf1.convert(settings=settings), "converted")
+                self.assertEqual(sf2.convert(settings=settings), "converted")
+
+            wavs = sorted(root.glob("*.wav"))
+            self.assertEqual(len(wavs), 2)
+            self.assertTrue((root / "vo_1001.wav").is_file())
+            self.assertEqual((root / "vo_1001.wav").read_bytes(), b"WAV_ONE")
+            disambig = [p for p in wavs if p.name != "vo_1001.wav"]
+            self.assertEqual(len(disambig), 1)
+            self.assertTrue(disambig[0].name.startswith("vo_1001__"))
+            self.assertEqual(disambig[0].read_bytes(), b"WAV_TWO")
+
+            # Run 2 Skip mode skips both without invoking vgmstream again
+            with patch(
+                "src.files.sound_file.run_external_process",
+                side_effect=AssertionError("should skip"),
+            ):
+                self.assertEqual(sf1.convert(settings=settings), "skipped")
+                self.assertEqual(sf2.convert(settings=settings), "skipped")
+
+    def test_layout_transaction_lock_times_out_on_contention(self) -> None:
+        import multiprocessing
+
+        self.assertGreaterEqual(DEFAULT_LAYOUT_LOCK_TIMEOUT_SECONDS, 5.0)
+        with tempfile.TemporaryDirectory() as td:
+            state_path = Path(td) / ".kyouka_derivative_layout.json"
+            ctx = multiprocessing.get_context("spawn")
+            acquired = ctx.Event()
+            release = ctx.Event()
+            proc = ctx.Process(
+                target=_hold_layout_lock_for_test,
+                args=(str(state_path), acquired, release),
+            )
+            proc.start()
+            try:
+                self.assertTrue(acquired.wait(timeout=10.0))
+                with self.assertRaises(TimeoutError):
+                    with _layout_transaction_lock(state_path, timeout=0.1):
+                        pass
+            finally:
+                release.set()
+                proc.join(timeout=10.0)
+
+    def test_same_named_same_type_same_path_id_objects_in_one_bundle_flatten_and_rerun(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bundle_path = root / "a" / "unit" / "assetbundle" / "multi_sf.unity3d"
+            bundle_path.parent.mkdir(parents=True)
+            bundle_path.write_bytes(b"multi-sf-bundle")
+
+            obj_sf1 = FakeUnityObject(
+                "TextAsset",
+                "shared_note",
+                script=b"from-sf-one",
+                path_id=42,
+                container="assets/_elementsresources/resources/a/unit/shared_note.txt",
+                assets_file=SimpleNamespace(name="CAB-sf-alpha"),
+            )
+            obj_sf2 = FakeUnityObject(
+                "TextAsset",
+                "shared_note",
+                script=b"from-sf-two",
+                path_id=42,
+                container="assets/_elementsresources/resources/a/unit/shared_note.txt",
+                assets_file=SimpleNamespace(name="CAB-sf-beta"),
+            )
+
+            ab = AssetBundle("a/multi_sf.unity3d", "tok_msf", 15, base_dir=root)
+            ab._local_override = bundle_path
+
+            settings = RuntimeSettings(
+                output_dir=str(root),
+                download_mode=DownloadMode.SKIP.value,
+                enable_convert=True,
+                convert_text=True,
+                flatten_extracted_output=True,
+                prefix_extracted_filenames=False,
+            )
+
+            env = FakeUnityEnvironment([obj_sf1, obj_sf2])
+            with patch("src.asset_bundle.UnityPy", SimpleNamespace(load=lambda _p: env)):
+                ex1, sk1, er1 = ab.extract_matching(settings=settings)
+
+            self.assertEqual((ex1, sk1, er1), (2, 0, []))
+            txts = sorted(root.glob("*.txt"))
+            self.assertEqual(len(txts), 2)
+            self.assertEqual({p.read_bytes() for p in txts}, {b"from-sf-one", b"from-sf-two"})
+            self.assertTrue((root / "shared_note.txt").is_file())
+            disambig = [p for p in txts if p.name != "shared_note.txt"]
+            self.assertEqual(len(disambig), 1)
+            self.assertTrue(disambig[0].name.startswith("shared_note__"))
+
+            # Rerun in Skip mode -> 0 extracted, 2 skipped, no extra collision files
+            with patch("src.asset_bundle.UnityPy", SimpleNamespace(load=lambda _p: env)):
+                ex2, sk2, er2 = ab.extract_matching(settings=settings)
+
+            self.assertEqual((ex2, sk2, er2), (0, 2, []))
+            self.assertEqual(sorted(p.name for p in root.glob("*.txt")), [p.name for p in txts])
+
+
+def _hold_layout_lock_for_test(state_path_str: str, acquired, release) -> None:
+    with _layout_transaction_lock(Path(state_path_str), timeout=5.0):
+        acquired.set()
+        release.wait(timeout=15.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

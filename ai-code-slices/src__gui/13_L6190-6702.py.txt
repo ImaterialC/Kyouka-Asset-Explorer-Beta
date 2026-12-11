@@ -1,0 +1,513 @@
+    def _queue_metadata_targets(self, matches: list[MetadataAssetMatch]) -> int:
+        """Add exact manifest/path/hash identities to the Download workspace queue."""
+        if getattr(self, "_busy", False):
+            return 0
+        queue_items = getattr(self, "_metadata_download_queue", None)
+        if queue_items is None:
+            queue_items = []
+            self._metadata_download_queue = queue_items
+        existing = {self._metadata_match_identity(item) for item in queue_items}
+        added = 0
+        for match in matches:
+            identity = self._metadata_match_identity(match)
+            if identity in existing:
+                continue
+            queue_items.append(match)
+            existing.add(identity)
+            added += 1
+        self._refresh_metadata_queue_controls()
+        if hasattr(self, "notebook") and hasattr(self, "download_tab"):
+            self.notebook.select(self.download_tab)
+        if added:
+            total = len(queue_items)
+            self.stage_var.set(
+                f"Added {added} exact Metadata target(s) to Download Queue ({total} queued)."
+            )
+            self._append_log(
+                "info",
+                f"Added {added} exact Metadata CDN target(s) to the Download queue; "
+                "manifest path and hash are retained.",
+            )
+        else:
+            self.stage_var.set("The selected Metadata target(s) are already in the Download Queue.")
+        return added
+
+    def _clear_metadata_queue(self) -> None:
+        if getattr(self, "_busy", False):
+            return
+        self._metadata_download_queue.clear()
+        self._refresh_metadata_queue_controls()
+        self.stage_var.set("Metadata Download Queue cleared.")
+        self._append_log("info", "Cleared the exact Metadata Download queue.")
+
+    def _download_metadata_queue(self) -> None:
+        if self._busy:
+            messagebox.showinfo(
+                "Task In Progress",
+                "Wait for the current task to finish before starting the Metadata queue.",
+            )
+            return
+        queued = list(getattr(self, "_metadata_download_queue", []))
+        if not queued:
+            return
+        estimate = sum(max(0, int(match.size)) for match in queued)
+        if not messagebox.askyesno(
+            "Download Exact Metadata Targets",
+            f"Download {len(queued):,} exact CDN target(s)?\n"
+            f"Estimated total: {_format_bytes(estimate)}\n\n"
+            "Each target will be revalidated against its manifest path and hash.",
+        ):
+            return
+        run_settings = replace(self.settings)
+
+        def _task(cb: DatamineCallbacks, cancel: threading.Event) -> DatamineSummary:
+            dm = self._get_dataminer(cb, cancel)
+            return dm.download_cdn_assets(
+                queued,
+                settings=run_settings,
+                callbacks=cb,
+                cancel_event=cancel,
+            )
+
+        def _done(summary: DatamineSummary) -> None:
+            if not summary.cancelled and summary.failed_downloads == 0:
+                completed_ids = {self._metadata_match_identity(item) for item in queued}
+                self._metadata_download_queue = [
+                    item for item in self._metadata_download_queue
+                    if self._metadata_match_identity(item) not in completed_ids
+                ]
+                self._append_log(
+                    "success",
+                    f"Completed the Metadata queue ({len(queued)} target(s)); "
+                    "downloaded/skipped files are no longer queued.",
+                )
+            else:
+                self._append_log(
+                    "warn",
+                    "Metadata queue retained because the run was cancelled or some downloads failed.",
+                )
+            self._refresh_metadata_queue_controls()
+            self._on_pipeline_finished(summary)
+
+        self._run_in_background(_task, on_done=_done, show_log=True, pipeline_mode=True)
+
+    def _show_selected_metadata_record(self, _event: Any = None) -> None:
+        selected = self.metadata_tree.selection()
+        if not selected:
+            return
+        try:
+            result = self._metadata_results[int(selected[0])]
+        except (IndexError, ValueError):
+            return
+
+        lines = [
+            f"Source table: {result.table_name}",
+            f"Record key: {result.key or '(no common ID column detected)'}",
+            "",
+        ]
+        if result.derived:
+            if "Resolved skill actions" in result.derived:
+                heading = "Skill interpretation and level calculations"
+            elif "Story category" in result.derived:
+                heading = "Story ID interpretation (derived from DB relationships)"
+            elif "Related unit data for CDN search" in result.derived:
+                heading = "Related character asset identifiers"
+            else:
+                heading = "Related database annotations"
+            lines.extend([heading, ""])
+            for name, value in result.derived.items():
+                if isinstance(value, (dict, list, tuple)):
+                    display = json.dumps(value, ensure_ascii=False, indent=2, default=str)
+                else:
+                    display = str(value)
+                lines.append(f"{name}\n{display}\n")
+            lines.append("Original database records\n")
+        for name, value in result.values.items():
+            if isinstance(value, bytes):
+                display = f"<binary value: {len(value)} bytes>"
+            elif value is None:
+                display = "NULL"
+            elif isinstance(value, (dict, list, tuple)):
+                display = json.dumps(value, ensure_ascii=False, indent=2, default=str)
+            else:
+                display = str(value)
+            lines.append(f"{name}\n{display}\n")
+        self._set_metadata_detail("\n".join(lines))
+
+    def _set_metadata_detail(self, content: str) -> None:
+        self.metadata_detail_text.configure(state="normal")
+        self.metadata_detail_text.delete("1.0", "end")
+        self.metadata_detail_text.insert("1.0", content)
+        self.metadata_detail_text.configure(state="disabled")
+
+    def _start_metadata_audit(self) -> None:
+        if not self._require_master_db():
+            return
+        def _task(cb: DatamineCallbacks, cancel: threading.Event) -> MetadataAudit:
+            if cancel.is_set():
+                raise RuntimeError("Metadata audit cancelled.")
+            cb.on_stage("Auditing expected master.db metadata tables and columns...")
+            dm = self._get_dataminer(cb, cancel)
+            return dm.get_metadata_catalog().audit()
+
+        self._run_in_background(_task, on_done=self._show_metadata_audit)
+
+    def _show_metadata_audit(self, audit: MetadataAudit) -> None:
+        win = tk.Toplevel(self.root)
+        win.after_idle(lambda window=win: self._install_control_tooltips(window))
+        win.title("Master DB — Expected Metadata Coverage")
+        win.geometry("940x560")
+        win.minsize(760, 420)
+        win.configure(bg=COLORS["bg"])
+        win.columnconfigure(0, weight=1)
+        win.rowconfigure(1, weight=1)
+
+        missing = len(audit.missing_required)
+        warnings = len(audit.warnings)
+        status = (
+            f"{'CORE METADATA COMPLETE' if audit.is_complete else 'CORE METADATA INCOMPLETE'}"
+            f" · {audit.total_tables:,} total database tables"
+            f" · {missing} required issue(s)"
+            f" · {warnings} optional/release-specific warning(s)"
+        )
+        ttk.Label(
+            win,
+            text=status,
+            style="Section.TLabel" if audit.is_complete else "MutedBg.TLabel",
+            wraplength=900,
+        ).grid(row=0, column=0, sticky="ew", padx=12, pady=12)
+
+        tree = ttk.Treeview(
+            win,
+            columns=("group", "table", "required", "rows", "status", "missing"),
+            show="headings",
+        )
+        columns = (
+            ("group", "Metadata Category", 250),
+            ("table", "Actual Table", 160),
+            ("required", "Required", 75),
+            ("rows", "Rows", 90),
+            ("status", "Status", 100),
+            ("missing", "Missing Columns", 220),
+        )
+        for key, label, width in columns:
+            tree.heading(key, text=label)
+            tree.column(key, width=width, minwidth=70, anchor="w")
+        scroll = ttk.Scrollbar(win, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=scroll.set)
+        tree.grid(row=1, column=0, sticky="nsew", padx=(12, 0), pady=(0, 12))
+        scroll.grid(row=1, column=1, sticky="ns", padx=(0, 12), pady=(0, 12))
+
+        for entry in audit.entries:
+            tree.insert(
+                "",
+                "end",
+                values=(
+                    entry.label,
+                    entry.table_name or "—",
+                    "Yes" if entry.required else "Optional",
+                    f"{entry.row_count:,}" if entry.row_count is not None else "—",
+                    entry.status,
+                    ", ".join(entry.missing_columns),
+                ),
+                tags=(entry.status.lower(),),
+            )
+        tree.tag_configure("ok", foreground=COLORS["success"])
+        tree.tag_configure("missing", foreground=COLORS["danger"])
+        tree.tag_configure("incomplete", foreground=COLORS["danger"])
+
+        ttk.Button(win, text="Close", command=win.destroy).grid(
+            row=2, column=0, sticky="e", padx=12, pady=(0, 12)
+        )
+
+    def _start_metadata_inventory(self) -> None:
+        if not self._require_master_db():
+            return
+        def _task(cb: DatamineCallbacks, cancel: threading.Event) -> list[dict[str, Any]]:
+            if cancel.is_set():
+                raise RuntimeError("Database inventory cancelled.")
+            cb.on_stage("Reading the complete SQLite table inventory...")
+            dm = self._get_dataminer(cb, cancel)
+            return dm.get_metadata_catalog().table_inventory(limit=2000)
+
+        self._run_in_background(_task, on_done=self._show_metadata_inventory)
+
+    def _show_metadata_inventory(self, tables: list[dict[str, Any]]) -> None:
+        win = tk.Toplevel(self.root)
+        win.after_idle(lambda window=win: self._install_control_tooltips(window))
+        win.title(f"Master DB — All Tables ({len(tables):,})")
+        win.geometry("820x580")
+        win.minsize(680, 440)
+        win.configure(bg=COLORS["bg"])
+        win.columnconfigure(0, weight=1)
+        win.rowconfigure(1, weight=1)
+
+        filter_var = tk.StringVar()
+        top = ttk.Frame(win, style="Card.TFrame", padding=8)
+        top.grid(row=0, column=0, sticky="ew", padx=12, pady=12)
+        top.columnconfigure(1, weight=1)
+        ttk.Label(top, text="Filter table name:", style="Card.TLabel").grid(
+            row=0, column=0, sticky="w", padx=(0, 8)
+        )
+        ttk.Entry(top, textvariable=filter_var).grid(
+            row=0, column=1, sticky="ew"
+        )
+
+        tree = ttk.Treeview(
+            win,
+            columns=("table", "count", "columns"),
+            show="headings",
+        )
+        tree.heading("table", text="Table Name")
+        tree.heading("count", text="Columns")
+        tree.heading("columns", text="Column Names")
+        tree.column("table", width=230, anchor="w")
+        tree.column("count", width=80, anchor="center", stretch=False)
+        tree.column("columns", width=460, anchor="w")
+        scroll = ttk.Scrollbar(win, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=scroll.set)
+        tree.grid(row=1, column=0, sticky="nsew", padx=(12, 0), pady=(0, 12))
+        scroll.grid(row=1, column=1, sticky="ns", padx=(0, 12), pady=(0, 12))
+
+        def _refill(*_args: Any) -> None:
+            needle = filter_var.get().casefold().strip()
+            for item in tree.get_children():
+                tree.delete(item)
+            for info in tables:
+                if needle and needle not in info["table_name"].casefold():
+                    continue
+                tree.insert(
+                    "",
+                    "end",
+                    values=(
+                        info["table_name"],
+                        info["column_count"],
+                        ", ".join(info["columns"]),
+                    ),
+                )
+
+        filter_var.trace_add("write", _refill)
+        _refill()
+        ttk.Button(win, text="Close", command=win.destroy).grid(
+            row=2, column=0, sticky="e", padx=12, pady=(0, 12)
+        )
+
+    def _start_metadata_comment_inventory(self) -> None:
+        if not self._require_master_db():
+            return
+        def _task(
+            cb: DatamineCallbacks, cancel: threading.Event
+        ) -> list[dict[str, Any]]:
+            if cancel.is_set():
+                raise RuntimeError("Comment field discovery cancelled.")
+            cb.on_stage(
+                "Discovering comment/text-like columns across all master.db tables..."
+            )
+            dm = self._get_dataminer(cb, cancel)
+            return dm.get_metadata_catalog().comment_field_inventory(limit=5000)
+
+        self._run_in_background(
+            _task, on_done=self._show_metadata_comment_inventory
+        )
+
+    def _show_metadata_comment_inventory(
+        self, fields: list[dict[str, Any]]
+    ) -> None:
+        win = tk.Toplevel(self.root)
+        win.after_idle(lambda window=win: self._install_control_tooltips(window))
+        win.title(f"Master DB — Discovered Comment/Text Fields ({len(fields):,})")
+        win.geometry("900x580")
+        win.minsize(720, 440)
+        win.configure(bg=COLORS["bg"])
+        win.columnconfigure(0, weight=1)
+        win.rowconfigure(2, weight=1)
+
+        ttk.Label(
+            win,
+            text=(
+                "Automatic schema-name discovery. These are candidate fields, not a guarantee "
+                "that every field contains player-facing dialogue. Review the table, column, "
+                "and non-empty row count before adding a new curated category."
+            ),
+            style="Muted.TLabel",
+            wraplength=860,
+            justify="left",
+        ).grid(row=0, column=0, sticky="ew", padx=12, pady=(12, 8))
+
+        filter_var = tk.StringVar()
+        top = ttk.Frame(win, style="Card.TFrame", padding=8)
+        top.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 8))
+        top.columnconfigure(1, weight=1)
+        ttk.Label(top, text="Filter table / column:", style="Card.TLabel").grid(
+            row=0, column=0, sticky="w", padx=(0, 8)
+        )
+        ttk.Entry(top, textvariable=filter_var).grid(
+            row=0, column=1, sticky="ew"
+        )
+
+        tree = ttk.Treeview(
+            win,
+            columns=("table", "column", "type", "rows"),
+            show="headings",
+        )
+        for key, label, width in (
+            ("table", "Table", 270),
+            ("column", "Candidate Field", 220),
+            ("type", "SQLite Type", 120),
+            ("rows", "Non-empty Rows", 120),
+        ):
+            tree.heading(key, text=label)
+            tree.column(
+                key,
+                width=width,
+                minwidth=70,
+                anchor="w" if key != "rows" else "e",
+            )
+        scroll = ttk.Scrollbar(win, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=scroll.set)
+        tree.grid(row=2, column=0, sticky="nsew", padx=(12, 0), pady=(0, 12))
+        scroll.grid(row=2, column=1, sticky="ns", padx=(0, 12), pady=(0, 12))
+
+        def _refill(*_args: Any) -> None:
+            needle = filter_var.get().casefold().strip()
+            for item in tree.get_children():
+                tree.delete(item)
+            for field in fields:
+                searchable = (
+                    f"{field['table_name']} {field['column_name']} "
+                    f"{field['declared_type']}"
+                ).casefold()
+                if needle and needle not in searchable:
+                    continue
+                tree.insert(
+                    "",
+                    "end",
+                    values=(
+                        field["table_name"],
+                        field["column_name"],
+                        field["declared_type"] or "(unspecified)",
+                        f"{field['non_empty_rows']:,}",
+                    ),
+                )
+
+        filter_var.trace_add("write", _refill)
+        _refill()
+        ttk.Button(win, text="Close", command=win.destroy).grid(
+            row=3, column=0, sticky="e", padx=12, pady=(0, 12)
+        )
+
+    def _on_master_db_source_changed(self, _event: Any = None) -> None:
+        """Enable the custom HTTPS URL entry only when Custom URL is selected."""
+        if hasattr(self, "master_db_custom_url_entry"):
+            self.master_db_custom_url_entry.configure(
+                state="normal" if self.set_master_db_source.get() == "Custom URL" else "disabled"
+            )
+
+    def _save_settings_from_tab(self) -> None:
+        """Validate, persist, and apply every field from the Settings tab."""
+        try:
+            output_raw = self.set_output_dir.get().strip() or str(APP_ROOT)
+            output_path = Path(output_raw).expanduser()
+            if not output_path.is_absolute():
+                output_path = APP_ROOT / output_path
+            output_path = output_path.resolve()
+            output_path.mkdir(parents=True, exist_ok=True)
+
+            version_raw = self.set_version.get().strip()
+            if version_raw.lower() in ("", "auto"):
+                version = None
+            elif version_raw.isdigit():
+                version = int(version_raw)
+            else:
+                raise ValueError("TruthVersion must be a number or 'auto'.")
+
+            mode = DownloadMode(self.set_mode.get()).value
+            image_format = normalize_image_format(self.set_img_fmt.get().strip() or ".png")
+
+            selected_source = _master_db_source_key(self.set_master_db_source.get())
+            candidate_settings = replace(
+                self.settings,
+                master_db_source=selected_source,
+                master_db_custom_url=self.set_master_db_custom_url.get().strip(),
+            )
+            DatabaseUpdater.for_settings(candidate_settings)
+
+            updated = replace(
+                candidate_settings,
+                output_dir=str(output_path),
+                vgmstream_path=self.set_vgm_path.get().strip(),
+                usmtoolkit_path=self.set_usm_path.get().strip(),
+                max_workers=max(1, min(MAX_DOWNLOAD_WORKERS, int(self.set_workers.get()))),
+                max_convert_workers=max(
+                    1,
+                    min(MAX_CONVERSION_WORKERS, available_cpu_count(), int(self.set_convert_workers.get())),
+                ),
+                connect_timeout=max(3, int(self.set_conn_timeout.get())),
+                read_timeout=max(5, int(self.set_read_timeout.get())),
+                max_retries=max(0, min(10, int(self.set_retries.get()))),
+                converter_timeout=max(10, int(self.set_conv_timeout.get())),
+                version=version,
+                download_mode=mode,
+                image_format=image_format,
+                enable_convert=bool(self.set_enable_conv.get()),
+                convert_images=bool(self.set_conv_img.get()),
+                convert_storydata=bool(self.set_conv_story.get()),
+                convert_text=bool(self.set_conv_text.get()),
+                convert_spine=bool(self.set_conv_spine.get()),
+                convert_audio=bool(self.set_conv_audio.get()),
+                convert_video=bool(self.set_conv_video.get()),
+                minimize_to_tray_on_close=(
+                    bool(self.set_minimize_to_tray_on_close.get())
+                    if hasattr(self, "set_minimize_to_tray_on_close")
+                    else bool(getattr(self.settings, "minimize_to_tray_on_close", False))
+                ),
+                bring_to_front_on_finish=(
+                    bool(self.set_bring_to_front_on_finish.get())
+                    if hasattr(self, "set_bring_to_front_on_finish")
+                    else bool(getattr(self.settings, "bring_to_front_on_finish", False))
+                ),
+            )
+            updated.save()
+        except (OSError, TypeError, ValueError, DatabaseUpdateError) as exc:
+            messagebox.showerror("Unable to Save Settings", str(exc))
+            self._append_log("error", f"Settings were not saved: {exc}")
+            return
+
+        previous_version = self.settings.version
+        previous_output_dir = self.settings.resolve_output_dir()
+        self.settings = updated
+        self._auto_detected_codec_paths = {}
+        Config.image_format = updated.image_format
+        self.version_var.set(str(updated.version) if updated.version is not None else "auto")
+
+        # Drop cached objects and SQLite/Unit caches bound to the previous provider/version/output dir.
+        Dataminer.reset_database_cache()
+        explorer_widgets = getattr(self, "_explorer_tab_widgets", None)
+        if explorer_widgets is not None and (
+            previous_version != updated.version
+            or previous_output_dir != updated.resolve_output_dir()
+        ):
+            explorer_widgets.reset_tree(
+                "Settings changed (TruthVersion / output folder) — click Load Manifests"
+            )
+        self._invalidate_explorer_alias_cache()
+        with self._dm_lock:
+            self._dm = None
+        if hasattr(self, "_metadata_units_cache_signature"):
+            self._metadata_units_cache_signature = None
+            self._metadata_units = []
+            self._metadata_units_by_label = {}
+        self._last_preview = None
+        self._last_preview_key = None
+        self._sync_settings_to_widgets()
+        self._refresh_tool_badges()
+        self._refresh_master_db_status()
+        self._append_log(
+            "success",
+            f"Settings saved to {SETTINGS_PATH} | Output: {updated.resolve_output_dir()}",
+        )
+        messagebox.showinfo(
+            "Saved",
+            f"Settings were saved successfully.\n\nOutput folder:\n{updated.resolve_output_dir()}",
+        )
+

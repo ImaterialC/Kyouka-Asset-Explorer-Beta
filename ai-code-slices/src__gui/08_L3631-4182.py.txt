@@ -1,0 +1,552 @@
+    def _auto_detect_codecs(self) -> None:
+        """Probe Audio/Video codecs and populate blank fields without overwriting valid overrides."""
+        if not isinstance(getattr(self, "_auto_detected_codec_paths", None), dict):
+            self._auto_detected_codec_paths = {}
+        cur_vgm = str(self.set_vgm_path.get() or "").strip() if hasattr(self, "set_vgm_path") else ""
+        cur_usm = str(self.set_usm_path.get() or "").strip() if hasattr(self, "set_usm_path") else ""
+
+        probe = replace(self.settings, vgmstream_path=cur_vgm, usmtoolkit_path=cur_usm)
+        resolved_vgm = probe.resolve_vgmstream_path()
+        resolved_usm = probe.resolve_usmtoolkit_path()
+
+        report_lines: list[str] = []
+        if not cur_vgm:
+            if resolved_vgm is not None:
+                self._auto_detected_codec_paths["audio"] = str(resolved_vgm)
+                self.set_vgm_path.set(str(resolved_vgm))
+                report_lines.append(f"Audio Codec (vgmstream-cli): Auto-detected at {resolved_vgm}")
+            else:
+                report_lines.append("Audio Codec (vgmstream-cli): Not detected")
+        else:
+            if Path(cur_vgm).expanduser().is_file():
+                report_lines.append(
+                    f"Audio Codec (vgmstream-cli): Preserved custom override {cur_vgm}"
+                )
+            elif resolved_vgm is not None:
+                report_lines.append(
+                    f"Audio Codec (vgmstream-cli): Preserved custom entry {cur_vgm} "
+                    f"(not found on disk; auto-detected fallback: {resolved_vgm})"
+                )
+            else:
+                report_lines.append(
+                    f"Audio Codec (vgmstream-cli): Preserved custom entry {cur_vgm} (not found)"
+                )
+
+        if not cur_usm:
+            if resolved_usm is not None:
+                self._auto_detected_codec_paths["video"] = str(resolved_usm)
+                self.set_usm_path.set(str(resolved_usm))
+                report_lines.append(f"Video Codec (UsmToolkit): Auto-detected at {resolved_usm}")
+            else:
+                report_lines.append("Video Codec (UsmToolkit): Not detected")
+        else:
+            if Path(cur_usm).expanduser().is_file():
+                report_lines.append(
+                    f"Video Codec (UsmToolkit): Preserved custom override {cur_usm}"
+                )
+            elif resolved_usm is not None:
+                report_lines.append(
+                    f"Video Codec (UsmToolkit): Preserved custom entry {cur_usm} "
+                    f"(not found on disk; auto-detected fallback: {resolved_usm})"
+                )
+            else:
+                report_lines.append(
+                    f"Video Codec (UsmToolkit): Preserved custom entry {cur_usm} (not found)"
+                )
+
+        self._refresh_codec_status_hints()
+        summary_msg = "\n".join(report_lines)
+        if hasattr(self, "_append_log"):
+            level = "success" if (resolved_vgm is not None or resolved_usm is not None) else "info"
+            self._append_log(level, "[SETTINGS] Codec Auto-Detect: " + " | ".join(report_lines))
+        messagebox.showinfo(
+            "Codec Auto-Detection",
+            summary_msg + "\n\nClick Save Settings to persist updated paths.",
+            parent=getattr(self, "root", None),
+        )
+
+    # ------------------------------------------------------------------
+    # State Sync & Validation Helpers
+    # ------------------------------------------------------------------
+    def _sync_settings_to_widgets(self) -> None:
+        self._auto_detected_codec_paths = {}
+        s = self.settings
+        # Settings tab
+        self.set_output_dir.set(str(s.resolve_output_dir()))
+        self.set_vgm_path.set(s.vgmstream_path)
+        self.set_usm_path.set(s.usmtoolkit_path)
+        self.set_master_db_source.set(
+            _master_db_source_label(s.master_db_source)
+        )
+        self.set_master_db_custom_url.set(s.master_db_custom_url)
+        self._on_master_db_source_changed()
+        self.set_workers.set(s.max_workers)
+        self.set_convert_workers.set(s.max_convert_workers)
+        self.set_conn_timeout.set(s.connect_timeout)
+        self.set_read_timeout.set(s.read_timeout)
+        self.set_retries.set(s.max_retries)
+        self.set_conv_timeout.set(s.converter_timeout)
+        self.set_version.set(str(s.version) if s.version else "auto")
+        self.set_mode.set(s.download_mode)
+        self.set_img_fmt.set(s.image_format)
+        self.set_enable_conv.set(s.enable_convert)
+        self.set_conv_img.set(s.convert_images)
+        self.set_conv_story.set(s.convert_storydata)
+        self.set_conv_text.set(s.convert_text)
+        self.set_conv_spine.set(s.convert_spine)
+        self.set_conv_audio.set(s.convert_audio)
+        self.set_conv_video.set(s.convert_video)
+        if hasattr(self, "set_minimize_to_tray_on_close"):
+            self.set_minimize_to_tray_on_close.set(bool(getattr(s, "minimize_to_tray_on_close", False)))
+        if hasattr(self, "set_bring_to_front_on_finish"):
+            self.set_bring_to_front_on_finish.set(bool(getattr(s, "bring_to_front_on_finish", False)))
+        self.asset_content_profile_var.set(
+            BundleContentProfile.label(s.asset_content_profile)
+        )
+        self.skip_unindexed_content_var.set(s.skip_unindexed_content_bundles)
+
+        # Quick download tab
+        mode_idx = {
+            DownloadMode.SKIP.value: 0,
+            DownloadMode.SKIP_ANY.value: 1,
+            DownloadMode.REDOWNLOAD.value: 2,
+        }.get(s.download_mode, 0)
+        self.quick_mode_combo.current(mode_idx)
+        self.quick_enable_conv_var.set(s.enable_convert)
+        self.quick_conv_img.set(s.convert_images)
+        self.quick_conv_story.set(s.convert_storydata)
+        self.quick_conv_text.set(s.convert_text)
+        self.quick_conv_spine.set(s.convert_spine)
+        self.quick_conv_audio.set(s.convert_audio)
+        self.quick_conv_video.set(s.convert_video)
+        if hasattr(self, "quick_flatten_output_var"):
+            self.quick_flatten_output_var.set(bool(getattr(s, "flatten_extracted_output", False)))
+        if hasattr(self, "quick_prefix_filenames_var"):
+            self.quick_prefix_filenames_var.set(bool(getattr(s, "prefix_extracted_filenames", False)))
+        self._update_quick_conv_state()
+        self._refresh_codec_status_hints()
+        self._refresh_cdb_default_path_hints()
+        self._update_download_action_summary()
+
+    def _update_quick_conv_state(self) -> None:
+        state = "normal" if self.quick_enable_conv_var.get() else "disabled"
+        for cb in self._quick_conv_checks:
+            cb.configure(state=state)
+
+    def _current_preview_key(
+        self,
+        manifest_filter: str,
+        bundle_filter: str,
+        file_filter: str,
+        literal: bool,
+        except_filter: str,
+        cdn_path_filter: str = "*",
+    ) -> tuple[Any, ...]:
+        return (
+            manifest_filter,
+            bundle_filter,
+            file_filter,
+            literal,
+            except_filter,
+            str(cdn_path_filter or "*").strip().casefold(),
+            self.settings.asset_content_profile,
+            self.settings.skip_unindexed_content_bundles,
+            self._exact_target_requires_all_content,
+            str(self.settings.resolve_output_dir()),
+            self.settings.version,
+        )
+
+    def _on_asset_content_profile_changed(self, _event: Any = None) -> None:
+        selected_label = self.asset_content_profile_var.get()
+        profile = self.asset_content_profile_options.get(
+            selected_label, BundleContentProfile.ALL.value
+        )
+        strict_cache_only = bool(self.skip_unindexed_content_var.get())
+        changed = (
+            profile != self.settings.asset_content_profile
+            or strict_cache_only != self.settings.skip_unindexed_content_bundles
+        )
+        if not changed:
+            return
+        self.settings.asset_content_profile = profile
+        self.settings.skip_unindexed_content_bundles = strict_cache_only
+        try:
+            self.settings.save()
+        except OSError as exc:
+            messagebox.showerror(
+                "Unable to Save Content Filter",
+                f"The content filter changed in this session but could not be saved: {exc}",
+            )
+            self._append_log("error", f"Unable to save bundle content filter: {exc}")
+        self._last_preview = None
+        self._last_preview_key = None
+        self._append_log(
+            "info",
+            f"AssetBundle content filter: {BundleContentProfile.label(profile)}; "
+            f"cache-only={'on' if strict_cache_only else 'off'}.",
+        )
+        self._update_download_action_summary()
+
+    def _on_quick_mode_changed(self, _event: Any = None) -> None:
+        selected = self.quick_mode_combo.get().split(" ", 1)[0].strip()
+        self.settings.download_mode = selected
+        self.set_mode.set(selected)
+        self.settings.save()
+
+    def _on_flatten_toggled(self) -> None:
+        if (
+            hasattr(self, "quick_flatten_output_var")
+            and hasattr(self, "quick_prefix_filenames_var")
+            and self.quick_flatten_output_var.get()
+            and not getattr(self.settings, "flatten_extracted_output", False)
+        ):
+            # Auto-suggest/check Prefix when user turns Flatten on, while still allowing manual uncheck.
+            self.quick_prefix_filenames_var.set(True)
+        self._push_quick_settings()
+
+    def _on_quick_conv_toggled(self) -> None:
+        self._update_quick_conv_state()
+        self._push_quick_settings()
+
+    def _push_quick_settings(self) -> None:
+        self.settings.enable_convert = self.quick_enable_conv_var.get()
+        self.settings.convert_images = self.quick_conv_img.get()
+        self.settings.convert_storydata = self.quick_conv_story.get()
+        self.settings.convert_text = self.quick_conv_text.get()
+        self.settings.convert_spine = self.quick_conv_spine.get()
+        self.settings.convert_audio = self.quick_conv_audio.get()
+        self.settings.convert_video = self.quick_conv_video.get()
+        if hasattr(self, "quick_flatten_output_var"):
+            self.settings.flatten_extracted_output = bool(self.quick_flatten_output_var.get())
+        if hasattr(self, "quick_prefix_filenames_var"):
+            self.settings.prefix_extracted_filenames = bool(self.quick_prefix_filenames_var.get())
+        self.set_enable_conv.set(self.settings.enable_convert)
+        self.set_conv_img.set(self.settings.convert_images)
+        self.set_conv_story.set(self.settings.convert_storydata)
+        self.set_conv_text.set(self.settings.convert_text)
+        self.set_conv_spine.set(self.settings.convert_spine)
+        self.set_conv_audio.set(self.settings.convert_audio)
+        self.set_conv_video.set(self.settings.convert_video)
+        self.settings.save()
+
+    def _build_tab_metadata(self) -> None:
+        """Build a focused, schema-aware browser for metadata stored in master.db."""
+        tab = ttk.Frame(self.notebook, padding=10)
+        self.notebook.add(tab, text="Metadata")
+        tab.columnconfigure(0, weight=1)
+        tab.rowconfigure(1, weight=1)
+
+        intro = ttk.LabelFrame(tab, text="Master Database — Metadata Explorer", padding=10)
+        intro.grid(row=0, column=0, sticky="ew")
+        intro.columnconfigure(1, weight=1)
+        intro.columnconfigure(3, weight=1)
+        self.metadata_db_notice_var = tk.StringVar(value="")
+        self.metadata_db_notice_label = ttk.Label(
+            intro,
+            textvariable=self.metadata_db_notice_var,
+            style="MutedBg.TLabel",
+            wraplength=980,
+            justify="left",
+        )
+        self.metadata_db_notice_label.grid(
+            row=0, column=0, columnspan=5, sticky="ew", pady=(0, 6)
+        )
+
+        ttk.Label(intro, text="Category:", style="Card.TLabel").grid(
+            row=1, column=0, sticky="w", padx=(0, 6)
+        )
+        self.metadata_category_var = tk.StringVar(value="All metadata categories")
+        self.metadata_category_combo = ttk.Combobox(
+            intro,
+            textvariable=self.metadata_category_var,
+            state="readonly",
+            values=list(CATEGORY_TABLES),
+            width=29,
+        )
+        self.metadata_category_combo.grid(row=1, column=1, sticky="ew", padx=(0, 8))
+        self._metadata_category_tooltip = HoverTooltip(
+            self.metadata_category_combo,
+            lambda _event: (
+                "All Japanese text scans the actual text values in every database table, "
+                "including fields not named comment or description. Story ID prefixes: "
+                "0 system/other, 1 character, 2 main, 3 guild, 4 special, 5 event, "
+                "6 dear/intimacy, 7 Luna Tower, 9 anniversary/raid. Prefix 5 searches "
+                "both event_story_detail and seven_story_data. Unit Skills follows "
+                "unit_skill_data → skill_data → skill_action."
+            ),
+            delay_ms=90,
+        )
+        self.metadata_category_combo.bind(
+            "<<ComboboxSelected>>",
+            lambda _event: self._on_metadata_category_changed(),
+            add="+",
+        )
+
+        # This picker is populated from the active Master DB's unit_data table.
+        # It is never backed by a hard-coded list of character IDs.
+        self.metadata_unit_var = tk.StringVar(value="")
+        self._metadata_units: list[dict[str, Any]] = []
+        self._metadata_units_by_label: dict[str, int] = {}
+        self._metadata_units_cache_signature: tuple[Any, ...] | None = None
+        self._metadata_units_loading = False
+        self._metadata_units_request_generation = 0
+        self.metadata_unit_label = ttk.Label(
+            intro, text="Unit:", style="Card.TLabel"
+        )
+        self.metadata_unit_label.grid(
+            row=1, column=2, sticky="w", padx=(8, 6)
+        )
+        self.metadata_unit_combo = ttk.Combobox(
+            intro,
+            textvariable=self.metadata_unit_var,
+            state="disabled",
+            values=(),
+            width=39,
+        )
+        self.metadata_unit_combo.grid(
+            row=1, column=3, columnspan=2, sticky="ew", padx=(0, 0)
+        )
+        self._metadata_unit_tooltip = HoverTooltip(
+            self.metadata_unit_combo,
+            lambda _event: (
+                "Choose a playable Unit from the current Master DB. The list is rebuilt "
+                "from unit_data after the database changes; each choice displays its "
+                "English/Japanese name and exact Unit ID."
+            ),
+            delay_ms=90,
+        )
+        self.metadata_unit_label.grid_remove()
+        self.metadata_unit_combo.grid_remove()
+
+        self.metadata_query_label = ttk.Label(
+            intro, text="ID / Japanese / English text:", style="Card.TLabel"
+        )
+        self.metadata_query_label.grid(
+            row=2, column=0, sticky="w", padx=(0, 6), pady=(6, 0)
+        )
+        self.metadata_query_var = tk.StringVar()
+        self.metadata_query_entry = ttk.Entry(
+            intro, textvariable=self.metadata_query_var
+        )
+        self.metadata_query_entry.grid(
+            row=2, column=1, sticky="ew", padx=(0, 8), pady=(6, 0)
+        )
+        self.metadata_query_entry.bind(
+            "<Return>", lambda _event: self._start_metadata_search()
+        )
+
+        actions = ttk.Frame(intro, style="Card.TFrame")
+        actions.grid(row=2, column=2, columnspan=3, sticky="e", padx=(8, 0))
+        self.btn_metadata_search = ttk.Button(
+            actions,
+            text="Search Metadata",
+            style="Primary.TButton",
+            command=self._start_metadata_search,
+        )
+        self.btn_metadata_search.pack(side="left")
+        self._metadata_search_tooltip = HoverTooltip(
+            self.btn_metadata_search,
+            lambda _event: (
+                "Search the validated local master.db by ID, Japanese/English name, or text keyword. "
+                "Leave the query empty to browse the first 250 records in the selected category. "
+                "Choose Specific Unit (ID) to browse records linked to a Unit selected from the current unit_data table."
+            ),
+            delay_ms=90,
+        )
+
+        secondary_actions = ttk.Frame(intro, style="Card.TFrame")
+        secondary_actions.grid(row=3, column=0, columnspan=5, sticky="w", pady=(6, 0))
+        self.btn_metadata_audit = ttk.Button(
+            secondary_actions,
+            text="Audit Tables",
+            command=self._start_metadata_audit,
+        )
+        self.btn_metadata_audit.pack(side="left", padx=(0, 6))
+        self.btn_metadata_inventory = ttk.Button(
+            secondary_actions,
+            text="All DB Tables",
+            command=self._start_metadata_inventory,
+        )
+        self.btn_metadata_inventory.pack(side="left", padx=(0, 6))
+        self.btn_metadata_comment_fields = ttk.Button(
+            secondary_actions,
+            text="Find Comment Fields",
+            command=self._start_metadata_comment_inventory,
+        )
+        self.btn_metadata_comment_fields.pack(side="left")
+        self._metadata_action_tooltips = (
+            HoverTooltip(
+                self.btn_metadata_audit,
+                lambda _event: "Check whether expected metadata tables and lookup columns exist.",
+                delay_ms=90,
+            ),
+            HoverTooltip(
+                self.btn_metadata_inventory,
+                lambda _event: "Browse every SQLite table and its columns.",
+                delay_ms=90,
+            ),
+            HoverTooltip(
+                self.btn_metadata_comment_fields,
+                lambda _event: "Discover candidate comment/text fields across all database tables.",
+                delay_ms=90,
+            ),
+        )
+
+        skill_level_bar = ttk.Frame(intro, style="Card.TFrame")
+        skill_level_bar.grid(row=4, column=0, columnspan=5, sticky="w", pady=(6, 0))
+        self.metadata_skill_level_bar = skill_level_bar
+        ttk.Label(skill_level_bar, text="Skill Level:", style="Card.TLabel").pack(side="left")
+        self.metadata_skill_level_var = tk.StringVar(value="1")
+        self.metadata_skill_level_spinbox = ttk.Spinbox(
+            skill_level_bar,
+            from_=1,
+            to=999,
+            increment=1,
+            width=7,
+            textvariable=self.metadata_skill_level_var,
+        )
+        self.metadata_skill_level_spinbox.pack(side="left", padx=(6, 12))
+        self._skill_level_tooltip = HoverTooltip(
+            self.metadata_skill_level_spinbox,
+            lambda _event: (
+                "Unit Skills only. Known formula patterns are calculated; unsupported "
+                "action types retain their original raw parameters."
+            ),
+            delay_ms=90,
+        )
+        skill_level_bar.grid_remove()
+
+        body = ttk.Frame(tab)
+        body.grid(row=1, column=0, sticky="nsew", pady=(8, 0))
+        body.columnconfigure(0, weight=3)
+        body.columnconfigure(1, weight=2)
+        body.rowconfigure(0, weight=1)
+
+        results_box = ttk.LabelFrame(body, text="Matching Database Records", padding=8)
+        results_box.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
+        results_box.columnconfigure(0, weight=1)
+        results_box.rowconfigure(2, weight=1)
+
+        self.metadata_count_var = tk.StringVar(
+            value="No metadata search has been run yet."
+        )
+        self.metadata_count_label = ttk.Label(
+            results_box,
+            textvariable=self.metadata_count_var,
+            style="Muted.TLabel",
+            anchor="e",
+        )
+        self.metadata_count_label.grid(
+            row=0, column=0, sticky="e", pady=(0, 4)
+        )
+        self._metadata_count_tooltip = HoverTooltip(
+            self.metadata_count_label,
+            lambda _event: (
+                "Search status and result count for the current Master DB query. "
+                "A new search replaces the currently displayed records."
+            ),
+            delay_ms=90,
+        )
+
+        self.metadata_alias_banner_var = tk.StringVar(value="")
+        self.metadata_alias_banner_label = ttk.Label(
+            results_box,
+            textvariable=self.metadata_alias_banner_var,
+            style="MutedBg.TLabel",
+            anchor="w",
+            wraplength=760,
+            justify="left",
+        )
+        self.metadata_alias_banner_label.grid(
+            row=1, column=0, columnspan=2, sticky="ew", pady=(0, 6)
+        )
+        self.metadata_alias_banner_label.grid_remove()
+
+        self.metadata_tree = ttk.Treeview(
+            results_box,
+            columns=("table", "key", "title", "preview"),
+            show="headings",
+            selectmode="browse",
+        )
+        for name, label, width in (
+            ("table", "Source Table", 150),
+            ("key", "Record ID", 105),
+            ("title", "Title / Name", 190),
+            ("preview", "Text Preview", 310),
+        ):
+            self.metadata_tree.heading(name, text=label)
+            self.metadata_tree.column(
+                name, width=width, minwidth=70, anchor="w",
+                stretch=(name in ("title", "preview")),
+            )
+        meta_scroll = ttk.Scrollbar(
+            results_box, orient="vertical", command=self.metadata_tree.yview
+        )
+        self.metadata_tree.configure(yscrollcommand=meta_scroll.set)
+        self.metadata_tree.grid(row=2, column=0, sticky="nsew")
+        meta_scroll.grid(row=2, column=1, sticky="ns")
+
+        self._metadata_footer: MetadataFooterWidgets = build_metadata_footer(
+            results_box,
+            on_export_results=self._export_metadata_results,
+            on_export_translation=self._export_translation_entries,
+            on_export_all_japanese=self._export_all_japanese_text,
+            on_export_category_corpus=self._export_metadata_category_corpus,
+            on_export_unity_text=self._export_indexed_unity_text,
+            on_find_related_cdn=self._start_metadata_asset_search,
+            on_cross_reference_unity=self._start_metadata_unity_cross_reference,
+            on_menu_hint=lambda hint: self.stage_var.set(hint) if hasattr(self, "stage_var") else None,
+            bind_tooltip=self._bind_tooltip_provider,
+        )
+        self._metadata_footer.container.grid(
+            row=3, column=0, columnspan=2, sticky="ew", pady=(8, 0)
+        )
+        self.btn_export_menu = self._metadata_footer.btn_export_menu
+        self.metadata_export_menu = self._metadata_footer.export_menu
+        self.btn_find_related_cdn = self._metadata_footer.btn_find_related_cdn
+        self.btn_cross_reference_unity = self._metadata_footer.btn_cross_reference_unity
+
+        self.metadata_tree.bind(
+            "<<TreeviewSelect>>", self._show_selected_metadata_record
+        )
+        self.metadata_tree.bind(
+            "<Double-1>", self._on_metadata_record_double_click
+        )
+        self._metadata_results: list[MetadataSearchResult] = []
+
+        detail_box = ttk.LabelFrame(body, text="Complete Record", padding=8)
+        detail_box.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
+        detail_box.columnconfigure(0, weight=1)
+        detail_box.rowconfigure(0, weight=1)
+        self.metadata_detail_text = tk.Text(
+            detail_box,
+            wrap="word",
+            bg=COLORS["input_bg"],
+            fg=COLORS["text"],
+            insertbackground=COLORS["text"],
+            relief="flat",
+            font=("Consolas", 9) if sys.platform == "win32" else ("Monospace", 9),
+            state="disabled",
+        )
+        detail_scroll = ttk.Scrollbar(
+            detail_box, orient="vertical", command=self.metadata_detail_text.yview
+        )
+        self.metadata_detail_text.configure(yscrollcommand=detail_scroll.set)
+        self.metadata_detail_text.grid(row=0, column=0, sticky="nsew")
+        detail_scroll.grid(row=0, column=1, sticky="ns")
+
+        self._metadata_db_controls = [
+            self.metadata_category_combo,
+            self.metadata_query_entry,
+            self.btn_metadata_search,
+            self.btn_metadata_audit,
+            self.btn_metadata_inventory,
+            self.btn_metadata_comment_fields,
+            self.metadata_skill_level_spinbox,
+            self.btn_find_related_cdn,
+            self.btn_cross_reference_unity,
+        ]
+        self._set_metadata_detail(
+            "Select a matching database record to inspect its complete fields."
+        )
+

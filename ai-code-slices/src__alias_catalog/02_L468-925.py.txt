@@ -1,0 +1,458 @@
+def _strip_variant_suffix(name: str) -> tuple[str, str]:
+    cleaned = unicodedata.normalize("NFKC", str(name or "")).strip()
+    if not cleaned:
+        return "", ""
+    match = _TRAILING_VARIANT_RE.search(cleaned)
+    if not match:
+        return cleaned, ""
+    base = cleaned[: match.start()].strip()
+    variant = match.group(1).strip()
+    return (base or cleaned), variant
+
+
+def _contains_japanese(text: str) -> bool:
+    return bool(_JAPANESE_CHAR_RE.search(text or ""))
+
+
+def _quote_ident(name: str) -> str:
+    return '"' + str(name).replace('"', '""') + '"'
+
+
+def _sqlite_ro_uri(path: Path) -> str:
+    resolved = path.expanduser().resolve()
+    quoted = quote(resolved.as_posix(), safe="/:")
+    return f"file:{quoted}?mode=ro&immutable=1"
+
+
+def _default_user_aliases_path() -> Path:
+    return runtime_state_path("user_aliases.json")
+
+
+@contextmanager
+def _user_alias_transaction_lock(
+    path: Path,
+    *,
+    timeout: float = DEFAULT_ALIAS_LOCK_TIMEOUT_SECONDS,
+) -> Iterator[None]:
+    """Serialize user_aliases.json read/modify/write transactions across threads and processes.
+
+    Raises ``TimeoutError`` if the file lock cannot be acquired within ``timeout`` seconds.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = path.with_name(f"{path.name}.lock")
+    wait_seconds = max(0.0, float(timeout))
+    with _USER_ALIAS_LOCK:
+        with lock_path.open("a+b") as lock_file:
+            deadline = time.monotonic() + wait_seconds
+            if os.name == "nt":
+                import msvcrt
+
+                lock_file.seek(0)
+                while True:
+                    try:
+                        msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
+                        break
+                    except OSError as exc:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise TimeoutError(
+                                f"Timed out after {wait_seconds:.2f}s waiting for alias lock {lock_path.name}."
+                            ) from exc
+                        time.sleep(min(0.05, max(0.005, remaining)))
+                try:
+                    yield
+                finally:
+                    lock_file.seek(0)
+                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                while True:
+                    try:
+                        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except OSError as exc:
+                        if exc.errno not in {errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK}:
+                            raise
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise TimeoutError(
+                                f"Timed out after {wait_seconds:.2f}s waiting for alias lock {lock_path.name}."
+                            ) from exc
+                        time.sleep(min(0.05, max(0.005, remaining)))
+                try:
+                    yield
+                finally:
+                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+
+def _normalize_str_list(raw: Any, *, max_items: int, max_len: int) -> list[str]:
+    if not isinstance(raw, list):
+        raise AliasStoreError("Alias list must be a JSON array of strings.")
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for item in raw[:max_items]:
+        if not isinstance(item, str):
+            raise AliasStoreError("Alias entries must be strings.")
+        val = unicodedata.normalize("NFKC", item).strip()
+        if not val or len(val) > max_len:
+            continue
+        key = val.casefold()
+        if key not in seen:
+            seen.add(key)
+            cleaned.append(val)
+    return cleaned
+
+
+_EVENT_SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9_-]{0,38}[a-z0-9])?$")
+
+
+def _normalize_positive_int_list(raw: Any, *, max_items: int) -> list[int]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise AliasStoreError("Event ID list must be a JSON array of positive integers.")
+    cleaned: list[int] = []
+    seen: set[int] = set()
+    for item in raw[:max_items]:
+        if isinstance(item, bool) or not isinstance(item, int) or item <= 0 or item > 999_999_999:
+            raise AliasStoreError("Event ID entries must be positive integers.")
+        if item not in seen:
+            seen.add(item)
+            cleaned.append(item)
+    return cleaned
+
+
+def _normalize_event_slug_list(raw: Any, *, max_items: int) -> list[str]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise AliasStoreError("Event cdn_slugs must be a JSON array of strings.")
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for item in raw[:max_items]:
+        if not isinstance(item, str):
+            raise AliasStoreError("Event cdn_slugs entries must be strings.")
+        val = unicodedata.normalize("NFKC", item).strip().casefold()
+        if not val:
+            continue
+        if not _EVENT_SLUG_RE.fullmatch(val):
+            raise AliasStoreError(
+                f"Invalid event cdn_slug {item!r}; must be 1-40 lowercase ASCII alphanumerics/underscores/hyphens with no trailing '_' or '-'."
+            )
+        if val not in seen:
+            seen.add(val)
+            cleaned.append(val)
+    return cleaned
+
+
+def _validate_events_mapping(raw_events: Any) -> dict[str, dict[str, Any]]:
+    if raw_events is None:
+        return {}
+    if not isinstance(raw_events, dict):
+        raise AliasStoreError("'events' must be an object.")
+    events: dict[str, dict[str, Any]] = {}
+    for idx, (event_key, spec) in enumerate(raw_events.items()):
+        if idx >= MAX_USER_TARGETS:
+            break
+        ekey = unicodedata.normalize("NFKC", str(event_key or "")).strip()
+        if not ekey or len(ekey) > MAX_ALIAS_LENGTH or not isinstance(spec, dict):
+            raise AliasStoreError(f"Event entry {event_key!r} must be an object.")
+        notes_raw = spec.get("notes", "")
+        if notes_raw is not None and not isinstance(notes_raw, str):
+            raise AliasStoreError(f"Event entry {event_key!r} 'notes' must be a string.")
+        notes_val = unicodedata.normalize("NFKC", str(notes_raw or "")).strip()[:240]
+        events[ekey] = {
+            "aliases": _normalize_str_list(
+                spec.get("aliases", []),
+                max_items=MAX_ALIASES_PER_TARGET,
+                max_len=MAX_ALIAS_LENGTH,
+            ),
+            "event_ids": _normalize_positive_int_list(
+                spec.get("event_ids", []),
+                max_items=MAX_ALIASES_PER_TARGET,
+            ),
+            "story_group_ids": _normalize_positive_int_list(
+                spec.get("story_group_ids", []),
+                max_items=MAX_ALIASES_PER_TARGET,
+            ),
+            "cdn_slugs": _normalize_event_slug_list(
+                spec.get("cdn_slugs", []),
+                max_items=MAX_ALIASES_PER_TARGET,
+            ),
+            "notes": notes_val,
+        }
+    return events
+
+
+def _validate_catalog_payload(raw: Any) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        raise AliasStoreError("Alias JSON root must be an object.")
+    version = raw.get("schema_version")
+    if version != SCHEMA_VERSION:
+        raise AliasStoreError(
+            f"Unsupported alias schema_version {version!r}; expected {SCHEMA_VERSION}."
+        )
+
+    characters: dict[str, list[str]] = {}
+    raw_chars = raw.get("characters", {})
+    if not isinstance(raw_chars, dict):
+        raise AliasStoreError("'characters' must be an object mapping canonical names to alias arrays.")
+    for idx, (target, aliases) in enumerate(raw_chars.items()):
+        if idx >= MAX_USER_TARGETS:
+            break
+        key = unicodedata.normalize("NFKC", str(target or "")).strip()
+        if not key or len(key) > MAX_ALIAS_LENGTH:
+            continue
+        cleaned = _normalize_str_list(
+            aliases, max_items=MAX_ALIASES_PER_TARGET, max_len=MAX_ALIAS_LENGTH
+        )
+        if cleaned:
+            characters[key] = cleaned
+
+    variants: dict[str, list[str]] = {}
+    raw_variants = raw.get("variants", {})
+    if not isinstance(raw_variants, dict):
+        raise AliasStoreError("'variants' must be an object mapping variant terms to alias arrays.")
+    for idx, (target, aliases) in enumerate(raw_variants.items()):
+        if idx >= MAX_USER_TARGETS:
+            break
+        key = unicodedata.normalize("NFKC", str(target or "")).strip()
+        if not key or len(key) > MAX_ALIAS_LENGTH:
+            continue
+        cleaned = _normalize_str_list(
+            aliases, max_items=MAX_ALIASES_PER_TARGET, max_len=MAX_ALIAS_LENGTH
+        )
+        if cleaned:
+            variants[key] = cleaned
+
+    features: dict[str, dict[str, list[str]]] = {}
+    raw_features = raw.get("features", {})
+    if not isinstance(raw_features, dict):
+        raise AliasStoreError("'features' must be an object.")
+    for idx, (feat_key, spec) in enumerate(raw_features.items()):
+        if idx >= MAX_USER_TARGETS:
+            break
+        fkey = unicodedata.normalize("NFKC", str(feat_key or "")).strip()
+        if not fkey or len(fkey) > MAX_ALIAS_LENGTH or not isinstance(spec, dict):
+            raise AliasStoreError(f"Feature entry {feat_key!r} must be an object.")
+        features[fkey] = {
+            "aliases": _normalize_str_list(spec.get("aliases", []), max_items=MAX_ALIASES_PER_TARGET, max_len=MAX_ALIAS_LENGTH),
+            "terms": _normalize_str_list(spec.get("terms", []), max_items=MAX_ALIASES_PER_TARGET, max_len=MAX_ALIAS_LENGTH),
+            "tables": _normalize_str_list(spec.get("tables", []), max_items=MAX_ALIASES_PER_TARGET, max_len=MAX_ALIAS_LENGTH),
+            "categories": _normalize_str_list(spec.get("categories", []), max_items=MAX_ALIASES_PER_TARGET, max_len=MAX_ALIAS_LENGTH),
+            "cdn_prefixes": _normalize_str_list(spec.get("cdn_prefixes", []), max_items=MAX_ALIASES_PER_TARGET, max_len=MAX_ALIAS_LENGTH),
+            "glossary_codes": _normalize_str_list(spec.get("glossary_codes", []), max_items=MAX_ALIASES_PER_TARGET, max_len=MAX_ALIAS_LENGTH),
+        }
+
+    result: dict[str, Any] = {
+        "schema_version": SCHEMA_VERSION,
+        "characters": characters,
+        "variants": variants,
+        "features": features,
+    }
+    if "events" in raw:
+        result["events"] = _validate_events_mapping(raw.get("events"))
+    return result
+
+
+def _read_user_aliases_with_status(
+    path: Path,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Read and validate user_aliases.json without mutating malformed files."""
+    if not path.exists():
+        return None, None
+    try:
+        st = path.lstat()
+    except OSError as exc:
+        return None, f"Could not stat user aliases file {path.name}: {exc}"
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        return None, f"Ignoring non-regular user aliases file {path.name}."
+    if st.st_size > MAX_USER_ALIAS_FILE_BYTES:
+        return None, (
+            f"Ignoring oversized user aliases file {path.name} "
+            f"({st.st_size} bytes > {MAX_USER_ALIAS_FILE_BYTES})."
+        )
+    try:
+        raw_text = path.read_text(encoding="utf-8")
+        raw_obj = json.loads(raw_text)
+        validated = _validate_catalog_payload(raw_obj)
+        return validated, None
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, AliasStoreError) as exc:
+        return None, f"Malformed user aliases file {path.name}; using packaged defaults ({exc})."
+
+
+def load_user_aliases(path: Path | str | None = None) -> tuple[dict[str, Any], str | None]:
+    """Load validated user aliases, degrading read-only with a warning on corruption."""
+    target = Path(path) if path is not None else _default_user_aliases_path()
+    with _USER_ALIAS_LOCK:
+        payload, warning = _read_user_aliases_with_status(target)
+        if payload is None:
+            return {
+                "schema_version": SCHEMA_VERSION,
+                "characters": {},
+                "variants": {},
+                "features": {},
+            }, warning
+        return payload, None
+
+
+def ensure_user_aliases_template(
+    path: Path | str | None = None,
+) -> tuple[Path, bool, str | None]:
+    """Create a clean schema_version=1 user_aliases.json if missing; never overwrite existing files.
+
+    Returns ``(target_path, created, warning)`` where ``warning`` is non-None when
+    an existing file is malformed or cannot be validated.
+    """
+    target = Path(path) if path is not None else _default_user_aliases_path()
+    with _user_alias_transaction_lock(target):
+        if not target.exists():
+            template = {
+                "schema_version": SCHEMA_VERSION,
+                "characters": {},
+                "variants": {},
+                "features": {},
+            }
+            _write_json_atomic(target, template)
+            return target, True, None
+        _payload, warning = _read_user_aliases_with_status(target)
+        return target, False, warning
+
+
+def _backup_corrupt_user_file(path: Path) -> Path | None:
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    backup = path.with_name(f"{path.name}.corrupt.{timestamp}.bak")
+    try:
+        backup.write_bytes(path.read_bytes())
+        return backup
+    except OSError:
+        return None
+
+
+def _write_json_atomic(path: Path, payload: Mapping[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp.write_text(
+            json.dumps(payload, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def save_user_alias_character(
+    canonical_name: str,
+    aliases: Sequence[str],
+    *,
+    path: Path | str | None = None,
+) -> dict[str, Any]:
+    """Atomically upsert one character alias mapping under cross-process lock.
+
+    If an existing ``user_aliases.json`` is corrupt, preserves/backs up the file
+    and raises ``AliasStoreError`` instead of overwriting it.
+    """
+    clean_name = unicodedata.normalize("NFKC", str(canonical_name or "")).strip()
+    if not clean_name or len(clean_name) > MAX_ALIAS_LENGTH:
+        raise AliasStoreError("Canonical character name must be 1-80 characters.")
+    clean_aliases = _normalize_str_list(
+        list(aliases), max_items=MAX_ALIASES_PER_TARGET, max_len=MAX_ALIAS_LENGTH
+    )
+    if not clean_aliases:
+        raise AliasStoreError("At least one non-empty alias is required.")
+
+    target = Path(path) if path is not None else _default_user_aliases_path()
+    with _user_alias_transaction_lock(target):
+        existing, warning = _read_user_aliases_with_status(target)
+        if warning is not None:
+            backup = _backup_corrupt_user_file(target)
+            backup_note = f" Backup preserved at {backup}." if backup is not None else ""
+            raise AliasStoreError(
+                f"Refusing to overwrite corrupt {target.name}: {warning}{backup_note}"
+            )
+        payload = existing or {
+            "schema_version": SCHEMA_VERSION,
+            "characters": {},
+            "variants": {},
+            "features": {},
+        }
+        chars = dict(payload.get("characters", {}))
+        if clean_name not in chars and len(chars) >= MAX_USER_TARGETS:
+            raise AliasStoreError(f"User character alias limit ({MAX_USER_TARGETS}) reached.")
+        chars[clean_name] = clean_aliases
+        payload["characters"] = chars
+        validated = _validate_catalog_payload(payload)
+        _write_json_atomic(target, validated)
+        return validated
+
+
+def delete_user_alias_character(
+    canonical_name: str,
+    *,
+    path: Path | str | None = None,
+) -> bool:
+    """Atomically delete one character alias entry under cross-process lock."""
+    clean_name = unicodedata.normalize("NFKC", str(canonical_name or "")).strip()
+    target = Path(path) if path is not None else _default_user_aliases_path()
+    with _user_alias_transaction_lock(target):
+        if not target.exists():
+            return False
+        existing, warning = _read_user_aliases_with_status(target)
+        if warning is not None or existing is None:
+            backup = _backup_corrupt_user_file(target)
+            backup_note = f" Backup preserved at {backup}." if backup is not None else ""
+            raise AliasStoreError(
+                f"Refusing to mutate corrupt {target.name}: {warning or 'unreadable'}.{backup_note}"
+            )
+        chars = dict(existing.get("characters", {}))
+        if clean_name not in chars:
+            return False
+        del chars[clean_name]
+        existing["characters"] = chars
+        validated = _validate_catalog_payload(existing)
+        _write_json_atomic(target, validated)
+        return True
+
+
+def _coerce_unit_record(item: UnitAliasRecord | Mapping[str, Any] | Sequence[Any]) -> UnitAliasRecord | None:
+    if isinstance(item, UnitAliasRecord):
+        return item if item.unit_id > 0 else None
+    if isinstance(item, Mapping):
+        try:
+            uid = int(item.get("unit_id") or 0)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if uid <= 0:
+            return None
+        return UnitAliasRecord(
+            unit_id=uid,
+            unit_name=str(item.get("unit_name") or "").strip(),
+            unit_name_jp=str(item.get("unit_name_jp") or "").strip(),
+            kana=str(item.get("kana") or "").strip(),
+        )
+    if isinstance(item, (tuple, list)) and len(item) >= 2:
+        try:
+            uid = int(item[0] or 0)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if uid <= 0:
+            return None
+        if len(item) == 2:
+            return UnitAliasRecord(unit_id=uid, unit_name=str(item[1] or "").strip())
+        if len(item) == 3:
+            return UnitAliasRecord(
+                unit_id=uid,
+                unit_name=str(item[1] or "").strip(),
+                kana=str(item[2] or "").strip(),
+            )
+        return UnitAliasRecord(
+            unit_id=uid,
+            unit_name=str(item[1] or "").strip(),
+            unit_name_jp=str(item[2] or "").strip(),
+            kana=str(item[3] or "").strip(),
+        )
+    return None
+
+

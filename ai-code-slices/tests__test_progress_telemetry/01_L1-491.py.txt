@@ -1,0 +1,491 @@
+"""Regression tests for Wave 5B Little Lyrical 3-bar progress telemetry & signal."""
+from __future__ import annotations
+
+import ast
+import queue
+import re
+import sqlite3
+import tempfile
+import threading
+import tkinter as tk
+from tkinter import ttk
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+import requests
+
+from src.asset_bundle import AssetBundle
+from src.bundle_content_index import BundleContentProfile
+from src.config import DownloadMode, MASTER_DB_SOURCE_ROBO_NINON, RuntimeSettings
+from src.dataminer import DatamineCallbacks, DatamineSummary, Dataminer
+from src.db_updater import DatabaseUpdater, ROBONINON_DATABASE_URL, RemoteDatabaseInfo
+from src.delta_update import ManifestTarget, build_manifest_targets
+from src.downloader import (
+    DownloadCancelledError,
+    DownloadIntegrityError,
+    InFlightTransfer,
+    RobustDownloader,
+    TransferSnapshot,
+    TransferTelemetryMailbox,
+)
+from src.files import CdbFile, SoundFile
+from src.gui import KyoukaAssetExplorerApp
+from src.metadata_asset_links import MetadataAssetMatch
+from src.process_control import ExternalProcessCancelledError
+from src.progress_telemetry import (
+    PipelineTelemetryState,
+    canonical_telemetry_target_id,
+    compute_proc_eligible,
+    item_canonical_telemetry_id,
+)
+from src.ui.progress_telemetry import (
+    ANIM_INTERVAL_MS,
+    DEFAULT_GRADIENT_SEGMENTS,
+    GRADIENT_STOPS,
+    GradientProgressBar,
+    ProgressTelemetryFooter,
+    build_gradient_palette,
+    build_progress_telemetry_footer,
+)
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+_JP_CHAR_RE = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff]")
+
+
+class _FakeStreamResponse:
+    def __init__(
+        self,
+        chunks: list[bytes],
+        *,
+        status_code: int = 200,
+        headers: dict[str, str] | None = None,
+    ) -> None:
+        self._chunks = list(chunks)
+        self.status_code = status_code
+        self.headers = dict(headers or {})
+        self.close_calls = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        self.close()
+        return False
+
+    def close(self) -> None:
+        self.close_calls += 1
+
+    def raise_for_status(self) -> None:
+        if self.status_code >= 400:
+            raise requests.HTTPError(
+                f"HTTP {self.status_code}",
+                response=SimpleNamespace(status_code=self.status_code),
+            )
+
+    def iter_content(self, chunk_size: int = 64 * 1024):
+        del chunk_size
+        for chunk in self._chunks:
+            yield chunk
+
+
+class TelemetryArchitectureAndGuardrailTests(unittest.TestCase):
+    def test_headless_telemetry_has_no_tkinter_and_ui_has_no_gui_import(self) -> None:
+        headless_src = (REPO_ROOT / "src" / "progress_telemetry.py").read_text(
+            encoding="utf-8"
+        )
+        ui_src = (REPO_ROOT / "src" / "ui" / "progress_telemetry.py").read_text(
+            encoding="utf-8"
+        )
+        test_src = Path(__file__).read_text(encoding="utf-8")
+
+        for label, src_text in (
+            ("src/progress_telemetry.py", headless_src),
+            ("src/ui/progress_telemetry.py", ui_src),
+            ("tests/test_progress_telemetry.py", test_src),
+        ):
+            self.assertIsNone(
+                _JP_CHAR_RE.search(src_text),
+                f"{label} must contain strictly English text with zero JP characters.",
+            )
+
+        headless_tree = ast.parse(headless_src)
+        for node in ast.walk(headless_tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    self.assertNotIn("tkinter", alias.name)
+            elif isinstance(node, ast.ImportFrom):
+                self.assertNotIn("tkinter", node.module or "")
+
+        ui_tree = ast.parse(ui_src)
+        for node in ast.walk(ui_tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    self.assertNotEqual(alias.name, "src.gui")
+            elif isinstance(node, ast.ImportFrom):
+                mod = node.module or ""
+                self.assertFalse(mod == "gui" or mod.endswith(".gui"))
+                for alias in node.names:
+                    self.assertNotEqual(alias.name, "gui")
+
+        self.assertNotIn(".pack(", ui_src)
+        self.assertNotIn(".place(", ui_src)
+        for node in ast.walk(ui_tree):
+            if isinstance(node, ast.Call):
+                func = node.func
+                is_tk_label = (
+                    isinstance(func, ast.Attribute)
+                    and func.attr == "Label"
+                    and isinstance(func.value, ast.Name)
+                    and func.value.id == "tk"
+                )
+                if is_tk_label:
+                    for kw in node.keywords:
+                        if kw.arg == "pady":
+                            self.assertNotIsInstance(kw.value, (ast.Tuple, ast.List))
+
+
+class TransferTelemetryMailboxTests(unittest.TestCase):
+    def test_http_count_excludes_retry_backoff_and_decrements_on_error_or_cancel(
+        self,
+    ) -> None:
+        mailbox = TransferTelemetryMailbox(byte_threshold=1, time_threshold=0.0)
+        sleep_http_counts: list[int] = []
+        inflight_during_stream: list[int] = []
+
+        class _CheckingResp(_FakeStreamResponse):
+            def iter_content(self, chunk_size: int = 64 * 1024):
+                del chunk_size
+                snap = mailbox.snapshot()
+                inflight_during_stream.append(snap.active_http_count)
+                for chunk in self._chunks:
+                    yield chunk
+
+        attempts = 0
+
+        def fake_get(*_args, **_kwargs):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                return _CheckingResp([], status_code=503)
+            return _CheckingResp([b"hello"], status_code=200)
+
+        def fake_sleep(_sec: float) -> None:
+            sleep_http_counts.append(mailbox.snapshot().active_http_count)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "sample.bin"
+            dl = RobustDownloader(
+                RuntimeSettings(max_retries=1),
+                telemetry=mailbox,
+            )
+            try:
+                with (
+                    patch.object(dl._get_session(), "get", side_effect=fake_get),
+                    patch("src.downloader.time.sleep", side_effect=fake_sleep),
+                ):
+                    status = dl.download(
+                        "https://example.invalid/sample.bin",
+                        dest,
+                        expected_size=5,
+                        quiet=True,
+                    )
+                self.assertEqual(status, "downloaded")
+                self.assertEqual(attempts, 2)
+                self.assertTrue(sleep_http_counts)
+                self.assertTrue(all(c == 0 for c in sleep_http_counts))
+                self.assertEqual(inflight_during_stream, [1])
+                final = mailbox.snapshot()
+                self.assertEqual(final.active_http_count, 0)
+                self.assertEqual(final.inflight, ())
+
+                # Size mismatch error still decrements active_http_count and removes slot
+                with patch.object(
+                    dl._get_session(),
+                    "get",
+                    return_value=_FakeStreamResponse([b"abc"], status_code=200),
+                ):
+                    with self.assertRaises(DownloadIntegrityError):
+                        dl.download(
+                            "https://example.invalid/bad.bin",
+                            Path(tmp) / "bad.bin",
+                            expected_size=10,
+                            quiet=True,
+                        )
+                self.assertEqual(mailbox.snapshot().active_http_count, 0)
+                self.assertEqual(mailbox.snapshot().inflight, ())
+
+                # Cancel during stream still decrements active_http_count and removes slot
+                cancel_ev = threading.Event()
+                dl_cancel = RobustDownloader(
+                    RuntimeSettings(max_retries=0),
+                    cancel_event=cancel_ev,
+                    telemetry=mailbox,
+                )
+                try:
+                    class _CancelResp(_FakeStreamResponse):
+                        def iter_content(self, chunk_size: int = 64 * 1024):
+                            del chunk_size
+                            cancel_ev.set()
+                            yield b"part"
+
+                    with patch.object(
+                        dl_cancel._get_session(),
+                        "get",
+                        return_value=_CancelResp([]),
+                    ):
+                        with self.assertRaises(DownloadCancelledError):
+                            dl_cancel.download(
+                                "https://example.invalid/c.bin",
+                                Path(tmp) / "c.bin",
+                                expected_size=4,
+                                quiet=True,
+                            )
+                    self.assertEqual(mailbox.snapshot().active_http_count, 0)
+                    self.assertEqual(mailbox.snapshot().inflight, ())
+                finally:
+                    dl_cancel.close()
+            finally:
+                dl.close()
+
+    def test_get_method_tracks_active_http_count_and_stream_idempotence(self) -> None:
+        mailbox = TransferTelemetryMailbox()
+        dl = RobustDownloader(telemetry=mailbox)
+        try:
+            seen_inside_nonstream: list[int] = []
+
+            def fake_nonstream(*_args, **_kwargs):
+                seen_inside_nonstream.append(mailbox.snapshot().active_http_count)
+                return _FakeStreamResponse([b"ok"], status_code=200)
+
+            with patch.object(dl._get_session(), "get", side_effect=fake_nonstream):
+                resp = dl.get("https://example.invalid/meta.json", stream=False)
+                self.assertEqual(resp.status_code, 200)
+            self.assertEqual(seen_inside_nonstream, [1])
+            self.assertEqual(mailbox.snapshot().active_http_count, 0)
+
+            # Exception on get(stream=True) releases active_http_count
+            with patch.object(
+                dl._get_session(), "get", side_effect=OSError("network down")
+            ):
+                with self.assertRaises(OSError):
+                    dl.get("https://example.invalid/fail.bin", stream=True)
+            self.assertEqual(mailbox.snapshot().active_http_count, 0)
+
+            # Stream close is idempotent and decrements once even if closed twice
+            stream_resp = _FakeStreamResponse([b"stream"], status_code=200)
+            with patch.object(dl._get_session(), "get", return_value=stream_resp):
+                with dl.get("https://example.invalid/stream.bin", stream=True) as r:
+                    self.assertEqual(mailbox.snapshot().active_http_count, 1)
+                    r.close()
+                    self.assertEqual(mailbox.snapshot().active_http_count, 0)
+            self.assertEqual(mailbox.snapshot().active_http_count, 0)
+            self.assertEqual(stream_resp.close_calls, 2)
+        finally:
+            dl.close()
+
+    def test_inflight_throttling_retry_reset_and_skip_no_fake_transfer(self) -> None:
+        mailbox = TransferTelemetryMailbox(byte_threshold=100, time_threshold=60.0)
+        observed_written: list[int] = []
+
+        class _MultiChunkResp(_FakeStreamResponse):
+            def iter_content(self, chunk_size: int = 64 * 1024):
+                del chunk_size
+                yield b"a" * 40  # below threshold -> throttled
+                observed_written.append(mailbox.snapshot().inflight[0].bytes_written)
+                yield b"b" * 70  # total 110 >= 100 -> emitted
+                observed_written.append(mailbox.snapshot().inflight[0].bytes_written)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "cached.bin"
+            dl = RobustDownloader(RuntimeSettings(max_retries=1), telemetry=mailbox)
+            try:
+                with patch.object(
+                    dl._get_session(),
+                    "get",
+                    return_value=_MultiChunkResp([]),
+                ):
+                    status = dl.download(
+                        "https://example.invalid/cached.bin",
+                        dest,
+                        expected_size=110,
+                        quiet=True,
+                    )
+                self.assertEqual(status, "downloaded")
+                self.assertEqual(observed_written, [0, 110])
+
+                # Cached skip must NEVER increment active_http_count or allocate an inflight slot
+                with patch.object(dl._get_session(), "get") as mocked_get:
+                    skip_status = dl.download(
+                        "https://example.invalid/cached.bin",
+                        dest,
+                        expected_size=110,
+                        mode=DownloadMode.SKIP,
+                        quiet=True,
+                    )
+                self.assertEqual(skip_status, "skipped")
+                mocked_get.assert_not_called()
+                self.assertEqual(mailbox.snapshot().active_http_count, 0)
+                self.assertEqual(mailbox.snapshot().inflight, ())
+
+                # Retry clears inflight slot before backoff sleep (zero phantom slot)
+                sleep_snapshots: list[tuple[int, int]] = []
+                attempt = 0
+
+                class _DropAfter120Resp(_FakeStreamResponse):
+                    def iter_content(self, chunk_size: int = 64 * 1024):
+                        del chunk_size
+                        yield b"x" * 120
+                        raise requests.ConnectionError("simulated mid-stream drop")
+
+                def retry_get(*_args, **_kwargs):
+                    nonlocal attempt
+                    attempt += 1
+                    if attempt == 1:
+                        return _DropAfter120Resp([], status_code=200)
+                    return _FakeStreamResponse([b"y" * 150], status_code=200)
+
+                def check_sleep(_sec: float) -> None:
+                    snap = mailbox.snapshot()
+                    sleep_snapshots.append((snap.active_http_count, len(snap.inflight)))
+
+                with (
+                    patch.object(dl._get_session(), "get", side_effect=retry_get),
+                    patch("src.downloader.time.sleep", side_effect=check_sleep),
+                ):
+                    dl.download(
+                        "https://example.invalid/retry.bin",
+                        Path(tmp) / "retry.bin",
+                        expected_size=150,
+                        quiet=True,
+                        target_id="asset_bundle|m1|a/retry.bin|h1",
+                    )
+                self.assertTrue(sleep_snapshots)
+                self.assertTrue(all(pair == (0, 0) for pair in sleep_snapshots))
+            finally:
+                dl.close()
+
+    def test_download_mkdir_and_mkstemp_failure_does_not_leak_inflight_token(self) -> None:
+        mailbox = TransferTelemetryMailbox()
+        with tempfile.TemporaryDirectory() as tmp:
+            dl = RobustDownloader(RuntimeSettings(max_retries=0), telemetry=mailbox)
+            try:
+                with patch.object(
+                    RobustDownloader,
+                    "_create_part_path",
+                    side_effect=PermissionError("disk read-only"),
+                ):
+                    with self.assertRaises(PermissionError):
+                        dl.download(
+                            "https://example.invalid/a.bin",
+                            Path(tmp) / "a.bin",
+                            expected_size=10,
+                            quiet=True,
+                            target_id="t1",
+                        )
+                self.assertEqual(mailbox.snapshot().active_http_count, 0)
+                self.assertEqual(mailbox.snapshot().inflight, ())
+
+                with patch.object(
+                    Path, "mkdir", side_effect=PermissionError("cannot mkdir")
+                ):
+                    with self.assertRaises(PermissionError):
+                        dl.download(
+                            "https://example.invalid/b.bin",
+                            Path(tmp) / "sub" / "b.bin",
+                            expected_size=10,
+                            quiet=True,
+                            target_id="t2",
+                        )
+                self.assertEqual(mailbox.snapshot().active_http_count, 0)
+                self.assertEqual(mailbox.snapshot().inflight, ())
+            finally:
+                dl.close()
+
+    def test_get_stream_gc_releases_active_http_without_gc_collect(self) -> None:
+        mailbox = TransferTelemetryMailbox()
+        dl = RobustDownloader(telemetry=mailbox)
+        try:
+            with patch.object(
+                dl._get_session(),
+                "get",
+                side_effect=lambda *_a, **_kw: _FakeStreamResponse([b"abc"], status_code=200),
+            ):
+                resp = dl.get("https://example.invalid/leak.bin", stream=True)
+                self.assertEqual(mailbox.snapshot().active_http_count, 1)
+                del resp
+            # Cycle-free refcount release must decrement immediately without gc.collect().
+            self.assertEqual(mailbox.snapshot().active_http_count, 0)
+        finally:
+            dl.close()
+
+    def test_db_updater_https_telemetry_tracks_non_cdb_providers(self) -> None:
+        mailbox = TransferTelemetryMailbox()
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "master.db"
+            updater = DatabaseUpdater(
+                db_path,
+                remote_url=ROBONINON_DATABASE_URL,
+                provider=MASTER_DB_SOURCE_ROBO_NINON,
+            )
+            updater.set_telemetry(mailbox)
+            observed_head_counts: list[int] = []
+            observed_get_counts: list[int] = []
+
+            class _FakeUrllibResp:
+                def __init__(self, headers: dict[str, str], body: bytes = b"") -> None:
+                    self.headers = headers
+                    self._body = body
+                    self._pos = 0
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *_args):
+                    return False
+
+                def read(self, n: int = -1) -> bytes:
+                    if self._pos >= len(self._body):
+                        return b""
+                    chunk = self._body[self._pos : (len(self._body) if n < 0 else self._pos + n)]
+                    self._pos += len(chunk)
+                    return chunk
+
+            def fake_open(req, *, timeout: int):
+                del timeout
+                count = mailbox.snapshot().active_http_count
+                if req.get_method() == "HEAD":
+                    observed_head_counts.append(count)
+                    return _FakeUrllibResp(
+                        {
+                            "Content-Disposition": 'attachment; filename="master_20261209.db"',
+                            "Content-Length": "1024",
+                            "ETag": '"v1"',
+                        }
+                    )
+                observed_get_counts.append(count)
+                return _FakeUrllibResp(
+                    {"Content-Length": "16"},
+                    body=b"not-a-real-db-16",
+                )
+
+            with patch("src.db_updater._open_https_url", side_effect=fake_open):
+                info = updater.inspect_remote()
+                self.assertEqual(info.version, "20261209")
+                self.assertEqual(observed_head_counts, [1])
+                self.assertEqual(mailbox.snapshot().active_http_count, 0)
+
+                remote = RemoteDatabaseInfo(
+                    url=ROBONINON_DATABASE_URL,
+                    filename="master_20261209.db",
+                    version="20261209",
+                    size_bytes=16,
+                )
+                with self.assertRaises(Exception):
+                    updater.download_and_install(remote)
+                self.assertEqual(observed_get_counts, [1])
+                self.assertEqual(mailbox.snapshot().active_http_count, 0)
+
+

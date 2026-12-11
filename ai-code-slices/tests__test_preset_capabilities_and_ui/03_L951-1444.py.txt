@@ -1,0 +1,494 @@
+    def test_e2e_alias_reload_updates_fresh_metadata_catalog_search(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            tmp_dir = Path(temp)
+            db_path = tmp_dir / "master.db"
+            conn = sqlite3.connect(db_path)
+            try:
+                with conn:
+                    conn.execute(
+                        "CREATE TABLE unit_data "
+                        "(unit_id INTEGER PRIMARY KEY, unit_name TEXT, unit_name_jp TEXT, kana TEXT)"
+                    )
+                    conn.execute(
+                        "INSERT INTO unit_data VALUES (103601, 'Kyouka', 'キョウカ', 'きょうか')"
+                    )
+                    conn.execute(
+                        "CREATE TABLE unit_comments "
+                        "(id INTEGER PRIMARY KEY, unit_id INTEGER, description TEXT)"
+                    )
+                    conn.execute(
+                        "INSERT INTO unit_comments VALUES (1036001, 103601, 'キョウカのお気に入りセリフ')"
+                    )
+            finally:
+                conn.close()
+
+            alias_path = tmp_dir / "user_aliases.json"
+            alias_path.write_text(
+                json.dumps({"schema_version": 1, "characters": {}, "variants": {}, "features": {}}),
+                encoding="utf-8",
+            )
+
+            app = object.__new__(KyoukaAssetExplorerApp)
+            app.root = object()
+            app.stage_var = FakeValue("")
+            app.metadata_alias_banner_var = FakeValue("")
+            app.metadata_alias_banner_label = FakeGridWidget("alias_banner", mapped=False)
+            app._append_log = Mock()
+
+            MetadataCatalog.clear_japanese_text_cache()
+            db = MDB(db_path)
+            try:
+                with patch("src.alias_catalog.runtime_state_path", return_value=alias_path):
+                    before = MetadataCatalog(db).search("kyoukacustom99")
+                    self.assertEqual(len(before), 0)
+
+                    # Write a new custom alias and reload without restarting
+                    alias_path.write_text(
+                        json.dumps(
+                            {
+                                "schema_version": 1,
+                                "characters": {"キョウカ": ["kyoukacustom99"]},
+                                "variants": {},
+                                "features": {},
+                            }
+                        ),
+                        encoding="utf-8",
+                    )
+                    with patch("src.gui.messagebox.showwarning") as warn:
+                        KyoukaAssetExplorerApp._reload_aliases(app)
+                        warn.assert_not_called()
+
+                    after = MetadataCatalog(db).search("kyoukacustom99")
+                    self.assertIsNotNone(after.alias_resolution)
+                    self.assertTrue(after.alias_resolution.has_expansion)
+                    self.assertIn("キョウカ", after.alias_resolution.expanded_terms)
+                    self.assertTrue(
+                        any(item.values.get("unit_id") == 103601 for item in after),
+                        f"Expected unit_id=103601 in results, got: {after}",
+                    )
+            finally:
+                MetadataCatalog.clear_japanese_text_cache()
+                db.close()
+
+    def test_real_tk_panels_switch_and_footer_constructs_cleanly_when_display_available(self) -> None:
+        try:
+            root = tk.Tk()
+            root.withdraw()
+        except tk.TclError as exc:
+            self.skipTest(f"Real Tk display unavailable in this environment: {exc}")
+
+        try:
+            container = tk.Frame(root)
+            container.pack(fill="both", expand=True)
+            right = ttk.Frame(container)
+            right.pack(fill="both", expand=True)
+
+            panel = build_download_right_panel(
+                right,
+                colors={"surface": "#FFFFFF", "success": "#438866", "danger": "#B84F67"},
+                cdn_path_choices=(("a/ — Unity AssetBundles", "a/"), ("* — All CDN Paths", "*")),
+                bundle_content_options={"All supported": "all"},
+                initial_filter_scope="ASSET MODE",
+                initial_mode="skip",
+                on_manual_filter_edit=lambda: None,
+                on_validate_filters=lambda: None,
+                on_content_profile_changed=lambda: None,
+                on_quick_mode_changed=lambda: None,
+                on_quick_conv_toggled=lambda: None,
+                on_push_quick_settings=lambda: None,
+                on_run_delta=lambda: None,
+                on_run_cdb_local=lambda: None,
+                bind_tooltip=lambda _w, _fn: None,
+            )
+            for sample in (
+                DELTA_PRESET,
+                {"target_family": "cdb"},
+                {"cdn": "a/"},
+                {"cdn": "v/"},
+                {"cdn": "m/"},
+                {"cdn": "*"},
+            ):
+                panel.apply_capability(resolve_preset_capability(sample))
+                root.update_idletasks()
+
+            # Real-Tk CDB checkbutton command wiring (off -> on -> off)
+            panel.apply_capability(resolve_preset_capability({"target_family": "cdb"}))
+            root.update_idletasks()
+            self.assertEqual(str(panel.cdb_output_sqlite_entry.cget("state")), "disabled")
+            self.assertEqual(str(panel.cdb_export_format_combo.cget("state")), "disabled")
+            self.assertEqual(str(panel.cdb_cert_entry.cget("state")), "normal")
+
+            panel.cdb_decode_sqlite_check.invoke()
+            panel.cdb_export_nonstory_check.invoke()
+            panel.cdb_skip_signature_check.invoke()
+            root.update_idletasks()
+            self.assertEqual(str(panel.cdb_output_sqlite_entry.cget("state")), "normal")
+            self.assertEqual(str(panel.cdb_category_checks["homescreen"].cget("state")), "normal")
+            self.assertEqual(str(panel.cdb_export_format_combo.cget("state")), "readonly")
+            self.assertEqual(str(panel.cdb_cert_entry.cget("state")), "disabled")
+
+            panel.cdb_decode_sqlite_check.invoke()
+            panel.cdb_export_nonstory_check.invoke()
+            panel.cdb_skip_signature_check.invoke()
+            root.update_idletasks()
+            self.assertEqual(str(panel.cdb_output_sqlite_entry.cget("state")), "disabled")
+            self.assertEqual(str(panel.cdb_category_checks["homescreen"].cget("state")), "disabled")
+            self.assertEqual(str(panel.cdb_export_format_combo.cget("state")), "disabled")
+            self.assertEqual(str(panel.cdb_cert_entry.cget("state")), "normal")
+
+            footer = build_metadata_footer(
+                container,
+                on_export_results=lambda: None,
+                on_export_translation=lambda: None,
+                on_export_all_japanese=lambda: None,
+                on_export_category_corpus=lambda: None,
+                on_export_unity_text=lambda: None,
+                on_find_related_cdn=lambda: None,
+                on_cross_reference_unity=lambda: None,
+                on_menu_hint=lambda _text: None,
+                bind_tooltip=lambda _w, _fn: None,
+            )
+            footer.container.pack(fill="x")
+            footer.set_db_export_enabled(False)
+            footer.set_db_export_enabled(True)
+            root.update_idletasks()
+            self.assertEqual(footer.export_menu.index("end"), 4)
+
+            # Also verify full menubar, Download tab, and Metadata tab construction in real Tk
+            app = object.__new__(KyoukaAssetExplorerApp)
+            app.root = root
+            app.settings = RuntimeSettings()
+            app._user_presets = []
+            app._preset_entries = [
+                dict(DELTA_PRESET),
+                *[{**p, "preset_type": "builtin"} for p in PRESETS],
+            ]
+            app._preset_status_by_index = {}
+            app._busy = False
+            app._last_preview = None
+            app._last_preview_key = None
+            app._exact_target_requires_all_content = False
+            app._metadata_download_queue = []
+            app.version_var = tk.StringVar(value="10071800")
+            app.stage_var = tk.StringVar(value="Ready.")
+            app.notebook = ttk.Notebook(container)
+            app.notebook.pack(fill="both", expand=True)
+
+            KyoukaAssetExplorerApp._build_menubar(app)
+            KyoukaAssetExplorerApp._build_tab_download(app)
+            KyoukaAssetExplorerApp._build_tab_metadata(app)
+            root.update_idletasks()
+
+            # Cycle preset selections in live preset_tree (Delta -> CDB -> AssetBundle -> Sound -> Movie -> Custom)
+            def _find_entry_idx(kind: PresetCapabilityKind) -> str:
+                return str(
+                    next(
+                        i
+                        for i, entry in enumerate(app._preset_entries)
+                        if resolve_preset_capability(entry).kind == kind
+                    )
+                )
+
+            delta_idx = _find_entry_idx(PresetCapabilityKind.DELTA)
+            cdb_idx = _find_entry_idx(PresetCapabilityKind.CDB)
+            asset_idx = _find_entry_idx(PresetCapabilityKind.ASSET_BUNDLE)
+            sound_idx = _find_entry_idx(PresetCapabilityKind.SOUND)
+            movie_idx = _find_entry_idx(PresetCapabilityKind.MOVIE)
+            custom_idx = _find_entry_idx(PresetCapabilityKind.CUSTOM)
+            self.assertFalse(hasattr(panel, "delta_scope_combo"))
+            self.assertFalse(panel.delta_legacy_scope_label.winfo_ismapped())
+            for idx, expected_kind in (
+                (delta_idx, PresetCapabilityKind.DELTA),
+                (cdb_idx, PresetCapabilityKind.CDB),
+                (asset_idx, PresetCapabilityKind.ASSET_BUNDLE),
+                (sound_idx, PresetCapabilityKind.SOUND),
+                (movie_idx, PresetCapabilityKind.MOVIE),
+                (custom_idx, PresetCapabilityKind.CUSTOM),
+            ):
+                app.preset_tree.selection_set(idx)
+                KyoukaAssetExplorerApp._on_preset_selected(app)
+                root.update_idletasks()
+                self.assertEqual(
+                    KyoukaAssetExplorerApp._active_capability_profile(app).kind,
+                    expected_kind,
+                )
+            app.preset_tree.selection_set(delta_idx)
+            KyoukaAssetExplorerApp._on_preset_selected(app)
+            root.update()
+            app_panel = app._download_right_panel
+            self.assertFalse(hasattr(app_panel, "delta_scope_combo"))
+            self.assertFalse(app_panel.delta_legacy_scope_label.winfo_ismapped())
+            self.assertTrue(app_panel.content_box.winfo_ismapped())
+            self.assertTrue(app_panel.run_box.winfo_ismapped())
+            self.assertFalse(app_panel.quick_flatten_output_check.winfo_ismapped())
+
+            self.assertEqual(app.options_menu.entrycget(0, "label"), "Edit User Aliases (user_aliases.json)...")
+            self.assertEqual(app.options_menu.entrycget(1, "label"), "Open Alias Folder...")
+            self.assertEqual(app.options_menu.entrycget(3, "label"), "Reload Aliases")
+
+            # Verify CDB default path hints refresh & button labels
+            self.assertEqual(str(panel.btn_cdb_local_run.cget("text")), "Decode / Export 0003.cdb Now")
+            panel.update_cdb_default_path_hints(Path("D:/OutA"))
+            self.assertIn("OutA", panel.cdb_output_sqlite_hint_var.get())
+            self.assertIn("OutA", panel.cdb_export_dir_hint_var.get())
+            panel.update_cdb_default_path_hints(Path("D:/OutB"))
+            self.assertIn("OutB", panel.cdb_output_sqlite_hint_var.get())
+            self.assertIn("OutB", panel.cdb_export_dir_hint_var.get())
+
+            app.preset_tree.selection_set(cdb_idx)  # CDB
+            KyoukaAssetExplorerApp._on_preset_selected(app)
+            self.assertEqual(str(app.btn_download.cget("text")), "Download / Update Raw CDB")
+            app.preset_tree.selection_set(asset_idx)  # AssetBundle
+            KyoukaAssetExplorerApp._on_preset_selected(app)
+            self.assertEqual(str(app.btn_download.cget("text")), "Start Download")
+        finally:
+            root.destroy()
+
+    def test_cdb_post_download_reporting_on_skipped_stage_a_and_occupied_explicit_dir(self) -> None:
+        from src.dataminer import DatamineSummary
+
+        with tempfile.TemporaryDirectory() as temp:
+            root_dir = Path(temp)
+            cdb_file = root_dir / "a" / "masterdata_master_0003.cdb"
+            cdb_file.parent.mkdir(parents=True, exist_ok=True)
+            cdb_file.write_bytes(b"placeholder")
+            explicit_export = root_dir / "occupied_export"
+            explicit_export.mkdir(parents=True)
+            (explicit_export / "homescreen.csv").write_text("existing", encoding="utf-8")
+
+            panel = SimpleNamespace(
+                cdb_decode_sqlite_var=FakeValue(True),
+                cdb_export_nonstory_var=FakeValue(True),
+                cdb_category_vars={
+                    "homescreen": FakeValue(True),
+                    "guildhouse": FakeValue(False),
+                    "skill": FakeValue(False),
+                    "monster": FakeValue(False),
+                },
+                cdb_export_format_var=FakeValue("csv"),
+                cdb_skip_signature_var=FakeValue(True),
+                cdb_overwrite_var=FakeValue(False),
+                cdb_cert_path_var=FakeValue(""),
+                cdb_tally_path_var=FakeValue(""),
+                cdb_output_sqlite_var=FakeValue(str(root_dir / "out.sqlite")),
+                cdb_export_dir_var=FakeValue(str(explicit_export)),
+                cdb_local_input_var=FakeValue(""),
+            )
+
+            app = object.__new__(KyoukaAssetExplorerApp)
+            app.root = object()
+            app.settings = RuntimeSettings(output_dir=str(root_dir))
+            app._download_right_panel = panel
+            app._busy = False
+            app._last_preview = None
+            app._last_preview_key = None
+            app._exact_target_requires_all_content = False
+            app.preset_tree = FakeTreeview()
+            app._preset_entries = [dict(DELTA_PRESET), dict(PRESETS[0])]
+            app.preset_tree.selection_set("1")  # CDB
+            app.manifest_filter_var = FakeValue(CDB_MANIFEST_FILTER)
+            app.bundle_filter_var = FakeValue(CDB_ASSETBUNDLE_FILTER)
+            app.file_filter_var = FakeValue("")
+            app.except_filter_var = FakeValue("")
+            app.literal_search_var = FakeValue(False)
+            app.cdn_path_display_var = FakeValue("a/ — Unity AssetBundles")
+            app.stats_var = FakeValue("")
+            app.stage_var = FakeValue("")
+            app.filter_status_label = SimpleNamespace(cget=lambda _k: "Valid")
+            app._validate_filters_live = lambda: True
+            app._refresh_failed_table = Mock()
+            logs: list[tuple[str, str]] = []
+            app._append_log = lambda lvl, msg: logs.append((lvl, msg))
+
+            # Stage A skipped pre-existing 0003.cdb (0 DL, 1 SKIP) -> C1/C2 still executes!
+            stage_a_summary = DatamineSummary(total_targets=1, downloaded=0, skipped=1, failed_downloads=0)
+            dm_mock = SimpleNamespace(datamine=Mock(return_value=stage_a_summary))
+            app._get_dataminer = Mock(return_value=dm_mock)
+
+            msgbox_calls_during_worker: list[str] = []
+            worker_finished = False
+
+            def run_bg(task_fn, *, on_done=None, **_kw):
+                nonlocal worker_finished
+                cb = SimpleNamespace(on_stage=Mock(), on_log=lambda lvl, msg: logs.append((lvl, msg)))
+                with (
+                    patch("src.gui.messagebox.showerror", side_effect=lambda *a, **k: msgbox_calls_during_worker.append("err")),
+                    patch("src.gui.messagebox.showinfo", side_effect=lambda *a, **k: msgbox_calls_during_worker.append("info")),
+                    patch("src.gui.messagebox.showwarning", side_effect=lambda *a, **k: msgbox_calls_during_worker.append("warn")),
+                ):
+                    result = task_fn(cb, threading.Event())
+                worker_finished = True
+                if on_done:
+                    on_done(result)
+
+            app._run_in_background = run_bg
+            failed_export_report = {
+                "outcome": "failed",
+                "exit_code": 1,
+                "first_failed_stage": "export_write",
+                "message": f"Destination already exists; pass --overwrite explicitly: {explicit_export / 'homescreen.csv'}.",
+                "export_dir": str(explicit_export),
+                "exported_row_counts": {"by_category": {}, "total_exported_entries": 0},
+            }
+            with (
+                patch("src.gui.export_cdb_nonstory_texts", return_value=failed_export_report) as mock_export,
+                patch("src.gui.DownloadCompleteDialog") as main_dlg,
+                patch("src.gui.messagebox.showerror") as main_err,
+            ):
+                KyoukaAssetExplorerApp._start_download(app)
+
+            self.assertTrue(worker_finished)
+            self.assertEqual(msgbox_calls_during_worker, [])
+            mock_export.assert_called_once()
+            self.assertEqual(stage_a_summary.converted, 0)
+            self.assertIsNotNone(stage_a_summary.cdb_post_summary)
+            self.assertEqual(stage_a_summary.cdb_post_summary["outcome"], "failed")
+            self.assertEqual(stage_a_summary.cdb_post_summary["first_failed_stage"], "export_write")
+            self.assertIn("1 failed", app.stage_var.get())
+            self.assertNotIn("0 failed", app.stage_var.get())
+            self.assertIn(str(explicit_export), app.stage_var.get())
+            self.assertTrue(any("=== SUMMARY (" in m for _lvl, m in logs))
+            self.assertFalse(any("RINGKASAN" in m for _lvl, m in logs))
+            self.assertTrue(any(lvl == "error" and "[CDB SUMMARY]" in m for lvl, m in logs))
+            main_dlg.assert_called_once()
+            main_err.assert_not_called()
+
+            # Even if .sig failed download in Stage A, valid local 0003.cdb still runs C1/C2
+            logs.clear()
+            sig_fail_summary = DatamineSummary(
+                total_targets=2, downloaded=0, skipped=1, failed_downloads=1,
+                errors=["Download failed for masterdata_master_0004.cdb.sig"],
+            )
+            dm_mock.datamine.return_value = sig_fail_summary
+            ok_report = {
+                "outcome": "partial",
+                "exit_code": 2,
+                "first_failed_stage": None,
+                "message": "Exported.",
+                "export_dir": str(root_dir / "cdb_nonstory_export" / "run_20261206_000001"),
+                "cdb_decryption": {"output_sqlite_path": str(root_dir / "out.sqlite"), "output_sqlite_reused_identical": True},
+                "exported_row_counts": {"by_category": {"homescreen": {"table_rows": 4, "exported_entries": 4}}, "total_exported_entries": 4},
+            }
+            with (
+                patch("src.gui.export_cdb_nonstory_texts", return_value=ok_report),
+                patch("src.gui.DownloadCompleteDialog") as main_info_dlg,
+                patch("src.gui.messagebox.showinfo") as main_info,
+            ):
+                KyoukaAssetExplorerApp._start_download(app)
+            self.assertEqual(sig_fail_summary.cdb_post_summary["outcome"], "partial")
+            self.assertTrue(sig_fail_summary.cdb_post_summary["reused_identical"])
+            main_info_dlg.assert_called_once()
+            main_info.assert_not_called()
+
+            # Specifically, a .sig failure on 0003.cdb itself ("DL masterdata_master_0003.cdb.sig: HTTP 404")
+            # must NOT false-trigger the 0003.cdb download-failure guard when local 0003.cdb is valid.
+            logs.clear()
+            sig_0003_fail_summary = DatamineSummary(
+                total_targets=2,
+                downloaded=1,
+                skipped=0,
+                failed_downloads=1,
+                errors=["DL masterdata_master_0003.cdb.sig: HTTP 404"],
+            )
+            dm_mock.datamine.return_value = sig_0003_fail_summary
+            with (
+                patch("src.gui.export_cdb_nonstory_texts", return_value=ok_report) as mock_sig_export,
+                patch("src.gui.DownloadCompleteDialog") as main_sig_dlg,
+                patch("src.gui.messagebox.showinfo") as main_sig_info,
+            ):
+                KyoukaAssetExplorerApp._start_download(app)
+            mock_sig_export.assert_called_once()
+            self.assertEqual(sig_0003_fail_summary.cdb_post_summary["outcome"], "partial")
+            self.assertTrue(sig_0003_fail_summary.cdb_post_summary["reused_identical"])
+            main_sig_dlg.assert_called_once()
+            main_sig_info.assert_not_called()
+
+            # If 0003.cdb itself failed Stage A download, C1/C2 reports skipped explicitly
+            logs.clear()
+            cdb_fail_summary = DatamineSummary(
+                total_targets=1, downloaded=0, skipped=0, failed_downloads=1,
+                errors=["Download failed for masterdata_master_0003.cdb"],
+            )
+            dm_mock.datamine.return_value = cdb_fail_summary
+            with (
+                patch("src.gui.export_cdb_nonstory_texts") as mock_skip_export,
+                patch("src.gui.DownloadCompleteDialog") as main_warn_dlg,
+                patch("src.gui.messagebox.showwarning") as main_warn,
+            ):
+                KyoukaAssetExplorerApp._start_download(app)
+            mock_skip_export.assert_not_called()
+            self.assertEqual(cdb_fail_summary.cdb_post_summary["outcome"], "skipped")
+            main_warn_dlg.assert_called_once()
+            main_warn.assert_not_called()
+
+    def test_cdb_c1_only_does_not_surface_deleted_temp_sqlite_path(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root_dir = Path(temp)
+            cdb_file = root_dir / "a" / "masterdata_master_0003.cdb"
+            cdb_file.parent.mkdir(parents=True, exist_ok=True)
+            cdb_file.write_bytes(b"placeholder")
+
+            panel = SimpleNamespace(
+                cdb_decode_sqlite_var=FakeValue(False),
+                cdb_export_nonstory_var=FakeValue(False),
+                cdb_category_vars={
+                    "homescreen": FakeValue(False),
+                    "guildhouse": FakeValue(False),
+                    "skill": FakeValue(False),
+                    "monster": FakeValue(False),
+                },
+                cdb_export_format_var=FakeValue("csv"),
+                cdb_skip_signature_var=FakeValue(True),
+                cdb_overwrite_var=FakeValue(False),
+                cdb_cert_path_var=FakeValue(""),
+                cdb_tally_path_var=FakeValue(""),
+                cdb_output_sqlite_var=FakeValue(str(root_dir / "unused.sqlite")),
+                cdb_export_dir_var=FakeValue(""),
+                cdb_local_input_var=FakeValue(""),
+            )
+
+            app = object.__new__(KyoukaAssetExplorerApp)
+            app.root = object()
+            app.settings = RuntimeSettings(output_dir=str(root_dir))
+            app._download_right_panel = panel
+            app.stage_var = FakeValue("")
+
+            captured_enriched: dict[str, Any] = {}
+
+            def run_bg(task_fn, *, on_done=None, on_error=None, show_log=False):
+                cb = SimpleNamespace(on_stage=Mock(), on_log=Mock())
+                result = task_fn(cb, threading.Event())
+                captured_enriched.update(result)
+                if on_done:
+                    on_done(result)
+
+            app._run_in_background = run_bg
+
+            def fake_inspect(_src, temp_sqlite, **_kw):
+                return {
+                    "outcome": "partial",
+                    "exit_code": 2,
+                    "first_failed_stage": None,
+                    "message": "Verified C1 in temp SQLite.",
+                    "output": {"path": str(temp_sqlite), "reused_identical": True},
+                }
+
+            with (
+                patch("src.gui.inspect_cdb_v3", side_effect=fake_inspect) as mock_inspect,
+                patch("src.gui.messagebox.showinfo") as main_info,
+            ):
+                KyoukaAssetExplorerApp._start_cdb_local_action(app)
+
+            mock_inspect.assert_called_once()
+            cdb_summary = captured_enriched.get("_cdb_summary")
+            self.assertIsNotNone(cdb_summary)
+            self.assertEqual(cdb_summary["outcome"], "partial")
+            self.assertFalse(cdb_summary["decode_sqlite"])
+            self.assertIsNone(cdb_summary["sqlite_path"])
+            self.assertFalse(cdb_summary["reused_identical"])
+            main_info.assert_called_once()
+            dialog_detail = main_info.call_args.args[1]
+            self.assertNotIn("SQLite path:", dialog_detail)
+            self.assertNotIn("inspect_0003.sqlite", dialog_detail)
+            self.assertNotIn("unused.sqlite", dialog_detail)
+

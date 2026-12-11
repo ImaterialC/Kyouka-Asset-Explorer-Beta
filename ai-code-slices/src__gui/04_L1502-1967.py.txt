@@ -1,0 +1,466 @@
+    def _show_about(self) -> None:
+        """Show application identity, credits, and the two primary actions."""
+        win = tk.Toplevel(self.root)
+        win.after_idle(lambda window=win: self._install_control_tooltips(window))
+        win.title("About Kyouka Asset Explorer")
+        win.geometry("560x390")
+        win.minsize(500, 360)
+        win.configure(bg=COLORS["bg"])
+        win.resizable(False, False)
+        win.transient(self.root)
+
+        body = ttk.Frame(win, style="Card.TFrame", padding=(28, 24))
+        body.pack(fill="both", expand=True, padx=12, pady=12)
+
+        ttk.Label(
+            body,
+            text="Kyouka Asset Explorer Beta",
+            style="Title.TLabel",
+        ).pack(anchor="center", pady=(6, 4))
+        ttk.Label(
+            body,
+            text=f"Version {__version__}",
+            style="Section.TLabel",
+        ).pack(anchor="center")
+        ttk.Label(
+            body,
+            text="Princess Connect! Re:Dive Asset Explorer",
+            style="Muted.TLabel",
+        ).pack(anchor="center", pady=(6, 18))
+
+        ttk.Separator(body, orient="horizontal").pack(fill="x", pady=(0, 16))
+        ttk.Label(
+            body,
+            text=(
+                "A community-built desktop utility for exploring, downloading, "
+                "extracting, and converting game assets."
+            ),
+            style="Card.TLabel",
+            wraplength=460,
+            justify="center",
+        ).pack(anchor="center", pady=(0, 12))
+        ttk.Label(
+            body,
+            text="Created by ImaterialC",
+            style="Section.TLabel",
+        ).pack(anchor="center", pady=(0, 4))
+        ttk.Label(
+            body,
+            text="Not affiliated with or endorsed by Cygames.",
+            style="Muted.TLabel",
+        ).pack(anchor="center", pady=(0, 18))
+
+        actions = ttk.Frame(body, style="Card.TFrame")
+        actions.pack(fill="x", pady=(0, 12))
+        actions.columnconfigure(0, weight=1)
+        actions.columnconfigure(1, weight=1)
+        ttk.Button(
+            actions,
+            text="Project Repository",
+            command=self._open_project_repository,
+        ).grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        ttk.Button(
+            actions,
+            text="Support the Author",
+            style="Primary.TButton",
+            command=lambda: self._show_support(win),
+        ).grid(row=0, column=1, sticky="ew", padx=(6, 0))
+
+        ttk.Button(body, text="Close", command=win.destroy).pack(anchor="center")
+        win.bind("<Escape>", lambda _event: win.destroy())
+
+        win.update_idletasks()
+        width, height = win.winfo_width(), win.winfo_height()
+        x = max(0, self.root.winfo_rootx() + (self.root.winfo_width() - width) // 2)
+        y = max(0, self.root.winfo_rooty() + (self.root.winfo_height() - height) // 2)
+        win.geometry(f"+{x}+{y}")
+
+    # ------------------------------------------------------------------
+    # Styling
+    # ------------------------------------------------------------------
+    def _setup_style(self) -> None:
+        style = ttk.Style(self.root)
+        try:
+            style.theme_use("clam")
+        except tk.TclError:
+            pass
+
+        base_font = ("Segoe UI", 10) if sys.platform == "win32" else ("Helvetica", 10)
+        bold_font = (base_font[0], 10, "bold")
+        title_font = (base_font[0], 13, "bold")
+
+        style.configure(".", background=COLORS["bg"], foreground=COLORS["text"], font=base_font)
+        style.configure("TFrame", background=COLORS["bg"])
+        style.configure("Card.TFrame", background=COLORS["surface"], relief="flat")
+        style.configure("TLabel", background=COLORS["bg"], foreground=COLORS["text"])
+        style.configure("Card.TLabel", background=COLORS["surface"], foreground=COLORS["text"])
+        style.configure("Muted.TLabel", background=COLORS["surface"], foreground=COLORS["muted"])
+        style.configure("MutedBg.TLabel", background=COLORS["bg"], foreground=COLORS["muted"])
+        style.configure("Title.TLabel", background=COLORS["surface"], foreground=COLORS["text"], font=title_font)
+        style.configure("Section.TLabel", background=COLORS["surface"], foreground=COLORS["text"], font=bold_font)
+
+        style.configure("TLabelframe", background=COLORS["surface"], foreground=COLORS["text"], bordercolor=COLORS["border"])
+        style.configure("TLabelframe.Label", background=COLORS["surface"], foreground=COLORS["text"], font=bold_font)
+
+        style.configure(
+            "TNotebook",
+            background=COLORS["bg"],
+            borderwidth=0,
+            tabmargins=(6, 4, 6, 0),
+        )
+        style.configure("Main.TNotebook", background=COLORS["bg"], borderwidth=0, tabmargins=(6, 4, 6, 0))
+        style.configure("Main.TNotebook.Tab", width=11, padding=(8, 4), font=base_font)
+        style.map(
+            "Main.TNotebook.Tab",
+            background=[("selected", COLORS["surface"]), ("active", COLORS["surface_alt"])],
+            foreground=[("selected", COLORS["accent"]), ("active", COLORS["text"])],
+            font=[("selected", bold_font), ("!selected", base_font)],
+        )
+        style.configure("Section.TNotebook", background=COLORS["bg"], borderwidth=0, tabmargins=(4, 3, 4, 0))
+        style.configure("Section.TNotebook.Tab", width=18, padding=(7, 4), font=base_font)
+        style.map(
+            "Section.TNotebook.Tab",
+            background=[("selected", COLORS["surface"]), ("active", COLORS["surface_alt"])],
+            foreground=[("selected", COLORS["accent"]), ("active", COLORS["text"])],
+            font=[("selected", bold_font), ("!selected", base_font)],
+        )
+        style.configure(
+            "TNotebook.Tab",
+            background=COLORS["surface_alt"],
+            foreground=COLORS["muted"],
+            padding=(7, 3),
+            font=base_font,
+            borderwidth=0,
+        )
+        style.map(
+            "TNotebook.Tab",
+            background=[("selected", COLORS["surface"]), ("active", COLORS["surface_alt"])],
+            foreground=[("selected", COLORS["accent"]), ("active", COLORS["text"])],
+            padding=[("selected", (8, 4)), ("!selected", (7, 3))],
+            font=[("selected", bold_font), ("!selected", base_font)],
+        )
+
+        style.configure(
+            "TButton",
+            background=COLORS["surface_alt"],
+            foreground=COLORS["text"],
+            padding=(9, 4),
+            borderwidth=0,
+            font=bold_font,
+        )
+        style.map(
+            "TButton",
+            background=[("active", COLORS["border"]), ("disabled", COLORS["border"])],
+            foreground=[("disabled", COLORS["muted"])],
+        )
+        style.configure(
+            "Compact.TButton",
+            padding=(7, 2),
+            borderwidth=0,
+            font=("Segoe UI", 8, "bold"),
+        )
+
+        style.configure(
+            "Primary.TButton",
+            background=COLORS["accent"],
+            foreground="#ffffff",
+            padding=(10, 5),
+            borderwidth=0,
+            font=bold_font,
+        )
+        style.map(
+            "Primary.TButton",
+            background=[("active", COLORS["accent_hover"]), ("disabled", "#D8CDE9")],
+            foreground=[("disabled", COLORS["muted"])],
+        )
+
+        style.configure(
+            "Danger.TButton",
+            background=COLORS["danger"],
+            foreground="#ffffff",
+            padding=(12, 7),
+            borderwidth=0,
+            font=bold_font,
+        )
+        style.map(
+            "Danger.TButton",
+            background=[("active", COLORS["danger_hover"]), ("disabled", "#EAD1D9")],
+            foreground=[("disabled", "#94a3b8")],
+        )
+
+        style.configure(
+            "TCheckbutton",
+            background=COLORS["surface"],
+            foreground=COLORS["text"],
+        )
+        style.map(
+            "TCheckbutton",
+            background=[("active", COLORS["surface"])],
+            foreground=[("disabled", COLORS["muted"])],
+        )
+
+        style.configure(
+            "TEntry",
+            fieldbackground=COLORS["input_bg"],
+            foreground=COLORS["text"],
+            insertcolor=COLORS["text"],
+            bordercolor=COLORS["border"],
+            padding=5,
+        )
+        style.configure(
+            "TCombobox",
+            fieldbackground=COLORS["input_bg"],
+            background=COLORS["surface_alt"],
+            foreground=COLORS["text"],
+            arrowcolor=COLORS["text"],
+            bordercolor=COLORS["border"],
+            padding=4,
+        )
+        style.map(
+            "TCombobox",
+            fieldbackground=[("readonly", COLORS["input_bg"])],
+            foreground=[("readonly", COLORS["text"])],
+        )
+        style.configure(
+            "TSpinbox",
+            fieldbackground=COLORS["input_bg"],
+            foreground=COLORS["text"],
+            arrowcolor=COLORS["text"],
+            bordercolor=COLORS["border"],
+            padding=4,
+        )
+
+        style.configure(
+            "Treeview",
+            background=COLORS["input_bg"],
+            foreground=COLORS["text"],
+            fieldbackground=COLORS["input_bg"],
+            bordercolor=COLORS["border"],
+            rowheight=26,
+        )
+        style.configure(
+            "Treeview.Heading",
+            background=COLORS["surface_alt"],
+            foreground=COLORS["text"],
+            font=bold_font,
+            relief="flat",
+        )
+        style.map(
+            "Treeview",
+            background=[("selected", COLORS["accent"])],
+            foreground=[("selected", "#ffffff")],
+        )
+
+        style.configure(
+            "Horizontal.TProgressbar",
+            troughcolor=COLORS["input_bg"],
+            background=COLORS["accent"],
+            bordercolor=COLORS["border"],
+            thickness=12,
+        )
+
+    # ------------------------------------------------------------------
+    # Top-level Layout
+    # ------------------------------------------------------------------
+    def _build_layout(self) -> None:
+        self.root.columnconfigure(0, weight=1)
+        self.root.rowconfigure(1, weight=1)
+        self.root.rowconfigure(2, weight=0)
+        self.version_var = tk.StringVar(value="-")
+        self.master_db_status_var = tk.StringVar(value="Checking local Master DB state...")
+
+        header = ttk.Frame(self.root, style="Card.TFrame", padding=(12, 5))
+        header.grid(row=0, column=0, sticky="ew")
+        header.columnconfigure(1, weight=1)
+        title_box = ttk.Frame(header, style="Card.TFrame")
+        title_box.grid(row=0, column=0, sticky="w")
+        ttk.Label(title_box, text="Kyouka Asset Explorer Beta", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(
+            title_box,
+            text="Explore, download, extract, and convert Princess Connect! Re:Dive assets",
+            style="Muted.TLabel",
+        ).pack(anchor="w")
+        right_box = ttk.Frame(header, style="Card.TFrame")
+        right_box.grid(row=0, column=2, sticky="e")
+        badge_row = ttk.Frame(right_box, style="Card.TFrame")
+        badge_row.pack(anchor="e")
+        self.master_db_info_label = tk.Label(
+            badge_row, text="Master DB: Checking… ⓘ", padx=8, pady=2,
+            font=("Segoe UI", 8, "bold"), cursor="hand2",
+            bg="#E8EAF7", fg=COLORS["accent"],
+        )
+        self.master_db_info_label.pack(side="left", padx=3)
+        self.master_db_info_label.bind(
+            "<Button-1>", lambda _event: self._start_master_db_update()
+        )
+        self._master_db_tooltip = HoverTooltip(
+            self.master_db_info_label,
+            lambda _event: self.master_db_status_var.get(),
+            delay_ms=90,
+        )
+        self.badge_unity = tk.Label(
+            badge_row, text="UnityPy", padx=8, pady=2, font=("Segoe UI", 8, "bold")
+        )
+        self.badge_unity.pack(side="left", padx=3)
+        self.badge_vgm = tk.Label(
+            badge_row, text="Audio codec", padx=8, pady=2, font=("Segoe UI", 8, "bold")
+        )
+        self.badge_vgm.pack(side="left", padx=3)
+        self.badge_vgm.configure(cursor="hand2")
+        self.badge_vgm.bind("<Button-1>", lambda _event: self._open_vgmstream_repository())
+        self.badge_usm = tk.Label(
+            badge_row, text="Video codec", padx=8, pady=2, font=("Segoe UI", 8, "bold")
+        )
+        self.badge_usm.pack(side="left", padx=3)
+        self.badge_usm.configure(cursor="hand2")
+        self.badge_usm.bind("<Button-1>", lambda _event: self._open_usmtoolkit_repository())
+        HoverTooltip(
+            self.badge_unity,
+            lambda _event: (
+                "UnityPy reads and inspects Unity AssetBundle (.unity3d) containers. It is required for "
+                "Unity object parsing and extraction; raw downloads do not require it."
+            ),
+            delay_ms=90,
+        )
+        HoverTooltip(
+            self.badge_vgm,
+            lambda _event: (
+                "Audio conversion backend: vgmstream / vgmstream-cli. It decodes supported game audio such as "
+                ".awb files. Click this indicator to open the upstream project."
+            ),
+            delay_ms=90,
+        )
+        HoverTooltip(
+            self.badge_usm,
+            lambda _event: (
+                "Video conversion backend: UsmToolkit. It processes supported .usm game video containers. "
+                "Click this indicator to open the upstream project."
+            ),
+            delay_ms=90,
+        ) 
+
+        version_action_row = ttk.Frame(right_box, style="Card.TFrame")
+        version_action_row.pack(anchor="e", pady=(3, 0))
+        ttk.Label(
+            version_action_row, text="TruthVersion:", style="Muted.TLabel"
+        ).pack(side="left")
+        self.version_info_label = ttk.Label(
+            version_action_row, textvariable=self.version_var,
+            style="Section.TLabel", cursor="hand2",
+        )
+        self.version_info_label.pack(side="left", padx=(5, 0))
+        self.version_info_label.bind(
+            "<Double-Button-1>",
+            lambda _event: self._start_version_detection(silent_if_cached=False),
+        )
+        HoverTooltip(
+            self.version_info_label,
+            lambda _event: (
+                "TruthVersion identifies the current game data/CDN release used to resolve manifests. "
+                "It is separate from the Kyouka application version shown in the window title. "
+                "The app checks the latest TruthVersion during launch; double-click this value to check again."
+            ),
+            delay_ms=90,
+        )
+
+
+        workspace = ttk.Frame(self.root)
+        workspace.grid(row=1, column=0, sticky="nsew", padx=10, pady=(8, 6))
+        workspace.columnconfigure(0, weight=1)
+        workspace.rowconfigure(0, weight=1)
+        self.notebook = ttk.Notebook(workspace, style="Main.TNotebook")
+        self.notebook.grid(row=0, column=0, sticky="nsew")
+        self._build_tab_download()
+        self._build_tab_explorer()
+        self._build_tab_manifests()
+        self._build_tab_local_converter()
+        self._build_tab_glossary()
+        self._build_tab_retry()
+        self._build_tab_spine()
+        self._build_tab_settings()
+        self._build_tab_metadata()
+        self._build_tab_log()
+
+        footer = ttk.Frame(self.root, style="Card.TFrame", padding=(10, 4))
+        footer.grid(row=2, column=0, sticky="ew", padx=10, pady=(0, 8))
+        self._telemetry_footer = build_progress_telemetry_footer(
+            footer,
+            colors=COLORS,
+            on_minimize_tray=self._minimize_to_tray,
+            on_cancel=self._request_cancel,
+            bind_tooltip=self._bind_tooltip_provider,
+            can_resume=lambda: not (
+                getattr(self, "_in_tray", False) or self._is_window_minimized()
+            ),
+        )
+        self.stage_var = self._telemetry_footer.stage_var
+        self.stats_var = self._telemetry_footer.stats_var
+        self.progress_bar = self._telemetry_footer.compat_progress_facade()
+        self.progress_bar.set_single_bar_observer(self._on_single_bar_changed)
+        self.progress_pct_var = self._telemetry_footer.total_pct_var
+        self.btn_minimize_tray = self._telemetry_footer.btn_minimize_tray
+        self.btn_cancel = self._telemetry_footer.btn_cancel
+
+
+    def _build_tab_log(self) -> None:
+        """Create a dedicated activity workspace without reducing other tabs."""
+        self.log_tab = ttk.Frame(self.notebook, padding=8)
+        self.notebook.add(self.log_tab, text="Log")
+        self.log_tab.columnconfigure(0, weight=1)
+        self.log_tab.rowconfigure(1, weight=1)
+
+        toolbar = ttk.Frame(self.log_tab, style="Card.TFrame", padding=(6, 4))
+        toolbar.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        ttk.Label(toolbar, text="Session activity", style="Section.TLabel").pack(side="left")
+        tools = ttk.Frame(toolbar, style="Card.TFrame")
+        tools.pack(side="right")
+        self.btn_clear_log = ttk.Button(tools, text="⌫", width=3, command=self._clear_log)
+        self.btn_clear_log.pack(side="left", padx=(0, 4))
+        self.btn_save_log = ttk.Button(tools, text="⇩", width=3, command=self._save_log)
+        self.btn_save_log.pack(side="left")
+        HoverTooltip(
+            self.btn_clear_log,
+            lambda _event: (
+                "Clear the visible activity history. This does not delete downloaded files "
+                "or failure records. Clearing is disabled while a task is running so its live output cannot be lost."
+            ),
+            delay_ms=90,
+        )
+        HoverTooltip(
+            self.btn_save_log,
+            lambda _event: (
+                "Save the session activity history to a UTF-8 text file. This remains available "
+                "while downloads, parsing, or conversion are running."
+            ),
+            delay_ms=90,
+        )
+
+        log_frame = ttk.Frame(self.log_tab, style="Card.TFrame")
+        log_frame.grid(row=1, column=0, sticky="nsew")
+        log_frame.columnconfigure(0, weight=1)
+        log_frame.rowconfigure(0, weight=1)
+        mono_font = ("Consolas", 9) if sys.platform == "win32" else ("Monospace", 9)
+        self.log_text = tk.Text(
+            log_frame,
+            height=8,
+            bg=COLORS["input_bg"],
+            fg=COLORS["text"],
+            insertbackground=COLORS["text"],
+            relief="flat",
+            wrap="word",
+            font=mono_font,
+            state="disabled",
+        )
+        log_scroll = ttk.Scrollbar(log_frame, orient="vertical", command=self.log_text.yview)
+        self.log_text.configure(yscrollcommand=log_scroll.set)
+        self.log_text.grid(row=0, column=0, sticky="nsew")
+        log_scroll.grid(row=0, column=1, sticky="ns")
+        self.log_text.tag_configure("info", foreground=COLORS["text"])
+        self.log_text.tag_configure("success", foreground=COLORS["success"])
+        self.log_text.tag_configure("skip", foreground=COLORS["muted"])
+        self.log_text.tag_configure("warn", foreground=COLORS["gold"])
+        self.log_text.tag_configure("error", foreground=COLORS["danger"])
+
+    # ------------------------------------------------------------------
+    # Tab 1: Quick Download & Presets
+    # ------------------------------------------------------------------

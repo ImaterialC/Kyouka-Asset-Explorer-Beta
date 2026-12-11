@@ -1,0 +1,405 @@
+    def test_zero_auto_download_on_navigation_paging_sort_filter_reload(self) -> None:
+        on_load = Mock()
+        on_send = Mock()
+        targets = [
+            cet.ExplorerTarget.create(
+                root_key="asset_bundles",
+                manifest_name="storydata_assetmanifest",
+                raw_path=f"a/storydata_{idx:04d}.unity3d",
+                size=100 + idx,
+                content_md5="a" * 32,
+                pool_token=f"p{idx}",
+            )
+            for idx in range(300)
+        ]
+        model = cet.CdnExplorerTree.from_targets(targets, truth_version=10071800)
+        widgets = _make_headless_explorer_widgets(
+            on_load_manifests=on_load,
+            on_send_selection=on_send,
+            page_size=100,
+        )
+        widgets.set_tree(model)
+        widgets.navigate_to("grp:asset_bundles:storydata")
+        widgets.go_next_page()
+        widgets.sort_by_column("size")
+        widgets.apply_filter("001")
+        widgets.clear_search()
+        widgets.set_tree(cet.CdnExplorerTree.from_targets(targets, truth_version=10071800))
+        on_load.assert_not_called()
+        on_send.assert_not_called()
+
+    def test_checkbox_toggle_updates_in_place_without_reinsert(self) -> None:
+        targets = [
+            cet.ExplorerTarget.create(
+                root_key="asset_bundles",
+                manifest_name="storydata_assetmanifest",
+                raw_path=f"a/storydata_{idx:04d}.unity3d",
+                size=100,
+                content_md5="a" * 32,
+                pool_token=f"p{idx}",
+            )
+            for idx in range(10)
+        ]
+        model = cet.CdnExplorerTree.from_targets(targets, truth_version=10071800)
+        widgets = _make_headless_explorer_widgets()
+        widgets.set_tree(model)
+        before_iids = widgets.tree.get_children("")
+        widgets.tree.reset_call_counts()
+        widgets.folder_tree.reset_call_counts()
+
+        widgets.handle_tree_click(region="tree", iid=before_iids[0], element="text")
+        self.assertEqual(widgets.tree.insert_calls, 0)
+        self.assertEqual(widgets.tree.delete_calls, 0)
+        self.assertEqual(widgets.tree.item_calls, 1)
+        self.assertLessEqual(widgets.folder_tree.item_calls, 4)
+        self.assertEqual(widgets.tree.get_children(""), before_iids)
+        self.assertTrue(widgets.tree.item(before_iids[0])["text"].startswith("[x] "))
+
+    def test_raw_path_toggle_in_place_preserves_history_page_selection(self) -> None:
+        targets = [
+            cet.ExplorerTarget.create(
+                root_key="asset_bundles",
+                manifest_name="storydata_assetmanifest",
+                raw_path=f"a/storydata_{idx:04d}.unity3d",
+                size=100,
+                content_md5="a" * 32,
+                pool_token=f"p{idx}",
+            )
+            for idx in range(30)
+        ]
+        model = cet.CdnExplorerTree.from_targets(targets, truth_version=10071800)
+        widgets = _make_headless_explorer_widgets(page_size=10)
+        widgets.set_tree(model)
+        widgets.navigate_to("grp:asset_bundles:storydata")
+        widgets.go_next_page()
+        first_row = widgets.tree.get_children("")[0]
+        widgets.handle_item_activate(first_row)
+
+        hist_before = list(widgets.back_stack)
+        offset_before = widgets.page_offset
+        widgets.tree.reset_call_counts()
+
+        widgets.raw_path_var.set(True)
+        widgets.toggle_raw_path()
+        self.assertEqual(list(widgets.back_stack), hist_before)
+        self.assertEqual(widgets.page_offset, offset_before)
+        self.assertEqual(model.get_selection_stats().selected_count, 1)
+        self.assertEqual(widgets.tree.insert_calls, 0)
+        self.assertIn("a/storydata_", widgets.tree.item(first_row)["text"])
+        self.assertIn("a/storydata_*", widgets.breadcrumb_var.get())
+
+    def test_pure_geometry_helpers_and_icon_specs_wcag_contrast(self) -> None:
+        # Dynamic banner wraplength NEVER exceeds container width.
+        self.assertEqual(explorer_tab_module.compute_banner_wraplength(200), 164)
+        self.assertEqual(explorer_tab_module.compute_banner_wraplength(356), 320)
+        self.assertEqual(explorer_tab_module.compute_banner_wraplength(1000), 964)
+        self.assertEqual(explorer_tab_module.compute_banner_wraplength(10), 1)
+
+        # Sash degrades proportionally on narrow widths and clamps cleanly on wide widths.
+        self.assertEqual(explorer_tab_module.compute_initial_sash(500, 216, 320, 6), 140)
+        self.assertEqual(explorer_tab_module.compute_initial_sash(770, 216, 320, 6), 216)
+        self.assertEqual(explorer_tab_module.compute_initial_sash(960, 216, 320, 6), 269)
+        self.assertEqual(explorer_tab_module.compute_initial_sash(1200, 216, 320, 6), 336)
+
+        # Startup DPI icon sizing & rowheight.
+        self.assertEqual(explorer_icons_module.compute_icon_px(96.0 / 72.0), 16)
+        self.assertEqual(explorer_icons_module.compute_icon_px(120.0 / 72.0), 20)
+        self.assertEqual(explorer_icons_module.compute_icon_px(144.0 / 72.0), 24)
+        self.assertEqual(explorer_icons_module.compute_explorer_rowheight(15, 24), 30)
+        self.assertEqual(explorer_icons_module.compute_explorer_rowheight(28, 16), 34)
+
+        # Pure 6-icon specs: bounds, non-empty strokes at 16/20/24, distinctness, WCAG >= 3.0:1.
+        def _rel_lum(hex_color: str) -> float:
+            rgb = [int(hex_color[i : i + 2], 16) / 255.0 for i in (1, 3, 5)]
+            lin = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in rgb]
+            return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+
+        def _contrast(c1: str, c2: str) -> float:
+            l1, l2 = _rel_lum(c1), _rel_lum(c2)
+            hi, lo = max(l1, l2), min(l1, l2)
+            return (hi + 0.05) / (lo + 0.05)
+
+        self.assertEqual(len(explorer_icons_module.EXPLORER_ICON_KEYS), 6)
+        self.assertEqual(
+            len(set(explorer_icons_module.ICON_SPECS.values())),
+            len(explorer_icons_module.EXPLORER_ICON_KEYS),
+        )
+        for key in explorer_icons_module.EXPLORER_ICON_KEYS:
+            border = explorer_icons_module.ICON_BORDER_COLORS[key]
+            self.assertGreaterEqual(_contrast(border, "#FFFFFF"), 3.0, msg=f"{key} vs white")
+            self.assertGreaterEqual(_contrast(border, "#9474C8"), 3.0, msg=f"{key} vs accent")
+            for rect in explorer_icons_module.ICON_SPECS[key]:
+                self.assertNotEqual(rect[4].upper(), "#9474C8")
+                for px in (16, 20, 24):
+                    x0, y0, x1, y1 = explorer_icons_module.scale_rect(rect, px)
+                    self.assertGreaterEqual(x0, 0)
+                    self.assertGreaterEqual(y0, 0)
+                    self.assertLessEqual(x1, px)
+                    self.assertLessEqual(y1, px)
+                    self.assertGreater(x1, x0)
+                    self.assertGreater(y1, y0)
+            # Pixel-level outer-perimeter silhouette check: every opaque outer-edge pixel
+            # (adjacent to transparent or out-of-bounds 4-neighbor) must equal dark-ink border.
+            for px in (16, 20, 24):
+                grid = explorer_icons_module.rasterize_icon_grid(key, px)
+                opaque = [c for row in grid for c in row if c is not None]
+                self.assertIn(border, opaque)
+                for y in range(px):
+                    for x in range(px):
+                        color = grid[y][x]
+                        if color is None:
+                            continue
+                        is_outer = any(
+                            nx < 0 or ny < 0 or nx >= px or ny >= px or grid[ny][nx] is None
+                            for nx, ny in ((x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1))
+                        )
+                        if is_outer:
+                            self.assertEqual(
+                                color,
+                                border,
+                                msg=f"{key}@{px} pixel ({x},{y}) expected border {border}, got {color}",
+                            )
+
+    def test_real_tk_two_pane_icons_dpi_smoke(self) -> None:
+        try:
+            root = tk.Tk()
+        except tk.TclError as exc:
+            self.skipTest(f"Tk display unavailable: {exc}")
+        try:
+            root.geometry("980x680+9000+9000")
+            from tkinter import ttk
+
+            sent: list[cet.ExplorerHandoffPlan] = []
+            widgets = explorer_tab_module.build_explorer_tab(
+                root,
+                on_load_manifests=lambda _f: None,
+                on_send_selection=sent.append,
+                page_size=250,
+            )
+            widgets.container.pack(fill="both", expand=True)
+            # Unmapped place_initial_sash() without width_override returns None and does not lock.
+            self.assertIsNone(widgets.place_initial_sash())
+            self.assertFalse(widgets._sash_placed)
+
+            # 2-pane tk.PanedWindow with explicit minsizes & post-map sash placement.
+            self.assertIsInstance(widgets.paned, tk.PanedWindow)
+            self.assertEqual(len(widgets.paned.panes()), 2)
+            self.assertEqual(
+                int(widgets.paned.panecget(widgets.folder_tree_frame, "minsize")),
+                widgets.left_min_px,
+            )
+            # Narrow width_override places proportionally without locking _sash_placed.
+            narrow_x = widgets.place_initial_sash(width_override=260)
+            self.assertIsNotNone(narrow_x)
+            self.assertFalse(widgets._sash_placed)
+
+            sash_x = widgets.place_initial_sash(width_override=1000)
+            self.assertIsNotNone(sash_x)
+            self.assertTrue(widgets._sash_placed)
+            self.assertGreaterEqual(sash_x, widgets.left_min_px)
+            self.assertLessEqual(sash_x, 1000 - widgets.right_min_px - widgets.sash_width_px)
+
+            # Right Treeview uses show="tree headings" so #0 renders icons + checkboxes.
+            show_val = str(widgets.tree.cget("show"))
+            self.assertIn("tree", show_val)
+            self.assertIn("headings", show_val)
+
+            # 6 programmatic PhotoImage icons sized to icon_px + DPI rowheight.
+            self.assertEqual(set(widgets._icon_images.keys()), set(explorer_icons_module.EXPLORER_ICON_KEYS))
+            for img in widgets._icon_images.values():
+                self.assertEqual(img.width(), widgets.icon_px)
+                self.assertEqual(img.height(), widgets.icon_px)
+            style = ttk.Style(widgets.container)
+            rh = int(style.lookup("Explorer.Treeview", "rowheight"))
+            self.assertGreaterEqual(rh, widgets.icon_px + 6)
+
+            # 600 targets with pipe-bearing target_id stay bounded to <= 250 Right rows.
+            targets = [
+                cet.ExplorerTarget.create(
+                    root_key="asset_bundles",
+                    manifest_name="storydata_assetmanifest",
+                    raw_path=f"a/storydata_{idx:05d}.unity3d",
+                    size=100,
+                    content_md5="a" * 32,
+                    pool_token=f"tok_{idx}",
+                )
+                for idx in range(600)
+            ]
+            model = cet.CdnExplorerTree.from_targets(targets, truth_version=10071800)
+            widgets.set_tree(model)
+            root.update()
+            children = widgets.tree.get_children("")
+            self.assertEqual(len(children), 250)
+            self.assertIn("|", children[0])
+            row_img = widgets.tree.item(children[0], "image")
+            self.assertTrue(bool(row_img))
+
+            # search_entry has no BackSpace/Space/Return override from Explorer panes.
+            self.assertEqual(str(widgets.search_entry.bind("<BackSpace>") or ""), "")
+            self.assertEqual(str(widgets.search_entry.bind("<space>") or ""), "")
+            self.assertEqual(str(widgets.search_entry.bind("<Return>") or ""), "")
+
+            # Real-Tk identify_column / identify_element calls succeed cleanly on both panes.
+            self.assertIsInstance(str(widgets.folder_tree.identify_column(10)), str)
+            self.assertIsInstance(str(widgets.folder_tree.identify_element(10, 10)), str)
+            self.assertIsInstance(str(widgets.tree.identify_column(10)), str)
+            self.assertIsInstance(str(widgets.tree.identify_element(10, 10)), str)
+
+            # Real-Tk #1 (Sel) click moves focus from search_entry -> folder_tree without navigating,
+            # lets Space & Toggle Check act on clicked folder, and blocks double/triple-click expand.
+            try:
+                root.focus_force()
+            except tk.TclError:
+                pass
+            widgets.search_entry.focus_set()
+            root.update()
+            grp_id = "grp:asset_bundles:storydata"
+            widgets.folder_tree.item(grp_id, open=False)
+            root.update()
+            bbox = widgets.folder_tree.bbox(grp_id, "check")
+            self.assertTrue(bool(bbox))
+            cx = bbox[0] + max(1, bbox[2] // 2)
+            cy = bbox[1] + max(1, bbox[3] // 2)
+            widgets.folder_tree.event_generate("<Button-1>", x=cx, y=cy)
+            root.update()
+            self.assertEqual(widgets.folder_tree.focus(), grp_id)
+            self.assertIs(widgets.container.focus_lastfor(), widgets.folder_tree)
+            self.assertEqual(widgets.current_folder_id, cet.ROOT_ALL_ID)
+            self.assertEqual(model.get_selection_stats().selected_count, 600)
+
+            # Space toggles clicked folder back to 0 without typing into search_entry.
+            widgets.folder_tree.event_generate("<space>")
+            root.update()
+            self.assertEqual(model.get_selection_stats().selected_count, 0)
+            self.assertEqual(widgets.search_var.get(), "")
+
+            # Rapid double/triple click on #1 never flips folder open state.
+            for _ in range(4):
+                widgets.folder_tree.event_generate("<Button-1>", x=cx, y=cy)
+                widgets.folder_tree.event_generate("<ButtonRelease-1>", x=cx, y=cy)
+            root.update()
+            self.assertFalse(bool(widgets.folder_tree.item(grp_id, "open")))
+            widgets.clear_selection()
+
+            # Toggle Check button follows _last_focus_pane (folders vs items).
+            widgets._last_focus_pane = "folders"
+            widgets.folder_tree.focus(grp_id)
+            self.assertTrue(widgets.toggle_focused_check())
+            self.assertEqual(model.get_selection_stats().selected_count, 600)
+            widgets._last_focus_pane = "items"
+            widgets.tree.focus(children[0])
+            self.assertTrue(widgets.toggle_focused_check())
+            self.assertEqual(model.get_selection_stats().selected_count, 599)
+
+            # Multi-highlight <<TreeviewSelect>> flush does not push history or navigate.
+            hist_before = list(widgets.back_stack)
+            widgets.apply_filter("storydata_000")
+            widgets._highlight_left_folder("root:asset_bundles")
+            widgets._highlight_left_folder(cet.ROOT_ALL_ID)
+            root.update()
+            self.assertEqual(list(widgets.back_stack), hist_before)
+            self.assertFalse(widgets._navigated_during_filter)
+            self.assertEqual(widgets._search_scope_folder_id, cet.ROOT_ALL_ID)
+
+            # Pending search timer, search_var write trace & PhotoImages clear idempotently on destroy.
+            self.assertTrue(bool(widgets.search_var.trace_info()))
+            widgets.schedule_filter()
+            self.assertIsNotNone(widgets._search_after_id)
+            widgets.container.destroy()
+            root.update()
+            widgets.dispose()  # Idempotent second call.
+            self.assertIsNone(widgets._search_after_id)
+            self.assertEqual(widgets._icon_images, {})
+            self.assertEqual(widgets.search_var.trace_info(), [])
+        finally:
+            try:
+                root.destroy()
+            except tk.TclError:
+                pass
+
+    def test_real_tk_narrow_980x680_and_150_dpi_geometry(self) -> None:
+        from tkinter import ttk
+
+        targets = [
+            cet.ExplorerTarget.create(
+                root_key="asset_bundles",
+                manifest_name="misc_assetmanifest",
+                raw_path=f"a/comic_{idx:04d}.unity3d",
+                size=100 + idx,
+                content_md5="a" * 32,
+                pool_token=f"t{idx}",
+            )
+            for idx in range(600)
+        ]
+
+        for scaling_override in (None, 2.0):
+            try:
+                root = tk.Tk()
+            except tk.TclError as exc:
+                self.skipTest(f"Tk display unavailable: {exc}")
+            orig_scaling = float(root.tk.call("tk", "scaling"))
+            try:
+                root.geometry("980x680+9000+9000")
+                if scaling_override is not None:
+                    root.tk.call("tk", "scaling", scaling_override)
+                widgets = explorer_tab_module.build_explorer_tab(
+                    root,
+                    on_load_manifests=lambda _f: None,
+                    on_send_selection=lambda _p: None,
+                    page_size=250,
+                )
+                widgets.container.pack(fill="both", expand=True)
+                model = cet.CdnExplorerTree.from_targets(targets, truth_version=10071800)
+                widgets.set_tree(model)
+                widgets.apply_filter("comic")
+                root.update_idletasks()
+                address_bar = widgets.btn_back.master
+                self.assertLessEqual(widgets.container.winfo_reqwidth(), 940)
+                self.assertLessEqual(address_bar.winfo_reqwidth(), 940)
+                self.assertLessEqual(
+                    widgets.folder_tree_frame.winfo_reqwidth(),
+                    widgets.left_min_px,
+                )
+                self.assertLessEqual(
+                    widgets.pager_frame.winfo_reqwidth(),
+                    widgets.right_min_px,
+                )
+
+                # Deep 4-level path + Search Results still stays within 940px / 980px window.
+                widgets.navigate_to("sub:asset_bundles:other:comic")
+                root.update_idletasks()
+                self.assertLessEqual(widgets.container.winfo_reqwidth(), 940)
+                self.assertLessEqual(address_bar.winfo_reqwidth(), 940)
+                root.update()
+                self.assertLessEqual(widgets.container.winfo_width(), 980)
+                self.assertGreaterEqual(widgets.paned.winfo_height(), 120)
+                self.assertLessEqual(address_bar.winfo_reqwidth(), 940)
+                self.assertLessEqual(
+                    widgets.folder_tree_frame.winfo_reqwidth(),
+                    widgets.left_min_px,
+                )
+                self.assertLessEqual(
+                    widgets.pager_frame.winfo_reqwidth(),
+                    widgets.right_min_px,
+                )
+
+                # Scoped ExplorerBreadcrumb.Toolbutton background matches Card.TFrame or surface.
+                style = ttk.Style(widgets.container)
+                expected_bg = (
+                    str(style.lookup("Card.TFrame", "background") or "").strip()
+                    or explorer_tab_module.DEFAULT_EXPLORER_SURFACE_COLOR
+                )
+                self.assertEqual(
+                    str(style.lookup("ExplorerBreadcrumb.Toolbutton", "background") or ""),
+                    expected_bg,
+                )
+            finally:
+                try:
+                    root.tk.call("tk", "scaling", orig_scaling)
+                except tk.TclError:
+                    pass
+                try:
+                    root.destroy()
+                except tk.TclError:
+                    pass
+

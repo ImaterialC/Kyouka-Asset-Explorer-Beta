@@ -1,0 +1,341 @@
+#!/usr/bin/env python3
+"""Derived read-only SQLite adapter for Coneshell V3 ``0003.cdb`` Master DBs.
+
+Produces a local derived SQLite database containing **real tables** with
+declared ``PRIMARY KEY`` constraints (never SQLite ``VIEW``s) for the anchored
+logical tables required by ``DatabaseUpdater.validate_database_file()``,
+``MetadataCatalog``, ``AliasCatalog``, ``Delta Update``, and ``Cysp2Skel``.
+
+Security & integrity invariants (Locks 149-F7 & 149-F8):
+- Strictly read-only access to raw ``.cdb`` and decoded ``.sqlite`` inputs
+  (``?mode=ro&immutable=1`` + ``PRAGMA query_only = ON`` + bounded VM ticks).
+- Input ``.cdb`` / ``.sqlite`` SHA-256 is verified unchanged after every run.
+- Zero GUI / Tkinter / UnityPy imports.
+- Zero CDB writer/repacker/signer code; ``0004.cdb`` and ``.sig`` are rejected.
+- Honest provenance: ``skip_signature=True`` is always recorded as
+  ``rsa_signature_status="skipped_by_config"`` (never claimed RSA-verified).
+- Fail-closed promotion: unresolved required tables or validation failures
+  never overwrite an existing healthy derived DB.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import sqlite3
+import stat
+import tempfile
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote
+
+from . import __version__
+from .cdb_anchor_map import (
+    MASTER_ADAPTER_ANCHOR_SPECS,
+    TableAnchorSpec,
+    resolve_cdb_anchor_map,
+)
+from .coneshell_v3 import (
+    SQLITE_MAGIC,
+    V3_MAGIC,
+    CdbError,
+    ReadLimits,
+    _is_reparse_or_symlink,
+    _paths_alias,
+    _reject_link_components,
+    _sqlite_uri,
+    inspect_cdb_v3,
+    validate_obfuscated_sqlite,
+)
+
+MASTER_CDB_PROVENANCE_FILENAME = "cdb_master_provenance.json"
+_BATCH_SIZE = 2000
+_CANONICAL_SQLITE_AFFINITIES = frozenset({"INTEGER", "TEXT", "BLOB", "REAL", "NUMERIC"})
+_DDL_CONSTRAINT_KEYWORDS = frozenset({
+    "PRIMARY",
+    "NOT",
+    "NULL",
+    "UNIQUE",
+    "CHECK",
+    "DEFAULT",
+    "COLLATE",
+    "REFERENCES",
+    "GENERATED",
+    "CONSTRAINT",
+    "AS",
+})
+
+
+class CdbMasterAdapterError(RuntimeError):
+    """Raised when deriving a read-only Master DB from 0003.cdb fails safely."""
+
+    def __init__(self, message: str, *, stage: str = "adapter", code: str = "failed") -> None:
+        super().__init__(message)
+        self.stage = stage
+        self.code = code
+
+
+@dataclass(frozen=True)
+class DerivedMasterDbResult:
+    """Result metadata returned by ``build_derived_master_db``."""
+
+    derived_db_path: Path
+    provenance_path: Path
+    provenance: dict[str, Any]
+    reused: bool
+    table_count: int
+    rsa_signature_status: str
+    aes_gcm_status: str
+    source_cdb_sha256: str | None
+    decoded_sqlite_sha256: str
+    derived_db_sha256: str
+    warnings: tuple[str, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "derived_db_path": str(self.derived_db_path),
+            "provenance_path": str(self.provenance_path),
+            "reused": self.reused,
+            "table_count": self.table_count,
+            "rsa_signature_status": self.rsa_signature_status,
+            "aes_gcm_status": self.aes_gcm_status,
+            "source_cdb_sha256": self.source_cdb_sha256,
+            "decoded_sqlite_sha256": self.decoded_sqlite_sha256,
+            "derived_db_sha256": self.derived_db_sha256,
+            "warnings": list(self.warnings),
+            "provenance": dict(self.provenance),
+        }
+
+
+def _quote_ident(name: str) -> str:
+    return '"' + str(name).replace('"', '""') + '"'
+
+
+def _normalize_sqlite_type_affinity(declared_type: str | None) -> str:
+    """Map an untrusted SQLite column declaration to a canonical affinity literal.
+
+    Never interpolates raw declaration text into DDL; always returns one of the
+    five hardcoded SQLite affinity keywords (INTEGER, TEXT, BLOB, REAL, NUMERIC).
+    """
+    raw = str(declared_type or "").strip().upper()
+    if not raw:
+        return "TEXT"
+    leading_segment = re.split(r"[^A-Z0-9_\s]+", raw, maxsplit=1)[0].strip()
+    if not leading_segment:
+        return "TEXT"
+    type_tokens: list[str] = []
+    for token in leading_segment.split():
+        if token in _DDL_CONSTRAINT_KEYWORDS:
+            break
+        type_tokens.append(token)
+    if not type_tokens:
+        return "TEXT"
+    head = " ".join(type_tokens)
+    if "INT" in head:
+        return "INTEGER"
+    if "CHAR" in head or "CLOB" in head or "TEXT" in head:
+        return "TEXT"
+    if "BLOB" in head:
+        return "BLOB"
+    if "REAL" in head or "FLOA" in head or "DOUB" in head:
+        return "REAL"
+    return "NUMERIC"
+
+
+def _is_valid_hex_digest(value: str, expected_length: int) -> bool:
+    return len(value) == expected_length and all(c in "0123456789abcdef" for c in value)
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _md5_file(path: Path) -> str:
+    digest = hashlib.md5(usedforsecurity=False)
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _detect_input_kind(path: Path) -> str:
+    try:
+        _reject_link_components(path)
+    except CdbError as exc:
+        raise CdbMasterAdapterError(str(exc), stage=exc.stage, code=exc.code) from exc
+    if not path.exists():
+        raise CdbMasterAdapterError(
+            f"Input file does not exist: {path}",
+            stage="input_read",
+        )
+    st = path.lstat()
+    if _is_reparse_or_symlink(path) or not stat.S_ISREG(st.st_mode):
+        raise CdbMasterAdapterError(
+            f"Input must be a regular non-symlink file: {path}",
+            stage="input_read",
+        )
+    with path.open("rb") as stream:
+        head = stream.read(len(SQLITE_MAGIC))
+    if head == SQLITE_MAGIC:
+        return "decoded_sqlite"
+    if len(head) >= 4:
+        magic = int.from_bytes(head[:4], "little")
+        if magic == V3_MAGIC:
+            return "cdb_v3"
+        raise CdbMasterAdapterError(
+            f"Unsupported container magic 0x{magic:08x}; only Coneshell V3 0003.cdb or decoded SQLite is supported.",
+            stage="cdb_header_dispatch",
+            code="unsupported",
+        )
+    raise CdbMasterAdapterError(
+        "Input file is too small to be a valid Coneshell V3 CDB or SQLite database.",
+        stage="input_read",
+    )
+
+
+def _create_unique_temp(destination: Path, *, suffix: str) -> Path:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp_name = tempfile.mkstemp(
+        prefix=f".{destination.name}.",
+        suffix=suffix,
+        dir=destination.parent,
+    )
+    try:
+        os.close(fd)
+    except Exception:
+        Path(temp_name).unlink(missing_ok=True)
+        raise
+    return Path(temp_name)
+
+
+def _open_readonly_source(sqlite_path: Path, limits: ReadLimits) -> sqlite3.Connection:
+    _reject_link_components(sqlite_path)
+    st = sqlite_path.lstat()
+    if _is_reparse_or_symlink(sqlite_path) or not stat.S_ISREG(st.st_mode):
+        raise CdbMasterAdapterError(
+            "Decoded SQLite input must be a regular non-symlink file.",
+            stage="input_read",
+        )
+    conn = sqlite3.connect(_sqlite_uri(sqlite_path), uri=True)
+    ticks = {"count": 0}
+
+    def _progress() -> int:
+        ticks["count"] += 1
+        return 1 if ticks["count"] > limits.max_sqlite_progress_ticks else 0
+
+    try:
+        conn.set_progress_handler(_progress, 1_000)
+        conn.execute("PRAGMA query_only = ON")
+    except Exception:
+        conn.set_progress_handler(None, 0)
+        conn.close()
+        raise
+    return conn
+
+
+def _read_existing_provenance(provenance_path: Path) -> dict[str, Any] | None:
+    if not provenance_path.is_file():
+        return None
+    try:
+        raw = json.loads(provenance_path.read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else None
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def _validate_derived_database(path: Path) -> tuple[bool, str, int]:
+    """Validate staged derived SQLite using quick_check + DatabaseUpdater."""
+    from .db_updater import DatabaseUpdater
+
+    try:
+        uri = f"file:{quote(path.resolve().as_posix(), safe='/:')}?mode=ro"
+        conn = sqlite3.connect(uri, uri=True)
+        try:
+            qc = conn.execute("PRAGMA quick_check").fetchone()
+            if not qc or str(qc[0]).casefold() != "ok":
+                return False, f"SQLite quick_check failed: {qc!r}", 0
+            views = conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='view'"
+            ).fetchall()
+            if views:
+                return False, "Derived Master DB must contain real tables only, not SQLite VIEWs.", 0
+        finally:
+            conn.close()
+    except (OSError, sqlite3.Error) as exc:
+        return False, f"Derived SQLite read check failed: {exc}", 0
+
+    validation = DatabaseUpdater.validate_database_file(path)
+    return validation.valid, validation.message, validation.table_count
+
+
+def _can_reuse_existing(
+    *,
+    target_db: Path,
+    provenance_path: Path,
+    source_kind: str,
+    input_sha256: str,
+    truth_version: int | str | None,
+    skip_signature: bool,
+    force: bool,
+) -> dict[str, Any] | None:
+    if force or not target_db.is_file():
+        return None
+    prov = _read_existing_provenance(provenance_path)
+    if prov is None or prov.get("provider") != "official_cdb":
+        return None
+    if str(prov.get("source_kind") or "").strip() != source_kind:
+        return None
+    recorded_filename = str(prov.get("derived_db_filename") or "").strip()
+    if recorded_filename and recorded_filename != target_db.name:
+        return None
+
+    decoded_sha = str(prov.get("decoded_sqlite_sha256") or "").strip().casefold()
+    if not _is_valid_hex_digest(decoded_sha, 64):
+        return None
+
+    if source_kind == "cdb_v3":
+        if str(prov.get("source_cdb_sha256") or "").strip().casefold() != input_sha256:
+            return None
+        if str(prov.get("aes_gcm_status") or "").strip() != "authenticated":
+            return None
+        rsa_status = str(prov.get("rsa_signature_status") or "").strip()
+        if skip_signature:
+            if rsa_status not in {"verified", "skipped_by_config"}:
+                return None
+        elif rsa_status != "verified":
+            return None
+    else:
+        if decoded_sha != input_sha256:
+            return None
+
+    requested_tv = str(truth_version).strip() if truth_version is not None else ""
+    if requested_tv:
+        recorded_tv = str(prov.get("truth_version") or "").strip()
+        if recorded_tv != requested_tv:
+            return None
+
+    expected_derived_sha = str(prov.get("derived_db_sha256") or "").strip().casefold()
+    if not _is_valid_hex_digest(expected_derived_sha, 64):
+        return None
+    try:
+        actual_derived_sha = _sha256_file(target_db)
+    except OSError:
+        return None
+    if actual_derived_sha != expected_derived_sha:
+        return None
+
+    ok, _msg, _cnt = _validate_derived_database(target_db)
+    if not ok:
+        return None
+    return prov
+
+

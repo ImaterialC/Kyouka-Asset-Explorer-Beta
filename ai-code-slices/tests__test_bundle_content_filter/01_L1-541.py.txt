@@ -1,0 +1,541 @@
+from __future__ import annotations
+
+import base64
+import json
+import struct
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from src.asset_bundle import AssetBundle, BundleInspectionLimitError
+from src.asset_inventory import UnityTextField
+from src.bundle_content_index import (
+    BundleContentIndex,
+    BundleContentProfile,
+    BundleContentSummary,
+)
+from src.config import RuntimeSettings
+from src.files.bundle_file import BundleFile
+from src.story_deserializer import CommandId, deserialize_story, deserialize_story_raw
+
+
+class FakeUnityObject:
+    def __init__(
+        self,
+        type_name: str,
+        name: str,
+        *,
+        script: bytes | str = b"",
+        path_id: int = 1,
+    ) -> None:
+        self.type = SimpleNamespace(name=type_name)
+        self.path_id = path_id
+        self.container = None
+        self.read_calls = 0
+        self.peek_name_calls = 0
+        raw_script = (
+            script
+            if isinstance(script, bytes)
+            else script.encode("utf-8", errors="surrogateescape")
+        )
+        self._data = SimpleNamespace(
+            m_Name=name,
+            m_Script=raw_script,
+            image=SimpleNamespace(save=lambda *_args, **_kwargs: None),
+        )
+
+    def peek_name(self):
+        self.peek_name_calls += 1
+        return self._data.m_Name
+
+    def read(self, check_read=True):
+        self.read_calls += 1
+        return self._data
+
+
+class FakeUnityEnvironment:
+    def __init__(self, objects):
+        self.objects = objects
+
+
+class FakeParentBundle:
+    def __init__(self, path: Path, name: str = "test_bundle.unity3d") -> None:
+        self.path = path
+        self.name = name
+        self.base_dir = path.parent.parent
+
+
+class BundleFileLazyReadTests(unittest.TestCase):
+    def test_name_and_container_path_use_peek_without_reading_full_object(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            bundle_path = root / "a" / "assetbundle" / "mixed.unity3d"
+            bundle_path.parent.mkdir(parents=True)
+            bundle_path.write_bytes(b"bundle")
+            parent = FakeParentBundle(bundle_path)
+            obj = FakeUnityObject(
+                "TextAsset",
+                "storydata_1001001",
+                script=b"story bytes",
+                path_id=101,
+            )
+            obj.container = "assets/_elementsresources/resources/a/story/storydata_1001001"
+
+            file = BundleFile(parent, obj)
+
+            self.assertEqual(obj.read_calls, 0)
+            self.assertEqual(file.name, "storydata_1001001.json")
+            self.assertEqual(file.path.name, "storydata_1001001.json")
+            self.assertGreater(obj.peek_name_calls, 0)
+            self.assertEqual(obj.read_calls, 0)
+
+            file.process_data()
+
+            self.assertEqual(obj.read_calls, 1)
+            self.assertEqual(file.script, b"story bytes")
+
+    def test_peek_name_failure_uses_lazy_read_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            bundle_path = root / "a" / "assetbundle" / "mixed.unity3d"
+            bundle_path.parent.mkdir(parents=True)
+            bundle_path.write_bytes(b"bundle")
+            obj = FakeUnityObject(
+                "TextAsset",
+                "fallback_labels",
+                script=b"labels",
+                path_id=203,
+            )
+
+            def broken_peek_name():
+                obj.peek_name_calls += 1
+                raise ValueError("peek node unavailable")
+
+            obj.peek_name = broken_peek_name
+            file = BundleFile(FakeParentBundle(bundle_path), obj)
+
+            self.assertEqual(file.name, "fallback_labels.txt")
+            self.assertEqual(obj.peek_name_calls, 1)
+            self.assertEqual(obj.read_calls, 1)
+
+    def test_assetbundle_wrapper_creation_does_not_parse_every_object(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            bundle_path = root / "a" / "assetbundle" / "mixed.unity3d"
+            bundle_path.parent.mkdir(parents=True)
+            bundle_path.write_bytes(b"fake Unity bundle")
+            obj = FakeUnityObject(
+                "Texture2D",
+                "large_background",
+                path_id=304,
+            )
+            env = FakeUnityEnvironment([obj])
+            bundle = AssetBundle.from_local(bundle_path)
+
+            with patch(
+                "src.asset_bundle.UnityPy",
+                SimpleNamespace(load=lambda _path: env),
+            ):
+                files = bundle.files
+
+            self.assertEqual(len(files), 1)
+            self.assertEqual(obj.read_calls, 0)
+            self.assertEqual(files[0].name, "large_background.png")
+            self.assertEqual(obj.read_calls, 0)
+
+            files[0].process_data()
+
+            self.assertEqual(obj.read_calls, 1)
+            self.assertIsNotNone(files[0].image)
+
+    def test_legacy_object_without_peek_name_uses_lazy_read_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            bundle_path = root / "a" / "assetbundle" / "mixed.unity3d"
+            bundle_path.parent.mkdir(parents=True)
+            bundle_path.write_bytes(b"bundle")
+            obj = FakeUnityObject(
+                "TextAsset",
+                "labels_ui",
+                script=b"labels",
+                path_id=202,
+            )
+            obj.peek_name = None
+
+            file = BundleFile(FakeParentBundle(bundle_path), obj)
+
+            self.assertEqual(obj.read_calls, 0)
+            self.assertEqual(file.name, "labels_ui.txt")
+            self.assertEqual(obj.read_calls, 1)
+
+    def test_existing_output_is_skipped_without_reading_full_image_payload(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            bundle_path = root / "a" / "assetbundle" / "mixed.unity3d"
+            bundle_path.parent.mkdir(parents=True)
+            bundle_path.write_bytes(b"bundle")
+            parent = FakeParentBundle(bundle_path)
+            obj = FakeUnityObject(
+                "Texture2D",
+                "existing_background",
+                path_id=303,
+            )
+            obj.container = "assets/_elementsresources/resources/a/images/existing_background"
+            file = BundleFile(parent, obj)
+            target_path = file.path
+            target_path.parent.mkdir(parents=True)
+            target_path.write_bytes(b"already extracted")
+
+            self.assertEqual(file.extract(), "skipped")
+            self.assertEqual(obj.read_calls, 0)
+
+    def test_unreadable_selected_object_is_warned_and_skipped_without_output_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            bundle_path = root / "a" / "assetbundle" / "broken.unity3d"
+            bundle_path.parent.mkdir(parents=True)
+            bundle_path.write_bytes(b"bundle")
+
+            class BrokenObject(FakeUnityObject):
+                def read(self, check_read=True):
+                    self.read_calls += 1
+                    raise ValueError("broken serialized payload")
+
+            obj = BrokenObject("Texture2D", "broken_texture", path_id=404)
+            obj.container = "assets/_elementsresources/resources/a/invalid_container/broken"
+            messages: list[tuple[str, str]] = []
+            file = BundleFile(FakeParentBundle(bundle_path), obj)
+
+            result = file.extract(on_log=lambda level, message: messages.append((level, message)))
+
+            self.assertEqual(result, "skipped")
+            self.assertEqual(obj.read_calls, 1)
+            self.assertEqual(len(messages), 1)
+            self.assertEqual(messages[0][0], "warn")
+            self.assertIn("broken serialized payload", messages[0][1])
+            self.assertFalse((root / "a" / "invalid_container" / "broken_texture.png").exists())
+
+
+    def test_image_format_is_allowlisted_before_bundle_output_path_creation(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            bundle_path = root / "a" / "assetbundle" / "image_bundle.unity3d"
+            bundle_path.parent.mkdir(parents=True)
+            bundle_path.write_bytes(b"bundle")
+            obj = FakeUnityObject("Texture2D", "background", path_id=505)
+            obj.container = (
+                "assets/_elementsresources/resources/a/images/background"
+            )
+            file = BundleFile(FakeParentBundle(bundle_path), obj)
+
+            for value, expected in (("WEBP", "background.webp"), (".jpg", "background.jpg")):
+                file._image_format = value
+                with self.subTest(format=value):
+                    self.assertEqual(file.name, expected)
+
+            file._image_format = ".png/../../../outside"
+            with self.assertRaisesRegex(ValueError, "Image format must be one of"):
+                _ = file.path
+            self.assertFalse((root / "outside.png").exists())
+
+
+    def test_normal_extraction_rejects_bundle_above_object_budget_before_wrapping(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            bundle_path = Path(temp_dir) / "a" / "assetbundle" / "too_many_objects.unity3d"
+            bundle_path.parent.mkdir(parents=True)
+            bundle_path.write_bytes(b"fake Unity bundle")
+            objects = [
+                FakeUnityObject("TextAsset", "label_one", path_id=1),
+                FakeUnityObject("Texture2D", "image_two", path_id=2),
+            ]
+            bundle = AssetBundle.from_local(bundle_path)
+
+            with (
+                patch(
+                    "src.asset_bundle.UnityPy",
+                    SimpleNamespace(load=lambda _path: FakeUnityEnvironment(objects)),
+                ),
+                patch("src.asset_bundle.BundleFile") as bundle_file,
+            ):
+                with self.assertRaisesRegex(
+                    BundleInspectionLimitError,
+                    r"contains 2 Unity object.*extraction limit is 1.*before creating BundleFile wrappers",
+                ):
+                    bundle._read(auto_download=False, max_objects=1)
+            bundle_file.assert_not_called()
+
+class BundleContentIndexTests(unittest.TestCase):
+    def test_content_profiles_match_only_the_requested_object_families(self) -> None:
+        summary = BundleContentSummary(
+            story_assets=2,
+            text_assets=3,
+            spine_assets=4,
+            image_assets=5,
+            unparsed_script_objects=2,
+        )
+
+        self.assertTrue(summary.matches(BundleContentProfile.ALL))
+        self.assertTrue(summary.matches(BundleContentProfile.TEXT_AND_STORY))
+        self.assertTrue(summary.matches(BundleContentProfile.STORY_ONLY))
+        self.assertTrue(summary.matches(BundleContentProfile.TEXT_ONLY))
+        self.assertTrue(summary.matches(BundleContentProfile.IMAGES_ONLY))
+        self.assertTrue(summary.matches(BundleContentProfile.SPINE_ONLY))
+        self.assertTrue(summary.matches(BundleContentProfile.TEXT_AND_STORY))
+        self.assertTrue(summary.matches(BundleContentProfile.STORY_ONLY))
+        self.assertTrue(summary.matches(BundleContentProfile.TEXT_ONLY))
+        self.assertFalse(
+            BundleContentSummary(image_assets=2).matches(
+                BundleContentProfile.TEXT_AND_STORY
+            )
+        )
+        self.assertFalse(
+            BundleContentSummary(spine_assets=2).matches(
+                BundleContentProfile.TEXT_AND_STORY
+            )
+        )
+
+    def test_index_round_trips_by_hash_and_checks_manifest_size(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / ".kyouka_bundle_index.json"
+            summary = BundleContentSummary(
+                story_assets=1, text_assets=2, image_assets=3
+            )
+            index = BundleContentIndex(path)
+            index.store(
+                "ABCDEF",
+                1234,
+                "a/sample_bundle.unity3d",
+                "sample_bundle.unity3d",
+                summary,
+                manifest_content_md5="a" * 32,
+            )
+
+            reloaded = BundleContentIndex(path)
+            self.assertEqual(reloaded.indexed_bundles, 1)
+            self.assertEqual(
+                reloaded.lookup(
+                    "abcdef",
+                    1234,
+                    "a/sample_bundle.unity3d",
+                    manifest_content_md5="a" * 32,
+                ),
+                summary,
+            )
+            self.assertIsNone(
+                reloaded.lookup(
+                    "abcdef",
+                    1235,
+                    "a/sample_bundle.unity3d",
+                    manifest_content_md5="a" * 32,
+                )
+            )
+
+    def test_same_hash_on_different_bundle_paths_has_separate_classification(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / ".kyouka_bundle_index.json"
+            index = BundleContentIndex(path)
+            story = BundleContentSummary(story_assets=1)
+            plain_text = BundleContentSummary(text_assets=1)
+
+            index.store(
+                "same-hash",
+                100,
+                "a/storydata_5001001.unity3d",
+                "storydata_5001001.unity3d",
+                story,
+                manifest_content_md5="b" * 32,
+            )
+            index.store(
+                "same-hash",
+                100,
+                "a/other_assets.unity3d",
+                "other_assets.unity3d",
+                plain_text,
+                manifest_content_md5="c" * 32,
+            )
+
+            self.assertEqual(
+                index.lookup(
+                    "same-hash",
+                    100,
+                    "a/storydata_5001001.unity3d",
+                    manifest_content_md5="b" * 32,
+                ),
+                story,
+            )
+            self.assertEqual(
+                index.lookup(
+                    "same-hash",
+                    100,
+                    "a/other_assets.unity3d",
+                    manifest_content_md5="c" * 32,
+                ),
+                plain_text,
+            )
+
+    def test_corrupt_index_falls_back_to_unknown_without_crashing(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / ".kyouka_bundle_index.json"
+            path.write_text("{not valid json", encoding="utf-8")
+
+            index = BundleContentIndex(path)
+
+            self.assertEqual(index.indexed_bundles, 0)
+            self.assertIsNone(index.lookup("hash", 100, "a/bundle.unity3d"))
+
+
+class AssetBundleInspectionTests(unittest.TestCase):
+    def test_inspection_rejects_oversized_raw_textasset_payload_before_json_parse(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            bundle_path = Path(temp_dir) / "a" / "assetbundle" / "large_text_asset.unity3d"
+            bundle_path.parent.mkdir(parents=True)
+            bundle_path.write_bytes(b"fake Unity bundle")
+            obj = FakeUnityObject(
+                "TextAsset",
+                "large_labels",
+                script='{"labels": "' + ("日本語" * 20) + '"}',
+                path_id=40,
+            )
+            bundle = AssetBundle.from_local(bundle_path)
+
+            with patch(
+                "src.asset_bundle.UnityPy",
+                SimpleNamespace(load=lambda _path: FakeUnityEnvironment([obj])),
+            ):
+                with self.assertRaisesRegex(
+                    BundleInspectionLimitError,
+                    r"raw TextAsset payload budget",
+                ):
+                    bundle.inspect_bundle_details(max_japanese_text_bytes=24)
+
+    def test_manifest_bundle_preserves_original_cdn_filename_in_storage_path(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            bundle = AssetBundle(
+                "a/storydata_0000011.unity3d",
+                "story-bundle-hash",
+                1234,
+                base_dir=root,
+            )
+
+            self.assertEqual(bundle.original_name, "storydata_0000011.unity3d")
+            self.assertEqual(bundle.name, "storydata_0000011.unity3d")
+            self.assertEqual(
+                bundle.path,
+                root / "a" / "storydata" / "assetbundle" / "storydata_0000011.unity3d",
+            )
+            self.assertEqual(bundle.raw_path, "a/storydata_0000011.unity3d")
+
+    def test_local_bundle_keeps_its_existing_filename_and_path(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            local_path = (
+                Path(temp_dir)
+                / "a"
+                / "storydata"
+                / "assetbundle"
+                / "storydata_0000011.unity3d"
+            )
+            local_path.parent.mkdir(parents=True)
+            local_path.write_bytes(b"local bundle")
+
+            bundle = AssetBundle.from_local(local_path)
+
+            self.assertEqual(bundle.original_name, "storydata_0000011.unity3d")
+            self.assertEqual(bundle.name, "storydata_0000011.unity3d")
+            self.assertEqual(bundle.path, local_path)
+
+    def test_inspection_returns_searchable_metadata_for_unity_objects(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            bundle_path = Path(temp_dir) / "a" / "assetbundle" / "mixed.unity3d"
+            bundle_path.parent.mkdir(parents=True)
+            bundle_path.write_bytes(b"fake Unity bundle")
+            text_asset = FakeUnityObject(
+                "TextAsset", "storydata_1001001", script=b"story", path_id=101
+            )
+            text_asset.container = "assets/_elementsresources/resources/a/story/storydata_1001001"
+            image = FakeUnityObject("Texture2D", "bg_adv_001", path_id=202)
+            script_object = FakeUnityObject(
+                "MonoBehaviour", "label_component", path_id=303
+            )
+            env = FakeUnityEnvironment([text_asset, image, script_object])
+            bundle = AssetBundle.from_local(bundle_path)
+
+            with patch("src.asset_bundle.UnityPy", SimpleNamespace(load=lambda _path: env)):
+                summary, records = bundle.inspect_bundle_details()
+
+            self.assertEqual(summary.story_assets, 1)
+            self.assertEqual(summary.image_assets, 1)
+            self.assertEqual(summary.unparsed_script_objects, 1)
+            self.assertEqual(
+                [(row.path_id, row.object_type, row.object_name) for row in records],
+                [
+                    (101, "TextAsset", "storydata_1001001"),
+                    (202, "Texture2D", "bg_adv_001"),
+                    (303, "MonoBehaviour", "label_component"),
+                ],
+            )
+            self.assertEqual(
+                records[0].container,
+                "assets/_elementsresources/resources/a/story/storydata_1001001",
+            )
+
+    def test_inspection_extracts_japanese_textasset_and_monobehaviour_typetree(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            bundle_path = Path(temp_dir) / "a" / "assetbundle" / "localized.unity3d"
+            bundle_path.parent.mkdir(parents=True)
+            bundle_path.write_bytes(b"fake Unity bundle")
+
+            text_asset = FakeUnityObject(
+                "TextAsset",
+                "labels_ui",
+                script="ボタンを押してください",
+                path_id=100,
+            )
+
+            class FakeMonoScript:
+                m_ClassName = "UnitSkillLabel"
+                m_Namespace = "Game.Localization"
+                m_AssemblyName = "Assembly-CSharp"
+
+            class FakeScriptPointer:
+                def read(self):
+                    return FakeMonoScript()
+
+            mono = FakeUnityObject("MonoBehaviour", "skill_label", path_id=200)
+            mono._data.m_Script = FakeScriptPointer()
+            mono.serialized_type = SimpleNamespace(
+                node=[{"type": "UnitSkillLabel"}]
+            )
+            mono.container = "assets/resources/skill/skill_label"
+            mono.read_typetree = lambda: {
+                "m_Name": "skill_label",
+                "m_Data": {
+                    "labels": [
+                        {"text": "ヒヨリのスキル", "english": "Hiyori Skill"},
+                        {"text": "物理ダメージ"},
+                    ]
+                },
+            }
+
+            env = FakeUnityEnvironment([text_asset, mono])
+            bundle = AssetBundle.from_local(bundle_path)
+            with patch("src.asset_bundle.UnityPy", SimpleNamespace(load=lambda _path: env)):
+                summary, records = bundle.inspect_bundle_details()
+
+            self.assertEqual(summary.unparsed_script_objects, 0)
+            self.assertEqual(summary.parsed_script_objects, 1)
+            self.assertEqual(summary.text_assets, 2)
+            self.assertEqual(
+                [(item.field_path, item.source_text) for item in records[0].japanese_texts],
+                [("m_Script", "ボタンを押してください")],
+            )
+            self.assertEqual(records[1].script_name, "UnitSkillLabel")
+            self.assertEqual(records[1].script_namespace, "Game.Localization")
+            self.assertEqual(records[1].script_assembly, "Assembly-CSharp")
+            self.assertEqual(
+                {item.source_text for item in records[1].japanese_texts},
+                {"ヒヨリのスキル", "物理ダメージ"},
+            )
+

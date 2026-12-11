@@ -1,0 +1,507 @@
+    # ------------------------------------------------------------------
+    delta_panel = ttk.Frame(parent)
+    delta_panel.grid(row=0, column=0, sticky="nsew")
+    delta_panel.columnconfigure(0, weight=1)
+
+    delta_info_box = ttk.LabelFrame(
+        delta_panel, text="Delta Update — Live CDN & Master DB Comparison", padding=(10, 8)
+    )
+    delta_info_box.grid(row=0, column=0, sticky="ew")
+    delta_info_box.columnconfigure(0, weight=1)
+    delta_info_label = ttk.Label(
+        delta_info_box,
+        text=(
+            "Compare the active TruthVersion CDN manifests and validated Master DB against your saved "
+            "baselines. Additions and hash/size changes are queued for review before any download starts."
+        ),
+        style="Muted.TLabel",
+        wraplength=520,
+        justify="left",
+    )
+    delta_info_label.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+    delta_baseline_status_label = ttk.Label(
+        delta_info_box,
+        textvariable=delta_baseline_status_var,
+        style="Section.TLabel",
+        wraplength=520,
+        justify="left",
+    )
+    delta_baseline_status_label.grid(row=1, column=0, sticky="ew")
+
+    delta_options = ttk.LabelFrame(delta_panel, text="Delta Options & Action", padding=(10, 8))
+    delta_options.grid(row=1, column=0, sticky="ew", pady=(8, 0))
+    delta_options.columnconfigure(0, weight=1)
+    delta_legacy_scope_label = ttk.Label(
+        delta_options,
+        textvariable=delta_legacy_scope_var,
+        style="Muted.TLabel",
+        wraplength=520,
+        justify="left",
+    )
+    delta_legacy_scope_label.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 4))
+    delta_legacy_scope_label.grid_remove()
+
+    delta_include_media_check = ttk.Checkbutton(
+        delta_options,
+        text="Include A/V (.awb / .usm)",
+        variable=delta_include_media_var,
+    )
+    delta_include_media_check.grid(row=1, column=0, sticky="w", pady=2)
+    btn_run_delta = ttk.Button(
+        delta_options,
+        text="Run Delta Update",
+        style="Primary.TButton",
+        command=on_run_delta,
+    )
+    btn_run_delta.grid(row=1, column=1, sticky="e", pady=2)
+
+    delta_options_hint_label = ttk.Label(
+        delta_options,
+        text=(
+            "Configure Include A/V, Filter by Bundle Content, and Download Options below. "
+            "Delta does not use manual filename filters."
+        ),
+        style="Muted.TLabel",
+        wraplength=520,
+        justify="left",
+    )
+    delta_options_hint_label.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+
+    bind_tooltip(
+        delta_include_media_check,
+        lambda _event: (
+            "Also include new or changed audio (.awb) and video (.usm) manifest files in this Delta run. "
+            "When Enable conversion after download is active below, Audio (.wav) and Video (.mp4) conversion "
+            "options apply to these files; otherwise they are kept as raw files."
+        ),
+    )
+    bind_tooltip(
+        btn_run_delta,
+        lambda _event: (
+            "Run the live Delta comparison, not a static filename preset. It checks the selected Master DB "
+            "source and current CDN snapshot against saved baselines, applies your Bundle Content, Include A/V, "
+            "and Download Options below, exports changed Japanese DB rows, then presents the target breakdown "
+            "for review and confirmation."
+        ),
+    )
+
+    # ------------------------------------------------------------------
+    # 2. Dedicated CDB Panel (Stage A + Phase C1/C2 Read-Only)
+    # ------------------------------------------------------------------
+    cdb_panel = ttk.Frame(parent)
+    cdb_panel.grid(row=0, column=0, sticky="nsew")
+    cdb_panel.columnconfigure(0, weight=1)
+
+    cdb_info_banner = ttk.Label(
+        cdb_panel,
+        text=(
+            "Stage A targets are locked to official Master Data CDB/signature manifest files. "
+            "0004.cdb and detached .sig remain raw/unsupported; zero UnityPy or CDB repacking."
+        ),
+        style="Muted.TLabel",
+        wraplength=520,
+        justify="left",
+    )
+    cdb_info_banner.grid(row=0, column=0, sticky="ew", padx=2, pady=(0, 6))
+    bind_tooltip(
+        cdb_info_banner,
+        lambda _e: (
+            f"Locked Stage A filters — CDN Root: {CDB_CDN_PATH_FILTER} (Unity AssetBundles) | "
+            f"Manifest Filter: {CDB_MANIFEST_FILTER} | "
+            f"Target Pattern: {CDB_ASSETBUNDLE_FILTER}. "
+            "0004.cdb and detached .sig remain raw/unsupported; zero UnityPy or CDB repacking."
+        ),
+    )
+
+    cdb_dl_box = ttk.LabelFrame(cdb_panel, text="Stage A Raw Download Mode", padding=(8, 6))
+    cdb_dl_box.grid(row=1, column=0, sticky="ew", pady=(0, 0))
+    cdb_dl_box.columnconfigure(1, weight=1)
+    ttk.Label(cdb_dl_box, text="Existing File Mode:", style="Card.TLabel").grid(
+        row=0, column=0, sticky="w", padx=(0, 8)
+    )
+    cdb_mode_combo = ttk.Combobox(
+        cdb_dl_box,
+        textvariable=quick_mode_var,
+        state="readonly",
+        values=list(_EXISTING_FILE_MODE_CHOICES),
+    )
+    cdb_mode_combo.grid(row=0, column=1, sticky="ew")
+    cdb_mode_combo.bind("<<ComboboxSelected>>", lambda _e: on_quick_mode_changed())
+    bind_tooltip(
+        cdb_mode_combo,
+        lambda _e: (
+            "Stage A Existing File Mode for raw CDB/.sig downloads: Skip reuses an existing file when size "
+            "and MD5 match; Skip Any trusts any non-empty existing file; Redownload forces a fresh download "
+            "and atomic replacement."
+        ),
+    )
+
+    cdb_c12_box = ttk.LabelFrame(
+        cdb_panel,
+        text="Phase C1 / C2 / C3 — Read-Only 0003.cdb Inspect & Non-Story Export",
+        padding=(8, 6),
+    )
+    cdb_c12_box.grid(row=2, column=0, sticky="ew", pady=(6, 0))
+    cdb_c12_box.columnconfigure(1, weight=1)
+
+    cdb_decode_sqlite_var = tk.BooleanVar(value=False)
+    cdb_output_sqlite_var = tk.StringVar(value="")
+    cdb_output_sqlite_hint_var = tk.StringVar(
+        value="Default when blank: ./a/masterdata_master_0003.sqlite"
+    )
+    cdb_export_nonstory_var = tk.BooleanVar(value=False)
+    cdb_category_vars: dict[str, tk.BooleanVar] = {
+        cat: tk.BooleanVar(value=True) for cat, _label in CDB_EXPORT_CATEGORY_LABELS
+    }
+    cdb_export_format_var = tk.StringVar(value="csv")
+    cdb_export_dir_var = tk.StringVar(value="")
+    cdb_export_dir_hint_var = tk.StringVar(
+        value=(
+            "Default when blank: ./cdb_nonstory_export "
+            "(auto-uses run_YYYYMMDD_HHMMSS only when target export/provenance files exist with Overwrite off; "
+            "explicit custom folder with Overwrite off fails safely instead)"
+        )
+    )
+    cdb_skip_signature_var = tk.BooleanVar(value=False)
+    cdb_overwrite_var = tk.BooleanVar(value=False)
+    cdb_cert_path_var = tk.StringVar(value="")
+    cdb_tally_path_var = tk.StringVar(value="")
+    cdb_local_input_var = tk.StringVar(value="")
+
+    cdb_decode_sqlite_check = ttk.Checkbutton(
+        cdb_c12_box,
+        text="Decode 0003.cdb -> SQLite (read-only)",
+        variable=cdb_decode_sqlite_var,
+    )
+    cdb_decode_sqlite_check.grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 3))
+
+    ttk.Label(cdb_c12_box, text="Output SQLite (--cdb-output):", style="Card.TLabel").grid(
+        row=1, column=0, sticky="w", padx=(16, 6), pady=2
+    )
+    cdb_output_sqlite_entry = ttk.Entry(cdb_c12_box, textvariable=cdb_output_sqlite_var)
+    cdb_output_sqlite_entry.grid(row=1, column=1, sticky="ew", pady=2)
+    cdb_output_sqlite_browse_btn = ttk.Button(
+        cdb_c12_box,
+        text="Browse...",
+        command=lambda: _browse_save_sqlite(cdb_output_sqlite_var),
+    )
+    cdb_output_sqlite_browse_btn.grid(row=1, column=2, padx=(6, 0), pady=2)
+
+    cdb_output_sqlite_hint_label = ttk.Label(
+        cdb_c12_box,
+        textvariable=cdb_output_sqlite_hint_var,
+        style="Muted.TLabel",
+        wraplength=460,
+        justify="left",
+    )
+    cdb_output_sqlite_hint_label.grid(
+        row=2, column=0, columnspan=3, sticky="ew", padx=(16, 0), pady=(0, 2)
+    )
+
+    cdb_export_nonstory_check = ttk.Checkbutton(
+        cdb_c12_box,
+        text="Export Non-Story Text (10 CDB Categories)",
+        variable=cdb_export_nonstory_var,
+    )
+    cdb_export_nonstory_check.grid(row=3, column=0, columnspan=3, sticky="w", pady=(6, 3))
+
+    cdb_cat_row = ttk.Frame(cdb_c12_box, style="Card.TFrame")
+    cdb_cat_row.grid(row=4, column=0, columnspan=3, sticky="ew", padx=(16, 0), pady=2)
+
+    def _set_cdb_categories(mode: str) -> None:
+        for cat_key, var in cdb_category_vars.items():
+            if mode == "all":
+                var.set(True)
+            elif mode == "c2":
+                var.set(cat_key in _CDB_C2_CORE_CATEGORIES)
+            else:
+                var.set(False)
+
+    cdb_cat_toggle_bar = ttk.Frame(cdb_cat_row, style="Card.TFrame")
+    cdb_cat_toggle_bar.grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 3))
+    btn_cdb_cat_all = ttk.Button(
+        cdb_cat_toggle_bar,
+        text="Select All",
+        width=10,
+        command=lambda: _set_cdb_categories("all"),
+    )
+    btn_cdb_cat_all.grid(row=0, column=0, padx=(0, 4))
+    btn_cdb_cat_c2 = ttk.Button(
+        cdb_cat_toggle_bar,
+        text="C2 Core",
+        width=9,
+        command=lambda: _set_cdb_categories("c2"),
+    )
+    btn_cdb_cat_c2.grid(row=0, column=1, padx=(0, 4))
+    btn_cdb_cat_none = ttk.Button(
+        cdb_cat_toggle_bar,
+        text="None",
+        width=7,
+        command=lambda: _set_cdb_categories("none"),
+    )
+    btn_cdb_cat_none.grid(row=0, column=2)
+    cdb_category_toggle_buttons = (btn_cdb_cat_all, btn_cdb_cat_c2, btn_cdb_cat_none)
+
+    cdb_category_checks: dict[str, ttk.Checkbutton] = {}
+    for col_idx in range(4):
+        cdb_cat_row.columnconfigure(col_idx, weight=1)
+    for idx, (cat_key, cat_label) in enumerate(CDB_EXPORT_CATEGORY_LABELS):
+        grid_row = 1 + (idx // 4)
+        grid_col = idx % 4
+        chk = ttk.Checkbutton(
+            cdb_cat_row,
+            text=cat_label,
+            variable=cdb_category_vars[cat_key],
+        )
+        chk.grid(row=grid_row, column=grid_col, sticky="w", padx=(0, 8), pady=1)
+        cdb_category_checks[cat_key] = chk
+        bind_tooltip(
+            chk,
+            lambda _e, tip=_CDB_CATEGORY_TOOLTIPS[cat_key]: tip,
+        )
+
+    ttk.Label(cdb_c12_box, text="Export Format:", style="Card.TLabel").grid(
+        row=5, column=0, sticky="w", padx=(16, 6), pady=2
+    )
+    cdb_export_format_combo = ttk.Combobox(
+        cdb_c12_box,
+        textvariable=cdb_export_format_var,
+        state="readonly",
+        values=("csv", "tsv", "json", "all"),
+        width=12,
+    )
+    cdb_export_format_combo.grid(row=5, column=1, sticky="w", pady=2)
+
+    ttk.Label(cdb_c12_box, text="Export Directory:", style="Card.TLabel").grid(
+        row=6, column=0, sticky="w", padx=(16, 6), pady=2
+    )
+    cdb_export_dir_entry = ttk.Entry(cdb_c12_box, textvariable=cdb_export_dir_var)
+    cdb_export_dir_entry.grid(row=6, column=1, sticky="ew", pady=2)
+    cdb_export_dir_browse_btn = ttk.Button(
+        cdb_c12_box,
+        text="Browse...",
+        command=lambda: _browse_directory(
+            cdb_export_dir_var, "Select Export Directory for Non-Story CDB Text"
+        ),
+    )
+    cdb_export_dir_browse_btn.grid(row=6, column=2, padx=(6, 0), pady=2)
+
+    cdb_export_dir_hint_label = ttk.Label(
+        cdb_c12_box,
+        textvariable=cdb_export_dir_hint_var,
+        style="Muted.TLabel",
+        wraplength=460,
+        justify="left",
+    )
+    cdb_export_dir_hint_label.grid(
+        row=7, column=0, columnspan=3, sticky="ew", padx=(16, 0), pady=(0, 2)
+    )
+
+    cdb_skip_signature_check = ttk.Checkbutton(
+        cdb_c12_box,
+        text="Skip RSA signature verification (partial outcome)",
+        variable=cdb_skip_signature_var,
+    )
+    cdb_skip_signature_check.grid(row=8, column=0, columnspan=3, sticky="w", pady=(6, 2))
+
+    ttk.Label(cdb_c12_box, text="472-byte Cert:", style="Card.TLabel").grid(
+        row=9, column=0, sticky="w", padx=(16, 6), pady=2
+    )
+    cdb_cert_entry = ttk.Entry(cdb_c12_box, textvariable=cdb_cert_path_var)
+    cdb_cert_entry.grid(row=9, column=1, sticky="ew", pady=2)
+    cdb_cert_browse_btn = ttk.Button(
+        cdb_c12_box,
+        text="Browse...",
+        command=lambda: _browse_open_file(
+            cdb_cert_path_var,
+            "Select 472-byte Coneshell V3 Certificate",
+            [("Certificate / Binary", "*.bin *.cert *.der *.*"), ("All files", "*.*")],
+        ),
+    )
+    cdb_cert_browse_btn.grid(row=9, column=2, padx=(6, 0), pady=2)
+
+    ttk.Label(cdb_c12_box, text="524-byte Tally:", style="Card.TLabel").grid(
+        row=10, column=0, sticky="w", padx=(16, 6), pady=2
+    )
+    cdb_tally_entry = ttk.Entry(cdb_c12_box, textvariable=cdb_tally_path_var)
+    cdb_tally_entry.grid(row=10, column=1, sticky="ew", pady=2)
+    cdb_tally_browse_btn = ttk.Button(
+        cdb_c12_box,
+        text="Browse...",
+        command=lambda: _browse_open_file(
+            cdb_tally_path_var,
+            "Select 524-byte Coneshell V3 Tally",
+            [("Tally / Binary", "*.bin *.tally *.*"), ("All files", "*.*")],
+        ),
+    )
+    cdb_tally_browse_btn.grid(row=10, column=2, padx=(6, 0), pady=2)
+
+    ttk.Label(cdb_c12_box, text="Local 0003.cdb:", style="Card.TLabel").grid(
+        row=11, column=0, sticky="w", padx=(0, 6), pady=(6, 2)
+    )
+    cdb_local_input_entry = ttk.Entry(cdb_c12_box, textvariable=cdb_local_input_var)
+    cdb_local_input_entry.grid(row=11, column=1, sticky="ew", pady=(6, 2))
+    cdb_local_input_browse_btn = ttk.Button(
+        cdb_c12_box,
+        text="Browse...",
+        command=lambda: _browse_open_file(
+            cdb_local_input_var,
+            "Select Local masterdata_master_0003.cdb",
+            [("Coneshell V3 CDB", "*.cdb"), ("All files", "*.*")],
+        ),
+    )
+    cdb_local_input_browse_btn.grid(row=11, column=2, padx=(6, 0), pady=(6, 2))
+
+    cdb_overwrite_check = ttk.Checkbutton(
+        cdb_c12_box,
+        text="Allow overwriting existing SQLite / export files",
+        variable=cdb_overwrite_var,
+    )
+    cdb_overwrite_check.grid(row=12, column=0, columnspan=3, sticky="w", pady=(6, 2))
+
+    btn_cdb_local_run = ttk.Button(
+        cdb_c12_box,
+        text="Decode / Export 0003.cdb Now",
+        style="Primary.TButton",
+        command=on_run_cdb_local,
+    )
+    btn_cdb_local_run.grid(row=13, column=0, columnspan=3, sticky="w", pady=(8, 0))
+
+    bind_tooltip(
+        cdb_overwrite_check,
+        lambda _e: (
+            "Disabled by default to prevent overwriting an existing decoded SQLite database, "
+            "non-Story export files, or provenance JSON."
+        ),
+    )
+
+    bind_tooltip(
+        cdb_decode_sqlite_check,
+        lambda _e: (
+            "Read-only decode of Coneshell V3 masterdata_master_0003.cdb into a validated SQLite "
+            "file via src/coneshell_v3.py. Raw .cdb bytes are never modified."
+        ),
+    )
+    bind_tooltip(
+        cdb_export_nonstory_check,
+        lambda _e: (
+            "Extract non-Story text from decoded 0003.cdb using cryptographic anchor fingerprinting "
+            "(Homescreen, Guildhouse, Skill, Monster, Item, Equipment, EX Equipment, "
+            "Furniture, Caravan, Profile / UI) into formula-hardened CSV/TSV/JSON."
+        ),
+    )
+    bind_tooltip(
+        cdb_skip_signature_check,
+        lambda _e: (
+            "Explicitly bypass RSA-2048 publisher signature verification when no 472-byte cert or "
+            "524-byte tally is provided. Produces a 'partial' outcome."
+        ),
+    )
+    bind_tooltip(
+        btn_cdb_local_run,
+        lambda _e: (
+            "Run Phase C1 inspection and/or Phase C2 non-Story export on an already-downloaded "
+            "masterdata_master_0003.cdb in a background thread without blocking the GUI."
+        ),
+    )
+    bind_tooltip(
+        cdb_output_sqlite_entry,
+        lambda _e: (
+            "Optional path for the read-only decoded 0003.cdb SQLite database (--cdb-output). "
+            "Leave blank to use the default path shown below. Raw .cdb bytes are never altered."
+        ),
+    )
+    bind_tooltip(
+        cdb_output_sqlite_browse_btn,
+        lambda _e: (
+            "Choose where to save the read-only decoded 0003.cdb SQLite file (--cdb-output). "
+            "Leave the field blank to use the default path."
+        ),
+    )
+    bind_tooltip(
+        btn_cdb_cat_all,
+        lambda _e: "Select all 10 non-Story CDB export-category checkboxes.",
+    )
+    bind_tooltip(
+        btn_cdb_cat_c2,
+        lambda _e: "Select only the 4 Phase C2 core categories (Homescreen, Guildhouse, Skill, Monster).",
+    )
+    bind_tooltip(
+        btn_cdb_cat_none,
+        lambda _e: (
+            "Clear all export-category checkboxes without changing the CDB source, "
+            "Stage A download filters, or backend capability."
+        ),
+    )
+    bind_tooltip(
+        cdb_export_format_combo,
+        lambda _e: (
+            "Output format for Phase C2/C3 non-Story CDB export: csv, tsv, json, or all "
+            "(writes all three formats). Exported scalars are formula-hardened."
+        ),
+    )
+    bind_tooltip(
+        cdb_export_dir_entry,
+        lambda _e: (
+            "Optional custom Export Directory for non-Story CDB text. Leave blank to use Settings Output Folder "
+            "(<output_dir>/cdb_nonstory_export): when Overwrite is unchecked, a fresh run_YYYYMMDD_HHMMSS "
+            "subfolder is created automatically only when a requested category output file or "
+            "cdb_text_export_provenance.json already exists (unrelated files do not trigger it). "
+            "An explicit custom folder with Overwrite unchecked fails safely rather than overwriting existing "
+            "export files (no auto run_* subfolder)."
+        ),
+    )
+    bind_tooltip(
+        cdb_export_dir_browse_btn,
+        lambda _e: (
+            "Pick a custom Export Directory for non-Story CDB text. With Overwrite unchecked, an explicit "
+            "custom folder fails safely instead of overwriting existing export files (no auto run_* subfolder); "
+            "leave the field blank to use Settings Output Folder (<output_dir>/cdb_nonstory_export) with "
+            "automatic run_YYYYMMDD_HHMMSS collision handling."
+        ),
+    )
+    bind_tooltip(
+        cdb_cert_entry,
+        lambda _e: (
+            "Optional path to a 472-byte Coneshell V3 RSA-2048 certificate file used when signature "
+            "verification is enabled (supply either a 472-byte certificate or a 524-byte tally, not both)."
+        ),
+    )
+    bind_tooltip(
+        cdb_cert_browse_btn,
+        lambda _e: (
+            "Pick a 472-byte Coneshell V3 RSA-2048 certificate file (.bin/.cert/.der) for 0003.cdb "
+            "signature verification (use either a 472-byte certificate or a 524-byte tally, not both)."
+        ),
+    )
+    bind_tooltip(
+        cdb_tally_entry,
+        lambda _e: (
+            "Optional path to a 524-byte Coneshell V3 tally file (embeds the certificate) used as an "
+            "alternative to the 472-byte certificate when signature verification is enabled — do not "
+            "supply both."
+        ),
+    )
+    bind_tooltip(
+        cdb_tally_browse_btn,
+        lambda _e: (
+            "Pick a 524-byte Coneshell V3 tally file (.bin/.tally) for 0003.cdb signature verification. "
+            "The tally embeds the certificate as an alternative to the 472-byte certificate — do not "
+            "supply both."
+        ),
+    )
+    bind_tooltip(
+        cdb_local_input_entry,
+        lambda _e: (
+            "Optional path to a local masterdata_master_0003.cdb file for offline Decode / Export "
+            "without downloading. Leave blank to use the Stage A 0003.cdb under your Output Folder."
+        ),
+    )
+    bind_tooltip(
+        cdb_local_input_browse_btn,
+        lambda _e: (
+            "Pick a local masterdata_master_0003.cdb file to decode or export offline without "
+            "downloading from the CDN."
+        ),
+    )
+

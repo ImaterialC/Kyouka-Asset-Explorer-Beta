@@ -1,0 +1,219 @@
+from __future__ import annotations
+
+from contextlib import nullcontext
+import threading
+from pathlib import Path
+from typing import Any, Callable
+
+from .abc.abstract_manifest_file import AbstractManifestFile
+from .asset_inventory import UnityObjectRecord
+from .bundle_content_index import (
+    BundleContentProfile,
+    BundleContentSummary,
+    classify_text_asset_name,
+)
+from .config import AssetType, BundleType, Config, RuntimeSettings, configure_unitypy
+from .derivative_layout import batch_derivative_claims
+from .files import BundleFile, FileContainer
+from .files.file_container import compile_filter
+from .monobehaviour_extractors import extract_monobehaviour_structures
+from .path_safety import resolve_output_path
+from .process_control import ExternalProcessCancelledError
+from .story_deserializer import deserialize_story_raw
+from .unity_text import (
+    extract_japanese_text_fields,
+    extract_text_asset_fields,
+    has_game_specific_typetree,
+    read_monoscript_metadata,
+)
+
+MAX_BUNDLE_INSPECTION_OBJECTS = 100_000
+MAX_BUNDLE_JAPANESE_TEXT_FIELDS = 100_000
+MAX_BUNDLE_JAPANESE_TEXT_BYTES = 64 * 1024 * 1024
+
+
+class BundleInspectionLimitError(RuntimeError):
+    """Raised when a Unity bundle exceeds the ordinary inspection resource budget."""
+
+
+_UNITYPY_UNLOADED = object()
+_UNITYPY_LOCK = threading.Lock()
+UnityPy: Any = _UNITYPY_UNLOADED
+
+
+def _get_unitypy() -> Any:
+    """Import and configure UnityPy lazily on first bundle load.
+
+    Preserves direct test monkeypatching of ``src.asset_bundle.UnityPy``
+    (including patching it to ``None`` or a test double).
+    """
+    global UnityPy
+    if UnityPy is not _UNITYPY_UNLOADED:
+        return UnityPy
+    with _UNITYPY_LOCK:
+        if UnityPy is not _UNITYPY_UNLOADED:
+            return UnityPy
+        if not configure_unitypy():
+            UnityPy = None
+            return None
+        try:
+            import UnityPy as _unitypy  # type: ignore[import]
+
+            UnityPy = _unitypy
+        except ImportError:
+            UnityPy = None
+        return UnityPy
+
+
+class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
+    def __init__(
+        self,
+        path: Path | str,
+        hash_: str,
+        size: int = 0,
+        *,
+        base_dir: Path | None = None,
+        local_path: Path | None = None,
+        manifest_name: str = "",
+        truth_version: int | None = None,
+        content_md5: str = "",
+    ) -> None:
+        # hash_ is the CDN pool URL token, not the byte-level content MD5.
+        super().__init__(path, hash_, AssetType.ASSET, size)
+        self.content_md5 = str(content_md5 or "").strip().casefold()
+        self._base_dir: Path = base_dir if base_dir is not None else Path(".")
+        self._local_override: Path | None = local_path
+        self.manifest_name = str(manifest_name or "")
+        self.truth_version = truth_version
+
+    @classmethod
+    def from_local(
+        cls, file_path: Path | str, *, base_dir: Path | None = None
+    ) -> "AssetBundle":
+        p = Path(file_path)
+        size = p.stat().st_size if p.exists() else 0
+        resolved_base = base_dir if base_dir is not None else p.parent
+        return cls(p.name, "", size, base_dir=resolved_base, local_path=p)
+
+    @property
+    def base_dir(self) -> Path:
+        return self._base_dir
+
+    @property
+    def raw_path(self) -> str:
+        return self._path.as_posix()
+
+    @property
+    def original_name(self) -> str:
+        """Return the exact basename exposed by the CDN manifest."""
+        if self._local_override is not None:
+            return self._local_override.name
+        return self._name
+
+    @property
+    def name(self) -> str:
+        """Return the original CDN filename without stripping its folder prefix."""
+        return self.original_name
+
+    @property
+    def path(self) -> Path:
+        if self._local_override is not None:
+            return self._local_override
+
+        # The first filename component is also used as a local category folder,
+        # but it is part of the actual CDN filename and must remain in the
+        # basename. Example:
+        # a/storydata_0000011.unity3d ->
+        # <output>/a/storydata/assetbundle/storydata_0000011.unity3d
+        prefix, separator, suffix = self._name.partition("_")
+        if separator and suffix:
+            rel = self._path.parent / prefix / "assetbundle" / self._name
+        else:
+            rel = self._path
+        return resolve_output_path(self._base_dir, rel)
+
+    @property
+    def url(self) -> str:
+        endpoint = f"{AssetType.ASSET.value}/{self._hash[:2]}/{self._hash}"
+        return f"https://{Config.host.value}/{endpoint}"
+
+    @property
+    def files(self) -> list[BundleFile]:
+        if self._files is None:
+            self._files = self._read()
+        return self._files
+
+    def release(self) -> None:
+        """Free loaded UnityPy objects and images from memory."""
+        self._files = None
+
+    def _collect_bundle_files_from_env(
+        self,
+        env: Any,
+        *,
+        on_log: Callable[[str, str], None] | None = None,
+        max_objects: int = MAX_BUNDLE_INSPECTION_OBJECTS,
+    ) -> list[BundleFile]:
+        files: list[BundleFile] = []
+        objects = env.objects
+        try:
+            declared_object_count = len(objects)
+        except (TypeError, AttributeError):
+            declared_object_count = None
+        if declared_object_count is not None and declared_object_count > max_objects:
+            raise BundleInspectionLimitError(
+                f"Bundle {self.name} contains {declared_object_count:,} Unity object(s); "
+                f"the ordinary extraction limit is {max_objects:,}. "
+                "Extraction was stopped before creating BundleFile wrappers."
+            )
+
+        inspected_objects = 0
+        supported_bundle_types = {t.value for t in BundleType}
+        for obj in objects:
+            inspected_objects += 1
+            if inspected_objects > max_objects:
+                raise BundleInspectionLimitError(
+                    f"Bundle {self.name} exceeded the ordinary extraction limit of "
+                    f"{max_objects:,} Unity object(s). Extraction was stopped before "
+                    "creating more BundleFile wrappers."
+                )
+            if obj.type.name in supported_bundle_types:
+                try:
+                    files.append(
+                        BundleFile(self, obj, object_index=inspected_objects)
+                    )
+                except Exception as exc:
+                    msg = f"Skipping corrupted object in {self.name}: {exc}"
+                    if on_log is not None:
+                        on_log("warn", msg)
+                    else:
+                        print(f"[WARN] {msg}")
+        return files
+
+    def _read(
+        self,
+        *,
+        auto_download: bool = True,
+        on_log: Callable[[str, str], None] | None = None,
+        max_objects: int = MAX_BUNDLE_INSPECTION_OBJECTS,
+    ) -> list[BundleFile]:
+        unitypy = _get_unitypy()
+        if unitypy is None:
+            raise RuntimeError(
+                "UnityPy is not installed. Run: python -m pip install -r requirements.txt"
+            )
+        max_objects = int(max_objects)
+        if max_objects < 1:
+            raise ValueError("max_objects must be at least 1.")
+        if auto_download and self._local_override is None:
+            self.download()
+        env = unitypy.load(str(self.path))
+        try:
+            return self._collect_bundle_files_from_env(
+                env,
+                on_log=on_log,
+                max_objects=max_objects,
+            )
+        finally:
+            del env
+

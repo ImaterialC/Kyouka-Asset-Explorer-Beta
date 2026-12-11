@@ -1,0 +1,625 @@
+def _export_categories_from_sqlite(
+    sqlite_path: Path,
+    export_dir: Path,
+    *,
+    categories: tuple[str, ...],
+    formats: tuple[str, ...],
+    anchor_result: Mapping[str, Any],
+    anchor_specs: Sequence[TableAnchorSpec],
+    overwrite: bool,
+    limits: ReadLimits,
+) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+    """Stream non-Story entries from canonical ``v1_<hash>`` tables into staged files."""
+    specs_by_name = {spec.logical_name: spec for spec in anchor_specs}
+    resolved = anchor_result["resolved_tables"]
+    table_statuses = dict(anchor_result.get("table_statuses") or {})
+
+    by_category_counts: dict[str, dict[str, Any]] = {}
+    by_table_counts: dict[str, dict[str, Any]] = {}
+    total_table_rows = 0
+    total_exported_entries = 0
+
+    staged_promotions: list[tuple[Path, Path, os.stat_result, str, str, str, int, str, int]] = []
+    # Tuple fields: (staged_path, final_path, staged_stat, filename, fmt, category, size, sha256, entry_count)
+
+    connection, _ticks = _open_readonly_sqlite(sqlite_path, limits)
+    try:
+        cursor = connection.cursor()
+        unit_names = _load_unit_names(cursor, resolved.get("unit_data"))
+
+        for category in categories:
+            table_names = CATEGORY_LOGICAL_TABLES[category]
+            active_tables = [tbl for tbl in table_names if tbl in resolved]
+            cat_statuses: list[str] = []
+            for missing_tbl in table_names:
+                if missing_tbl not in resolved:
+                    is_optional = bool(specs_by_name.get(missing_tbl) and specs_by_name[missing_tbl].optional)
+                    missing_status = table_statuses.get(
+                        missing_tbl,
+                        "optional_missing" if is_optional else "failed",
+                    )
+                    by_table_counts[missing_tbl] = {
+                        "category": category,
+                        "status": missing_status,
+                        "table_rows": 0,
+                        "exported_entries": 0,
+                        "fields": {},
+                    }
+                    cat_statuses.append(missing_status)
+                else:
+                    cat_statuses.append(table_statuses.get(missing_tbl, "resolved"))
+            if not active_tables:
+                cat_status = "failed" if any(st == "failed" for st in cat_statuses) else "optional_missing"
+                by_category_counts[category] = {
+                    "status": cat_status,
+                    "table_rows": 0,
+                    "exported_entries": 0,
+                }
+                continue
+
+            cat_table_rows = 0
+            cat_exported_entries = 0
+
+            with ExitStack() as stack:
+                csv_writers: list[csv.DictWriter[str]] = []
+                json_streams: list[tuple[Any, list[bool]]] = []
+                open_streams: list[Any] = []
+                temp_items: list[tuple[Path, Path, str, str]] = []
+
+                for fmt in formats:
+                    filename = f"{category}.{fmt}"
+                    final_path = export_dir / filename
+                    fd, temp_name = tempfile.mkstemp(
+                        prefix=f".{filename}.",
+                        suffix=".stage",
+                        dir=export_dir,
+                    )
+                    temp_path = Path(temp_name)
+                    temp_items.append((temp_path, final_path, filename, fmt))
+                    if fmt in {"csv", "tsv"}:
+                        stream = stack.enter_context(
+                            os.fdopen(fd, "w", encoding="utf-8-sig", newline="")
+                        )
+                        open_streams.append(stream)
+                        writer = csv.DictWriter(
+                            stream,
+                            fieldnames=CDB_EXPORT_TABLE_FIELDS,
+                            delimiter="\t" if fmt == "tsv" else ",",
+                            lineterminator="\n",
+                            extrasaction="ignore",
+                        )
+                        writer.writeheader()
+                        csv_writers.append(writer)
+                    else:
+                        stream = stack.enter_context(os.fdopen(fd, "w", encoding="utf-8"))
+                        open_streams.append(stream)
+                        stream.write("[\n")
+                        json_streams.append((stream, [True]))
+
+                try:
+                    for logical_table in active_tables:
+                        spec = specs_by_name[logical_table]
+                        table_info = resolved[logical_table]
+                        canonical_table = str(table_info["canonical_table"])
+                        col_map = table_info["columns"]
+                        row_count = int(table_info["row_count"])
+                        cat_table_rows += row_count
+                        total_table_rows += row_count
+
+                        key_phys = col_map[spec.key_column]
+                        raw_pk_cols = tuple(str(c) for c in (table_info.get("pk_cols") or ()))
+                        if not raw_pk_cols:
+                            pragma_rows = cursor.execute(
+                                f"PRAGMA table_info({_quote_ident(canonical_table)})"
+                            ).fetchall()
+                            raw_pk_cols = tuple(
+                                str(r[1])
+                                for r in sorted(
+                                    (r for r in pragma_rows if int(r[5] or 0) > 0),
+                                    key=lambda r: int(r[5]),
+                                )
+                            )
+                        pk_phys_cols = raw_pk_cols or (key_phys,)
+                        uid_phys = col_map[spec.unit_id_column] if spec.unit_id_column else None
+                        field_phys_list = [(field, col_map[field]) for field in spec.export_fields]
+
+                        select_cols: list[str] = []
+                        for col_name in (*pk_phys_cols, key_phys):
+                            if col_name not in select_cols:
+                                select_cols.append(col_name)
+                        if uid_phys is not None and uid_phys not in select_cols:
+                            select_cols.append(uid_phys)
+                        for _field_name, field_phys in field_phys_list:
+                            if field_phys not in select_cols:
+                                select_cols.append(field_phys)
+
+                        col_index = {name: idx for idx, name in enumerate(select_cols)}
+                        order_by_sql = ", ".join(
+                            f"{_quote_ident(c)} ASC" for c in pk_phys_cols
+                        )
+                        query = (
+                            f"SELECT {', '.join(_quote_ident(c) for c in select_cols)} "
+                            f"FROM {_quote_ident(canonical_table)} "
+                            f"ORDER BY {order_by_sql}"
+                        )
+                        inv_col_map = {phys: logical for logical, phys in col_map.items()}
+                        rows_cursor = cursor.execute(query)
+                        field_counts = {field: 0 for field in spec.export_fields}
+                        table_exported = 0
+
+                        while True:
+                            batch = rows_cursor.fetchmany(1000)
+                            if not batch:
+                                break
+                            for row in batch:
+                                uid_val: int | None = None
+                                if uid_phys is not None:
+                                    raw_uid = row[col_index[uid_phys]]
+                                    if not isinstance(raw_uid, bool) and isinstance(raw_uid, int):
+                                        uid_val = raw_uid
+                                resolved_unit_name = unit_names.get(uid_val, "") if uid_val is not None else ""
+                                if len(pk_phys_cols) == 1:
+                                    pk_val = row[col_index[pk_phys_cols[0]]]
+                                    record_key = f"{spec.key_column}={pk_val}"
+                                    pk_token = str(pk_val)
+                                else:
+                                    pk_vals = [row[col_index[c]] for c in pk_phys_cols]
+                                    pk_labels = [
+                                        inv_col_map.get(c)
+                                        or (
+                                            spec.pk_columns[i]
+                                            if i < len(spec.pk_columns)
+                                            else f"pk{i + 1}"
+                                        )
+                                        for i, c in enumerate(pk_phys_cols)
+                                    ]
+                                    record_key = ",".join(
+                                        f"{lbl}={val}" for lbl, val in zip(pk_labels, pk_vals)
+                                    )
+                                    pk_token = "|".join(str(val) for val in pk_vals)
+
+                                for field_name, field_phys in field_phys_list:
+                                    text_val = row[col_index[field_phys]]
+                                    if not isinstance(text_val, str) or text_val == "":
+                                        continue
+                                    entry = {
+                                        "entry_id": f"{logical_table}:{pk_token}:{field_name}",
+                                        "category": category,
+                                        "source_table": logical_table,
+                                        "obfuscated_table": canonical_table,
+                                        "record_key": record_key,
+                                        "unit_id": uid_val,
+                                        "unit_name": resolved_unit_name,
+                                        "field": field_name,
+                                        "source_text": text_val,
+                                        "translation": "",
+                                    }
+                                    if csv_writers:
+                                        safe_row = {
+                                            col: (
+                                                ""
+                                                if entry.get(col) is None
+                                                else spreadsheet_safe_cell(entry.get(col, ""))
+                                            )
+                                            for col in CDB_EXPORT_TABLE_FIELDS
+                                        }
+                                        for writer in csv_writers:
+                                            writer.writerow(safe_row)
+                                    for jstream, first_flag in json_streams:
+                                        if not first_flag[0]:
+                                            jstream.write(",\n")
+                                        json.dump(entry, jstream, ensure_ascii=False)
+                                        first_flag[0] = False
+
+                                    field_counts[field_name] += 1
+                                    table_exported += 1
+                                    cat_exported_entries += 1
+                                    total_exported_entries += 1
+
+                        by_table_counts[logical_table] = {
+                            "category": category,
+                            "status": table_statuses.get(logical_table, "resolved"),
+                            "table_rows": row_count,
+                            "exported_entries": table_exported,
+                            "fields": field_counts,
+                        }
+
+                    for jstream, _first_flag in json_streams:
+                        jstream.write("\n]\n")
+
+                    for stream in open_streams:
+                        stream.flush()
+                        os.fsync(stream.fileno())
+                    stack.close()
+                    for temp_path, final_path, filename, fmt in temp_items:
+                        staged_size, staged_sha256 = _hash_staged_file(temp_path, limits)
+                        staged_stat = temp_path.lstat()
+                        staged_promotions.append(
+                            (
+                                temp_path,
+                                final_path,
+                                staged_stat,
+                                filename,
+                                fmt,
+                                category,
+                                staged_size,
+                                staged_sha256,
+                                cat_exported_entries,
+                            )
+                        )
+                except Exception:
+                    stack.close()
+                    for temp_path, _final_path, _filename, _fmt in temp_items:
+                        temp_path.unlink(missing_ok=True)
+                    raise
+
+            if any(st == "failed" for st in cat_statuses):
+                cat_status = "failed"
+            elif any(st == "optional_missing" for st in cat_statuses):
+                cat_status = "partial"
+            else:
+                cat_status = "resolved"
+            by_category_counts[category] = {
+                "status": cat_status,
+                "table_rows": cat_table_rows,
+                "exported_entries": cat_exported_entries,
+            }
+
+        # Promote all staged category outputs only after all SQLite reads and staging succeeded.
+        output_files: dict[str, dict[str, Any]] = {}
+        try:
+            for (
+                temp_path,
+                final_path,
+                staged_stat,
+                filename,
+                fmt,
+                category,
+                staged_size,
+                staged_sha256,
+                entry_count,
+            ) in staged_promotions:
+                _atomic_promote(
+                    temp_path,
+                    final_path,
+                    overwrite=overwrite,
+                    expected_staged_stat=staged_stat,
+                )
+                output_files[filename] = {
+                    "path": str(final_path),
+                    "format": fmt,
+                    "category": category,
+                    "size_bytes": staged_size,
+                    "sha256": staged_sha256,
+                    "entry_count": entry_count,
+                }
+        finally:
+            for item in staged_promotions:
+                item[0].unlink(missing_ok=True)
+
+        counts_summary = {
+            "by_category": by_category_counts,
+            "by_table": by_table_counts,
+            "total_table_rows": total_table_rows,
+            "total_exported_entries": total_exported_entries,
+        }
+        return counts_summary, output_files
+    except Exception:
+        for item in staged_promotions:
+            item[0].unlink(missing_ok=True)
+        raise
+    finally:
+        connection.set_progress_handler(None, 0)
+        connection.close()
+
+
+def export_cdb_nonstory_texts(
+    input_path: str | Path,
+    export_dir: str | Path,
+    *,
+    categories: Sequence[str] | None = None,
+    export_format: str = "csv",
+    certificate_path: str | Path | None = None,
+    tally_path: str | Path | None = None,
+    skip_signature: bool = False,
+    output_sqlite_path: str | Path | None = None,
+    overwrite: bool = False,
+    expected_size: int | None = None,
+    expected_md5: str | None = None,
+    expected_sha256: str | None = None,
+    expected_output_sha256: str | None = None,
+    anchor_specs: Sequence[TableAnchorSpec] | None = None,
+    limits: ReadLimits = ReadLimits(),
+) -> dict[str, Any]:
+    """Decode (if V3 ``.cdb``) or validate (if ``.sqlite``) and export non-Story texts read-only."""
+    active_specs = tuple(DEFAULT_ANCHOR_SPECS if anchor_specs is None else anchor_specs)
+    source = Path(input_path).expanduser()
+    dest_dir = Path(export_dir).expanduser()
+    provenance_path = dest_dir / PROVENANCE_FILENAME
+
+    report: dict[str, Any] = {
+        "format": "Kyouka CDB Non-Story Text Export",
+        "application_version": __version__,
+        "exported_at_utc": datetime.now(timezone.utc).isoformat(),
+        "outcome": "failed",
+        "exit_code": 1,
+        "first_failed_stage": None,
+        "message": "",
+        "export_dir": str(dest_dir),
+        "input": {"path": str(source)},
+        "cdb_decryption": {
+            "rsa_signature": {"status": "not_reached"},
+            "aes_gcm": {"status": "not_reached"},
+            "output_sqlite_retained": False,
+            "output_sqlite_reused_identical": False,
+            "output_sqlite_path": None,
+        },
+        "sqlite": {},
+        "requested_categories": [],
+        "export_format": str(export_format or "csv"),
+        "category_statuses": {},
+        "table_statuses": {},
+        "anchor_resolution": {
+            "status": "not_reached",
+            "resolved_tables": {},
+            "unresolved_tables": {},
+            "table_statuses": {},
+        },
+        "exported_row_counts": {
+            "by_category": {},
+            "by_table": {},
+            "total_table_rows": 0,
+            "total_exported_entries": 0,
+        },
+        "output_files": {},
+        "warnings": [],
+    }
+
+    can_write_provenance = False
+    temp_dir_ctx: tempfile.TemporaryDirectory[str] | None = None
+
+    try:
+        selected_categories = _normalize_categories(categories)
+        selected_format = _normalize_export_format(export_format)
+        formats = _formats_for_mode(selected_format)
+        report["requested_categories"] = list(selected_categories)
+        report["export_format"] = selected_format
+
+        _reject_link_components(source)
+        _validate_export_dir(dest_dir)
+        _validate_output_target(provenance_path, overwrite=overwrite, stage="export_write")
+        target_paths: dict[str, Path | None] = {
+            "input": source,
+            "provenance": provenance_path,
+            "output_sqlite": Path(output_sqlite_path).expanduser() if output_sqlite_path is not None else None,
+            "certificate": Path(certificate_path).expanduser() if certificate_path is not None else None,
+            "tally": Path(tally_path).expanduser() if tally_path is not None else None,
+        }
+        for cat in selected_categories:
+            for fmt in formats:
+                out_file = dest_dir / f"{cat}.{fmt}"
+                _validate_output_target(out_file, overwrite=overwrite, stage="export_write")
+                target_paths[f"export:{cat}.{fmt}"] = out_file
+        _ensure_distinct_paths(target_paths)
+        can_write_provenance = True
+
+        src_stat = source.lstat()
+        if _is_reparse_or_symlink(source) or not stat.S_ISREG(src_stat.st_mode):
+            raise CdbError("input_read", "Input must be a regular non-symlink file.")
+
+        with source.open("rb") as stream:
+            prefix = stream.read(len(SQLITE_MAGIC))
+
+        is_sqlite_input = prefix == SQLITE_MAGIC
+        report["input"]["type"] = "sqlite" if is_sqlite_input else "cdb"
+
+        if is_sqlite_input:
+            if certificate_path is not None or tally_path is not None or skip_signature or output_sqlite_path is not None:
+                raise CdbError(
+                    "export_config",
+                    "Options --cdb-cert, --cdb-tally, --cdb-skip-signature, and --cdb-output apply only to V3 .cdb inputs.",
+                )
+            exp_md5 = _hash_expected(expected_md5, 32, "Expected manifest MD5")
+            exp_sha256 = _hash_expected(expected_sha256, 64, "Expected input SHA-256")
+            exp_out_sha256 = _hash_expected(expected_output_sha256, 64, "Expected output SHA-256")
+            if expected_size is not None and expected_size < 1:
+                raise CdbError("manifest_integrity", "Expected size must be positive.")
+
+            input_size, input_sha256 = _hash_staged_file(source, limits)
+            md5_digest = hashlib.md5(usedforsecurity=False)
+            with source.open("rb") as fh:
+                for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                    md5_digest.update(chunk)
+            input_md5 = md5_digest.hexdigest()
+
+            report["input"].update({"size_bytes": input_size, "md5": input_md5, "sha256": input_sha256})
+            mismatches: list[str] = []
+            if expected_size is not None and input_size != expected_size:
+                mismatches.append("size")
+            if exp_md5 is not None and input_md5 != exp_md5:
+                mismatches.append("MD5")
+            if exp_sha256 is not None and input_sha256 != exp_sha256:
+                mismatches.append("SHA-256")
+            if exp_out_sha256 is not None and input_sha256 != exp_out_sha256:
+                mismatches.append("output SHA-256")
+            if mismatches:
+                raise CdbError("manifest_integrity", "Input SQLite identity mismatch: " + ", ".join(mismatches) + ".")
+
+            sqlite_info = validate_obfuscated_sqlite(source, limits)
+            report["cdb_decryption"] = {
+                "rsa_signature": {"status": "not_applicable"},
+                "aes_gcm": {"status": "not_applicable"},
+                "output_sqlite_retained": False,
+                "output_sqlite_path": None,
+            }
+            report["sqlite"] = {
+                "sha256": input_sha256,
+                "size_bytes": input_size,
+                "quick_check": sqlite_info["quick_check"],
+                "table_count": sqlite_info["table_count"],
+                "v1_table_count": sqlite_info["v1_table_count"],
+            }
+            active_sqlite_path = source
+            base_outcome = "complete"
+            base_exit_code = 0
+            base_message = "SQLite validated and non-Story text export completed."
+        else:
+            if output_sqlite_path is None:
+                temp_dir_ctx = tempfile.TemporaryDirectory(prefix="kyouka-cdb-text-")
+                active_sqlite_path = Path(temp_dir_ctx.name) / f"{source.stem}.sqlite"
+                cdb_overwrite = False
+            else:
+                active_sqlite_path = Path(output_sqlite_path).expanduser()
+                cdb_overwrite = overwrite
+
+            cdb_report = inspect_cdb_v3(
+                source,
+                active_sqlite_path,
+                certificate_path=certificate_path,
+                tally_path=tally_path,
+                skip_signature=skip_signature,
+                overwrite=cdb_overwrite,
+                expected_size=expected_size,
+                expected_md5=expected_md5,
+                expected_sha256=expected_sha256,
+                expected_output_sha256=expected_output_sha256,
+                limits=limits,
+            )
+            if "input" in cdb_report:
+                report["input"].update(cdb_report["input"])
+            out_info = cdb_report.get("output") or {}
+            sqlite_retained = output_sqlite_path is not None and bool(
+                out_info.get("promoted") or out_info.get("reused_identical")
+            )
+            report["cdb_decryption"] = {
+                "rsa_signature": cdb_report.get("rsa_signature", {}),
+                "aes_gcm": cdb_report.get("aes_gcm", {}),
+                "manifest_integrity": (cdb_report.get("stages") or {}).get("manifest_integrity", {}),
+                "output_sqlite_sha256": out_info.get("sha256"),
+                "output_sqlite_size_bytes": out_info.get("size_bytes"),
+                "output_sqlite_retained": sqlite_retained,
+                "output_sqlite_reused_identical": bool(out_info.get("reused_identical", False)),
+                "output_sqlite_path": str(active_sqlite_path) if sqlite_retained else None,
+            }
+            if cdb_report.get("warnings"):
+                report["warnings"].extend(str(w) for w in cdb_report["warnings"])
+
+            base_outcome = str(cdb_report.get("outcome", "failed"))
+            base_exit_code = int(cdb_report.get("exit_code", 1))
+            base_message = str(cdb_report.get("message", ""))
+
+            if base_outcome not in {"complete", "partial"}:
+                report["outcome"] = base_outcome
+                report["exit_code"] = base_exit_code
+                report["first_failed_stage"] = cdb_report.get("first_failed_stage")
+                report["message"] = base_message
+                return report
+
+            sqlite_summary = cdb_report.get("sqlite") or {}
+            report["sqlite"] = {
+                "sha256": (cdb_report.get("output") or {}).get("sha256"),
+                "size_bytes": (cdb_report.get("output") or {}).get("size_bytes"),
+                "quick_check": sqlite_summary.get("quick_check"),
+                "table_count": sqlite_summary.get("table_count"),
+                "v1_table_count": sqlite_summary.get("v1_table_count"),
+            }
+
+        specs_by_name = {spec.logical_name: spec for spec in active_specs}
+        required_logical_tables = [
+            tbl
+            for category in selected_categories
+            for tbl in CATEGORY_LOGICAL_TABLES[category]
+            if not (specs_by_name.get(tbl) and specs_by_name[tbl].optional)
+        ]
+        required_logical_set = set(required_logical_tables)
+        anchor_result = resolve_cdb_anchor_map(
+            active_sqlite_path,
+            categories=selected_categories,
+            required_tables=required_logical_tables,
+            anchor_specs=active_specs,
+            limits=limits,
+        )
+        table_statuses = dict(anchor_result.get("table_statuses") or {})
+        category_statuses: dict[str, str] = {}
+        for category in selected_categories:
+            cat_tables = CATEGORY_LOGICAL_TABLES[category]
+            cat_tbl_statuses = [
+                table_statuses.get(
+                    tbl,
+                    "optional_missing" if tbl not in required_logical_set else "failed",
+                )
+                for tbl in cat_tables
+            ]
+            if any(st == "failed" for st in cat_tbl_statuses):
+                category_statuses[category] = "failed"
+            elif any(st == "resolved" for st in cat_tbl_statuses):
+                if any(st == "optional_missing" for st in cat_tbl_statuses):
+                    category_statuses[category] = "partial"
+                else:
+                    category_statuses[category] = "resolved"
+            else:
+                category_statuses[category] = "optional_missing"
+
+        report["table_statuses"] = table_statuses
+        report["category_statuses"] = category_statuses
+        report["anchor_resolution"] = {
+            "status": anchor_result["status"],
+            "v1_table_count": anchor_result["v1_table_count"],
+            "resolved_tables": anchor_result["resolved_tables"],
+            "unresolved_tables": anchor_result["unresolved_tables"],
+            "table_statuses": table_statuses,
+        }
+        if anchor_result.get("warnings"):
+            report["warnings"].extend(anchor_result["warnings"])
+
+        if anchor_result["status"] != "passed":
+            unresolved_names = ", ".join(sorted(anchor_result["unresolved_tables"].keys()))
+            report["outcome"] = "failed"
+            report["exit_code"] = 1
+            report["first_failed_stage"] = "anchor_resolution"
+            report["message"] = f"Failed to resolve required obfuscated table(s): {unresolved_names}."
+            return report
+
+        counts_summary, output_files = _export_categories_from_sqlite(
+            active_sqlite_path,
+            dest_dir,
+            categories=selected_categories,
+            formats=formats,
+            anchor_result=anchor_result,
+            anchor_specs=active_specs,
+            overwrite=overwrite,
+            limits=limits,
+        )
+        report["exported_row_counts"] = counts_summary
+        report["output_files"] = output_files
+        report["outcome"] = base_outcome
+        report["exit_code"] = base_exit_code
+        report["message"] = base_message
+        return report
+
+    except CdbError as exc:
+        report["outcome"] = "unsupported" if exc.code == "unsupported" else "failed"
+        report["exit_code"] = 3 if exc.code == "unsupported" else 1
+        report["first_failed_stage"] = report.get("first_failed_stage") or exc.stage
+        report["message"] = str(exc)
+        return report
+    except Exception as exc:
+        report["outcome"] = "failed"
+        report["exit_code"] = 1
+        report["first_failed_stage"] = report.get("first_failed_stage") or "internal"
+        report["message"] = f"{type(exc).__name__}: {exc}"
+        return report
+    finally:
+        if temp_dir_ctx is not None:
+            temp_dir_ctx.cleanup()
+        if can_write_provenance:
+            try:
+                report["provenance_path"] = str(provenance_path)
+                _write_json_atomic(provenance_path, report, overwrite=overwrite)
+            except Exception as exc:
+                report.pop("provenance_path", None)
+                err_msg = f"{type(exc).__name__}: {exc}"
+                report["provenance_write_error"] = err_msg
+                report["warnings"].append(f"Provenance JSON could not be saved: {err_msg}")
+
+

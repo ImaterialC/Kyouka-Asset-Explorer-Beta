@@ -1,0 +1,483 @@
+    def _start_metadata_asset_search(self) -> None:
+        if not self._require_master_db():
+            return
+        selected = self.metadata_tree.selection()
+        if not selected:
+            messagebox.showinfo(
+                "Select a Metadata Record",
+                "Select one Master DB result first, then search for related CDN files.",
+            )
+            return
+        try:
+            result = self._metadata_results[int(selected[0])]
+            plan = build_metadata_search_plan(result)
+        except (IndexError, ValueError) as exc:
+            messagebox.showwarning("Cannot Resolve CDN Search", str(exc))
+            return
+
+        self._set_metadata_detail(
+            f"{plan.entity_label}\n\n{plan.explanation}\n\n"
+            "Searching CDN manifests reads filenames only; it does not download game assets. "
+            "The local Unity inventory is searched separately when it exists. Its matches are "
+            "name/path candidates, not verified database relationships."
+        )
+
+        def _task(
+            cb: DatamineCallbacks, cancel: threading.Event
+        ) -> tuple[list[MetadataAssetMatch], list[dict[str, object]] | None]:
+            dm = self._get_dataminer(cb, cancel)
+            queries = plan.search_queries
+            typed_queries = plan.typed_queries
+            matches = dm.find_cdn_asset_queries(
+                typed_queries,
+                limit=500,
+                settings=self.settings,
+                callbacks=cb,
+                cancel_event=cancel,
+            )
+
+            indexed_objects: list[dict[str, object]] | None
+            try:
+                indexed_objects = dm.find_indexed_unity_objects(
+                    queries,
+                    limit=300,
+                    settings=self.settings,
+                )
+            except Exception as exc:
+                indexed_objects = None
+                if cb.on_log is not None:
+                    cb.on_log(
+                        "warn",
+                        "[ASSET INVENTORY] Local object search failed: "
+                        f"{type(exc).__name__}: {exc}",
+                    )
+            return matches, indexed_objects
+
+        def _done(
+            result_pair: tuple[
+                list[MetadataAssetMatch], list[dict[str, object]] | None
+            ]
+        ) -> None:
+            matches, indexed_objects = result_pair
+            self._show_metadata_asset_matches(matches, plan, indexed_objects)
+
+        self._run_in_background(_task, on_done=_done)
+
+    def _show_metadata_asset_matches(
+        self,
+        matches: list[MetadataAssetMatch],
+        plan: Any,
+        indexed_objects: list[dict[str, object]] | None = None,
+    ) -> None:
+        if not matches and not indexed_objects:
+            inventory_path = self.settings.resolve_output_dir() / ".kyouka_asset_inventory.sqlite3"
+            if indexed_objects is None and inventory_path.is_file():
+                inventory_note = (
+                    "The local Unity inventory exists, but it could not be searched. "
+                    "Check the Log tab for the inventory error."
+                )
+            elif indexed_objects is None:
+                inventory_note = (
+                    "No local Unity object inventory has been generated yet. "
+                    "Run a content-aware preview/download (any profile other than All) "
+                    "to inspect local bundles and build it."
+                )
+            else:
+                inventory_note = (
+                    "The local inventory was searched, but no object or container name "
+                    "contained the selected identifiers."
+                )
+            self._set_metadata_detail(
+                f"{plan.entity_label}\n\n{plan.explanation}\n\n"
+                "No CDN filename match was found in the readable manifests for the current "
+                "TruthVersion. The Japanese text is already in master.db and can be exported "
+                "with Export Translation Entries or Export All Japanese Text. CDN lookup is "
+                "only for supporting voices, images, and bundles; a missing filename match "
+                "does not make the database text unavailable.\n\n"
+                f"{inventory_note}"
+            )
+            messagebox.showinfo(
+                "No Related Resource Matches",
+                "No CDN filename matches or indexed Unity object candidates were found. "
+                "The database text can still be exported as translation entries.",
+            )
+            return
+
+        object_count = len(indexed_objects or [])
+        if indexed_objects is None:
+            object_tab_label = "Indexed Unity objects (not built)"
+        else:
+            object_tab_label = f"Indexed Unity objects ({object_count})"
+
+        win = tk.Toplevel(self.root)
+        win.after_idle(lambda window=win: self._install_control_tooltips(window))
+        win.title(f"Resource References — {plan.entity_label}")
+        win.geometry("1220x680")
+        win.minsize(900, 520)
+        win.configure(bg=COLORS["bg"])
+        win.columnconfigure(0, weight=1)
+        win.rowconfigure(0, weight=1)
+
+        tabs = ttk.Notebook(win)
+        tabs.grid(row=0, column=0, sticky="nsew", padx=10, pady=10)
+        cdn_tab = ttk.Frame(tabs, style="Card.TFrame")
+        object_tab = ttk.Frame(tabs, style="Card.TFrame")
+        tabs.add(cdn_tab, text=f"CDN filename matches ({len(matches)})")
+        tabs.add(object_tab, text=object_tab_label)
+
+        # CDN manifest filename matches remain exact, downloadable manifest targets.
+        cdn_tab.columnconfigure(0, weight=1)
+        cdn_tab.rowconfigure(1, weight=1)
+        ttk.Label(
+            cdn_tab,
+            text=(
+                f"{len(matches)} CDN filename match(es) for the selected identifiers. "
+                "These entries are verified against the active TruthVersion manifests."
+                if matches
+                else "No matching filename was found in the active CDN manifests."
+            ),
+            style="Section.TLabel",
+            wraplength=1050,
+        ).grid(row=0, column=0, columnspan=2, sticky="ew", padx=12, pady=12)
+
+        tree = ttk.Treeview(
+            cdn_tab,
+            columns=("manifest", "asset", "matched_by", "path", "kind", "size"),
+            show="headings",
+            selectmode="extended",
+        )
+        for key, label, width in (
+            ("manifest", "CDN Manifest", 160),
+            ("asset", "Target File", 260),
+            ("matched_by", "Matched By", 190),
+            ("path", "Manifest-relative Path", 330),
+            ("kind", "Type", 85),
+            ("size", "Size", 90),
+        ):
+            tree.heading(key, text=label)
+            tree.column(key, width=width, minwidth=70, anchor="w")
+        scroll = ttk.Scrollbar(cdn_tab, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=scroll.set)
+        tree.grid(row=1, column=0, sticky="nsew", padx=(12, 0), pady=(0, 8))
+        scroll.grid(row=1, column=1, sticky="ns", padx=(0, 12), pady=(0, 8))
+        for index, match in enumerate(matches):
+            tree.insert(
+                "",
+                "end",
+                iid=str(index),
+                values=(
+                    match.manifest_name,
+                    match.asset_name,
+                    ", ".join(
+                        f"{role}={query}"
+                        for query, role in zip(match.matched_queries, match.match_roles)
+                    ),
+                    match.path,
+                    match.kind,
+                    _format_bytes(match.size),
+                ),
+            )
+
+        footer = ttk.Frame(cdn_tab, style="Card.TFrame", padding=8)
+        footer.grid(row=2, column=0, columnspan=2, sticky="ew", padx=12, pady=(0, 12))
+        status_var = tk.StringVar(
+            value=(
+                "Double-click a match to queue that exact manifest path/hash for Download. "
+                "Use the filename handoff only when a regex filter is needed."
+                if matches
+                else "There are no CDN targets to queue or download."
+            )
+        )
+        ttk.Label(footer, textvariable=status_var, style="Muted.TLabel", wraplength=1120).pack(side="left")
+
+        def _on_candidate_select(_event: Any = None) -> None:
+            selected_ids = tree.selection()
+            if not selected_ids:
+                return
+            match = matches[int(selected_ids[0])]
+            matched_by = ", ".join(
+                f"{role}={query}"
+                for query, role in zip(match.matched_queries, match.match_roles)
+            ) or "unclassified identifier"
+            evidence = " ".join(dict.fromkeys(match.match_evidence))
+            status_var.set(
+                f"Matched by {matched_by}. {evidence} "
+                "A filename match is a candidate, not proof of semantic ownership."
+            )
+
+        tree.bind("<<TreeviewSelect>>", _on_candidate_select)
+
+        def _use_target_index(index: int) -> None:
+            if not 0 <= index < len(matches):
+                return
+            match = matches[index]
+            same_name_matches = [
+                item for item in matches
+                if item.kind == match.kind
+                and item.manifest_name == match.manifest_name
+                and item.asset_name == match.asset_name
+            ]
+            if len(same_name_matches) > 1:
+                messagebox.showwarning(
+                    "Filename Is Not Unique",
+                    "This manifest contains multiple entries with the same displayed filename "
+                    "but different paths or hashes. A filename-only Download filter would "
+                    "select more than one item. Use Download Selected CDN Files instead; "
+                    "that action verifies the selected manifest path and hash.",
+                    parent=win,
+                )
+                return
+            if self._apply_exact_download_target(
+                match.manifest_name, match.asset_name, source="Master DB Metadata"
+            ):
+                win.destroy()
+
+        def _use_selected_target() -> None:
+            selected_ids = tree.selection()
+            if not selected_ids:
+                messagebox.showinfo(
+                    "Select a CDN Match",
+                    "Select one metadata-related CDN match first.",
+                    parent=win,
+                )
+                return
+            _use_target_index(int(selected_ids[0]))
+
+        def _on_candidate_double_click(event: Any) -> str | None:
+            row = tree.identify_row(event.y)
+            if not row:
+                return None
+            self._queue_metadata_targets([matches[int(row)]])
+            win.destroy()
+            return "break"
+
+        tree.bind("<Double-1>", _on_candidate_double_click)
+
+        def _queue_selected() -> None:
+            selected_ids = tree.selection()
+            if not selected_ids:
+                messagebox.showinfo(
+                    "Select CDN Files",
+                    "Select one or more related CDN files first.",
+                    parent=win,
+                )
+                return
+            chosen = [matches[int(item)] for item in selected_ids]
+            added = self._queue_metadata_targets(chosen)
+            status_var.set(
+                f"Queued {added} new exact target(s). The queue is available in the Download tab."
+            )
+            win.destroy()
+
+        def _download_selected() -> None:
+            selected_ids = tree.selection()
+            if not selected_ids:
+                messagebox.showinfo(
+                    "Select CDN Files",
+                    "Select at least one CDN file from the list.",
+                    parent=win,
+                )
+                return
+            chosen = [matches[int(item)] for item in selected_ids]
+            estimate = sum(match.size for match in chosen)
+            if not messagebox.askyesno(
+                "Confirm Targeted CDN Download",
+                f"Download {len(chosen)} selected file(s)?\nEstimated total: {_format_bytes(estimate)}",
+                parent=win,
+            ):
+                return
+            run_settings = replace(self.settings)
+
+            def _task(cb: DatamineCallbacks, cancel: threading.Event) -> DatamineSummary:
+                dm = self._get_dataminer(cb, cancel)
+                return dm.download_cdn_assets(
+                    chosen, settings=run_settings, callbacks=cb, cancel_event=cancel,
+                )
+
+            def _done(summary: DatamineSummary) -> None:
+                status_var.set(
+                    f"Finished · downloaded {summary.downloaded}, skipped {summary.skipped}, "
+                    f"failed {summary.failed_downloads}, converted {summary.converted}"
+                )
+                self._on_pipeline_finished(summary)
+
+            self._run_in_background(_task, on_done=_done, show_log=True, pipeline_mode=True)
+
+        if matches:
+            ttk.Button(
+                footer,
+                text="Download Selected CDN Files",
+                style="Primary.TButton",
+                command=_download_selected,
+            ).pack(side="right")
+            ttk.Button(
+                footer,
+                text="Add Selected to Download Queue",
+                style="Primary.TButton",
+                command=_queue_selected,
+            ).pack(side="right", padx=(0, 8))
+            ttk.Button(
+                footer,
+                text="Use as Download Target",
+                command=_use_selected_target,
+            ).pack(side="right", padx=(0, 8))
+
+        # Local Unity hits are a separate, explicitly heuristic/candidate view.
+        object_tab.columnconfigure(0, weight=1)
+        object_tab.rowconfigure(1, weight=1)
+        if indexed_objects is None:
+            note = (
+                "The local object inventory has not been generated. Run a content-aware "
+                "preview/download using a profile other than All to inspect local bundles. "
+                "This inventory is optional and is stored in the selected output folder."
+            )
+            ttk.Label(
+                object_tab,
+                text=note,
+                style="Muted.TLabel",
+                wraplength=1050,
+                justify="left",
+            ).grid(row=0, column=0, sticky="ew", padx=14, pady=16)
+        elif not indexed_objects:
+            ttk.Label(
+                object_tab,
+                text=(
+                    "The local inventory exists, but no indexed object name, container path, "
+                    "or bundle filename contained the selected identifiers."
+                ),
+                style="Muted.TLabel",
+                wraplength=1050,
+                justify="left",
+            ).grid(row=0, column=0, sticky="ew", padx=14, pady=16)
+        else:
+            ttk.Label(
+                object_tab,
+                text=(
+                    f"{len(indexed_objects)} local object candidate(s). These are literal "
+                    "identifier/name/path matches only; they are not proof of a semantic "
+                    "Master DB relationship. Inspect the bundle before treating a match as verified."
+                ),
+                style="Section.TLabel",
+                wraplength=1050,
+            ).grid(row=0, column=0, sticky="ew", padx=12, pady=12)
+
+            object_tree = ttk.Treeview(
+                object_tab,
+                columns=(
+                    "matched", "object", "type", "script", "japanese_fields",
+                    "path_id", "truth_version", "bundle", "manifest", "cdn_path",
+                    "container", "local_path",
+                ),
+                show="headings",
+                selectmode="browse",
+            )
+            object_columns = (
+                ("matched", "Matched IDs", 125),
+                ("object", "Unity Object Name", 190),
+                ("type", "Unity Type", 115),
+                ("script", "Script Class", 180),
+                ("japanese_fields", "Japanese Fields", 95),
+                ("path_id", "Path ID", 85),
+                ("truth_version", "TruthVersion", 100),
+                ("bundle", "Original Bundle Filename", 230),
+                ("manifest", "Manifest", 190),
+                ("cdn_path", "CDN-relative Path", 270),
+                ("container", "Unity Container", 330),
+                ("local_path", "Local Bundle Path", 330),
+            )
+            for key, label, width in object_columns:
+                object_tree.heading(key, text=label)
+                object_tree.column(key, width=width, minwidth=70, anchor="w")
+            y_scroll = ttk.Scrollbar(object_tab, orient="vertical", command=object_tree.yview)
+            x_scroll = ttk.Scrollbar(object_tab, orient="horizontal", command=object_tree.xview)
+            object_tree.configure(
+                yscrollcommand=y_scroll.set,
+                xscrollcommand=x_scroll.set,
+            )
+            object_tree.grid(row=1, column=0, sticky="nsew", padx=(12, 0), pady=(0, 0))
+            y_scroll.grid(row=1, column=1, sticky="ns", padx=(0, 12), pady=(0, 0))
+            x_scroll.grid(row=2, column=0, sticky="ew", padx=(12, 0), pady=(0, 8))
+            object_status = tk.StringVar(
+                value="Select a candidate and copy its local bundle path for inspection."
+            )
+            object_footer = ttk.Frame(object_tab, style="Card.TFrame", padding=8)
+            object_footer.grid(row=3, column=0, columnspan=2, sticky="ew", padx=12, pady=(0, 12))
+            ttk.Label(
+                object_footer, textvariable=object_status, style="Muted.TLabel"
+            ).pack(side="left")
+
+            def _copy_selected_local_path() -> None:
+                selected_ids = object_tree.selection()
+                if not selected_ids:
+                    messagebox.showinfo(
+                        "Select a Unity Object",
+                        "Select an indexed object first.",
+                        parent=win,
+                    )
+                    return
+                row = indexed_objects[int(selected_ids[0])]
+                local_path = str(row.get("local_path", "") or "")
+                if not local_path:
+                    object_status.set("No local path was recorded for this inventory row.")
+                    return
+                self.root.clipboard_clear()
+                self.root.clipboard_append(local_path)
+                object_status.set("Copied local bundle path.")
+
+            ttk.Button(
+                object_footer,
+                text="Copy Local Bundle Path",
+                command=_copy_selected_local_path,
+            ).pack(side="right")
+            for index, row in enumerate(indexed_objects):
+                matched_queries = row.get("matched_queries", ())
+                object_tree.insert(
+                    "",
+                    "end",
+                    iid=str(index),
+                    values=(
+                        ", ".join(str(item) for item in matched_queries)
+                        if isinstance(matched_queries, (list, tuple))
+                        else str(matched_queries),
+                        row.get("object_name") or "(name unavailable)",
+                        row.get("object_type", ""),
+                        ".".join(
+                            item for item in (
+                                str(row.get("script_namespace", "") or ""),
+                                str(row.get("script_name", "") or ""),
+                            ) if item
+                        ),
+                        row.get("japanese_text_count", 0),
+                        row.get("path_id", ""),
+                        row.get("truth_version", ""),
+                        row.get("original_name", ""),
+                        row.get("manifest_name", ""),
+                        row.get("raw_path", ""),
+                        row.get("container", ""),
+                        row.get("local_path", ""),
+                    ),
+                )
+
+    @staticmethod
+    def _metadata_match_identity(match: MetadataAssetMatch) -> tuple[str, str, str, str, str]:
+        return (
+            match.manifest_name.casefold(),
+            match.path.replace("\\", "/").casefold(),
+            match.hash.casefold(),
+            match.asset_name.casefold(),
+            match.kind.casefold(),
+        )
+
+    def _refresh_metadata_queue_controls(self) -> None:
+        queue_items = getattr(self, "_metadata_download_queue", [])
+        count = len(queue_items)
+        if hasattr(self, "btn_metadata_queue"):
+            self.btn_metadata_queue.configure(
+                text=f"Download Metadata ({count})",
+                state="normal" if count else "disabled",
+            )
+        if hasattr(self, "btn_clear_metadata_queue"):
+            self.btn_clear_metadata_queue.configure(
+                state="normal" if count else "disabled"
+            )
+

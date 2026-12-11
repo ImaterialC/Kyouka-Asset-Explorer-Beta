@@ -1,0 +1,404 @@
+def _hash_mapped_table_content(
+    connection: sqlite3.Connection,
+    table_name: str,
+    col_map: Mapping[str, str],
+    pk_cols: Sequence[str],
+) -> str:
+    """Compute a deterministic SHA-256 digest over a twin's mapped logical columns."""
+    ordered_logical = tuple(sorted(col_map.keys()))
+    ordered_phys = tuple(col_map[logical] for logical in ordered_logical)
+    phys_to_logical = {phys: logical for logical, phys in col_map.items()}
+    logical_pk_pairs = sorted(
+        (phys_to_logical[pk], pk) for pk in pk_cols if pk in phys_to_logical
+    )
+    if logical_pk_pairs:
+        order_phys = tuple(phys for _logical, phys in logical_pk_pairs)
+    elif pk_cols:
+        order_phys = tuple(pk_cols)
+    else:
+        order_phys = ordered_phys
+
+    select_sql = ", ".join(_quote_ident(col) for col in ordered_phys)
+    order_sql = ", ".join(f"{_quote_ident(col)} ASC" for col in order_phys)
+    query = (
+        f"SELECT {select_sql} FROM {_quote_ident(table_name)} "
+        f"ORDER BY {order_sql}"
+    )
+    digest = hashlib.sha256()
+    digest.update(json.dumps(ordered_logical, separators=(",", ":")).encode("utf-8"))
+    digest.update(b"\n")
+    row_cursor = connection.execute(query)
+    try:
+        while True:
+            batch = row_cursor.fetchmany(2000)
+            if not batch:
+                break
+            for row in batch:
+                encoded_cells: list[Any] = []
+                for value in row:
+                    if isinstance(value, bytes):
+                        encoded_cells.append({"__bytes__": value.hex()})
+                    else:
+                        encoded_cells.append(value)
+                digest.update(
+                    json.dumps(
+                        encoded_cells,
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                    ).encode("utf-8")
+                )
+                digest.update(b"\n")
+    finally:
+        row_cursor.close()
+    return digest.hexdigest()
+
+
+def resolve_cdb_anchor_map(
+    sqlite_path: str | Path,
+    *,
+    categories: Sequence[str] | None = None,
+    required_tables: Sequence[str] | None = None,
+    anchor_specs: Sequence[TableAnchorSpec] | None = None,
+    limits: ReadLimits = ReadLimits(),
+) -> dict[str, Any]:
+    """Resolve obfuscated ``v1_<hash>`` tables and columns via structural + SHA-256 anchors.
+
+    When ``categories`` is supplied, resolution is scoped strictly to specs
+    belonging to the requested categories (plus ``unit_data`` enrichment only if
+    any requested table uses ``unit_id_column``).
+
+    Returns a dictionary containing ``status`` (``"passed"`` or ``"failed"``),
+    ``resolved_tables``, ``unresolved_tables``, ``table_statuses``, and ``warnings``.
+    """
+    active_specs = tuple(DEFAULT_ANCHOR_SPECS if anchor_specs is None else anchor_specs)
+    if categories is not None:
+        selected_categories = _normalize_categories(categories)
+        cat_specs = [spec for spec in active_specs if spec.category in selected_categories]
+        needs_unit_enrichment = any(spec.unit_id_column is not None for spec in cat_specs)
+        scoped_specs = tuple(
+            spec
+            for spec in active_specs
+            if (spec.category in selected_categories)
+            or (needs_unit_enrichment and spec.category == "enrichment")
+        )
+    else:
+        scoped_specs = active_specs
+
+    path = Path(sqlite_path).expanduser()
+    required_set = (
+        set(required_tables)
+        if required_tables is not None
+        else {spec.logical_name for spec in scoped_specs if not spec.optional}
+    )
+
+    connection, _ticks = _open_readonly_sqlite(path, limits)
+    try:
+        cursor = connection.cursor()
+        schemas = _load_v1_schemas(cursor)
+
+        resolved_tables: dict[str, dict[str, Any]] = {}
+        unresolved_tables: dict[str, dict[str, Any]] = {}
+        table_statuses: dict[str, str] = {}
+        warnings: list[str] = []
+
+        for spec in scoped_specs:
+            is_required = spec.logical_name in required_set
+            candidates = [
+                s
+                for s in schemas
+                if (
+                    s.col_count >= spec.min_cols
+                    and len(s.int_cols) >= spec.min_int_cols
+                    and len(s.text_cols) >= spec.min_text_cols
+                    and len(s.pk_cols) == spec.pk_arity
+                )
+            ]
+            matched_entries: list[tuple[str, int, dict[str, str], tuple[str, ...], dict[str, str]]] = []
+            ambiguity_errors: list[str] = []
+            secondary_miss_errors: list[str] = []
+
+            for schema in candidates:
+                col_map, err_kind, err_msg = _match_table_candidate(cursor, schema, spec)
+                if err_kind == "ambiguous":
+                    ambiguity_errors.append(
+                        err_msg or f"Ambiguous mapping in {schema.table_name} for {spec.logical_name}"
+                    )
+                    continue
+                if err_kind == "secondary_miss":
+                    secondary_miss_errors.append(
+                        err_msg or f"Secondary anchor miss in {schema.table_name} for {spec.logical_name}"
+                    )
+                    continue
+                if col_map is None:
+                    continue
+                row_count = int(
+                    cursor.execute(f"SELECT COUNT(*) FROM {_quote_ident(schema.table_name)}").fetchone()[0]
+                )
+                logical_types = {
+                    logical_col: schema.col_types.get(phys_col, "TEXT")
+                    for logical_col, phys_col in col_map.items()
+                }
+                matched_entries.append(
+                    (schema.table_name, row_count, col_map, schema.pk_cols, logical_types)
+                )
+
+            # Ambiguous twin/column matches ALWAYS fail closed, even on optional tables.
+            if ambiguity_errors or len(matched_entries) > 2:
+                reason_parts = list(ambiguity_errors)
+                if len(matched_entries) > 2:
+                    matched_names = ", ".join(sorted(item[0] for item in matched_entries))
+                    reason_parts.append(
+                        f"Matched {len(matched_entries)} twin tables for {spec.logical_name} ({matched_names})"
+                    )
+                reason = "; ".join(reason_parts)
+                unresolved_tables[spec.logical_name] = {
+                    "reason": "ambiguous_mapping",
+                    "message": reason,
+                    "candidate_count": len(candidates),
+                }
+                table_statuses[spec.logical_name] = "failed"
+                continue
+
+            if secondary_miss_errors and is_required:
+                unresolved_tables[spec.logical_name] = {
+                    "reason": "secondary_anchor_miss",
+                    "message": "; ".join(secondary_miss_errors),
+                    "candidate_count": len(candidates),
+                }
+                table_statuses[spec.logical_name] = "failed"
+                continue
+
+            if not matched_entries:
+                if is_required:
+                    unresolved_tables[spec.logical_name] = {
+                        "reason": "no_matching_table",
+                        "message": (
+                            f"Could not uniquely locate {spec.logical_name} via structural + "
+                            f"SHA-256 anchor matching across {len(candidates)} candidate v1_* table(s)."
+                        ),
+                        "candidate_count": len(candidates),
+                    }
+                    table_statuses[spec.logical_name] = "failed"
+                else:
+                    table_statuses[spec.logical_name] = "optional_missing"
+                    if secondary_miss_errors:
+                        warnings.append(
+                            f"Optional table {spec.logical_name} ({spec.category}) had candidate table(s) "
+                            f"that failed secondary anchor verification and was skipped: "
+                            + "; ".join(secondary_miss_errors)
+                        )
+                    else:
+                        warnings.append(
+                            f"Optional table {spec.logical_name} ({spec.category}) is absent or empty; skipped."
+                        )
+                continue
+
+            if secondary_miss_errors:
+                warnings.append(
+                    f"Optional table {spec.logical_name} ({spec.category}) skipped candidate(s) "
+                    f"that failed secondary anchor verification: "
+                    + "; ".join(secondary_miss_errors)
+                )
+
+            matched_entries.sort(key=lambda item: item[0])
+            canonical_name, canonical_rows, canonical_cols, canonical_pk_cols, canonical_col_types = matched_entries[0]
+            twin_tables = [item[0] for item in matched_entries]
+            row_counts_by_table = {item[0]: item[1] for item in matched_entries}
+            columns_by_table = {item[0]: item[2] for item in matched_entries}
+            pk_cols_by_table = {item[0]: list(item[3]) for item in matched_entries}
+            row_counts_consistent = len(set(row_counts_by_table.values())) == 1
+
+            if len(matched_entries) != 2:
+                warnings.append(
+                    f"{spec.logical_name}: expected 2 twin copies, matched {len(matched_entries)} "
+                    f"({', '.join(twin_tables)})."
+                )
+
+            if len(matched_entries) > 1:
+                if not row_counts_consistent:
+                    unresolved_tables[spec.logical_name] = {
+                        "reason": "divergent_twins",
+                        "message": (
+                            f"{spec.logical_name}: twin row counts diverge ({row_counts_by_table}); "
+                            "refusing to pick an arbitrary twin."
+                        ),
+                        "candidate_count": len(candidates),
+                        "twin_tables": twin_tables,
+                        "row_counts_by_table": row_counts_by_table,
+                        "row_counts_consistent": False,
+                    }
+                    table_statuses[spec.logical_name] = "failed"
+                    continue
+
+                twin_digests = {
+                    entry[0]: _hash_mapped_table_content(
+                        connection, entry[0], entry[2], entry[3]
+                    )
+                    for entry in matched_entries
+                }
+                if len(set(twin_digests.values())) > 1:
+                    unresolved_tables[spec.logical_name] = {
+                        "reason": "divergent_twins",
+                        "message": (
+                            f"{spec.logical_name}: twin content digests diverge across mapped columns "
+                            f"({', '.join(twin_tables)}); refusing to pick an arbitrary twin."
+                        ),
+                        "candidate_count": len(candidates),
+                        "twin_tables": twin_tables,
+                        "row_counts_by_table": row_counts_by_table,
+                        "row_counts_consistent": True,
+                        "content_consistent": False,
+                    }
+                    table_statuses[spec.logical_name] = "failed"
+                    continue
+
+            table_statuses[spec.logical_name] = "resolved"
+            resolved_tables[spec.logical_name] = {
+                "category": spec.category,
+                "canonical_table": canonical_name,
+                "twin_tables": twin_tables,
+                "twin_count": len(twin_tables),
+                "row_count": canonical_rows,
+                "row_counts_by_table": row_counts_by_table,
+                "row_counts_consistent": row_counts_consistent,
+                "content_consistent": True,
+                "columns": dict(canonical_cols),
+                "column_types": dict(canonical_col_types),
+                "columns_by_table": columns_by_table,
+                "pk_cols": list(canonical_pk_cols),
+                "pk_cols_by_table": pk_cols_by_table,
+            }
+
+        status = "passed" if not unresolved_tables else "failed"
+        return {
+            "status": status,
+            "v1_table_count": len(schemas),
+            "resolved_tables": resolved_tables,
+            "unresolved_tables": unresolved_tables,
+            "table_statuses": table_statuses,
+            "warnings": warnings,
+        }
+    finally:
+        connection.set_progress_handler(None, 0)
+        connection.close()
+
+
+def _normalize_categories(categories: Sequence[str] | str | None) -> tuple[str, ...]:
+    if categories is None:
+        return EXPORT_CATEGORIES
+    if isinstance(categories, str):
+        raw_items: Sequence[str] = [part for part in categories.split(",")]
+    else:
+        raw_items = categories
+    cleaned: list[str] = []
+    for raw in raw_items:
+        cat = str(raw).strip().lower()
+        if not cat:
+            continue
+        if cat == "all":
+            return EXPORT_CATEGORIES
+        if cat not in EXPORT_CATEGORIES:
+            raise CdbError(
+                "export_config",
+                f"Unknown export category '{raw}'. Allowed: {', '.join(EXPORT_CATEGORIES)}.",
+            )
+        if cat not in cleaned:
+            cleaned.append(cat)
+    if not cleaned:
+        raise CdbError("export_config", "At least one export category must be selected.")
+    return tuple(cleaned)
+
+
+def _normalize_export_format(export_format: str) -> str:
+    fmt = str(export_format or "csv").strip().lower()
+    if fmt not in EXPORT_FORMATS:
+        raise CdbError(
+            "export_config",
+            f"Unsupported export format '{export_format}'. Allowed: {', '.join(EXPORT_FORMATS)}.",
+        )
+    return fmt
+
+
+def _formats_for_mode(export_format: str) -> tuple[str, ...]:
+    if export_format == "all":
+        return ("csv", "tsv", "json")
+    return (export_format,)
+
+
+def _validate_export_dir(export_dir: Path) -> None:
+    _reject_link_components(export_dir)
+    if export_dir.exists():
+        if _is_reparse_or_symlink(export_dir) or not export_dir.is_dir():
+            raise CdbError("export_write", f"Export destination is not a directory: {export_dir}.")
+    else:
+        export_dir.mkdir(parents=True, exist_ok=True)
+
+
+def resolve_default_cdb_export_dir(
+    default_base_dir: str | Path,
+    *,
+    categories: Sequence[str] | None = None,
+    export_format: str = "csv",
+    overwrite: bool = False,
+) -> Path:
+    """Resolve the implicit default CDB export directory.
+
+    When ``overwrite=False`` and the default directory already contains any
+    requested category output or a leftover provenance file, returns a clean
+    timestamped ``run_YYYYMMDD_HHMMSS`` subfolder (with a suffix counter if
+    needed within the same second).
+    """
+    base = Path(default_base_dir).expanduser()
+    _reject_link_components(base)
+    if overwrite or not base.exists():
+        return base
+    if _is_reparse_or_symlink(base) or not base.is_dir():
+        return base
+
+    selected_categories = _normalize_categories(categories)
+    formats = _formats_for_mode(_normalize_export_format(export_format))
+    occupied = (base / PROVENANCE_FILENAME).exists() or any(
+        (base / f"{cat}.{fmt}").exists()
+        for cat in selected_categories
+        for fmt in formats
+    )
+    if not occupied:
+        return base
+
+    stamp = datetime.now().strftime("run_%Y%m%d_%H%M%S")
+    candidate = base / stamp
+    counter = 1
+    while candidate.exists():
+        candidate = base / f"{stamp}_{counter:02d}"
+        counter += 1
+    return candidate
+
+
+def _load_unit_names(
+    cursor: sqlite3.Cursor,
+    unit_data_info: Mapping[str, Any] | None,
+) -> dict[int, str]:
+    if not unit_data_info:
+        return {}
+    table_name = str(unit_data_info["canonical_table"])
+    cols = unit_data_info["columns"]
+    uid_col = str(cols["unit_id"])
+    uname_col = str(cols["unit_name"])
+    unit_names: dict[int, str] = {}
+    rows_cursor = cursor.execute(
+        f"SELECT {_quote_ident(uid_col)}, {_quote_ident(uname_col)} "
+        f"FROM {_quote_ident(table_name)} "
+        f"WHERE {_quote_ident(uid_col)} IS NOT NULL"
+    )
+    while True:
+        batch = rows_cursor.fetchmany(500)
+        if not batch:
+            break
+        for unit_id_val, unit_name_val in batch:
+            if isinstance(unit_id_val, bool) or not isinstance(unit_id_val, int):
+                continue
+            if isinstance(unit_name_val, str) and unit_name_val:
+                unit_names[unit_id_val] = unit_name_val
+    return unit_names
+
+

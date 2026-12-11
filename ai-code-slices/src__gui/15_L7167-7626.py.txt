@@ -1,0 +1,460 @@
+    def _on_preset_selected(self, _event: Any = None) -> None:
+        """Show selected preset guidance and enable only the action relevant to its type."""
+        if getattr(self, "_busy", False):
+            return
+        selection = self.preset_tree.selection()
+        if not selection:
+            return
+        self._active_capability_override = None
+        index = int(selection[0])
+        entries = getattr(self, "_preset_entries", PRESETS)
+        preset = entries[index]
+        kind = preset.get("preset_type", "builtin")
+        profile = resolve_preset_capability(preset)
+        is_delta_recipe = profile.kind == PresetCapabilityKind.DELTA
+        is_cdb_recipe = profile.kind == PresetCapabilityKind.CDB
+
+        if hasattr(self, "btn_delete_preset"):
+            self.btn_delete_preset.configure(
+                state="normal" if kind == "custom" else "disabled"
+            )
+        if hasattr(self, "btn_run_delta"):
+            self.btn_run_delta.configure(state="normal" if is_delta_recipe else "disabled")
+
+        if kind == "delta":
+            self._set_legacy_delta_scope_badge("all")
+            self.preset_desc_var.set(
+                "DELTA UPDATE · Compare live CDN manifest and Master DB changes. "
+                "Configure Filter by Bundle Content, Include A/V, and Download Options, then click Run Delta Update. "
+                "The first run may establish a baseline."
+            )
+            self.delta_include_media_check.configure(state="normal")
+        elif kind == "custom" and is_delta_recipe:
+            scope_code = self._set_legacy_delta_scope_badge(preset.get("delta_scope", "all"))
+            self.delta_include_media_var.set(bool(preset.get("delta_include_media", False)))
+            scope_note = (
+                f"Legacy scope '{_delta_scope_display(scope_code)}' and media inclusion restored."
+                if scope_code != "all"
+                else "Media inclusion restored."
+            )
+            self.preset_desc_var.set(
+                f"SAVED DELTA RECIPE · {preset['name']} · {scope_note} "
+                "Click Run Delta Update to compare, review, and confirm."
+            )
+            self.delta_include_media_check.configure(state="normal")
+        elif is_cdb_recipe:
+            self._set_legacy_delta_scope_badge("all")
+            if kind == "custom":
+                self._apply_cdb_panel_fields(preset)
+                self.preset_desc_var.set(
+                    f"SAVED CDB RECIPE · {preset['name']} · Stage A raw targets remain locked. "
+                    "Use Preview Targets / Download / Update Raw CDB for Stage A, or Decode / Export 0003.cdb Now."
+                )
+            else:
+                self.preset_desc_var.set(
+                    "MASTER DATA (CDB) · Stage A raw targets are locked to masterdata_master_*.cdb(.sig). "
+                    "Use Preview Targets / Download / Update Raw CDB for Stage A, or Decode / Export 0003.cdb Now."
+                )
+            self.delta_include_media_check.configure(state="disabled")
+        elif kind == "custom":
+            self._set_legacy_delta_scope_badge("all")
+            self.preset_desc_var.set(
+                f"SAVED RECIPE · {preset['name']} · Double-click to restore filters and processing options. "
+                "Preview Targets and Start Download remain separate actions."
+            )
+            self.delta_include_media_check.configure(state="disabled")
+        elif preset.get("manifest_filter") == "__CUSTOM__":
+            self._set_legacy_delta_scope_badge("all")
+            self.preset_desc_var.set(
+                "ALL CDN PATHS (*) · Double-click clears every target/name filter and returns to all CDN roots. "
+                "Preview Targets and Start Download remain separate actions."
+            )
+            self.delta_include_media_check.configure(state="disabled")
+        else:
+            self._set_legacy_delta_scope_badge("all")
+            self.preset_desc_var.set(
+                f"QUICK SHORTCUT · {preset['label']} · Double-click verifies live matches and applies filters. "
+                "It does not preview or download. Hover for details."
+            )
+            self.delta_include_media_check.configure(state="disabled")
+
+        if hasattr(self, "_download_right_panel"):
+            self._sync_download_capability_ui(profile)
+
+
+    def _apply_selected_quick_preset(self) -> None:
+        """Verify a built-in shortcut against live CDN manifests, then apply filters only."""
+        if getattr(self, "_busy", False):
+            return
+        selection = self.preset_tree.selection()
+        if not selection:
+            messagebox.showinfo(
+                "Select a Preset",
+                "Select an ordinary Quick Target Preset first, then double-click to apply its filters.",
+            )
+            return
+
+        preset_index = int(selection[0])
+        preset = dict(self._preset_entries[preset_index])
+        preset_type = preset.get("preset_type", "builtin")
+        if preset_type == "delta":
+            self.preset_desc_var.set(
+                "Delta Update compares version snapshots and cannot be represented as fixed filename filters. "
+                "Choose Run Delta Update to compare snapshots and review changes."
+            )
+            return
+        if preset_type == "custom":
+            if preset.get("preset_kind") == "delta":
+                self.preset_desc_var.set(
+                    "Saved Delta recipes do not contain static filters. Choose Run Delta Update."
+                )
+                return
+            self._apply_saved_preset(preset)
+            return
+        if preset.get("manifest_filter") == "__CUSTOM__":
+            self._apply_all_target_fallback()
+            return
+
+
+        self._preset_status_by_index[preset_index] = (
+            f"Checking TruthVersion {self.version_var.get()}..."
+        )
+        self.preset_desc_var.set(
+            f"Checking '{preset['label']}' against TruthVersion "
+            f"{self.version_var.get()}..."
+        )
+
+        def _task(
+            cb: DatamineCallbacks, cancel: threading.Event
+        ) -> tuple[str, Any]:
+            if cancel.is_set():
+                raise RuntimeError("Preset verification cancelled.")
+            dm = self._get_dataminer(cb, cancel)
+            cb.on_stage(
+                f"Verifying preset against live CDN manifests: {preset['label']}..."
+            )
+            manifests = dm.get_manifests(
+                preset["manifest_filter"],
+                base_dir=self.settings.resolve_output_dir(),
+            )
+            if cancel.is_set():
+                raise RuntimeError("Preset verification cancelled.")
+            try:
+                return ("resolved", resolve_preset_targets(preset, manifests))
+            except PresetResolutionError as exc:
+                return ("no_match", exc)
+
+        def _done(result: tuple[str, Any]) -> None:
+            outcome, payload = result
+            if outcome == "no_match":
+                self._handle_preset_no_match(preset_index, preset, payload)
+                return
+            resolution = payload
+            self._applying_preset = True
+            try:
+                self._set_cdn_path_filter_value(preset.get("cdn", "*"))
+                self.manifest_filter_var.set(resolution.manifest_filter)
+                self.bundle_filter_var.set(preset["assetbundle_filter"])
+                self.file_filter_var.set(preset["file_filter"])
+                self.literal_search_var.set(False)
+                self._exact_target_requires_all_content = False
+            finally:
+                self._applying_preset = False
+            self._last_preview = None
+            self._last_preview_key = None
+            targets = resolution.total_targets
+            self._preset_status_by_index[preset_index] = (
+                f"Verified · {targets:,} target(s) across "
+                f"{len(resolution.manifest_names)} manifest(s)"
+            )
+            resolved_names = ", ".join(resolution.manifest_names[:4])
+            if len(resolution.manifest_names) > 4:
+                resolved_names += f" (+{len(resolution.manifest_names) - 4} more)"
+            self.preset_desc_var.set(
+                f"[VERIFIED · {targets:,} matching target(s) in "
+                f"{len(resolution.manifest_names)} exact manifest(s)] "
+                f"{resolved_names}. Preview before downloading."
+            )
+            self._active_capability_override = None
+            self._sync_download_capability_ui(resolve_preset_capability(preset))
+            self._show_download_targets_tab()
+            self.stage_var.set(
+                f"Preset verified: {targets:,} matching targets across "
+                f"{len(resolution.manifest_names)} manifest(s). Review with Preview Targets."
+            )
+            self._append_log(
+                "success",
+                f"Quick preset '{preset['label']}' resolved to "
+                f"{len(resolution.manifest_names)} exact manifest(s) and "
+                f"{targets:,} matching target(s).",
+            )
+        def _error(exc: Exception) -> None:
+            self._preset_status_by_index[preset_index] = (
+                f"Verification failed: {type(exc).__name__}"
+            )
+            selected = self.preset_tree.selection()
+            if str(preset_index) in selected:
+                self.preset_tree.selection_remove(str(preset_index))
+            self.preset_desc_var.set(
+                f"[NOT APPLIED] Technical verification failure: {exc}"
+            )
+            self.stage_var.set(
+                "Preset verification failed; existing filters were preserved."
+            )
+            messagebox.showerror(
+                "Preset Verification Failed",
+                f"Could not verify '{preset['label']}'.\n\n{exc}\n\n"
+                "Your previous Download filters were not changed.",
+            )
+
+        self._run_in_background(_task, on_done=_done, on_error=_error)
+
+
+
+    def _apply_saved_preset(self, preset: dict[str, Any]) -> None:
+        """Restore all user-recorded filters and download/conversion decisions."""
+        if getattr(self, "_busy", False):
+            return
+        saved_profile = resolve_preset_capability(preset)
+        self._applying_preset = True
+        try:
+            if saved_profile.kind == PresetCapabilityKind.CDB:
+                self._set_cdn_path_filter_value(CDB_CDN_PATH_FILTER)
+                self.manifest_filter_var.set(CDB_MANIFEST_FILTER)
+                self.bundle_filter_var.set(CDB_ASSETBUNDLE_FILTER)
+                self.file_filter_var.set("")
+                self.except_filter_var.set("")
+                self.literal_search_var.set(False)
+                self._apply_cdb_panel_fields(preset)
+            else:
+                self._set_cdn_path_filter_value(preset.get("cdn_path_filter", "*"))
+                self.manifest_filter_var.set(str(preset.get("manifest_filter", "") or ""))
+                self.bundle_filter_var.set(str(preset.get("assetbundle_filter", "") or ""))
+                self.file_filter_var.set(str(preset.get("file_filter", "") or ""))
+                self.except_filter_var.set(str(preset.get("except_filter", "") or ""))
+                self.literal_search_var.set(bool(preset.get("literal", False)))
+            profile = str(preset.get("asset_content_profile", BundleContentProfile.ALL.value))
+            if profile not in BundleContentProfile.choices():
+                profile = BundleContentProfile.ALL.value
+            self.asset_content_profile_var.set(BundleContentProfile.label(profile))
+            self.skip_unindexed_content_var.set(
+                bool(preset.get("skip_unindexed_content_bundles", False))
+            )
+            self._set_legacy_delta_scope_badge(preset.get("delta_scope", "all"))
+            self.delta_include_media_var.set(bool(preset.get("delta_include_media", False)))
+            for mode_label in self.quick_mode_combo.cget("values"):
+                if str(mode_label).split(" ", 1)[0] == str(preset.get("download_mode", "skip")):
+                    self.quick_mode_combo.set(mode_label)
+                    break
+            self.quick_enable_conv_var.set(bool(preset.get("enable_convert", False)))
+            self.quick_conv_img.set(bool(preset.get("convert_images", True)))
+            self.quick_conv_text.set(bool(preset.get("convert_text", True)))
+            self.quick_conv_story.set(bool(preset.get("convert_storydata", True)))
+            self.quick_conv_spine.set(bool(preset.get("convert_spine", False)))
+            self.quick_conv_audio.set(bool(preset.get("convert_audio", False)))
+            self.quick_conv_video.set(bool(preset.get("convert_video", False)))
+            if hasattr(self, "quick_flatten_output_var"):
+                self.quick_flatten_output_var.set(bool(preset.get("flatten_extracted_output", False)))
+            if hasattr(self, "quick_prefix_filenames_var"):
+                self.quick_prefix_filenames_var.set(bool(preset.get("prefix_extracted_filenames", False)))
+            self._exact_target_requires_all_content = False
+        finally:
+            self._applying_preset = False
+
+        self._on_asset_content_profile_changed()
+        self._on_quick_mode_changed()
+        self._on_quick_conv_toggled()
+        self._active_capability_override = None
+        self._sync_download_capability_ui(saved_profile)
+        self._last_preview = None
+        self._last_preview_key = None
+        self._update_download_action_summary()
+        self._show_download_targets_tab()
+        self.preset_desc_var.set(
+            f"SAVED RECIPE APPLIED · {preset['name']} · The recorded filters and handling/conversion choices are active."
+        )
+        self.stage_var.set(f"Saved preset '{preset['name']}' applied. Review with Preview Targets before downloading.")
+        self._append_log("success", f"Restored saved user preset: {preset['name']}.")
+
+    def _save_current_preset(self) -> None:
+        """Save the complete current download recipe, not just its visible filter strings."""
+        name = simpledialog.askstring(
+            "Save Download Preset",
+            "Name this download recipe (for example: Event text translation):",
+            parent=self.root,
+        )
+        if name is None:
+            return
+        profile = self.asset_content_profile_options.get(
+            self.asset_content_profile_var.get(),
+            self.settings.asset_content_profile,
+        )
+        active_cap = self._active_capability_profile()
+        if active_cap.kind == PresetCapabilityKind.DELTA:
+            preset_kind = "delta"
+        elif active_cap.kind == PresetCapabilityKind.CDB:
+            preset_kind = "cdb"
+        else:
+            preset_kind = "download"
+
+        panel = getattr(self, "_download_right_panel", None)
+        cdb_fields: dict[str, Any] = {}
+        if panel is not None:
+            overwrite_var = getattr(panel, "cdb_overwrite_var", None)
+            cdb_fields = {
+                "cdb_decode_sqlite": bool(panel.cdb_decode_sqlite_var.get()),
+                "cdb_export_nonstory": bool(panel.cdb_export_nonstory_var.get()),
+                "cdb_export_categories": [
+                    cat for cat, var in panel.cdb_category_vars.items() if var.get()
+                ],
+                "cdb_export_format": str(panel.cdb_export_format_var.get() or "csv"),
+                "cdb_skip_signature": bool(panel.cdb_skip_signature_var.get()),
+                "cdb_overwrite": bool(overwrite_var.get()) if overwrite_var is not None else False,
+                "cdb_cert_path": str(panel.cdb_cert_path_var.get() or "").strip(),
+                "cdb_tally_path": str(panel.cdb_tally_path_var.get() or "").strip(),
+                "cdb_output_sqlite_path": str(panel.cdb_output_sqlite_var.get() or "").strip(),
+                "cdb_export_dir": str(panel.cdb_export_dir_var.get() or "").strip(),
+            }
+
+        raw_mode = ""
+        if hasattr(self, "quick_mode_var"):
+            raw_mode = str(self.quick_mode_var.get() or "")
+        if not raw_mode and hasattr(self, "quick_mode_combo"):
+            raw_mode = str(self.quick_mode_combo.get() or "")
+        download_mode_val = raw_mode.split(" ", 1)[0].strip() or self.settings.mode.value
+
+        if preset_kind == "cdb":
+            recipe = {
+                "cdn_path_filter": CDB_CDN_PATH_FILTER,
+                "manifest_filter": CDB_MANIFEST_FILTER,
+                "assetbundle_filter": CDB_ASSETBUNDLE_FILTER,
+                "file_filter": "",
+                "except_filter": "",
+                "literal": False,
+                "asset_content_profile": BundleContentProfile.ALL.value,
+                "skip_unindexed_content_bundles": False,
+                "download_mode": download_mode_val,
+                "enable_convert": False,
+                "convert_images": False,
+                "convert_text": False,
+                "convert_storydata": False,
+                "convert_spine": False,
+                "convert_audio": False,
+                "convert_video": False,
+                "preset_kind": "cdb",
+                "target_family": "cdb",
+                **cdb_fields,
+                "desc": "User-recorded CDB raw acquisition and read-only C1/C2 recipe.",
+            }
+        else:
+            recipe = {
+                "cdn_path_filter": self._cdn_path_filter_value(),
+                "manifest_filter": self.manifest_filter_var.get().strip(),
+                "assetbundle_filter": self.bundle_filter_var.get().strip(),
+                "file_filter": self.file_filter_var.get().strip(),
+                "except_filter": self.except_filter_var.get().strip(),
+                "literal": bool(self.literal_search_var.get()),
+                "asset_content_profile": profile,
+                "skip_unindexed_content_bundles": bool(self.skip_unindexed_content_var.get()),
+                "download_mode": download_mode_val,
+                "enable_convert": bool(self.quick_enable_conv_var.get()),
+                "convert_images": bool(self.quick_conv_img.get()),
+                "convert_text": bool(self.quick_conv_text.get()),
+                "convert_storydata": bool(self.quick_conv_story.get()),
+                "convert_spine": bool(self.quick_conv_spine.get()),
+                "convert_audio": bool(self.quick_conv_audio.get()),
+                "convert_video": bool(self.quick_conv_video.get()),
+                "flatten_extracted_output": (
+                    bool(self.quick_flatten_output_var.get())
+                    if hasattr(self, "quick_flatten_output_var")
+                    else False
+                ),
+                "prefix_extracted_filenames": (
+                    bool(self.quick_prefix_filenames_var.get())
+                    if hasattr(self, "quick_prefix_filenames_var")
+                    else False
+                ),
+                "preset_kind": preset_kind,
+                "delta_scope": _delta_scope_code(
+                    self.delta_scope_var.get() if hasattr(self, "delta_scope_var") else "all"
+                ),
+                "delta_include_media": bool(self.delta_include_media_var.get()),
+                "desc": "User-recorded recipe for filters, content selection, existing-file handling, and conversion.",
+            }
+        try:
+            saved = save_user_preset(name, recipe)
+        except (OSError, TypeError, ValueError, PresetStoreError, TimeoutError) as exc:
+            messagebox.showerror("Unable to Save Preset", str(exc))
+            return
+        self._refresh_preset_entries()
+        for index, item in enumerate(self._preset_entries):
+            if item.get("id") == saved["id"]:
+                self.preset_tree.selection_set(str(index))
+                self.preset_tree.see(str(index))
+                break
+        self._on_preset_selected()
+        self._append_log("success", f"Saved user preset '{saved['name']}'.")
+        messagebox.showinfo(
+            "Preset Saved",
+            f"'{saved['name']}' was saved with its filters, content profile, download mode, and conversion choices.",
+        )
+
+    def _delete_selected_preset(self) -> None:
+        selection = self.preset_tree.selection()
+        if not selection:
+            return
+        preset = self._preset_entries[int(selection[0])]
+        if preset.get("preset_type") != "custom":
+            messagebox.showinfo(
+                "Built-in Preset",
+                "Built-in shortcuts and Delta Update cannot be deleted. Only user-saved recipes can be removed.",
+            )
+            return
+        if not messagebox.askyesno(
+            "Delete Saved Preset",
+            f"Delete the saved recipe '{preset['name']}'?",
+            parent=self.root,
+        ):
+            return
+        try:
+            deleted = delete_user_preset(str(preset["id"]))
+        except (OSError, ValueError, PresetStoreError, TimeoutError) as exc:
+            messagebox.showerror("Unable to Delete Preset", str(exc))
+            return
+        if deleted:
+            self._refresh_preset_entries()
+            self.btn_delete_preset.configure(state="disabled")
+            self.preset_desc_var.set("Saved preset deleted. Your active Download filters were not changed.")
+            self._append_log("info", f"Deleted saved user preset '{preset['name']}'.")
+        else:
+            messagebox.showwarning("Preset Not Found", "The saved recipe no longer exists.")
+
+    @staticmethod
+    def _merge_download_summaries(
+        first: DatamineSummary,
+        second: DatamineSummary,
+    ) -> DatamineSummary:
+        for name in (
+            "total_targets",
+            "downloaded",
+            "skipped",
+            "failed_downloads",
+            "converted",
+            "skipped_convert",
+            "failed_converts",
+            "excluded_targets",
+            "content_filtered_bundles",
+            "content_indexed_bundles",
+            "content_scan_failures",
+            "unknown_content_skipped",
+            "asset_inventory_indexed_bundles",
+            "asset_inventory_indexed_objects",
+            "asset_inventory_failures",
+        ):
+            setattr(first, name, int(getattr(first, name)) + int(getattr(second, name)))
+        first.errors.extend(second.errors)
+        first.satisfied_target_keys.extend(second.satisfied_target_keys)
+        first.excluded_target_keys.extend(second.excluded_target_keys)
+        first.cancelled = first.cancelled or second.cancelled
+        return first
+

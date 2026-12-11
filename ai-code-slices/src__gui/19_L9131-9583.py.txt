@@ -1,0 +1,453 @@
+    # ------------------------------------------------------------------
+    # Actions: Version, Preview, Download
+    # ------------------------------------------------------------------
+    def _start_version_detection(self, *, silent_if_cached: bool) -> None:
+        if self._busy:
+            return
+
+        def _detect(cb: DatamineCallbacks, cancel: threading.Event) -> int:
+            cb.on_stage("Detecting the latest TruthVersion...")
+            ver = version_finder.get_latest_version(
+                Config.host, on_log=cb.on_log, cancel_event=cancel
+            )
+            with self._dm_lock:
+                self._dm = None
+            return ver
+
+        def _done(ver: int) -> None:
+            cancel_event = getattr(self, "_cancel_event", None)
+            if cancel_event is not None and cancel_event.is_set():
+                _err(
+                    version_finder.VersionDetectionCancelled(
+                        "TruthVersion detection cancelled by user."
+                    )
+                )
+                return
+            self._startup_ready = True
+            self._startup_truth_version = int(ver)
+            self._startup_status = f"Ready · TruthVersion {ver}"
+            self.version_var.set(str(ver))
+            self.stage_var.set(f"Ready (TruthVersion {ver}).")
+            self.progress_pct_var.set("100%")
+            self.progress_bar.configure(maximum=100, value=100)
+
+        def _err(exc: Exception) -> None:
+            if isinstance(exc, version_finder.VersionDetectionCancelled):
+                if self._startup_truth_version is not None:
+                    self._startup_ready = True
+                    source = "configured" if self.settings.version is not None else "cached"
+                    self.version_var.set(str(self._startup_truth_version))
+                    self._startup_status = (
+                        f"Keeping {source} TruthVersion {self._startup_truth_version}; "
+                        "detection cancelled"
+                    )
+                else:
+                    self._startup_ready = False
+                    self._startup_status = "TruthVersion detection cancelled"
+                self.stage_var.set(self._startup_status + ".")
+                if not silent_if_cached and self._startup_truth_version is None:
+                    messagebox.showinfo(
+                        "Version Detection Cancelled", self._startup_status + "."
+                    )
+                return
+
+            self._startup_status = f"TruthVersion detection failed: {exc}"
+            # A cached value is usable when the CDN is unavailable. Without a
+            # cached value, the splash timeout will reveal the GUI honestly.
+            if self._startup_truth_version is not None:
+                self._startup_ready = True
+                self._startup_status = (
+                    f"Continuing with cached TruthVersion {self._startup_truth_version}"
+                )
+                self.stage_var.set(self._startup_status + ".")
+            elif not silent_if_cached:
+                messagebox.showwarning("Version Detection Failed", str(exc))
+
+        self._run_in_background(_detect, on_done=_done, on_error=_err)
+
+    def _populate_preview_tree(
+        self,
+        rows: list[tuple[str, str, str, str]],
+        *,
+        batch_size: int = 500,
+    ) -> None:
+        """Populate the full preview in UI-sized batches so large results stay responsive."""
+        tree = self.preview_tree
+        self._preview_render_generation = getattr(self, "_preview_render_generation", 0) + 1
+        generation = self._preview_render_generation
+        existing_rows = tree.get_children()
+        if existing_rows:
+            tree.delete(*existing_rows)
+
+        def _insert_batch(offset: int = 0) -> None:
+            try:
+                if generation != self._preview_render_generation or not tree.winfo_exists():
+                    return
+                end = min(len(rows), offset + max(1, batch_size))
+                for index in range(offset, end):
+                    tree.insert(
+                        "",
+                        "end",
+                        iid=f"preview-{index}",
+                        values=rows[index],
+                    )
+                if end < len(rows):
+                    self.root.after(1, _insert_batch, end)
+                elif rows:
+                    tree.yview_moveto(0)
+            except tk.TclError:
+                return
+
+        _insert_batch()
+
+    def _start_preview(self, *, confirm_download: bool = False) -> None:
+        if self._active_capability_profile().kind == PresetCapabilityKind.DELTA:
+            messagebox.showinfo(
+                "Delta Update",
+                "Delta Update compares live CDN and Master DB snapshots rather than static filters. "
+                "Click Run Delta Update in the Delta panel.",
+                parent=self.root,
+            )
+            return
+        if not self._validate_filters_live():
+            messagebox.showwarning("Invalid Filter", self.filter_status_label.cget("text"))
+            return
+        mf, bf, ff, literal, cdn_path = self._effective_filters()
+        except_filter = self._effective_except_filter()
+        preview_ui_key = self._current_preview_key(
+            mf, bf, ff, literal, except_filter, cdn_path
+        )
+        preview_settings = self._settings_for_current_target()
+
+        self.notebook.select(self.preview_tab)
+        self._preview_render_generation = getattr(self, "_preview_render_generation", 0) + 1
+        self._last_preview = None
+        self._last_preview_key = None
+        self._update_download_action_summary()
+        existing_rows = self.preview_tree.get_children()
+        if existing_rows:
+            self.preview_tree.delete(*existing_rows)
+        self.preview_summary_var.set("Resolving every matching target for the current filters...")
+
+        def _task(cb: DatamineCallbacks, cancel: threading.Event) -> DataminePreview:
+            dm = self._get_dataminer(cb, cancel)
+            return dm.preview_targets(
+                manifest_filter=mf,
+                assetbundle_filter=bf,
+                file_filter=ff,
+                except_filter=except_filter,
+                literal=literal,
+                cdn_path_filter=cdn_path,
+                settings=preview_settings,
+                callbacks=cb,
+                cancel_event=cancel,
+            )
+
+        def _done(preview: DataminePreview) -> None:
+            self._last_preview = preview
+            self._last_preview_key = preview_ui_key
+            self.progress_bar.configure(maximum=100, value=100)
+            self.progress_pct_var.set("Complete")
+            self.stage_var.set(
+                f"Preview complete: {preview.total_files} files ({_format_bytes(preview.total_bytes)})"
+            )
+            rows = _preview_display_rows(preview)
+            self.preview_summary_var.set(
+                f"{len(rows):,} actual target(s) · "
+                f"{len(preview.matched_manifests):,} matched manifest(s) · "
+                f"{_format_bytes(preview.total_bytes)} estimated · "
+                f"{preview.excluded_targets:,} excluded"
+            )
+            self._populate_preview_tree(rows)
+
+            self._update_download_action_summary()
+            self._append_log(
+                "info",
+                f"Preview: {preview.total_files} matching files, {preview.excluded_targets} excluded, estimated size {_format_bytes(preview.total_bytes)}.",
+            )
+            if confirm_download:
+                if preview.total_files <= 0:
+                    messagebox.showinfo(
+                        "No Download Targets",
+                        "The selected preset matched no downloadable files for the current TruthVersion. Nothing was downloaded.",
+                        parent=self.root,
+                    )
+                elif messagebox.askyesno(
+                    "Confirm Quick Download",
+                    f"Verified targets: {preview.total_files:,}\\n"
+                    f"AssetBundles: {len(preview.bundles):,}\\n"
+                    f"Master Data CDB/.sig: {len(getattr(preview, 'cdb_files', [])):,}\\n"
+                    f"Audio: {len(preview.sounds):,}\\n"
+                    f"Video: {len(preview.movies):,}\\n"
+                    f"Excluded: {preview.excluded_targets:,}\\n"
+                    f"Estimated download: {_format_bytes(preview.total_bytes)}\\n\\n"
+                    "Start downloading these verified targets now?",
+                    parent=self.root,
+                ):
+                    self._start_download()
+                else:
+                    self.stage_var.set("Quick download cancelled. Preview remains available.")
+
+        def _error(exc: Exception) -> None:
+            self.preview_summary_var.set(
+                "Preview failed. See the Log tab for the error details."
+            )
+
+        self._run_in_background(_task, on_done=_done, on_error=_error)
+
+    def _collect_cdb_panel_options(self) -> dict[str, Any]:
+        """Collect validated CDB Phase C1/C2 options from the CDB panel."""
+        panel = getattr(self, "_download_right_panel", None)
+        if panel is None:
+            return {}
+        decode_sqlite = bool(panel.cdb_decode_sqlite_var.get())
+        export_nonstory = bool(panel.cdb_export_nonstory_var.get())
+        categories = [
+            cat for cat, var in panel.cdb_category_vars.items() if var.get()
+        ]
+        export_format = str(panel.cdb_export_format_var.get() or "csv").strip().casefold()
+        skip_signature = bool(panel.cdb_skip_signature_var.get())
+        overwrite_var = getattr(panel, "cdb_overwrite_var", None)
+        overwrite = bool(overwrite_var.get()) if overwrite_var is not None else False
+        cert_raw = str(panel.cdb_cert_path_var.get() or "").strip()
+        tally_raw = str(panel.cdb_tally_path_var.get() or "").strip()
+        sqlite_raw = str(panel.cdb_output_sqlite_var.get() or "").strip()
+        export_dir_raw = str(panel.cdb_export_dir_var.get() or "").strip()
+        local_input_raw = str(panel.cdb_local_input_var.get() or "").strip()
+
+        if skip_signature and (cert_raw or tally_raw):
+            raise ValueError(
+                "Skip RSA signature verification cannot be combined with a certificate or tally file."
+            )
+        if cert_raw and tally_raw:
+            raise ValueError("Provide either a 472-byte certificate or a 524-byte tally, not both.")
+        if not skip_signature and not cert_raw and not tally_raw:
+            raise ValueError(
+                "Select a 472-byte certificate / 524-byte tally, or check "
+                "'Skip RSA signature verification (partial outcome)'."
+            )
+        if export_nonstory and not categories:
+            raise ValueError(
+                "Select at least one non-Story export category."
+            )
+        return {
+            "decode_sqlite": decode_sqlite,
+            "export_nonstory": export_nonstory,
+            "categories": categories,
+            "export_format": export_format,
+            "skip_signature": skip_signature,
+            "overwrite": overwrite,
+            "certificate_path": Path(cert_raw) if cert_raw else None,
+            "tally_path": Path(tally_raw) if tally_raw else None,
+            "output_sqlite_path": Path(sqlite_raw) if sqlite_raw else None,
+            "export_dir": Path(export_dir_raw) if export_dir_raw else None,
+            "local_input_path": Path(local_input_raw) if local_input_raw else None,
+        }
+
+    def _find_local_cdb_0003(self, explicit: Path | None = None) -> Path | None:
+        if explicit is not None:
+            return explicit if explicit.is_file() else None
+        output_dir = self.settings.resolve_output_dir()
+        preferred = output_dir / "a" / "masterdata_master_0003.cdb"
+        if preferred.is_file():
+            return preferred
+        if output_dir.is_dir():
+            for match in output_dir.rglob("masterdata_master_0003.cdb"):
+                if match.is_file():
+                    return match
+        return None
+
+    def _build_cdb_post_summary(
+        self,
+        report: Mapping[str, Any],
+        *,
+        opts: Mapping[str, Any],
+        source_cdb: Path,
+        resolved_sqlite: Path | None,
+        resolved_export_dir: Path | None,
+    ) -> dict[str, Any]:
+        counts = report.get("exported_row_counts") or {}
+        by_category = dict(counts.get("by_category") or {})
+        total_exported = int(counts.get("total_exported_entries", 0) or 0)
+        cdb_dec = report.get("cdb_decryption") or {}
+        out_info = report.get("output") or {}
+        export_nonstory = bool(opts.get("export_nonstory", False))
+        decode_sqlite = bool(opts.get("decode_sqlite", False))
+        if decode_sqlite:
+            if export_nonstory:
+                sqlite_path = cdb_dec.get("output_sqlite_path") or (
+                    str(resolved_sqlite) if resolved_sqlite is not None else None
+                )
+                reused_identical = bool(cdb_dec.get("output_sqlite_reused_identical", False))
+            else:
+                sqlite_path = out_info.get("path") or (
+                    str(resolved_sqlite) if resolved_sqlite is not None else None
+                )
+                reused_identical = bool(out_info.get("reused_identical", False))
+        else:
+            sqlite_path = None
+            reused_identical = False
+        return {
+            "outcome": str(report.get("outcome", "failed")),
+            "first_failed_stage": report.get("first_failed_stage"),
+            "message": str(report.get("message", "")),
+            "decode_sqlite": decode_sqlite,
+            "export_nonstory": export_nonstory,
+            "export_format": str(opts.get("export_format", "csv")) if export_nonstory else None,
+            "by_category": by_category,
+            "category_statuses": dict(report.get("category_statuses") or {}),
+            "table_statuses": dict(report.get("table_statuses") or {}),
+            "warnings": list(report.get("warnings") or []),
+            "total_exported_entries": total_exported,
+            "sqlite_path": str(sqlite_path) if sqlite_path else None,
+            "export_dir": (
+                str(report.get("export_dir"))
+                if report.get("export_dir")
+                else (str(resolved_export_dir) if resolved_export_dir is not None else None)
+            ),
+            "provenance_path": str(report["provenance_path"]) if report.get("provenance_path") else None,
+            "reused_identical": reused_identical,
+            "source_cdb_path": str(source_cdb),
+        }
+
+    def _format_cdb_completion_detail(self, cdb_info: Mapping[str, Any]) -> str:
+        outcome = str(cdb_info.get("outcome", "unknown"))
+        lines = [f"Outcome: {outcome}"]
+        if cdb_info.get("first_failed_stage"):
+            lines.append(f"Failed stage: {cdb_info['first_failed_stage']}")
+        if cdb_info.get("sqlite_path"):
+            reused_note = " (reused identical SHA-256)" if cdb_info.get("reused_identical") else ""
+            lines.append(f"SQLite path: {cdb_info['sqlite_path']}{reused_note}")
+        if cdb_info.get("export_dir"):
+            lines.append(f"Export directory: {cdb_info['export_dir']}")
+        by_cat = cdb_info.get("by_category") or {}
+        cat_statuses = cdb_info.get("category_statuses") or {}
+        if by_cat:
+            cat_parts = []
+            for cat, vals in by_cat.items():
+                if not isinstance(vals, Mapping):
+                    continue
+                status = cat_statuses.get(cat) or vals.get("status")
+                suffix = f" ({status})" if status and status != "resolved" else ""
+                cat_parts.append(f"{cat}={int(vals.get('exported_entries', 0)):,}{suffix}")
+            if cat_parts:
+                lines.append(
+                    f"Exported entries ({int(cdb_info.get('total_exported_entries', 0)):,} total): "
+                    + ", ".join(cat_parts)
+                )
+        warnings = cdb_info.get("warnings") or []
+        if warnings:
+            warning_text = "; ".join(str(w) for w in warnings[:3])
+            if len(warnings) > 3:
+                warning_text += f" (+{len(warnings) - 3} more)"
+            lines.append("Warnings: " + warning_text)
+        if cdb_info.get("message"):
+            lines.append(f"Detail: {cdb_info['message']}")
+        lines.append("Raw .cdb bytes were preserved untouched.")
+        return "\n".join(lines)
+
+    def _show_cdb_completion_dialog(self, cdb_info: Mapping[str, Any], *, title_prefix: str = "CDB") -> None:
+        outcome = str(cdb_info.get("outcome", "failed"))
+        detail = self._format_cdb_completion_detail(cdb_info)
+        if outcome == "complete":
+            messagebox.showinfo(
+                f"{title_prefix} Read-Only Complete",
+                detail,
+                parent=self.root,
+            )
+        elif outcome == "partial":
+            messagebox.showinfo(
+                f"{title_prefix} Read-Only Partial",
+                detail,
+                parent=self.root,
+            )
+        elif outcome == "skipped":
+            messagebox.showwarning(
+                f"{title_prefix} Post-Download Skipped",
+                detail,
+                parent=self.root,
+            )
+        else:
+            messagebox.showerror(
+                f"{title_prefix} Inspection / Export Failed",
+                detail,
+                parent=self.root,
+            )
+
+    def _execute_cdb_c1_c2(
+        self,
+        source_cdb: Path,
+        opts: Mapping[str, Any],
+        cb: DatamineCallbacks,
+    ) -> dict[str, Any]:
+        """Run read-only Phase C1 inspection and/or Phase C2 export on ``source_cdb``."""
+        import tempfile
+
+        output_dir = self.settings.resolve_output_dir()
+        decode_sqlite = bool(opts.get("decode_sqlite", False))
+        export_nonstory = bool(opts.get("export_nonstory", False))
+        skip_signature = bool(opts.get("skip_signature", False))
+        overwrite = bool(opts.get("overwrite", False))
+        cert_path = opts.get("certificate_path")
+        tally_path = opts.get("tally_path")
+        output_sqlite = opts.get("output_sqlite_path")
+        if decode_sqlite and output_sqlite is None:
+            output_sqlite = source_cdb.with_suffix(".sqlite")
+
+        if export_nonstory:
+            categories = opts.get("categories") or CDB_EXPORT_CATEGORIES
+            export_format = str(opts.get("export_format", "csv"))
+            explicit_export_dir = opts.get("export_dir")
+            if explicit_export_dir is not None:
+                export_dir = Path(explicit_export_dir).expanduser()
+            else:
+                export_dir = resolve_default_cdb_export_dir(
+                    output_dir / "cdb_nonstory_export",
+                    categories=categories,
+                    export_format=export_format,
+                    overwrite=overwrite,
+                )
+            cb.on_stage(f"Running Phase C1/C2 read-only export on {source_cdb.name}...")
+            report = export_cdb_nonstory_texts(
+                source_cdb,
+                export_dir,
+                categories=categories,
+                export_format=export_format,
+                certificate_path=cert_path,
+                tally_path=tally_path,
+                skip_signature=skip_signature,
+                output_sqlite_path=output_sqlite if decode_sqlite else None,
+                overwrite=overwrite,
+            )
+            report.setdefault("export_dir", str(export_dir))
+            cb.on_log("info", format_cdb_export_summary(report))
+            return report
+
+        cb.on_stage(f"Running Phase C1 read-only Coneshell V3 inspection on {source_cdb.name}...")
+        if decode_sqlite and output_sqlite is not None:
+            report = inspect_cdb_v3(
+                source_cdb,
+                output_sqlite,
+                certificate_path=cert_path,
+                tally_path=tally_path,
+                skip_signature=skip_signature,
+                overwrite=overwrite,
+            )
+        else:
+            with tempfile.TemporaryDirectory() as tmp:
+                temp_sqlite = Path(tmp) / "inspect_0003.sqlite"
+                report = inspect_cdb_v3(
+                    source_cdb,
+                    temp_sqlite,
+                    certificate_path=cert_path,
+                    tally_path=tally_path,
+                    skip_signature=skip_signature,
+                    overwrite=True,
+                )
+        outcome = str(report.get("outcome", "failed"))
+        cb.on_log(
+            "success" if outcome in {"complete", "partial"} else "error",
+            f"[CDB C1] {source_cdb.name}: outcome={outcome}",
+        )
+        return report
+

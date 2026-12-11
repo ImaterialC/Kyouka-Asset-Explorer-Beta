@@ -1,0 +1,479 @@
+"""Headless regression tests for Settings persistence and preset hand-off."""
+from __future__ import annotations
+
+import queue
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+import src.config as config_module
+from src.config import RuntimeSettings
+from src.dataminer import DatamineSummary
+from src.delta_update import ManifestTarget
+from src.cli import PRESETS
+from src.gui import (
+    KyoukaAssetExplorerApp,
+    _preview_display_rows,
+    _delta_review_page_indices,
+    describe_filter_scope,
+)
+from src.preset_resolver import PresetResolutionError
+
+
+class FakeValue:
+    def __init__(self, value=None) -> None:
+        self.value = value
+
+    def get(self):
+        return self.value
+
+    def set(self, value) -> None:
+        self.value = value
+
+
+class FakeBusyWidget:
+    def __init__(self, widget_class: str, state: str = "normal", children=()) -> None:
+        self.widget_class = widget_class
+        self.current_state = state
+        self.children = list(children)
+        self.exists = True
+        self.readonly = state == "readonly"
+
+    def winfo_children(self):
+        return self.children
+
+    def winfo_class(self):
+        return self.widget_class
+
+    def winfo_exists(self):
+        return self.exists
+
+    def instate(self, states):
+        return all(
+            (self.current_state == "disabled") if state == "disabled"
+            else self.readonly if state == "readonly"
+            else False
+            for state in states
+        )
+
+    def state(self, states=None):
+        if states is None:
+            return (self.current_state,)
+        for state in states:
+            if state == "disabled":
+                self.current_state = "disabled"
+            elif state == "!disabled" and self.current_state == "disabled":
+                self.current_state = "readonly" if self.readonly else "normal"
+            elif state == "readonly":
+                self.readonly = True
+                if self.current_state == "normal":
+                    self.current_state = "readonly"
+
+    def cget(self, key):
+        if key == "state":
+            return self.current_state
+        raise KeyError(key)
+
+    def configure(self, **kwargs):
+        if "state" in kwargs:
+            self.current_state = kwargs["state"]
+
+
+class GuiSettingsAndPresetTests(unittest.TestCase):
+    def test_control_events_survive_a_full_activity_queue(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app._ui_queue = queue.Queue(maxsize=1)
+        app._ui_control_queue = queue.SimpleQueue()
+        app._dropped_ui_events = 0
+
+        app._queue_ui_event("log", ("info", "activity backlog"))
+        app._queue_ui_event("done", (None, "completed"))
+
+        self.assertEqual(app._ui_queue.qsize(), 1)
+        self.assertEqual(app._ui_queue.get_nowait(), ("log", ("info", "activity backlog")))
+        self.assertEqual(
+            app._ui_control_queue.get_nowait(),
+            ("done", (None, "completed")),
+        )
+        self.assertEqual(app._dropped_ui_events, 0)
+
+    def test_control_event_is_processed_after_stale_activity_updates(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app._ui_queue = queue.Queue(maxsize=4)
+        app._ui_control_queue = queue.SimpleQueue()
+        app._dropped_ui_events = 0
+        app.root = SimpleNamespace(after=Mock())
+        app.progress_bar = Mock()
+        app._set_busy = Mock()
+        app._append_log = Mock()
+        app.stage_var = FakeValue("downloading")
+
+        app._queue_ui_event("stage", "stale progress state")
+        app._queue_ui_event("done", (lambda _result: app.stage_var.set("Complete"), "result"))
+        app._drain_queue()
+
+        self.assertEqual(app.stage_var.get(), "Complete")
+        app._set_busy.assert_called_once_with(False)
+        app.root.after.assert_called_once_with(60, app._drain_queue)
+
+    def test_queue_poll_reschedules_when_a_control_callback_raises(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app._ui_queue = queue.Queue(maxsize=4)
+        app._ui_control_queue = queue.SimpleQueue()
+        app._dropped_ui_events = 0
+        app.root = SimpleNamespace(after=Mock())
+        app.progress_bar = Mock()
+        app._set_busy = Mock()
+        app._append_log = Mock()
+
+        def broken_callback(_result) -> None:
+            raise RuntimeError("simulated completion callback failure")
+
+        app._queue_ui_event("done", (broken_callback, object()))
+        app._drain_queue()
+
+        app._set_busy.assert_called_once_with(False)
+        app._append_log.assert_called_once()
+        self.assertIn("simulated completion callback failure", app._append_log.call_args.args[1])
+        app.root.after.assert_called_once_with(60, app._drain_queue)
+
+    def test_busy_state_locks_actions_but_preserves_cancel_and_save_log(self) -> None:
+        action = FakeBusyWidget("TButton")
+        clear_log = FakeBusyWidget("TButton")
+        save_log = FakeBusyWidget("TButton")
+        cancel = FakeBusyWidget("TButton", state="disabled")
+        readonly_combo = FakeBusyWidget("TCombobox", state="readonly")
+        classic_entry = FakeBusyWidget("Entry")
+        root = FakeBusyWidget("Tk", children=[
+            action, clear_log, save_log, cancel, readonly_combo, classic_entry
+        ])
+
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app.root = root
+        app.btn_cancel = cancel
+        app.btn_save_log = save_log
+        app._busy_widget_states = []
+        app.preset_tree = Mock()
+        app.preset_tree.selection.return_value = ("1",)
+        app._on_preset_selected = Mock()
+
+        KyoukaAssetExplorerApp._set_busy(app, True)
+        self.assertEqual(action.current_state, "disabled")
+        self.assertEqual(clear_log.current_state, "disabled")
+        self.assertEqual(readonly_combo.current_state, "disabled")
+        self.assertEqual(classic_entry.current_state, "disabled")
+        self.assertEqual(save_log.current_state, "normal")
+        self.assertEqual(cancel.current_state, "normal")
+
+        KyoukaAssetExplorerApp._set_busy(app, False)
+        self.assertEqual(action.current_state, "normal")
+        self.assertEqual(clear_log.current_state, "normal")
+        self.assertEqual(readonly_combo.current_state, "readonly")
+        self.assertEqual(classic_entry.current_state, "normal")
+        self.assertEqual(save_log.current_state, "normal")
+        self.assertEqual(cancel.current_state, "disabled")
+        app._on_preset_selected.assert_called_once()
+
+    def test_background_task_can_switch_to_activity_log_before_start(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app._busy = False
+        app._cancel_event = threading.Event()
+        app.notebook = Mock()
+        app.log_tab = object()
+        app.log_text = Mock()
+        app._set_busy = Mock()
+        app.progress_bar = Mock()
+        app.progress_pct_var = FakeValue("0%")
+        fake_thread = Mock()
+
+        with patch("src.gui.threading.Thread", return_value=fake_thread):
+            KyoukaAssetExplorerApp._run_in_background(
+                app, lambda _callbacks, _cancel: None, show_log=True
+            )
+
+        app.notebook.select.assert_called_once_with(app.log_tab)
+        app.log_text.see.assert_called_once_with("end")
+        fake_thread.start.assert_called_once()
+
+    def test_log_tab_has_a_specific_hover_explanation(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        notebook = Mock()
+        notebook.index.return_value = 0
+        notebook.tabs.return_value = ("log-tab",)
+        notebook.tab.return_value = "Log"
+        tooltip = KyoukaAssetExplorerApp._notebook_tooltip_text(
+            app, notebook, SimpleNamespace(x=2, y=3)
+        )
+        self.assertIn("activity history", tooltip)
+        self.assertIn("automatically", tooltip)
+
+    def test_busy_state_blocks_direct_queue_filter_preset_and_log_mutations(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app._busy = True
+
+        self.assertEqual(KyoukaAssetExplorerApp._queue_metadata_targets(app, []), 0)
+        self.assertFalse(
+            KyoukaAssetExplorerApp._apply_exact_download_target(
+                app, "assetmanifest", "sample.unity3d"
+            )
+        )
+        app.preset_tree = Mock()
+        self.assertEqual(
+            KyoukaAssetExplorerApp._on_preset_double_click(app, SimpleNamespace(y=4)),
+            "break",
+        )
+        self.assertIsNone(KyoukaAssetExplorerApp._apply_selected_quick_preset(app))
+        self.assertIsNone(KyoukaAssetExplorerApp._apply_saved_preset(app, {}))
+        self.assertIsNone(KyoukaAssetExplorerApp._send_manifest_to_download_tab(app))
+        self.assertIsNone(KyoukaAssetExplorerApp._clear_metadata_queue(app))
+        self.assertIsNone(KyoukaAssetExplorerApp._on_preset_selected(app))
+
+        app.log_text = Mock()
+        KyoukaAssetExplorerApp._clear_log(app)
+        app.log_text.configure.assert_not_called()
+        app.log_text.delete.assert_not_called()
+
+    def test_save_settings_persists_and_applies_selected_output_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            output_dir = root / "custom output"
+            config_path = root / "config" / "kyouka_config.json"
+
+            app = object.__new__(KyoukaAssetExplorerApp)
+            app.settings = RuntimeSettings()
+            app.set_output_dir = FakeValue(str(output_dir))
+            app.set_vgm_path = FakeValue("C:/tools/vgmstream.exe")
+            app.set_usm_path = FakeValue("C:/tools/UsmToolkit.exe")
+            app.set_workers = FakeValue(8)
+            app.set_convert_workers = FakeValue(4)
+            app.set_conn_timeout = FakeValue(31)
+            app.set_read_timeout = FakeValue(92)
+            app.set_retries = FakeValue(5)
+            app.set_conv_timeout = FakeValue(240)
+            app.set_version = FakeValue("123456")
+            app.version_var = FakeValue("auto")
+            app.set_master_db_source = FakeValue("Robo Ninon")
+            app.set_master_db_custom_url = FakeValue("")
+            app.set_mode = FakeValue("redownload")
+            app.set_img_fmt = FakeValue(".webp")
+            app.set_enable_conv = FakeValue(True)
+            app.set_conv_img = FakeValue(False)
+            app.set_conv_story = FakeValue(True)
+            app.set_conv_text = FakeValue(False)
+            app.set_conv_spine = FakeValue(False)
+            app.set_conv_audio = FakeValue(True)
+            app.set_conv_video = FakeValue(True)
+            app._dm_lock = threading.Lock()
+            app._dm = object()
+            app._sync_settings_to_widgets = Mock()
+            app._refresh_tool_badges = Mock()
+            app._refresh_master_db_status = Mock()
+            app._append_log = Mock()
+
+            with (
+                patch.object(config_module, "SETTINGS_PATH", config_path),
+                patch("src.gui.SETTINGS_PATH", config_path),
+                patch("src.gui.messagebox.showinfo"),
+                patch("src.gui.messagebox.showerror") as showerror,
+                patch.object(config_module.Config, "image_format", ".png"),
+            ):
+                app._save_settings_from_tab()
+                showerror.assert_not_called()
+                loaded = RuntimeSettings.load(path=config_path)
+
+            self.assertTrue(output_dir.is_dir())
+            self.assertEqual(app.settings.resolve_output_dir(), output_dir.resolve())
+            self.assertEqual(loaded.resolve_output_dir(), output_dir.resolve())
+            self.assertEqual(loaded.max_workers, 8)
+            self.assertEqual(loaded.max_convert_workers, 4)
+            self.assertEqual(loaded.connect_timeout, 31)
+            self.assertEqual(loaded.read_timeout, 92)
+            self.assertEqual(loaded.max_retries, 5)
+            self.assertEqual(loaded.converter_timeout, 240)
+            self.assertEqual(loaded.version, 123456)
+            self.assertEqual(loaded.download_mode, "redownload")
+            self.assertEqual(loaded.image_format, ".webp")
+            self.assertTrue(loaded.enable_convert)
+            self.assertFalse(loaded.convert_images)
+            self.assertTrue(loaded.convert_storydata)
+            self.assertFalse(loaded.convert_text)
+            self.assertFalse(loaded.convert_spine)
+            self.assertTrue(loaded.convert_audio)
+            self.assertTrue(loaded.convert_video)
+            self.assertIsNone(app._dm)
+            app._sync_settings_to_widgets.assert_called_once()
+
+    def test_exact_bundle_target_uses_all_content_without_mutating_saved_settings(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app.settings = RuntimeSettings(
+            asset_content_profile="story",
+            skip_unindexed_content_bundles=True,
+        )
+        app._exact_target_requires_all_content = True
+
+        run_settings = KyoukaAssetExplorerApp._settings_for_current_target(app)
+
+        self.assertIsNot(run_settings, app.settings)
+        self.assertEqual(run_settings.asset_content_profile, "all")
+        self.assertFalse(run_settings.skip_unindexed_content_bundles)
+        self.assertEqual(app.settings.asset_content_profile, "story")
+        self.assertTrue(app.settings.skip_unindexed_content_bundles)
+
+    def test_audio_and_video_exact_targets_keep_user_bundle_content_profile(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app.settings = RuntimeSettings(
+            asset_content_profile="text_story",
+            skip_unindexed_content_bundles=True,
+        )
+        app._exact_target_requires_all_content = False
+
+        run_settings = KyoukaAssetExplorerApp._settings_for_current_target(app)
+
+        self.assertIsNot(run_settings, app.settings)
+        self.assertEqual(run_settings.asset_content_profile, "text_story")
+        self.assertTrue(run_settings.skip_unindexed_content_bundles)
+        self.assertEqual(app.settings.asset_content_profile, "text_story")
+        self.assertTrue(app.settings.skip_unindexed_content_bundles)
+
+    def test_master_db_update_closes_cached_connection_before_replacing_database(self) -> None:
+        from src.dataminer import DatamineCallbacks
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            database_path = root / "master.db"
+            database_path.write_bytes(b"validated database placeholder")
+            events: list[str] = []
+            updater = Mock()
+            updater.source_name = "Test provider"
+            updater.ensure_latest.side_effect = lambda **_kwargs: (
+                events.append("ensure_latest") or database_path
+            )
+            updater.validate_database_file.return_value = SimpleNamespace(
+                valid=True, table_count=50, message="ok"
+            )
+            updater.get_local_metadata.return_value = {"version": "test"}
+            app = object.__new__(KyoukaAssetExplorerApp)
+            app._busy = False
+            app.settings = RuntimeSettings(output_dir=str(root))
+            app._set_master_db_status = Mock()
+            captured = []
+            app._run_in_background = lambda task, **_kwargs: captured.append(task)
+
+            callbacks = DatamineCallbacks(
+                on_log=lambda *_args: None,
+                on_stage=lambda *_args: None,
+            )
+            with (
+                patch("src.gui.DatabaseUpdater.for_settings", return_value=updater),
+                patch(
+                    "src.gui.Dataminer.reset_database_cache",
+                    side_effect=lambda: events.append("reset_database_cache"),
+                ),
+            ):
+                KyoukaAssetExplorerApp._start_master_db_update(app)
+                self.assertEqual(len(captured), 1)
+                captured[0](callbacks, threading.Event())
+
+            self.assertEqual(events, ["reset_database_cache", "ensure_latest"])
+
+    def test_master_db_status_reports_bundled_snapshot_when_active_file_is_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            snapshot = root / "PriconneMasterDatabase_10071800.db"
+            snapshot.touch()
+            app = object.__new__(KyoukaAssetExplorerApp)
+            app.master_db_status_var = FakeValue("")
+            app.master_db_info_label = Mock()
+            app.settings = RuntimeSettings(master_db_source="robo_ninon")
+            app._set_metadata_availability = Mock()
+
+            with (
+                patch("src.gui.MASTER_DB_PATH", root / "master.db"),
+                patch("src.gui.bundled_database_candidates", return_value=(snapshot,)),
+            ):
+                KyoukaAssetExplorerApp._refresh_master_db_status(app)
+
+            self.assertIn(snapshot.name, app.master_db_status_var.get())
+            self.assertIn("not been adopted or validated", app.master_db_status_var.get())
+            app._set_metadata_availability.assert_called_once_with(False)
+
+    def test_exact_target_handoff_returns_to_download_workspace(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app.notebook = Mock()
+        app.download_tab = object()
+
+        KyoukaAssetExplorerApp._show_download_targets_tab(app)
+
+        app.notebook.select.assert_called_once_with(app.download_tab)
+
+    def test_sending_manifest_to_download_clears_old_preset_selection(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app._get_selected_manifests = Mock(
+            return_value=[SimpleNamespace(name="storydata_assetmanifest")]
+        )
+        app.preset_tree = Mock()
+        app.preset_tree.selection.return_value = ("0",)
+        app.literal_search_var = FakeValue(True)
+        app.manifest_filter_var = FakeValue("story")
+        app.bundle_filter_var = FakeValue("storydata")
+        app.file_filter_var = FakeValue("vo_")
+        app.cdn_path_display_var = FakeValue("* — All CDN Paths")
+        app.preset_desc_var = FakeValue("")
+        app.notebook = Mock()
+        app.download_tab = object()
+        app._last_preview = object()
+        app._last_preview_key = object()
+        app._append_log = Mock()
+
+        KyoukaAssetExplorerApp._send_manifest_to_download_tab(app)
+
+        app.preset_tree.selection_remove.assert_called_once_with("0")
+        self.assertFalse(app.literal_search_var.get())
+        self.assertEqual(app.manifest_filter_var.get(), "^storydata_assetmanifest$")
+        self.assertEqual(app.bundle_filter_var.get(), "")
+        self.assertEqual(app.file_filter_var.get(), "")
+        self.assertEqual(app.cdn_path_display_var.get(), "a/ — Unity AssetBundles")
+        self.assertIsNone(app._last_preview)
+        self.assertIsNone(app._last_preview_key)
+        self.assertIn("Manual CDN manifest", app.preset_desc_var.get())
+        self.assertIn("a/", app.preset_desc_var.get())
+        app.notebook.select.assert_called_once_with(app.download_tab)
+
+    def test_video_preset_requires_live_verification_before_changing_filters(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app.preset_tree = Mock()
+        app.preset_tree.selection.return_value = (str(
+            next(i for i, preset in enumerate(PRESETS)
+                 if preset["cdn"] == "m/")
+        ),)
+        app.preset_desc_var = FakeValue("")
+        app.btn_delete_preset = Mock()
+        app.btn_run_delta = Mock()
+        app.delta_legacy_scope_var = FakeValue("")
+        app.delta_legacy_scope_label = Mock()
+        app.delta_include_media_check = Mock()
+        app.manifest_filter_var = FakeValue("manual_manifest")
+        app.bundle_filter_var = FakeValue("manual_bundle")
+        app.file_filter_var = FakeValue("manual_file")
+        app._last_preview = object()
+        app._last_preview_key = object()
+
+        KyoukaAssetExplorerApp._on_preset_selected(app)
+
+        self.assertEqual(app.manifest_filter_var.get(), "manual_manifest")
+        self.assertEqual(app.bundle_filter_var.get(), "manual_bundle")
+        self.assertEqual(app.file_filter_var.get(), "manual_file")
+        self.assertIn("Double-click", app.preset_desc_var.get())
+        self.assertNotIn("Run Preset", app.preset_desc_var.get())
+        app.preset_tree.identify_row.return_value = app.preset_tree.selection.return_value[0]
+        tooltip = KyoukaAssetExplorerApp._preset_tooltip_text(
+            app, SimpleNamespace(y=1)
+        )
+        self.assertIn("Use Preview Targets", tooltip)
+        self.assertIn("movie2manifest", describe_filter_scope("movie2manifest"))
+        self.assertIsNotNone(app._last_preview)
+        self.assertIsNotNone(app._last_preview_key)
+

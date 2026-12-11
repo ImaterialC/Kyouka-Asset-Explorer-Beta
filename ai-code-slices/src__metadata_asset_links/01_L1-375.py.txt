@@ -1,0 +1,375 @@
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Iterable
+
+
+@dataclass(frozen=True)
+class MetadataAssetQuery:
+    """One typed identifier lookup with an explicit provenance and manifest scope."""
+
+    value: str
+    role: str
+    manifest_kinds: tuple[str, ...] = ("asset_bundle",)
+    evidence: str = ""
+    manifest_names: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class MetadataAssetSearchPlan:
+    query: str
+    entity_label: str
+    explanation: str
+    alternate_queries: tuple[str, ...] = ()
+    asset_queries: tuple[MetadataAssetQuery, ...] = ()
+
+    @property
+    def search_queries(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys((self.query, *self.alternate_queries)))
+
+    @property
+    def typed_queries(self) -> tuple[MetadataAssetQuery, ...]:
+        if self.asset_queries:
+            return self.asset_queries
+        # Backward-compatible fallback for plans created by older callers.
+        return tuple(
+            MetadataAssetQuery(
+                value=value,
+                role="unclassified_identifier",
+                manifest_kinds=("asset_bundle", "sound", "movie"),
+                evidence="Unclassified numeric/text identifier; filename matches are candidates only.",
+            )
+            for value in self.search_queries
+        )
+
+
+@dataclass(frozen=True)
+class MetadataAssetMatch:
+    manifest_name: str
+    asset_name: str
+    kind: str
+    size: int
+    path: str
+    hash: str = ""
+    matched_queries: tuple[str, ...] = ()
+    match_roles: tuple[str, ...] = ()
+    match_evidence: tuple[str, ...] = ()
+    # Exact CDN/manifest identity; path remains the local output-relative path.
+    raw_path: str = ""
+    # Manifest field-2 digest, distinct from hash (the CDN pool URL token).
+    content_md5: str = ""
+
+    @property
+    def pool_token(self) -> str:
+        """Return the CDN pool URL token (legacy public field: hash)."""
+        return self.hash
+
+
+def _nonempty_identifier(values: dict[str, Any], names: Iterable[str]) -> str:
+    for name in names:
+        value = values.get(name)
+        if value not in (None, '', 0, '0'):
+            return str(value).strip()
+    return ''
+
+
+def _positive_identifier(values: dict[str, Any], names: Iterable[str]) -> str:
+    """Return the first non-empty, positive numeric or string identifier."""
+    for name in names:
+        value = values.get(name)
+        if value in (None, "", 0, "0"):
+            continue
+        text = str(value).strip()
+        if not text:
+            continue
+        try:
+            if int(text) <= 0:
+                continue
+        except ValueError:
+            pass
+        return text
+    return ""
+
+
+_EXPLICIT_STORY_TABLE_COLUMNS: dict[str, str] = {
+    "event_top_adv": "story_id",
+    "empress_sfc_special_adv": "princess_select_story_id",
+    "tower_schedule": "opening_story_id",
+}
+
+_VISUAL_AND_STORY_TABLE_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
+    "still": (
+        ("still_id", "still_id"),
+        ("unit_id", "unit_id"),
+        ("unit_id_1", "still_unit_id"),
+    ),
+    "space_top_data": (
+        ("still_id", "still_id"),
+        ("bg_id", "bg_id"),
+        ("prefab_id", "prefab_id"),
+        ("unit_id", "unit_id"),
+    ),
+}
+
+
+def _story_bundle_query(story_id: str, source_desc: str) -> MetadataAssetQuery:
+    """Build a storydata2_assetmanifest-scoped query for storydata_<story_id>."""
+    bundle_name = f"storydata_{story_id}"
+    return MetadataAssetQuery(
+        bundle_name,
+        "story_id",
+        ("asset_bundle",),
+        (
+            f"Story ID from {source_desc}={story_id}; the filename match must still "
+            "be checked against the bundle's internal TextAsset/container content."
+        ),
+        ("storydata2_assetmanifest",),
+    )
+
+
+def _build_movie_search_plan(values: dict[str, Any]) -> MetadataAssetSearchPlan | None:
+    """Build manifest-scoped subtitle, supporting video, and story queries for movie rows."""
+    movie_id = _positive_identifier(values, ("movie_id",))
+    story_id = _positive_identifier(values, ("story_id",))
+    if not movie_id and not story_id:
+        return None
+
+    queries: list[MetadataAssetQuery] = []
+    search_ids: list[str] = []
+    label_parts: list[str] = []
+    if movie_id:
+        subtitle_name = f"storydata_movie_{movie_id}"
+        search_ids.append(subtitle_name)
+        queries.append(
+            MetadataAssetQuery(
+                subtitle_name,
+                "movie_subtitle_filename",
+                ("asset_bundle",),
+                (
+                    f"master.db movie.movie_id={movie_id} maps to the direct CDN subtitle "
+                    f"MonoBehaviour candidate {subtitle_name} (Elements.SubtitleData) in "
+                    "storydata2_assetmanifest; inspect the bundle before classifying its contents."
+                ),
+                ("storydata2_assetmanifest",),
+            )
+        )
+        search_ids.append(movie_id)
+        queries.append(
+            MetadataAssetQuery(
+                movie_id,
+                "supporting_movie_filename",
+                ("movie",),
+                (
+                    f"master.db movie.movie_id={movie_id} searches movie2manifest for "
+                    "supporting video (.usm) media only, not text or subtitle source."
+                ),
+                ("movie2manifest",),
+            )
+        )
+        label_parts.append(f"Movie {movie_id}")
+    if story_id:
+        story_query = _story_bundle_query(story_id, "movie.story_id")
+        search_ids.append(story_query.value)
+        queries.append(story_query)
+        label_parts.append(f"Story {story_id}")
+
+    return MetadataAssetSearchPlan(
+        search_ids[0],
+        "Movie · " + " · ".join(label_parts),
+        (
+            "Search storydata2_assetmanifest for the direct CDN subtitle MonoBehaviour "
+            "candidate (storydata_movie_<movie_id>) and optional storydata_<story_id>, "
+            "and search movie2manifest separately for supporting video media only (not text source)."
+        ),
+        tuple(search_ids[1:]),
+        tuple(queries),
+    )
+
+
+def _build_visual_and_story_plan(
+    table: str,
+    values: dict[str, Any],
+    visual_columns: tuple[tuple[str, str], ...],
+) -> MetadataAssetSearchPlan | None:
+    """Build visual/still queries alongside a manifest-scoped storydata_<story_id> query."""
+    visual_queries: list[MetadataAssetQuery] = []
+    seen_values: set[str] = set()
+    for column, role in visual_columns:
+        identifier = _positive_identifier(values, (column,))
+        if not identifier or identifier in seen_values:
+            continue
+        seen_values.add(identifier)
+        visual_queries.append(
+            MetadataAssetQuery(
+                identifier,
+                role,
+                ("asset_bundle",),
+                (
+                    f"master.db {table}.{column}={identifier} is a supporting visual/still "
+                    "asset candidate; inspect the bundle before classifying its contents."
+                ),
+            )
+        )
+
+    story_id = _positive_identifier(values, ("story_id",))
+    story_queries = (
+        (_story_bundle_query(story_id, f"{table}.story_id"),) if story_id else ()
+    )
+
+    ordered_queries = (
+        (*visual_queries, *story_queries)
+        if table == "still"
+        else (*story_queries, *visual_queries)
+    )
+    if not ordered_queries:
+        return None
+
+    search_ids = tuple(dict.fromkeys(item.value for item in ordered_queries))
+    label = (
+        f"Still · {search_ids[0]}"
+        if table == "still"
+        else f"{table} · {search_ids[0]}"
+    )
+    explanation = (
+        "Search AssetBundle manifests for supporting visual/still assets and search "
+        "storydata2_assetmanifest for the linked storydata_<story_id> candidate where present."
+    )
+    return MetadataAssetSearchPlan(
+        search_ids[0],
+        label,
+        explanation,
+        search_ids[1:],
+        ordered_queries,
+    )
+
+
+def _identifier_from_record_key(result: Any) -> tuple[str, str]:
+    """Use a row's actual SQLite primary-key label when its column is not curated."""
+    record_key = str(getattr(result, "key", "") or "")
+    for part in re.split(r"[;,]", record_key):
+        if "=" not in part:
+            continue
+        name, value = (piece.strip() for piece in part.split("=", 1))
+        if name.casefold().endswith("_id") and value not in ("", "0"):
+            return value, name
+    return "", ""
+
+
+def _related_unit_search_ids(result: Any, unit_id: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Collect DB-backed prefab, homepage background, and My Page still identifiers."""
+    derived = dict(getattr(result, 'derived', {}) or {})
+    candidates: list[str] = []
+    notes: list[str] = []
+
+    unit_data = dict(derived.get('Related unit data for CDN search', {}) or {})
+    if not unit_data and str(getattr(result, 'table_name', '')).casefold() == 'unit_data':
+        unit_data = dict(getattr(result, 'values', {}) or {})
+    prefab_ids = [
+        str(unit_data[name]).strip()
+        for name in ('prefab_id', 'prefab_id_battle')
+        if unit_data.get(name) not in (None, '', 0, '0')
+    ]
+    for value in prefab_ids:
+        if value != unit_id and value not in candidates:
+            candidates.append(value)
+    if prefab_ids:
+        notes.append('prefab ID(s): ' + ', '.join(prefab_ids))
+
+    background = dict(derived.get('Related homepage background for CDN search', {}) or {})
+    bg_id = _nonempty_identifier(background, ('bg_id',))
+    if bg_id:
+        if bg_id != unit_id and bg_id not in candidates:
+            candidates.append(bg_id)
+        notes.append(f"homepage background bg_id={bg_id}")
+
+    my_page_stills = derived.get('My Page still assets for CDN search', ()) or ()
+    still_ids: list[str] = []
+    still_character_ids: list[str] = []
+    for item in my_page_stills:
+        row = dict(item or {})
+        still_id = _nonempty_identifier(row, ('still_id',))
+        if still_id:
+            still_ids.append(still_id)
+            if still_id != unit_id and still_id not in candidates:
+                candidates.append(still_id)
+        internal_unit_id = _nonempty_identifier(row, ('unit_id_1',))
+        if internal_unit_id:
+            still_character_ids.append(internal_unit_id)
+            if internal_unit_id != unit_id and internal_unit_id not in candidates:
+                candidates.append(internal_unit_id)
+    if still_ids:
+        notes.append('My Page still ID(s): ' + ', '.join(dict.fromkeys(still_ids)))
+    if still_character_ids:
+        notes.append('My Page still character ID(s): ' + ', '.join(dict.fromkeys(still_character_ids)))
+    return tuple(candidates), tuple(notes)
+
+def _related_unit_asset_queries(
+    result: Any,
+    unit_id: str,
+) -> tuple[MetadataAssetQuery, ...]:
+    """Build typed CDN candidates from optional, schema-checked DB relationships."""
+    derived = dict(getattr(result, "derived", {}) or {})
+    candidates: list[MetadataAssetQuery] = []
+
+    unit_data = dict(derived.get("Related unit data for CDN search", {}) or {})
+    if not unit_data and str(getattr(result, "table_name", "")).casefold() == "unit_data":
+        unit_data = dict(getattr(result, "values", {}) or {})
+    for column in ("prefab_id", "prefab_id_battle"):
+        value = _nonempty_identifier(unit_data, (column,))
+        if value and value != unit_id:
+            candidates.append(
+                MetadataAssetQuery(
+                    value,
+                    column,
+                    ("asset_bundle",),
+                    f"master.db unit_data.{column} is linked to unit_id={unit_id}; bundle filename hit is still a candidate.",
+                )
+            )
+
+    background = dict(derived.get("Related homepage background for CDN search", {}) or {})
+    bg_id = _nonempty_identifier(background, ("bg_id",))
+    if bg_id and bg_id != unit_id:
+        candidates.append(
+            MetadataAssetQuery(
+                bg_id,
+                "bg_id",
+                ("asset_bundle",),
+                f"master.db unit_background links bg_id={bg_id} to unit_id={unit_id}.",
+            )
+        )
+
+    for item in derived.get("My Page still assets for CDN search", ()) or ():
+        row = dict(item or {})
+        still_id = _nonempty_identifier(row, ("still_id",))
+        if still_id and still_id != unit_id:
+            candidates.append(
+                MetadataAssetQuery(
+                    still_id,
+                    "still_id",
+                    ("asset_bundle",),
+                    f"master.db still row links still_id={still_id} to character unit_id={unit_id}.",
+                )
+            )
+        related_unit = _nonempty_identifier(row, ("unit_id_1",))
+        if related_unit and related_unit != unit_id:
+            candidates.append(
+                MetadataAssetQuery(
+                    related_unit,
+                    "still_unit_id",
+                    ("asset_bundle",),
+                    f"master.db still row for unit_id={unit_id} references unit_id_1={related_unit}.",
+                )
+            )
+
+    seen: set[tuple[str, str]] = set()
+    unique: list[MetadataAssetQuery] = []
+    for candidate in candidates:
+        key = (candidate.value, candidate.role)
+        if key not in seen:
+            seen.add(key)
+            unique.append(candidate)
+    return tuple(unique)
+
+

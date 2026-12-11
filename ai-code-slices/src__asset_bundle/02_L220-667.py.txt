@@ -1,0 +1,448 @@
+    def inspect_bundle_details(
+        self,
+        *,
+        max_objects: int = MAX_BUNDLE_INSPECTION_OBJECTS,
+        max_japanese_text_fields: int = MAX_BUNDLE_JAPANESE_TEXT_FIELDS,
+        max_japanese_text_bytes: int = MAX_BUNDLE_JAPANESE_TEXT_BYTES,
+        cancel_event: Any | None = None,
+    ) -> tuple[BundleContentSummary, list[UnityObjectRecord]]:
+        """Inspect object categories and capture searchable Unity object metadata.
+
+        The inventory contains metadata only. Asset payloads are not copied into
+        SQLite, and failures to read non-TextAsset objects do not abort the scan.
+        TextAsset read failures remain fatal because content-profile classification
+        depends on their internal names.
+        """
+        unitypy = _get_unitypy()
+        if unitypy is None:
+            raise RuntimeError(
+                "UnityPy is not installed. Install it with: "
+                "python -m pip install -r requirements.txt"
+            )
+        if not self.path.is_file():
+            raise FileNotFoundError(f"Bundle was not found on disk: {self.path}")
+
+        max_objects = int(max_objects)
+        max_japanese_text_fields = int(max_japanese_text_fields)
+        max_japanese_text_bytes = int(max_japanese_text_bytes)
+        if max_objects < 1:
+            raise ValueError("max_objects must be at least 1.")
+        if max_japanese_text_fields < 1:
+            raise ValueError("max_japanese_text_fields must be at least 1.")
+        if max_japanese_text_bytes < 1:
+            raise ValueError("max_japanese_text_bytes must be at least 1.")
+
+        counts = {
+            "story_assets": 0,
+            "text_assets": 0,
+            "spine_assets": 0,
+            "image_assets": 0,
+            "unparsed_script_objects": 0,
+            "parsed_script_objects": 0,
+        }
+        records: list[UnityObjectRecord] = []
+        inspected_objects = 0
+        extracted_text_fields = 0
+        raw_text_asset_payload_bytes = 0
+        extracted_text_bytes = 0
+        if cancel_event is not None and cancel_event.is_set():
+            raise ExternalProcessCancelledError("Bundle inspection cancelled.")
+        env = unitypy.load(str(self.path))
+        try:
+            objects = env.objects
+            try:
+                declared_object_count = len(objects)
+            except (TypeError, AttributeError):
+                declared_object_count = None
+            if declared_object_count is not None and declared_object_count > max_objects:
+                raise BundleInspectionLimitError(
+                    f"Bundle {self.name} contains {declared_object_count:,} Unity object(s); "
+                    f"the ordinary inspection limit is {max_objects:,}. "
+                    "The bundle was not indexed or content-classified."
+                )
+
+            for obj in objects:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise ExternalProcessCancelledError("Bundle inspection cancelled.")
+                inspected_objects += 1
+                if inspected_objects > max_objects:
+                    raise BundleInspectionLimitError(
+                        f"Bundle {self.name} exceeded the ordinary inspection limit "
+                        f"of {max_objects:,} Unity object(s). The bundle was not indexed "
+                        "or content-classified."
+                    )
+                object_type = str(
+                    getattr(getattr(obj, "type", None), "name", "") or ""
+                )
+                try:
+                    path_id = int(getattr(obj, "path_id", 0) or 0)
+                except (TypeError, ValueError, OverflowError):
+                    path_id = 0
+
+                container_value = ""
+                try:
+                    raw_container = getattr(obj, "container", None)
+                    container_value = str(raw_container) if raw_container is not None else ""
+                except Exception:
+                    # A broken container pointer should not prevent object indexing.
+                    container_value = ""
+
+                object_name = ""
+                name_error = ""
+                script_name = ""
+                script_namespace = ""
+                script_assembly = ""
+                japanese_texts = ()
+                script_tree_parsed = False
+                text_asset_category = ""
+                content_parser = ""
+                content_parse_status = ""
+                content_parse_error = ""
+                data = None
+                if object_type in {
+                    "TextAsset", "Texture2D", "Sprite", "MonoBehaviour", "ScriptableObject"
+                }:
+                    try:
+                        if object_type in ("MonoBehaviour", "ScriptableObject"):
+                            # Read the common serialized header even when a custom
+                            # MonoBehaviour TypeTree is unavailable.
+                            data = obj.read(check_read=False)
+                        else:
+                            data = obj.read()
+                        raw_name = (
+                            data.get("m_Name")
+                            if isinstance(data, dict)
+                            else getattr(data, "m_Name", None)
+                        )
+                        if raw_name is not None:
+                            object_name = str(raw_name)
+                    except Exception as exc:
+                        name_error = f"{type(exc).__name__}: {exc}"
+                        if object_type == "TextAsset":
+                            raise RuntimeError(
+                                f"Unable to inspect TextAsset in {self.name}: {exc}"
+                            ) from exc
+
+                if object_type == "TextAsset" and data is not None:
+                    raw_payload = (
+                        data.get("m_Script")
+                        if isinstance(data, dict)
+                        else getattr(data, "m_Script", None)
+                    )
+                    if isinstance(raw_payload, str):
+                        # UnityPy's TextAsset reader decodes m_Script with
+                        # UTF-8/surrogateescape. Re-encoding with the same
+                        # handler reconstructs the original binary bytes.
+                        if len(raw_payload) > max_japanese_text_bytes:
+                            payload_bytes = max_japanese_text_bytes + 1
+                        else:
+                            payload_bytes = len(
+                                raw_payload.encode("utf-8", errors="surrogateescape")
+                            )
+                    elif isinstance(raw_payload, memoryview):
+                        payload_bytes = raw_payload.nbytes
+                    elif isinstance(raw_payload, (bytes, bytearray)):
+                        payload_bytes = len(raw_payload)
+                    else:
+                        payload_bytes = 0
+                    raw_text_asset_payload_bytes += payload_bytes
+                    if raw_text_asset_payload_bytes > max_japanese_text_bytes:
+                        limit_mib = max_japanese_text_bytes / (1024 * 1024)
+                        raise BundleInspectionLimitError(
+                            f"Bundle {self.name} exceeded the ordinary raw TextAsset payload "
+                            f"budget of {limit_mib:.1f} MiB. "
+                            "The bundle was not indexed or content-classified."
+                        )
+                    text_asset_category = classify_text_asset_name(object_name, self.name)
+                    if text_asset_category == BundleContentProfile.STORY_ONLY.value:
+                        content_parser = "story_deserializer_raw_v1"
+                        try:
+                            if isinstance(raw_payload, str):
+                                # UnityPy exposes TextAsset.m_Script as str and
+                                # decodes it with UTF-8/surrogateescape. Preserve
+                                # every original byte before binary Story parsing.
+                                story_payload = raw_payload.encode(
+                                    "utf-8",
+                                    errors="surrogateescape",
+                                )
+                            elif isinstance(raw_payload, memoryview):
+                                story_payload = raw_payload.tobytes()
+                            elif isinstance(raw_payload, (bytes, bytearray)):
+                                story_payload = bytes(raw_payload)
+                            else:
+                                raise TypeError(
+                                    "Story TextAsset payload is not a supported string or bytes-like value."
+                                )
+                            raw_commands = deserialize_story_raw(story_payload)
+                            story_tree = [
+                                {
+                                    "command_id": command_id.name,
+                                    "arguments": arguments,
+                                }
+                                for command_id, arguments in raw_commands
+                            ]
+                            japanese_texts = extract_japanese_text_fields(
+                                story_tree,
+                                root_path="story",
+                            )
+                            if raw_commands:
+                                content_parse_status = "parsed"
+                            else:
+                                content_parse_status = "no_commands"
+                                content_parse_error = (
+                                    "The Story parser returned no command records; "
+                                    "the payload may be empty, unsupported, or malformed."
+                                )
+                        except Exception as exc:
+                            japanese_texts = ()
+                            content_parse_status = "failed"
+                            content_parse_error = f"{type(exc).__name__}: {exc}"[:1000]
+                    else:
+                        japanese_texts = extract_text_asset_fields(raw_payload)
+
+                if object_type in ("MonoBehaviour", "ScriptableObject") and data is not None:
+                    if object_type == "MonoBehaviour":
+                        (
+                            script_name,
+                            script_namespace,
+                            script_assembly,
+                        ) = read_monoscript_metadata(data)
+                    try:
+                        if not has_game_specific_typetree(
+                            obj,
+                            env,
+                            script_name=script_name,
+                            script_namespace=script_namespace,
+                            script_assembly=script_assembly,
+                        ):
+                            raise RuntimeError(
+                                "No game-specific serialized TypeTree or generated class nodes are available."
+                            )
+                        read_tree = getattr(obj, "read_typetree", None)
+                        if callable(read_tree):
+                            serialized_tree = read_tree()
+                        else:
+                            parse_tree = getattr(obj, "parse_as_dict", None)
+                            if not callable(parse_tree):
+                                raise RuntimeError("UnityPy object exposes no TypeTree reader.")
+                            serialized_tree = parse_tree()
+                        script_tree_parsed = True
+                        japanese_texts = extract_japanese_text_fields(serialized_tree)
+                        if not object_name and isinstance(serialized_tree, dict):
+                            object_name = str(serialized_tree.get("m_Name", "") or "")
+                    except Exception as exc:
+                        tree_error = (
+                            f"TypeTree unavailable: {type(exc).__name__}: {exc}"
+                        )
+                        name_error = "; ".join(
+                            item for item in (name_error, tree_error) if item
+                        )
+
+                if japanese_texts:
+                    extracted_text_fields += len(japanese_texts)
+                    if extracted_text_fields > max_japanese_text_fields:
+                        raise BundleInspectionLimitError(
+                            f"Bundle {self.name} exceeded the ordinary inspection limit of "
+                            f"{max_japanese_text_fields:,} Japanese text field(s). "
+                            "The bundle was not indexed or content-classified."
+                        )
+                    extracted_text_bytes += sum(
+                        len(field.source_text.encode("utf-8", errors="replace"))
+                        for field in japanese_texts
+                    )
+                    if extracted_text_bytes > max_japanese_text_bytes:
+                        limit_mib = max_japanese_text_bytes / (1024 * 1024)
+                        actual_mib = extracted_text_bytes / (1024 * 1024)
+                        raise BundleInspectionLimitError(
+                            f"Bundle {self.name} exceeded the ordinary aggregate Japanese-text "
+                            f"budget of {limit_mib:.1f} MiB (at least {actual_mib:.1f} MiB). "
+                            "The bundle was not indexed or content-classified."
+                        )
+
+                if object_type in ("Texture2D", "Sprite"):
+                    counts["image_assets"] += 1
+                elif object_type == "TextAsset":
+                    category = text_asset_category or classify_text_asset_name(object_name, self.name)
+                    if category == BundleContentProfile.STORY_ONLY.value:
+                        counts["story_assets"] += 1
+                    elif category == BundleContentProfile.SPINE_ONLY.value:
+                        counts["spine_assets"] += 1
+                    else:
+                        counts["text_assets"] += 1
+                elif object_type in ("MonoBehaviour", "ScriptableObject"):
+                    if script_tree_parsed:
+                        counts["parsed_script_objects"] += 1
+                    else:
+                        # Unknown custom TypeTrees stay in text/story profiles so
+                        # the content filter cannot discard a possible label bundle.
+                        counts["unparsed_script_objects"] += 1
+                    if japanese_texts:
+                        counts["text_assets"] += 1
+
+                records.append(
+                    UnityObjectRecord(
+                        path_id=path_id,
+                        object_type=object_type or "Unknown",
+                        object_name=object_name,
+                        container=container_value,
+                        name_error=name_error,
+                        script_name=script_name,
+                        script_namespace=script_namespace,
+                        script_assembly=script_assembly,
+                        japanese_texts=tuple(japanese_texts),
+                        content_parser=content_parser,
+                        content_parse_status=content_parse_status,
+                        content_parse_error=content_parse_error,
+                    )
+                )
+        finally:
+            del env
+
+        return BundleContentSummary(**counts), records
+
+    def inspect_content(self) -> BundleContentSummary:
+        """Backward-compatible category-only view of the bundle inspection."""
+        summary, _records = self.inspect_bundle_details()
+        return summary
+
+    def extract_matching(
+        self,
+        file_filter: str = "",
+        *,
+        literal: bool = False,
+        settings: RuntimeSettings | None = None,
+        content_profile: str = BundleContentProfile.ALL.value,
+        on_log: Callable[[str, str], None] | None = None,
+        cancel_event: Any | None = None,
+    ) -> tuple[int, int, list[str]]:
+        """
+        Safely unpack and convert matching objects inside this already-downloaded
+        Unity AssetBundle, freeing memory immediately afterward.
+
+        Returns:
+            (extracted_count, skipped_count, error_messages)
+        """
+        extracted = 0
+        skipped = 0
+        errors: list[str] = []
+
+        if cancel_event is not None and cancel_event.is_set():
+            return 0, 0, []
+
+        if not self.path.exists():
+            return 0, 0, [f"Bundle was not found on disk: {self.path}"]
+
+        try:
+            regex = compile_filter(file_filter, literal=literal)
+            if content_profile not in BundleContentProfile.choices():
+                raise ValueError(
+                    f"Unknown AssetBundle content profile: {content_profile}"
+                )
+        except ValueError as exc:
+            return 0, 0, [str(exc)]
+
+        unitypy = _get_unitypy()
+        if unitypy is None:
+            return 0, 0, [
+                "Unable to open UnityPy bundle "
+                f"{self.name}: UnityPy is not installed. Run: python -m pip install -r requirements.txt"
+            ]
+
+        env: Any = None
+        try:
+            env = unitypy.load(str(self.path))
+            bundle_files = self._collect_bundle_files_from_env(env, on_log=on_log)
+        except Exception as exc:
+            if env is not None:
+                del env
+            return 0, 0, [f"Unable to open UnityPy bundle {self.name}: {exc}"]
+
+        use_layout_batch = bool(
+            settings is not None
+            and (
+                getattr(settings, "flatten_extracted_output", False)
+                or getattr(settings, "prefix_extracted_filenames", False)
+            )
+        )
+        raw_parent = self.raw_path
+        if "/" not in raw_parent:
+            try:
+                raw_parent = self.path.relative_to(self.base_dir).as_posix()
+            except Exception:
+                raw_parent = self.name
+
+        layout_ctx = (
+            batch_derivative_claims(self.base_dir)
+            if use_layout_batch
+            else nullcontext(None)
+        )
+        try:
+            with layout_ctx as layout_session:
+                matched_bfiles: list[BundleFile] = []
+                preclaim_requests = []
+                for bfile in bundle_files:
+                    if cancel_event is not None and cancel_event.is_set():
+                        return extracted, skipped, errors
+                    if not bfile.matches_content_profile(content_profile):
+                        skipped += 1
+                        continue
+                    if settings is not None and settings.image_format:
+                        bfile._image_format = settings.image_format
+                    if regex is not None and not regex.search(bfile.name):
+                        continue
+                    matched_bfiles.append(bfile)
+                    if (
+                        layout_session is not None
+                        and bfile._is_enabled_by_settings(settings)
+                        and not bfile._is_skel_named()
+                    ):
+                        req = bfile.build_layout_claim_request(settings=settings)
+                        if req is not None:
+                            preclaim_requests.append(req)
+
+                if cancel_event is not None and cancel_event.is_set():
+                    return extracted, skipped, errors
+
+                if layout_session is not None and preclaim_requests:
+                    layout_session.preclaim_batch(preclaim_requests)
+
+                for bfile in matched_bfiles:
+                    if cancel_event is not None and cancel_event.is_set():
+                        return extracted, skipped, errors
+                    try:
+                        status = bfile.extract(
+                            settings=settings,
+                            on_log=on_log,
+                            layout_session=layout_session,
+                        )
+                        if status == "extracted":
+                            extracted += 1
+                        else:
+                            skipped += 1
+                    except Exception as exc:
+                        errors.append(f"{self.name}::{bfile.name} -> {exc}")
+
+                if cancel_event is not None and cancel_event.is_set():
+                    return extracted, skipped, errors
+
+                mb_extracted, mb_skipped, mb_errors = extract_monobehaviour_structures(
+                    env=env,
+                    bundle_name=self.name,
+                    bundle_path=self.path,
+                    bundle_raw_path=raw_parent,
+                    base_dir=self.base_dir,
+                    regex=regex,
+                    settings=settings,
+                    content_profile=content_profile,
+                    layout_session=layout_session,
+                    on_log=on_log,
+                    cancel_event=cancel_event,
+                )
+                extracted += mb_extracted
+                skipped += mb_skipped
+                errors.extend(mb_errors)
+        finally:
+            self.release()
+            del env
+
+        return extracted, skipped, errors

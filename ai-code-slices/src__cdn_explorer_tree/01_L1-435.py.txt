@@ -1,0 +1,435 @@
+"""Pure headless virtual CDN folder tree model for the Explorer tab (Stage 3, #146).
+
+Builds a deterministic three-root virtual folder hierarchy (AssetBundles, Sound,
+Movie) from loaded CDN manifests without downloading asset binaries, importing
+Tkinter, or importing UnityPy.
+
+Invariants:
+- Strictly separates field-2 ``content_md5`` from field-3 ``pool_token``.
+- Preserves exact raw CDN paths (``a/...``, ``v/...``, ``b/...``, ``s/...``,
+  ``m/...``) independently from local output-relative paths (``v/awb/...``,
+  ``m/usm/...``) and never mutates target identity when toggling display labels.
+- Isolates ``.cdb`` and ``.sig`` Master Data entries from Unity exact-target
+  and conversion handoffs (Guardrail G-07).
+- Uses boundary-safe numeric matching (``(?<!\\d)<unit_id>(?!\\d)``) when
+  filtering by Stage 1 ``AliasCatalog`` unit IDs.
+"""
+from __future__ import annotations
+
+import re
+import threading
+from collections import Counter, OrderedDict
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+from typing import Any, Literal
+
+from .alias_catalog import AliasCatalog, AliasResolution
+from .glossary import ASSET_GLOSSARY
+from .intent_resolver import (
+    DerivedCdnPatterns,
+    FACET_SPECS,
+    FacetKey,
+    IntentResolution,
+    IntentResolver,
+)
+from .metadata_asset_links import MetadataAssetMatch
+from .path_safety import _normalize_resolved_path
+
+RootKey = Literal["asset_bundles", "sound", "movie"]
+TargetKind = Literal["asset_bundle", "sound", "movie", "cdb"]
+NodeKind = Literal["virtual_root", "root", "group", "subgroup", "file"]
+CheckState = Literal["unchecked", "partial", "checked"]
+HandoffAction = Literal["empty", "cdb_only", "single_standard", "multi_standard"]
+ItemSortKey = Literal["path", "name", "size", "type", "manifest", "folder"]
+IconKey = Literal["folder", "unity_bundle", "audio", "video", "cdb_raw", "generic"]
+
+ROOT_ALL_ID = "root:all"
+MAX_ITEM_PAGE_SIZE = 250
+ITEM_PAGE_CACHE_MAX_SIZE = 4
+_VALID_ITEM_SORT_KEYS: frozenset[str] = frozenset(
+    {"path", "name", "size", "type", "manifest", "folder"}
+)
+
+CHECK_MARKERS: dict[CheckState, str] = {
+    "unchecked": "[ ]",
+    "partial": "[-]",
+    "checked": "[x]",
+}
+
+ROOT_ORDER: tuple[RootKey, ...] = ("asset_bundles", "sound", "movie")
+
+_ROOT_META: dict[RootKey, tuple[str, str, str]] = {
+    "asset_bundles": (
+        "AssetBundles (a/)",
+        "a/",
+        "Unity AssetBundles and manifest-indexed assets under a/.",
+    ),
+    "sound": (
+        "Sound (v/, b/, s/)",
+        "soundmanifest",
+        "Character voices (v/), background music (b/), and sound effects (s/).",
+    ),
+    "movie": (
+        "Movie (m/)",
+        "movie2manifest",
+        "Criware cutscene and Union Burst videos (.usm) under m/.",
+    ),
+}
+
+# Ordered from most specific to least specific so storydata_movie_,
+# storydata_still_, and storydata_spine_still_ are never swallowed by storydata.
+_ASSET_PREFIX_GROUPS: tuple[tuple[str, tuple[str, ...], str, str, str], ...] = (
+    (
+        "storydata_movie_",
+        ("storydata_movie_", "movie_"),
+        "Cutscene Subtitles (storydata_movie_)",
+        "a/storydata_movie_*",
+        "Timed movie subtitle MonoBehaviour bundles under a/.",
+    ),
+    (
+        "still",
+        ("storydata_still_", "storydata_spine_still_", "still"),
+        "Story & Bond CG Illustrations (still)",
+        "a/storydata_still_* / a/still_*",
+        "Full-screen story and character bond CG illustrations (including Spine stills).",
+    ),
+    (
+        "storydata",
+        ("storydata",),
+        "Story Scripts (storydata)",
+        "a/storydata_*",
+        "Encrypted ADV visual novel dialogue script bundles.",
+    ),
+    (
+        "bg",
+        ("bg",),
+        "Backgrounds (bg)",
+        "a/bg_*",
+        "Story, menu, and battle scene backgrounds.",
+    ),
+    (
+        "icon",
+        ("icon",),
+        "Icons (icon)",
+        "a/icon_*",
+        "Character, item, equipment, and skill icon bundles.",
+    ),
+    (
+        "atlasngui",
+        ("atlasngui",),
+        "UI Atlases (atlasngui)",
+        "a/atlasngui_*",
+        "Packed NGUI sprite atlases and UI texture sheets.",
+    ),
+    (
+        "unit",
+        ("unit",),
+        "Characters & Units (unit)",
+        "a/unit_*",
+        "Character portraits, cards, and unit artwork bundles.",
+    ),
+    (
+        "spine",
+        ("spine",),
+        "Spine2D Rigs (spine)",
+        "a/spine_*",
+        "Chibi Spine2D skeletal animation rigs (.cysp/.atlas/.png).",
+    ),
+    (
+        "room",
+        ("room",),
+        "Guildhouse / Room (room)",
+        "a/room_*",
+        "Guildhouse furniture, decorations, and chibi room bundles.",
+    ),
+    (
+        "hatsune",
+        ("hatsune",),
+        "Story Events (hatsune)",
+        "a/hatsune_*",
+        "Monthly limited Story Event assets (codename: hatsune).",
+    ),
+    (
+        "shiori",
+        ("shiori",),
+        "Side Stories (shiori)",
+        "a/shiori_*",
+        "Permanent archived Side Story event assets (codename: shiori).",
+    ),
+    (
+        "consttext",
+        ("consttext",),
+        "Constant Text / Config (consttext)",
+        "a/consttext_*",
+        "Static constant text and configuration bundles.",
+    ),
+    (
+        "prefab",
+        ("prefab",),
+        "UI Prefabs (prefab)",
+        "a/prefab_*",
+        "Unity UI layout prefabs for menus, buttons, and dialogs.",
+    ),
+    (
+        "mypage",
+        ("mypage",),
+        "Home Screen / MyPage (mypage)",
+        "a/mypage_*",
+        "Home screen banners, dynamic backgrounds, and props.",
+    ),
+)
+
+_CATCHALL_SUBGROUP_LABELS: dict[str, tuple[str, str]] = {
+    "comic": ("Four-Panel Comics (comic)", "Loading-screen four-panel comics."),
+    "wac": ("Daily / Birthday Art (wac)", "Calendar, birthday, and special daily artwork."),
+    "tower": ("Luna Tower (tower)", "Luna Tower floor and crossover event assets."),
+    "clanbattle": ("Clan Battle (clanbattle)", "Monthly Clan Battle guild raid assets."),
+    "clan": ("Clan Battle (clan)", "Clan and guild raid assets."),
+    "emblem": ("Player Titles & Emblems (emblem)", "Profile title badges and emblems."),
+    "gacha": ("Gacha Banners (gacha)", "Gacha banner visuals and animation bundles."),
+    "minigame": ("Event Mini-Games (minigame)", "Event mini-game visuals and prefabs."),
+    "shader": ("Shaders (shader)", "Unity graphics shaders."),
+    "font": ("Fonts (font)", "Game font assets."),
+    "dear": ("Trust Sub-Events (dear)", "Character trust and affection sub-event assets."),
+    "caravan": ("Caravan Mode (caravan)", "Caravan board mode visuals and assets."),
+    "abyss": ("Abyssal Quests (abyss)", "Abyssal deep-zone quest assets."),
+    "tdf": ("Dimension Fault (tdf)", "Dimension Fault exploration assets."),
+    "talent": ("Elemental Talent (talent)", "Elemental attribute progression assets."),
+    "all": ("General / Shared (all)", "Shared general-purpose Unity AssetBundles."),
+}
+
+_SOUND_GROUPS: dict[str, tuple[str, str, str]] = {
+    "voice": ("Character Voices (v/)", "v/", "Voiced dialogue and character battle/menu lines."),
+    "bgm": ("Background Music (b/)", "b/", "In-game background music tracks."),
+    "se": ("Sound Effects (s/)", "s/", "UI clicks, combat impacts, and ambient sound effects."),
+    "other_sound": ("Other Sound", "soundmanifest (other)", "Other soundmanifest audio entries."),
+}
+
+# Census-verified Movie (m/) groups (movie2manifest, 3,899 rows across 28 prefixes).
+# Ordered most-specific first; checked only when raw_path starts with "m/".
+_MOVIE_PREFIX_GROUPS: tuple[tuple[str, tuple[str, ...], str, str, str], ...] = (
+    (
+        "cutin",
+        ("cutin_",),
+        "Union Burst Cut-ins (cutin_)",
+        "m/cutin_*",
+        "Character Union Burst cut-in videos (.usm).",
+    ),
+    (
+        "character",
+        ("character_",),
+        "Character Animations (character_)",
+        "m/character_*",
+        "Character animation and Union Burst sequence videos (.usm).",
+    ),
+    (
+        "new_character",
+        ("new_character_",),
+        "New Character Intros (new_character_)",
+        "m/new_character_*",
+        "New character unlock and introduction videos (.usm).",
+    ),
+    (
+        "story",
+        ("story_", "story_extra_"),
+        "Story Cutscenes (story_ / story_extra_)",
+        "m/story_*",
+        "Story and extra anime cutscene videos (.usm).",
+    ),
+    (
+        "event",
+        ("event_",),
+        "Event Videos (event_)",
+        "m/event_*",
+        "Story event promotional and cutscene videos (.usm).",
+    ),
+    (
+        "p_skill",
+        ("p_skill_",),
+        "Princess Skills (p_skill_)",
+        "m/p_skill_*",
+        "Princess skill normal and shadow animation videos (.usm).",
+    ),
+    (
+        "view",
+        ("view_",),
+        "Gacha & UI Videos (view_*)",
+        "m/view_*",
+        "Gacha pickup/prize, quest, and story UI preview videos (.usm).",
+    ),
+)
+
+_MOVIE_OTHER_GROUP: tuple[str, str, str] = (
+    "Other Videos (m/)",
+    "m/* (other)",
+    "Additional movie2manifest video entries (arcade, title, vote, wac, or other paths).",
+)
+
+# Anchored O(1) stem-ID extractors (zero alternation cliffs on 50k trees).
+_STEM_UNIT_ART_RE = re.compile(
+    r"^a/(?:unit_icon_unit_|icon_unit_plate_|spine_full_|spine_sdnormal_|spine_sdshadow_)(\d{6})(?!\d)"
+)
+_STEM_UNIT_EXACT_RE = re.compile(
+    r"^a/(?:unit_|icon_unit_|spine_)(?:[a-z0-9_]*_)?(\d{6})(?!\d)"
+)
+_STEM_VO_CMN_4D_RE = re.compile(r"^v/vo_cmn_(\d{4})\.(?:acb|awb)$")
+_STEM_VO_CMN_BTL_6D_RE = re.compile(r"^v/vo_(?:cmn|btl)_(\d{6})(?!\d)")
+_STEM_VO_EXACT_RE = re.compile(r"^v/vo_(?:[a-z0-9_]*_)?(\d{6})(?!\d)")
+_STEM_VO_ADV_7D_RE = re.compile(r"^v/(?:t/)?vo_adv_(\d{7})(?!\d)")
+_STEM_CUTIN_6D_RE = re.compile(r"^m/cutin_(\d{6})(?!\d)")
+_STEM_CHAR_MOVIE_6D_RE = re.compile(r"^m/character_(\d{6})(?!\d)")
+_STEM_EVENT_MOVIE_RE = re.compile(r"^m/event_(\d+)(?!\d)")
+_STEM_STORYDATA_7D_RE = re.compile(r"^a/storydata_(?:storydata_)?(\d{7})(?!\d)")
+_STEM_STORYDATA_1_7D_RE = re.compile(r"^a/storydata_(?:storydata_)?(1\d{6})(?!\d)")
+_STEM_VO_ADV_1_7D_RE = re.compile(r"^v/(?:t/)?vo_adv_(1\d{6})(?!\d)")
+_STEM_STORYDATA_5_7D_RE = re.compile(r"^a/storydata_(?:storydata_)?(5\d{6})(?!\d)")
+_STEM_STILL_9D_RE = re.compile(r"^a/storydata_(?:spine_)?still_(\d{9})(?!\d)")
+_STEM_STILL_5_9D_RE = re.compile(r"^a/storydata_(?:spine_)?still_(5\d{8})(?!\d)")
+_STEM_SHIORI_TEASER_5D_RE = re.compile(r"^a/event_shiori_teaser_(\d{5})(?!\d)")
+
+_CDB_FILENAME_RE = re.compile(r"\.(?:cdb(?:\.sig)?|sig)$", re.IGNORECASE)
+_MD5_HEX_RE = re.compile(r"^[0-9a-f]{32}$", re.IGNORECASE)
+_TOKEN_SPLIT_RE = re.compile(r"[^a-z0-9]+")
+_EXACT_CDN_ROOT_CODES = frozenset({"a/", "v/", "b/", "s/", "m/"})
+
+_GLOSSARY_BY_CODE: dict[str, str] = {
+    term.code.casefold().rstrip("/"): term.meaning for term in ASSET_GLOSSARY
+}
+
+
+def format_bytes(size: int) -> str:
+    """Format byte counts concisely for Explorer tree columns and selection bars."""
+    value = float(max(0, int(size)))
+    for unit in ("B", "KiB", "MiB", "GiB"):
+        if value < 1024.0 or unit == "GiB":
+            return f"{int(value)} {unit}" if unit == "B" else f"{value:.1f} {unit}"
+        value /= 1024.0
+    return f"{int(size)} B"
+
+
+def _normalize_posix_rel(raw: str) -> str:
+    cleaned = str(raw or "").replace("\\", "/").strip()
+    while cleaned.startswith("./"):
+        cleaned = cleaned[2:]
+    return cleaned.lstrip("/")
+
+
+def _is_cdb_or_sig_path(raw_path: str, asset_name: str, item: Any = None) -> bool:
+    if item is not None and type(item).__name__ == "CdbFile":
+        return True
+    return bool(
+        _CDB_FILENAME_RE.search(asset_name or "")
+        or _CDB_FILENAME_RE.search(raw_path or "")
+    )
+
+
+def _is_target_cdb(target: "ExplorerTarget") -> bool:
+    return bool(
+        target.is_cdb_or_sig
+        or target.kind == "cdb"
+        or _is_cdb_or_sig_path(target.raw_path, target.asset_name)
+    )
+
+
+def icon_key_for_target(target: "ExplorerTarget") -> IconKey:
+    """Map an ``ExplorerTarget`` to one of the 5 file icon keys (G-07 monotonic)."""
+    if _is_target_cdb(target):
+        return "cdb_raw"
+    name_lower = str(target.asset_name or "").casefold()
+    raw_lower = str(target.raw_path or "").casefold()
+    if name_lower.endswith((".acb", ".awb")) or raw_lower.endswith((".acb", ".awb")):
+        return "audio"
+    if name_lower.endswith(".usm") or raw_lower.endswith(".usm"):
+        return "video"
+    if name_lower.endswith(".unity3d") or raw_lower.endswith(".unity3d"):
+        return "unity_bundle"
+    if target.kind == "sound":
+        return "audio"
+    if target.kind == "movie":
+        return "video"
+    return "generic"
+
+
+def _compact_count_text(count: int) -> str:
+    value = max(0, int(count))
+    if value >= 1_000_000:
+        return f"{value / 1_000_000:.1f}M"
+    if value >= 10_000:
+        return f"{value // 1000}k"
+    return f"{value:,}"
+
+
+def _derive_local_rel_path(
+    raw_path: str,
+    *,
+    root_key: RootKey,
+    item: Any = None,
+    base_dir: Path | None = None,
+    is_cdb_or_sig: bool = False,
+) -> str:
+    """Compute the exact output-relative POSIX path expected by ``download_cdn_assets``."""
+    item_path = getattr(item, "path", None) if item is not None else None
+    candidate_bases: list[Path] = []
+    for raw_base in (
+        base_dir,
+        getattr(item, "_base_dir", None) if item is not None else None,
+        getattr(item, "base_dir", None) if item is not None else None,
+    ):
+        if raw_base is None:
+            continue
+        base_obj = Path(raw_base)
+        if base_obj not in candidate_bases:
+            candidate_bases.append(base_obj)
+
+    if item_path is not None and candidate_bases:
+        item_path_obj = Path(item_path)
+        for cand_base in candidate_bases:
+            try:
+                rel = item_path_obj.relative_to(cand_base).as_posix()
+                if rel and not rel.startswith(".."):
+                    return _normalize_posix_rel(rel)
+            except (OSError, ValueError):
+                pass
+        try:
+            resolved_item = _normalize_resolved_path(item_path_obj.expanduser().resolve())
+        except OSError:
+            resolved_item = None
+        if resolved_item is not None:
+            for cand_base in candidate_bases:
+                try:
+                    resolved_cand = _normalize_resolved_path(cand_base.expanduser().resolve())
+                    rel = resolved_item.relative_to(resolved_cand).as_posix()
+                    if rel and not rel.startswith(".."):
+                        return _normalize_posix_rel(rel)
+                except (OSError, ValueError):
+                    pass
+
+    if item_path is not None:
+        raw_item_path = Path(item_path)
+        if not raw_item_path.is_absolute():
+            rel = _normalize_posix_rel(raw_item_path.as_posix())
+            if rel:
+                return rel
+
+    normalized_raw = _normalize_posix_rel(raw_path)
+    if not normalized_raw:
+        return ""
+    posix = PurePosixPath(normalized_raw)
+    if root_key == "sound":
+        if posix.parent.name.casefold() == "awb":
+            return normalized_raw
+        return (posix.parent / "awb" / posix.name).as_posix().lstrip("./")
+    if root_key == "movie":
+        if posix.parent.name.casefold() == "usm":
+            return normalized_raw
+        return (posix.parent / "usm" / posix.name).as_posix().lstrip("./")
+    if root_key == "asset_bundles" and not is_cdb_or_sig:
+        if posix.parent.name.casefold() == "assetbundle":
+            return normalized_raw
+        prefix, separator, suffix = posix.name.partition("_")
+        if separator and suffix:
+            return (posix.parent / prefix / "assetbundle" / posix.name).as_posix().lstrip("./")
+    return normalized_raw
+
+

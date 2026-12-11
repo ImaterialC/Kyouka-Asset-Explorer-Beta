@@ -1,0 +1,429 @@
+from __future__ import annotations
+
+import hashlib
+import re
+import sqlite3
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from typing import Any, ClassVar, Iterable, Mapping, Sequence
+
+from .alias_catalog import (
+    MAX_ALIAS_EXPANSIONS,
+    MAX_RESOLVED_UNIT_IDS,
+    AliasCatalog,
+    AliasResolution,
+)
+from .mdb import MDB
+from .translation_export import (
+    JAPANESE_TEXT_GLOB,
+    build_translation_context,
+    build_translation_entry,
+    contains_japanese_text,
+)
+
+
+@dataclass(frozen=True)
+class MetadataGroup:
+    key: str
+    label: str
+    tables: tuple[str, ...]
+    required: bool = True
+    required_columns: tuple[str, ...] = ()
+    required_any_columns: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class MetadataAuditEntry:
+    group: str
+    label: str
+    table_name: str | None
+    required: bool
+    row_count: int | None
+    columns: tuple[str, ...]
+    missing_columns: tuple[str, ...]
+    status: str
+
+
+@dataclass(frozen=True)
+class MetadataAudit:
+    total_tables: int
+    entries: tuple[MetadataAuditEntry, ...]
+
+    @property
+    def missing_required(self) -> tuple[MetadataAuditEntry, ...]:
+        return tuple(
+            entry
+            for entry in self.entries
+            if entry.required and entry.status != "OK"
+        )
+
+    @property
+    def warnings(self) -> tuple[MetadataAuditEntry, ...]:
+        return tuple(
+            entry
+            for entry in self.entries
+            if not entry.required and entry.status != "OK"
+        )
+
+    @property
+    def is_complete(self) -> bool:
+        return not self.missing_required
+
+
+@dataclass(frozen=True)
+class MetadataSearchResult:
+    table_name: str
+    key: str
+    title: str
+    preview: str
+    values: dict[str, Any]
+    derived: dict[str, Any] = field(default_factory=dict)
+
+
+class MetadataSearchResults(list):
+    """List of ``MetadataSearchResult`` carrying structured ``alias_resolution`` metadata."""
+
+    def __init__(
+        self,
+        iterable: Iterable[MetadataSearchResult] = (),
+        *,
+        alias_resolution: AliasResolution | None = None,
+    ) -> None:
+        super().__init__(iterable)
+        self.alias_resolution: AliasResolution | None = alias_resolution
+
+
+MAX_ALIAS_TABLE_PROBES = 64
+_ALIAS_PRIORITY_TABLES: tuple[str, ...] = (
+    "unit_data",
+    "unit_profile",
+    "unit_comments",
+    "room_unit_comments",
+    "room_unit_comment",
+    "story_detail",
+    "event_story_detail",
+    "seven_story_data",
+    "unit_enemy_data",
+    "enemy_comment_override",
+    "skill_data",
+    "skill_action",
+)
+
+
+# Core, human-readable metadata tables expected from the deobfuscated JP DB.
+# Aliases are listed together where different releases/tools use a singular name.
+METADATA_GROUPS: tuple[MetadataGroup, ...] = (
+    MetadataGroup(
+        "homescreen",
+        "Homescreen dialogue",
+        ("unit_comments",),
+        required_columns=("id", "unit_id"),
+        required_any_columns=("description", "comment"),
+    ),
+    MetadataGroup(
+        "unit_skill_links",
+        "Character-to-skill slot mappings",
+        ("unit_skill_data",),
+        required_columns=("unit_id",),
+        required_any_columns=("union_burst", "main_skill_1", "ex_skill_1"),
+    ),
+    MetadataGroup(
+        "skills",
+        "Skill names and descriptions",
+        ("skill_data",),
+        required_columns=("skill_id", "name", "description", "action_1"),
+    ),
+    MetadataGroup(
+        "skill_actions",
+        "Skill action details",
+        ("skill_action",),
+        required_columns=("action_id", "action_type"),
+        required_any_columns=("description", "level_up_disp"),
+    ),
+    MetadataGroup(
+        "skill_level_overrides",
+        "Level-based skill replacement mappings",
+        ("unit_skill_data_rf",),
+        required=False,
+        required_columns=("skill_id", "rf_skill_id", "min_lv", "max_lv"),
+    ),
+    MetadataGroup(
+        "guildhouse",
+        "Guildhouse chibi chirps",
+        ("room_unit_comments", "room_unit_comment"),
+        required_columns=("voice_id", "time", "trigger", "unit_id"),
+        required_any_columns=("description", "comment"),
+    ),
+    MetadataGroup(
+        "monsters",
+        "Monster descriptions",
+        ("unit_enemy_data",),
+        required_columns=("unit_id", "unit_name"),
+        required_any_columns=("comment", "description"),
+    ),
+    MetadataGroup(
+        "main_story",
+        "Character / Main / Guild / Special / Anniversary stories (1, 2, 3, 4, 9)",
+        ("story_detail",),
+        required_columns=("story_id", "title"),
+    ),
+    MetadataGroup(
+        "event_story_legacy",
+        "Older event stories (before 7th anniversary rollout)",
+        ("event_story_detail",),
+        required_columns=("story_id", "title"),
+    ),
+    MetadataGroup(
+        "event_story_seven",
+        "Newer event stories (7th anniversary rollout onward)",
+        ("seven_story_data",),
+        required_columns=("story_id", "title"),
+    ),
+    MetadataGroup(
+        "dear_stories",
+        "Dear / intimacy stories",
+        ("dear_story_detail",),
+        required_columns=("story_id", "title"),
+    ),
+    MetadataGroup(
+        "tower_stories",
+        "Luna Tower stories",
+        ("tower_story_detail",),
+        required_columns=("story_id", "title"),
+    ),
+    MetadataGroup(
+        "caravan_comments",
+        "Caravan navigation comments",
+        ("caravan_navi_comment",),
+        required_columns=("comment_id",),
+        required_any_columns=("description", "comment"),
+    ),
+    MetadataGroup(
+        "event_comments",
+        "Event navigation comments",
+        ("event_navi_comment",),
+        required_columns=("comment_id",),
+        required_any_columns=("description", "comment"),
+    ),
+    MetadataGroup(
+        "seven_event_comments",
+        "Seven-year event navigation comments",
+        ("seven_navi_comment",),
+        required_columns=("comment_id",),
+        required_any_columns=("description", "comment"),
+    ),
+)
+
+CATEGORY_TABLES: dict[str, tuple[str, ...]] = {
+    "All metadata categories": tuple(
+        table
+        for group in METADATA_GROUPS
+        for table in group.tables
+    ),
+    "All Japanese text": (),
+    "Detected comment/text fields": (),
+    "Specific Unit (ID)": (),
+    "Comments & dialogues": (
+        "unit_comments",
+        "room_unit_comments",
+        "room_unit_comment",
+        "unit_data",
+        "unit_enemy_data",
+        "enemy_comment_override",
+        "caravan_navi_comment",
+        "event_navi_comment",
+        "seven_navi_comment",
+        "navi_comment",
+        "bsm_navi_comment",
+        "empress_sfc_navi_comment",
+        "kmk_navi_comment",
+        "mre_navi_comment",
+        "nbb_navi_comment",
+        "obtent_navi_comment",
+        "pkb_navi_comment",
+        "sd_navi_comment",
+        "sfc_navi_comment",
+        "ttk_navi_comment",
+        "login_bonus_message_data",
+        "hatsune_diary_script",
+        "voice_group",
+        "voice_group_chara",
+    ),
+    "Homescreen dialogue": ("unit_comments",),
+    "Unit skills": (
+        "unit_skill_data",
+        "skill_data",
+        "skill_action",
+        "unit_skill_data_rf",
+    ),
+    "Guildhouse chibi chirps": ("room_unit_comments", "room_unit_comment"),
+    "Unit descriptions": ("unit_data",),
+    "Voice group labels": ("voice_group", "voice_group_chara"),
+    "Monster descriptions": ("unit_enemy_data", "enemy_comment_override"),
+    "Story metadata": (
+        "story_detail",
+        "event_story_detail",
+        "seven_story_data",
+        "dear_story_detail",
+        "tower_story_detail",
+    ),
+    "Caravan / event navigation comments": (
+        "caravan_navi_comment",
+        "event_navi_comment",
+        "seven_navi_comment",
+        "navi_comment",
+        "bsm_navi_comment",
+        "empress_sfc_navi_comment",
+        "kmk_navi_comment",
+        "mre_navi_comment",
+        "nbb_navi_comment",
+        "obtent_navi_comment",
+        "pkb_navi_comment",
+        "sd_navi_comment",
+        "sfc_navi_comment",
+        "ttk_navi_comment",
+    ),
+}
+
+STORY_TABLES_BY_PREFIX: dict[str, tuple[str, ...]] = {
+    "0": (
+        "story_detail",
+        "event_story_detail",
+        "seven_story_data",
+        "dear_story_detail",
+        "tower_story_detail",
+    ),
+    "1": ("story_detail",),
+    "2": ("story_detail",),
+    "3": ("story_detail",),
+    "4": ("story_detail",),
+    "5": ("event_story_detail", "seven_story_data"),
+    "6": ("dear_story_detail",),
+    "7": ("tower_story_detail",),
+    "9": ("story_detail",),
+}
+
+STORY_ID_TYPES: dict[str, str] = {
+    "0": "System / other",
+    "1": "Character story",
+    "2": "Main story",
+    "3": "Guild story",
+    "4": "Special story (Guild / Arena / Dungeon / April Fool)",
+    "5": "Event story",
+    "6": "Dear / intimacy story",
+    "7": "Luna Tower story",
+    "9": "Anniversary / raid story",
+}
+
+_ID_COLUMNS = (
+    "story_id",
+    "unit_id",
+    "skill_id",
+    "action_id",
+    "enemy_id",
+    "comment_id",
+    "voice_id",
+    "target_unit_id",
+    "id",
+    "character_id",
+    "event_id",
+    "story_group_id",
+    "group_id",
+    "group_unit_id",
+)
+_TITLE_COLUMNS = (
+    "title",
+    "unit_name",
+    "character_name",
+    "group_id_comment",
+    "group_unit_id_comment",
+    "skill_name",
+    "name_jp",
+    "unit_name_jp",
+    "skill_name",
+    "name",
+    "sub_title",
+)
+_TEXT_COLUMNS = (
+    "description",
+    "comment",
+    "skill_description",
+    "description_jp",
+    "skill_name",
+    "name",
+    "name_jp",
+    "unit_name_jp",
+    "message",
+    "notice_text",
+    "dialogue",
+    "dialog",
+    "diary_text",
+    "self_text",
+    "unit_comment",
+    "comment_text",
+    "group_id_comment",
+    "group_unit_id_comment",
+    "level_up_disp",
+    "effect_text",
+    "material_text",
+    "article_text",
+    "choice_text",
+    "detail_description",
+    "title",
+    "sub_title",
+    "detail",
+    "memo",
+    "text",
+)
+
+_COMMENT_FIELD_TOKENS = frozenset(
+    {
+        "comment",
+        "comments",
+        "description",
+        "dialog",
+        "dialogue",
+        "message",
+        "notice",
+        "caption",
+        "memo",
+        "narrative",
+        "sentence",
+        "line",
+        "script",
+        "detail",
+        "text",
+    }
+)
+
+
+def _quote_identifier(value: str) -> str:
+    """Quote an SQLite identifier. Callers still validate it against sqlite_master."""
+    return '"' + value.replace('"', '""') + '"'
+
+
+def _as_text(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return str(value)
+
+
+def _present_any(columns: set[str], choices: Iterable[str]) -> bool:
+    return any(choice in columns for choice in choices)
+
+
+def _parse_ascii_int(value: str) -> int | None:
+    """Parse strict ASCII digit strings into SQLite-safe integers."""
+    if not value or not value.isascii() or not value.isdigit():
+        return None
+    try:
+        parsed = int(value)
+    except (ValueError, OverflowError):
+        return None
+    if parsed > 9_223_372_036_854_775_807:
+        return None
+    return parsed
+
+

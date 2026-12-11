@@ -1,0 +1,442 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+src/cli.py
+==========
+Interactive CLI for PriconneRe:TL — Kyouka: Asset Explorer (Beta).
+Eliminates manual script editing, integrates the Cygames asset glossary,
+provides upfront download/converter configuration, dry-run previews,
+and failed-download retries.
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+
+from . import __version__
+from .bundle_content_index import BundleContentProfile
+from .config import (
+    Config,
+    DownloadMode,
+    RuntimeSettings,
+    SETTINGS_PATH,
+    LEGACY_SETTINGS_PATH,
+    normalize_image_format,
+)
+from .dataminer import DataminePreview, Dataminer, DatamineSummary
+from .files.file_container import compile_filter
+from .glossary import (
+    ASSET_GLOSSARY,
+    decode_unit_id,
+    explain_asset_name,
+    explain_manifest_name,
+    search_glossary,
+)
+from .preset_resolver import resolve_preset_targets
+
+PRESETS: list[dict[str, str]] = [
+    {
+        "label": "Master Data (CDB) — Raw CDN acquisition",
+        "manifest_filter": "assetmanifest",
+        "assetbundle_filter": r"^masterdata_master_.*\.cdb(?:\.sig)?$",
+        "file_filter": "",
+        "target_family": "cdb",
+        "cdn": "a/",
+        "desc": (
+            "Acquire only live-manifest Master Data CDB files and .sig companions as opaque raw bytes. "
+            "Preview is required; exact manifest size and content MD5 are verified. No Unity parsing, "
+            "decryption, or conversion is performed."
+        ),
+    },
+    {
+        "label": "Story Dialogue Scripts (storydata -> .json)",
+        "manifest_filter": r"^storydata2_assetmanifest$",
+        "assetbundle_filter": r"^storydata_\d+\.unity3d$",
+        "file_filter": "",
+        "cdn": "a/",
+        "desc": (
+            "ADV story dialogue script bundles only (~9,541 targets / ~76.9 MiB; excludes CGs, Spine, "
+            "and movie subtitles). Pair with Storydata (.json) conversion."
+        ),
+    },
+    {
+        "label": "Movie Subtitles (storydata_movie_)",
+        "manifest_filter": r"^storydata2_assetmanifest$",
+        "assetbundle_filter": r"^storydata_movie_",
+        "file_filter": "",
+        "cdn": "a/",
+        "desc": (
+            "Anime and cutscene subtitle bundles from storydata2_assetmanifest (~477 targets / ~1.17 MiB). "
+            "Enable Storydata (.json) or TextAssets (.txt) conversion to export .subtitle.json files."
+        ),
+    },
+    {
+        "label": "UI & System Text (consttext)",
+        "manifest_filter": r"^consttext2_assetmanifest$",
+        "assetbundle_filter": r"^consttext_consttext\.unity3d$",
+        "file_filter": "",
+        "cdn": "a/",
+        "desc": (
+            "UI and system constant text bundle from consttext2_assetmanifest (~1 target / ~0.19 MiB). "
+            "Tip: pair with the Text only content profile and TextAssets (.txt) conversion."
+        ),
+    },
+    {
+        "label": "NGUI UI Texture Atlases (atlasngui)",
+        "manifest_filter": r"^atlasngui2_assetmanifest$",
+        "assetbundle_filter": r"^atlasngui_",
+        "file_filter": "",
+        "cdn": "a/",
+        "desc": (
+            "NGUI UI texture atlas bundles from atlasngui2_assetmanifest (~580 targets / ~138.4 MiB). "
+            "Enable Images conversion to export sprite textures and .atlas.json metadata."
+        ),
+    },
+    {
+        "label": "Story & Bond CG Illustrations (storydata_still_*)",
+        "manifest_filter": r"^storydata2_assetmanifest$",
+        "assetbundle_filter": r"^storydata_still_",
+        "file_filter": "",
+        "cdn": "a/",
+        "desc": (
+            "Static story and character bond CG illustrations only (~3,232 targets / ~714.7 MiB; "
+            "excludes Spine animated stills). Enable Images (.png/.webp); use Explorer for one character."
+        ),
+    },
+    {
+        "label": "Visual Novel Backgrounds (bg_bg_*)",
+        "manifest_filter": r"^bg2_assetmanifest$",
+        "assetbundle_filter": r"^bg_bg_",
+        "file_filter": "",
+        "cdn": "a/",
+        "desc": (
+            "Story and menu background bundles only (~5,638 targets / ~1,372.2 MiB; excludes unit stills "
+            "and profile cards). Enable Images (.png/.webp) conversion."
+        ),
+    },
+    {
+        "label": "Spine2D Chibi Rigs (spine)",
+        "manifest_filter": r"^spine2_assetmanifest$",
+        "assetbundle_filter": r"^spine_",
+        "file_filter": "",
+        "cdn": "a/",
+        "desc": (
+            "2D chibi skeletal animation bundles from spine2_assetmanifest (~8,563 targets / ~856.4 MiB). "
+            "Use the Spine tab to assemble .skel rigs, or use Explorer for a single character."
+        ),
+    },
+    {
+        "label": "Character Voice Audio (v/ - vo_*)",
+        "manifest_filter": r"^soundmanifest$",
+        "assetbundle_filter": "",
+        "file_filter": r"^vo_",
+        "cdn": "v/",
+        "desc": (
+            "Story dialogue and character voice audio (.acb/.awb). Very large set (~25,038 targets / "
+            "~30.2 GiB): narrow File Filter (e.g. ^vo_cmn_ or Unit ID) or use Explorer for one character."
+        ),
+    },
+    {
+        "label": "Background Music / BGM (b/ - bgm_*)",
+        "manifest_filter": r"^soundmanifest$",
+        "assetbundle_filter": "",
+        "file_filter": r"^bgm_",
+        "cdn": "b/",
+        "desc": (
+            "Game background music (.acb/.awb) from soundmanifest (~2,504 targets / ~4.0 GiB). "
+            "Enable Audio (.wav) and configure Audio Codec via Settings -> Auto-Detect to convert."
+        ),
+    },
+    {
+        "label": "Sound Effects / SE (s/ - se_*)",
+        "manifest_filter": r"^soundmanifest$",
+        "assetbundle_filter": "",
+        "file_filter": r"^se_",
+        "cdn": "s/",
+        "desc": (
+            "UI, battle, and cutscene sound effects (.acb/.awb; ~3,345 targets / ~1.5 GiB; excludes "
+            "ambient loops). Enable Audio (.wav) with vgmstream-cli to convert."
+        ),
+    },
+    {
+        "label": "Union Burst Cut-Ins (m/ - cutin_*)",
+        "manifest_filter": r"^movie2manifest$",
+        "assetbundle_filter": "",
+        "file_filter": r"^cutin_",
+        "cdn": "m/",
+        "desc": (
+            "Character Union Burst cut-in videos (.usm) from movie2manifest (~375 targets / ~993.5 MiB). "
+            "Enable Video (.mp4) with UsmToolkit to convert. For per-character 3*/6* character_* "
+            "animations or one character, use Explorer's UB / Char chip."
+        ),
+    },
+    {
+        "label": "Story Cutscene Videos (m/ - story_*)",
+        "manifest_filter": r"^movie2manifest$",
+        "assetbundle_filter": "",
+        "file_filter": r"^story_",
+        "cdn": "m/",
+        "desc": (
+            "Anime and story cutscene videos (.usm) from movie2manifest. Very large set (~1,057 targets / "
+            "~63.7 GiB): preview or add a File Filter first, or pick episodes in Explorer; subtitles live "
+            "in Movie Subtitles."
+        ),
+    },
+    {
+        "label": "All CDN Targets (* — clear filters)",
+        "manifest_filter": "__CUSTOM__",
+        "assetbundle_filter": "",
+        "file_filter": "",
+        "cdn": "*",
+        "desc": "Desktop UI: clear all target filters and include every CDN root. CLI: enter custom filters manually.",
+    },
+]
+
+
+def _compose_preset_extra_filter(base_filter: str, extra: str) -> str:
+    """Safely narrow a preset regex with an additional CLI pattern.
+
+    Validates ``base_filter`` and ``extra`` standalone, anchors and isolates
+    both sides in lookaheads so top-level ``|``, ``$``-anchored bases, and
+    unanchored bases all compose cleanly, and validates the final regex.
+    """
+    cleaned_extra = str(extra or "").strip()
+    cleaned_base = str(base_filter or "").strip()
+    if cleaned_base:
+        compile_filter(cleaned_base)
+    if not cleaned_extra:
+        return cleaned_base
+    compile_filter(cleaned_extra)
+    if not cleaned_base:
+        return cleaned_extra
+    composed = f"^(?=.*?(?:{cleaned_base}))(?=.*?(?:{cleaned_extra}))"
+    compile_filter(composed)
+    return composed
+
+
+def _format_bytes(num_bytes: int) -> str:
+    if num_bytes <= 0:
+        return "0 B"
+    units = ("B", "KB", "MB", "GB", "TB")
+    size = float(num_bytes)
+    for unit in units:
+        if size < 1024.0 or unit == units[-1]:
+            return f"{size:.2f} {unit}" if unit != "B" else f"{int(size)} B"
+        size /= 1024.0
+    return f"{num_bytes} B"
+
+
+def _ask_yes_no(prompt: str, default: bool) -> bool:
+    hint = "Y/n" if default else "y/N"
+    while True:
+        ans = input(f"{prompt} [{hint}]: ").strip().lower()
+        if not ans:
+            return default
+        if ans in {"y", "yes", "ya"}:
+            return True
+        if ans in {"n", "no"}:
+            return False
+        print("  Enter 'y' or 'n'.")
+
+
+def _tool_status(path_exists: bool) -> str:
+    return "AVAILABLE" if path_exists else "NOT FOUND"
+
+
+def _print_settings_banner(settings: RuntimeSettings) -> None:
+    mode_desc = {
+        DownloadMode.SKIP: "SKIP when size matches (automatically redownload if corrupted)",
+        DownloadMode.SKIP_ANY: "SKIP all existing files (fastest)",
+        DownloadMode.REDOWNLOAD: "REDOWNLOAD and overwrite all files",
+    }[settings.mode]
+
+    if not settings.enable_convert:
+        conv_desc = "OFF (raw downloads only)"
+    else:
+        enabled: list[str] = []
+        if settings.convert_images:
+            enabled.append(f"Image({settings.image_format})")
+        if settings.convert_storydata:
+            enabled.append("Storydata(.json)")
+        if settings.convert_text:
+            enabled.append("TextAssets(.txt)")
+        if settings.convert_spine:
+            enabled.append("Spine(.cysp)")
+        if settings.convert_audio:
+            enabled.append("Audio(.wav)")
+        if settings.convert_video:
+            enabled.append("Video(.mp4)")
+        conv_desc = "ON -> " + (", ".join(enabled) if enabled else "no conversion types enabled")
+
+    ver_desc = str(settings.version) if settings.version else "Auto-detect latest"
+    print("\n------------------------------------------------------------")
+    print("  ACTIVE SETTINGS (kyouka_config.json)")
+    print("------------------------------------------------------------")
+    print(f"  Output Folder  : {settings.resolve_output_dir().resolve()}")
+    print(f"  Existing File Mode : {mode_desc}")
+    print(f"  Converter      : {conv_desc}")
+    print(
+        f"  Asset Content  : {BundleContentProfile.label(settings.asset_content_profile)} "
+        f"(strict cache-only={settings.skip_unindexed_content_bundles})"
+    )
+    print(
+        f"  Stability       : workers={settings.max_workers}, "
+        f"timeout={settings.connect_timeout}s/{settings.read_timeout}s, "
+        f"retry={settings.max_retries}x"
+    )
+    print(f"  TruthVersion   : {ver_desc}")
+    print("------------------------------------------------------------")
+
+
+def configure_settings_wizard(settings: RuntimeSettings) -> RuntimeSettings:
+    print("\n================ INITIAL SETTINGS ================")
+
+    out_in = input(f"\n[0] Output folder for downloaded files [{settings.output_dir}]: ").strip()
+    if out_in:
+        settings.output_dir = out_in
+
+    print("\n[1] Handling files that have already been downloaded:")
+    print("    (1) Skip if the file exists and its size matches (redownload if corrupted) [Recommended]")
+    print("    (2) Skip all existing files without checking their size (fastest)")
+    print("    (3) Redownload and overwrite all files")
+    mode_map = {
+        "1": DownloadMode.SKIP.value,
+        "2": DownloadMode.SKIP_ANY.value,
+        "3": DownloadMode.REDOWNLOAD.value,
+    }
+    rev_map = {v: k for k, v in mode_map.items()}
+    cur_mode_key = rev_map.get(settings.download_mode, "1")
+    choice = input(f"    Choose [1-3, default {cur_mode_key}]: ").strip() or cur_mode_key
+    settings.download_mode = mode_map.get(choice, DownloadMode.SKIP.value)
+
+    print("\n[2] Conversion Settings (disabled unless explicitly enabled):")
+    settings.enable_convert = _ask_yes_no(
+        "    Enable automatic conversion after downloads finish?",
+        settings.enable_convert,
+    )
+    if settings.enable_convert:
+        vgm_ok = settings.resolve_vgmstream_path() is not None
+        usm_ok = settings.resolve_usmtoolkit_path() is not None
+        settings.convert_images = _ask_yes_no(
+            f"      - Convert Unity Images (.unity3d -> {settings.image_format})?",
+            settings.convert_images,
+        )
+        if settings.convert_images:
+            fmt = (
+                input(f"        Image format (.png / .webp / .jpg) [{settings.image_format}]: ").strip()
+                or settings.image_format
+            )
+            try:
+                fmt = normalize_image_format(fmt)
+            except ValueError as exc:
+                try:
+                    current_format = normalize_image_format(settings.image_format)
+                except ValueError:
+                    current_format = ".png"
+                print(f"        {exc} Keeping {current_format}.")
+                fmt = current_format
+            settings.image_format = fmt
+            Config.image_format = fmt
+        settings.convert_storydata = _ask_yes_no(
+            "      - Convert Storydata Dialog (.unity3d -> .json)?",
+            settings.convert_storydata,
+        )
+        settings.convert_text = _ask_yes_no(
+            "      - Extract ordinary Unity TextAssets (.unity3d -> .txt)?",
+            settings.convert_text,
+        )
+        settings.convert_spine = _ask_yes_no(
+            "      - Extract Spine .cysp objects separately?",
+            settings.convert_spine,
+        )
+        settings.convert_audio = _ask_yes_no(
+            f"      - Convert Audio (.awb -> .wav) [vgmstream: {_tool_status(vgm_ok)}]?",
+            settings.convert_audio,
+        )
+        settings.convert_video = _ask_yes_no(
+            f"      - Convert Video (.usm -> .mp4) [UsmToolkit: {_tool_status(usm_ok)}]?",
+            settings.convert_video,
+        )
+
+    print("\n[3] AssetBundle Content Filter:")
+    profile_values = BundleContentProfile.choices()
+    for idx, profile in enumerate(profile_values, start=1):
+        print(f"    ({idx}) {BundleContentProfile.label(profile)}")
+    current_profile = (
+        profile_values.index(settings.asset_content_profile) + 1
+        if settings.asset_content_profile in profile_values
+        else 1
+    )
+    profile_choice = input(
+        f"    Choose [1-{len(profile_values)}; default {current_profile}]: "
+    ).strip()
+    if profile_choice.isdigit() and 1 <= int(profile_choice) <= len(profile_values):
+        settings.asset_content_profile = profile_values[int(profile_choice) - 1]
+    settings.skip_unindexed_content_bundles = _ask_yes_no(
+        "    Strict cache-only mode? Skip unknown bundles instead of one-time download/inspection",
+        settings.skip_unindexed_content_bundles,
+    )
+    print(
+        "    Note: the first scan must download unknown .unity3d containers once. "
+        "A mixed bundle can still contain textures even when only text/story objects are extracted. "
+        "Bundles with unparsed MonoBehaviour/ScriptableObject candidates are retained safely but not parsed."
+    )
+
+    print("\n[4] Stability Settings (reduce freezes and crashes):")
+    w_in = input(
+        f"    Number of parallel download workers (1 = safest; 2-4 recommended) [{settings.max_workers}]: "
+    ).strip()
+    if w_in.isdigit():
+        settings.max_workers = max(1, min(12, int(w_in)))
+
+    c_in = input(
+        f"    Number of parallel conversion / parse processes (1-8) [{settings.max_convert_workers}]: "
+    ).strip()
+    if c_in.isdigit():
+        settings.max_convert_workers = max(1, min(8, int(c_in)))
+
+    t_in = input(f"    Read timeout per file (seconds) [{settings.read_timeout}]: ").strip()
+    if t_in.isdigit():
+        settings.read_timeout = max(5, int(t_in))
+
+    r_in = input(f"    Number of retries after a failure [{settings.max_retries}]: ").strip()
+    if r_in.isdigit():
+        settings.max_retries = max(0, min(10, int(r_in)))
+
+    v_hint = str(settings.version) if settings.version else "auto"
+    v_in = input(
+        f"    Manual TruthVersion (enter a number or 'auto' for automatic detection) [{v_hint}]: "
+    ).strip()
+    if v_in.lower() == "auto":
+        settings.version = None
+    elif v_in.isdigit():
+        settings.version = int(v_in)
+
+    settings.save()
+    print(f"\n[OK] Settings saved to {SETTINGS_PATH.resolve()}.")
+    return settings
+
+
+def _print_summary(summary: DatamineSummary) -> None:
+    print("\n================ TASK SUMMARY ================")
+    print(f"  Total Target      : {summary.total_targets}")
+    print(f"  Downloaded : {summary.downloaded}")
+    print(f"  Skipped : {summary.skipped}")
+    print(f"  Download Failures    : {summary.failed_downloads}")
+    print(f"  Excluded by Except   : {summary.excluded_targets}")
+    print(f"  Content-filtered bundles: {summary.content_filtered_bundles}")
+    print(f"  New content indexes   : {summary.content_indexed_bundles}")
+    print(f"  Content scan warnings : {summary.content_scan_failures}")
+    print(f"  Unknown skipped (cache-only): {summary.unknown_content_skipped}")
+    if summary.converted or summary.skipped_convert or summary.failed_converts:
+        print(f"  Converted : {summary.converted}")
+        print(f"  Conversion Skips : {summary.skipped_convert}")
+        print(f"  Conversion Failures    : {summary.failed_converts}")
+    if summary.cancelled:
+        print("  Status            : Cancelled by user (Ctrl+C)")
+    if summary.failed_downloads > 0:
+        print("  Info              : Failed files were recorded in 'failed_tasks.json' (use the Retry menu).")
+    print("==================================================")
+
+

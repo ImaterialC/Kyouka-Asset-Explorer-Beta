@@ -1,0 +1,530 @@
+    def _show(self, content: str) -> None:
+        self._after_id = None
+        if not content or content != self._pending_text:
+            return
+        try:
+            if not self.widget.winfo_exists():
+                return
+            top = self.widget.winfo_toplevel()
+            try:
+                top_width = max(1, int(top.winfo_width()))
+                top_height = max(1, int(top.winfo_height()))
+            except (tk.TclError, AttributeError, TypeError, ValueError):
+                top_width = int(self.widget.winfo_screenwidth())
+                top_height = int(self.widget.winfo_screenheight())
+            wraplength = max(180, min(440, top_width - 24))
+
+            popup = tk.Toplevel(self.widget)
+            popup.wm_overrideredirect(True)
+            popup.attributes("-topmost", True)
+            popup.configure(bg=COLORS["border"])
+            label = tk.Label(
+                popup,
+                text=content,
+                justify="left",
+                anchor="w",
+                wraplength=wraplength,
+                bg=COLORS["surface"],
+                fg=COLORS["text"],
+                padx=10,
+                pady=8,
+                relief="solid",
+                bd=1,
+                font=("Segoe UI", 9),
+            )
+            label.pack()
+            popup.update_idletasks()
+
+            # Keep the popup inside its containing app/dialog window. Flip
+            # left/up when the pointer is near an edge, then clamp as a fallback.
+            window_left = int(top.winfo_rootx())
+            window_top = int(top.winfo_rooty())
+            window_right = window_left + top_width
+            window_bottom = window_top + top_height
+            popup_width = int(popup.winfo_width())
+            popup_height = int(popup.winfo_height())
+            pointer_x = int(self.widget.winfo_pointerx())
+            pointer_y = int(self.widget.winfo_pointery())
+
+            min_x = window_left + 8
+            max_x = window_right - popup_width - 8
+            min_y = window_top + 8
+            max_y = window_bottom - popup_height - 8
+            try:
+                screen_left = int(top.winfo_vrootx())
+                screen_top = int(top.winfo_vrooty())
+                screen_right = screen_left + int(top.winfo_vrootwidth())
+                screen_bottom = screen_top + int(top.winfo_vrootheight())
+                min_x = max(min_x, screen_left + 8)
+                max_x = min(max_x, screen_right - popup_width - 8)
+                min_y = max(min_y, screen_top + 8)
+                max_y = min(max_y, screen_bottom - popup_height - 8)
+            except (tk.TclError, AttributeError, TypeError, ValueError):
+                pass
+            if max_x < min_x:
+                max_x = min_x
+            if max_y < min_y:
+                max_y = min_y
+
+            x = pointer_x + 14
+            if x > max_x:
+                x = pointer_x - popup_width - 14
+            y = pointer_y + 18
+            if y > max_y:
+                y = pointer_y - popup_height - 18
+            x = min(max(x, min_x), max_x)
+            y = min(max(y, min_y), max_y)
+            popup.geometry(f"+{x}+{y}")
+            self._window = popup
+            self._visible_text = content
+            HoverTooltip._active_tooltips.add(self)
+        except tk.TclError:
+            self._window = None
+            self._visible_text = ""
+
+    def _hide(self, _event: Any = None) -> None:
+        HoverTooltip._active_tooltips.discard(self)
+        if self._after_id is not None:
+            try:
+                self.widget.after_cancel(self._after_id)
+            except tk.TclError:
+                pass
+            self._after_id = None
+        self._pending_text = ""
+        self._visible_text = ""
+        if self._window is not None:
+            try:
+                self._window.destroy()
+            except tk.TclError:
+                pass
+            self._window = None
+
+
+def _preview_display_rows(
+    preview: DataminePreview,
+) -> list[tuple[str, str, str, str]]:
+    """Expose every resolved preview target; never sample or truncate the target list."""
+    rows: list[tuple[str, str, str, str]] = []
+    groups = (
+        ("AssetBundle (.unity3d)", preview.bundles),
+        ("Master Data (CDB/.sig)", getattr(preview, "cdb_files", [])),
+        ("Audio (.awb)", preview.sounds),
+        ("Video (.usm)", preview.movies),
+    )
+    for kind, items in groups:
+        for item in items:
+            try:
+                target_path = str(item.path)
+            except (AttributeError, OSError, TypeError, ValueError) as exc:
+                target_path = f"[path unavailable: {exc}]"
+            try:
+                size = max(0, int(getattr(item, "size", 0) or 0))
+            except (TypeError, ValueError):
+                size = 0
+            rows.append(
+                (
+                    kind,
+                    str(getattr(item, "name", "")),
+                    target_path,
+                    _format_bytes(size),
+                )
+            )
+    return rows
+
+
+def _open_folder_in_os(folder: Path) -> None:
+    target = folder.resolve()
+    target.mkdir(parents=True, exist_ok=True)
+    if sys.platform == "win32":
+        os.startfile(str(target))  # type: ignore[attr-defined]
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", str(target)])
+    else:
+        subprocess.Popen(["xdg-open", str(target)])
+
+
+def _open_file_in_os(path: Path) -> None:
+    target = path.resolve()
+    if sys.platform == "win32":
+        os.startfile(str(target))  # type: ignore[attr-defined]
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", str(target)])
+    else:
+        subprocess.Popen(["xdg-open", str(target)])
+
+
+def _preset_tree_tag(preset: Mapping[str, Any]) -> str:
+    """Return the Treeview visual tag distinguishing Special vs Common presets."""
+    profile = resolve_preset_capability(preset)
+    if profile.kind == PresetCapabilityKind.DELTA:
+        return "special_delta"
+    if profile.kind == PresetCapabilityKind.CDB:
+        return "special_cdb"
+    if str(preset.get("preset_type", "") or "").casefold() == "custom":
+        return "saved_recipe"
+    return "common_preset"
+
+
+def _delta_baseline_summary(output_dir: Path) -> str:
+    """Describe available Delta state or cached manifest baseline without mutating state."""
+    state_path = output_dir / ".kyouka_delta_state.json"
+    if state_path.is_file():
+        return f"Baseline status: saved Delta state found ({state_path.name})."
+    cached = discover_cached_manifest_versions(output_dir, 0)
+    if cached:
+        return (
+            f"Baseline status: no Delta state yet; {len(cached)} cached manifest snapshot(s) "
+            f"available (latest {cached[0]})."
+        )
+    return "Baseline status: no prior snapshot yet — first run establishes a baseline."
+
+
+DELTA_REVIEW_PAGE_SIZE = 250
+
+
+def _delta_review_page_indices(
+    targets: list[Any],
+    query: str = "",
+    page: int = 0,
+    page_size: int = DELTA_REVIEW_PAGE_SIZE,
+) -> tuple[list[int], int, int, int]:
+    """Return bounded visible row indices while retaining complete target selection."""
+    size = max(1, min(int(page_size), 1000))
+    needle = str(query or "").strip().casefold()
+    matches: list[int] = []
+    for index, target in enumerate(targets):
+        if needle:
+            searchable = " ".join(
+                str(value)
+                for value in (
+                    getattr(target, "asset_name", "") or getattr(target, "name", ""),
+                    getattr(target, "manifest_name", ""),
+                    getattr(target, "kind", ""),
+                    getattr(target, "cdn_path", "") or getattr(target, "raw_path", ""),
+                    getattr(target, "reason", ""),
+                    *getattr(target, "tags", ()),
+                    *getattr(target, "evidence", ()),
+                )
+            ).casefold()
+            if needle not in searchable:
+                continue
+        matches.append(index)
+
+    match_count = len(matches)
+    page_count = (match_count + size - 1) // size
+    if not match_count:
+        return [], 0, 0, 0
+    current_page = max(0, min(int(page), page_count - 1))
+    start = current_page * size
+    return matches[start:start + size], current_page, page_count, match_count
+
+
+class KyoukaAssetExplorerApp:
+    """Main Tkinter desktop application for Kyouka Asset Explorer Beta."""
+
+    def __init__(self, root: tk.Tk) -> None:
+        self.root = root
+        self.root.title(f"Kyouka Asset Explorer Beta · v{__version__}")
+        apply_window_icon(self.root)
+        self.root.geometry("1180x820")
+        self.root.minsize(980, 680)
+        self.root.configure(bg=COLORS["bg"])
+
+        self.settings: RuntimeSettings = RuntimeSettings.load()
+        self._user_presets = load_user_presets()
+        self._preset_entries: list[dict[str, Any]] = []
+        self._preset_status_by_index: dict[int, str] = {}
+        self._refresh_preset_entries()
+        self._dm: Dataminer | None = None
+        self._dm_lock = threading.Lock()
+        self._ui_queue: queue.Queue[tuple[str, Any]] = queue.Queue(maxsize=5000)
+        # Completion, failure, and version events are control signals; unlike
+        # progress/log updates, they must never be evicted by queue backpressure.
+        self._ui_control_queue: queue.SimpleQueue[tuple[str, Any]] = queue.SimpleQueue()
+        self._dropped_ui_events = 0
+        self._cancel_event = threading.Event()
+        self._worker_thread: threading.Thread | None = None
+        self._busy: bool = False
+        self._last_preview: DataminePreview | None = None
+        self._last_preview_key: tuple[Any, ...] | None = None
+        self._exact_target_requires_all_content = False
+        self._metadata_download_queue: list[MetadataAssetMatch] = []
+        self._loaded_manifests: list[Any] = []
+        self._explorer_tab_widgets: ExplorerTabWidgets | None = None
+        self._explorer_load_token: int = 0
+        self._explorer_alias_catalog_cache: AliasCatalog | None = None
+        self._intent_resolver_cache: IntentResolver | None = None
+        self._glossary_aliases_widgets: GlossaryAliasesPanelWidgets | None = None
+        self._local_paths: list[Path] = []
+        self._support_dialog: SupportAuthorDialog | None = None
+        self._completion_dialog: DownloadCompleteDialog | None = None
+        self._pending_completion_data: tuple[DatamineSummary, float | None] | None = None
+        self._run_started_monotonic: float | None = None
+        self._in_tray: bool = False
+        self._close_when_idle: bool = False
+        self._run_token: int = 0
+        self._transfer_mailbox: TransferTelemetryMailbox | None = None
+        self._pipeline_telemetry: PipelineTelemetryState | None = None
+        self._telemetry_footer: ProgressTelemetryFooter | None = None
+        self._tray_controller = TrayController(
+            on_enqueue_action=lambda action: self._queue_ui_event(action, None),
+        )
+        self._explicit_widget_tooltips: MutableMapping[tk.Misc, Any] = weakref.WeakKeyDictionary()
+        self._settings_tab_widgets: list[tk.Misc] = []
+        self._auto_detected_codec_paths: dict[str, str] = {}
+        self._startup_ready = self.settings.version is not None
+        self._startup_truth_version: int | None = self.settings.version
+        self._startup_status = (
+            f"Using pinned TruthVersion {self.settings.version}."
+            if self.settings.version is not None
+            else "Detecting the latest TruthVersion..."
+        )
+
+        self._build_menubar()
+        self._setup_style()
+        self._build_layout()
+        self._install_control_tooltips()
+        self._sync_settings_to_widgets()
+        self._refresh_tool_badges()
+        self._refresh_master_db_status()
+        self._refresh_failed_table()
+        self._populate_glossary_table("")
+
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.root.bind("<Map>", self._on_root_mapped, add="+")
+        self.root.bind("<Unmap>", self._on_root_unmapped, add="+")
+        self.root.after(60, self._drain_queue)
+
+        # Show cached version immediately & detect latest in background without freezing UI
+        cached = self.settings.version or version_finder.get_cached_version(Config.host)
+        if cached:
+            self.version_var.set(str(cached))
+            self._startup_truth_version = int(cached)
+        else:
+            self.version_var.set("Detecting...")
+        if self.settings.version is None:
+            self._startup_ready = False
+            self._startup_status = (
+                f"Checking the latest TruthVersion (cached {cached})..."
+                if cached else "Checking the latest TruthVersion..."
+            )
+            self._start_version_detection(silent_if_cached=True)
+        else:
+            self._startup_ready = True
+
+        if not HAS_UNITYPY:
+            self._append_log(
+                "warn",
+                "UnityPy is not installed. Raw downloads remain available, but .unity3d extraction requires: python -m pip install -r requirements.txt",
+            )
+        else:
+            self._append_log(
+                "info",
+                "Kyouka Asset Explorer is ready. Choose a download preset or browse CDN manifests.",
+            )
+
+
+    def _refresh_preset_entries(self) -> None:
+        """Build one ordered list: Delta first, built-ins next, saved recipes last."""
+        self._user_presets = load_user_presets()
+        builtins = [
+            {**preset, "preset_type": "builtin"}
+            for preset in PRESETS
+        ]
+        saved = [
+            {
+                **preset,
+                "cdn": "SAVED",
+                "preset_type": "custom",
+                "desc": (
+                    f"{preset.get('desc', '')}\n"
+                    "This is a saved user recipe. It restores filters, download mode, "
+                    "content profile, and conversion choices."
+                ),
+            }
+            for preset in self._user_presets
+        ]
+        self._preset_entries = [dict(DELTA_PRESET), *builtins, *saved]
+        if not hasattr(self, "preset_tree"):
+            return
+        selected_id = self.preset_tree.selection()
+        selected_entry = None
+        if selected_id:
+            try:
+                selected_entry = self._preset_entries[int(selected_id[0])].get("id")
+            except (IndexError, ValueError):
+                selected_entry = None
+        children = self.preset_tree.get_children()
+        if children:
+            self.preset_tree.delete(*children)
+        for index, preset in enumerate(self._preset_entries):
+            self.preset_tree.insert(
+                "",
+                "end",
+                iid=str(index),
+                values=(preset.get("cdn", "custom"), preset.get("label", preset.get("name", "Preset"))),
+                tags=(_preset_tree_tag(preset),),
+            )
+        self._preset_status_by_index = {}
+        if selected_entry:
+            for index, preset in enumerate(self._preset_entries):
+                if preset.get("id") == selected_entry:
+                    self.preset_tree.selection_set(str(index))
+                    break
+
+    def _ensure_tooltip_registry(self) -> MutableMapping[tk.Misc, Any]:
+        registry = getattr(self, "_explicit_widget_tooltips", None)
+        if registry is None:
+            registry = weakref.WeakKeyDictionary()
+            self._explicit_widget_tooltips = registry
+        return registry
+
+    def _bind_tooltip_provider(
+        self, widget: tk.Widget, provider: Callable[[Any], str]
+    ) -> HoverTooltip | None:
+        """Bind HoverTooltip idempotently and store the explicit provider for lookup/testing."""
+        registry = self._ensure_tooltip_registry()
+        registry[widget] = provider
+        existing = getattr(widget, "_kyouka_tooltip_instance", None)
+        if getattr(widget, "_kyouka_tooltip_attached", False):
+            if existing is not None:
+                existing.text_provider = provider
+            return existing
+        return HoverTooltip(widget, provider, delay_ms=90)
+
+    def _register_widget_tooltip(self, widget: tk.Misc, text: str) -> None:
+        """Register an explicit per-widget tooltip and bind HoverTooltip directly."""
+        registry = self._ensure_tooltip_registry()
+        registry[widget] = text
+        if not getattr(widget, "_kyouka_tooltip_attached", False):
+            HoverTooltip(
+                widget,
+                lambda _event, target=widget: self._tooltip_widget_text(target),
+                delay_ms=90,
+            )
+
+    def _tooltip_widget_text(self, widget: tk.Misc) -> str:
+        """Return explicit per-widget tooltip if registered, or beginner fallback text."""
+        registry = getattr(self, "_explicit_widget_tooltips", None)
+        if isinstance(registry, Mapping) and widget in registry:
+            entry = registry[widget]
+            if callable(entry):
+                try:
+                    return str(entry(None) or "")
+                except Exception:
+                    return ""
+            return str(entry)
+        context: list[str] = []
+        parent = widget.master
+        while parent is not None:
+            try:
+                if isinstance(parent, (ttk.LabelFrame, tk.LabelFrame)):
+                    label = str(parent.cget("text") or "").strip()
+                    if label:
+                        context.append(label)
+                parent = parent.master
+            except (tk.TclError, AttributeError):
+                break
+        section = " → ".join(reversed(context[-2:]))
+        try:
+            label = str(widget.cget("text") or "").strip()
+        except (tk.TclError, AttributeError):
+            label = ""
+        try:
+            kind = str(widget.winfo_class() or "Control")
+        except tk.TclError:
+            kind = "Control"
+
+        common = {
+            "Detect": "Check the CDN for the latest game TruthVersion. This is separate from the Kyouka application version.",
+            "Output": "Open the folder where downloaded raw assets and converted output are stored.",
+            "Detect Version": "Check the CDN for the latest game TruthVersion. This is separate from the Kyouka application version.",
+            "Open Output Folder": "Open the folder where downloaded raw assets and converted output are stored.",
+            "Preview Targets": "Check the exact files and estimated download size before starting. The preview does not download game assets.",
+            "Start Download": "Download the exact targets selected by the Manifest, AssetBundle, File, and Exclude filters currently shown. This is the manual-filter action; it does not resolve or apply a selected Quick Target Preset. Preview first when you are unsure what the current filters match.",
+            "Download / Update Raw CDB": "Stage A raw download: fetch or update the official locked Master Data 0003.cdb / 0004.cdb and detached .sig files under your Output Folder, plus any checked post-download read-only C1/C2/C3 decode or non-Story export.",
+            "Load Manifests": "Load the CDN manifest index for the active TruthVersion so you can browse available asset categories.",
+            "Force Refresh": "Discard the in-memory manifest list and fetch the current manifest index again.",
+            "Inspect Manifest": "Open the selected CDN manifest and inspect its individual downloadable entries.",
+            "Download Selected Manifests": "Download the selected manifest targets. Review the selection first because a manifest can contain many files.",
+            "Add Files...": "Add one or more existing .unity3d, .awb, or .usm files for offline conversion.",
+            "Add Folder...": "Add a folder of supported raw assets for offline conversion. The files are not downloaded from the CDN.",
+            "Clear List": "Remove the selected local conversion queue. This does not delete source files.",
+            "Run Local Conversion": "Convert the supported raw files already on disk using the enabled conversion options.",
+            "Decode": "Explain a Unit ID, Story ID, or asset filename using the project's known identifier conventions.",
+            "Reload List": "Reload the persisted failed download/conversion tasks from the application state file.",
+            "Retry All Failed": "Retry queued failures through their recorded stage. Existing validated raw files are reused for conversion retries.",
+            "Clear Failed List": "Remove all saved failure records. This does not delete raw downloads or converted files.",
+            "Build .skel": "Build a Spine skeleton file from the selected Unit's available CYSP dependencies.",
+            "Download Dependencies": "Download the required Spine CYSP resources for the selected Unit before building its skeleton.",
+            "Check / Download Latest": "Validate the local Master DB, compare its published version, and download only when it is missing or outdated.",
+            "Save Settings to kyouka_config.json": "Validate and save the current output folder, worker limits, converter paths, and conversion choices.",
+            "Reset to Defaults": "Restore the default application settings and save them. This does not delete downloaded assets.",
+            "Search Metadata": "Search the validated local Master DB by ID or text. Leave the query blank to browse the first records in the selected category.",
+            "Audit Tables": "Check required Master DB tables and lookup columns.",
+            "All DB Tables": "Browse the tables and columns discovered in the local Master DB.",
+            "Find Comment Fields": "Discover candidate comment/text columns, including fields outside the curated categories.",
+            "Export Search Results (JSON)": "Save the currently displayed Master DB records and full source fields to JSON.",
+            "Export Translation Entries": "Create translation-ready entries from the currently displayed database results, retaining source table, record key, field path, and context.",
+            "Export All Japanese Text": "Export Japanese-bearing source cells discovered across the Master DB. This may be a large file.",
+            "Export Category Corpus": "Stream all Japanese-bearing cells from the chosen metadata category, without limiting the export to the visible search results.",
+            "Export Unity Text": "Export Japanese text fields indexed from local Unity bundles. This is separate from the Master DB translation corpus.",
+            "Find Related CDN Assets": "Search current CDN manifests for candidates linked to the selected Master DB record. Matches are evidence to inspect, not guaranteed semantic ownership.",
+            "Cross-reference Unity": "Compare the selected database record with the local Unity object inventory while preserving evidence strength and source provenance.",
+            "Clear Log": "Clear the activity history shown in the Log tab. This does not change downloaded files or saved failure records.",
+            "Save Log...": "Save the complete visible activity history to a text file for troubleshooting or sharing.",
+            "Cancel": "Request safe cancellation. Active downloads/processes finish or stop at their next safe boundary and temporary partial files are cleaned up.",
+
+            "Close": "Close this information window. No downloaded files or saved settings are changed.",
+            "Project Repository": "Open the Kyouka Asset Explorer source repository, including releases, documentation, issues, and development history.",
+            "Support the Author": "Open the project's support page. This is optional and does not affect application features.",
+            "Robo Ninon Site ↗": "Open the external Robo Ninon Master DB source page to review the database release information.",
+            "Download Metadata (0)": "Download the exact selected CDN resources discovered from the current Master DB search. The number in the label is the current selection count.",
+            "Clear": "Remove the selected entries from the metadata download queue. This does not delete files already downloaded.",
+            "Send to Download Tab (Edit Filters)": "Copy the selected manifest/target into the Download tab so you can review or adjust its filters before downloading.",
+            "Download & Inspect Selected Bundle": "Download the selected exact AssetBundle if needed, then inspect its serialized Unity objects and metadata. This is a one-bundle investigation action.",
+            "Export Evidence Report (JSON)": "Save the current DB/CDN/Unity relationship findings as JSON, including evidence labels and provenance. Candidate matches are not guaranteed semantic links.",
+            "Download Selected CDN Files": "Download only the exact CDN entries selected in this results view. The application revalidates the manifest, path, hash, and size before starting.",
+            "Add Selected to Download Queue": "Add the selected exact CDN entries to the Download tab's metadata queue. You can review the combined selection before downloading.",
+            "Use as Download Target": "Transfer the selected exact CDN entry into the Download tab as a target so you can preview and process it there.",
+            "Copy Local Bundle Path": "Copy the local filesystem path of the selected Unity bundle to the clipboard.",
+            "Browse...": "Open a file or folder picker for the path field beside this button.",
+            "Double-click preset": "For an ordinary Quick Target Preset, double-click verifies the current TruthVersion against live manifests and applies the resolved filters only. A saved download recipe restores its filters and processing choices. Neither action opens Preview or starts a download; press Preview Targets and Start Download yourself. Delta recipes use the separate Run Delta Update action.",
+            "Run Delta Update": "Run the live Delta comparison, not a static filename preset. It checks the selected Master DB source and current CDN snapshot against saved baselines, applies your Bundle Content, Include A/V, and Download Options, exports changed Japanese DB rows, then presents the target breakdown for review and confirmation. This does not replace Start Download for manual filters.",
+            "Save Preset…": "Save the current Manifest/AssetBundle/File filters, exclusions, RegEx choice, content profile, existing-file mode, and conversion options as a reusable download recipe.",
+            "Delete Preset": "Delete the selected user-saved recipe. Built-in shortcuts and Delta Update cannot be deleted.",
+            "Include A/V": "Include new or changed audio (.awb) and video (.usm) manifest targets in Delta Update. When Enable conversion after download is active, Audio (.wav) and Video (.mp4) conversion options apply to these files; otherwise they are kept as raw files.",
+            "RegEx": "Checked by default: Manifest Filter, AssetBundle Filter, and File Filter use regular expressions. Uncheck RegEx to treat those three fields as literal text. Except is always a comma-separated, case-insensitive filename exclusion and is not regex.",
+            "Strict cache-only: skip bundles not indexed yet (may miss new content)": "Only consider AssetBundles already present in the local content index when applying the selected content profile. This is faster and avoids downloading unknown bundles, but can miss new content or targets that have not been indexed.",
+            "Enable conversion after download (disable to keep raw files only)": "After each raw download, run enabled local extraction/conversion steps for selected content types. Turning this off keeps verified originals without conversion; a conversion failure does not invalidate the raw download.",
+            "Parallel Conversion / Parse Processes": "Choose how many separate Python processes may parse Unity bundles or convert files at once. More processes can improve multi-core throughput but consume more RAM. The effective count is capped by available CPUs and a hard application limit of 8.",
+            "Parallel Download Threads": "Choose how many network download threads run concurrently. This is I/O concurrency, not CPU-core usage; the application ceiling is 12 threads.",
+        }
+        if label.startswith("Download Metadata ("):
+            return (
+                "Download the exact selected CDN resources discovered from the current Master DB search. "
+                "The number in the label is the current selection count; the action revalidates each manifest target."
+            )
+        if label.startswith("Step 1:"):
+            return "Download the selected Unit's Spine CYSP dependencies from the current CDN. This prepares source assets for the skeleton builder."
+        if label.startswith("Step 2:"):
+            return "Build a Spine .skel file from the downloaded or existing CYSP dependency set for the selected Unit."
+        if label in common:
+            return common[label]
+        if isinstance(widget, (ttk.Checkbutton, ttk.Radiobutton, tk.Checkbutton, tk.Radiobutton)):
+            action = f"Turn on or off: {label or 'this option'}."
+        elif isinstance(widget, (ttk.Entry, tk.Entry, ttk.Spinbox, tk.Spinbox, ttk.Combobox)):
+            action = f"Enter or choose {label or 'a value'}."
+        elif isinstance(widget, (ttk.Button, tk.Button)):
+            action = f"Run the '{label or 'selected'}' action."
+        elif isinstance(widget, (ttk.Treeview,)):
+            action = "Select one or more rows to inspect, prepare, or act on them using the buttons below."
+        elif isinstance(widget, (ttk.Scale, tk.Scale)):
+            action = f"Adjust {label or 'this setting'}."
+        else:
+            action = f"Use this {kind.lower()} control."
+        if section:
+            return f"{section}\n{action}"
+        return action
+
+

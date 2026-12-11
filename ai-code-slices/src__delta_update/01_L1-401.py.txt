@@ -1,0 +1,401 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import tempfile
+import threading
+import time
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Iterable, Iterator, Mapping
+from urllib.parse import quote
+
+from .metadata_asset_links import MetadataAssetMatch
+from .metadata_catalog import MetadataSearchResult
+from .translation_export import extract_translation_entries
+
+
+STATE_FILENAME = ".kyouka_delta_state.json"
+MAX_MASTER_ROWS_PER_TABLE = 250_000
+MAX_RECENT_MASTER_CHANGES = 5_000
+_STATE_LOCK = threading.RLock()
+
+
+@contextmanager
+def _state_transaction_lock(path: Path) -> Iterator[None]:
+    """Serialize a complete Delta state transaction across threads and processes.
+
+    The lock file is deliberately persistent: unlinking it after release can
+    let another process lock a different inode at the same path.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = path.with_name(f"{path.name}.lock")
+    with _STATE_LOCK:
+        with lock_path.open("a+b") as lock_file:
+            if os.name == "nt":
+                import msvcrt
+
+                # msvcrt.locking can lock a byte range beyond EOF. Do not
+                # write an initialization byte here: competing processes may
+                # open the persistent lock file at the same time, and Windows
+                # can deny the later flush because of the other open handle.
+                lock_file.seek(0)
+                while True:
+                    try:
+                        msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
+                        break
+                    except OSError:
+                        # LK_LOCK has a finite retry window on Windows. Poll
+                        # non-blocking instead so long DB snapshots cannot make
+                        # a healthy competing process fail after ten seconds.
+                        time.sleep(0.05)
+                try:
+                    yield
+                finally:
+                    lock_file.seek(0)
+                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+                try:
+                    yield
+                finally:
+                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+
+UNIT_RECORD_FIELDS: dict[str, tuple[str, ...]] = {
+    "unit_data": ("unit_id", "prefab_id", "prefab_id_battle"),
+    "unit_profile": ("unit_id", "prefab_id"),
+    "unit_comments": ("unit_id",),
+    "room_unit_comments": ("unit_id",),
+    "room_unit_comment": ("unit_id",),
+    "unit_skill_data": ("unit_id",),
+    "unit_skill_data_rf": ("unit_id",),
+    "unit_background": ("unit_id", "bg_id"),
+    "story_detail": ("requirement_id", "story_id"),
+    "still": ("unit_id", "unit_id_1"),
+}
+EVENT_RECORD_FIELDS: dict[str, tuple[str, ...]] = {
+    "event_story_detail": ("story_id",),
+    "seven_story_data": ("story_id",),
+}
+
+# Broader translation coverage from the curated MetadataCatalog categories.
+# Tables in this map contribute changed Master DB translation rows. Only the
+# narrower UNIT_RECORD_FIELDS / EVENT_RECORD_FIELDS maps may assign CDN scope tags.
+MASTER_TRANSLATION_FIELDS: dict[str, tuple[str, ...]] = {
+    **UNIT_RECORD_FIELDS,
+    **EVENT_RECORD_FIELDS,
+    "skill_data": ("skill_id",),
+    "skill_action": ("action_id",),
+    "unit_enemy_data": ("unit_id", "prefab_id"),
+    "enemy_comment_override": ("enemy_id",),
+    "dear_story_detail": ("story_id",),
+    "tower_story_detail": ("story_id",),
+    "caravan_navi_comment": ("comment_id",),
+    "event_navi_comment": ("comment_id",),
+    "seven_navi_comment": ("comment_id",),
+    "navi_comment": ("comment_id",),
+    "bsm_navi_comment": ("comment_id",),
+    "empress_sfc_navi_comment": ("comment_id",),
+    "kmk_navi_comment": ("comment_id",),
+    "mre_navi_comment": ("comment_id",),
+    "nbb_navi_comment": ("comment_id",),
+    "obtent_navi_comment": ("comment_id",),
+    "pkb_navi_comment": ("comment_id",),
+    "sd_navi_comment": ("comment_id",),
+    "sfc_navi_comment": ("comment_id",),
+    "ttk_navi_comment": ("comment_id",),
+    "login_bonus_message_data": ("id",),
+    "hatsune_diary_script": ("id",),
+    "voice_group": ("id",),
+    "voice_group_chara": ("id",),
+}
+
+
+def _safe_int(value: Any, default: int = 0) -> int:
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def _safe_string_tuple(value: Any) -> tuple[str, ...]:
+    if isinstance(value, str):
+        return (value,) if value else ()
+    if not isinstance(value, (list, tuple, set)):
+        return ()
+    return tuple(str(item) for item in value if item not in (None, ""))
+
+
+@dataclass(frozen=True)
+class ManifestTarget:
+    """One exact, versioned CDN manifest target and its local storage path."""
+
+    manifest_name: str
+    kind: str
+    asset_name: str
+    cdn_path: str
+    local_path: str
+    content_hash: str
+    size: int
+    reason: str = ""
+    tags: tuple[str, ...] = ()
+    evidence: tuple[str, ...] = ()
+
+    @property
+    def identity(self) -> tuple[str, str, str]:
+        return (
+            self.kind.casefold(),
+            self.manifest_name.casefold(),
+            self.cdn_path.replace("\\", "/").casefold(),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "manifest_name": self.manifest_name,
+            "kind": self.kind,
+            "asset_name": self.asset_name,
+            "cdn_path": self.cdn_path,
+            "local_path": self.local_path,
+            "content_hash": self.content_hash,
+            "size": self.size,
+            "reason": self.reason,
+            "tags": list(self.tags),
+            "evidence": list(self.evidence),
+        }
+
+    @classmethod
+    def from_dict(cls, value: Mapping[str, Any]) -> "ManifestTarget":
+        return cls(
+            manifest_name=str(value.get("manifest_name", "") or ""),
+            kind=str(value.get("kind", "") or ""),
+            asset_name=str(value.get("asset_name", "") or ""),
+            cdn_path=str(value.get("cdn_path", "") or ""),
+            local_path=str(value.get("local_path", "") or ""),
+            content_hash=str(value.get("content_hash", "") or ""),
+            size=max(0, _safe_int(value.get("size", 0))),
+            reason=str(value.get("reason", "") or ""),
+            tags=_safe_string_tuple(value.get("tags", ())),
+            evidence=_safe_string_tuple(value.get("evidence", ())),
+        )
+
+    def to_metadata_match(self) -> MetadataAssetMatch:
+        return MetadataAssetMatch(
+            manifest_name=self.manifest_name,
+            asset_name=self.asset_name,
+            kind=self.kind,
+            size=self.size,
+            path=self.local_path,
+            hash=self.content_hash,
+            matched_queries=tuple(self.evidence),
+            match_roles=self.tags,
+            match_evidence=self.evidence,
+            raw_path=self.cdn_path,
+        )
+
+
+@dataclass(frozen=True)
+class ManifestDiff:
+    added: tuple[ManifestTarget, ...] = ()
+    changed: tuple[ManifestTarget, ...] = ()
+    removed: tuple[ManifestTarget, ...] = ()
+
+
+@dataclass(frozen=True)
+class ChangedMasterRecord:
+    table: str
+    row_key: str
+    identifiers: Mapping[str, str]
+
+
+@dataclass
+class DeltaPlan:
+    baseline_initialized: bool
+    baseline_truth_version: int | None
+    current_truth_version: int
+    added_count: int = 0
+    changed_count: int = 0
+    removed_count: int = 0
+    changed_master_records: int = 0
+    changed_master_items: list[ChangedMasterRecord] = field(default_factory=list)
+    master_snapshot_truncated_tables: list[str] = field(default_factory=list)
+    master_baseline_initialized: bool = False
+    master_snapshot_available: bool = False
+    pending_master_translation_items: list[ChangedMasterRecord] = field(default_factory=list)
+    pending_targets: list[ManifestTarget] = field(default_factory=list)
+    unit_candidate_count: int = 0
+    event_candidate_count: int = 0
+    state_path: Path | None = None
+    warnings: list[str] = field(default_factory=list)
+
+    def select(self, scope: str = "all", *, include_media: bool = False) -> list[ManifestTarget]:
+        active_scope = str(scope or "all").casefold()
+        if active_scope not in {"all", "event", "unit"}:
+            raise ValueError(f"Unknown delta scope: {scope}")
+        selected = [
+            target
+            for target in self.pending_targets
+            if (include_media or target.kind == "asset_bundle")
+            and (active_scope == "all" or active_scope in target.tags)
+        ]
+        return sorted(
+            selected,
+            key=lambda item: (
+                item.kind,
+                item.manifest_name.casefold(),
+                item.asset_name.casefold(),
+                item.cdn_path.casefold(),
+            ),
+        )
+
+
+def _relative_path(path_value: Any, base_dir: Any) -> str:
+    path = Path(path_value)
+    if base_dir is not None:
+        try:
+            return path.relative_to(Path(base_dir)).as_posix()
+        except (ValueError, TypeError):
+            pass
+    return path.as_posix()
+
+
+def build_manifest_targets(manifests: Iterable[Any]) -> list[ManifestTarget]:
+    """Materialize exact targets from asset, sound, and movie manifest objects."""
+    targets: list[ManifestTarget] = []
+    seen: set[tuple[str, str, str]] = set()
+    kind_by_manifest = {
+        "Manifest": "asset_bundle",
+        "SoundManifest": "sound",
+        "MovieManifest": "movie",
+    }
+    for manifest in manifests:
+        manifest_name = str(getattr(manifest, "name", "") or "")
+        kind = kind_by_manifest.get(type(manifest).__name__)
+        if not manifest_name or kind is None:
+            continue
+        base_dir = getattr(manifest, "_base_dir", None)
+        for item in manifest.files:
+            asset_name = str(getattr(item, "name", "") or "")
+            content_hash = str(getattr(item, "hash", "") or "")
+            size = max(0, int(getattr(item, "size", 0) or 0))
+            item_path = getattr(item, "path", "")
+            local_path = _relative_path(item_path, base_dir) if item_path else ""
+            raw_path = getattr(item, "raw_path", None)
+            if raw_path is None or not str(raw_path).strip():
+                # Compatibility fallback for older or synthetic file objects.
+                raw_path = getattr(item, "_path", "")
+            cdn_path = Path(raw_path).as_posix() if raw_path else local_path
+            if not asset_name or not cdn_path:
+                continue
+            target = ManifestTarget(
+                manifest_name=manifest_name,
+                kind=kind,
+                asset_name=asset_name,
+                cdn_path=cdn_path,
+                local_path=local_path,
+                content_hash=content_hash,
+                size=size,
+            )
+            if target.identity in seen:
+                continue
+            seen.add(target.identity)
+            targets.append(target)
+    return targets
+
+
+def _target_state_key(target: ManifestTarget) -> tuple[str, str, str]:
+    return target.identity
+
+
+def diff_manifest_targets(
+    previous: Iterable[ManifestTarget],
+    current: Iterable[ManifestTarget],
+) -> ManifestDiff:
+    """Compare targets by typed manifest/path identity, then hash and expected size."""
+    old_by_key = {_target_state_key(item): item for item in previous}
+    new_by_key = {_target_state_key(item): item for item in current}
+    added: list[ManifestTarget] = []
+    changed: list[ManifestTarget] = []
+    removed: list[ManifestTarget] = []
+    for key, target in new_by_key.items():
+        old = old_by_key.get(key)
+        if old is None:
+            added.append(ManifestTarget(**{**target.__dict__, "reason": "added"}))
+        elif (
+            old.content_hash.casefold() != target.content_hash.casefold()
+            or old.size != target.size
+        ):
+            changed.append(ManifestTarget(**{**target.__dict__, "reason": "changed"}))
+    for key, target in old_by_key.items():
+        if key not in new_by_key:
+            removed.append(target)
+    return ManifestDiff(tuple(added), tuple(changed), tuple(removed))
+
+
+def _readonly_connection(path: Path) -> sqlite3.Connection:
+    uri = f"file:{quote(path.resolve().as_posix(), safe='/:')}?mode=ro"
+    return sqlite3.connect(uri, uri=True)
+
+
+def _is_invalid_derived_master_db(path: Path) -> bool:
+    """Reject corrupt/unvalidated derived CDB caches before Delta snapshotting."""
+    from .cdb_master_adapter import MASTER_CDB_PROVENANCE_FILENAME
+    from .config import MASTER_CDB_DERIVED_FILENAME, MASTER_DB_SOURCE_OFFICIAL_CDB
+    from .db_updater import DatabaseUpdater, MIN_DERIVED_TABLES
+
+    prov_path = path.with_name(MASTER_CDB_PROVENANCE_FILENAME)
+    is_canonical_derived = path.name == MASTER_CDB_DERIVED_FILENAME
+    prov_data: Mapping[str, Any] | None = None
+    if prov_path.is_file():
+        try:
+            parsed = json.loads(prov_path.read_text(encoding="utf-8"))
+            if isinstance(parsed, Mapping):
+                prov_data = parsed
+        except (OSError, json.JSONDecodeError):
+            prov_data = None
+
+    recorded_filename = (
+        str(prov_data.get("derived_db_filename") or "").strip()
+        if prov_data is not None
+        else ""
+    )
+    prov_claims_path = bool(recorded_filename and recorded_filename == path.name)
+
+    # Never misclassify non-CDB master.db or .bak baselines just because a stale
+    # or corrupted cdb_master_provenance.json sits in the same directory.
+    if not is_canonical_derived and not prov_claims_path:
+        return False
+
+    # Confirmed derived targets fail closed when provenance is missing, corrupt,
+    # mismatched, or fails validation.
+    if prov_data is None:
+        return True
+    if prov_data.get("provider") != MASTER_DB_SOURCE_OFFICIAL_CDB:
+        return True
+    if recorded_filename and recorded_filename != path.name:
+        return True
+
+    expected_sha = str(prov_data.get("derived_db_sha256") or "").strip().casefold()
+    if len(expected_sha) != 64 or any(c not in "0123456789abcdef" for c in expected_sha):
+        return True
+    digest = hashlib.sha256()
+    try:
+        with path.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+    except OSError:
+        return True
+    if digest.hexdigest() != expected_sha:
+        return True
+
+    return not DatabaseUpdater.validate_database_file(
+        path, min_tables=MIN_DERIVED_TABLES
+    ).valid
+
+

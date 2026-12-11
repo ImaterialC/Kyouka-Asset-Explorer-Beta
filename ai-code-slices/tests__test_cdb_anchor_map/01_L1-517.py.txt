@@ -1,0 +1,517 @@
+from __future__ import annotations
+
+import csv
+import hashlib
+import io
+import json
+import re
+import sqlite3
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
+
+from cryptography.hazmat.primitives.asymmetric import rsa
+
+import src.cdb_anchor_map as cam
+from src.cli import main as cli_main
+from tests.test_coneshell_v3 import (
+    REAL_0003_CDB,
+    _resolve_cdb_sample_path,
+    _sha256_file,
+    make_certificate,
+    make_v3_cdb,
+)
+
+
+def _obfuscate_name(salt: str, logical_name: str) -> str:
+    return hashlib.sha256(f"{salt}:{logical_name}".encode("utf-8")).hexdigest()
+
+
+def _build_synthetic_obfuscated_sqlite(
+    db_path: Path,
+    *,
+    include_skill_action: bool = True,
+    diverge_unit_comments_twin: bool = False,
+    ambiguous_skill_text: bool = False,
+) -> tuple[Path, tuple[cam.TableAnchorSpec, ...], dict[str, list[str]]]:
+    """Build a synthetic obfuscated v1_<hash> SQLite with twin pairs, permuted columns, and extra columns."""
+    unit_comments_rows = [
+        (1001001, 100101, "synthetic homescreen greeting alpha"),
+        (1002001, 100201, "=HYPERLINK(\"https://example.invalid\",\"homescreen beta\")"),
+        (1003001, 100301, "+SUM(1,2) homescreen gamma"),
+        (1004001, 100401, "@formula homescreen delta"),
+    ]
+    room_unit_comments_rows = [
+        # (id, unit_id, trigger, voice_id, time, description)
+        (51, 100201, 1, 2, 3, "synthetic guildhouse line one"),
+        (101, 100301, 1, 3, 4, "-2+3 guildhouse line two"),
+        (151, 100401, 2, 4, 5, "\tguildhouse line three"),
+    ]
+    skill_data_rows = [
+        (1001001, "Skill Name One", "Skill Description One"),
+        (1001002, "Skill Name Two", "Skill Description Two"),
+        (1001003, "Skill Name Three", "Skill Description Three"),
+        (1001004, "", ""),
+    ]
+    if ambiguous_skill_text:
+        skill_data_rows = [
+            (1001001, "Same Text One", "Same Text One"),
+            (1001002, "Same Text Two", "Same Text Two"),
+            (1001003, "Same Text Three", "Same Text Three"),
+        ]
+    skill_action_rows = [
+        (100100101, "LevelUp Disp One", "Action Desc One"),
+        (100100103, "LevelUp Disp Two", "Action Desc Two"),
+        (100100201, "LevelUp Disp Three", ""),
+        (100100202, "", ""),
+    ]
+    unit_enemy_data_rows = [
+        (200100, "Enemy Alpha", "Enemy Comment Alpha"),
+        (200101, "Enemy Beta", "Enemy Comment Beta"),
+        (200200, "Enemy Gamma", ""),
+    ]
+    enemy_override_rows = [
+        (105790401, "Override Alpha"),
+        (105790601, "Override Beta"),
+        (105800101, "Override Gamma"),
+    ]
+    unit_data_rows = [
+        (100101, "Unit Alpha", "kana-alpha", "profile-alpha", "motion-a", "extra-a"),
+        (100201, "Unit Beta", "kana-beta", "profile-beta", "motion-b", "extra-b"),
+        (100301, "Unit Gamma", "kana-gamma", "profile-gamma", "motion-c", "extra-c"),
+    ]
+
+    specs = (
+        cam.TableAnchorSpec(
+            logical_name="unit_comments",
+            category="homescreen",
+            min_cols=16,
+            min_int_cols=12,
+            min_text_cols=1,
+            pk_arity=1,
+            key_column="id",
+            primary_anchor_key="id",
+            primary_anchor_text="description",
+            unit_id_column="unit_id",
+            export_fields=("description",),
+            column_anchors={
+                ("id", "description"): tuple(
+                    cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[2]))
+                    for r in unit_comments_rows[:3]
+                ),
+                ("unit_id", "description"): tuple(
+                    cam.AnchorDigestPair(r[1], cam.anchor_digest(r[1], r[2]))
+                    for r in unit_comments_rows[:3]
+                ),
+            },
+        ),
+        cam.TableAnchorSpec(
+            logical_name="room_unit_comments",
+            category="guildhouse",
+            min_cols=9,
+            min_int_cols=8,
+            min_text_cols=1,
+            pk_arity=4,
+            key_column="id",
+            primary_anchor_key="unit_id",
+            primary_anchor_text="description",
+            unit_id_column="unit_id",
+            export_fields=("description",),
+            column_anchors={
+                ("unit_id", "description"): tuple(
+                    cam.AnchorDigestPair(r[1], cam.anchor_digest(r[1], r[5]))
+                    for r in room_unit_comments_rows[:3]
+                ),
+                ("id", "description"): tuple(
+                    cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[5]))
+                    for r in room_unit_comments_rows[:3]
+                ),
+            },
+        ),
+        cam.TableAnchorSpec(
+            logical_name="skill_data",
+            category="skill",
+            min_cols=48,
+            min_int_cols=44,
+            min_text_cols=2,
+            pk_arity=1,
+            key_column="skill_id",
+            primary_anchor_key="skill_id",
+            primary_anchor_text="name",
+            unit_id_column=None,
+            export_fields=("name", "description"),
+            column_anchors={
+                ("skill_id", "name"): tuple(
+                    cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[1]))
+                    for r in skill_data_rows[:3]
+                ),
+                ("skill_id", "description"): tuple(
+                    cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[2]))
+                    for r in skill_data_rows[:3]
+                ),
+            },
+        ),
+        cam.TableAnchorSpec(
+            logical_name="skill_action",
+            category="skill",
+            min_cols=21,
+            min_int_cols=12,
+            min_text_cols=2,
+            pk_arity=1,
+            key_column="action_id",
+            primary_anchor_key="action_id",
+            primary_anchor_text="level_up_disp",
+            unit_id_column=None,
+            export_fields=("level_up_disp", "description"),
+            column_anchors={
+                ("action_id", "level_up_disp"): tuple(
+                    cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[1]))
+                    for r in skill_action_rows[:3]
+                ),
+                ("action_id", "description"): tuple(
+                    cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[2]))
+                    for r in skill_action_rows[:3]
+                ),
+            },
+        ),
+        cam.TableAnchorSpec(
+            logical_name="unit_enemy_data",
+            category="monster",
+            min_cols=13,
+            min_int_cols=10,
+            min_text_cols=2,
+            pk_arity=1,
+            key_column="unit_id",
+            primary_anchor_key="unit_id",
+            primary_anchor_text="unit_name",
+            unit_id_column="unit_id",
+            export_fields=("unit_name", "comment"),
+            column_anchors={
+                ("unit_id", "unit_name"): tuple(
+                    cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[1]))
+                    for r in unit_enemy_data_rows[:3]
+                ),
+                ("unit_id", "comment"): tuple(
+                    cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[2]))
+                    for r in unit_enemy_data_rows[:3]
+                ),
+            },
+        ),
+        cam.TableAnchorSpec(
+            logical_name="enemy_comment_override",
+            category="monster",
+            min_cols=2,
+            min_int_cols=1,
+            min_text_cols=1,
+            pk_arity=1,
+            key_column="enemy_id",
+            primary_anchor_key="enemy_id",
+            primary_anchor_text="comment",
+            unit_id_column=None,
+            export_fields=("comment",),
+            column_anchors={
+                ("enemy_id", "comment"): tuple(
+                    cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[1]))
+                    for r in enemy_override_rows[:3]
+                ),
+            },
+        ),
+        cam.TableAnchorSpec(
+            logical_name="unit_data",
+            category="enrichment",
+            min_cols=25,
+            min_int_cols=19,
+            min_text_cols=5,
+            pk_arity=1,
+            key_column="unit_id",
+            primary_anchor_key="unit_id",
+            primary_anchor_text="unit_name",
+            unit_id_column="unit_id",
+            export_fields=(),
+            optional=True,
+            column_anchors={
+                ("unit_id", "unit_name"): tuple(
+                    cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[1]))
+                    for r in unit_data_rows[:3]
+                ),
+            },
+        ),
+    )
+
+    twins_by_logical: dict[str, list[str]] = {}
+    conn = sqlite3.connect(db_path)
+    try:
+        def create_pair(
+            logical: str,
+            cols_copy1: list[tuple[str, str]],
+            cols_copy2: list[tuple[str, str]],
+            pk_names: list[str],
+            rows_builder,
+        ) -> None:
+            t1 = "v1_" + _obfuscate_name("copy1", logical)
+            t2 = "v1_" + _obfuscate_name("copy2", logical)
+            twins_by_logical[logical] = sorted([t1, t2])
+            for salt, tname, col_defs in (("copy1", t1, cols_copy1), ("copy2", t2, cols_copy2)):
+                mapped = [(_obfuscate_name(salt, name), ctype, name) for name, ctype in col_defs]
+                col_sql = ", ".join(f'"{h}" {ct} NOT NULL' for h, ct, _ in mapped)
+                pk_sql = ", ".join(f'"{_obfuscate_name(salt, p)}"' for p in pk_names)
+                conn.execute(f'CREATE TABLE "{tname}" ({col_sql}, PRIMARY KEY({pk_sql}))')
+                rows = rows_builder(salt)
+                logical_order = [orig for _h, _ct, orig in mapped]
+                placeholders = ", ".join("?" for _ in logical_order)
+                cols_insert = ", ".join(f'"{_obfuscate_name(salt, orig)}"' for orig in logical_order)
+                conn.executemany(
+                    f'INSERT INTO "{tname}" ({cols_insert}) VALUES ({placeholders})',
+                    [[row[name] for name in logical_order] for row in rows],
+                )
+
+        # 1. unit_comments: 17 cols (> 16 min_cols to test schema-drift tolerance)
+        uc_c1 = (
+            [("id", "INTEGER"), ("unit_id", "INTEGER"), ("description", "TEXT"), ("future_extra_col", "TEXT")]
+            + [(f"pad_{i}", "INTEGER") for i in range(13)]
+        )
+        uc_c2 = list(reversed(uc_c1))
+        def uc_rows(salt: str):
+            base = unit_comments_rows[:-1] if (diverge_unit_comments_twin and salt == "copy2") else unit_comments_rows
+            out = []
+            for r in base:
+                d = {f"pad_{i}": i for i in range(13)}
+                d.update({"id": r[0], "unit_id": r[1], "description": r[2], "future_extra_col": "future"})
+                out.append(d)
+            return out
+        create_pair("unit_comments", uc_c1, uc_c2, ["id"], uc_rows)
+
+        # 2. room_unit_comments: 10 cols (> 9 min_cols), composite 4-col PK
+        rc_c1 = (
+            [("id", "INTEGER"), ("unit_id", "INTEGER"), ("trigger", "INTEGER"), ("voice_id", "INTEGER"),
+             ("time", "INTEGER"), ("description", "TEXT"), ("future_extra_col", "INTEGER")]
+            + [(f"pad_{i}", "INTEGER") for i in range(3)]
+        )
+        rc_c2 = list(reversed(rc_c1))
+        def rc_rows(_salt: str):
+            out = []
+            for r in room_unit_comments_rows:
+                d = {f"pad_{i}": 0 for i in range(3)}
+                d.update({"id": r[0], "unit_id": r[1], "trigger": r[2], "voice_id": r[3], "time": r[4],
+                          "description": r[5], "future_extra_col": 99})
+                out.append(d)
+            return out
+        create_pair("room_unit_comments", rc_c1, rc_c2, ["unit_id", "trigger", "voice_id", "time"], rc_rows)
+
+        # 3. skill_data: 49 cols (> 48 min_cols)
+        sd_c1 = (
+            [("skill_id", "INTEGER"), ("name", "TEXT"), ("description", "TEXT"), ("future_real", "REAL")]
+            + [(f"pad_{i}", "INTEGER") for i in range(45)]
+        )
+        sd_c2 = list(reversed(sd_c1))
+        def sd_rows(_salt: str):
+            out = []
+            for r in skill_data_rows:
+                d = {f"pad_{i}": 0 for i in range(45)}
+                d.update({"skill_id": r[0], "name": r[1], "description": r[2], "future_real": 1.5})
+                out.append(d)
+            return out
+        create_pair("skill_data", sd_c1, sd_c2, ["skill_id"], sd_rows)
+
+        # 4. skill_action: 22 cols (> 21 min_cols)
+        if include_skill_action:
+            sa_c1 = (
+                [("action_id", "INTEGER"), ("level_up_disp", "TEXT"), ("description", "TEXT"), ("future_int", "INTEGER")]
+                + [(f"pad_{i}", "INTEGER") for i in range(18)]
+            )
+            sa_c2 = list(reversed(sa_c1))
+            def sa_rows(_salt: str):
+                out = []
+                for r in skill_action_rows:
+                    d = {f"pad_{i}": 0 for i in range(18)}
+                    d.update({"action_id": r[0], "level_up_disp": r[1], "description": r[2], "future_int": 7})
+                    out.append(d)
+                return out
+            create_pair("skill_action", sa_c1, sa_c2, ["action_id"], sa_rows)
+
+        # 5. unit_enemy_data: 14 cols (> 13 min_cols)
+        ue_c1 = (
+            [("unit_id", "INTEGER"), ("unit_name", "TEXT"), ("comment", "TEXT"), ("future_extra", "INTEGER")]
+            + [(f"pad_{i}", "INTEGER") for i in range(10)]
+        )
+        ue_c2 = list(reversed(ue_c1))
+        def ue_rows(_salt: str):
+            out = []
+            for r in unit_enemy_data_rows:
+                d = {f"pad_{i}": 0 for i in range(10)}
+                d.update({"unit_id": r[0], "unit_name": r[1], "comment": r[2], "future_extra": 1})
+                out.append(d)
+            return out
+        create_pair("unit_enemy_data", ue_c1, ue_c2, ["unit_id"], ue_rows)
+
+        # 6. enemy_comment_override: 3 cols (> 2 min_cols)
+        ec_c1 = [("enemy_id", "INTEGER"), ("comment", "TEXT"), ("future_col", "INTEGER")]
+        ec_c2 = list(reversed(ec_c1))
+        def ec_rows(_salt: str):
+            return [{"enemy_id": r[0], "comment": r[1], "future_col": 0} for r in enemy_override_rows]
+        create_pair("enemy_comment_override", ec_c1, ec_c2, ["enemy_id"], ec_rows)
+
+        # 7. unit_data: 26 cols (> 25 min_cols)
+        ud_c1 = (
+            [("unit_id", "INTEGER"), ("unit_name", "TEXT"), ("kana", "TEXT"),
+             ("comment", "TEXT"), ("motion", "TEXT"), ("extra_text", "TEXT")]
+            + [(f"pad_{i}", "INTEGER") for i in range(20)]
+        )
+        ud_c2 = list(reversed(ud_c1))
+        def ud_rows(_salt: str):
+            out = []
+            for r in unit_data_rows:
+                d = {f"pad_{i}": 0 for i in range(20)}
+                d.update({
+                    "unit_id": r[0], "unit_name": r[1], "kana": r[2],
+                    "comment": r[3], "motion": r[4], "extra_text": r[5],
+                })
+                out.append(d)
+            return out
+        create_pair("unit_data", ud_c1, ud_c2, ["unit_id"], ud_rows)
+
+        conn.commit()
+    finally:
+        conn.close()
+
+    return db_path, specs, twins_by_logical
+
+
+class CdbAnchorMapTests(unittest.TestCase):
+    def test_default_anchor_specs_contain_zero_japanese_dialogue(self) -> None:
+        japanese_re = re.compile(
+            r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff66-\uff9d]"
+        )
+        source_text = Path(cam.__file__).read_text(encoding="utf-8")
+        self.assertIsNone(japanese_re.search(source_text))
+        self.assertEqual(
+            cam.EXPORT_CATEGORIES,
+            (
+                "homescreen",
+                "guildhouse",
+                "skill",
+                "monster",
+                "item",
+                "equipment",
+                "ex_equipment",
+                "furniture",
+                "caravan",
+                "profile_ui",
+            ),
+        )
+        self.assertEqual(tuple(cam.CATEGORY_LOGICAL_TABLES.keys()), cam.EXPORT_CATEGORIES)
+        self.assertEqual(
+            [s.logical_name for s in cam.DEFAULT_ANCHOR_SPECS],
+            [
+                "unit_comments",
+                "room_unit_comments",
+                "skill_data",
+                "skill_action",
+                "unit_enemy_data",
+                "enemy_comment_override",
+                "unit_data",
+                "item_data",
+                "equipment_data",
+                "unique_equipment_data",
+                "ex_equipment_data",
+                "ex_equipment_category",
+                "room_item",
+                "room_item_detail",
+                "caravan_dish",
+                "unit_profile",
+                "emblem_data",
+                "tips",
+                "quest_data",
+                "quest_area_data",
+                "daily_mission_data",
+            ],
+        )
+        for spec in cam.DEFAULT_ANCHOR_SPECS:
+            self.assertTrue(
+                bool(spec.column_anchors) or bool(spec.composite_column_anchors),
+                msg=spec.logical_name,
+            )
+            for pairs in spec.column_anchors.values():
+                self.assertEqual(len(pairs), 3, msg=spec.logical_name)
+                for pair in pairs:
+                    self.assertRegex(pair.sha256, r"^[0-9a-f]{64}$")
+            for pairs in spec.composite_column_anchors.values():
+                self.assertEqual(len(pairs), 3, msg=spec.logical_name)
+                for pair in pairs:
+                    self.assertRegex(pair.sha256, r"^[0-9a-f]{64}$")
+
+    def test_synthetic_twin_dedup_multi_text_mapping_and_formula_hardening(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            sqlite_path, specs, twins = _build_synthetic_obfuscated_sqlite(tmp_path / "synth.sqlite")
+            export_dir = tmp_path / "export_all"
+
+            report = cam.export_cdb_nonstory_texts(
+                sqlite_path,
+                export_dir,
+                export_format="all",
+                anchor_specs=specs,
+            )
+
+            self.assertEqual(report["outcome"], "complete")
+            self.assertEqual(report["exit_code"], 0)
+            self.assertEqual(report["anchor_resolution"]["status"], "passed")
+            resolved = report["anchor_resolution"]["resolved_tables"]
+            for logical_name, expected_twins in twins.items():
+                self.assertEqual(resolved[logical_name]["twin_tables"], expected_twins)
+                self.assertEqual(resolved[logical_name]["canonical_table"], expected_twins[0])
+                self.assertEqual(resolved[logical_name]["twin_count"], 2)
+                self.assertTrue(resolved[logical_name]["row_counts_consistent"])
+
+            # Multi-text column mappings resolved unambiguously
+            self.assertNotEqual(resolved["skill_data"]["columns"]["name"], resolved["skill_data"]["columns"]["description"])
+            self.assertNotEqual(resolved["skill_action"]["columns"]["level_up_disp"], resolved["skill_action"]["columns"]["description"])
+            self.assertNotEqual(resolved["unit_enemy_data"]["columns"]["unit_name"], resolved["unit_enemy_data"]["columns"]["comment"])
+
+            # Exact counts (no twin duplication, blank skill/enemy cells skipped)
+            by_table = report["exported_row_counts"]["by_table"]
+            self.assertEqual(by_table["unit_comments"]["table_rows"], 4)
+            self.assertEqual(by_table["unit_comments"]["exported_entries"], 4)
+            self.assertEqual(by_table["room_unit_comments"]["table_rows"], 3)
+            self.assertEqual(by_table["room_unit_comments"]["exported_entries"], 3)
+            self.assertEqual(by_table["skill_data"]["table_rows"], 4)
+            self.assertEqual(by_table["skill_data"]["exported_entries"], 6)
+            self.assertEqual(by_table["skill_action"]["table_rows"], 4)
+            self.assertEqual(by_table["skill_action"]["exported_entries"], 5)
+            self.assertEqual(by_table["unit_enemy_data"]["table_rows"], 3)
+            self.assertEqual(by_table["unit_enemy_data"]["exported_entries"], 5)
+            self.assertEqual(by_table["enemy_comment_override"]["table_rows"], 3)
+            self.assertEqual(by_table["enemy_comment_override"]["exported_entries"], 3)
+
+            # Verify CSV/TSV formula neutralization while JSON retains raw strings
+            homescreen_json = json.loads((export_dir / "homescreen.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(homescreen_json), 4)
+            self.assertEqual(homescreen_json[0]["entry_id"], "unit_comments:1001001:description")
+            self.assertEqual(homescreen_json[0]["unit_name"], "Unit Alpha")
+            self.assertEqual(homescreen_json[1]["source_text"], '=HYPERLINK("https://example.invalid","homescreen beta")')
+            self.assertEqual(homescreen_json[3]["unit_id"], 100401)
+            self.assertEqual(homescreen_json[3]["unit_name"], "")
+
+            with (export_dir / "homescreen.csv").open("r", encoding="utf-8-sig", newline="") as fh:
+                csv_rows = list(csv.DictReader(fh))
+            self.assertEqual(tuple(csv_rows[0].keys()), cam.CDB_EXPORT_TABLE_FIELDS)
+            self.assertEqual(csv_rows[0]["source_text"], "synthetic homescreen greeting alpha")
+            self.assertEqual(csv_rows[1]["source_text"], '\'=HYPERLINK("https://example.invalid","homescreen beta")')
+            self.assertEqual(csv_rows[2]["source_text"], "'+SUM(1,2) homescreen gamma")
+            self.assertEqual(csv_rows[3]["source_text"], "'@formula homescreen delta")
+            self.assertEqual(csv_rows[0]["translation"], "")
+
+            with (export_dir / "guildhouse.tsv").open("r", encoding="utf-8-sig", newline="") as fh:
+                tsv_rows = list(csv.DictReader(fh, delimiter="\t"))
+            self.assertEqual(tsv_rows[1]["source_text"], "'-2+3 guildhouse line two")
+            self.assertEqual(tsv_rows[2]["source_text"], "'\tguildhouse line three")
+
+            # Provenance JSON recorded with output SHA-256s
+            prov = json.loads((export_dir / cam.PROVENANCE_FILENAME).read_text(encoding="utf-8"))
+            self.assertEqual(prov["input"]["type"], "sqlite")
+            self.assertEqual(prov["sqlite"]["sha256"], _sha256_file(sqlite_path))
+            for filename, meta in prov["output_files"].items():
+                self.assertEqual(_sha256_file(export_dir / filename), meta["sha256"])
+

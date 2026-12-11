@@ -1,0 +1,468 @@
+    def test_overwrite_is_only_after_validation_and_output_has_expected_hash(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            database = make_sqlite_bytes(tmp_path)
+            source = tmp_path / "input.cdb"
+            cert = tmp_path / "cert.bin"
+            output = tmp_path / "output.sqlite"
+            source.write_bytes(make_v3_cdb(database, self.private_key))
+            cert.write_bytes(self.certificate)
+            output.write_bytes(b"old output")
+            raw_bytes = source.read_bytes()
+            report = cv.inspect_cdb_v3(
+                source,
+                output,
+                certificate_path=cert,
+                overwrite=True,
+                expected_size=len(raw_bytes),
+                expected_md5=hashlib.md5(raw_bytes).hexdigest(),
+                expected_sha256=hashlib.sha256(raw_bytes).hexdigest(),
+                expected_output_sha256=hashlib.sha256(database).hexdigest(),
+            )
+            self.assertEqual(report["outcome"], "complete")
+            self.assertEqual(output.read_bytes(), database)
+
+    def test_existing_identical_sqlite_is_reused_and_different_sqlite_refused_without_overwrite(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            database = make_sqlite_bytes(tmp_path)
+            source = tmp_path / "input.cdb"
+            cert = tmp_path / "cert.bin"
+            output = tmp_path / "output.sqlite"
+            source.write_bytes(make_v3_cdb(database, self.private_key))
+            cert.write_bytes(self.certificate)
+            raw_bytes = source.read_bytes()
+
+            first = cv.inspect_cdb_v3(
+                source,
+                output,
+                certificate_path=cert,
+                overwrite=False,
+                expected_size=len(raw_bytes),
+                expected_md5=hashlib.md5(raw_bytes).hexdigest(),
+                expected_sha256=hashlib.sha256(raw_bytes).hexdigest(),
+            )
+            self.assertEqual(first["outcome"], "complete")
+            self.assertTrue(first["output"]["promoted"])
+            self.assertFalse(first["output"]["reused_identical"])
+
+            # Rerun with overwrite=False and identical decoded bytes -> reused cleanly
+            reused = cv.inspect_cdb_v3(
+                source,
+                output,
+                certificate_path=cert,
+                overwrite=False,
+                expected_size=len(raw_bytes),
+                expected_md5=hashlib.md5(raw_bytes).hexdigest(),
+                expected_sha256=hashlib.sha256(raw_bytes).hexdigest(),
+            )
+            self.assertEqual(reused["outcome"], "complete")
+            self.assertFalse(reused["output"]["promoted"])
+            self.assertTrue(reused["output"]["reused_identical"])
+            self.assertEqual(reused["stages"]["atomic_output_write"]["status"], "reused_identical")
+            self.assertEqual(output.read_bytes(), database)
+
+            # Differing existing SQLite content with overwrite=False -> clean failure without clobbering
+            different_bytes = b"SQLite format 3\x00" + b"X" * (len(database) - 16)
+            output.write_bytes(different_bytes)
+            refused = cv.inspect_cdb_v3(
+                source,
+                output,
+                certificate_path=cert,
+                overwrite=False,
+                expected_size=len(raw_bytes),
+                expected_md5=hashlib.md5(raw_bytes).hexdigest(),
+                expected_sha256=hashlib.sha256(raw_bytes).hexdigest(),
+            )
+            self.assertEqual(refused["outcome"], "failed")
+            self.assertEqual(refused["first_failed_stage"], "atomic_output_write")
+            self.assertIn(str(output), refused["message"])
+            self.assertEqual(output.read_bytes(), different_bytes)
+
+    def test_sqlite_inventory_includes_internal_and_named_tables(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            database = make_sqlite_bytes(tmp_path)
+            path = tmp_path / "inventory.sqlite"
+            path.write_bytes(database)
+            summary = cv.validate_obfuscated_sqlite(path, cv.ReadLimits())
+            self.assertIn("v1_fixture", summary["table_names"])
+            self.assertIn("sqlite_stat1", summary["table_names"])
+            self.assertIn("sqlite_stat1", summary["internal_tables"])
+            self.assertEqual(summary["v1_table_count"], 1)
+            self.assertGreaterEqual(summary["table_count"], 2)
+
+    def test_atomic_promotion_does_not_clobber_concurrent_destination(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            staged = tmp_path / "stage.tmp"
+            destination = tmp_path / "final.bin"
+            staged.write_bytes(b"staged")
+            destination.write_bytes(b"winner")
+            with self.assertRaises(FileExistsError):
+                cv._atomic_promote(staged, destination, overwrite=False)
+            self.assertEqual(destination.read_bytes(), b"winner")
+            self.assertEqual(staged.read_bytes(), b"staged")
+            destination.unlink()
+            warnings = cv._atomic_promote(staged, destination, overwrite=False)
+            self.assertEqual(warnings, [])
+            self.assertEqual(destination.read_bytes(), b"staged")
+            self.assertFalse(staged.exists())
+
+    def test_qwen_g4_02_atomic_promote_rechecks_staged_identity_before_promotion(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            staged = tmp_path / "stage.tmp"
+            other = tmp_path / "other.tmp"
+            destination = tmp_path / "final.bin"
+            staged.write_bytes(b"staged-a")
+            other.write_bytes(b"staged-b")
+            wrong_stat = other.lstat()
+            with self.assertRaises(cv.CdbError) as ctx:
+                cv._atomic_promote(staged, destination, overwrite=False, expected_staged_stat=wrong_stat)
+            self.assertEqual(ctx.exception.stage, "atomic_output_write")
+            self.assertFalse(destination.exists())
+
+    def test_qwen_g4_02_post_link_unlink_failure_warns_without_failing_promotion(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            database = make_sqlite_bytes(tmp_path)
+            source = tmp_path / "input.cdb"
+            cert = tmp_path / "cert.bin"
+            output = tmp_path / "output.sqlite"
+            cdb_bytes = make_v3_cdb(database, self.private_key)
+            source.write_bytes(cdb_bytes)
+            cert.write_bytes(self.certificate)
+            orig_unlink = Path.unlink
+
+            def failing_stage_unlink(self_path: Path, missing_ok: bool = False) -> None:
+                if self_path.suffix == ".stage":
+                    raise PermissionError("simulated AV lock on staged temp file")
+                orig_unlink(self_path, missing_ok=missing_ok)
+
+            with patch.object(Path, "unlink", failing_stage_unlink):
+                report = cv.inspect_cdb_v3(
+                    source,
+                    output,
+                    certificate_path=cert,
+                    expected_size=len(cdb_bytes),
+                    expected_md5=hashlib.md5(cdb_bytes).hexdigest(),
+                    expected_sha256=hashlib.sha256(cdb_bytes).hexdigest(),
+                )
+            self.assertEqual(report["outcome"], "complete")
+            self.assertEqual(report["exit_code"], 0)
+            self.assertTrue(report["output"]["promoted"])
+            self.assertTrue(report.get("warnings"))
+            self.assertIn("cleanup failed", report["warnings"][0])
+            self.assertEqual(output.read_bytes(), database)
+            # Clean up the leftover .stage file in temp dir manually
+            for p in tmp_path.glob("*.stage"):
+                orig_unlink(p, missing_ok=True)
+
+    def test_read_limits_reject_invalid_or_unbounded_values(self) -> None:
+        for kwargs in (
+            {"max_input_bytes": 0},
+            {"max_output_bytes": -1},
+            {"max_expansion_ratio": True},
+            {"max_schema_objects": 0},
+            {"max_schema_name_bytes": 0},
+            {"max_sqlite_progress_ticks": 0},
+        ):
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaises(ValueError):
+                    cv.ReadLimits(**kwargs)
+
+    def test_schema_inventory_limits_fail_without_truncation(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            database = make_sqlite_bytes(tmp_path)
+            path = tmp_path / "inventory-limited.sqlite"
+            path.write_bytes(database)
+            with self.assertRaises(cv.CdbError):
+                cv.validate_obfuscated_sqlite(path, cv.ReadLimits(max_schema_objects=1))
+
+    def test_qwen_g4_05_schema_name_bytes_and_progress_bounds_enforced(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            database = make_sqlite_bytes(tmp_path)
+            path = tmp_path / "inventory-name-limited.sqlite"
+            path.write_bytes(database)
+            with self.assertRaises(cv.CdbError) as ctx:
+                cv.validate_obfuscated_sqlite(path, cv.ReadLimits(max_schema_name_bytes=10))
+            self.assertEqual(ctx.exception.stage, "sqlite_validation")
+            self.assertIn("object names", str(ctx.exception))
+
+            # Build a multi-table SQLite DB whose PRAGMA quick_check + schema scan exceeds 1,000 VM steps.
+            big_path = tmp_path / "inventory-steps.sqlite"
+            con = sqlite3.connect(big_path)
+            try:
+                for i in range(150):
+                    con.execute(f"CREATE TABLE v1_rows_{i} (id INTEGER PRIMARY KEY, payload TEXT)")
+                    con.execute(f"INSERT INTO v1_rows_{i}(payload) VALUES (?)", (f"row-{i}",))
+                con.commit()
+            finally:
+                con.close()
+            with self.assertRaises(cv.CdbError) as ctx_ticks:
+                cv.validate_obfuscated_sqlite(big_path, cv.ReadLimits(max_sqlite_progress_ticks=1))
+            self.assertEqual(ctx_ticks.exception.stage, "sqlite_validation")
+
+    def test_qwen_g4_05_ancillary_report_write_error_preserved_on_complete_and_partial(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            database = make_sqlite_bytes(tmp_path)
+            source = tmp_path / "input.cdb"
+            cert = tmp_path / "cert.bin"
+            cdb_bytes = make_v3_cdb(database, self.private_key)
+            source.write_bytes(cdb_bytes)
+            cert.write_bytes(self.certificate)
+            report_target = tmp_path / "report.json"
+
+            with patch.object(cv, "_write_json_atomic", side_effect=OSError("simulated disk full")):
+                out_complete = tmp_path / "out_complete.sqlite"
+                rep_complete = cv.inspect_cdb_v3(
+                    source,
+                    out_complete,
+                    certificate_path=cert,
+                    report_path=report_target,
+                    expected_size=len(cdb_bytes),
+                    expected_md5=hashlib.md5(cdb_bytes).hexdigest(),
+                    expected_sha256=hashlib.sha256(cdb_bytes).hexdigest(),
+                )
+                self.assertEqual(rep_complete["outcome"], "complete")
+                self.assertEqual(rep_complete["exit_code"], 0)
+                self.assertTrue(rep_complete["output"]["promoted"])
+                self.assertEqual(out_complete.read_bytes(), database)
+                self.assertIn("report_write_error", rep_complete)
+                self.assertEqual(rep_complete["stages"]["report_write"]["status"], "failed")
+                self.assertIn("JSON report could not be saved", rep_complete["message"])
+
+                out_partial = tmp_path / "out_partial.sqlite"
+                rep_partial = cv.inspect_cdb_v3(
+                    source,
+                    out_partial,
+                    skip_signature=True,
+                    report_path=report_target,
+                )
+                self.assertEqual(rep_partial["outcome"], "partial")
+                self.assertEqual(rep_partial["exit_code"], 2)
+                self.assertTrue(rep_partial["output"]["promoted"])
+                self.assertEqual(out_partial.read_bytes(), database)
+                self.assertIn("report_write_error", rep_partial)
+                self.assertEqual(rep_partial["stages"]["report_write"]["status"], "failed")
+                self.assertIn("JSON report could not be saved", rep_partial["message"])
+
+    def test_cli_exit_codes_fail_closed_for_hash_and_default_rsa(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            source = tmp_path / "cli-input.cdb"
+            source.write_bytes(make_v3_cdb(make_sqlite_bytes(tmp_path), self.private_key))
+
+            failed_output = tmp_path / "hash-mismatch.sqlite"
+            with redirect_stdout(io.StringIO()):
+                mismatch_code = cv.main([
+                    "--input", str(source),
+                    "--output", str(failed_output),
+                    "--skip-signature",
+                    "--expected-sha256", "0" * 64,
+                ])
+            self.assertEqual(mismatch_code, 1)
+            self.assertFalse(failed_output.exists())
+
+            missing_certificate_output = tmp_path / "missing-certificate.sqlite"
+            with redirect_stdout(io.StringIO()):
+                missing_code = cv.main([
+                    "--input", str(source),
+                    "--output", str(missing_certificate_output),
+                ])
+            self.assertEqual(missing_code, 1)
+            self.assertFalse(missing_certificate_output.exists())
+
+            partial_output = tmp_path / "partial.sqlite"
+            with redirect_stdout(io.StringIO()):
+                partial_code = cv.main([
+                    "--input", str(source),
+                    "--output", str(partial_output),
+                    "--skip-signature",
+                ])
+            self.assertEqual(partial_code, 2)
+            self.assertTrue(partial_output.is_file())
+
+    def test_report_and_output_alias_is_rejected_without_touching_input(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            source = tmp_path / "sample.cdb"
+            raw = make_v3_cdb(b"not sqlite", self.private_key)
+            source.write_bytes(raw)
+            report = cv.inspect_cdb_v3(
+                source,
+                tmp_path / "out.sqlite",
+                skip_signature=True,
+                report_path=source,
+            )
+            self.assertEqual(report["outcome"], "failed")
+            self.assertEqual(source.read_bytes(), raw)
+
+    def test_output_workspace_limit_preflights_before_lz4_expansion(self) -> None:
+        plaintext = struct.pack("<i", 5) + b"\x10a\x01\x00"
+        limits = cv.ReadLimits(max_output_bytes=8, max_expansion_ratio=8, max_workspace_bytes=16)
+        with self.assertRaisesRegex(cv.CdbError, "workspace"):
+            cv.decode_v3_payload(plaintext, limits, resident_input_bytes=8)
+
+    def test_cli_usage_errors_return_64(self) -> None:
+        with redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as exc:
+                cv.main(["--not-an-option"])
+        self.assertEqual(exc.exception.code, 64)
+
+    def test_staged_output_is_hashed_from_disk_before_promotion(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            database = make_sqlite_bytes(tmp_path)
+            source = tmp_path / "input.cdb"
+            cert = tmp_path / "cert.bin"
+            output = tmp_path / "output.sqlite"
+            source.write_bytes(make_v3_cdb(database, self.private_key))
+            cert.write_bytes(self.certificate)
+            original_hash = hashlib.sha256(database).hexdigest()
+            original_hash_file = cv._hash_staged_file
+
+            def tamper_then_hash(path: Path, limits: cv.ReadLimits):
+                path.write_bytes(b"tampered staged file")
+                return original_hash_file(path, limits)
+
+            cdb_bytes = source.read_bytes()
+            with patch.object(cv, "_hash_staged_file", tamper_then_hash):
+                report = cv.inspect_cdb_v3(
+                    source,
+                    output,
+                    certificate_path=cert,
+                    expected_size=len(cdb_bytes),
+                    expected_md5=hashlib.md5(cdb_bytes).hexdigest(),
+                    expected_sha256=hashlib.sha256(cdb_bytes).hexdigest(),
+                    expected_output_sha256=original_hash,
+                )
+            self.assertEqual(report["outcome"], "failed")
+            self.assertEqual(report["first_failed_stage"], "output_integrity")
+            self.assertFalse(output.exists())
+
+    def test_input_workspace_limit_rejects_before_aes_decrypt(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            source = tmp_path / "input.cdb"
+            source.write_bytes(make_v3_cdb(make_sqlite_bytes(tmp_path), self.private_key))
+            raw_size = source.stat().st_size
+
+            def unexpected_decrypt(_header):
+                raise AssertionError("AES-GCM must not run after workspace preflight fails")
+
+            limits = cv.ReadLimits(
+                max_input_bytes=raw_size + 1,
+                max_output_bytes=1024 * 1024,
+                max_expansion_ratio=64,
+                max_workspace_bytes=(3 * raw_size) + 1,
+            )
+            with patch.object(cv, "decrypt_v3_aes_gcm", unexpected_decrypt):
+                report = cv.inspect_cdb_v3(source, tmp_path / "out.sqlite", skip_signature=True, limits=limits)
+            self.assertEqual(report["outcome"], "failed")
+            self.assertEqual(report["first_failed_stage"], "input_read")
+            self.assertFalse((tmp_path / "out.sqlite").exists())
+
+    def test_missing_complete_source_identity_is_partial_not_complete(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            database = make_sqlite_bytes(tmp_path)
+            source = tmp_path / "input.cdb"
+            cert = tmp_path / "cert.bin"
+            output = tmp_path / "output.sqlite"
+            source.write_bytes(make_v3_cdb(database, self.private_key))
+            cert.write_bytes(self.certificate)
+            report = cv.inspect_cdb_v3(source, output, certificate_path=cert)
+            self.assertEqual(report["rsa_signature"]["status"], "verified")
+            self.assertEqual(report["aes_gcm"]["status"], "authenticated")
+            self.assertEqual(report["stages"]["manifest_integrity"]["status"], "skipped")
+            self.assertEqual(report["outcome"], "partial")
+            self.assertEqual(report["exit_code"], 2)
+            self.assertEqual(output.read_bytes(), database)
+
+    def test_fifo_input_is_rejected_before_read_open(self) -> None:
+        if not hasattr(os, "mkfifo"):
+            self.skipTest("FIFO creation is unavailable on this platform.")
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            source = tmp_path / "blocked-input.cdb"
+            os.mkfifo(source)
+            report = cv.inspect_cdb_v3(source, tmp_path / "out.sqlite", skip_signature=True)
+            self.assertEqual(report["outcome"], "failed")
+            self.assertEqual(report["first_failed_stage"], "input_read")
+            self.assertIn("regular", report["message"].lower())
+            self.assertFalse((tmp_path / "out.sqlite").exists())
+
+    def test_missing_cryptography_fails_cleanly_at_crypto_stage(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            source = tmp_path / "input.cdb"
+            cert = tmp_path / "cert.bin"
+            output = tmp_path / "output.sqlite"
+            source.write_bytes(make_v3_cdb(make_sqlite_bytes(tmp_path), self.private_key))
+            cert.write_bytes(self.certificate)
+
+            def missing_crypto(stage: str):
+                raise cv.CdbError(stage, "The 'cryptography' package (>=42.0.0) is required.")
+
+            with patch.object(cv, "_load_cryptography_crypto", side_effect=missing_crypto):
+                report = cv.inspect_cdb_v3(source, output, certificate_path=cert)
+            self.assertEqual(report["outcome"], "failed")
+            self.assertEqual(report["exit_code"], 1)
+            self.assertEqual(report["rsa_signature"]["status"], "missing_dependency")
+            self.assertEqual(report["aes_gcm"]["status"], "missing_dependency")
+            self.assertFalse(output.exists())
+
+    def test_real_0003_cdb_partial_acceptance_preserves_raw_bytes(self) -> None:
+        sample_path = _resolve_cdb_sample_path(REAL_0003_CDB["local_name"])
+        if sample_path is None:
+            self.skipTest(
+                f"External CDB sample not present locally: {REAL_0003_CDB['local_name']}. "
+                "Set KYOUKA_CDB_SAMPLE_DIR or place sibling Kyouka-Reference/sample."
+            )
+        before_sha256 = _sha256_file(sample_path)
+        self.assertEqual(before_sha256, REAL_0003_CDB["sha256"])
+        with tempfile.TemporaryDirectory() as td:
+            output = Path(td) / "decoded_0003.sqlite"
+            report = cv.inspect_cdb_v3(
+                sample_path,
+                output,
+                skip_signature=True,
+                expected_size=REAL_0003_CDB["size"],
+                expected_md5=REAL_0003_CDB["md5"],
+                expected_sha256=REAL_0003_CDB["sha256"],
+            )
+            self.assertEqual(report["outcome"], "partial")
+            self.assertEqual(report["exit_code"], 2)
+            self.assertEqual(report["aes_gcm"]["status"], "authenticated")
+            self.assertEqual(report["rsa_signature"]["status"], "skipped_by_config")
+            self.assertEqual(report["output"]["sha256"], REAL_0003_CDB["expected_output_sha256"])
+            self.assertEqual(report["sqlite"]["quick_check"], "ok")
+            self.assertEqual(report["sqlite"]["v1_table_count"], REAL_0003_CDB["expected_v1_table_count"])
+            self.assertTrue(output.is_file())
+        self.assertEqual(_sha256_file(sample_path), before_sha256)
+
+    def test_real_0004_sig_is_unsupported_and_preserved(self) -> None:
+        sig_path = _resolve_cdb_sample_path(REAL_0004_SIG["local_name"])
+        if sig_path is None:
+            self.skipTest(
+                f"External signature sample not present locally: {REAL_0004_SIG['local_name']}. "
+                "Set KYOUKA_CDB_SAMPLE_DIR or place sibling Kyouka-Reference/sample."
+            )
+        before_sha256 = _sha256_file(sig_path)
+        self.assertEqual(before_sha256, REAL_0004_SIG["sha256"])
+        with tempfile.TemporaryDirectory() as td:
+            output = Path(td) / "should_not_exist.sqlite"
+            report = cv.inspect_cdb_v3(sig_path, output, skip_signature=True)
+            self.assertEqual(report["outcome"], "unsupported")
+            self.assertEqual(report["exit_code"], 3)
+            self.assertFalse(output.exists())
+        self.assertEqual(_sha256_file(sig_path), before_sha256)
+
+
+if __name__ == "__main__":
+    unittest.main()

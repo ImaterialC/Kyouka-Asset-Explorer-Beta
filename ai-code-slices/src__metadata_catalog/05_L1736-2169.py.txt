@@ -1,0 +1,434 @@
+    def _search_unit_skills(
+        self,
+        query: str,
+        *,
+        skill_level: int,
+        limit: int,
+        unit_ids: Sequence[int] = (),
+    ) -> list[MetadataSearchResult]:
+        """Resolve Unit -> skill slot -> skill_data -> skill_action relationships."""
+        try:
+            requested_level = int(skill_level)
+        except (TypeError, ValueError):
+            raise ValueError("Skill Level must be a whole number from 1 to 999.")
+        if not 1 <= requested_level <= 999:
+            raise ValueError("Skill Level must be a whole number from 1 to 999.")
+
+        tables = self._table_names()
+        needed = {"unit_data", "unit_skill_data", "skill_data", "skill_action"}
+        if not needed.issubset(tables):
+            missing = ", ".join(sorted(needed - tables))
+            raise ValueError(f"Skill parser tables are missing: {missing}")
+
+        def fetch_rows(
+            table_name: str,
+            where: str,
+            parameters: Sequence[Any] = (),
+            *,
+            row_limit: int = 500,
+        ) -> list[dict[str, Any]]:
+            if table_name not in tables:
+                return []
+            schema = self._columns(table_name, tables)
+            names = [item["name"] for item in schema]
+            sql = f"SELECT * FROM {_quote_identifier(table_name)}"
+            if where:
+                sql += " WHERE " + where
+            sql += " LIMIT ?"
+            rows = self.database.fetchall(sql, tuple(parameters) + (row_limit,))
+            return [
+                {
+                    names[index]: row[index]
+                    for index in range(min(len(names), len(row)))
+                }
+                for row in rows
+            ]
+
+        bounded_unit_ids = tuple(
+            uid for uid in (int(x) for x in unit_ids) if uid > 0
+        )[:MAX_RESOLVED_UNIT_IDS]
+
+        if bounded_unit_ids:
+            placeholders = ", ".join("?" for _ in bounded_unit_ids)
+            unit_rows = fetch_rows(
+                "unit_data",
+                f'"unit_id" IN ({placeholders})',
+                bounded_unit_ids,
+                row_limit=100,
+            )
+            direct_unit_ids = set(bounded_unit_ids)
+            matching_skill_rows: list[dict[str, Any]] = []
+            matched_skill_ids: set[int] = set()
+            unit_skill_rows = fetch_rows(
+                "unit_skill_data",
+                f'"unit_id" IN ({placeholders})',
+                bounded_unit_ids,
+                row_limit=10000,
+            )
+        else:
+            escaped = query.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+            pattern = f"%{escaped}%"
+
+            parsed_query_id = _parse_ascii_int(query)
+            unit_id_clause = "unit_id = ?" if parsed_query_id is not None else ""
+            unit_parameters: tuple[Any, ...] = (
+                (parsed_query_id,) if parsed_query_id is not None else ()
+            )
+            unit_text_columns = [
+                name for name in ("unit_name", "unit_name_jp", "kana", "comment")
+                if name in {item["name"] for item in self._columns("unit_data", tables)}
+            ]
+            unit_text_clause = " OR ".join(
+                f"CAST({_quote_identifier(name)} AS TEXT) LIKE ? ESCAPE '!'"
+                for name in unit_text_columns
+            )
+            unit_parts = [part for part in (unit_id_clause, f"({unit_text_clause})" if unit_text_clause else "") if part]
+            unit_rows = fetch_rows(
+                "unit_data",
+                " OR ".join(unit_parts),
+                unit_parameters + tuple(pattern for _ in unit_text_columns),
+                row_limit=100,
+            )
+            direct_unit_ids = {
+                int(row["unit_id"]) for row in unit_rows if row.get("unit_id") is not None
+            }
+
+            skill_schema = self._columns("skill_data", tables)
+            skill_columns = {item["name"] for item in skill_schema}
+            skill_parts: list[str] = []
+            skill_parameters: list[Any] = []
+            if parsed_query_id is not None and "skill_id" in skill_columns:
+                skill_parts.append('"skill_id" = ?')
+                skill_parameters.append(parsed_query_id)
+            for name in ("name", "name_jp", "description", "description_jp"):
+                if name in skill_columns:
+                    skill_parts.append(
+                        f"CAST({_quote_identifier(name)} AS TEXT) LIKE ? ESCAPE '!'"
+                    )
+                    skill_parameters.append(pattern)
+            matching_skill_rows = fetch_rows(
+                "skill_data",
+                " OR ".join(skill_parts),
+                tuple(skill_parameters),
+                row_limit=200,
+            )
+            matched_skill_ids = {
+                int(row["skill_id"])
+                for row in matching_skill_rows
+                if row.get("skill_id") is not None
+            }
+
+            action_rows: list[dict[str, Any]] = []
+            action_schema = self._columns("skill_action", tables)
+            action_columns = {item["name"] for item in action_schema}
+            action_parts: list[str] = []
+            action_parameters: list[Any] = []
+            if parsed_query_id is not None and "action_id" in action_columns:
+                action_parts.append('"action_id" = ?')
+                action_parameters.append(parsed_query_id)
+            for name in ("description", "level_up_disp"):
+                if name in action_columns:
+                    action_parts.append(
+                        f"CAST({_quote_identifier(name)} AS TEXT) LIKE ? ESCAPE '!'"
+                    )
+                    action_parameters.append(pattern)
+            if action_parts:
+                action_rows = fetch_rows(
+                    "skill_action",
+                    " OR ".join(action_parts),
+                    tuple(action_parameters),
+                    row_limit=200,
+                )
+            matched_action_ids = {
+                int(row["action_id"])
+                for row in action_rows
+                if row.get("action_id") is not None
+            }
+
+            # Reverse-resolve action_id references to their owning skill_data rows.
+            if matched_action_ids:
+                action_reference_columns = [
+                    item["name"]
+                    for item in skill_schema
+                    if re.fullmatch(r"(?:depend_)?action_\d+", item["name"])
+                ]
+                placeholders = ", ".join("?" for _ in matched_action_ids)
+                ref_parts = [
+                    f"{_quote_identifier(name)} IN ({placeholders})"
+                    for name in action_reference_columns
+                ]
+                if ref_parts:
+                    reference_rows = fetch_rows(
+                        "skill_data",
+                        " OR ".join(ref_parts),
+                        tuple(sorted(matched_action_ids)) * len(action_reference_columns),
+                        row_limit=500,
+                    )
+                    matching_skill_rows.extend(reference_rows)
+                    matched_skill_ids.update(
+                        int(row["skill_id"])
+                        for row in reference_rows
+                        if row.get("skill_id") is not None
+                    )
+
+            unit_skill_rows = fetch_rows("unit_skill_data", "", row_limit=10000)
+        matched_slots: list[tuple[dict[str, Any], str, int]] = []
+        for mapping in unit_skill_rows:
+            unit_id = mapping.get("unit_id")
+            if unit_id is None:
+                continue
+            for slot, value in mapping.items():
+                if slot == "unit_id" or not re.fullmatch(
+                    r"(?:union_burst|sp_union_burst|main_skill_\d+|ex_skill_\d+|"
+                    r"sp_skill_\d+|main_skill_evolution_\d+|ex_skill_evolution_\d+|"
+                    r"union_burst_evolution|main_skill_revolution_\d+|"
+                    r"sp_skill_evolution_\d+|sp_skill_revolution_\d+)",
+                    slot,
+                ):
+                    continue
+                try:
+                    skill_id = int(value or 0)
+                except (TypeError, ValueError):
+                    continue
+                if skill_id <= 0:
+                    continue
+                if int(unit_id) in direct_unit_ids or skill_id in matched_skill_ids:
+                    matched_slots.append((mapping, slot, skill_id))
+
+        # Keep matching direct skill rows even if this release does not expose
+        # unit_skill_data mappings for a particular skill.
+        known_slot_ids = {skill_id for _mapping, _slot, skill_id in matched_slots}
+        for skill_row in matching_skill_rows:
+            skill_id_value = skill_row.get("skill_id")
+            if skill_id_value is None:
+                continue
+            skill_id = int(skill_id_value)
+            if skill_id not in known_slot_ids and not direct_unit_ids:
+                matched_slots.append(({"unit_id": None}, "(unassigned slot)", skill_id))
+                known_slot_ids.add(skill_id)
+
+        if not matched_slots:
+            return []
+
+        def slot_sort_key(item: tuple[dict[str, Any], str, int]) -> tuple[int, int, int]:
+            unit_mapping, slot_name, _skill_id = item
+            unit_key = int(unit_mapping.get("unit_id") or 0)
+            if slot_name == "union_burst":
+                return (unit_key, 0, 0)
+            if slot_name == "union_burst_evolution":
+                return (unit_key, 1, 0)
+            if slot_name == "sp_union_burst":
+                return (unit_key, 2, 0)
+            patterns = (
+                (r"main_skill_(\d+)$", 10),
+                (r"main_skill_evolution_(\d+)$", 30),
+                (r"main_skill_revolution_(\d+)$", 40),
+                (r"ex_skill_(\d+)$", 50),
+                (r"ex_skill_evolution_(\d+)$", 60),
+                (r"sp_skill_(\d+)$", 70),
+                (r"sp_skill_evolution_(\d+)$", 80),
+                (r"sp_skill_revolution_(\d+)$", 90),
+            )
+            for pattern, priority in patterns:
+                match = re.fullmatch(pattern, slot_name)
+                if match:
+                    return (unit_key, priority, int(match.group(1)))
+            return (unit_key, 999, 999)
+
+        matched_slots.sort(key=slot_sort_key)
+        unit_rows_by_id: dict[int, dict[str, Any]] = {
+            int(row["unit_id"]): row
+            for row in unit_rows
+            if row.get("unit_id") is not None
+        }
+        results: list[MetadataSearchResult] = []
+
+        slot_labels = {
+            "union_burst": "Union Burst",
+            "union_burst_evolution": "Union Burst Evolution",
+            "sp_union_burst": "Special Union Burst",
+        }
+
+        for mapping, slot, base_skill_id in matched_slots:
+            unit_id = mapping.get("unit_id")
+            unit = unit_rows_by_id.get(int(unit_id)) if unit_id is not None else None
+            if unit is None and unit_id is not None:
+                related_unit = fetch_rows(
+                    "unit_data", '"unit_id" = ?', (int(unit_id),), row_limit=1
+                )
+                unit = related_unit[0] if related_unit else None
+
+            base_rows = fetch_rows(
+                "skill_data", '"skill_id" = ?', (base_skill_id,), row_limit=1
+            )
+            if not base_rows:
+                continue
+            base_skill = base_rows[0]
+            override_rows = fetch_rows(
+                "unit_skill_data_rf",
+                '"skill_id" = ?',
+                (base_skill_id,),
+                row_limit=100,
+            )
+            applicable_overrides = []
+            for override in override_rows:
+                try:
+                    minimum = int(override.get("min_lv") or 0)
+                    maximum = int(override.get("max_lv") or -1)
+                except (TypeError, ValueError):
+                    continue
+                if minimum <= requested_level and (maximum < 0 or requested_level <= maximum):
+                    applicable_overrides.append(override)
+
+            active_skill_id = base_skill_id
+            if applicable_overrides:
+                applicable_overrides.sort(key=lambda item: int(item.get("min_lv") or 0))
+                active_skill_id = int(
+                    applicable_overrides[-1].get("rf_skill_id") or base_skill_id
+                )
+            active_rows = (
+                fetch_rows("skill_data", '"skill_id" = ?', (active_skill_id,), row_limit=1)
+                if active_skill_id != base_skill_id
+                else base_rows
+            )
+            active_skill = active_rows[0] if active_rows else base_skill
+
+            reference_rows: list[dict[str, Any]] = []
+            seen_actions: dict[int, dict[str, Any]] = {}
+            ref_columns = [
+                item["name"]
+                for item in self._columns("skill_data", tables)
+                if re.fullmatch(r"(?:depend_)?action_\d+", item["name"])
+            ]
+            def reference_order(name: str) -> tuple[int, int]:
+                match = re.search(r"(\d+)$", name)
+                return (int(match.group(1)) if match else 999, 1 if name.startswith("depend_") else 0)
+
+            for column in sorted(ref_columns, key=reference_order):
+                value = active_skill.get(column)
+                try:
+                    action_id = int(value or 0)
+                except (TypeError, ValueError):
+                    continue
+                if action_id <= 0:
+                    continue
+                if action_id not in seen_actions:
+                    found = fetch_rows(
+                        "skill_action", '"action_id" = ?', (action_id,), row_limit=1
+                    )
+                    if found:
+                        action = found[0]
+                        action["references"] = [column]
+                        seen_actions[action_id] = action
+                        reference_rows.append(action)
+                else:
+                    seen_actions[action_id]["references"].append(column)
+
+            analyzed_actions: list[dict[str, Any]] = []
+            for action in reference_rows:
+                value_keys = [
+                    f"action_value_{index}" for index in range(1, 8)
+                ]
+                raw_values = {
+                    key: action.get(key) for key in value_keys if key in action
+                }
+                analysis = self._skill_action_level_analysis(
+                    action, requested_level
+                )
+                analyzed_actions.append(
+                    {
+                        "action_id": action.get("action_id"),
+                        "references": action.get("references", []),
+                        "action_type": action.get("action_type"),
+                        "action_detail_1": action.get("action_detail_1"),
+                        "action_detail_2": action.get("action_detail_2"),
+                        "action_detail_3": action.get("action_detail_3"),
+                        "class_id": action.get("class_id"),
+                        "description": action.get("description"),
+                        "level_up_disp": action.get("level_up_disp"),
+                        "target_assignment": action.get("target_assignment"),
+                        "target_area": action.get("target_area"),
+                        "target_type": action.get("target_type"),
+                        "target_number": action.get("target_number"),
+                        "target_range": action.get("target_range"),
+                        "target_count": action.get("target_count"),
+                        "raw_action_values": raw_values,
+                        "level_analysis": analysis,
+                    }
+                )
+
+            unit_name = _as_text((unit or {}).get("unit_name")).strip()
+            unit_name_jp = _as_text((unit or {}).get("unit_name_jp")).strip()
+            display_unit = " / ".join(
+                item for item in (unit_name, unit_name_jp) if item
+            ) or (f"Unit {unit_id}" if unit_id is not None else "Unassigned skill")
+            base_name = _as_text(base_skill.get("name")).strip()
+            active_name = _as_text(active_skill.get("name")).strip()
+            friendly_slot = slot_labels.get(
+                slot,
+                slot.replace("_", " ").title(),
+            )
+            title = f"{display_unit} · {friendly_slot}: {active_name or base_name}"
+            summary = (
+                _as_text(active_skill.get("description"))
+                or _as_text(active_skill.get("description_jp"))
+                or "No skill description stored."
+            )
+
+            derived: dict[str, Any] = {
+                "Unit": display_unit,
+                "Unit ID": unit_id,
+                "Skill slot": f"{friendly_slot} ({slot})",
+                "Base skill ID": base_skill_id,
+                "Active skill ID at selected level": active_skill_id,
+                "Skill level selected": requested_level,
+                "Skill name": active_name or base_name,
+                "Skill description": active_skill.get("description") or "",
+                "Skill description (JP)": active_skill.get("description_jp") or "",
+                "Skill cast time (seconds)": active_skill.get("skill_cast_time"),
+                "Skill type": active_skill.get("skill_type"),
+                "Icon type": active_skill.get("icon_type"),
+                "Skill area width": active_skill.get("skill_area_width"),
+                "Boss UB cooldown (seconds)": active_skill.get("boss_ub_cool_time"),
+            }
+            if override_rows:
+                derived["Level-based replacement rules"] = [
+                    {
+                        "skill_id": item.get("skill_id"),
+                        "rf_skill_id": item.get("rf_skill_id"),
+                        "min_lv": item.get("min_lv"),
+                        "max_lv": item.get("max_lv"),
+                        "active_at_selected_level": item in applicable_overrides,
+                    }
+                    for item in override_rows
+                ]
+            if analyzed_actions:
+                derived["Resolved skill actions"] = analyzed_actions
+            else:
+                derived["Resolved skill actions"] = (
+                    "No skill_action rows were found for this skill's action references."
+                )
+
+            values: dict[str, Any] = {
+                "unit_data": unit or {},
+                "unit_skill_data_slot": slot,
+                "base_skill_data": base_skill,
+                "active_skill_data": active_skill,
+                "unit_skill_data_rf": override_rows,
+                "skill_action_records": reference_rows,
+            }
+            results.append(
+                MetadataSearchResult(
+                    table_name="unit_skill_data → skill_data → skill_action",
+                    key=f"unit_id={unit_id}; slot={slot}; skill_id={base_skill_id}",
+                    title=title,
+                    preview=summary.replace("\r", " ").replace("\n", " ")[:220],
+                    values=values,
+                    derived=derived,
+                )
+            )
+            if len(results) >= limit:
+                break
+
+        return results
+

@@ -1,0 +1,454 @@
+"""Modular Tkinter/ttk 2-pane Windows-Explorer-style CDN Explorer tab (Wave 5C, #161).
+
+This module must never import ``src/gui.py`` or ``PIL``. It communicates strictly
+through injected callbacks, pure icon specs in ``src/ui/explorer_icons.py``, and
+the pure headless ``src/cdn_explorer_tree.py`` model.
+"""
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import dataclass, field
+import tkinter as tk
+from tkinter import ttk
+from typing import Any, Callable, Literal, Sequence
+
+from ..cdn_explorer_tree import (
+    CHECK_MARKERS,
+    CdnExplorerTree,
+    ExplorerFilterResult,
+    ExplorerHandoffPlan,
+    ExplorerItemPage,
+    ItemSortKey,
+    MAX_ITEM_PAGE_SIZE,
+    ROOT_ALL_ID,
+    build_explorer_handoff_plan,
+    format_bytes,
+    icon_key_for_target,
+)
+from ..intent_resolver import (
+    CharacterVariantInfo,
+    FACET_ORDER,
+    FACET_SPECS,
+    FacetKey,
+    detect_query_facet,
+)
+from .explorer_icons import (
+    STANDARD_TK_SCALING,
+    build_icon_images,
+    compute_explorer_rowheight,
+    compute_icon_px,
+    resolve_treeview_font_linespace,
+)
+
+DEFAULT_CHILDREN_PAGE_SIZE = MAX_ITEM_PAGE_SIZE
+BACK_STACK_LIMIT = 50
+BREADCRUMB_SLOT_COUNT = 4
+BREADCRUMB_MAX_LABEL_CHARS = 15
+SEARCH_DEBOUNCE_MS = 150
+DEFAULT_EXPLORER_BORDER_COLOR = "#D8CDE9"
+DEFAULT_EXPLORER_SURFACE_COLOR = "#FFFFFF"
+DEFAULT_EXPLORER_ACCENT_COLOR = "#9474C8"
+DEFAULT_LEFT_PANE_MIN_PX = 216
+DEFAULT_RIGHT_PANE_MIN_PX = 320
+DEFAULT_SASH_WIDTH_PX = 6
+MAX_VARIANT_CHIPS = 10
+MAX_CHIP_WRAP_ROWS = 4
+DEFAULT_INITIAL_BANNER_WRAPLENGTH = 420
+DEFAULT_CHIP_GAP_PX = 4
+
+# Deprecated since Wave 5C (1.0.112): kept exported for backward compatibility only.
+# The 2-pane Explorer never materializes placeholder or load-more sentinel rows.
+PLACEHOLDER_PREFIX = "__placeholder__:"
+LOAD_MORE_PREFIX = "__more__:"
+
+ScopeMode = Literal["folder", "narrowed", "global"]
+FilterOrigin = Literal["query", "facet_chip", "variant_chip", "refresh"]
+
+_TYPE_DISPLAY_LABELS: dict[str, str] = {
+    "unity_bundle": "Unity3D",
+    "audio": "Audio",
+    "video": "Video",
+    "cdb_raw": "CDB Raw",
+    "generic": "File",
+}
+
+_RIGHT_BASE_HEADINGS: dict[str, str] = {
+    "#0": "Name / Path",
+    "size": "Size",
+    "type": "Type",
+    "manifest": "Manifest",
+    "folder": "Folder / Group",
+}
+
+_RIGHT_HEADING_TOOLTIPS: dict[str, str] = {
+    "#0": "Click to sort files by display name (or raw CDN path when Raw CDN Path is checked).",
+    "#1": "Click to sort files by byte size.",
+    "#2": "Click to sort files by asset type (Unity3D, Audio, Video, CDB Raw, File).",
+    "#3": "Click to sort files by CDN manifest name.",
+    "#4": "Click to sort files by virtual CDN folder group.",
+}
+
+_LEFT_HEADING_TOOLTIPS: dict[str, str] = {
+    "#0": "Virtual CDN folder hierarchy. Click any folder to browse its files in the right pane.",
+    "#1": "Selection state ([ ], [-], [x]). Click this column to check or uncheck all matching files in a folder.",
+    "#2": "Total or filter-matched file count inside each folder.",
+}
+
+
+def compute_banner_wraplength(width: int) -> int:
+    """Compute dynamic alias-banner wraplength that never exceeds container width."""
+    return max(1, int(width) - 36)
+
+
+def compute_chip_grid_layout(
+    chip_widths: Sequence[int],
+    max_width: int,
+    *,
+    gap_px: int = DEFAULT_CHIP_GAP_PX,
+    max_rows: int = MAX_CHIP_WRAP_ROWS,
+) -> tuple[tuple[int, int], ...]:
+    """Compute deterministic wrapped ``(row_idx, col_idx)`` placements for chip buttons."""
+    if not chip_widths:
+        return ()
+    limit = max(1, int(max_width))
+    gap = max(0, int(gap_px))
+    row_cap = max(1, int(max_rows))
+    placements: list[tuple[int, int]] = []
+    row = 0
+    col = 0
+    cursor_x = 0
+    for raw_w in chip_widths:
+        w = max(1, int(raw_w))
+        needed = w if col == 0 else (cursor_x + gap + w)
+        if col > 0 and needed > limit and row + 1 < row_cap:
+            row += 1
+            col = 0
+            cursor_x = 0
+        placements.append((row, col))
+        cursor_x = w if col == 0 else (cursor_x + gap + w)
+        col += 1
+    return tuple(placements)
+
+
+def truncate_breadcrumb_label(
+    text: str,
+    max_chars: int = BREADCRUMB_MAX_LABEL_CHARS,
+) -> str:
+    """Truncate a visible breadcrumb segment label while preserving full tooltip text."""
+    clean = str(text or "")
+    limit = int(max_chars)
+    if limit <= 0:
+        return ""
+    if len(clean) <= limit:
+        return clean
+    if limit <= 3:
+        return clean[:limit]
+    return f"{clean[: limit - 3].rstrip()}..."
+
+
+def compute_initial_sash(
+    width: int,
+    left_min: int = DEFAULT_LEFT_PANE_MIN_PX,
+    right_min: int = DEFAULT_RIGHT_PANE_MIN_PX,
+    sash_width: int = DEFAULT_SASH_WIDTH_PX,
+) -> int:
+    """Compute initial horizontal sash x-offset, degrading proportionally on narrow widths."""
+    w = max(2, int(width))
+    lm = max(1, int(left_min))
+    rm = max(1, int(right_min))
+    sw = max(0, int(sash_width))
+    target = int(round(w * 0.28))
+    if w < lm + rm + sw:
+        return max(1, min(w - 1, target))
+    max_x = w - rm - sw
+    return max(lm, min(target, max_x))
+
+
+def _scale_px(base_px: int, tk_scaling: float) -> int:
+    try:
+        scaling = float(tk_scaling)
+    except (TypeError, ValueError):
+        scaling = STANDARD_TK_SCALING
+    if scaling <= 0:
+        scaling = STANDARD_TK_SCALING
+    return max(1, int(round(float(base_px) * scaling / STANDARD_TK_SCALING)))
+
+
+def build_bordered_tree_frame(
+    parent: tk.Misc,
+    *,
+    border_color: str = DEFAULT_EXPLORER_BORDER_COLOR,
+    surface_color: str = DEFAULT_EXPLORER_SURFACE_COLOR,
+) -> tk.Frame:
+    """Wrap a Treeview and its scrollbars in a crisp 1px contrast-bordered tk.Frame."""
+    frame = tk.Frame(
+        parent,
+        bg=surface_color,
+        bd=0,
+        highlightthickness=1,
+        highlightbackground=border_color,
+        highlightcolor=border_color,
+    )
+    frame.columnconfigure(0, weight=1)
+    frame.rowconfigure(0, weight=1)
+    return frame
+
+
+def is_sentinel_iid(iid: str) -> bool:
+    """Deprecated (1.0.112): return True if ``iid`` carries a legacy sentinel prefix."""
+    text = str(iid or "")
+    return text.startswith(PLACEHOLDER_PREFIX) or text.startswith(LOAD_MORE_PREFIX)
+
+
+def parse_load_more_iid(iid: str) -> tuple[str, int] | None:
+    """Deprecated (1.0.112): decode a legacy ``__more__:<parent_id>:<offset>`` sentinel."""
+    text = str(iid or "")
+    if not text.startswith(LOAD_MORE_PREFIX):
+        return None
+    body = text[len(LOAD_MORE_PREFIX) :]
+    parent_id, sep, raw_offset = body.rpartition(":")
+    if not sep or not parent_id:
+        return None
+    try:
+        offset = int(raw_offset)
+    except ValueError:
+        return None
+    if offset < 0:
+        return None
+    return parent_id, offset
+
+
+@dataclass
+class ExplorerTabWidgets:
+    """Widgets and headless-testable controller state for the 2-pane Explorer tab."""
+
+    container: Any
+    btn_load_manifests: Any
+    btn_refresh_manifests: Any
+    truth_version_var: Any
+    truth_version_label: Any
+    search_var: Any
+    search_entry: Any
+    btn_clear_search: Any
+    raw_path_var: Any
+    raw_path_check: Any
+    btn_expand_groups: Any
+    btn_collapse_all: Any
+    btn_clear_selection: Any
+    alias_banner_var: Any
+    alias_banner_label: Any
+    tree: Any  # Right-pane item list Treeview (kept name for compatibility)
+    selection_summary_var: Any
+    selection_summary_label: Any
+    btn_send_to_download: Any
+    on_load_manifests: Callable[[bool], None]
+    on_send_selection: Callable[[ExplorerHandoffPlan], None]
+    resolve_alias_catalog: Callable[[], Any] | None = None
+    resolve_intent_resolver: Callable[[], Any] | None = None
+    on_open_alias_inspector: Callable[[], None] | None = None
+    on_edit_user_aliases: Callable[[], None] | None = None
+    page_size: int = DEFAULT_CHILDREN_PAGE_SIZE
+    is_busy: Callable[[], bool] | None = None
+    btn_toggle_check: Any = None
+    alias_banner_frame: Any = None
+    btn_alias_inspector: Any = None
+    btn_edit_aliases: Any = None
+    chip_toolbar_frame: Any = None
+    what_chip_container: Any = None
+    what_row_frames: tuple[Any, ...] = ()
+    what_chip_buttons: dict[FacetKey, Any] = field(default_factory=dict)
+    variant_chip_container: Any = None
+    variant_row_frames: tuple[Any, ...] = ()
+    variant_all_button: Any = None
+    variant_chip_buttons: tuple[Any, ...] = ()
+    variant_overflow_label: Any = None
+    variant_overflow_var: Any = None
+    tree_frame: Any = None  # Right-pane bordered tk.Frame
+    folder_tree: Any = None  # Left-pane folder Treeview
+    folder_tree_frame: Any = None  # Left-pane bordered tk.Frame
+    paned: Any = None
+    btn_back: Any = None
+    btn_up: Any = None
+    breadcrumb_var: Any = None
+    breadcrumb_buttons: tuple[Any, ...] = ()
+    breadcrumb_separators: tuple[Any, ...] = ()
+    breadcrumb_search_label: Any = None
+    right_header_var: Any = None
+    right_header_label: Any = None
+    pager_frame: Any = None
+    btn_first_page: Any = None
+    btn_prev_page: Any = None
+    btn_next_page: Any = None
+    btn_last_page: Any = None
+    page_status_var: Any = None
+    page_status_label: Any = None
+    left_min_px: int = DEFAULT_LEFT_PANE_MIN_PX
+    right_min_px: int = DEFAULT_RIGHT_PANE_MIN_PX
+    sash_width_px: int = DEFAULT_SASH_WIDTH_PX
+    icon_px: int = 16
+    rowheight_px: int = 24
+    _icon_images: dict[str, Any] = field(default_factory=dict)
+
+    model: CdnExplorerTree | None = field(default=None, init=False)
+    filter_result: ExplorerFilterResult | None = field(default=None, init=False)
+    current_folder_id: str = field(default=ROOT_ALL_ID, init=False)
+    _pre_filter_folder_id: str | None = field(default=None, init=False)
+    _search_scope_folder_id: str = field(default=ROOT_ALL_ID, init=False)
+    _navigated_during_filter: bool = field(default=False, init=False)
+    back_stack: deque[str] = field(
+        default_factory=lambda: deque(maxlen=BACK_STACK_LIMIT), init=False
+    )
+    _filter_back_stack: deque[str] = field(
+        default_factory=lambda: deque(maxlen=BACK_STACK_LIMIT), init=False
+    )
+    model_generation: int = field(default=0, init=False)
+    page_offset: int = field(default=0, init=False)
+    sort_key: ItemSortKey = field(default="path", init=False)
+    sort_desc: bool = field(default=False, init=False)
+    _user_sorted_primary_col: bool = field(default=False, init=False)
+    current_page: ExplorerItemPage | None = field(default=None, init=False)
+    _materialized_folder_iids: set[str] = field(default_factory=set, init=False)
+    _materialized_iids: set[str] = field(default_factory=set, init=False)
+    _suppress_folder_select_echo: bool = field(default=False, init=False)
+    _programmatic_left_iids: set[str] = field(default_factory=set, init=False)
+    _last_focus_pane: Literal["folders", "items"] = field(default="items", init=False)
+    _search_after_id: Any = field(default=None, init=False)
+    _sash_after_id: Any = field(default=None, init=False)
+    _chip_reflow_after_id: Any = field(default=None, init=False)
+    _search_trace_id: str | None = field(default=None, init=False)
+    _sash_placed: bool = field(default=False, init=False)
+    _last_wraplength: int = field(default=0, init=False)
+    _last_chip_reflow_width: int = field(default=0, init=False)
+    active_facet: FacetKey = field(default="all", init=False)
+    _explicit_facet: FacetKey | None = field(default=None, init=False)
+    selected_variant_ids: frozenset[int] | None = field(default=None, init=False)
+    _variant_override_all: bool = field(default=False, init=False)
+    _total_variant_count: int = field(default=0, init=False)
+    _active_variant_ids: tuple[int, ...] = field(default=(), init=False)
+    _last_applied_query: str = field(default="", init=False)
+    _last_variant_signature: tuple[str, str, int | None] = field(
+        default=("", "", None), init=False
+    )
+    _displayed_variants: tuple[CharacterVariantInfo, ...] = field(default=(), init=False)
+    _variant_slot_unit_ids: list[int | None] = field(
+        default_factory=lambda: [None] * MAX_VARIANT_CHIPS, init=False
+    )
+    _variant_slot_tooltips: list[str] = field(
+        default_factory=lambda: [""] * MAX_VARIANT_CHIPS, init=False
+    )
+    _breadcrumb_slot_targets: list[str | None] = field(
+        default_factory=lambda: [None] * BREADCRUMB_SLOT_COUNT, init=False
+    )
+    _breadcrumb_slot_labels: list[str] = field(
+        default_factory=lambda: [""] * BREADCRUMB_SLOT_COUNT, init=False
+    )
+    _suppress_search_trace: bool = field(default=False, init=False)
+    _busy: bool = field(default=False, init=False)
+
+    def __post_init__(self) -> None:
+        try:
+            raw_ps = int(self.page_size)
+        except (TypeError, ValueError):
+            raw_ps = MAX_ITEM_PAGE_SIZE
+        self.page_size = max(1, min(raw_ps, MAX_ITEM_PAGE_SIZE))
+
+    # ------------------------------------------------------------------
+    # State helpers
+    # ------------------------------------------------------------------
+    def _is_busy(self) -> bool:
+        if self._busy:
+            return True
+        if callable(self.is_busy):
+            try:
+                return bool(self.is_busy())
+            except Exception:
+                return False
+        return False
+
+    def set_busy(self, busy: bool) -> None:
+        """Synchronize Explorer controls with the application's busy state (G-12)."""
+        self._busy = bool(busy)
+        ctrl_state = "disabled" if self._is_busy() else "normal"
+        for btn in (
+            self.btn_load_manifests,
+            self.btn_refresh_manifests,
+            self.variant_all_button,
+            self.btn_alias_inspector,
+            self.btn_edit_aliases,
+            *self.what_chip_buttons.values(),
+            *self.variant_chip_buttons,
+        ):
+            if btn is None:
+                continue
+            try:
+                btn.configure(state=ctrl_state)
+            except (tk.TclError, AttributeError):
+                pass
+        self.update_selection_bar()
+
+    def has_active_filter(self) -> bool:
+        """Return True if search text, facet chip, or variant chip filter is active."""
+        try:
+            text = str(self.search_var.get() or "").strip()
+        except (tk.TclError, AttributeError):
+            text = ""
+        if text:
+            return True
+        if self.active_facet != "all":
+            return True
+        if self._explicit_facet not in (None, "all"):
+            return True
+        if self.selected_variant_ids is not None:
+            return True
+        return self._is_filtered()
+
+    def _is_filtered(self) -> bool:
+        return self.filter_result is not None and self.filter_result.is_filtered
+
+    def _active_visible_node_ids(self) -> frozenset[str] | None:
+        if self.filter_result is not None and self.filter_result.is_filtered:
+            return self.filter_result.visible_node_ids
+        return None
+
+    def _active_visible_leaf_ids(self) -> frozenset[str] | None:
+        if self.filter_result is not None and self.filter_result.is_filtered:
+            return self.filter_result.visible_leaf_ids
+        return None
+
+    def _show_raw_path(self) -> bool:
+        try:
+            return bool(self.raw_path_var.get())
+        except (tk.TclError, AttributeError):
+            return False
+
+    def _icon_for(self, key: str) -> Any:
+        return self._icon_images.get(key, "")
+
+    def _set_var(self, var: Any, value: str) -> None:
+        if var is None:
+            return
+        try:
+            var.set(value)
+        except (tk.TclError, AttributeError):
+            pass
+
+    def _set_widget_state(self, widget: Any, state: str) -> None:
+        if widget is None:
+            return
+        try:
+            widget.configure(state=state)
+        except (tk.TclError, AttributeError):
+            pass
+
+    def _set_alias_banner(self, text: str) -> None:
+        clean = str(text or "").strip()
+        self._set_var(self.alias_banner_var, clean)
+        target = self.alias_banner_frame if self.alias_banner_frame is not None else self.alias_banner_label
+        try:
+            if clean:
+                target.grid()
+            else:
+                target.grid_remove()
+        except (tk.TclError, AttributeError):
+            pass
+

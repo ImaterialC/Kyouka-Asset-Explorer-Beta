@@ -1,0 +1,478 @@
+    def test_diverging_twin_row_counts_fails_closed_without_guessing(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            sqlite_path, specs, _ = _build_synthetic_obfuscated_sqlite(
+                tmp_path / "diverge.sqlite",
+                diverge_unit_comments_twin=True,
+            )
+            export_dir = tmp_path / "export_diverge"
+            report = cam.export_cdb_nonstory_texts(
+                sqlite_path,
+                export_dir,
+                categories=["homescreen"],
+                anchor_specs=specs,
+            )
+            self.assertEqual(report["outcome"], "failed")
+            self.assertEqual(report["exit_code"], 1)
+            self.assertEqual(report["first_failed_stage"], "anchor_resolution")
+            unresolved = report["anchor_resolution"]["unresolved_tables"]["unit_comments"]
+            self.assertEqual(unresolved["reason"], "divergent_twins")
+            self.assertFalse(unresolved["row_counts_consistent"])
+            self.assertIn("diverge", unresolved["message"])
+            self.assertEqual(
+                report["anchor_resolution"]["table_statuses"]["unit_comments"],
+                "failed",
+            )
+            self.assertNotIn("unit_comments", report["anchor_resolution"]["resolved_tables"])
+            self.assertFalse((export_dir / "homescreen.csv").exists())
+
+    def test_unresolved_or_ambiguous_table_fails_cleanly_without_guessing(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            missing_db, specs, _ = _build_synthetic_obfuscated_sqlite(
+                tmp_path / "missing.sqlite",
+                include_skill_action=False,
+            )
+            export_missing = tmp_path / "out_missing"
+            rep_missing = cam.export_cdb_nonstory_texts(
+                missing_db,
+                export_missing,
+                anchor_specs=specs,
+            )
+            self.assertEqual(rep_missing["outcome"], "failed")
+            self.assertEqual(rep_missing["exit_code"], 1)
+            self.assertEqual(rep_missing["first_failed_stage"], "anchor_resolution")
+            self.assertIn("skill_action", rep_missing["anchor_resolution"]["unresolved_tables"])
+            self.assertFalse((export_missing / "skill.csv").exists())
+            self.assertTrue((export_missing / cam.PROVENANCE_FILENAME).is_file())
+
+            ambig_db, ambig_specs, _ = _build_synthetic_obfuscated_sqlite(
+                tmp_path / "ambig.sqlite",
+                ambiguous_skill_text=True,
+            )
+            export_ambig = tmp_path / "out_ambig"
+            rep_ambig = cam.export_cdb_nonstory_texts(
+                ambig_db,
+                export_ambig,
+                categories=["skill"],
+                anchor_specs=ambig_specs,
+            )
+            self.assertEqual(rep_ambig["outcome"], "failed")
+            self.assertEqual(rep_ambig["exit_code"], 1)
+            self.assertIn("skill_data", rep_ambig["anchor_resolution"]["unresolved_tables"])
+            self.assertEqual(
+                rep_ambig["anchor_resolution"]["unresolved_tables"]["skill_data"]["reason"],
+                "ambiguous_mapping",
+            )
+            self.assertFalse((export_ambig / "skill.csv").exists())
+
+    def test_cli_export_cdb_text_end_to_end_exit_codes_and_isolation(self) -> None:
+        private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        certificate = make_certificate(private_key.public_key())
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            sqlite_path, specs, _ = _build_synthetic_obfuscated_sqlite(tmp_path / "synth_src.sqlite")
+            sqlite_bytes = sqlite_path.read_bytes()
+            cdb_bytes = make_v3_cdb(sqlite_bytes, private_key, compressed=True)
+            cdb_path = tmp_path / "masterdata_master_0003.cdb"
+            cert_path = tmp_path / "vfs.cert"
+            cdb_path.write_bytes(cdb_bytes)
+            cert_path.write_bytes(certificate)
+
+            cdb_md5 = hashlib.md5(cdb_bytes).hexdigest()
+            cdb_sha = hashlib.sha256(cdb_bytes).hexdigest()
+            sqlite_sha = hashlib.sha256(sqlite_bytes).hexdigest()
+
+            out_complete = tmp_path / "cli_complete"
+            out_partial = tmp_path / "cli_partial"
+            out_failed = tmp_path / "cli_failed"
+            out_unsupported = tmp_path / "cli_unsupported"
+            retained_sqlite = tmp_path / "retained.sqlite"
+
+            with (
+                patch.object(cam, "DEFAULT_ANCHOR_SPECS", specs),
+                patch(
+                    "src.cli.RuntimeSettings.load",
+                    side_effect=AssertionError("CDB text export must not load application settings"),
+                ) as load_settings,
+                patch(
+                    "src.parser_lab._get_unitypy",
+                    side_effect=AssertionError("CDB text export must never load UnityPy"),
+                ) as get_unitypy,
+                redirect_stdout(io.StringIO()),
+            ):
+                # 1. Exit 0 (complete with cert + full identity + retained sqlite)
+                with self.assertRaises(SystemExit) as ex0:
+                    cli_main([
+                        "--export-cdb-text", str(cdb_path),
+                        "--export-dir", str(out_complete),
+                        "--export-format", "json",
+                        "--export-categories", "homescreen,skill",
+                        "--cdb-cert", str(cert_path),
+                        "--cdb-output", str(retained_sqlite),
+                        "--expected-size", str(len(cdb_bytes)),
+                        "--expected-md5", cdb_md5,
+                        "--expected-sha256", cdb_sha,
+                        "--expected-output-sha256", sqlite_sha,
+                    ])
+                self.assertEqual(ex0.exception.code, 0)
+                self.assertEqual(retained_sqlite.read_bytes(), sqlite_bytes)
+                self.assertTrue((out_complete / "homescreen.json").is_file())
+                self.assertTrue((out_complete / "skill.json").is_file())
+                self.assertFalse((out_complete / "guildhouse.json").exists())
+                prov0 = json.loads((out_complete / cam.PROVENANCE_FILENAME).read_text(encoding="utf-8"))
+                self.assertEqual(prov0["outcome"], "complete")
+                self.assertEqual(prov0["cdb_decryption"]["rsa_signature"]["status"], "verified")
+                self.assertEqual(prov0["cdb_decryption"]["aes_gcm"]["status"], "authenticated")
+                self.assertTrue(prov0["cdb_decryption"]["output_sqlite_retained"])
+
+                # 2. Exit 2 (partial with --cdb-skip-signature and temp sqlite cleanup)
+                with self.assertRaises(SystemExit) as ex2:
+                    cli_main([
+                        "--export-cdb-text", str(cdb_path),
+                        "--export-dir", str(out_partial),
+                        "--export-format", "csv",
+                        "--cdb-skip-signature",
+                    ])
+                self.assertEqual(ex2.exception.code, 2)
+                prov2 = json.loads((out_partial / cam.PROVENANCE_FILENAME).read_text(encoding="utf-8"))
+                self.assertEqual(prov2["outcome"], "partial")
+                self.assertEqual(prov2["cdb_decryption"]["rsa_signature"]["status"], "skipped_by_config")
+                self.assertFalse(prov2["cdb_decryption"]["output_sqlite_retained"])
+
+                # 3. Exit 1 (failed without cert or skip-signature)
+                with self.assertRaises(SystemExit) as ex1:
+                    cli_main([
+                        "--export-cdb-text", str(cdb_path),
+                        "--export-dir", str(out_failed),
+                    ])
+                self.assertEqual(ex1.exception.code, 1)
+                self.assertFalse((out_failed / "homescreen.csv").exists())
+
+                # 4. Exit 3 (unsupported 0004.cdb)
+                cdb_0004 = tmp_path / "masterdata_master_0004.cdb"
+                cdb_0004.write_bytes(b"\x76\x4e\x6f\xb8" + bytes(400))
+                with self.assertRaises(SystemExit) as ex3:
+                    cli_main([
+                        "--export-cdb-text", str(cdb_0004),
+                        "--export-dir", str(out_unsupported),
+                    ])
+                self.assertEqual(ex3.exception.code, 3)
+                self.assertFalse((out_unsupported / "homescreen.csv").exists())
+
+            load_settings.assert_not_called()
+            get_unitypy.assert_not_called()
+            self.assertEqual(cdb_path.read_bytes(), cdb_bytes)
+
+    def test_overwrite_protection_and_sqlite_identity_mismatch(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            sqlite_path, specs, _ = _build_synthetic_obfuscated_sqlite(tmp_path / "synth.sqlite")
+            export_dir = tmp_path / "out"
+
+            first = cam.export_cdb_nonstory_texts(
+                sqlite_path,
+                export_dir,
+                categories=["homescreen"],
+                anchor_specs=specs,
+            )
+            self.assertEqual(first["outcome"], "complete")
+            before_csv = (export_dir / "homescreen.csv").read_bytes()
+
+            # Without overwrite=True, re-exporting to the same export_dir must fail without clobbering
+            second = cam.export_cdb_nonstory_texts(
+                sqlite_path,
+                export_dir,
+                categories=["homescreen"],
+                anchor_specs=specs,
+                overwrite=False,
+            )
+            self.assertEqual(second["outcome"], "failed")
+            self.assertEqual(second["exit_code"], 1)
+            self.assertEqual(second["first_failed_stage"], "export_write")
+            self.assertEqual((export_dir / "homescreen.csv").read_bytes(), before_csv)
+
+            # Wrong expected SHA-256 on SQLite input must fail cleanly before export
+            mismatch_dir = tmp_path / "mismatch"
+            third = cam.export_cdb_nonstory_texts(
+                sqlite_path,
+                mismatch_dir,
+                categories=["homescreen"],
+                expected_sha256="0" * 64,
+                anchor_specs=specs,
+            )
+            self.assertEqual(third["outcome"], "failed")
+            self.assertEqual(third["first_failed_stage"], "manifest_integrity")
+            self.assertFalse((mismatch_dir / "homescreen.csv").exists())
+
+    def test_cli_export_argument_validation(self) -> None:
+        with self.assertRaises(SystemExit) as ex_no_dir:
+            cli_main(["--export-cdb-text", "dummy.cdb"])
+        self.assertEqual(ex_no_dir.exception.code, 2)
+
+        with self.assertRaises(SystemExit) as ex_orphan_dir:
+            cli_main(["--export-dir", "out_dir"])
+        self.assertEqual(ex_orphan_dir.exception.code, 2)
+
+        with self.assertRaises(SystemExit) as ex_bad_cat:
+            cli_main([
+                "--export-cdb-text", "dummy.cdb",
+                "--export-dir", "out_dir",
+                "--export-categories", "homescreen,story",
+            ])
+        self.assertEqual(ex_bad_cat.exception.code, 2)
+
+    def test_real_0003_cdb_nonstory_extraction_and_hash_preservation(self) -> None:
+        sample_path = _resolve_cdb_sample_path(REAL_0003_CDB["local_name"])
+        if sample_path is None:
+            self.skipTest(
+                f"External CDB sample not present locally: {REAL_0003_CDB['local_name']}. "
+                "Set KYOUKA_CDB_SAMPLE_DIR or place sibling Kyouka-Reference/sample."
+            )
+        before_sha256 = _sha256_file(sample_path)
+        self.assertEqual(before_sha256, REAL_0003_CDB["sha256"])
+
+        with tempfile.TemporaryDirectory() as td:
+            export_dir = Path(td) / "real_0003_export"
+            report = cam.export_cdb_nonstory_texts(
+                sample_path,
+                export_dir,
+                export_format="csv",
+                skip_signature=True,
+                expected_size=REAL_0003_CDB["size"],
+                expected_md5=REAL_0003_CDB["md5"],
+                expected_sha256=REAL_0003_CDB["sha256"],
+            )
+
+            self.assertEqual(report["outcome"], "partial")
+            self.assertEqual(report["exit_code"], 2)
+            self.assertEqual(report["cdb_decryption"]["aes_gcm"]["status"], "authenticated")
+            self.assertEqual(report["cdb_decryption"]["rsa_signature"]["status"], "skipped_by_config")
+            self.assertEqual(report["sqlite"]["sha256"], REAL_0003_CDB["expected_output_sha256"])
+            self.assertEqual(report["anchor_resolution"]["status"], "passed")
+            self.assertEqual(report["anchor_resolution"]["unresolved_tables"], {})
+            self.assertEqual(report["warnings"], [])
+
+            resolved = report["anchor_resolution"]["resolved_tables"]
+            expected_all_tables = (
+                "unit_comments",
+                "room_unit_comments",
+                "skill_data",
+                "skill_action",
+                "unit_enemy_data",
+                "enemy_comment_override",
+                "unit_data",
+                "item_data",
+                "equipment_data",
+                "unique_equipment_data",
+                "ex_equipment_data",
+                "ex_equipment_category",
+                "room_item",
+                "room_item_detail",
+                "caravan_dish",
+                "unit_profile",
+                "emblem_data",
+                "tips",
+                "quest_data",
+                "quest_area_data",
+                "daily_mission_data",
+            )
+            for logical in expected_all_tables:
+                self.assertIn(logical, resolved, msg=logical)
+                self.assertEqual(resolved[logical]["twin_count"], 2, msg=logical)
+                self.assertTrue(resolved[logical]["row_counts_consistent"], msg=logical)
+
+            by_table = report["exported_row_counts"]["by_table"]
+            expected_row_counts = {
+                "unit_comments": 4659,
+                "room_unit_comments": 9373,
+                "skill_data": 8192,
+                "skill_action": 24925,
+                "unit_enemy_data": 2482,
+                "enemy_comment_override": 261,
+                "item_data": 1817,
+                "equipment_data": 1485,
+                "unique_equipment_data": 372,
+                "ex_equipment_data": 300,
+                "ex_equipment_category": 19,
+                "room_item": 464,
+                "room_item_detail": 620,
+                "caravan_dish": 47,
+                "unit_profile": 362,
+                "emblem_data": 1657,
+                "tips": 191,
+                "quest_data": 1385,
+                "quest_area_data": 187,
+                "daily_mission_data": 164,
+            }
+            for tbl, expected_rows in expected_row_counts.items():
+                self.assertEqual(by_table[tbl]["table_rows"], expected_rows, msg=tbl)
+                self.assertGreater(by_table[tbl]["exported_entries"], 0, msg=tbl)
+
+            for cat in cam.EXPORT_CATEGORIES:
+                self.assertEqual(report["category_statuses"][cat], "resolved", msg=cat)
+                self.assertGreater(
+                    report["exported_row_counts"]["by_category"][cat]["exported_entries"],
+                    0,
+                    msg=cat,
+                )
+
+            # Verify composite-PK uniqueness on room_item_detail in furniture.csv
+            with (export_dir / "furniture.csv").open("r", encoding="utf-8-sig", newline="") as fh:
+                furn_rows = list(csv.DictReader(fh))
+            rid_rows = [r for r in furn_rows if r["source_table"] == "room_item_detail"]
+            self.assertEqual(len(rid_rows), 620)
+            self.assertEqual(len({r["entry_id"] for r in rid_rows}), 620)
+            self.assertEqual(len({r["record_key"] for r in rid_rows}), 620)
+            self.assertTrue(rid_rows[0]["record_key"].startswith("room_item_id="))
+            self.assertIn(",level=", rid_rows[0]["record_key"])
+
+            prov_path = export_dir / cam.PROVENANCE_FILENAME
+            self.assertTrue(prov_path.is_file())
+            prov = json.loads(prov_path.read_text(encoding="utf-8"))
+            self.assertEqual(prov["sqlite"]["sha256"], REAL_0003_CDB["expected_output_sha256"])
+            for cat in cam.EXPORT_CATEGORIES:
+                csv_file = export_dir / f"{cat}.csv"
+                self.assertTrue(csv_file.is_file())
+                self.assertEqual(_sha256_file(csv_file), prov["output_files"][f"{cat}.csv"]["sha256"])
+
+        self.assertEqual(_sha256_file(sample_path), before_sha256)
+
+    def test_composite_pk_entry_id_record_key_uniqueness_and_deterministic_ordering(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            db_path = tmp_path / "composite.sqlite"
+
+            # Build room_unit_comments with 4-col composite PK where multiple rows share the same `id` (51)!
+            rows = [
+                # (id, unit_id, trigger, voice_id, time, description)
+                (51, 100401, 2, 4, 5, "guildhouse delta"),
+                (51, 100201, 1, 2, 3, "guildhouse alpha"),
+                (51, 100201, 1, 2, 9, "guildhouse beta"),
+                (101, 100301, 1, 3, 4, "guildhouse gamma"),
+            ]
+            spec = cam.TableAnchorSpec(
+                logical_name="room_unit_comments",
+                category="guildhouse",
+                min_cols=9,
+                min_int_cols=8,
+                min_text_cols=1,
+                pk_arity=4,
+                key_column="id",
+                primary_anchor_key="unit_id",
+                primary_anchor_text="description",
+                unit_id_column="unit_id",
+                export_fields=("description",),
+                column_anchors={
+                    ("unit_id", "description"): (
+                        cam.AnchorDigestPair(100201, cam.anchor_digest(100201, "guildhouse alpha")),
+                        cam.AnchorDigestPair(100301, cam.anchor_digest(100301, "guildhouse gamma")),
+                        cam.AnchorDigestPair(100401, cam.anchor_digest(100401, "guildhouse delta")),
+                    ),
+                    ("id", "description"): (
+                        cam.AnchorDigestPair(51, cam.anchor_digest(51, "guildhouse alpha")),
+                        cam.AnchorDigestPair(101, cam.anchor_digest(101, "guildhouse gamma")),
+                    ),
+                },
+            )
+            conn = sqlite3.connect(db_path)
+            try:
+                for salt in ("s1", "s2"):
+                    tname = "v1_" + _obfuscate_name(salt, "room_unit_comments")
+                    col_names = [
+                        ("id", "INTEGER"), ("unit_id", "INTEGER"), ("trigger", "INTEGER"),
+                        ("voice_id", "INTEGER"), ("time", "INTEGER"), ("description", "TEXT"),
+                        ("p1", "INTEGER"), ("p2", "INTEGER"), ("p3", "INTEGER"),
+                    ]
+                    if salt == "s2":
+                        col_names = list(reversed(col_names))
+                    mapped = [(_obfuscate_name(salt, c), t, c) for c, t in col_names]
+                    col_sql = ", ".join(f'"{h}" {t} NOT NULL' for h, t, _ in mapped)
+                    pk_sql = ", ".join(
+                        f'"{_obfuscate_name(salt, p)}"'
+                        for p in ("unit_id", "trigger", "voice_id", "time")
+                    )
+                    conn.execute(f'CREATE TABLE "{tname}" ({col_sql}, PRIMARY KEY({pk_sql}))')
+                    for r in rows:
+                        d = {"id": r[0], "unit_id": r[1], "trigger": r[2], "voice_id": r[3], "time": r[4], "description": r[5], "p1": 0, "p2": 0, "p3": 0}
+                        cols_ins = ", ".join(f'"{_obfuscate_name(salt, c)}"' for _, _, c in mapped)
+                        ph = ", ".join("?" for _ in mapped)
+                        conn.execute(
+                            f'INSERT INTO "{tname}" ({cols_ins}) VALUES ({ph})',
+                            [d[c] for _, _, c in mapped],
+                        )
+                conn.commit()
+            finally:
+                conn.close()
+
+            out1 = tmp_path / "run1"
+            out2 = tmp_path / "run2"
+            rep1 = cam.export_cdb_nonstory_texts(
+                db_path, out1, categories=["guildhouse"], export_format="json", anchor_specs=(spec,)
+            )
+            rep2 = cam.export_cdb_nonstory_texts(
+                db_path, out2, categories=["guildhouse"], export_format="json", anchor_specs=(spec,)
+            )
+            self.assertEqual(rep1["outcome"], "complete")
+            self.assertEqual(rep2["outcome"], "complete")
+
+            j1 = json.loads((out1 / "guildhouse.json").read_text(encoding="utf-8"))
+            j2 = json.loads((out2 / "guildhouse.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(j1), 4)
+            self.assertEqual(j1, j2)
+            entry_ids = [item["entry_id"] for item in j1]
+            record_keys = [item["record_key"] for item in j1]
+            self.assertEqual(len(set(entry_ids)), 4)
+            self.assertEqual(len(set(record_keys)), 4)
+            # Ordered strictly by (unit_id, trigger, voice_id, time) ASC
+            self.assertEqual(
+                [item["source_text"] for item in j1],
+                ["guildhouse alpha", "guildhouse beta", "guildhouse gamma", "guildhouse delta"],
+            )
+            self.assertEqual(entry_ids[0], "room_unit_comments:100201|1|2|3:description")
+            self.assertEqual(entry_ids[1], "room_unit_comments:100201|1|2|9:description")
+
+    def test_resolve_default_cdb_export_dir_uses_timestamped_run_subfolder_when_occupied(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            default_dir = Path(td) / "cdb_nonstory_export"
+            # Empty / non-existent -> returns default_dir itself
+            self.assertEqual(
+                cam.resolve_default_cdb_export_dir(default_dir, categories=["homescreen"], export_format="csv", overwrite=False),
+                default_dir,
+            )
+
+            # Unrelated files in default_dir do NOT trigger a run_YYYYMMDD_HHMMSS subfolder
+            default_dir.mkdir(parents=True)
+            (default_dir / "notes.txt").write_text("unrelated", encoding="utf-8")
+            (default_dir / "item.csv").write_text("unrelated", encoding="utf-8")
+            self.assertEqual(
+                cam.resolve_default_cdb_export_dir(
+                    default_dir, categories=["homescreen"], export_format="csv", overwrite=False
+                ),
+                default_dir,
+            )
+
+            # Leftover provenance JSON triggers clean run_YYYYMMDD_HHMMSS subfolder
+            (default_dir / cam.PROVENANCE_FILENAME).write_text("{}", encoding="utf-8")
+            sub1 = cam.resolve_default_cdb_export_dir(
+                default_dir, categories=["homescreen"], export_format="csv", overwrite=False
+            )
+            self.assertEqual(sub1.parent, default_dir)
+            self.assertTrue(sub1.name.startswith("run_"))
+
+            # Same-second collision creates suffix counter subfolder
+            sub1.mkdir(parents=True)
+            sub2 = cam.resolve_default_cdb_export_dir(
+                default_dir, categories=["homescreen"], export_format="csv", overwrite=False
+            )
+            self.assertEqual(sub2.parent, default_dir)
+            self.assertNotEqual(sub1, sub2)
+            self.assertTrue(sub2.name.startswith("run_"))
+
+            # overwrite=True keeps default_dir directly
+            self.assertEqual(
+                cam.resolve_default_cdb_export_dir(default_dir, categories=["homescreen"], export_format="csv", overwrite=True),
+                default_dir,
+            )
+

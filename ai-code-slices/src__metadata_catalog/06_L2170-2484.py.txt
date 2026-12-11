@@ -1,0 +1,315 @@
+    @staticmethod
+    def story_id_type(story_id: str | int) -> str:
+        value = str(story_id).strip()
+        if not value or not value.isascii() or not value.isdigit():
+            return "Unknown / not a numeric Story ID"
+        return STORY_ID_TYPES.get(value[0], "Unknown Story ID prefix")
+
+    def _related_row(
+        self,
+        table_name: str,
+        match_column: str,
+        match_value: Any,
+        wanted_columns: Sequence[str],
+    ) -> dict[str, Any]:
+        """Read a small, optional related row without assuming every DB release has it."""
+        tables = self._table_names()
+        if table_name not in tables or match_value is None:
+            return {}
+        schema = self._columns(table_name, tables)
+        available = {item["name"] for item in schema}
+        if match_column not in available:
+            return {}
+        selected = [name for name in wanted_columns if name in available]
+        if not selected:
+            return {}
+        rows = self.database.fetchall(
+            "SELECT "
+            + ", ".join(_quote_identifier(name) for name in selected)
+            + f" FROM {_quote_identifier(table_name)}"
+            + f" WHERE {_quote_identifier(match_column)} = ? LIMIT 1",
+            (match_value,),
+        )
+        if not rows:
+            return {}
+        return {
+            name: rows[0][index]
+            for index, name in enumerate(selected)
+        }
+
+    def _related_rows(
+        self,
+        table_name: str,
+        match_column: str,
+        match_values: Sequence[Any],
+        wanted_columns: Sequence[str],
+        *,
+        limit: int = 250,
+        equals: Mapping[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Read bounded related rows using an optional, schema-checked foreign key."""
+        tables = self._table_names()
+        values = tuple(dict.fromkeys(value for value in match_values if value is not None))
+        if table_name not in tables or not values:
+            return []
+        schema = self._columns(table_name, tables)
+        available = {item["name"] for item in schema}
+        if match_column not in available:
+            return []
+        selected = [name for name in wanted_columns if name in available]
+        if not selected:
+            return []
+        predicates = [
+            f"{_quote_identifier(match_column)} IN ({', '.join('?' for _ in values)})"
+        ]
+        parameters: list[Any] = list(values)
+        for column, expected in (equals or {}).items():
+            if column not in available:
+                return []
+            predicates.append(f"{_quote_identifier(column)} = ?")
+            parameters.append(expected)
+        rows = self.database.fetchall(
+            "SELECT "
+            + ", ".join(_quote_identifier(name) for name in selected)
+            + f" FROM {_quote_identifier(table_name)}"
+            + " WHERE " + " AND ".join(predicates)
+            + " LIMIT ?",
+            tuple(parameters) + (max(1, min(int(limit), 1000)),),
+        )
+        return [
+            {name: row[index] for index, name in enumerate(selected)}
+            for row in rows
+        ]
+
+    def _unit_asset_annotations(
+        self, table_name: str, values: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Resolve character, homepage background, and My Page still IDs from the DB."""
+        if table_name not in {
+            "unit_comments", "room_unit_comments", "room_unit_comment",
+            "unit_profile", "unit_data", "story_detail",
+        }:
+            return {}
+        if table_name == "story_detail":
+            story_id = _as_text(values.get("story_id")).strip()
+            # The requirement_id -> Unit ID relation is verified for character
+            # stories only; do not infer it for other story families.
+            if not (len(story_id) == 7 and story_id.startswith("1")):
+                return {}
+            unit_id = values.get("requirement_id")
+        else:
+            unit_id = values.get("unit_id")
+        if unit_id in (None, 0, "0", ""):
+            return {}
+
+        annotations: dict[str, Any] = {}
+        unit_row = self._related_row(
+            "unit_data",
+            "unit_id",
+            unit_id,
+            ("unit_id", "unit_name", "unit_name_jp", "prefab_id", "prefab_id_battle"),
+        )
+        if unit_row:
+            annotations["Related unit data for CDN search"] = unit_row
+
+        # unit_background directly links the character Unit ID to a CDN background ID.
+        background_row = self._related_row(
+            "unit_background",
+            "unit_id",
+            unit_id,
+            ("unit_id", "unit_name", "bg_name", "bg_id"),
+        )
+        if background_row:
+            annotations["Related homepage background for CDN search"] = background_row
+
+        # Character-story rows use requirement_id as the Unit ID. The still table
+        # then marks which story stills are allowed on My Page and exposes their
+        # own still_id and the internal unit ID used by those visual assets.
+        story_rows = self._related_rows(
+            "story_detail",
+            "requirement_id",
+            (unit_id,),
+            ("story_id",),
+            limit=250,
+        )
+        story_ids = tuple(
+            row["story_id"] for row in story_rows
+            if row.get("story_id") not in (None, 0, "0", "")
+        )
+        if story_ids:
+            still_rows = self._related_rows(
+                "still",
+                "story_id",
+                story_ids,
+                ("story_id", "still_id", "my_page_flag", "unit_id_1"),
+                limit=1000,
+                equals={"my_page_flag": 1},
+            )
+            my_page_stills = [
+                row for row in still_rows
+                if row.get("my_page_flag") in (1, True, "1")
+                and row.get("still_id") not in (None, 0, "0", "")
+            ]
+            if my_page_stills:
+                annotations["My Page still assets for CDN search"] = my_page_stills
+
+        return annotations
+
+    def _story_annotations(
+        self, table_name: str, values: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Add DB-backed Story ID interpretation without modifying the source row."""
+        story_tables = {
+            name
+            for names in STORY_TABLES_BY_PREFIX.values()
+            for name in names
+        }
+        if table_name not in story_tables:
+            return {}
+
+        story_id = _as_text(values.get("story_id")).strip()
+        if not story_id.isascii() or not story_id.isdigit():
+            return {}
+
+        annotations: dict[str, Any] = {
+            "Story category": self.story_id_type(story_id),
+        }
+        if story_id[0] != "1":
+            return annotations
+
+        story_group_id = values.get("story_group_id")
+        love_level = values.get("love_level")
+        requirement_id = values.get("requirement_id")
+        previous_story_id = values.get("pre_story_id")
+
+        if story_group_id is not None:
+            annotations["Story group ID"] = story_group_id
+        if love_level is not None:
+            annotations["Episode / love level"] = love_level
+        if requirement_id not in (None, 0):
+            annotations["Requirement / character Unit ID"] = requirement_id
+        if previous_story_id not in (None, 0):
+            annotations["Previous Story ID"] = previous_story_id
+
+        # For the 7-digit character-story IDs in the supplied sample, the first
+        # digit plus the next three digits equals story_group_id, while the last
+        # three digits equal love_level. Only call the layout verified when both
+        # independent DB fields agree; never infer this layout for other prefixes.
+        if len(story_id) == 7 and story_group_id is not None and love_level is not None:
+            candidate_group = int(story_id[:4])
+            candidate_episode = int(story_id[4:])
+            if (
+                candidate_group == int(story_group_id)
+                and candidate_episode == int(love_level)
+            ):
+                annotations["Verified ID layout"] = (
+                    f"{story_id[0]} | {story_id[1:4]} | {story_id[4:]}"
+                )
+            else:
+                annotations["ID layout candidate (unverified)"] = (
+                    f"{story_id[0]} | {story_id[1:4]} | {story_id[4:]}"
+                )
+
+        # The supplied master DB resolves requirement_id to unit_data.unit_id.
+        unit_row = self._related_row(
+            "unit_data",
+            "unit_id",
+            requirement_id,
+            ("unit_name", "unit_name_jp"),
+        )
+        if unit_row:
+            english_name = _as_text(unit_row.get("unit_name")).strip()
+            japanese_name = _as_text(unit_row.get("unit_name_jp")).strip()
+            character_name = " / ".join(
+                name for name in (english_name, japanese_name) if name
+            )
+            if character_name:
+                annotations["Character resolved from unit_data"] = character_name
+
+        # chara_story_status supplies an independent character-group reference
+        # and the localized unlock label for a character-story row.
+        status_row = self._related_row(
+            "chara_story_status",
+            "story_id",
+            int(story_id),
+            ("chara_id_1", "unlock_story_name"),
+        )
+        if status_row:
+            if status_row.get("chara_id_1") not in (None, 0):
+                annotations["Character group ID (chara_id_1)"] = status_row[
+                    "chara_id_1"
+                ]
+            unlock_name = _as_text(status_row.get("unlock_story_name")).strip()
+            if unlock_name:
+                annotations["Unlock story name"] = unlock_name
+
+        return annotations
+
+    @staticmethod
+    def _record_key(
+        values: dict[str, Any],
+        schema: Sequence[dict[str, Any]] | None = None,
+    ) -> str:
+        # Prefer the real SQLite primary key. This matters for dialogue tables:
+        # multiple unit_comments rows share unit_id but have distinct id values,
+        # and room_unit_comments uses a composite primary key.
+        if schema is not None:
+            primary_key = sorted(
+                (
+                    item
+                    for item in schema
+                    if int(item.get("primary_key_order", 0)) > 0
+                ),
+                key=lambda item: int(item["primary_key_order"]),
+            )
+            primary_values = [
+                f"{item['name']}={_as_text(values[item['name']])}"
+                for item in primary_key
+                if item["name"] in values and values[item["name"]] is not None
+            ]
+            if primary_values:
+                return ", ".join(primary_values)
+
+        for name in _ID_COLUMNS:
+            if name in values and values[name] is not None:
+                return f"{name}={_as_text(values[name])}"
+        return ""
+
+    @staticmethod
+    def _record_title(values: dict[str, Any]) -> str:
+        for name in _TITLE_COLUMNS:
+            value = _as_text(values.get(name)).strip()
+            if value:
+                return value.replace("\r", " ").replace("\n", " ")[:180]
+        return ""
+
+    @staticmethod
+    def _record_preview(values: dict[str, Any]) -> str:
+        for name in _TEXT_COLUMNS:
+            value = _as_text(values.get(name)).strip()
+            if value:
+                return value.replace("\r", " ").replace("\n", " ")[:220]
+        # Also expose Japanese values in fields such as quest_name,
+        # equipment_name, and enemy name_jp that are not named "comment" or
+        # "description".
+        for value in values.values():
+            text_value = _as_text(value).strip()
+            if contains_japanese_text(text_value):
+                return text_value.replace("\r", " ").replace("\n", " ")[:220]
+        return ""
+
+
+__all__ = [
+    "CATEGORY_TABLES",
+    "MAX_ALIAS_TABLE_PROBES",
+    "METADATA_GROUPS",
+    "STORY_ID_TYPES",
+    "STORY_TABLES_BY_PREFIX",
+    "MetadataAudit",
+    "MetadataAuditEntry",
+    "MetadataCatalog",
+    "MetadataGroup",
+    "MetadataSearchResult",
+    "MetadataSearchResults",
+    "validate_metadata_connection",
+]

@@ -1,0 +1,269 @@
+                    if status == "cancelled":
+                        _initiate_cancel()
+                    elif not cancelled and len(ready_targets_sink) > ready_count_before:
+                        ready_kind, ready_obj = ready_targets_sink.pop()
+                        if ready_kind == "asset_bundle" and isinstance(ready_obj, AssetBundle):
+                            _route_bundle_stage2(
+                                ready_obj,
+                                was_downloaded_now=was_downloaded_now,
+                            )
+                        else:
+                            _enqueue_conversion(ready_kind, ready_obj)
+
+                _flush_failed_records(force=False)
+                if gc_counter >= 25:
+                    gc_counter = 0
+                    gc.collect()
+        except KeyboardInterrupt:
+            _initiate_cancel()
+            _emit_log(
+                callbacks,
+                "warn",
+                "[!] Pipeline cancelled by user (Ctrl+C). Temporary (.part) files were cleaned up.",
+            )
+        finally:
+            for pool in (download_pool, inspect_pool, convert_pool):
+                try:
+                    pool.shutdown(wait=True, cancel_futures=True)
+                except Exception:
+                    pass
+            dl.close()
+            if content_index is not None and content_index.dirty:
+                try:
+                    content_index.save()
+                except OSError as exc:
+                    summary.content_scan_failures += 1
+                    _emit_log(
+                        callbacks,
+                        "warn",
+                        f"[CONTENT INDEX] Could not save the local bundle index: {exc}",
+                    )
+            _flush_failed_records(force=True)
+
+        if cdb_attempt_records:
+            try:
+                from .cdb_provenance import write_cdb_provenance_report
+
+                report_path, integrity_failures = write_cdb_provenance_report(
+                    cdb_attempt_records,
+                    output_dir=output_dir,
+                    truth_version=self.version,
+                )
+                _emit_log(
+                    callbacks,
+                    "success" if not integrity_failures else "error",
+                    f"[CDB PROVENANCE] Batch report: {report_path} "
+                    f"({integrity_failures} local integrity failure(s)).",
+                )
+                if integrity_failures:
+                    summary.failed_downloads += integrity_failures
+                    summary.errors.append(
+                        f"CDB provenance detected {integrity_failures} local integrity failure(s)."
+                    )
+                else:
+                    summary.satisfied_target_keys.extend(cdb_satisfied_keys)
+            except Exception as exc:
+                summary.failed_downloads += 1
+                summary.errors.append(f"CDB provenance report failed: {type(exc).__name__}: {exc}")
+                _emit_log(callbacks, "error", summary.errors[-1])
+
+        if summary.cancelled or effective_cancel_event.is_set():
+            summary.cancelled = True
+            _emit_stage(callbacks, "Cancelled by user.")
+            return summary
+
+        if not settings.enable_convert:
+            _emit_log(
+                callbacks,
+                "info",
+                "[Stage 3/3] Conversion is disabled in settings (raw downloads only).",
+            )
+        _emit_stage(callbacks, "Completed.")
+        return summary
+
+    @staticmethod
+    def _handle_download_result(
+        done: int,
+        total: int,
+        kind: str,
+        obj: AssetBundle | CdbFile | SoundFile | MovieFile,
+        status: str,
+        msg: str,
+        file_filter: str,
+        literal: bool,
+        summary: DatamineSummary,
+        ready_targets: list[tuple[str, AssetBundle | SoundFile | MovieFile]],
+        failed_records: list[dict[str, Any]],
+        callbacks: DatamineCallbacks | None,
+        content_profile: str = BundleContentProfile.ALL.value,
+    ) -> None:
+        if status == "downloaded":
+            summary.downloaded += 1
+            if kind != "cdb":
+                ready_targets.append((kind, obj))
+            _emit_log(
+                callbacks,
+                "success",
+                f"  [{done}/{total}] [DL  ] {obj.name} -> {obj.path}",
+            )
+        elif status == "skipped":
+            summary.skipped += 1
+            if kind != "cdb":
+                ready_targets.append((kind, obj))
+            _emit_log(callbacks, "skip", f"  [{done}/{total}] [SKIP] {obj.name}")
+        elif status == "cancelled":
+            summary.cancelled = True
+        else:
+            summary.failed_downloads += 1
+            summary.errors.append(f"DL {obj.name}: {msg}")
+            _emit_log(
+                callbacks,
+                "error",
+                f"  [{done}/{total}] [FAIL] {obj.name} ({msg})",
+            )
+            raw_path = str(getattr(obj, "raw_path", "") or obj._path.as_posix())
+            failed_records.append(
+                {
+                    "source": "cdn",
+                    "failure_stage": "download",
+                    "kind": kind,
+                    "raw_path": raw_path,
+                    "hash": obj.hash,
+                    "content_md5": str(getattr(obj, "content_md5", "") or ""),
+                    "manifest_name": str(getattr(obj, "manifest_name", "") or ""),
+                    "truth_version": getattr(obj, "truth_version", None),
+                    "size": obj.size,
+                    "name": obj.name,
+                    "file_filter": file_filter,
+                    "literal": literal,
+                    "asset_content_profile": content_profile,
+                    "error": msg,
+                }
+            )
+        _emit_progress(callbacks, "download", done, total, obj.name, summary)
+
+    @staticmethod
+    def _save_failed_records(
+        records: list[dict[str, Any]],
+        *,
+        resolved_records: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
+        queue_path: Path | None = None,
+    ) -> None:
+        """Merge failures under thread and cross-process locks."""
+        path = (
+            Path(queue_path)
+            if queue_path is not None
+            else runtime_state_path("failed_tasks.json")
+        )
+        with _FAILED_TASKS_LOCK:
+            with _failed_tasks_process_lock(path):
+                existing = Dataminer.load_failed_records(path=path)
+                resolved_keys = {
+                    _failed_record_identity(record) for record in resolved_records
+                }
+                merged = {
+                    _failed_record_identity(record): record
+                    for record in existing
+                    if _failed_record_identity(record) not in resolved_keys
+                }
+                for record in records:
+                    merged[_failed_record_identity(record)] = dict(record)
+
+                if merged:
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    temporary = path.with_name(
+                        f".{path.name}.{threading.get_ident()}.tmp"
+                    )
+                    try:
+                        temporary.write_text(
+                            json.dumps(list(merged.values()), indent=2, ensure_ascii=False),
+                            encoding="utf-8",
+                        )
+                        temporary.replace(path)
+                    finally:
+                        temporary.unlink(missing_ok=True)
+                elif path.exists():
+                    path.unlink()
+
+    @staticmethod
+    def load_failed_records(*, path: Path | None = None) -> list[dict[str, Any]]:
+        path = (
+            Path(path) if path is not None else runtime_state_path("failed_tasks.json")
+        )
+        with _FAILED_TASKS_LOCK:
+            if not path.exists():
+                return []
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                return []
+            except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+                raise RuntimeError(
+                    f"Failed-task queue is unreadable; refusing to overwrite the original file: {path}"
+                ) from exc
+            if not isinstance(data, list):
+                raise RuntimeError(
+                    f"Failed-task queue has an invalid root value; refusing to overwrite the original file: {path}"
+                )
+            for index, item in enumerate(data):
+                if not isinstance(item, dict):
+                    raise RuntimeError(
+                        f"Failed-task queue contains a malformed record at index {index}; "
+                        f"refusing to overwrite the original file: {path}"
+                    )
+                size_value = item.get("size", 0)
+                # Older queue snapshots may omit size or store it as a numeric
+                # string, but a present value must be an integer quantity. In
+                # particular, bool and float must not pass Python's int checks.
+                if isinstance(size_value, bool) or not isinstance(size_value, (int, str)):
+                    raise RuntimeError(
+                        f"Failed-task queue record {index} has an invalid size field; "
+                        f"refusing to overwrite the original file: {path}"
+                    )
+                try:
+                    size = int(size_value)
+                except (TypeError, ValueError, OverflowError) as exc:
+                    raise RuntimeError(
+                        f"Failed-task queue record {index} has an invalid size field; "
+                        f"refusing to overwrite the original file: {path}"
+                    ) from exc
+                if size < 0:
+                    raise RuntimeError(
+                        f"Failed-task queue record {index} has a negative size; "
+                        f"refusing to overwrite the original file: {path}"
+                    )
+            return data
+
+    @staticmethod
+    def clear_failed_records() -> None:
+        path = runtime_state_path("failed_tasks.json")
+        with _FAILED_TASKS_LOCK:
+            with _failed_tasks_process_lock(path):
+                if path.exists():
+                    path.unlink()
+
+    def get_skel(
+        self,
+        unit_id: int,
+        *,
+        on_log: Callable[[str, str], None] | None = None,
+    ) -> Path | None:
+        buffer = self.cysp2skel.get_skeleton_buffer(unit_id)
+        if buffer is None:
+            err = self.cysp2skel.last_error or f"Unable to find data for unit_id={unit_id}"
+            if on_log:
+                on_log("error", err)
+            else:
+                print(err)
+            return None
+        base_dir = self._settings.resolve_output_dir()
+        path = base_dir / f"a/spine/sdnormal/spine_{unit_id}/{unit_id}.skel"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("wb") as f:
+            f.write(buffer.read())
+        msg = f"EX {path.absolute()}"
+        if on_log:
+            on_log("success", msg)
+        else:
+            print(msg)
+        return path

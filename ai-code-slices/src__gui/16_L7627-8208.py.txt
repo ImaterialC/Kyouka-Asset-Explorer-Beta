@@ -1,0 +1,582 @@
+    def _start_delta_update(self) -> None:
+        """Compare CDN/Master DB state, honor any legacy scope, and download with user options."""
+        raw_scope = self.delta_scope_var.get() if hasattr(self, "delta_scope_var") else "all"
+        scope = _delta_scope_code(raw_scope)
+        requested_scope = _delta_scope_display(scope)
+        include_media = bool(self.delta_include_media_var.get())
+        output_dir = self.settings.resolve_output_dir()
+
+        self.preset_desc_var.set(
+            f"Scanning current CDN TruthVersion {self.version_var.get()} and comparing its manifest entries and Master DB records..."
+        )
+        self.stage_var.set("Delta Update: comparing CDN and Master DB snapshots...")
+
+        def _task(
+            callbacks: DatamineCallbacks,
+            cancel: threading.Event,
+        ) -> tuple[Any, list[ManifestTarget], dict[str, Any]]:
+            master_db: Path | None = None
+            previous_db: Path | None = None
+            active_source = str(
+                getattr(self.settings, "master_db_source", MASTER_DB_SOURCE_OFFICIAL_CDB)
+                or MASTER_DB_SOURCE_OFFICIAL_CDB
+            )
+            active_db = self._active_master_db_path()
+            callbacks.on_stage("Checking and updating the latest validated Master DB...")
+            try:
+                Dataminer.reset_database_cache()
+                legacy_candidates: tuple[Path | str, ...] = ()
+                if active_source != MASTER_DB_SOURCE_OFFICIAL_CDB:
+                    legacy_candidates = (
+                        output_dir / "master.db",
+                        Path.cwd() / "master.db",
+                        *bundled_database_candidates(),
+                    )
+                updater = DatabaseUpdater.for_settings(
+                    self.settings, active_db
+                )
+                if hasattr(updater, "set_telemetry"):
+                    updater.set_telemetry(getattr(callbacks, "transfer_mailbox", None))
+                master_db = updater.ensure_latest(
+                    on_log=callbacks.on_log,
+                    legacy_candidates=legacy_candidates,
+                    cancel_event=cancel,
+                )
+                Dataminer.reset_database_cache()
+                previous_db = master_db.with_name(master_db.name + ".bak")
+                callbacks.on_log(
+                    "success",
+                    f"[DELTA] Master DB is ready: {master_db.name}. "
+                    "The updater's previous validated snapshot will be used as the comparison baseline when available.",
+                )
+            except DatabaseUpdateCancelledError:
+                Dataminer.reset_database_cache()
+                raise
+            except Exception as exc:
+                Dataminer.reset_database_cache()
+                min_tables = (
+                    MIN_DERIVED_TABLES
+                    if active_source == MASTER_DB_SOURCE_OFFICIAL_CDB
+                    else MIN_EXPECTED_TABLES
+                )
+                validation = DatabaseUpdater.validate_database_file(
+                    active_db, min_tables=min_tables
+                )
+                if validation.valid:
+                    master_db = active_db
+                    previous_db = master_db.with_name(master_db.name + ".bak")
+                    callbacks.on_log(
+                        "warn",
+                        "[DELTA] Could not check/update the Master DB source; "
+                        f"using the validated local database instead: {type(exc).__name__}: {exc}",
+                    )
+                else:
+                    master_db = None
+                    previous_db = None
+                    callbacks.on_log(
+                        "warn",
+                        "[DELTA] No validated Master DB is available. This run will compare CDN manifests only: "
+                        f"{type(exc).__name__}: {exc}",
+                    )
+
+            if cancel.is_set():
+                raise RuntimeError("Delta Update cancelled.")
+            dm = self._get_dataminer(callbacks, cancel)
+            callbacks.on_stage(f"Loading current TruthVersion {dm.version} CDN manifests...")
+            manifest_downloader = RobustDownloader(
+                self.settings,
+                cancel_event=cancel,
+                on_log=callbacks.on_log,
+                telemetry=getattr(callbacks, "transfer_mailbox", None),
+            )
+            try:
+                current_manifests = dm.get_manifests(
+                    "",
+                    downloader=manifest_downloader,
+                    mode=DownloadMode.SKIP,
+                    base_dir=output_dir,
+                )
+                if cancel.is_set():
+                    raise RuntimeError("Delta Update cancelled.")
+                current_targets = build_manifest_targets(current_manifests)
+            finally:
+                manifest_downloader.close()
+
+            baseline_targets = None
+            baseline_version = None
+            state_path = output_dir / ".kyouka_delta_state.json"
+            state_exists = state_path.is_file()
+            cached_versions = (
+                discover_cached_manifest_versions(output_dir, dm.version)
+                if not state_exists
+                else []
+            )
+            for candidate_version in cached_versions:
+                if cancel.is_set():
+                    raise RuntimeError("Delta Update cancelled.")
+                callbacks.on_stage(
+                    f"Checking cached previous manifest snapshot {candidate_version}..."
+                )
+                candidate = _load_cached_manifest_snapshot(
+                    candidate_version,
+                    output_dir,
+                    on_log=callbacks.on_log,
+                    cancel_event=cancel,
+                )
+                if candidate is not None:
+                    baseline_targets = candidate
+                    baseline_version = candidate_version
+                    break
+
+            if cancel.is_set():
+                raise RuntimeError("Delta Update cancelled.")
+            callbacks.on_stage("Comparing CDN path/hash/size and changed Master DB records...")
+            plan = prepare_delta_plan(
+                output_dir=output_dir,
+                current_truth_version=dm.version,
+                current_targets=current_targets,
+                master_db_path=master_db if master_db is not None and master_db.is_file() else None,
+                previous_master_db_path=previous_db if previous_db is not None and previous_db.is_file() else None,
+                baseline_truth_version=baseline_version,
+                baseline_targets=baseline_targets,
+            )
+            delta_warnings = getattr(plan, "warnings", ())
+            if isinstance(delta_warnings, (tuple, list, set)):
+                for delta_warning in delta_warnings:
+                    callbacks.on_log("warn", f"[DELTA] {delta_warning}")
+            selected = plan.select(scope, include_media=include_media)
+            db_translation_path = None
+            db_translation_entries = 0
+            db_translation_pending = len(plan.pending_master_translation_items)
+            if (
+                plan.master_snapshot_available
+                and master_db is not None
+                and master_db.is_file()
+                and plan.pending_master_translation_items
+            ):
+                db_translation_entries, db_translation_path = export_changed_master_translation_entries(
+                    master_db,
+                    plan.pending_master_translation_items,
+                    output_dir / "translation" / f"master_db_delta_{dm.version}.json",
+                )
+                if db_translation_path is not None:
+                    try:
+                        resolved_db_rows = resolve_master_translation_records(
+                            plan,
+                            plan.pending_master_translation_items,
+                            successful=True,
+                        )
+                        db_translation_pending = max(0, db_translation_pending - resolved_db_rows)
+                        callbacks.on_log(
+                            "success",
+                            f"[DELTA] Master DB translation export saved; resolved {resolved_db_rows:,} pending row(s).",
+                        )
+                    except OSError as exc:
+                        callbacks.on_log(
+                            "warn",
+                            "[DELTA] Translation JSON was saved but the pending-row state could not "
+                            f"be updated: {type(exc).__name__}: {exc}. Rows will be checked again.",
+                        )
+                else:
+                    callbacks.on_log(
+                        "warn",
+                        "[DELTA] Could not save the Master DB translation export. "
+                        "Changed DB rows remain in the persistent Delta queue.",
+                    )
+            totals = {
+                "scope": scope,
+                "include_media": include_media,
+                "scope_label": requested_scope,
+                "estimated_bytes": sum(item.size for item in selected),
+                "current_target_count": len(current_targets),
+                "baseline_available": baseline_targets is not None,
+                "master_snapshot_available": plan.master_snapshot_available,
+                "cached_versions": cached_versions,
+                "db_translation_entries": db_translation_entries,
+                "db_translation_pending": db_translation_pending,
+                "db_translation_path": str(db_translation_path) if db_translation_path else "",
+            }
+            return plan, selected, totals
+
+        def _done(result: tuple[Any, list[ManifestTarget], dict[str, Any]]) -> None:
+            plan, selected, totals = result
+            estimated = _format_bytes(totals["estimated_bytes"])
+            breakdown = (
+                f"Added: {plan.added_count:,}\n"
+                f"Changed hash/size: {plan.changed_count:,}\n"
+                f"Changed/new Master DB records: {plan.changed_master_records:,}\n"
+                f"Pending Unit candidates: {plan.unit_candidate_count:,}\n"
+                f"Pending Event candidates: {plan.event_candidate_count:,}\n"
+                f"Targets selected ({totals['scope_label']}): {len(selected):,}\n"
+                f"Estimated download: {estimated}"
+            )
+            db_translation_note = (
+                f"\nMaster DB translation entries added or updated: {totals['db_translation_entries']:,}"
+                + (f"\nTranslation export: {totals['db_translation_path']}" if totals["db_translation_path"] else "")
+                + (
+                    f"\nWARNING: {totals['db_translation_pending']:,} changed Master DB row(s) remain queued; "
+                    "the export file could not be confirmed as saved."
+                    if totals["db_translation_pending"]
+                    else ""
+                )
+            )
+            master_coverage_note = (
+                "\n\nWARNING: Master DB snapshot is incomplete for table(s): "
+                + ", ".join(plan.master_snapshot_truncated_tables)
+                + f". Only the first {250_000:,} rows per table were scanned. "
+                "Changes outside that sample may not appear in this Delta result."
+                if plan.master_snapshot_truncated_tables
+                else ""
+            )
+            if not totals["master_snapshot_available"]:
+                master_coverage_note += (
+                    "\n\nMaster DB is unavailable or could not be inspected. "
+                    "This run can compare CDN manifests only; no Master DB row delta or "
+                    "Master DB translation export was produced."
+                )
+            if plan.baseline_initialized and not totals["baseline_available"]:
+                baseline_note = (
+                    "\n\nNo complete previous CDN manifest snapshot was available. "
+                    "The current snapshot has been saved as a baseline; CDN additions/changes "
+                    "cannot be proven until a later TruthVersion is compared. A previous Master DB "
+                    "backup, when available, can still contribute typed Unit/Event candidates."
+                )
+            else:
+                baseline_note = (
+                    f"\n\nCDN baseline: TruthVersion {plan.baseline_truth_version or 'saved local state'}."
+                )
+            if plan.master_baseline_initialized:
+                master_baseline_note = (
+                    "\nNo previous Master DB snapshot/backup was available. The current Master DB "
+                    "has been saved as a baseline; database-row changes can be detected after the next Master DB update."
+                )
+            else:
+                master_baseline_note = ""
+            baseline_note += master_baseline_note
+            evidence_note = (
+                "\n\nUnit/Event tags are candidates derived from changed typed Master DB IDs "
+                "found as exact numeric tokens in CDN path/name fields. They are not semantic proof; "
+                "targets without sufficient linkage remain available in All new / changed."
+            )
+            self.preset_desc_var.set(
+                f"DELTA READY · {len(selected):,} selected target(s) · {estimated}. "
+                "Review the breakdown and confirm to download."
+            )
+            self.stage_var.set(
+                f"Delta Update ready: {len(selected):,} target(s), estimated {estimated}."
+            )
+            self._append_log(
+                "info",
+                f"[DELTA] TruthVersion {plan.current_truth_version}; "
+                f"added={plan.added_count}, changed={plan.changed_count}, "
+                f"Master DB changed records={plan.changed_master_records}, "
+                f"DB translation entries={totals['db_translation_entries']}, selected={len(selected)}.",
+            )
+            review_notes = (
+                breakdown
+                + db_translation_note
+                + master_coverage_note
+                + baseline_note
+                + evidence_note
+                + (
+                    "\n\nMaster DB translation export was written during the scan, before this download decision. "
+                    "Cancelling the download does not undo that independent export."
+                    if totals["db_translation_path"]
+                    else ""
+                )
+            )
+            if not selected:
+                messagebox.showinfo(
+                    "Delta Update",
+                    review_notes
+                    + "\n\nNo targets match the selected scope. Unselected Event/Unit candidates remain pending in the delta state.",
+                    parent=self.root,
+                )
+                return
+            self._show_delta_review(
+                plan,
+                selected,
+                review_notes,
+                include_media=bool(totals["include_media"]),
+            )
+
+        self._run_in_background(_task, on_done=_done, show_log=True)
+
+    def _show_delta_review(
+        self,
+        plan: Any,
+        targets: list[ManifestTarget],
+        notes: str,
+        *,
+        include_media: bool | None = None,
+    ) -> None:
+        """Review all Delta targets with a bounded, searchable, selectable table."""
+        if not targets:
+            return
+
+        win = tk.Toplevel(self.root)
+        win.after_idle(lambda window=win: self._install_control_tooltips(window))
+        win.title("Delta Update — Review Targets")
+        win.geometry("1240x700")
+        win.minsize(900, 520)
+        win.configure(bg=COLORS["bg"])
+        win.transient(self.root)
+        win.columnconfigure(0, weight=1)
+        win.rowconfigure(3, weight=1)
+
+        header = ttk.Frame(win, style="Card.TFrame", padding=10)
+        header.grid(row=0, column=0, sticky="ew", padx=10, pady=(10, 6))
+        header.columnconfigure(0, weight=1)
+        ttk.Label(
+            header,
+            text=f"Review {len(targets):,} Delta target(s) · TruthVersion {plan.current_truth_version}",
+            style="Title.TLabel",
+        ).grid(row=0, column=0, sticky="w")
+        selection_var = tk.StringVar()
+        ttk.Label(header, textvariable=selection_var, style="Section.TLabel").grid(
+            row=1, column=0, sticky="w", pady=(4, 0)
+        )
+
+        note_frame = ttk.Frame(win, style="Card.TFrame", padding=(10, 6))
+        note_frame.grid(row=1, column=0, sticky="ew", padx=10, pady=(0, 6))
+        ttk.Label(
+            note_frame,
+            text=notes,
+            style="Muted.TLabel",
+            justify="left",
+            wraplength=1160,
+        ).pack(fill="x", anchor="w")
+
+        filter_frame = ttk.Frame(win, style="Card.TFrame", padding=(8, 6))
+        filter_frame.grid(row=2, column=0, sticky="ew", padx=10, pady=(0, 4))
+        filter_frame.columnconfigure(1, weight=1)
+        ttk.Label(filter_frame, text="Search targets:", style="Card.TLabel").grid(
+            row=0, column=0, sticky="w", padx=(0, 8)
+        )
+        search_var = tk.StringVar()
+        search_entry = ttk.Entry(filter_frame, textvariable=search_var)
+        search_entry.grid(row=0, column=1, sticky="ew")
+        page_info_var = tk.StringVar(value="")
+        ttk.Label(
+            filter_frame, textvariable=page_info_var, style="Muted.TLabel"
+        ).grid(row=0, column=2, sticky="e", padx=(10, 8))
+        previous_page_button = ttk.Button(
+            filter_frame, text="Previous", state="disabled"
+        )
+        previous_page_button.grid(row=0, column=3, padx=(0, 4))
+        next_page_button = ttk.Button(
+            filter_frame, text="Next", state="disabled"
+        )
+        next_page_button.grid(row=0, column=4)
+
+        table_frame = ttk.Frame(win, style="Card.TFrame", padding=8)
+        table_frame.grid(row=3, column=0, sticky="nsew", padx=10, pady=4)
+        table_frame.columnconfigure(0, weight=1)
+        table_frame.rowconfigure(0, weight=1)
+        columns = ("include", "kind", "name", "cdn_path", "change", "size", "evidence")
+        tree = ttk.Treeview(
+            table_frame, columns=columns, show="headings", selectmode="browse"
+        )
+        headers = (
+            ("include", "Download", 78, False),
+            ("kind", "Type", 105, False),
+            ("name", "File Name", 255, True),
+            ("cdn_path", "Original CDN Path", 300, True),
+            ("change", "Change", 105, False),
+            ("size", "Size", 95, False),
+            ("evidence", "Candidate Evidence", 260, True),
+        )
+        for key, label, width, stretch in headers:
+            tree.heading(key, text=label)
+            tree.column(
+                key,
+                width=width,
+                minwidth=65,
+                stretch=stretch,
+                anchor="e" if key == "size" else "w",
+            )
+        y_scroll = ttk.Scrollbar(table_frame, orient="vertical", command=tree.yview)
+        x_scroll = ttk.Scrollbar(table_frame, orient="horizontal", command=tree.xview)
+        tree.configure(yscrollcommand=y_scroll.set, xscrollcommand=x_scroll.set)
+        tree.grid(row=0, column=0, sticky="nsew")
+        y_scroll.grid(row=0, column=1, sticky="ns")
+        x_scroll.grid(row=1, column=0, sticky="ew")
+
+        selected_indexes = set(range(len(targets)))
+        selected_total_bytes = sum(target.size for target in targets)
+        page_state = {"page": 0}
+
+        def update_selection_summary() -> None:
+            count = len(selected_indexes)
+            selection_var.set(
+                f"Selected {count:,} / {len(targets):,} · Estimated download {_format_bytes(selected_total_bytes)}"
+            )
+            download_button.configure(
+                text=f"Download Selected ({count:,})",
+                state="normal" if count else "disabled",
+            )
+
+        def render_page() -> None:
+            indices, current_page, page_count, match_count = _delta_review_page_indices(
+                targets,
+                search_var.get(),
+                page_state["page"],
+                DELTA_REVIEW_PAGE_SIZE,
+            )
+            page_state["page"] = current_page
+            existing_rows = tree.get_children()
+            if existing_rows:
+                tree.delete(*existing_rows)
+            for index in indices:
+                target = targets[index]
+                evidence = " · ".join(
+                    str(value)
+                    for value in (*target.tags, *target.evidence)
+                    if str(value).strip()
+                ) or "—"
+                tree.insert(
+                    "",
+                    "end",
+                    iid=str(index),
+                    values=(
+                        "✓" if index in selected_indexes else "—",
+                        target.kind,
+                        target.asset_name,
+                        target.cdn_path,
+                        target.reason or "pending",
+                        _format_bytes(target.size),
+                        evidence,
+                    ),
+                )
+            if match_count:
+                first = current_page * DELTA_REVIEW_PAGE_SIZE + 1
+                last = first + len(indices) - 1
+                page_info_var.set(
+                    f"Showing {first:,}–{last:,} of {match_count:,} match(es) · "
+                    f"Page {current_page + 1}/{page_count}"
+                )
+            else:
+                page_info_var.set("No matching targets")
+            previous_page_button.configure(
+                state="normal" if current_page > 0 else "disabled"
+            )
+            next_page_button.configure(
+                state="normal" if current_page + 1 < page_count else "disabled"
+            )
+            update_selection_summary()
+
+        def change_page(offset: int) -> None:
+            page_state["page"] += offset
+            render_page()
+
+        def on_search_changed(*_: Any) -> None:
+            page_state["page"] = 0
+            render_page()
+
+        def set_all(selected: bool) -> None:
+            nonlocal selected_total_bytes
+            # These commands apply to the complete Delta result, not only the visible page.
+            selected_indexes.clear()
+            if selected:
+                selected_indexes.update(range(len(targets)))
+                selected_total_bytes = sum(target.size for target in targets)
+            else:
+                selected_total_bytes = 0
+            render_page()
+
+        def toggle_row(event: Any) -> str | None:
+            row = tree.identify_row(event.y)
+            if not row or tree.identify_column(event.x) != "#1":
+                return None
+            index = int(row)
+            nonlocal selected_total_bytes
+            if index in selected_indexes:
+                selected_indexes.remove(index)
+                selected_total_bytes -= targets[index].size
+            else:
+                selected_indexes.add(index)
+                selected_total_bytes += targets[index].size
+            current = list(tree.item(row, "values"))
+            current[0] = "✓" if index in selected_indexes else "—"
+            tree.item(row, values=current)
+            update_selection_summary()
+            return "break"
+
+        previous_page_button.configure(command=lambda: change_page(-1))
+        next_page_button.configure(command=lambda: change_page(1))
+        search_var.trace_add("write", on_search_changed)
+        tree.bind("<Button-1>", toggle_row)
+
+        footer = ttk.Frame(win, style="Card.TFrame", padding=10)
+        footer.grid(row=4, column=0, sticky="ew", padx=10, pady=(6, 10))
+        footer.columnconfigure(0, weight=1)
+        tools = ttk.Frame(footer, style="Card.TFrame")
+        tools.grid(row=0, column=0, sticky="w")
+        ttk.Button(
+            tools,
+            text="Select All Targets",
+            command=lambda: set_all(True),
+        ).pack(side="left", padx=(0, 6))
+        ttk.Button(
+            tools,
+            text="Select No Targets",
+            command=lambda: set_all(False),
+        ).pack(side="left")
+        actions = ttk.Frame(footer, style="Card.TFrame")
+        actions.grid(row=0, column=1, sticky="e")
+        ttk.Button(actions, text="Cancel", command=win.destroy).pack(
+            side="left", padx=(0, 6)
+        )
+        download_button = ttk.Button(
+            actions,
+            text="Download Selected",
+            style="Primary.TButton",
+            command=lambda: confirm_selected(),
+        )
+        download_button.pack(side="left")
+
+        def confirm_selected() -> None:
+            selected_targets = [
+                target for index, target in enumerate(targets)
+                if index in selected_indexes
+            ]
+            if not selected_targets:
+                messagebox.showinfo(
+                    "No Delta Targets Selected",
+                    "Select at least one target. Unselected targets remain pending.",
+                    parent=win,
+                )
+                return
+            estimated_bytes = sum(target.size for target in selected_targets)
+            summary = (
+                f"Selected targets: {len(selected_targets):,}\n"
+                f"Estimated download: {_format_bytes(estimated_bytes)}\n"
+                f"TruthVersion: {plan.current_truth_version}\n\n"
+                "Only the selected CDN targets will be downloaded. Unselected targets remain pending."
+            )
+            if not messagebox.askyesno(
+                "Confirm Delta Download", summary, parent=win
+            ):
+                return
+            win.destroy()
+            self._append_log(
+                "info",
+                f"[DELTA] User approved {len(selected_targets):,} of {len(targets):,} reviewed targets.",
+            )
+            self._download_delta_selection(
+                plan,
+                selected_targets,
+                include_media=include_media,
+                callbacks=None,
+            )
+
+        render_page()
+        search_entry.focus_set()
+        win.bind("<Escape>", lambda _event: win.destroy())
+        win.update_idletasks()
+        x = max(0, self.root.winfo_rootx() + (self.root.winfo_width() - win.winfo_width()) // 2)
+        y = max(0, self.root.winfo_rooty() + (self.root.winfo_height() - win.winfo_height()) // 2)
+        win.geometry(f"+{x}+{y}")
+        win.grab_set()
+        win.focus_set()
+

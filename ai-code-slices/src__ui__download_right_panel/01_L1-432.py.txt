@@ -1,0 +1,432 @@
+"""Capability-driven right-hand panel stack for the Download workspace."""
+from __future__ import annotations
+
+import tkinter as tk
+from dataclasses import dataclass
+from pathlib import Path
+from tkinter import filedialog, ttk
+from typing import Any, Callable, Mapping, Sequence
+
+from ..preset_capabilities import (
+    ALL_CONVERSION_FIELDS,
+    CDB_ASSETBUNDLE_FILTER,
+    CDB_CDN_PATH_FILTER,
+    CDB_MANIFEST_FILTER,
+    CapabilityProfile,
+)
+
+CDB_EXPORT_CATEGORY_LABELS: tuple[tuple[str, str], ...] = (
+    ("homescreen", "Homescreen"),
+    ("guildhouse", "Guildhouse"),
+    ("skill", "Skill"),
+    ("monster", "Monster"),
+    ("item", "Item"),
+    ("equipment", "Equipment"),
+    ("ex_equipment", "EX Equip"),
+    ("furniture", "Furniture"),
+    ("caravan", "Caravan"),
+    ("profile_ui", "Profile / UI"),
+)
+_CDB_C2_CORE_CATEGORIES: frozenset[str] = frozenset(
+    {"homescreen", "guildhouse", "skill", "monster"}
+)
+_CDB_CATEGORY_TOOLTIPS: dict[str, str] = {
+    "homescreen": "Include Homescreen unit comments (unit_comments) in the non-Story CDB export.",
+    "guildhouse": "Include Guildhouse / Room unit comments (room_unit_comments) in the non-Story CDB export.",
+    "skill": "Include Skill names, descriptions, and skill action text (skill_data, skill_action) in the non-Story CDB export.",
+    "monster": "Include Monster / Enemy names, descriptions, and comment overrides (unit_enemy_data, enemy_comment_override) in the non-Story CDB export.",
+    "item": "Include Item names and descriptions (item_data) in the non-Story CDB export.",
+    "equipment": "Include Equipment and Unique Equipment names and descriptions (equipment_data, unique_equipment_data) in the non-Story CDB export.",
+    "ex_equipment": (
+        "Include EX Equipment names, descriptions, and categories (ex_equipment_data, ex_equipment_category). "
+        "These tables are version-gated and safely reported as optional_missing when absent in older 0003.cdb databases."
+    ),
+    "furniture": "Include Guildhouse furniture / room item names, descriptions, and level details (room_item, room_item_detail) in the non-Story CDB export.",
+    "caravan": (
+        "Include Caravan dish names, descriptions, and effects (caravan_dish). "
+        "This table is version-gated and safely reported as optional_missing when absent in older 0003.cdb databases."
+    ),
+    "profile_ui": "Include Profile / UI text (unit profiles, emblems, tips, quests, quest areas, and daily missions: unit_profile, emblem_data, tips, quest_data, quest_area_data, daily_mission_data) in the non-Story CDB export.",
+}
+
+_QUICK_CONV_TOOLTIPS: dict[str, str] = {
+    "convert_images": (
+        "Convert Texture2D and Sprite assets inside downloaded .unity3d bundles into "
+        ".png / .webp images when Enable conversion after download is active."
+    ),
+    "convert_storydata": (
+        "Parse downloaded storydata TextAsset bytes into readable structured .json files "
+        "while preserving the canonical raw .unity3d bundle."
+    ),
+    "convert_text": (
+        "Extract plain TextAsset entries from downloaded .unity3d bundles into .txt files "
+        "while keeping the raw .unity3d bundle untouched."
+    ),
+    "convert_spine": (
+        "Extract Spine CYSP / atlas / skeleton assets (.cysp / .skel) from downloaded "
+        ".unity3d bundles."
+    ),
+    "convert_audio": (
+        "Decode downloaded .awb / CRI audio files into .wav using vgmstream-cli when configured."
+    ),
+    "convert_video": (
+        "Convert downloaded .usm video files into .mp4 using UsmToolkit / ffmpeg when configured."
+    ),
+}
+
+_EXISTING_FILE_MODE_CHOICES: tuple[str, ...] = (
+    "skip — Skip when file size matches (recommended)",
+    "skip_any — Skip all files that already exist",
+    "redownload — Force download again and overwrite",
+)
+
+
+@dataclass
+class DownloadRightPanelWidgets:
+    """References to the stacked Delta, CDB, and Standard right-hand panels."""
+
+    host: ttk.Frame
+    delta_panel: ttk.Frame
+    cdb_panel: ttk.Frame
+    standard_panel: ttk.Frame
+
+    # Delta panel controls
+    delta_baseline_status_var: tk.StringVar
+    delta_scope_var: tk.StringVar
+    delta_legacy_scope_var: tk.StringVar
+    delta_legacy_scope_label: ttk.Label
+    delta_include_media_var: tk.BooleanVar
+    delta_include_media_check: ttk.Checkbutton
+    btn_run_delta: ttk.Button
+
+    # CDB panel controls
+    cdb_mode_combo: ttk.Combobox
+    cdb_decode_sqlite_var: tk.BooleanVar
+    cdb_decode_sqlite_check: ttk.Checkbutton
+    cdb_output_sqlite_var: tk.StringVar
+    cdb_output_sqlite_entry: ttk.Entry
+    cdb_output_sqlite_browse_btn: ttk.Button
+    cdb_output_sqlite_hint_var: tk.StringVar
+    cdb_output_sqlite_hint_label: ttk.Label
+    cdb_export_nonstory_var: tk.BooleanVar
+    cdb_export_nonstory_check: ttk.Checkbutton
+    cdb_category_vars: dict[str, tk.BooleanVar]
+    cdb_category_checks: dict[str, ttk.Checkbutton]
+    cdb_export_format_var: tk.StringVar
+    cdb_export_format_combo: ttk.Combobox
+    cdb_export_dir_var: tk.StringVar
+    cdb_export_dir_entry: ttk.Entry
+    cdb_export_dir_browse_btn: ttk.Button
+    cdb_export_dir_hint_var: tk.StringVar
+    cdb_export_dir_hint_label: ttk.Label
+    cdb_skip_signature_var: tk.BooleanVar
+    cdb_skip_signature_check: ttk.Checkbutton
+    cdb_overwrite_var: tk.BooleanVar
+    cdb_overwrite_check: ttk.Checkbutton
+    cdb_cert_path_var: tk.StringVar
+    cdb_cert_entry: ttk.Entry
+    cdb_cert_browse_btn: ttk.Button
+    cdb_tally_path_var: tk.StringVar
+    cdb_tally_entry: ttk.Entry
+    cdb_tally_browse_btn: ttk.Button
+    cdb_local_input_var: tk.StringVar
+    cdb_local_input_entry: ttk.Entry
+    cdb_local_input_browse_btn: ttk.Button
+    btn_cdb_local_run: ttk.Button
+
+    # Standard panel controls
+    filter_box: ttk.LabelFrame
+    except_box: ttk.LabelFrame
+    content_box: ttk.LabelFrame
+    run_box: ttk.LabelFrame
+    regex_check: ttk.Checkbutton
+    filter_status_label: tk.Label
+    cdn_path_display_var: tk.StringVar
+    cdn_path_combo: ttk.Combobox
+    manifest_filter_var: tk.StringVar
+    bundle_filter_var: tk.StringVar
+    file_filter_var: tk.StringVar
+    except_filter_var: tk.StringVar
+    literal_search_var: tk.BooleanVar
+    filter_scope_var: tk.StringVar
+    manifest_filter_label: ttk.Label
+    manifest_filter_entry: ttk.Entry
+    bundle_filter_label: ttk.Label
+    bundle_filter_entry: ttk.Entry
+    file_filter_label: ttk.Label
+    file_filter_entry: ttk.Entry
+    except_filter_entry: ttk.Entry
+    asset_content_profile_var: tk.StringVar
+    asset_content_profile_options: dict[str, str]
+    asset_content_profile_combo: ttk.Combobox
+    skip_unindexed_content_var: tk.BooleanVar
+    skip_unindexed_content_check: ttk.Checkbutton
+    quick_mode_var: tk.StringVar
+    quick_mode_combo: ttk.Combobox
+    quick_enable_conv_var: tk.BooleanVar
+    quick_enable_conv_check: ttk.Checkbutton
+    sub_conv: ttk.Frame
+    quick_conv_img: tk.BooleanVar
+    quick_conv_story: tk.BooleanVar
+    quick_conv_text: tk.BooleanVar
+    quick_conv_spine: tk.BooleanVar
+    quick_conv_audio: tk.BooleanVar
+    quick_conv_video: tk.BooleanVar
+    quick_conv_checks: list[ttk.Checkbutton]
+    quick_conv_checks_by_field: dict[str, ttk.Checkbutton]
+    quick_flatten_output_var: tk.BooleanVar
+    quick_flatten_output_check: ttk.Checkbutton
+    quick_flatten_warn_label: tk.Label
+    quick_prefix_filenames_var: tk.BooleanVar
+    quick_prefix_filenames_check: ttk.Checkbutton
+    _cdb_default_output_dir: str = "."
+    cdb_category_toggle_buttons: tuple[ttk.Button, ...] = ()
+    cdb_info_banner: ttk.Label | None = None
+    delta_info_label: ttk.Label | None = None
+    delta_baseline_status_label: ttk.Label | None = None
+    delta_options_hint_label: ttk.Label | None = None
+    _last_wrap_width: int | None = None
+
+    def update_wraplengths(self, available_width: int) -> None:
+        """Adjust wrapped label wraplengths dynamically to match panel width."""
+        try:
+            width = int(available_width)
+        except (TypeError, ValueError):
+            return
+        if width <= 0:
+            return
+        prev = getattr(self, "_last_wrap_width", None)
+        if prev is not None and abs(width - prev) < 4:
+            return
+        self._last_wrap_width = width
+
+        targets = (
+            ("delta_info_label", 28),
+            ("delta_baseline_status_label", 28),
+            ("delta_legacy_scope_label", 28),
+            ("delta_options_hint_label", 28),
+            ("cdb_info_banner", 16),
+            ("cdb_output_sqlite_hint_label", 44),
+            ("cdb_export_dir_hint_label", 44),
+            ("quick_flatten_warn_label", 44),
+        )
+        for attr, inset in targets:
+            widget = getattr(self, attr, None)
+            if widget is None:
+                continue
+            try:
+                widget.configure(wraplength=max(220, width - inset))
+            except (tk.TclError, AttributeError):
+                continue
+
+    def update_cdb_default_path_hints(self, output_dir: Path | str) -> None:
+        """Refresh muted default path hints for Output SQLite and Export Directory."""
+        out_path = Path(output_dir)
+        self._cdb_default_output_dir = str(out_path)
+        local_raw = ""
+        if hasattr(self, "cdb_local_input_var"):
+            local_raw = str(self.cdb_local_input_var.get() or "").strip()
+        if local_raw:
+            default_sqlite = Path(local_raw).expanduser().with_suffix(".sqlite")
+        else:
+            default_sqlite = out_path / "a" / "masterdata_master_0003.sqlite"
+        default_export = out_path / "cdb_nonstory_export"
+        if hasattr(self, "cdb_output_sqlite_hint_var"):
+            self.cdb_output_sqlite_hint_var.set(f"Default when blank: {default_sqlite}")
+        if hasattr(self, "cdb_export_dir_hint_var"):
+            self.cdb_export_dir_hint_var.set(
+                f"Default when blank: {default_export} "
+                "(auto-uses run_YYYYMMDD_HHMMSS only when target export/provenance files exist with Overwrite off; "
+                "explicit custom folder with Overwrite off fails safely instead)"
+            )
+
+    def sync_cdb_option_states(self) -> None:
+        """Keep CDB path/option widget states consistent with toggle selections."""
+        decode_on = bool(self.cdb_decode_sqlite_var.get())
+        export_on = bool(self.cdb_export_nonstory_var.get())
+        skip_sig = bool(self.cdb_skip_signature_var.get())
+        try:
+            self.cdb_output_sqlite_entry.configure(
+                state="normal" if decode_on else "disabled"
+            )
+            self.cdb_output_sqlite_browse_btn.configure(
+                state="normal" if decode_on else "disabled"
+            )
+            for check in self.cdb_category_checks.values():
+                check.configure(state="normal" if export_on else "disabled")
+            for btn in getattr(self, "cdb_category_toggle_buttons", ()):
+                btn.configure(state="normal" if export_on else "disabled")
+            self.cdb_export_format_combo.configure(
+                state="readonly" if export_on else "disabled"
+            )
+            self.cdb_export_dir_entry.configure(
+                state="normal" if export_on else "disabled"
+            )
+            self.cdb_export_dir_browse_btn.configure(
+                state="normal" if export_on else "disabled"
+            )
+            sig_state = "disabled" if skip_sig else "normal"
+            self.cdb_cert_entry.configure(state=sig_state)
+            self.cdb_cert_browse_btn.configure(state=sig_state)
+            self.cdb_tally_entry.configure(state=sig_state)
+            self.cdb_tally_browse_btn.configure(state=sig_state)
+        except (tk.TclError, AttributeError):
+            pass
+
+    def apply_capability(self, profile: CapabilityProfile) -> None:
+        """Switch stacked panel and toggle child controls according to ``profile``."""
+        mode = profile.panel_mode
+        if mode == "cdb":
+            self.delta_panel.grid_remove()
+            self.standard_panel.grid_remove()
+            if hasattr(self, "content_box"):
+                self.content_box.grid_remove()
+            if hasattr(self, "run_box"):
+                self.run_box.grid_remove()
+            self.cdb_panel.grid()
+            self.sync_cdb_option_states()
+            return
+
+        self.cdb_panel.grid_remove()
+        if mode == "delta":
+            self.standard_panel.grid_remove()
+            self.delta_panel.grid()
+        else:
+            self.delta_panel.grid_remove()
+            self.standard_panel.grid()
+            if profile.show_assetbundle_filter:
+                self.bundle_filter_label.grid()
+                self.bundle_filter_entry.grid()
+            else:
+                self.bundle_filter_label.grid_remove()
+                self.bundle_filter_entry.grid_remove()
+
+            if profile.show_file_filter:
+                self.file_filter_label.grid()
+                self.file_filter_entry.grid()
+            else:
+                self.file_filter_label.grid_remove()
+                self.file_filter_entry.grid_remove()
+
+            if profile.show_exclude_filter:
+                self.except_box.grid()
+            else:
+                self.except_box.grid_remove()
+
+        if hasattr(self, "content_box"):
+            if profile.show_bundle_content_filter:
+                self.content_box.grid()
+            else:
+                self.content_box.grid_remove()
+
+        if hasattr(self, "run_box"):
+            self.run_box.grid()
+
+        for layout_attr in (
+            "quick_flatten_output_check",
+            "quick_flatten_warn_label",
+            "quick_prefix_filenames_check",
+        ):
+            layout_widget = getattr(self, layout_attr, None)
+            if layout_widget is None:
+                continue
+            if mode == "delta":
+                layout_widget.grid_remove()
+            else:
+                layout_widget.grid()
+
+        allowed = set(profile.allowed_conversion_fields)
+        if allowed:
+            self.quick_enable_conv_check.grid()
+            self.sub_conv.grid()
+            visible_idx = 0
+            for field_name in ALL_CONVERSION_FIELDS:
+                checkbox = self.quick_conv_checks_by_field.get(field_name)
+                if checkbox is None:
+                    continue
+                if field_name in allowed:
+                    checkbox.grid(
+                        row=visible_idx // 3,
+                        column=visible_idx % 3,
+                        sticky="w",
+                        padx=(0, 10),
+                        pady=2,
+                    )
+                    visible_idx += 1
+                else:
+                    checkbox.grid_remove()
+        else:
+            self.quick_enable_conv_check.grid_remove()
+            self.sub_conv.grid_remove()
+
+
+def _browse_open_file(var: tk.StringVar, title: str, filetypes: list[tuple[str, str]]) -> None:
+    selected = filedialog.askopenfilename(title=title, filetypes=filetypes)
+    if selected:
+        var.set(selected)
+
+
+def _browse_save_sqlite(var: tk.StringVar) -> None:
+    selected = filedialog.asksaveasfilename(
+        title="Decoded SQLite Output Path (Read-Only Extraction)",
+        defaultextension=".sqlite",
+        filetypes=[("SQLite database", "*.sqlite *.db"), ("All files", "*.*")],
+        initialfile="masterdata_master_0003.sqlite",
+    )
+    if selected:
+        var.set(selected)
+
+
+def _browse_directory(var: tk.StringVar, title: str) -> None:
+    selected = filedialog.askdirectory(title=title)
+    if selected:
+        var.set(selected)
+
+
+def build_download_right_panel(
+    parent: ttk.Frame,
+    *,
+    colors: Mapping[str, str],
+    cdn_path_choices: Sequence[tuple[str, str]],
+    bundle_content_options: Mapping[str, str],
+    initial_filter_scope: str,
+    initial_mode: str,
+    on_manual_filter_edit: Callable[[], None],
+    on_validate_filters: Callable[[], None],
+    on_content_profile_changed: Callable[[], None],
+    on_quick_mode_changed: Callable[[], None],
+    on_quick_conv_toggled: Callable[[], None],
+    on_push_quick_settings: Callable[[], None],
+    on_run_delta: Callable[[], None],
+    on_run_cdb_local: Callable[[], None],
+    bind_tooltip: Callable[[tk.Widget, Callable[[Any], str]], None],
+    on_flatten_toggled: Callable[[], None] | None = None,
+) -> DownloadRightPanelWidgets:
+    """Build the stacked Delta, CDB, and Standard Download right-hand panels."""
+    parent.columnconfigure(0, weight=1)
+    parent.rowconfigure(0, weight=0)
+
+    cdn_path_value_to_label = {value: label for label, value in cdn_path_choices}
+    cdn_path_labels = tuple(label for label, _value in cdn_path_choices)
+
+    # ------------------------------------------------------------------
+    # Shared variables synced across panels where applicable
+    # ------------------------------------------------------------------
+    quick_mode_var = tk.StringVar(value=initial_mode)
+    delta_scope_var = tk.StringVar(value="all")
+    delta_legacy_scope_var = tk.StringVar(value="")
+    delta_include_media_var = tk.BooleanVar(value=False)
+    delta_baseline_status_var = tk.StringVar(
+        value="Baseline status: run Delta Update to inspect saved manifest and Master DB snapshots."
+    )
+
+    manifest_filter_var = tk.StringVar(value="story")
+    bundle_filter_var = tk.StringVar(value="storydata")
+    file_filter_var = tk.StringVar(value="")
+    except_filter_var = tk.StringVar(value="")
+    literal_search_var = tk.BooleanVar(value=False)
+    filter_scope_var = tk.StringVar(value=initial_filter_scope)
+    cdn_path_display_var = tk.StringVar(value=cdn_path_value_to_label.get("a/", cdn_path_labels[0]))
+
+    # ------------------------------------------------------------------
+    # 1. Dedicated Delta Update Panel

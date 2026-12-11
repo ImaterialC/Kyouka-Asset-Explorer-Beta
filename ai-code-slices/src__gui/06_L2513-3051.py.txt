@@ -1,0 +1,539 @@
+    def _start_load_explorer_manifests(self, *, force_refresh: bool = False) -> None:
+        if getattr(self, "_busy", False):
+            messagebox.showinfo(
+                "Task in Progress",
+                "Wait for the current task to finish or click Cancel.",
+                parent=getattr(self, "root", None),
+            )
+            return
+
+        load_token = int(getattr(self, "_explorer_load_token", 0)) + 1
+        self._explorer_load_token = load_token
+
+        def _task(cb: DatamineCallbacks, cancel: threading.Event) -> tuple[int, CdnExplorerTree]:
+            if cancel.is_set():
+                raise InterruptedError("CDN Explorer manifest load cancelled.")
+            dm = self._get_dataminer(cb, cancel)
+            output_dir = self.settings.resolve_output_dir()
+            cb.on_stage("Fetching CDN manifest index for Explorer...")
+            if force_refresh:
+                dm.refresh_manifests()
+            mode = DownloadMode.REDOWNLOAD if force_refresh else DownloadMode.SKIP
+            manifest_downloader = RobustDownloader(
+                self.settings,
+                cancel_event=cancel,
+                on_log=cb.on_log,
+                telemetry=getattr(cb, "transfer_mailbox", None),
+            )
+            try:
+                manifests = dm.get_manifests(
+                    "",
+                    downloader=manifest_downloader,
+                    mode=mode,
+                    base_dir=output_dir,
+                )
+                if cancel.is_set():
+                    raise InterruptedError("CDN Explorer manifest load cancelled.")
+
+                def _on_progress(idx: int, total: int, name: str) -> None:
+                    cb.on_stage(f"Indexing Explorer manifests ({idx}/{total}): {name}...")
+
+                tree = CdnExplorerTree.from_manifests(
+                    manifests,
+                    truth_version=dm.version,
+                    base_dir=output_dir,
+                    cancel_event=cancel,
+                    on_manifest_progress=_on_progress,
+                )
+                return load_token, tree
+            finally:
+                manifest_downloader.close()
+
+        def _done(result: tuple[int, CdnExplorerTree]) -> None:
+            result_token, tree = result
+            if result_token != getattr(self, "_explorer_load_token", None):
+                return
+            widgets = getattr(self, "_explorer_tab_widgets", None)
+            if widgets is not None:
+                widgets.set_tree(tree)
+            if hasattr(self, "stage_var"):
+                self.stage_var.set(
+                    f"Explorer loaded {tree.total_file_count:,} CDN entries across "
+                    f"{tree.manifest_count} manifest(s)."
+                )
+            if hasattr(self, "progress_bar"):
+                self.progress_bar.configure(maximum=100, value=100)
+            if hasattr(self, "progress_pct_var"):
+                self.progress_pct_var.set("100.00%")
+            self._append_log(
+                "success",
+                f"CDN Explorer indexed {tree.total_file_count:,} file(s) from "
+                f"{tree.manifest_count} manifest(s) (TruthVersion {tree.truth_version}).",
+            )
+
+        def _error(exc: Exception) -> None:
+            if load_token != getattr(self, "_explorer_load_token", None):
+                return
+            cancel_ev = getattr(self, "_cancel_event", None)
+            if isinstance(exc, (InterruptedError, DownloadCancelledError)) or (
+                cancel_ev is not None and cancel_ev.is_set()
+            ):
+                if hasattr(self, "stage_var"):
+                    self.stage_var.set("CDN Explorer manifest load cancelled.")
+                self._append_log("warn", "CDN Explorer manifest load cancelled.")
+                return
+            if hasattr(self, "stage_var"):
+                self.stage_var.set(f"CDN Explorer load failed: {exc}")
+            self._append_log("error", f"CDN Explorer load failed: {exc}")
+            messagebox.showerror(
+                "Explorer Load Failed",
+                str(exc),
+                parent=getattr(self, "root", None),
+            )
+
+        self._run_in_background(_task, on_done=_done, on_error=_error, show_log=False)
+
+    def _activate_cdb_panel_for_explorer(self) -> None:
+        """Select the isolated Master Data (CDB) preset/panel in the Download tab."""
+        entries = getattr(self, "_preset_entries", ())
+        cdb_index = next(
+            (
+                idx
+                for idx, entry in enumerate(entries)
+                if resolve_preset_capability(entry).kind == PresetCapabilityKind.CDB
+            ),
+            None,
+        )
+        activated = False
+        if cdb_index is not None and hasattr(self, "preset_tree"):
+            try:
+                self.preset_tree.selection_set(str(cdb_index))
+                if hasattr(self, "_on_preset_selected"):
+                    self._on_preset_selected()
+                activated = True
+            except (tk.TclError, AttributeError):
+                activated = False
+        if not activated:
+            self._active_capability_override = capability_profile_for_kind(
+                PresetCapabilityKind.CDB
+            )
+            if hasattr(self, "_sync_download_capability_ui"):
+                self._sync_download_capability_ui()
+        if hasattr(self, "_show_download_targets_tab"):
+            self._show_download_targets_tab()
+        elif hasattr(self, "notebook") and hasattr(self, "download_tab"):
+            self.notebook.select(self.download_tab)
+
+    def _handle_explorer_send_to_download(self, plan: ExplorerHandoffPlan) -> bool:
+        """Route Explorer selection to Download while enforcing G-07 CDB isolation."""
+        if getattr(self, "_busy", False):
+            return False
+        if plan.action == "empty":
+            return False
+
+        dialog_parent = getattr(self, "root", None)
+        if plan.action == "cdb_only":
+            self._activate_cdb_panel_for_explorer()
+            self._append_log("warn", plan.warning_message)
+            if hasattr(self, "stage_var"):
+                self.stage_var.set(
+                    "Master Data (.cdb/.sig) files are isolated to the Master Data (CDB) panel."
+                )
+            messagebox.showinfo(
+                "Master Data (CDB) Isolated",
+                plan.warning_message,
+                parent=dialog_parent,
+            )
+            return True
+
+        if plan.action == "single_standard":
+            target = plan.standard_targets[0]
+            ok = self._apply_exact_download_target(
+                target.manifest_name,
+                target.asset_name,
+                raw_cdn_path=target.raw_path,
+                source="CDN Explorer",
+            )
+            if plan.warning_message:
+                self._append_log("warn", plan.warning_message)
+                messagebox.showwarning(
+                    "CDB Targets Isolated",
+                    plan.warning_message,
+                    parent=dialog_parent,
+                )
+            return ok
+
+        # Multi-target exact queue handoff (Refinements #4 & #5)
+        count = len(plan.standard_targets)
+        if count > EXPLORER_LARGE_BATCH_CONFIRM_THRESHOLD:
+            confirmed = messagebox.askyesno(
+                "Queue Large Explorer Selection",
+                f"Queue {count:,} exact CDN targets ({_format_bytes(plan.total_standard_bytes)}) "
+                "onto the Download tab?\n\n"
+                "No files will download automatically until you start the Download queue.",
+                parent=dialog_parent,
+            )
+            if not confirmed:
+                return False
+
+        matches = [explorer_target_to_metadata_match(t) for t in plan.standard_targets]
+        # Clear any active Delta/CDB preset lock so Download Metadata (N) is visible.
+        if hasattr(self, "_set_legacy_delta_scope_badge"):
+            self._set_legacy_delta_scope_badge("all")
+        self._active_capability_override = None
+        if hasattr(self, "_clear_preset_selection"):
+            self._clear_preset_selection()
+        if hasattr(self, "_sync_download_capability_ui"):
+            self._sync_download_capability_ui()
+        if hasattr(self, "_show_download_targets_tab"):
+            self._show_download_targets_tab()
+
+        self._queue_metadata_targets(matches)
+        if plan.warning_message:
+            self._append_log("warn", plan.warning_message)
+            messagebox.showwarning(
+                "CDB Targets Isolated",
+                plan.warning_message,
+                parent=dialog_parent,
+            )
+        return True
+
+    # ------------------------------------------------------------------
+    # Tab 2: Manifest Browser
+    # ------------------------------------------------------------------
+    def _build_tab_manifests(self) -> None:
+        tab = ttk.Frame(self.notebook, padding=10)
+        self.notebook.add(tab, text="Manifests")
+        tab.columnconfigure(0, weight=1)
+        tab.rowconfigure(1, weight=1)
+
+        top = ttk.Frame(tab, style="Card.TFrame", padding=8)
+        top.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        top.columnconfigure(3, weight=1)
+
+        self.btn_load_manifests = ttk.Button(
+            top,
+            text="Load Manifests",
+            style="Primary.TButton",
+            command=lambda: self._start_load_manifests(force_refresh=False),
+        )
+        self.btn_load_manifests.grid(row=0, column=0, padx=(0, 6))
+        self.btn_refresh_manifests = ttk.Button(
+            top,
+            text="Force Refresh",
+            command=lambda: self._start_load_manifests(force_refresh=True),
+        )
+        self.btn_refresh_manifests.grid(row=0, column=1, padx=(0, 12))
+
+        ttk.Label(top, text="Search:", style="Card.TLabel").grid(row=0, column=2, padx=(0, 6))
+        self.manifest_search_var = tk.StringVar()
+        self.manifest_search_var.trace_add("write", lambda *_: self._filter_manifest_tree())
+        ttk.Entry(top, textvariable=self.manifest_search_var).grid(row=0, column=3, sticky="ew")
+
+        self.manifest_count_var = tk.StringVar(value="Not loaded")
+        ttk.Label(top, textvariable=self.manifest_count_var, style="Muted.TLabel").grid(
+            row=0, column=4, padx=(10, 0)
+        )
+
+        # Manifest Table
+        table_frame = ttk.Frame(tab)
+        table_frame.grid(row=1, column=0, sticky="nsew")
+        table_frame.columnconfigure(0, weight=1)
+        table_frame.rowconfigure(0, weight=1)
+
+        self.manifest_tree = ttk.Treeview(
+            table_frame,
+            columns=("name", "size", "desc"),
+            show="headings",
+            selectmode="extended",
+        )
+        self.manifest_tree.heading("name", text="CDN Manifest")
+        self.manifest_tree.heading("size", text="Manifest Size")
+        self.manifest_tree.heading("desc", text="Category Description")
+        self.manifest_tree.column("name", width=260, anchor="w")
+        self.manifest_tree.column("size", width=120, anchor="e", stretch=False)
+        self.manifest_tree.column("desc", width=520, anchor="w")
+
+        m_scroll = ttk.Scrollbar(table_frame, orient="vertical", command=self.manifest_tree.yview)
+        self.manifest_tree.configure(yscrollcommand=m_scroll.set)
+        self.manifest_tree.grid(row=0, column=0, sticky="nsew")
+        m_scroll.grid(row=0, column=1, sticky="ns")
+
+        bottom = ttk.Frame(tab, style="Card.TFrame", padding=8)
+        bottom.grid(row=2, column=0, sticky="ew", pady=(8, 0))
+        self.btn_inspect_manifest = ttk.Button(
+            bottom, text="Inspect Manifest", command=self._inspect_selected_manifest
+        )
+        self.btn_inspect_manifest.pack(side="left", padx=(0, 8))
+        ttk.Button(
+            bottom,
+            text="Send to Download Tab (Edit Filters)",
+            command=self._send_manifest_to_download_tab,
+        ).pack(side="left", padx=(0, 8))
+        self.btn_dl_selected_manifest = ttk.Button(
+            bottom,
+            text="Download Selected Manifests",
+            style="Primary.TButton",
+            command=self._download_selected_manifests,
+        )
+        self.btn_dl_selected_manifest.pack(side="left")
+
+    # ------------------------------------------------------------------
+    # Tab 3: Local Offline Converter
+    # ------------------------------------------------------------------
+    def _build_tab_local_converter(self) -> None:
+        tab = ttk.Frame(self.notebook, padding=10)
+        self.notebook.add(tab, text="Converter")
+        tab.columnconfigure(0, weight=1)
+        tab.rowconfigure(1, weight=1)
+
+        info = ttk.LabelFrame(
+            tab,
+            text="Convert existing raw files (.unity3d, .awb, .usm) locally without an internet connection",
+            padding=10,
+        )
+        info.grid(row=0, column=0, sticky="ew")
+        btn_bar = ttk.Frame(info, style="Card.TFrame")
+        btn_bar.pack(fill="x")
+
+        ttk.Button(btn_bar, text="Add Files...", command=self._add_local_files).pack(
+            side="left", padx=(0, 6)
+        )
+        ttk.Button(btn_bar, text="Add Folder...", command=self._add_local_folder).pack(
+            side="left", padx=(0, 6)
+        )
+        ttk.Button(btn_bar, text="Clear List", command=self._clear_local_files).pack(
+            side="left"
+        )
+
+        # Selected files list
+        list_frame = ttk.Frame(tab)
+        list_frame.grid(row=1, column=0, sticky="nsew", pady=8)
+        list_frame.columnconfigure(0, weight=1)
+        list_frame.rowconfigure(0, weight=1)
+
+        self.local_listbox = tk.Listbox(
+            list_frame,
+            bg=COLORS["input_bg"],
+            fg=COLORS["text"],
+            selectbackground=COLORS["accent"],
+            relief="flat",
+        )
+        l_scroll = ttk.Scrollbar(list_frame, orient="vertical", command=self.local_listbox.yview)
+        self.local_listbox.configure(yscrollcommand=l_scroll.set)
+        self.local_listbox.grid(row=0, column=0, sticky="nsew")
+        l_scroll.grid(row=0, column=1, sticky="ns")
+
+        # Options & Start
+        opt = ttk.LabelFrame(tab, text="Local Conversion Options", padding=10)
+        opt.grid(row=2, column=0, sticky="ew")
+        opt.columnconfigure(1, weight=1)
+
+        ttk.Label(opt, text="File Name Filter (optional):", style="Card.TLabel").grid(
+            row=0, column=0, sticky="w", padx=(0, 8)
+        )
+        self.local_filter_var = tk.StringVar()
+        ttk.Entry(opt, textvariable=self.local_filter_var).grid(row=0, column=1, sticky="ew")
+
+        self.local_overwrite_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(
+            opt, text="Overwrite existing converted files", variable=self.local_overwrite_var
+        ).grid(row=0, column=2, padx=(12, 0))
+
+        chk_row = ttk.Frame(opt, style="Card.TFrame")
+        chk_row.grid(row=1, column=0, columnspan=3, sticky="w", pady=(8, 8))
+        self.local_img_var = tk.BooleanVar(value=True)
+        self.local_story_var = tk.BooleanVar(value=True)
+        self.local_text_var = tk.BooleanVar(value=True)
+        self.local_spine_var = tk.BooleanVar(value=False)
+        self.local_audio_var = tk.BooleanVar(value=True)
+        self.local_video_var = tk.BooleanVar(value=False)
+        for text, var in [
+            ("Images (.png/.webp)", self.local_img_var),
+            ("Storydata (.json)", self.local_story_var),
+            ("TextAssets (.txt)", self.local_text_var),
+            ("Spine (.cysp)", self.local_spine_var),
+            ("Audio (.awb -> .wav)", self.local_audio_var),
+            ("Video (.usm -> .mp4)", self.local_video_var),
+        ]:
+            ttk.Checkbutton(chk_row, text=text, variable=var).pack(side="left", padx=(0, 12))
+
+        self.btn_run_local_convert = ttk.Button(
+            opt,
+            text="Start Offline Conversion",
+            style="Primary.TButton",
+            command=self._start_local_convert,
+        )
+        self.btn_run_local_convert.grid(row=2, column=0, sticky="w")
+
+    # ------------------------------------------------------------------
+    # Tab 4: Glossary & ID Decoder
+    # ------------------------------------------------------------------
+    def _build_tab_glossary(self) -> None:
+        tab = ttk.Frame(self.notebook, padding=10)
+        self.glossary_tab = tab
+        self.notebook.add(tab, text="Glossary")
+        tab.columnconfigure(0, weight=1)
+        tab.rowconfigure(1, weight=1)
+
+        # Decoder Card
+        dec = ttk.LabelFrame(
+            tab,
+            text="Instant Decoder: Asset Path / Codename / Story ID (7 digits) / Unit ID (6 digits)",
+            padding=10,
+        )
+        dec.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        dec.columnconfigure(0, weight=1)
+
+        in_row = ttk.Frame(dec, style="Card.TFrame")
+        in_row.grid(row=0, column=0, sticky="ew")
+        in_row.columnconfigure(0, weight=1)
+
+        self.decode_input_var = tk.StringVar(value="a/storydata_storydata_5001001.unity3d")
+        ent = ttk.Entry(in_row, textvariable=self.decode_input_var)
+        ent.grid(row=0, column=0, sticky="ew", padx=(0, 8))
+        ent.bind("<Return>", lambda _e: self._run_decoder())
+        ttk.Button(in_row, text="Decode", style="Primary.TButton", command=self._run_decoder).grid(
+            row=0, column=1
+        )
+
+        self.decode_output = tk.Text(
+            dec,
+            height=4,
+            bg=COLORS["input_bg"],
+            fg=COLORS["success"],
+            relief="flat",
+            wrap="word",
+            state="disabled",
+            font=("Consolas", 9) if sys.platform == "win32" else ("Monospace", 9),
+        )
+        self.decode_output.grid(row=1, column=0, sticky="ew", pady=(8, 0))
+        self._run_decoder()
+
+        # Inner Notebook: Developer Codenames + Search Aliases (lazy-populated on first open)
+        self.glossary_subnotebook = ttk.Notebook(tab)
+        self.glossary_subnotebook.grid(row=1, column=0, sticky="nsew")
+
+        # Sub-tab 1: Developer Codenames (preserves self.gloss_search_var & self.gloss_tree)
+        gloss = ttk.Frame(self.glossary_subnotebook, padding=8)
+        gloss.columnconfigure(0, weight=1)
+        gloss.rowconfigure(1, weight=1)
+        self.glossary_subnotebook.add(gloss, text="Developer Codenames")
+
+        search_row = ttk.Frame(gloss, style="Card.TFrame")
+        search_row.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        search_row.columnconfigure(1, weight=1)
+        ttk.Label(search_row, text="Search Terms:", style="Card.TLabel").grid(row=0, column=0, padx=(0, 8))
+        self.gloss_search_var = tk.StringVar()
+        self.gloss_search_var.trace_add(
+            "write", lambda *_: self._populate_glossary_table(self.gloss_search_var.get())
+        )
+        ttk.Entry(search_row, textvariable=self.gloss_search_var).grid(row=0, column=1, sticky="ew")
+
+        t_frame = ttk.Frame(gloss)
+        t_frame.grid(row=1, column=0, sticky="nsew")
+        t_frame.columnconfigure(0, weight=1)
+        t_frame.rowconfigure(0, weight=1)
+
+        self.gloss_tree = ttk.Treeview(
+            t_frame,
+            columns=("scope", "code", "meaning", "notes"),
+            show="headings",
+        )
+        self.gloss_tree.heading("scope", text="Scope")
+        self.gloss_tree.heading("code", text="Code / Prefix")
+        self.gloss_tree.heading("meaning", text="Meaning")
+        self.gloss_tree.heading("notes", text="Notes")
+        self.gloss_tree.column("scope", width=100, anchor="center", stretch=False)
+        self.gloss_tree.column("code", width=130, anchor="w", stretch=False)
+        self.gloss_tree.column("meaning", width=250, anchor="w")
+        self.gloss_tree.column("notes", width=440, anchor="w")
+
+        g_scroll = ttk.Scrollbar(t_frame, orient="vertical", command=self.gloss_tree.yview)
+        self.gloss_tree.configure(yscrollcommand=g_scroll.set)
+        self.gloss_tree.grid(row=0, column=0, sticky="nsew")
+        g_scroll.grid(row=0, column=1, sticky="ns")
+
+        # Sub-tab 2: Search Aliases (Official Codenames, Built-in Intents, User Aliases, Event Registry)
+        aliases_panel = build_glossary_aliases_panel(
+            self.glossary_subnotebook,
+            resolve_intent_resolver=self._get_intent_resolver,
+            on_edit_user_aliases=self._edit_user_aliases,
+            on_open_alias_folder=self._open_alias_folder,
+            on_reload_aliases=self._reload_aliases,
+            bind_tooltip=self._bind_tooltip_provider,
+            border_color=COLORS["border"],
+            surface_color=COLORS["surface"],
+        )
+        self._glossary_aliases_widgets = aliases_panel
+        self.glossary_subnotebook.add(aliases_panel.container, text="Search Aliases")
+
+        def _on_glossary_subtab_changed(_event: Any = None) -> None:
+            try:
+                selected_id = str(self.glossary_subnotebook.select() or "")
+                if selected_id == str(aliases_panel.container):
+                    aliases_panel.ensure_populated()
+            except (tk.TclError, AttributeError):
+                pass
+
+        self.glossary_subnotebook.bind("<<NotebookTabChanged>>", _on_glossary_subtab_changed, add="+")
+
+    # ------------------------------------------------------------------
+    # Tab 5: Retry Failed Downloads
+    # ------------------------------------------------------------------
+    def _build_tab_retry(self) -> None:
+        tab = ttk.Frame(self.notebook, padding=10)
+        self.notebook.add(tab, text="Failed")
+        tab.columnconfigure(0, weight=1)
+        tab.rowconfigure(1, weight=1)
+
+        top = ttk.Frame(tab, style="Card.TFrame", padding=8)
+        top.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+
+        self.btn_retry_all = ttk.Button(
+            top,
+            text="Retry All Failed Files",
+            style="Primary.TButton",
+            command=self._start_retry_failed,
+        )
+        self.btn_retry_all.pack(side="left", padx=(0, 8))
+        ttk.Button(top, text="Reload List", command=self._refresh_failed_table).pack(
+            side="left", padx=(0, 8)
+        )
+        ttk.Button(top, text="Clear Failed List", command=self._clear_failed_list).pack(
+            side="left"
+        )
+        self.failed_count_var = tk.StringVar(value="0 failed files")
+        ttk.Label(top, textvariable=self.failed_count_var, style="Muted.TLabel").pack(side="right")
+
+        t_frame = ttk.Frame(tab)
+        t_frame.grid(row=1, column=0, sticky="nsew")
+        t_frame.columnconfigure(0, weight=1)
+        t_frame.rowconfigure(0, weight=1)
+
+        self.failed_tree = ttk.Treeview(
+            t_frame,
+            columns=("name", "source", "kind", "stage", "size", "error"),
+            show="headings",
+        )
+        self.failed_tree.heading("name", text="File Name")
+        self.failed_tree.heading("source", text="Source")
+        self.failed_tree.heading("kind", text="Type")
+        self.failed_tree.heading("stage", text="Failed Stage")
+        self.failed_tree.heading("size", text="Size")
+        self.failed_tree.heading("error", text="Last Error")
+        self.failed_tree.column("name", width=220, anchor="w")
+        self.failed_tree.column("source", width=75, anchor="center", stretch=False)
+        self.failed_tree.column("kind", width=105, anchor="center", stretch=False)
+        self.failed_tree.column("stage", width=105, anchor="center", stretch=False)
+        self.failed_tree.column("size", width=85, anchor="e", stretch=False)
+        self.failed_tree.column("error", width=390, anchor="w")
+
+        f_scroll = ttk.Scrollbar(t_frame, orient="vertical", command=self.failed_tree.yview)
+        self.failed_tree.configure(yscrollcommand=f_scroll.set)
+        self.failed_tree.grid(row=0, column=0, sticky="nsew")
+        f_scroll.grid(row=0, column=1, sticky="ns")
+
+    # ------------------------------------------------------------------
+    # Tab 6: Spine .skel Builder
+    # ------------------------------------------------------------------

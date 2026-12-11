@@ -1,0 +1,476 @@
+    def test_gui_send_selection_handoff_routes_single_multi_cdb_mixed_and_large_batch(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app._busy = False
+        app._active_capability_override = PresetCapabilityKind.DELTA
+        app._clear_preset_selection = Mock()
+        app._sync_download_capability_ui = Mock()
+        app._show_download_targets_tab = Mock()
+        app._apply_exact_download_target = Mock(return_value=True)
+        app._queue_metadata_targets = Mock(return_value=2)
+        app._append_log = Mock()
+        app.stage_var = _FakeVar("")
+        app._preset_entries = [
+            {"id": "delta", "preset_type": "delta"},
+            {"id": "masterdata_cdb", "preset_kind": "cdb", "target_family": "cdb"},
+        ]
+        app.preset_tree = Mock()
+        app._on_preset_selected = Mock()
+
+        std1 = cet.ExplorerTarget.create(
+            root_key="asset_bundles",
+            manifest_name="unit_assetmanifest",
+            raw_path="a/unit_unit_103601.unity3d",
+            size=1024,
+            content_md5="1" * 32,
+            pool_token="p1",
+        )
+        std2 = cet.ExplorerTarget.create(
+            root_key="sound",
+            manifest_name="soundmanifest",
+            raw_path="v/vo_cmn_103601.acb",
+            size=2048,
+            pool_token="p2",
+        )
+        cdb1 = cet.ExplorerTarget.create(
+            root_key="asset_bundles",
+            manifest_name="masterdata_assetmanifest",
+            raw_path="a/masterdata_master_0003.cdb",
+            size=50000,
+            content_md5="2" * 32,
+            pool_token="pcdb",
+        )
+
+        # 1) Single standard target -> _apply_exact_download_target (clears Delta/CDB lock).
+        ok_single = KyoukaAssetExplorerApp._handle_explorer_send_to_download(
+            app, cet.build_explorer_handoff_plan([std1])
+        )
+        self.assertTrue(ok_single)
+        app._apply_exact_download_target.assert_called_once_with(
+            "unit_assetmanifest",
+            "unit_unit_103601.unity3d",
+            raw_cdn_path="a/unit_unit_103601.unity3d",
+            source="CDN Explorer",
+        )
+
+        # 2) Multi standard + mixed CDB -> clears Delta/CDB lock, queues ONLY standard targets, warns on CDB.
+        with patch("src.gui.messagebox.showwarning") as warn_box:
+            ok_mixed = KyoukaAssetExplorerApp._handle_explorer_send_to_download(
+                app, cet.build_explorer_handoff_plan([std1, std2, cdb1])
+            )
+        self.assertTrue(ok_mixed)
+        self.assertIsNone(app._active_capability_override)
+        app._clear_preset_selection.assert_called()
+        app._sync_download_capability_ui.assert_called()
+        app._queue_metadata_targets.assert_called_once()
+        queued_matches = app._queue_metadata_targets.call_args[0][0]
+        self.assertEqual(len(queued_matches), 2)
+        self.assertEqual(
+            [m.path for m in queued_matches],
+            ["a/unit/assetbundle/unit_unit_103601.unity3d", "v/awb/vo_cmn_103601.acb"],
+        )
+        warn_box.assert_called_once()
+
+        # 3) CDB-only selection -> switches to isolated CDB panel and shows info notice (never queues).
+        app._queue_metadata_targets.reset_mock()
+        with patch("src.gui.messagebox.showinfo") as info_box:
+            ok_cdb = KyoukaAssetExplorerApp._handle_explorer_send_to_download(
+                app, cet.build_explorer_handoff_plan([cdb1])
+            )
+        self.assertTrue(ok_cdb)
+        app.preset_tree.selection_set.assert_called_with("1")
+        app._on_preset_selected.assert_called_once()
+        app._queue_metadata_targets.assert_not_called()
+        info_box.assert_called_once()
+
+        # 4) Large-batch (> 500) anti-blanket confirmation guard (declining aborts cleanly).
+        large_targets = [
+            cet.ExplorerTarget.create(
+                root_key="asset_bundles",
+                manifest_name="unit_assetmanifest",
+                raw_path=f"a/unit_{idx:06d}.unity3d",
+                size=100,
+                content_md5="1" * 32,
+                pool_token=f"lp{idx}",
+            )
+            for idx in range(EXPLORER_LARGE_BATCH_CONFIRM_THRESHOLD + 1)
+        ]
+        large_plan = cet.build_explorer_handoff_plan(large_targets)
+        with patch("src.gui.messagebox.askyesno", return_value=False) as confirm_box:
+            ok_declined = KyoukaAssetExplorerApp._handle_explorer_send_to_download(app, large_plan)
+        self.assertFalse(ok_declined)
+        confirm_box.assert_called_once()
+        app._queue_metadata_targets.assert_not_called()
+
+    def test_gui_explorer_manifest_load_uses_background_worker_and_drops_stale_tokens(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app.settings = RuntimeSettings()
+        app._explorer_load_token = 0
+        app._explorer_tab_widgets = _make_headless_explorer_widgets()
+        app.stage_var = _FakeVar("")
+        app.progress_bar = _FakeWidget()
+        app.progress_pct_var = _FakeVar("")
+        app._append_log = Mock()
+
+        captured_run: dict[str, object] = {}
+
+        def _fake_run_in_background(task_fn, *, on_done=None, on_error=None, show_log=False):
+            captured_run["task_fn"] = task_fn
+            captured_run["on_done"] = on_done
+            captured_run["on_error"] = on_error
+
+        app._run_in_background = _fake_run_in_background
+
+        fake_item = SimpleNamespace(
+            raw_path="a/unit_unit_103601.unity3d",
+            name="unit_unit_103601.unity3d",
+            size=512,
+            hash="pool_tok",
+            content_md5="a" * 32,
+            path=Path("a/unit_unit_103601.unity3d"),
+        )
+        fake_manifest = SimpleNamespace(
+            name="unit_assetmanifest",
+            get_files=lambda _m: [fake_item],
+        )
+        fake_dm = SimpleNamespace(
+            version=10071800,
+            refresh_manifests=Mock(),
+            get_manifests=Mock(return_value=[fake_manifest]),
+        )
+        app._get_dataminer = Mock(return_value=fake_dm)
+
+        KyoukaAssetExplorerApp._start_load_explorer_manifests(app, force_refresh=False)
+        self.assertEqual(app._explorer_load_token, 1)
+
+        fake_dl = Mock()
+        with patch.object(gui_module, "RobustDownloader", return_value=fake_dl):
+            cb = SimpleNamespace(on_log=Mock(), on_stage=Mock(), on_progress=Mock())
+            token, built_tree = captured_run["task_fn"](cb, threading.Event())
+        fake_dl.close.assert_called_once()
+        self.assertEqual(token, 1)
+        self.assertEqual(built_tree.total_file_count, 1)
+
+        # Simulate a newer load superseding token 1 -> stale result MUST be dropped.
+        app._explorer_load_token = 2
+        captured_run["on_done"]((token, built_tree))
+        self.assertIsNone(app._explorer_tab_widgets.model)
+
+        # Matching token applies cleanly.
+        captured_run["on_done"]((2, built_tree))
+        self.assertIs(app._explorer_tab_widgets.model, built_tree)
+
+    def test_gui_alias_reload_and_settings_reset_invalidate_explorer_alias_cache(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app._explorer_alias_catalog_cache = AliasCatalog()
+        app._append_log = Mock()
+        app.stage_var = _FakeVar("")
+        app._set_metadata_alias_banner = Mock()
+
+        with patch("src.gui.messagebox.showwarning"):
+            KyoukaAssetExplorerApp._reload_aliases(app)
+        self.assertIsNone(app._explorer_alias_catalog_cache)
+
+        # When Explorer has a loaded model and active search query, invalidation re-applies filter.
+        widgets = _make_headless_explorer_widgets()
+        widgets.set_tree(
+            cet.CdnExplorerTree.from_targets(
+                [
+                    cet.ExplorerTarget.create(
+                        root_key="asset_bundles",
+                        manifest_name="unit_assetmanifest",
+                        raw_path="a/unit_unit_103601.unity3d",
+                        size=1024,
+                        content_md5="1" * 32,
+                        pool_token="p1",
+                    )
+                ],
+                truth_version=10071800,
+            )
+        )
+        widgets.search_var.set("unit")
+        widgets.apply_filter = Mock(wraps=widgets.apply_filter)
+        app._explorer_tab_widgets = widgets
+        app._explorer_alias_catalog_cache = AliasCatalog()
+        KyoukaAssetExplorerApp._invalidate_explorer_alias_cache(app)
+        self.assertIsNone(app._explorer_alias_catalog_cache)
+        widgets.apply_filter.assert_called_once()
+
+    def test_50k_right_pane_click_stress_is_bounded(self) -> None:
+        targets = [
+            cet.ExplorerTarget.create(
+                root_key="asset_bundles",
+                manifest_name="storydata_assetmanifest",
+                raw_path=f"a/storydata_{idx:06d}.unity3d",
+                size=100,
+                content_md5="a" * 32,
+                pool_token=f"tok_{idx}",
+            )
+            for idx in range(50_000)
+        ]
+        model = cet.CdnExplorerTree.from_targets(targets, truth_version=10071800)
+        widgets = _make_headless_explorer_widgets(page_size=250)
+        widgets.set_tree(model)
+        self.assertEqual(len(widgets.tree.get_children("")), 250)
+
+        rng = random.Random(0x5C50000)
+        t0 = time.monotonic()
+        with patch.object(
+            model, "get_selected_targets", side_effect=AssertionError("must not sort targets")
+        ), patch.object(
+            model, "get_selection_summary", side_effect=AssertionError("must not build summary")
+        ), patch.object(
+            model, "_active_descendant_leaves", side_effect=AssertionError("must not scan leaves")
+        ):
+            for step in range(2_000):
+                if step % 100 == 0 and step > 0:
+                    widgets.go_next_page()
+                page_rows = widgets.tree.get_children("")
+                self.assertLessEqual(len(page_rows), 250)
+                iid = rng.choice(page_rows)
+                widgets.tree.reset_call_counts()
+                widgets.folder_tree.reset_call_counts()
+                widgets.handle_tree_click(region="tree", iid=iid, element="text")
+                total_tk_calls = (
+                    widgets.tree.item_calls
+                    + widgets.tree.insert_calls
+                    + widgets.tree.delete_calls
+                    + widgets.folder_tree.item_calls
+                )
+                self.assertLessEqual(total_tk_calls, 8)
+                self.assertEqual(widgets.tree.insert_calls, 0)
+                self.assertEqual(widgets.tree.delete_calls, 0)
+        elapsed = time.monotonic() - t0
+        self.assertLess(elapsed, 3.0, msg=f"50k click stress took {elapsed:.2f}s")
+        self.assertLessEqual(widgets.tree.max_top_level_children, 250)
+
+        # Stats match brute-force summary exactly.
+        stats = model.get_selection_stats()
+        summary = model.get_selection_summary()
+        self.assertEqual(stats.selected_count, summary.file_count)
+        self.assertEqual(stats.selected_bytes, summary.total_bytes)
+
+        # Bulk folder toggle & clear_selection stay bounded to materialized rows.
+        widgets.tree.reset_call_counts()
+        widgets.folder_tree.reset_call_counts()
+        self.assertTrue(widgets.handle_item_activate("root:asset_bundles"))
+        self.assertEqual(model.get_selection_stats().selected_count, 50_000)
+        self.assertLess(widgets.tree.item_calls + widgets.folder_tree.item_calls, 300)
+
+        widgets.tree.reset_call_counts()
+        widgets.folder_tree.reset_call_counts()
+        widgets.clear_selection()
+        self.assertEqual(model.get_selection_stats().selected_count, 0)
+        self.assertLess(widgets.tree.item_calls + widgets.folder_tree.item_calls, 300)
+
+    def test_start_load_explorer_manifests_busy_token_guard_show_log_false_and_cancel_error(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app._busy = False
+        app._explorer_load_token = 0
+        app._cancel_event = threading.Event()
+        app._explorer_tab_widgets = _make_headless_explorer_widgets()
+        app.settings = RuntimeSettings()
+        app.stage_var = _FakeVar("")
+        app.progress_bar = _FakeWidget()
+        app.progress_pct_var = _FakeVar("")
+        app._append_log = Mock()
+
+        captured: dict[str, object] = {}
+
+        def _fake_run(task_fn, *, on_done=None, on_error=None, show_log=True):
+            captured["task_fn"] = task_fn
+            captured["on_done"] = on_done
+            captured["on_error"] = on_error
+            captured["show_log"] = show_log
+
+        app._run_in_background = _fake_run
+        KyoukaAssetExplorerApp._start_load_explorer_manifests(app, force_refresh=False)
+        self.assertEqual(app._explorer_load_token, 1)
+        self.assertIs(captured["show_log"], False)
+
+        # Calling again while _busy=True MUST NOT poison _explorer_load_token.
+        app._busy = True
+        app._run_in_background = Mock()
+        with patch("src.gui.messagebox.showinfo") as info_box:
+            KyoukaAssetExplorerApp._start_load_explorer_manifests(app, force_refresh=True)
+        self.assertEqual(app._explorer_load_token, 1)
+        app._run_in_background.assert_not_called()
+        info_box.assert_called_once()
+
+        # In-flight token 1 still installs cleanly and formats 100.00%.
+        built = cet.CdnExplorerTree.from_targets([], truth_version=10071800)
+        captured["on_done"]((1, built))
+        self.assertIs(app._explorer_tab_widgets.model, built)
+        self.assertEqual(app.progress_pct_var.get(), "100.00%")
+
+        # DownloadCancelledError is handled cleanly without messagebox.showerror.
+        with patch("src.gui.messagebox.showerror") as err_box:
+            captured["on_error"](DownloadCancelledError("cancelled by user"))
+        err_box.assert_not_called()
+        self.assertIn("cancelled", app.stage_var.get().casefold())
+
+        # Stale error after token advances is dropped silently.
+        app._explorer_load_token = 2
+        with patch("src.gui.messagebox.showerror") as err_box:
+            captured["on_error"](RuntimeError("stale failure"))
+        err_box.assert_not_called()
+
+    def test_busy_lock_prevents_checkbox_re_enabling_and_resyncs_on_unlock(self) -> None:
+        targets = [
+            cet.ExplorerTarget.create(
+                root_key="sound",
+                manifest_name="soundmanifest",
+                raw_path="v/vo_cmn_103601.acb",
+                size=1024,
+                pool_token="sv1",
+            )
+        ]
+        model = cet.CdnExplorerTree.from_targets(targets, truth_version=10071800)
+        busy_flag = {"value": False}
+        widgets = _make_headless_explorer_widgets(is_busy=lambda: busy_flag["value"])
+        widgets.set_tree(model)
+        self.assertEqual(widgets.btn_send_to_download.state, "disabled")
+
+        # Enter busy with 0 selected, toggle checkbox while busy -> buttons stay disabled.
+        busy_flag["value"] = True
+        widgets.set_busy(True)
+        widgets.handle_item_activate("grp:sound:voice")
+        self.assertEqual(widgets.btn_send_to_download.state, "disabled")
+        self.assertEqual(widgets.btn_clear_selection.state, "disabled")
+        self.assertEqual(widgets.btn_toggle_check.state, "disabled")
+        self.assertEqual(widgets.send_selection().action, "empty")
+
+        # Unlock -> live selection (1 file) re-enables buttons accurately.
+        busy_flag["value"] = False
+        widgets.set_busy(False)
+        self.assertEqual(widgets.btn_send_to_download.state, "normal")
+        self.assertEqual(widgets.btn_clear_selection.state, "normal")
+        self.assertEqual(widgets.btn_toggle_check.state, "normal")
+
+        # Reverse: enter busy with 1 selected, uncheck while busy, unlock -> stays disabled!
+        busy_flag["value"] = True
+        widgets.set_busy(True)
+        widgets.handle_item_activate("grp:sound:voice")
+        busy_flag["value"] = False
+        widgets.set_busy(False)
+        self.assertEqual(widgets.btn_send_to_download.state, "disabled")
+        self.assertEqual(widgets.btn_clear_selection.state, "disabled")
+
+    def test_tree_click_double_click_and_keyboard_gestures(self) -> None:
+        targets = [
+            cet.ExplorerTarget.create(
+                root_key="asset_bundles",
+                manifest_name="storydata_assetmanifest",
+                raw_path=f"a/storydata_{idx:05d}.unity3d",
+                size=100,
+                content_md5="a" * 32,
+                pool_token=f"tok_{idx}",
+            )
+            for idx in range(5)
+        ]
+        model = cet.CdnExplorerTree.from_targets(targets, truth_version=10071800)
+        widgets = _make_headless_explorer_widgets(page_size=2)
+        widgets.set_tree(model)
+
+        group_id = "grp:asset_bundles:storydata"
+        # Folder click in #0 or #2 navigates only, never bulk-selects.
+        self.assertIsNone(
+            widgets.handle_folder_click(region="tree", column="#0", iid=group_id, element="text")
+        )
+        self.assertEqual(widgets.current_folder_id, group_id)
+        self.assertEqual(model.get_selection_stats().selected_count, 0)
+
+        # Disclosure indicator click never toggles selection.
+        self.assertIsNone(
+            widgets.handle_folder_click(
+                region="tree", column="#0", iid=group_id, element="Treeitem.indicator"
+            )
+        )
+        self.assertEqual(model.get_selection_stats().selected_count, 0)
+
+        children = widgets.tree.get_children("")
+        self.assertEqual(len(children), 2)
+        file0 = children[0]
+
+        # File single-click in #0 checks once; double-click in #0 does NOT undo; triple-click breaks.
+        self.assertIsNone(widgets.handle_tree_click(region="tree", iid=file0, element="text"))
+        self.assertEqual(model.get_check_state(file0), "checked")
+        self.assertEqual(widgets.handle_tree_double_click(region="tree", iid=file0, element="text"), "break")
+        self.assertEqual(model.get_check_state(file0), "checked")
+        self.assertEqual(widgets.handle_tree_triple_click(iid=file0), "break")
+        self.assertEqual(model.get_check_state(file0), "checked")
+
+        # File single-click in cell does not toggle; double-click in cell toggles once.
+        self.assertIsNone(widgets.handle_tree_click(region="cell", iid=file0, element="text"))
+        self.assertEqual(model.get_check_state(file0), "checked")
+        self.assertEqual(widgets.handle_tree_double_click(region="cell", iid=file0, element="text"), "break")
+        self.assertEqual(model.get_check_state(file0), "unchecked")
+
+        # Next page via pager strip loads items 3-4 cleanly without toggling.
+        self.assertTrue(widgets.go_next_page())
+        page2_children = widgets.tree.get_children("")
+        self.assertEqual(len(page2_children), 2)
+        self.assertEqual(model.get_check_state(page2_children[0]), "unchecked")
+
+        # Clicking #1 (Sel) in folder_tree explicitly toggles all descendants without navigating.
+        self.assertEqual(
+            widgets.handle_folder_click(region="cell", column="#1", iid=group_id, element="text"),
+            "break",
+        )
+        self.assertEqual(model.get_selection_stats().selected_count, 5)
+
+        # Space on folder_tree toggles again -> 0 selected.
+        self.assertEqual(widgets.handle_folder_key("space", group_id), "break")
+        self.assertEqual(model.get_selection_stats().selected_count, 0)
+
+    def test_single_standard_unmocked_clears_delta_cdb_locks_and_cdb_fallback(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app._busy = False
+        app._active_capability_override = capability_profile_for_kind(PresetCapabilityKind.DELTA)
+        app._set_cdn_path_filter_value = Mock()
+        app.manifest_filter_var = _FakeVar("")
+        app.bundle_filter_var = _FakeVar("")
+        app.file_filter_var = _FakeVar("")
+        app.literal_search_var = _FakeVar(True)
+        app.preset_desc_var = _FakeVar("")
+        app.stage_var = _FakeVar("")
+        app._append_log = Mock()
+        app._show_download_targets_tab = Mock()
+        app._download_right_panel = object()
+        app._sync_download_capability_ui = Mock()
+        app._set_legacy_delta_scope_badge = Mock()
+        app.preset_tree = Mock()
+        app.preset_tree.selection.return_value = ("0",)
+        app.btn_delete_preset = _FakeWidget()
+        app._clear_preset_selection = lambda **kw: KyoukaAssetExplorerApp._clear_preset_selection(app, **kw)
+        app._apply_exact_download_target = (
+            lambda *a, **kw: KyoukaAssetExplorerApp._apply_exact_download_target(app, *a, **kw)
+        )
+
+        std1 = cet.ExplorerTarget.create(
+            root_key="asset_bundles",
+            manifest_name="unit_assetmanifest",
+            raw_path="a/unit_unit_103601.unity3d",
+            size=1024,
+            content_md5="1" * 32,
+            pool_token="p1",
+        )
+        ok = KyoukaAssetExplorerApp._handle_explorer_send_to_download(
+            app, cet.build_explorer_handoff_plan([std1])
+        )
+        self.assertTrue(ok)
+        self.assertIsNone(app._active_capability_override)
+        app._set_legacy_delta_scope_badge.assert_called_with("all")
+        app.preset_tree.selection_remove.assert_called_with("0")
+        app._sync_download_capability_ui.assert_called_once()
+        self.assertEqual(app.manifest_filter_var.get(), "^(?:unit_assetmanifest)$")
+        self.assertEqual(app.bundle_filter_var.get(), r"^(?:unit_unit_103601\.unity3d)$")
+
+        # _activate_cdb_panel_for_explorer falls back to CDB capability override on TclError.
+        app._preset_entries = [{"id": "masterdata_cdb", "preset_kind": "cdb", "target_family": "cdb"}]
+        app.preset_tree.selection_set.side_effect = tk.TclError("bad item")
+        app._sync_download_capability_ui.reset_mock()
+        KyoukaAssetExplorerApp._activate_cdb_panel_for_explorer(app)
+        self.assertIsNotNone(app._active_capability_override)
+        self.assertEqual(app._active_capability_override.kind, PresetCapabilityKind.CDB)
+        app._sync_download_capability_ui.assert_called_once()
+

@@ -1,0 +1,410 @@
+#!/usr/bin/env python3
+"""Read-only, bounded Coneshell V3 VFS reader.
+
+Supports Coneshell V3 containers with exact little-endian magic ``0x03007ADA``
+(bytes ``DA 7A 00 03``). This module is strictly read-only: it has no CDB
+writer, signer, repacker, SQLite-to-CDB rebuild, Apply/Replace, or ``0004.cdb``
+/ ``.sig`` parser, and does not depend on UnityPy.
+
+Intentional fail-closed hardening:
+- RSA publisher verification enforces an RSA-2048 SubjectPublicKeyInfo key
+  derived from the supplied 472-byte VFS certificate (or first 472 bytes of a
+  524-byte tally) and rejects any non-2048-bit or invalid key.
+- AES-GCM decryption and publisher RSA verification are evaluated as independent
+  stages; missing or invalid RSA fails closed by default unless the caller
+  explicitly sets ``skip_signature=True`` (which yields outcome ``partial``
+  and exit code ``2``).
+- Bounded raw-LZ4 block decompression verifies output size, expansion ratio,
+  workspace budget, and exact decoded byte length (``len(output) == expected_size``)
+  before every append.
+- ``cryptography`` is lazy-imported inside the crypto stage functions so missing
+  optional ``cryptography`` fails cleanly at its stage without breaking GUI or
+  Unity workflows.
+
+Algorithm reference: LukeFZ/LibConeshell, pinned commit
+d73320b1183b6e6b7c5535734f0498bbcc7dc0e1 (MIT).
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import stat
+import struct
+import sys
+import tempfile
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Mapping
+
+TC = 0x5851F42D4C957F2D
+MASK64 = (1 << 64) - 1
+MASK32 = (1 << 32) - 1
+V3_MAGIC = 0x03007ADA  # Little-endian wire bytes: DA 7A 00 03
+RAW_HEADER_SIZE = 316
+CERT_SIZE = 472
+TALLY_SIZE = 524
+SQLITE_MAGIC = b"SQLite format 3\x00"
+
+
+def _load_cryptography_crypto(stage: str) -> dict[str, Any]:
+    """Lazy-import cryptography primitives for RSA verification and AES-GCM."""
+    try:
+        from cryptography.exceptions import InvalidSignature, InvalidTag
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import padding, rsa, utils
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    except ImportError as exc:
+        raise CdbError(
+            stage,
+            "The 'cryptography' package (>=42.0.0) is required for Coneshell V3 "
+            "cryptographic verification and decryption.",
+        ) from exc
+    return {
+        "InvalidSignature": InvalidSignature,
+        "InvalidTag": InvalidTag,
+        "hashes": hashes,
+        "serialization": serialization,
+        "padding": padding,
+        "rsa": rsa,
+        "utils": utils,
+        "AESGCM": AESGCM,
+    }
+
+
+# Defaults intentionally exceed the reported Windows 0003 sample while bounding
+# malformed input, expansion, and schema metadata.
+@dataclass(frozen=True)
+class ReadLimits:
+    max_input_bytes: int = 128 * 1024 * 1024
+    max_output_bytes: int = 512 * 1024 * 1024
+    max_expansion_ratio: int = 64
+    max_workspace_bytes: int = 1536 * 1024 * 1024
+    max_schema_objects: int = 100_000
+    max_schema_sql_bytes: int = 64 * 1024 * 1024
+    max_schema_name_bytes: int = 8 * 1024 * 1024
+    max_sqlite_progress_ticks: int = 2_000_000
+
+    def __post_init__(self) -> None:
+        for name in (
+            "max_input_bytes",
+            "max_output_bytes",
+            "max_expansion_ratio",
+            "max_workspace_bytes",
+            "max_schema_objects",
+            "max_schema_sql_bytes",
+            "max_schema_name_bytes",
+            "max_sqlite_progress_ticks",
+        ):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+                raise ValueError(f"{name} must be a positive integer.")
+
+
+class CdbError(Exception):
+    def __init__(self, stage: str, message: str, *, code: str = "failed") -> None:
+        super().__init__(message)
+        self.stage = stage
+        self.code = code
+
+
+@dataclass(frozen=True)
+class V3Header:
+    magic: int
+    c1: int
+    c2: int
+    aad_word_1: int
+    c3: int
+    c4: int
+    aad_word_2: int
+    nonce: bytes
+    aad: bytes
+    tag: bytes
+    signature: bytes
+    ciphertext: bytes
+    ciphertext_length: int
+    rsa_prehash: bytes
+    aes_key: bytes = field(repr=False)
+
+
+def _rotr32(value: int, count: int) -> int:
+    value &= MASK32
+    count &= 31
+    if count == 0:
+        return value
+    return ((value >> count) | (value << (32 - count))) & MASK32
+
+
+def _pcg_loop(value: int, loop_input: int) -> tuple[int, int]:
+    base = 0
+    add = 1
+    loop_base = value & MASK64
+    loop_add = TC
+    condition = loop_input & MASK32
+    while condition:
+        if condition & 1:
+            add = (add * loop_add) & MASK64
+            base = (loop_base + loop_add * base) & MASK64
+        loop_base = (loop_base * (loop_add + 1)) & MASK64
+        loop_add = (loop_add * loop_add) & MASK64
+        condition >>= 1
+    return base, add
+
+
+def derive_v3_aes_key(raw_header: bytes) -> bytes:
+    """Reproduce the source-defined V3 16-byte AES key transform."""
+    if len(raw_header) < RAW_HEADER_SIZE:
+        raise CdbError("v3_preprocessing", "V3 header is truncated.")
+    c1 = struct.unpack_from(">Q", raw_header, 4)[0]
+    c2 = struct.unpack_from(">Q", raw_header, 12)[0]
+    c3 = struct.unpack_from(">Q", raw_header, 24)[0]
+    c4 = struct.unpack_from(">Q", raw_header, 32)[0]
+
+    m1 = ((2 * c4) | 1) & MASK64
+    m2 = (m1 + TC * (m1 + c3)) & MASK64
+    m3 = ((2 * c2) | 1) & MASK64
+    m4 = (m3 + TC * (m3 + c1)) & MASK64
+
+    key = bytearray(16)
+    for index in range(16):
+        combined_1 = (m1 + TC * m2) & MASK64
+        rot_1 = _rotr32((m2 ^ (m2 >> 18)) >> 27, m2 >> 59)
+        rot_2 = _rotr32((m4 ^ (m4 >> 18)) >> 27, m4 >> 59)
+        key[index] = (rot_1 ^ rot_2) & 0xFF
+        if rot_2:
+            base, add = _pcg_loop(m1, rot_2)
+            m2 = (base + add * combined_1) & MASK64
+        else:
+            m2 = combined_1
+
+        combined_2 = (m3 + TC * m4) & MASK64
+        if rot_1:
+            base, add = _pcg_loop(m3, rot_1)
+            m4 = (base + add * combined_2) & MASK64
+        else:
+            m4 = combined_2
+    return bytes(key)
+
+
+def parse_v3_header(raw: bytes) -> V3Header:
+    """Parse and validate a Coneshell V3 header (LE magic 0x03007ADA / DA 7A 00 03)."""
+    if len(raw) < 4:
+        raise CdbError("cdb_header_dispatch", "Input is shorter than the magic field.")
+    magic = struct.unpack_from("<I", raw, 0)[0]
+    if magic != V3_MAGIC:
+        raise CdbError(
+            "cdb_header_dispatch",
+            f"Unsupported CDB magic 0x{magic:08x}; this reader supports V3 (0x{V3_MAGIC:08x} / DA 7A 00 03) only.",
+            code="unsupported",
+        )
+    if len(raw) < RAW_HEADER_SIZE:
+        raise CdbError("cdb_header_dispatch", f"V3 input is shorter than {RAW_HEADER_SIZE} bytes.")
+    ciphertext = raw[RAW_HEADER_SIZE:]
+    if len(ciphertext) < 4:
+        raise CdbError("cdb_header_dispatch", "V3 ciphertext is shorter than the four-byte payload prefix.")
+
+    c1 = struct.unpack_from(">Q", raw, 4)[0]
+    c2 = struct.unpack_from(">Q", raw, 12)[0]
+    aad_word_1 = struct.unpack_from("<I", raw, 20)[0]
+    c3 = struct.unpack_from(">Q", raw, 24)[0]
+    c4 = struct.unpack_from(">Q", raw, 32)[0]
+    aad_word_2 = struct.unpack_from("<I", raw, 40)[0]
+    nonce = raw[24:40]
+    aad = struct.pack("<II", aad_word_1, aad_word_2)
+    tag = raw[44:60]
+    signature = raw[60:316]
+    aes_key = derive_v3_aes_key(raw[:RAW_HEADER_SIZE])
+    rsa_prehash = tag + struct.pack("<I", len(ciphertext) - 4)
+    if len(rsa_prehash) != 20:
+        raise CdbError("v3_preprocessing", "Internal RSA prehash length is not 20 bytes.")
+
+    return V3Header(
+        magic=magic,
+        c1=c1,
+        c2=c2,
+        aad_word_1=aad_word_1,
+        c3=c3,
+        c4=c4,
+        aad_word_2=aad_word_2,
+        nonce=nonce,
+        aad=aad,
+        tag=tag,
+        signature=signature,
+        ciphertext=ciphertext,
+        ciphertext_length=len(ciphertext),
+        rsa_prehash=rsa_prehash,
+        aes_key=aes_key,
+    )
+
+
+def _read_certificate_material(*, cert_bytes: bytes | None, tally_bytes: bytes | None) -> bytes:
+    if (cert_bytes is None) == (tally_bytes is None):
+        raise CdbError("certificate_key_derivation", "Supply exactly one VFS certificate or tally.")
+    if cert_bytes is not None:
+        if len(cert_bytes) != CERT_SIZE:
+            raise CdbError(
+                "certificate_key_derivation",
+                f"VFS certificate must be exactly {CERT_SIZE} bytes; received {len(cert_bytes)}.",
+            )
+        return cert_bytes
+    assert tally_bytes is not None
+    if len(tally_bytes) != TALLY_SIZE:
+        raise CdbError(
+            "certificate_key_derivation",
+            f"Tally must be exactly {TALLY_SIZE} bytes; received {len(tally_bytes)}.",
+        )
+    return tally_bytes[:CERT_SIZE]
+
+
+def derive_v3_public_key_pem(certificate: bytes) -> bytes:
+    """Reproduce the pinned source's 472-byte certificate transform.
+
+    The source writes 452 bytes and returns result[..^1], i.e. exactly 451 bytes.
+    """
+    if len(certificate) != CERT_SIZE:
+        raise CdbError("certificate_key_derivation", f"Certificate must be {CERT_SIZE} bytes.")
+    c1 = struct.unpack_from(">Q", certificate, 4)[0]
+    c2 = struct.unpack_from(">Q", certificate, 12)[0]
+    add = ((2 * c2) | 1) & MASK64
+    round_value = (add + TC * (add + c1)) & MASK64
+    output = bytearray(0x1C4)
+    for index in range(0x1C4 // 4):
+        encrypted_word = struct.unpack_from("<I", certificate, 20 + 4 * index)[0]
+        rg = (round_value ^ (round_value >> 18)) >> 27
+        value = _rotr32(rg, round_value >> 59) ^ encrypted_word
+        struct.pack_into("<I", output, 4 * index, value & MASK32)
+        round_value = (TC * round_value + add) & MASK64
+    try:
+        pem = bytes(output[:-1])  # exact C# result[..^1] terminator handling
+        pem.decode("utf-8", errors="strict")
+    except UnicodeDecodeError as exc:
+        raise CdbError("certificate_key_derivation", "Certificate transform did not produce UTF-8 PEM bytes.") from exc
+    return pem
+
+
+def verify_v3_rsa_signature(public_key_pem: bytes, signature: bytes, prehash_20: bytes) -> dict[str, Any]:
+    """Verify the embedded 256-byte RSA-2048 signature (fail-closed key-size check)."""
+    if len(signature) != 256:
+        raise CdbError("rsa_signature_verify", "Embedded publisher signature must be exactly 256 bytes.")
+    if len(prehash_20) != 20:
+        raise CdbError("rsa_signature_verify", "RSA prehashed input must be exactly 20 bytes.")
+    crypto = _load_cryptography_crypto("rsa_signature_verify")
+    serialization = crypto["serialization"]
+    rsa = crypto["rsa"]
+    padding = crypto["padding"]
+    utils = crypto["utils"]
+    hashes = crypto["hashes"]
+    invalid_signature_exc = crypto["InvalidSignature"]
+    try:
+        public_key = serialization.load_pem_public_key(public_key_pem)
+    except (TypeError, ValueError) as exc:
+        raise CdbError("certificate_key_derivation", "Derived PEM public key is invalid.") from exc
+    if not isinstance(public_key, rsa.RSAPublicKey) or public_key.key_size != 2048:
+        raise CdbError("certificate_key_derivation", "Derived publisher key is not RSA-2048.")
+    fingerprint = hashlib.sha256(
+        public_key.public_bytes(
+            serialization.Encoding.DER,
+            serialization.PublicFormat.SubjectPublicKeyInfo,
+        )
+    ).hexdigest()
+    try:
+        # This is the source-defined 20-byte value in the Prehashed SHA-1 slot.
+        # Do not call SHA1(prehash_20) here.
+        public_key.verify(
+            signature,
+            prehash_20,
+            padding.PKCS1v15(),
+            utils.Prehashed(hashes.SHA1()),
+        )
+    except invalid_signature_exc:
+        return {"status": "invalid", "key_size": 2048, "public_key_der_sha256": fingerprint}
+    return {"status": "verified", "key_size": 2048, "public_key_der_sha256": fingerprint}
+
+
+def decrypt_v3_aes_gcm(header: V3Header) -> bytes:
+    """Authenticate and decrypt the V3 payload using AES-128-GCM."""
+    crypto = _load_cryptography_crypto("aes_gcm_decrypt")
+    aesgcm_cls = crypto["AESGCM"]
+    invalid_tag_exc = crypto["InvalidTag"]
+    try:
+        return aesgcm_cls(header.aes_key).decrypt(
+            header.nonce,
+            header.ciphertext + header.tag,
+            header.aad,
+        )
+    except invalid_tag_exc as exc:
+        raise CdbError("aes_gcm_decrypt", "AES-GCM authentication failed; plaintext was discarded.") from exc
+    except Exception as exc:
+        raise CdbError("aes_gcm_decrypt", f"AES-GCM decryption failed: {type(exc).__name__}.") from exc
+
+
+def lz4_block_decode_bounded(source: bytes | memoryview, expected_size: int, *, max_output_bytes: int) -> bytes:
+    """Decode a raw LZ4 block, enforcing output bounds and exact output length."""
+    if expected_size < 0:
+        raise CdbError("lz4_decompress", "LZ4 output size cannot be negative.")
+    if expected_size > max_output_bytes:
+        raise CdbError("lz4_decompress", f"Declared LZ4 output exceeds {max_output_bytes} bytes.")
+    output = bytearray()
+    input_pos = 0
+    input_len = len(source)
+
+    def read_extended_length(initial: int, kind: str) -> int:
+        nonlocal input_pos
+        length = initial
+        if initial == 15:
+            while True:
+                if input_pos >= input_len:
+                    raise CdbError("lz4_decompress", f"Truncated LZ4 {kind} length extension.")
+                value = source[input_pos]
+                input_pos += 1
+                if length > expected_size - value:
+                    raise CdbError("lz4_decompress", f"LZ4 {kind} length exceeds declared output.")
+                length += value
+                if value != 255:
+                    break
+        return length
+
+    while input_pos < input_len:
+        token = source[input_pos]
+        input_pos += 1
+        literal_length = read_extended_length(token >> 4, "literal")
+        if literal_length > input_len - input_pos:
+            raise CdbError("lz4_decompress", "LZ4 literal overruns compressed input.")
+        if literal_length > expected_size - len(output):
+            raise CdbError("lz4_decompress", "LZ4 literal would exceed declared output size.")
+        output.extend(source[input_pos:input_pos + literal_length])
+        input_pos += literal_length
+
+        if input_pos == input_len:
+            break
+        if input_len - input_pos < 2:
+            raise CdbError("lz4_decompress", "Truncated LZ4 match offset.")
+        offset = source[input_pos] | (source[input_pos + 1] << 8)
+        input_pos += 2
+        if offset == 0 or offset > len(output):
+            raise CdbError("lz4_decompress", "Invalid LZ4 match offset.")
+
+        match_length = read_extended_length(token & 0x0F, "match")
+        if match_length > expected_size - 4 - len(output):
+            raise CdbError("lz4_decompress", "LZ4 match would exceed declared output size.")
+        match_length += 4
+        source_index = len(output) - offset
+        for _ in range(match_length):
+            # The source index advances into bytes appended by earlier iterations
+            # for overlapping LZ4 matches, as required by the raw-block format.
+            if len(output) >= expected_size or len(output) >= max_output_bytes:
+                raise CdbError("lz4_decompress", "LZ4 output limit reached during match expansion.")
+            output.append(output[source_index])
+            source_index += 1
+
+    if len(output) != expected_size:
+        raise CdbError(
+            "lz4_decompress",
+            f"LZ4 output length mismatch: expected {expected_size}, got {len(output)}.",
+        )
+    return bytes(output)
+
+

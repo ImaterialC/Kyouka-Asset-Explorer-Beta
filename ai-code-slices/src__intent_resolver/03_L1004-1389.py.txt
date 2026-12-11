@@ -1,0 +1,386 @@
+class IntentResolver:
+    """Headless Who x What intent resolver wrapping ``AliasCatalog`` and read-only Master DB."""
+
+    def __init__(
+        self,
+        *,
+        alias_catalog: AliasCatalog | None = None,
+        sqlite_path: Path | str | None = None,
+        mdb: MDB | None = None,
+        event_aliases_path: Path | str | None = DEFAULT_EVENT_ALIASES_PATH,
+    ) -> None:
+        self._catalog = alias_catalog if alias_catalog is not None else AliasCatalog()
+        self._sqlite_path = Path(sqlite_path) if sqlite_path is not None else None
+        self._mdb = mdb
+        self._event_aliases_path = (
+            Path(event_aliases_path) if event_aliases_path is not None else None
+        )
+        self._db_cache = _LazyMasterDbCache(sqlite_path=self._sqlite_path, mdb=self._mdb)
+        self._warnings: list[str] = list(getattr(self._catalog, "warnings", ()))
+        self._variant_en_map = _build_variant_reverse_map(self._catalog)
+
+        # Packaged + user event aliases (user entries take precedence and force Candidate provenance).
+        self._curated_events: list[EventRegistryEntry] = []
+        self._curated_event_alias_map: dict[str, list[EventRegistryEntry]] = {}
+        self._curated_event_id_map: dict[int, list[EventRegistryEntry]] = {}
+        self._curated_event_group_map: dict[int, list[EventRegistryEntry]] = {}
+        self._load_curated_events()
+
+        # Lazy DB event index (built once when DB cache loads)
+        self._db_events_indexed = False
+        self._db_event_id_map: dict[int, list[EventRegistryEntry]] = {}
+        self._db_event_group_map: dict[int, list[EventRegistryEntry]] = {}
+        self._db_event_romaji_map: dict[str, list[EventRegistryEntry]] = {}
+
+    @property
+    def alias_catalog(self) -> AliasCatalog:
+        return self._catalog
+
+    @property
+    def warnings(self) -> tuple[str, ...]:
+        self._ensure_db_ready()
+        return tuple(dict.fromkeys((*self._warnings, *self._db_cache.table_notices)))
+
+    @property
+    def db_available(self) -> bool:
+        self._ensure_db_ready()
+        return self._db_cache.db_available
+
+    @property
+    def db_source_label(self) -> str:
+        self._ensure_db_ready()
+        return self._db_cache.source_label if self._db_cache.db_available else ""
+
+    @property
+    def db_table_notices(self) -> tuple[str, ...]:
+        self._ensure_db_ready()
+        return tuple(self._db_cache.table_notices)
+
+    def _load_curated_events(self) -> None:
+        packaged_events, pkg_warn = _load_packaged_event_aliases(self._event_aliases_path)
+        if pkg_warn:
+            self._warnings.append(pkg_warn)
+
+        user_payload = getattr(self._catalog, "user_payload", {})
+        raw_user_events = user_payload.get("events", {}) if isinstance(user_payload, Mapping) else {}
+        user_events: dict[str, dict[str, Any]] = {}
+        if isinstance(raw_user_events, Mapping) and raw_user_events:
+            try:
+                user_events = _validate_events_mapping(raw_user_events)
+            except AliasStoreError as exc:
+                self._warnings.append(f"Ignoring invalid user events aliases: {exc}")
+
+        # User entries override packaged entries on key or alias conflict.
+        user_claimed_aliases: set[str] = set()
+        entries: list[EventRegistryEntry] = []
+
+        for key, spec in user_events.items():
+            aliases = tuple(spec.get("aliases", ()))
+            for a in aliases:
+                norm_a = _normalize_ascii_phrase(a)
+                if norm_a:
+                    user_claimed_aliases.add(norm_a)
+            entries.append(
+                EventRegistryEntry(
+                    key=key,
+                    title=key,
+                    aliases=aliases,
+                    event_ids=tuple(spec.get("event_ids", ())),
+                    story_group_ids=tuple(spec.get("story_group_ids", ())),
+                    cdn_slugs=tuple(spec.get("cdn_slugs", ())),
+                    source="user_aliases",
+                    evidence="Candidate",
+                    notes=str(spec.get("notes", "") or ""),
+                )
+            )
+
+        for key, spec in packaged_events.items():
+            if key in user_events:
+                continue
+            aliases = tuple(
+                a for a in spec.get("aliases", ()) if _normalize_ascii_phrase(a) not in user_claimed_aliases
+            )
+            entries.append(
+                EventRegistryEntry(
+                    key=key,
+                    title=key,
+                    aliases=aliases,
+                    event_ids=tuple(spec.get("event_ids", ())),
+                    story_group_ids=tuple(spec.get("story_group_ids", ())),
+                    cdn_slugs=tuple(spec.get("cdn_slugs", ())),
+                    source="packaged_event_aliases",
+                    evidence="Candidate",
+                    notes=str(spec.get("notes", "") or ""),
+                )
+            )
+
+        self._curated_events = entries
+        for entry in entries:
+            for alias in (entry.key, *entry.aliases):
+                norm = _normalize_ascii_phrase(alias)
+                if norm:
+                    self._curated_event_alias_map.setdefault(norm, []).append(entry)
+                if alias.isascii() or _is_pure_kana(alias):
+                    rom = normalize_romaji(alias)
+                    if len(rom) >= 3:
+                        self._curated_event_alias_map.setdefault(rom, []).append(entry)
+            for eid in entry.event_ids:
+                self._curated_event_id_map.setdefault(eid, []).append(entry)
+            for gid in entry.story_group_ids:
+                self._curated_event_group_map.setdefault(gid, []).append(entry)
+
+    def _ensure_db_ready(self) -> None:
+        self._db_cache.ensure_loaded()
+        if self._db_events_indexed:
+            return
+        self._db_events_indexed = True
+        for entry in self._db_cache.db_events:
+            for eid in entry.event_ids:
+                self._db_event_id_map.setdefault(eid, []).append(entry)
+            for sh_id in entry.shiori_event_ids:
+                self._db_event_id_map.setdefault(sh_id, []).append(entry)
+            for gid in entry.story_group_ids:
+                self._db_event_group_map.setdefault(gid, []).append(entry)
+            # Tempering Lock 5: never run normalize_romaji on Kanji strings.
+            for raw_text in (entry.title, *entry.aliases):
+                cleaned = unicodedata.normalize("NFKC", str(raw_text or "")).strip()
+                if not cleaned:
+                    continue
+                if cleaned.isascii() or _is_pure_kana(cleaned):
+                    rom = normalize_romaji(cleaned)
+                    if len(rom) >= 3:
+                        self._db_event_romaji_map.setdefault(rom, []).append(entry)
+
+    def get_all_event_entries(self) -> tuple[EventRegistryEntry, ...]:
+        """Return curated + DB-derived Event Registry entries for Glossary inspection."""
+        self._ensure_db_ready()
+        return tuple((*self._curated_events, *self._db_cache.db_events))
+
+    def _lookup_events(self, query: str) -> tuple[EventRegistryEntry, ...]:
+        self._ensure_db_ready()
+        cleaned = unicodedata.normalize("NFKC", str(query or "")).strip()
+        if not cleaned:
+            return ()
+        hits: list[EventRegistryEntry] = []
+        seen_keys: set[str] = set()
+
+        def _add(entries: Sequence[EventRegistryEntry]) -> None:
+            for ent in entries:
+                if ent.key not in seen_keys:
+                    seen_keys.add(ent.key)
+                    hits.append(ent)
+
+        if _EVENT_NUMERIC_ID_RE.fullmatch(cleaned):
+            num = int(cleaned)
+            _add(self._curated_event_id_map.get(num, ()))
+            _add(self._curated_event_group_map.get(num, ()))
+            _add(self._db_event_id_map.get(num, ()))
+            _add(self._db_event_group_map.get(num, ()))
+            return tuple(hits[:12])
+
+        norm = _normalize_ascii_phrase(cleaned)
+        _add(self._curated_event_alias_map.get(norm, ()))
+        if cleaned.isascii() or _is_pure_kana(cleaned):
+            rom = normalize_romaji(cleaned)
+            if len(rom) >= 3:
+                _add(self._curated_event_alias_map.get(rom, ()))
+                _add(self._db_event_romaji_map.get(rom, ()))
+
+        # Literal NFKC casefolded substring fallback across curated & DB titles (Kanji-safe).
+        # Require len >= 3 for ASCII (and whole-word boundary at len == 3) so short character
+        # aliases like "an" or "rin" do not false-match English event titles.
+        if not hits:
+            if cleaned.isascii():
+                if len(cleaned) >= 3:
+                    needle = cleaned.casefold()
+                    word_re = (
+                        re.compile(rf"(?<![a-z0-9]){re.escape(needle)}(?![a-z0-9])")
+                        if len(cleaned) == 3
+                        else None
+                    )
+                    for ent in (*self._curated_events, *self._db_cache.db_events):
+                        haystacks = (ent.title, *ent.aliases)
+                        if word_re is not None:
+                            matched = any(word_re.search(h.casefold()) for h in haystacks if h)
+                        else:
+                            matched = any(needle in h.casefold() for h in haystacks if h)
+                        if matched:
+                            _add((ent,))
+                            if len(hits) >= 12:
+                                break
+            elif len(cleaned) >= 2:
+                needle = cleaned.casefold()
+                for ent in (*self._curated_events, *self._db_cache.db_events):
+                    haystacks = (ent.title, *ent.aliases)
+                    if any(needle in h.casefold() for h in haystacks if h):
+                        _add((ent,))
+                        if len(hits) >= 12:
+                            break
+        return tuple(hits[:12])
+
+    def _extract_facet_and_rarity(
+        self, trimmed: str
+    ) -> tuple[str, FacetKey, bool, int | None, str]:
+        """Whitespace-only order-insensitive extraction of What facet and 6* rarity.
+
+        Returns ``(remaining_who_query, detected_facet, ub_strict_movie, rarity_hint, matched_trigger)``.
+        """
+        return _extract_facet_and_rarity_tokens(trimmed)
+
+    def _is_char_vs_event_collision(self, who_query: str) -> bool:
+        norm = _normalize_ascii_phrase(who_query)
+        if not norm or " " in norm:
+            return False
+        if not self._catalog.is_feature_phrase(norm):
+            return False
+        feat_res = self._catalog.resolve(norm, prefer_character=False)
+        is_event_feature = any(
+            t in ("event_story_detail", "seven_story_data") for t in feat_res.suggested_tables
+        )
+        return is_event_feature and self._catalog.has_character_mapping(norm)
+
+    def _build_character_patterns(
+        self,
+        *,
+        active_unit_ids: Sequence[int],
+        rarity_hint: int | None,
+        collision_codename_prefixes: tuple[str, ...] = (),
+    ) -> tuple[DerivedCdnPatterns, bool, bool]:
+        self._ensure_db_ready()
+        playable_ids = tuple(uid for uid in active_unit_ids if _is_playable_unit_id(uid))
+        active_id_set = frozenset(playable_ids)
+        active_id_strs = frozenset(str(uid) for uid in playable_ids)
+        base4s = frozenset(str(uid)[:4] for uid in playable_ids)
+
+        if rarity_hint == 6:
+            art_suffixes = ("61",)
+            include_base4_vo_cmn = False
+            include_vo_adv_for_voice = False
+        else:
+            art_suffixes = ("01", "11", "12", "31", "61")
+            include_base4_vo_cmn = bool(base4s)
+            include_vo_adv_for_voice = True
+
+        art_variant_ids = frozenset(
+            f"{b4}{sfx}" for b4 in base4s for sfx in art_suffixes
+        )
+        # Tempering Lock 4: on rarity_hint == 6, keep m/cutin_<base4>01 included!
+        cutin_ids = frozenset(f"{b4}01" for b4 in base4s)
+
+        # DB-backed 7-digit Bond Stories (1xxxxxx family, Candidate)
+        bond_stories_list: list[int] = []
+        bond_stories_seen: set[int] = set()
+        if self._db_cache.db_available and playable_ids:
+            for uid in playable_ids:
+                for sid in self._db_cache.bond_stories_by_req_id.get(uid, ()):
+                    if sid not in bond_stories_seen:
+                        bond_stories_seen.add(sid)
+                        bond_stories_list.append(sid)
+            # Fallback to story_group_id ONLY for rows where requirement_id == 0.
+            for b4 in sorted(base4s):
+                grp_key = int(b4)
+                for sid in self._db_cache.bond_stories_by_group_id.get(grp_key, ()):
+                    if sid not in bond_stories_seen:
+                        bond_stories_seen.add(sid)
+                        bond_stories_list.append(sid)
+
+        bond_stories_list.sort()
+        stories_truncated = len(bond_stories_list) > MAX_DB_STORY_IDS
+        if stories_truncated:
+            bond_stories_list = bond_stories_list[:MAX_DB_STORY_IDS]
+        bond_story_id_strs = frozenset(str(sid) for sid in bond_stories_list)
+
+        # DB-backed 9-digit Bond CGs (still.story_id IN bond_story_ids or 1xxxxxxxx unit_id_*, Candidate)
+        bond_cgs_list: list[int] = []
+        bond_cgs_seen: set[int] = set()
+        if self._db_cache.db_available and (bond_stories_list or playable_ids):
+            for sid in bond_stories_list:
+                for still_id in self._db_cache.stills_by_story_id.get(sid, ()):
+                    if still_id not in bond_cgs_seen:
+                        bond_cgs_seen.add(still_id)
+                        bond_cgs_list.append(still_id)
+            for uid in playable_ids:
+                for still_id in self._db_cache.bond_stills_by_unit_id.get(uid, ()):
+                    if still_id not in bond_cgs_seen:
+                        bond_cgs_seen.add(still_id)
+                        bond_cgs_list.append(still_id)
+
+        bond_cgs_list.sort()
+        cgs_truncated = len(bond_cgs_list) > MAX_DB_STILL_IDS
+        if cgs_truncated:
+            bond_cgs_list = bond_cgs_list[:MAX_DB_STILL_IDS]
+        bond_cg_id_strs = frozenset(str(st_id) for st_id in bond_cgs_list)
+
+        evidence_notes: list[str] = []
+        if rarity_hint != 6:
+            if bond_story_id_strs:
+                evidence_notes.append(f"story_detail ({len(bond_story_id_strs)} Candidate)")
+            if bond_cg_id_strs:
+                evidence_notes.append(f"still ({len(bond_cg_id_strs)} Candidate)")
+
+        return (
+            DerivedCdnPatterns(
+                active_unit_ids=active_id_set,
+                active_unit_id_strs=active_id_strs,
+                active_base4s=base4s,
+                art_variant_ids=art_variant_ids,
+                cutin_ids=cutin_ids,
+                rarity_hint=rarity_hint,
+                include_base4_vo_cmn=include_base4_vo_cmn,
+                include_vo_adv_for_voice=include_vo_adv_for_voice,
+                bond_story_ids=bond_story_id_strs,
+                bond_cg_still_ids=bond_cg_id_strs,
+                collision_codename_prefixes=collision_codename_prefixes,
+                evidence_notes=tuple(evidence_notes),
+            ),
+            stories_truncated,
+            cgs_truncated,
+        )
+
+    def _build_event_patterns(
+        self,
+        events: Sequence[EventRegistryEntry],
+        *,
+        collision_codename_prefixes: tuple[str, ...] = (),
+    ) -> DerivedCdnPatterns:
+        story_groups: set[str] = set()
+        story_ids: set[str] = set()
+        still_ids: set[str] = set()
+        shiori_ids: set[str] = set()
+        movie_ids: set[str] = set()
+        slugs: set[str] = set()
+        sources: list[str] = []
+
+        for ent in events:
+            if ent.source and ent.source not in sources:
+                sources.append(ent.source)
+            for gid in ent.story_group_ids:
+                story_groups.add(str(gid))
+            for sid in ent.story_ids:
+                story_ids.add(str(sid))
+            for st_id in ent.still_ids:
+                still_ids.add(str(st_id))
+            for sh_id in ent.shiori_event_ids:
+                shiori_ids.add(str(sh_id))
+            for eid in ent.event_ids:
+                if int(eid) > 0:
+                    movie_ids.add(str(eid))
+            for slug in ent.cdn_slugs:
+                slugs.add(slug.casefold())
+
+        ev_notes = (
+            (f"Event Registry ({', '.join(sources)}; Candidate)",)
+            if sources
+            else ()
+        )
+        return DerivedCdnPatterns(
+            event_story_group_ids=frozenset(story_groups),
+            event_story_ids=frozenset(story_ids),
+            event_still_ids=frozenset(still_ids),
+            event_shiori_ids=frozenset(shiori_ids),
+            event_movie_ids=frozenset(movie_ids),
+            event_cdn_slugs=frozenset(slugs),
+            collision_codename_prefixes=collision_codename_prefixes,
+            evidence_notes=ev_notes,
+        )
+

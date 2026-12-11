@@ -1,0 +1,494 @@
+    @staticmethod
+    def _build_synthetic_all_10_categories_db(
+        db_path: Path,
+        *,
+        include_optional_tables: bool = True,
+        empty_optional_tables: bool = False,
+        ambiguous_optional_caravan: bool = False,
+        stale_optional_caravan_secondary: bool = False,
+        omit_ex_equipment_category: bool = False,
+        omit_unrelated_tips: bool = False,
+    ) -> tuple[Path, tuple[cam.TableAnchorSpec, ...]]:
+        """Build a synthetic obfuscated v1_<hash> SQLite covering all 10 categories (20 text + unit_data)."""
+        base_db, base_specs, _ = _build_synthetic_obfuscated_sqlite(db_path)
+
+        # Synthetic Phase C3 table fixtures (pure English/ASCII)
+        item_rows = [
+            (20000, "Item Name A", "Item Desc A", "2020/01/01", "2099/01/01"),
+            (20001, "Item Name B", "Item Desc B", "2020/01/01", "2099/01/01"),
+            (20002, "Item Name C", "Item Desc C", "2020/01/01", "2099/01/01"),
+        ]
+        equip_rows = [
+            (101011, "Equip Name A", "Equip Desc A"),
+            (101071, "Equip Name B", "Equip Desc B"),
+            (101101, "Equip Name C", "Equip Desc C"),
+        ]
+        uequip_rows = [
+            (130011, "UEquip Name A", "UEquip Desc A", "2020/01/01"),
+            (130021, "UEquip Name B", "UEquip Desc B", "2020/01/01"),
+            (130031, "UEquip Name C", "UEquip Desc C", "2020/01/01"),
+        ]
+        ex_equip_rows = [
+            (4101101, "EX Name A", "EX Desc A"),
+            (4101201, "EX Name B", "EX Desc B"),
+            (4101202, "EX Name C", "EX Desc C"),
+        ]
+        ex_cat_rows = [
+            (101, "EX Cat A", "EX Base A", "EX Outline A"),
+            (102, "EX Cat B", "EX Base B", "EX Outline B"),
+            (103, "EX Cat C", "EX Base C", "EX Outline C"),
+        ]
+        room_item_rows = [
+            (1, "Furniture A", "2020/01/01", "2099/01/01", ""),
+            (3, "Furniture B", "2020/01/01", "2099/01/01", ""),
+            (4, "Furniture C", "2020/01/01", "2099/01/01", ""),
+        ]
+        # Note duplicate room_item_id=1 across levels 1 and 2 + swapped PK order (room_item_id, level)
+        room_item_detail_rows = [
+            (1, 1, "Room Detail 1-L1"),
+            (1, 2, "Room Detail 1-L2"),
+            (3, 1, "Room Detail 3-L1"),
+            (101, 1, "Room Detail 101-L1"),
+        ]
+        if ambiguous_optional_caravan:
+            caravan_rows = [
+                (52001, "Dup", "Dup", "Desc1", "Eff1", "Sub1"),
+                (52002, "Dup2", "Dup2", "Desc2", "Eff2", "Sub2"),
+                (52003, "Dup3", "Dup3", "Desc3", "Eff3", "Sub3"),
+            ]
+        else:
+            caravan_rows = [
+                (52001, "Dish A", "Line A", "Dish Desc A", "Effect A", "Sub Effect A"),
+                (52002, "Dish B", "Line B", "Dish Desc B", "Effect B", "Sub Effect B"),
+                (52003, "Dish C", "Line C", "Dish Desc C", "Effect C", "Sub Effect C"),
+            ]
+        unit_profile_rows = [
+            (100101, "Unit Alpha", "Catch A", "Self A", "Guild A", "Fav A", "Voice A", "Race A", "14", "150", "40", "A", "M1", "D11", "G01"),
+            (100201, "Unit Beta", "Catch B", "Self B", "Guild B", "Fav B", "Voice B", "Race B", "15", "155", "42", "B", "M2", "D22", "G02"),
+            (100301, "Unit Gamma", "Catch C", "Self C", "Guild C", "Fav C", "Voice C", "Race C", "16", "160", "44", "O", "M3", "D30", "G03"),
+        ]
+        emblem_rows = [
+            (10000001, "Emblem A", "2020/01/01", "2099/01/01"),
+            (10101001, "Emblem B", "2020/01/01", "2099/01/01"),
+            (10101002, "Emblem C", "2020/01/01", "2099/01/01"),
+        ]
+        tips_rows = [
+            (4100101, "Tip A"),
+            (4100201, "Tip B"),
+            (4100301, "Tip C"),
+        ]
+        quest_rows = [
+            (11001001, "Quest A"),
+            (11001002, "Quest B"),
+            (11001003, "Quest C"),
+        ]
+        quest_area_rows = [
+            (11018, "Area A", "Display Area A", "que_1", "sheet_1", "2020/01/01", "2099/01/01"),
+            (11019, "Area B", "Display Area B", "que_2", "sheet_2", "2020/01/01", "2099/01/01"),
+            (11020, "Area C", "Display Area C", "que_3", "sheet_3", "2020/01/01", "2099/01/01"),
+        ]
+        daily_rows = [
+            (11001001, "Daily A", "2020/01/01", "2099/01/01"),
+            (11001002, "Daily B", "2020/01/01", "2099/01/01"),
+            (11001003, "Daily C", "2020/01/01", "2099/01/01"),
+        ]
+
+        c3_specs = (
+            cam.TableAnchorSpec(
+                logical_name="item_data",
+                category="item",
+                min_cols=12,
+                min_int_cols=8,
+                min_text_cols=4,
+                pk_arity=1,
+                key_column="item_id",
+                primary_anchor_key="item_id",
+                primary_anchor_text="item_name",
+                export_fields=("item_name", "description"),
+                column_anchors={
+                    ("item_id", "item_name"): tuple(cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[1])) for r in item_rows),
+                    ("item_id", "description"): tuple(cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[2])) for r in item_rows),
+                },
+            ),
+            cam.TableAnchorSpec(
+                logical_name="equipment_data",
+                category="equipment",
+                min_cols=31,
+                min_int_cols=12,
+                min_text_cols=2,
+                pk_arity=1,
+                key_column="equipment_id",
+                primary_anchor_key="equipment_id",
+                primary_anchor_text="equipment_name",
+                export_fields=("equipment_name", "description"),
+                column_anchors={
+                    ("equipment_id", "equipment_name"): tuple(cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[1])) for r in equip_rows),
+                    ("equipment_id", "description"): tuple(cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[2])) for r in equip_rows),
+                },
+            ),
+            cam.TableAnchorSpec(
+                logical_name="unique_equipment_data",
+                category="equipment",
+                min_cols=27,
+                min_int_cols=7,
+                min_text_cols=3,
+                pk_arity=1,
+                key_column="equipment_id",
+                primary_anchor_key="equipment_id",
+                primary_anchor_text="equipment_name",
+                export_fields=("equipment_name", "description"),
+                column_anchors={
+                    ("equipment_id", "equipment_name"): tuple(cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[1])) for r in uequip_rows),
+                    ("equipment_id", "description"): tuple(cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[2])) for r in uequip_rows),
+                },
+            ),
+            cam.TableAnchorSpec(
+                logical_name="ex_equipment_data",
+                category="ex_equipment",
+                min_cols=48,
+                min_int_cols=46,
+                min_text_cols=2,
+                pk_arity=1,
+                key_column="ex_equipment_id",
+                primary_anchor_key="ex_equipment_id",
+                primary_anchor_text="name",
+                optional=True,
+                export_fields=("name", "description"),
+                column_anchors={
+                    ("ex_equipment_id", "name"): tuple(cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[1])) for r in ex_equip_rows),
+                    ("ex_equipment_id", "description"): tuple(cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[2])) for r in ex_equip_rows),
+                },
+            ),
+            cam.TableAnchorSpec(
+                logical_name="ex_equipment_category",
+                category="ex_equipment",
+                min_cols=5,
+                min_int_cols=2,
+                min_text_cols=3,
+                pk_arity=1,
+                key_column="category",
+                primary_anchor_key="category",
+                primary_anchor_text="category_name",
+                optional=True,
+                export_fields=("category_name", "category_base", "outline"),
+                column_anchors={
+                    ("category", "category_name"): tuple(cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[1])) for r in ex_cat_rows),
+                    ("category", "category_base"): tuple(cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[2])) for r in ex_cat_rows),
+                    ("category", "outline"): tuple(cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[3])) for r in ex_cat_rows),
+                },
+            ),
+            cam.TableAnchorSpec(
+                logical_name="room_item",
+                category="furniture",
+                min_cols=19,
+                min_int_cols=15,
+                min_text_cols=4,
+                pk_arity=1,
+                key_column="id",
+                primary_anchor_key="id",
+                primary_anchor_text="name",
+                export_fields=("name",),
+                column_anchors={
+                    ("id", "name"): tuple(cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[1])) for r in room_item_rows),
+                },
+            ),
+            cam.TableAnchorSpec(
+                logical_name="room_item_detail",
+                category="furniture",
+                min_cols=13,
+                min_int_cols=12,
+                min_text_cols=1,
+                pk_arity=2,
+                key_column="room_item_id",
+                primary_anchor_key="room_item_id",
+                primary_anchor_text="item_detail",
+                pk_columns=("room_item_id", "level"),
+                export_fields=("item_detail",),
+                column_anchors={},
+                composite_column_anchors={
+                    (("room_item_id", "level"), "item_detail"): tuple(
+                        cam.CompositeAnchorDigestPair((r[0], r[1]), cam.anchor_digest_composite((r[0], r[1]), r[2]))
+                        for r in room_item_detail_rows[1:]
+                    ),
+                },
+            ),
+            cam.TableAnchorSpec(
+                logical_name="caravan_dish",
+                category="caravan",
+                min_cols=17,
+                min_int_cols=12,
+                min_text_cols=5,
+                pk_arity=1,
+                key_column="dish_id",
+                primary_anchor_key="dish_id",
+                primary_anchor_text="name",
+                optional=True,
+                export_fields=("name", "new_line_name", "description", "effect_description", "sub_effect_description"),
+                column_anchors={
+                    ("dish_id", "name"): tuple(cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[1])) for r in caravan_rows),
+                    ("dish_id", "new_line_name"): tuple(cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[2])) for r in caravan_rows),
+                    ("dish_id", "description"): tuple(cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[3])) for r in caravan_rows),
+                    ("dish_id", "effect_description"): tuple(cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[4])) for r in caravan_rows),
+                    ("dish_id", "sub_effect_description"): tuple(cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[5])) for r in caravan_rows),
+                },
+            ),
+            cam.TableAnchorSpec(
+                logical_name="unit_profile",
+                category="profile_ui",
+                min_cols=16,
+                min_int_cols=2,
+                min_text_cols=14,
+                pk_arity=1,
+                key_column="unit_id",
+                primary_anchor_key="unit_id",
+                primary_anchor_text="unit_name",
+                unit_id_column="unit_id",
+                export_fields=(
+                    "unit_name", "catch_copy", "self_text", "guild", "favorite", "voice",
+                    "race", "age", "height", "weight", "blood_type", "birth_month", "birth_day",
+                ),
+                column_anchors={
+                    ("unit_id", fname): tuple(
+                        cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[idx]))
+                        for r in unit_profile_rows
+                    )
+                    for idx, fname in enumerate(
+                        (
+                            "unit_name", "catch_copy", "self_text", "guild", "favorite", "voice",
+                            "race", "age", "height", "weight", "blood_type", "birth_month", "birth_day",
+                        ),
+                        start=1,
+                    )
+                },
+            ),
+            cam.TableAnchorSpec(
+                logical_name="emblem_data",
+                category="profile_ui",
+                min_cols=8,
+                min_int_cols=5,
+                min_text_cols=3,
+                pk_arity=1,
+                key_column="emblem_id",
+                primary_anchor_key="emblem_id",
+                primary_anchor_text="emblem_name",
+                export_fields=("emblem_name",),
+                column_anchors={
+                    ("emblem_id", "emblem_name"): tuple(cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[1])) for r in emblem_rows),
+                },
+            ),
+            cam.TableAnchorSpec(
+                logical_name="tips",
+                category="profile_ui",
+                min_cols=4,
+                min_int_cols=3,
+                min_text_cols=1,
+                pk_arity=1,
+                key_column="id",
+                primary_anchor_key="id",
+                primary_anchor_text="title",
+                export_fields=("title",),
+                column_anchors={
+                    ("id", "title"): tuple(cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[1])) for r in tips_rows),
+                },
+            ),
+            cam.TableAnchorSpec(
+                logical_name="quest_data",
+                category="profile_ui",
+                min_cols=53,
+                min_int_cols=41,
+                min_text_cols=9,
+                pk_arity=1,
+                key_column="quest_id",
+                primary_anchor_key="quest_id",
+                primary_anchor_text="quest_name",
+                export_fields=("quest_name",),
+                column_anchors={
+                    ("quest_id", "quest_name"): tuple(cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[1])) for r in quest_rows),
+                },
+            ),
+            cam.TableAnchorSpec(
+                logical_name="quest_area_data",
+                category="profile_ui",
+                min_cols=8,
+                min_int_cols=2,
+                min_text_cols=6,
+                pk_arity=1,
+                key_column="area_id",
+                primary_anchor_key="area_id",
+                primary_anchor_text="area_name",
+                export_fields=("area_name", "area_display_name"),
+                column_anchors={
+                    ("area_id", "area_name"): tuple(cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[1])) for r in quest_area_rows),
+                    ("area_id", "area_display_name"): tuple(cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[2])) for r in quest_area_rows),
+                },
+            ),
+            cam.TableAnchorSpec(
+                logical_name="daily_mission_data",
+                category="profile_ui",
+                min_cols=17,
+                min_int_cols=14,
+                min_text_cols=3,
+                pk_arity=1,
+                key_column="daily_mission_id",
+                primary_anchor_key="daily_mission_id",
+                primary_anchor_text="description",
+                export_fields=("description",),
+                column_anchors={
+                    ("daily_mission_id", "description"): tuple(cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[1])) for r in daily_rows),
+                },
+            ),
+        )
+
+        conn = sqlite3.connect(base_db)
+        try:
+            def add_pair(logical: str, col_defs: list[tuple[str, str]], pk_names: list[str], data_rows: list[dict[str, object]]) -> None:
+                t1 = "v1_" + _obfuscate_name("c3a", logical)
+                t2 = "v1_" + _obfuscate_name("c3b", logical)
+                for salt, tname, defs in (("c3a", t1, col_defs), ("c3b", t2, list(reversed(col_defs)))):
+                    mapped = [(_obfuscate_name(salt, name), ctype, name) for name, ctype in defs]
+                    col_sql = ", ".join(f'"{h}" {ct} NOT NULL' for h, ct, _ in mapped)
+                    pk_sql = ", ".join(f'"{_obfuscate_name(salt, p)}"' for p in pk_names)
+                    conn.execute(f'CREATE TABLE "{tname}" ({col_sql}, PRIMARY KEY({pk_sql}))')
+                    order = [orig for _h, _ct, orig in mapped]
+                    ph = ", ".join("?" for _ in order)
+                    cols_ins = ", ".join(f'"{_obfuscate_name(salt, orig)}"' for orig in order)
+                    conn.executemany(
+                        f'INSERT INTO "{tname}" ({cols_ins}) VALUES ({ph})',
+                        [[row[name] for name in order] for row in data_rows],
+                    )
+
+            add_pair(
+                "item_data",
+                [("item_id", "INTEGER"), ("item_name", "TEXT"), ("description", "TEXT"), ("start_time", "TEXT"), ("end_time", "TEXT")]
+                + [(f"p{i}", "INTEGER") for i in range(7)],
+                ["item_id"],
+                [{**{f"p{i}": 0 for i in range(7)}, "item_id": r[0], "item_name": r[1], "description": r[2], "start_time": r[3], "end_time": r[4]} for r in item_rows],
+            )
+            add_pair(
+                "equipment_data",
+                [("equipment_id", "INTEGER"), ("equipment_name", "TEXT"), ("description", "TEXT")]
+                + [(f"p{i}", "INTEGER") for i in range(11)] + [(f"r{i}", "REAL") for i in range(17)],
+                ["equipment_id"],
+                [{**{f"p{i}": 0 for i in range(11)}, **{f"r{i}": 0.0 for i in range(17)}, "equipment_id": r[0], "equipment_name": r[1], "description": r[2]} for r in equip_rows],
+            )
+            add_pair(
+                "unique_equipment_data",
+                [("equipment_id", "INTEGER"), ("equipment_name", "TEXT"), ("description", "TEXT"), ("release_time", "TEXT")]
+                + [(f"p{i}", "INTEGER") for i in range(6)] + [(f"r{i}", "REAL") for i in range(17)],
+                ["equipment_id"],
+                [{**{f"p{i}": 0 for i in range(6)}, **{f"r{i}": 0.0 for i in range(17)}, "equipment_id": r[0], "equipment_name": r[1], "description": r[2], "release_time": r[3]} for r in uequip_rows],
+            )
+            if include_optional_tables:
+                add_pair(
+                    "ex_equipment_data",
+                    [("ex_equipment_id", "INTEGER"), ("name", "TEXT"), ("description", "TEXT")]
+                    + [(f"p{i}", "INTEGER") for i in range(45)],
+                    ["ex_equipment_id"],
+                    [] if empty_optional_tables else [{**{f"p{i}": 0 for i in range(45)}, "ex_equipment_id": r[0], "name": r[1], "description": r[2]} for r in ex_equip_rows],
+                )
+                if not omit_ex_equipment_category:
+                    add_pair(
+                        "ex_equipment_category",
+                        [("category", "INTEGER"), ("category_name", "TEXT"), ("category_base", "TEXT"), ("outline", "TEXT"), ("p0", "INTEGER")],
+                        ["category"],
+                        [] if empty_optional_tables else [{"p0": 0, "category": r[0], "category_name": r[1], "category_base": r[2], "outline": r[3]} for r in ex_cat_rows],
+                    )
+                caravan_db_rows = (
+                    []
+                    if empty_optional_tables
+                    else [
+                        {
+                            **{f"p{i}": 0 for i in range(11)},
+                            "dish_id": r[0],
+                            "name": r[1],
+                            "new_line_name": r[2],
+                            "description": (
+                                f"Revised {r[3]}" if stale_optional_caravan_secondary else r[3]
+                            ),
+                            "effect_description": r[4],
+                            "sub_effect_description": r[5],
+                        }
+                        for r in caravan_rows
+                    ]
+                )
+                add_pair(
+                    "caravan_dish",
+                    [("dish_id", "INTEGER"), ("name", "TEXT"), ("new_line_name", "TEXT"), ("description", "TEXT"), ("effect_description", "TEXT"), ("sub_effect_description", "TEXT")]
+                    + [(f"p{i}", "INTEGER") for i in range(11)],
+                    ["dish_id"],
+                    caravan_db_rows,
+                )
+            add_pair(
+                "room_item",
+                [("id", "INTEGER"), ("name", "TEXT"), ("shop_start", "TEXT"), ("shop_end", "TEXT"), ("shop_new_disp_end", "TEXT")]
+                + [(f"p{i}", "INTEGER") for i in range(14)],
+                ["id"],
+                [{**{f"p{i}": 0 for i in range(14)}, "id": r[0], "name": r[1], "shop_start": r[2], "shop_end": r[3], "shop_new_disp_end": r[4]} for r in room_item_rows],
+            )
+            add_pair(
+                "room_item_detail",
+                [("room_item_id", "INTEGER"), ("level", "INTEGER"), ("item_detail", "TEXT")]
+                + [(f"p{i}", "INTEGER") for i in range(10)],
+                ["room_item_id", "level"],
+                [{**{f"p{i}": 0 for i in range(10)}, "room_item_id": r[0], "level": r[1], "item_detail": r[2]} for r in room_item_detail_rows],
+            )
+            add_pair(
+                "unit_profile",
+                [
+                    ("unit_id", "INTEGER"), ("voice_id", "INTEGER"),
+                    ("unit_name", "TEXT"), ("catch_copy", "TEXT"), ("self_text", "TEXT"),
+                    ("guild", "TEXT"), ("favorite", "TEXT"), ("voice", "TEXT"),
+                    ("race", "TEXT"), ("age", "TEXT"), ("height", "TEXT"),
+                    ("weight", "TEXT"), ("blood_type", "TEXT"), ("birth_month", "TEXT"),
+                    ("birth_day", "TEXT"), ("guild_id", "TEXT"),
+                ],
+                ["unit_id"],
+                [{
+                    "unit_id": r[0], "voice_id": 1, "unit_name": r[1], "catch_copy": r[2],
+                    "self_text": r[3], "guild": r[4], "favorite": r[5], "voice": r[6],
+                    "race": r[7], "age": r[8], "height": r[9], "weight": r[10],
+                    "blood_type": r[11], "birth_month": r[12], "birth_day": r[13], "guild_id": r[14],
+                } for r in unit_profile_rows],
+            )
+            add_pair(
+                "emblem_data",
+                [("emblem_id", "INTEGER"), ("emblem_name", "TEXT"), ("start_time", "TEXT"), ("end_time", "TEXT")]
+                + [(f"p{i}", "INTEGER") for i in range(4)],
+                ["emblem_id"],
+                [{**{f"p{i}": 0 for i in range(4)}, "emblem_id": r[0], "emblem_name": r[1], "start_time": r[2], "end_time": r[3]} for r in emblem_rows],
+            )
+            if not omit_unrelated_tips:
+                add_pair(
+                    "tips",
+                    [("id", "INTEGER"), ("title", "TEXT"), ("p0", "INTEGER"), ("p1", "INTEGER")],
+                    ["id"],
+                    [{"p0": 0, "p1": 0, "id": r[0], "title": r[1]} for r in tips_rows],
+                )
+            add_pair(
+                "quest_data",
+                [("quest_id", "INTEGER"), ("quest_name", "TEXT")]
+                + [(f"t{i}", "TEXT") for i in range(8)]
+                + [(f"p{i}", "INTEGER") for i in range(40)]
+                + [(f"r{i}", "REAL") for i in range(3)],
+                ["quest_id"],
+                [{**{f"t{i}": "t" for i in range(8)}, **{f"p{i}": 0 for i in range(40)}, **{f"r{i}": 0.0 for i in range(3)}, "quest_id": r[0], "quest_name": r[1]} for r in quest_rows],
+            )
+            add_pair(
+                "quest_area_data",
+                [("area_id", "INTEGER"), ("area_name", "TEXT"), ("area_display_name", "TEXT"), ("que_id", "TEXT"), ("sheet_id", "TEXT"), ("start_time", "TEXT"), ("end_time", "TEXT"), ("p0", "INTEGER")],
+                ["area_id"],
+                [{"p0": 0, "area_id": r[0], "area_name": r[1], "area_display_name": r[2], "que_id": r[3], "sheet_id": r[4], "start_time": r[5], "end_time": r[6]} for r in quest_area_rows],
+            )
+            add_pair(
+                "daily_mission_data",
+                [("daily_mission_id", "INTEGER"), ("description", "TEXT"), ("start_time", "TEXT"), ("end_time", "TEXT")]
+                + [(f"p{i}", "INTEGER") for i in range(13)],
+                ["daily_mission_id"],
+                [{**{f"p{i}": 0 for i in range(13)}, "daily_mission_id": r[0], "description": r[1], "start_time": r[2], "end_time": r[3]} for r in daily_rows],
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        return base_db, tuple((*base_specs, *c3_specs))
+

@@ -1,0 +1,415 @@
+    def test_success_exit_without_refreshing_existing_audio_output_is_a_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            raw = root / "voice.awb"
+            raw.write_bytes(b"raw-awb")
+            stale_output = root / "voice.wav"
+            stale_output.write_bytes(b"old-wav")
+            tool = root / "vgmstream-cli.exe"
+            tool.write_bytes(b"tool")
+            sound = SoundFile.from_local(raw)
+            settings = RuntimeSettings(
+                enable_convert=True,
+                convert_audio=True,
+                download_mode="redownload",
+            )
+            completed = SimpleNamespace(returncode=0, stdout="", stderr="")
+            with (
+                patch.object(settings, "resolve_vgmstream_path", return_value=tool),
+                patch("src.files.sound_file.subprocess.run", return_value=completed),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "did not refresh any existing WAV"):
+                    sound.convert(settings=settings)
+            self.assertEqual(stale_output.read_bytes(), b"old-wav")
+
+    def test_cancelled_audio_conversion_discards_staged_partial_wavs(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            raw = root / "voice.awb"
+            raw.write_bytes(b"raw-awb")
+            tool = root / "vgmstream-cli.exe"
+            tool.write_bytes(b"tool")
+            sound = SoundFile.from_local(raw)
+            settings = RuntimeSettings(enable_convert=True, convert_audio=True)
+
+            def cancelled_converter(cmd, **_kwargs):
+                staging_dir = Path(cmd[-1]).parent
+                (staging_dir / "voice;1.wav").write_bytes(b"partial-track")
+                raise ExternalProcessCancelledError("cancelled during vgmstream")
+
+            with (
+                patch.object(settings, "resolve_vgmstream_path", return_value=tool),
+                patch("src.files.sound_file.run_external_process", side_effect=cancelled_converter),
+            ):
+                with self.assertRaises(ExternalProcessCancelledError):
+                    sound.convert(settings=settings, cancel_event=threading.Event())
+
+            self.assertEqual(raw.read_bytes(), b"raw-awb")
+            self.assertFalse((root / "voice.wav").exists())
+            self.assertFalse((root / "voice;1.wav").exists())
+            self.assertFalse(list(root.glob(".kconv-*")))
+
+    def test_cancelled_movie_conversion_preserves_existing_mp4_and_discards_staging(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            raw = root / "intro.usm"
+            raw.write_bytes(b"raw-usm")
+            old_output = root / "intro.mp4"
+            old_output.write_bytes(b"previous-good-mp4")
+            tool = root / "UsmToolkit.exe"
+            tool.write_bytes(b"tool")
+            movie = MovieFile.from_local(raw)
+            settings = RuntimeSettings(enable_convert=True, convert_video=True)
+
+            def cancelled_converter(cmd, **_kwargs):
+                staging_dir = Path(cmd[-1])
+                (staging_dir / "intro.mp4").write_bytes(b"partial-mp4")
+                raise ExternalProcessCancelledError("cancelled during UsmToolkit")
+
+            with (
+                patch.object(settings, "resolve_usmtoolkit_path", return_value=tool),
+                patch("src.files.movie_file.run_external_process", side_effect=cancelled_converter),
+            ):
+                with self.assertRaises(ExternalProcessCancelledError):
+                    movie.convert(
+                        settings=settings,
+                        overwrite=True,
+                        cancel_event=threading.Event(),
+                    )
+
+            self.assertEqual(raw.read_bytes(), b"raw-usm")
+            self.assertEqual(old_output.read_bytes(), b"previous-good-mp4")
+            self.assertFalse(list(root.glob(".kconv-*")))
+
+    def test_asset_bundle_is_released_when_extraction_raises(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "broken.unity3d"
+            path.write_bytes(b"fixture")
+            settings = RuntimeSettings(
+                enable_convert=True,
+                convert_text=True,
+            )
+
+            class FakeBundle:
+                released = False
+
+                def extract_matching(self, *_args, **_kwargs):
+                    raise RuntimeError("fixture extraction failure")
+
+                def release(self):
+                    self.released = True
+
+            fake_bundle = FakeBundle()
+            with patch("src.dataminer.AssetBundle.from_local", return_value=fake_bundle):
+                from src.dataminer import _convert_target_worker
+
+                result = _convert_target_worker(
+                    (
+                        "asset_bundle",
+                        str(path),
+                        str(path.parent),
+                        settings,
+                        "",
+                        False,
+                        settings.asset_content_profile,
+                    )
+                )
+
+            self.assertTrue(fake_bundle.released)
+            self.assertTrue(result["errors"])
+
+
+class StageAwareRetryTests(unittest.TestCase):
+    @staticmethod
+    def _write_failed_queue(path: Path, records: list[dict[str, object]]) -> None:
+        path.write_text(json.dumps(records, ensure_ascii=False), encoding="utf-8")
+
+    @staticmethod
+    def _fake_worker_results(captured_jobs: list[tuple], result: dict[str, object]):
+        def run(_worker, jobs, *, max_workers, cancel_event):
+            captured_jobs.extend(jobs)
+            for index in range(len(jobs)):
+                yield index, result, None
+        return run
+
+    def test_cdn_conversion_retry_uses_existing_raw_file_even_in_redownload_mode(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            raw = root / "a" / "usm" / "intro.usm"
+            raw.parent.mkdir(parents=True)
+            raw.write_bytes(b"valid-raw-usm")
+            failed_path = root / "failed_tasks.json"
+            record = {
+                "source": "cdn",
+                "failure_stage": "conversion",
+                "kind": "movie",
+                "raw_path": "a/usm/intro.usm",
+                "hash": "movie-hash",
+                "size": raw.stat().st_size,
+                "name": "intro.usm",
+                "file_filter": "intro",
+                "literal": True,
+                "asset_content_profile": "all",
+                "error": "UsmToolkit missing",
+            }
+            self._write_failed_queue(failed_path, [record])
+            settings = RuntimeSettings(
+                output_dir=str(root),
+                enable_convert=False,
+                convert_video=True,
+                download_mode="redownload",
+                max_convert_workers=1,
+            )
+            captured_jobs: list[tuple] = []
+
+            with (
+                patch("src.dataminer.runtime_state_path", return_value=failed_path),
+                patch(
+                    "src.dataminer._iter_worker_results",
+                    side_effect=self._fake_worker_results(
+                        captured_jobs,
+                        {"converted": 1, "skipped": 0, "errors": [], "logs": []},
+                    ),
+                ),
+                patch.object(Dataminer, "_run_pipeline") as download_pipeline,
+            ):
+                summary = Dataminer(version=123456, settings=settings).retry_failed()
+
+            download_pipeline.assert_not_called()
+            self.assertEqual(summary.converted, 1)
+            self.assertEqual(summary.failed_converts, 0)
+            self.assertEqual(len(captured_jobs), 1)
+            job = captured_jobs[0]
+            self.assertEqual(job[0], "movie")
+            self.assertTrue(Path(job[1]).samefile(raw))
+            self.assertTrue(job[3].enable_convert)
+            self.assertTrue(job[3].convert_video)
+            self.assertEqual(job[4], "intro")
+            self.assertTrue(job[5])
+            self.assertEqual(job[6], "all")
+            self.assertFalse(failed_path.exists())
+
+    def test_cdn_conversion_failure_remains_queued_after_conversion_retry_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            raw = root / "a" / "usm" / "intro.usm"
+            raw.parent.mkdir(parents=True)
+            raw.write_bytes(b"valid-raw-usm")
+            failed_path = root / "failed_tasks.json"
+            record = {
+                "source": "cdn",
+                "failure_stage": "conversion",
+                "kind": "movie",
+                "raw_path": "a/usm/intro.usm",
+                "hash": "movie-hash",
+                "size": raw.stat().st_size,
+                "name": "intro.usm",
+                "file_filter": "",
+                "literal": False,
+                "asset_content_profile": "all",
+                "error": "old converter failure",
+            }
+            self._write_failed_queue(failed_path, [record])
+            settings = RuntimeSettings(
+                output_dir=str(root),
+                enable_convert=True,
+                convert_video=True,
+                max_convert_workers=1,
+            )
+            captured_jobs: list[tuple] = []
+
+            with (
+                patch("src.dataminer.runtime_state_path", return_value=failed_path),
+                patch(
+                    "src.dataminer._iter_worker_results",
+                    side_effect=self._fake_worker_results(
+                        captured_jobs,
+                        {
+                            "converted": 0,
+                            "skipped": 0,
+                            "errors": ["UsmToolkit still unavailable"],
+                            "logs": [],
+                        },
+                    ),
+                ),
+                patch.object(Dataminer, "_run_pipeline") as download_pipeline,
+            ):
+                summary = Dataminer(version=123456, settings=settings).retry_failed()
+
+            download_pipeline.assert_not_called()
+            self.assertEqual(summary.failed_converts, 1)
+            remaining = json.loads(failed_path.read_text(encoding="utf-8"))
+            self.assertEqual(len(remaining), 1)
+            self.assertEqual(remaining[0]["failure_stage"], "conversion")
+            self.assertIn("UsmToolkit still unavailable", remaining[0]["error"])
+
+    def test_missing_cdn_conversion_source_falls_back_to_download_pipeline(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            failed_path = root / "failed_tasks.json"
+            record = {
+                "source": "cdn",
+                "failure_stage": "conversion",
+                "kind": "movie",
+                "raw_path": "a/usm/missing.usm",
+                "hash": "movie-hash",
+                "size": 50,
+                "name": "missing.usm",
+                "file_filter": "video-name",
+                "literal": True,
+                "asset_content_profile": "all",
+                "error": "previous conversion failure",
+            }
+            self._write_failed_queue(failed_path, [record])
+            settings = RuntimeSettings(
+                output_dir=str(root),
+                enable_convert=False,
+                convert_video=True,
+                download_mode="redownload",
+            )
+
+            with (
+                patch("src.dataminer.runtime_state_path", return_value=failed_path),
+                patch.object(
+                    Dataminer,
+                    "_run_pipeline",
+                    return_value=DatamineSummary(downloaded=1, converted=1),
+                ) as download_pipeline,
+                patch("src.dataminer._iter_worker_results") as conversion_workers,
+            ):
+                Dataminer(version=123456, settings=settings).retry_failed()
+
+            download_pipeline.assert_called_once()
+            kwargs = download_pipeline.call_args.kwargs
+            self.assertEqual(len(kwargs["movies"]), 1)
+            self.assertEqual(kwargs["movies"][0]._path.as_posix(), "a/usm/missing.usm")
+            self.assertTrue(kwargs["settings"].enable_convert)
+            self.assertTrue(kwargs["settings"].convert_video)
+            self.assertEqual(kwargs["file_filter"], "video-name")
+            self.assertTrue(kwargs["literal"])
+            conversion_workers.assert_not_called()
+
+    def test_size_mismatched_conversion_source_uses_size_verifying_download_mode(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            raw = root / "a" / "usm" / "intro.usm"
+            raw.parent.mkdir(parents=True)
+            raw.write_bytes(b"stale-short-file")
+            failed_path = root / "failed_tasks.json"
+            record = {
+                "source": "cdn",
+                "failure_stage": "conversion",
+                "kind": "movie",
+                "raw_path": "a/usm/intro.usm",
+                "hash": "movie-hash",
+                "size": 100,
+                "name": "intro.usm",
+                "error": "previous conversion failure",
+            }
+            self._write_failed_queue(failed_path, [record])
+            settings = RuntimeSettings(
+                output_dir=str(root),
+                enable_convert=False,
+                convert_video=True,
+                download_mode="skip_any",
+            )
+
+            with (
+                patch("src.dataminer.runtime_state_path", return_value=failed_path),
+                patch.object(
+                    Dataminer,
+                    "_run_pipeline",
+                    return_value=DatamineSummary(downloaded=1, converted=1),
+                ) as download_pipeline,
+                patch("src.dataminer._iter_worker_results") as conversion_workers,
+            ):
+                Dataminer(version=123456, settings=settings).retry_failed()
+
+            download_pipeline.assert_called_once()
+            retry_settings = download_pipeline.call_args.kwargs["settings"]
+            self.assertEqual(retry_settings.mode.value, "skip")
+            self.assertEqual(len(download_pipeline.call_args.kwargs["movies"]), 1)
+            conversion_workers.assert_not_called()
+
+    def test_per_type_conversion_toggle_off_keeps_cdn_conversion_failure_pending(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            raw = root / "a" / "usm" / "intro.usm"
+            raw.parent.mkdir(parents=True)
+            raw.write_bytes(b"valid-raw-usm")
+            failed_path = root / "failed_tasks.json"
+            record = {
+                "source": "cdn",
+                "failure_stage": "conversion",
+                "kind": "movie",
+                "raw_path": "a/usm/intro.usm",
+                "hash": "movie-hash",
+                "size": raw.stat().st_size,
+                "name": "intro.usm",
+                "error": "old conversion failure",
+            }
+            self._write_failed_queue(failed_path, [record])
+            settings = RuntimeSettings(
+                output_dir=str(root),
+                enable_convert=False,
+                convert_video=False,
+            )
+
+            with (
+                patch("src.dataminer.runtime_state_path", return_value=failed_path),
+                patch("src.dataminer._iter_worker_results") as conversion_workers,
+                patch.object(Dataminer, "_run_pipeline") as download_pipeline,
+            ):
+                Dataminer(version=123456, settings=settings).retry_failed()
+
+            conversion_workers.assert_not_called()
+            download_pipeline.assert_not_called()
+            remaining = json.loads(failed_path.read_text(encoding="utf-8"))
+            self.assertEqual(len(remaining), 1)
+            self.assertEqual(remaining[0]["failure_stage"], "conversion")
+
+    def test_paired_download_and_conversion_failures_are_not_converted_twice(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            raw = root / "a" / "usm" / "intro.usm"
+            raw.parent.mkdir(parents=True)
+            raw.write_bytes(b"valid-raw-usm")
+            failed_path = root / "failed_tasks.json"
+            base_record = {
+                "source": "cdn",
+                "kind": "movie",
+                "raw_path": "a/usm/intro.usm",
+                "hash": "movie-hash",
+                "size": raw.stat().st_size,
+                "name": "intro.usm",
+                "file_filter": "",
+                "literal": False,
+                "asset_content_profile": "all",
+            }
+            self._write_failed_queue(
+                failed_path,
+                [
+                    {**base_record, "failure_stage": "download", "error": "timeout"},
+                    {**base_record, "failure_stage": "conversion", "error": "converter failure"},
+                ],
+            )
+            settings = RuntimeSettings(
+                output_dir=str(root),
+                enable_convert=True,
+                convert_video=True,
+            )
+
+            with (
+                patch("src.dataminer.runtime_state_path", return_value=failed_path),
+                patch.object(Dataminer, "_run_pipeline", return_value=DatamineSummary()) as download_pipeline,
+                patch("src.dataminer._iter_worker_results") as conversion_workers,
+            ):
+                Dataminer(version=123456, settings=settings).retry_failed()
+
+            download_pipeline.assert_called_once()
+            conversion_workers.assert_not_called()
+
+
+
+if __name__ == "__main__":
+    unittest.main()

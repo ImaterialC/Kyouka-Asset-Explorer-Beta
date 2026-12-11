@@ -1,0 +1,519 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+src/gui.py
+==========
+Kyouka Asset Explorer Beta desktop GUI for Princess Connect! Re:Dive assets.
+Built on Python's built-in Tkinter/ttk so it works out-of-the-box without heavy
+extra GUI dependencies, while remaining non-blocking via background worker threads.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import queue
+import re
+import subprocess
+import sys
+import threading
+import time
+import tkinter as tk
+import weakref
+import webbrowser
+from dataclasses import replace
+from datetime import datetime
+from pathlib import Path
+from tkinter import filedialog, messagebox, simpledialog, ttk
+from typing import Any, Callable, Mapping, MutableMapping
+
+from . import __version__, version_finder
+from assets import KyoukaSplashScreen, SupportAuthorDialog, apply_window_icon
+from .alias_catalog import AliasCatalog, ensure_user_aliases_template
+from .intent_resolver import IntentResolver
+from .cdb_anchor_map import (
+    EXPORT_CATEGORIES as CDB_EXPORT_CATEGORIES,
+    export_cdb_nonstory_texts,
+    format_cdb_export_summary,
+    resolve_default_cdb_export_dir,
+)
+from .cli import PRESETS, _format_bytes
+from .bundle_content_index import BundleContentProfile
+from .coneshell_v3 import CdbError, inspect_cdb_v3
+from .config import (
+    APP_ROOT,
+    Config,
+    DownloadMode,
+    HAS_UNITYPY,
+    MASTER_DB_SOURCE_CUSTOM,
+    MASTER_DB_SOURCE_OFFICIAL_CDB,
+    MASTER_DB_SOURCE_ROBO_NINON,
+    MAX_CONVERSION_WORKERS,
+    MAX_DOWNLOAD_WORKERS,
+    RuntimeSettings,
+    available_cpu_count,
+    get_master_db_path,
+    SETTINGS_PATH,
+    normalize_image_format,
+    runtime_state_path,
+)
+from .dataminer import (
+    DatamineCallbacks,
+    DataminePreview,
+    Dataminer,
+    DatamineSummary,
+)
+from .delta_update import (
+    ManifestTarget,
+    build_manifest_targets,
+    discover_cached_manifest_versions,
+    export_changed_master_translation_entries,
+    prepare_delta_plan,
+    resolve_delta_targets,
+    resolve_master_translation_records,
+)
+from .downloader import DownloadCancelledError, RobustDownloader, TransferTelemetryMailbox
+from .manifests.asset_manifest import AssetManifest
+from .manifests.sound_manifest import SoundManifest
+from .manifests.movie_manifest import MovieManifest
+from .cdn_explorer_tree import (
+    CdnExplorerTree,
+    ExplorerHandoffPlan,
+    explorer_target_to_metadata_match,
+)
+from .preset_capabilities import (
+    CDB_ASSETBUNDLE_FILTER,
+    CDB_CDN_PATH_FILTER,
+    CDB_MANIFEST_FILTER,
+    CapabilityProfile,
+    PresetCapabilityKind,
+    capability_profile_for_kind,
+    resolve_preset_capability,
+    sanitize_filters_for_capability,
+    sanitize_settings_for_capability,
+)
+from .preset_store import (
+    PresetStoreError,
+    delete_user_preset,
+    load_user_presets,
+    save_user_preset,
+)
+from .progress_telemetry import (
+    PipelineTelemetryState,
+    canonical_telemetry_target_id,
+    compute_proc_eligible,
+)
+from .ui import (
+    CLOSE_ACTION_CANCEL_AND_EXIT,
+    CLOSE_ACTION_MINIMIZE_TO_TRAY,
+    CLOSE_ACTION_PROMPT_BUSY,
+    DownloadCompleteDialog,
+    DownloadRightPanelWidgets,
+    ExplorerTabWidgets,
+    GlossaryAliasesPanelWidgets,
+    MetadataFooterWidgets,
+    ProgressTelemetryFooter,
+    SubtreeScrollController,
+    TRAY_ACTION_QUIT,
+    TRAY_ACTION_RESTORE,
+    TrayController,
+    attach_subtree_mousewheel,
+    build_download_right_panel,
+    build_explorer_tab,
+    build_glossary_aliases_panel,
+    build_metadata_footer,
+    build_progress_telemetry_footer,
+    flash_window,
+    resolve_close_action,
+    resolve_completion_attention,
+)
+from .db_updater import (
+    DatabaseUpdateCancelledError,
+    DatabaseUpdateError,
+    DatabaseUpdater,
+    MASTER_CDB_DERIVED_PATH,
+    MASTER_DB_PATH,
+    MIN_DERIVED_TABLES,
+    MIN_EXPECTED_TABLES,
+    bundled_database_candidates,
+    master_db_source_details,
+)
+from .metadata_asset_links import MetadataAssetMatch, build_metadata_search_plan
+from .metadata_unity_links import build_unity_inspection_target
+from .preset_resolver import (
+    PresetResolutionError,
+    build_exact_target_filters,
+    manifest_cdn_path_filter,
+    resolve_preset_targets,
+)
+from .metadata_catalog import (
+    CATEGORY_TABLES,
+    MetadataAudit,
+    MetadataSearchResult,
+    MetadataCatalog,
+)
+from .files.file_container import compile_filter, parse_exclude_terms
+from .translation_export import (
+    extract_translation_entries,
+    write_translation_entries_table,
+)
+from .master_db_translation import iter_category_translation_entries
+from .glossary import (
+    ASSET_GLOSSARY,
+    decode_unit_id,
+    explain_asset_name,
+    explain_manifest_name,
+    search_glossary,
+)
+
+# Matches masterdata_master_0003.cdb without false-triggering on .cdb.sig
+_CDB_0003_DOWNLOAD_ERROR_RE = re.compile(
+    r"(?<![.\w])masterdata_master_0003\.cdb(?![.\w])"
+)
+EXPLORER_LARGE_BATCH_CONFIRM_THRESHOLD = 500
+
+# Kyouka-inspired palette: lavender, ice blue, deep navy, and soft gold.
+CDN_PATH_CHOICES = (
+    ("a/ — Unity AssetBundles", "a/"),
+    ("v/ — Character Voice", "v/"),
+    ("b/ — Background Music", "b/"),
+    ("s/ — Sound Effects", "s/"),
+    ("Audio: v/ + b/ + s/", "v/|b/|s/"),
+    ("m/ — Video", "m/"),
+    ("* — All CDN Paths", "*"),
+)
+CDN_PATH_LABEL_TO_VALUE = {label: value for label, value in CDN_PATH_CHOICES}
+CDN_PATH_VALUE_TO_LABEL = {value: label for label, value in CDN_PATH_CHOICES}
+
+MASTER_DB_PROVIDER_LABELS: tuple[tuple[str, str], ...] = (
+    ("Official Direct CDN (0003.cdb)", MASTER_DB_SOURCE_OFFICIAL_CDB),
+    ("Robo Ninon", MASTER_DB_SOURCE_ROBO_NINON),
+    ("Custom URL", MASTER_DB_SOURCE_CUSTOM),
+)
+
+
+def _master_db_source_label(source_key: str) -> str:
+    for label, key in MASTER_DB_PROVIDER_LABELS:
+        if key == source_key:
+            return label
+    return "Official Direct CDN (0003.cdb)"
+
+
+def _master_db_source_key(label: str) -> str:
+    normalized = str(label or "").strip()
+    for candidate_label, key in MASTER_DB_PROVIDER_LABELS:
+        if normalized == candidate_label:
+            return key
+    return MASTER_DB_SOURCE_OFFICIAL_CDB
+
+
+def describe_filter_scope(manifest_filter: str, cdn_path_filter: str = "") -> str:
+    """Explain how File Filter behaves for the active CDN manifest and root."""
+    selected = (manifest_filter or "").strip().casefold()
+    cdn = (cdn_path_filter or "").strip().casefold()
+
+    video_msg = (
+        "VIDEO MODE — File Filter matches .usm target filenames BEFORE download. "
+        "Leave it empty to download every video in movie2manifest. AssetBundle Filter is not used here. "
+        "Raw .usm downloads do not need UsmToolkit; converting to .mp4 requires conversion to be enabled "
+        "and UsmToolkit to be configured."
+    )
+    audio_msg = (
+        "AUDIO MODE — File Filter matches .acb/.awb target filenames BEFORE download. "
+        "Leave it empty to download every sound entry. AssetBundle Filter is not used "
+        "by soundmanifest."
+    )
+    asset_msg = (
+        "ASSET MODE — AssetBundle Filter selects .unity3d files BEFORE download. "
+        "File Filter selects Unity object names INSIDE each downloaded bundle, so it only "
+        "limits extraction and does not reduce the number of .unity3d downloads."
+    )
+    mixed_msg = (
+        "MIXED / ALL CDN MODE — AssetBundle Filter selects .unity3d bundles (a/) BEFORE download. "
+        "File Filter matches .acb/.awb/.usm target filenames BEFORE download for sound/movie manifests, "
+        "and Unity object names INSIDE downloaded .unity3d bundles."
+    )
+
+    if cdn == "a/":
+        return asset_msg
+    if cdn == "m/":
+        return video_msg
+    if cdn in {"v/", "b/", "s/", "v/|b/|s/"}:
+        return audio_msg
+
+    if not selected:
+        return mixed_msg
+
+    inner = selected
+    if inner.startswith("^"):
+        inner = inner[1:]
+    if inner.endswith("$"):
+        inner = inner[:-1]
+    if inner.startswith("(?:") and inner.endswith(")"):
+        inner = inner[3:-1]
+    elif inner.startswith("(") and inner.endswith(")"):
+        inner = inner[1:-1]
+
+    branches = [part.strip() for part in inner.split("|") if part.strip()] or [inner]
+    has_asset = False
+    has_sound = False
+    has_movie = False
+    for branch in branches:
+        if "assetmanifest" in branch or "storydata" in branch:
+            has_asset = True
+        elif "movie" in branch:
+            has_movie = True
+        elif "sound" in branch:
+            has_sound = True
+        else:
+            has_asset = True
+
+    if (int(has_asset) + int(has_sound) + int(has_movie)) > 1:
+        return mixed_msg
+    if has_movie:
+        return video_msg
+    if has_sound:
+        return audio_msg
+    return asset_msg
+
+
+DELTA_PRESET = {
+    "id": "builtin-delta-update",
+    "preset_type": "delta",
+    "label": "Delta Update — New / Changed Content",
+    "name": "Delta Update",
+    "manifest_filter": "__DELTA__",
+    "assetbundle_filter": "",
+    "file_filter": "",
+    "except_filter": "",
+    "literal": False,
+    "cdn": "Δ",
+    "desc": (
+        "Compare the saved CDN manifest snapshot and Master DB records with the current "
+        "TruthVersion. Finds additions and hash/size changes, then links changed Unit/Event "
+        "records to possible CDN bundles using typed IDs. The first run creates a baseline "
+        "when no previous manifest snapshot is available."
+    ),
+}
+
+
+QUICK_GUIDE_SECTIONS: tuple[tuple[str, str], ...] = (
+    (
+        "Find One Character or Event (Explorer Tab)",
+        "1. Open the Explorer tab to hunt a specific character (UB / Bond Story / CG / Unit / Spine / Voice) or event without writing RegEx.\n"
+        "2. Type a character name, nickname, Romaji/Kana, costume prefix (e.g. s.kyouka or 6* kyouka), or event title/ID in the search box.\n"
+        "3. Click What chips (All, UB / Char, Bond Story, CG / Still, Unit / Icon, Spine, Voice, Event) and Variant chips to narrow matches.\n"
+        "4. Check the files or folders you want, inspect exact counts and byte sizes, and click Send to Download.\n"
+        "5. Click Alias Inspector or Edit Aliases... in the search status banner to review Candidate DB/Event links or add custom nicknames.",
+    ),
+    (
+        "What's New After a Game Patch (Delta Update)",
+        "1. Select `Delta Update — New / Changed Content` at the top of Quick Target Presets in the Download tab.\n"
+        "2. Optionally check Include A/V (.awb / .usm), then configure Filter by Bundle Content and Download Options.\n"
+        "3. Click Run Delta Update to compare live CDN manifests and Master DB snapshots against saved baselines.\n"
+        "4. Review the paginated target breakdown, adjust checkmarks, and confirm.\n"
+        "Unselected, failed, or content-filtered bundles stay queued in .kyouka_delta_state.json for later runs.",
+    ),
+    (
+        "Master Data (CDB) & Master DB Search",
+        "• Raw CDN Master Data: select `Master Data (CDB) — Raw CDN acquisition` to preview and download locked raw .cdb/.sig files, or run read-only 0003.cdb SQLite decode and non-Story text export (0004.cdb and .sig remain opaque raw files).\n"
+        "• Master DB search & exports: use the Metadata tab to search master.db or derived 0003.cdb tables, inspect Candidate DB-to-CDN links, and export translation files via Export...",
+    ),
+    (
+        "Bulk Translation & UI Assets (Download Presets)",
+        "Double-click any ordinary built-in preset to verify matches against the active TruthVersion and populate filters (never auto-downloads), then click Preview Targets and Start Download:\n"
+        "• Story dialogue scripts: `Story Dialogue Scripts (storydata -> .json)` (~76.9 MiB scripts only; enable Storydata (.json)).\n"
+        "• Anime & cutscene subtitles: `Movie Subtitles (storydata_movie_)` (~1.17 MiB; enable Storydata (.json) or TextAssets (.txt) to export .subtitle.json).\n"
+        "• UI & system constant text: `UI & System Text (consttext)` (~0.19 MiB; pair with Text only content profile and TextAssets (.txt)).\n"
+        "• NGUI UI texture atlases: `NGUI UI Texture Atlases (atlasngui)` (~138.4 MiB; enable Images to export sprites + .atlas.json).",
+    ),
+    (
+        "Bulk CG Illustrations, Backgrounds & Spine Rigs",
+        "• Static story & bond CGs: `Story & Bond CG Illustrations (storydata_still_*)` (~714.7 MiB static CGs only, excluding Spine stills; enable Images (.png/.webp) or use Explorer for one character).\n"
+        "• Visual novel & menu backgrounds: `Visual Novel Backgrounds (bg_bg_*)` (~1,372.2 MiB backgrounds only; enable Images (.png/.webp)).\n"
+        "• 2D chibi skeletal rigs: `Spine2D Chibi Rigs (spine)` (~856.4 MiB; assemble .skel rigs in the Spine tab, or pick one character in Explorer).\n"
+        "• Other art & Guildhouse families: browse Explorer's CG / Still or Story Scripts folders for storydata_spine_* (or AssetBundle Filter ^storydata_spine_ on ^storydata2_assetmanifest$), Backgrounds (bg) or character search for bg_still_unit_* (or ^bg_still_unit_ on ^bg2_assetmanifest$), and Guildhouse / Room (room) for room assets (or Manifest Filter ^room2_assetmanifest$).",
+    ),
+    (
+        "Bulk Audio & Video Cutscenes (v/ b/ s/ m/)",
+        "• Character voices: `Character Voice Audio (v/ - vo_*)` (~30.2 GiB total — narrow File Filter, e.g. ^vo_cmn_ or ^vo_.*1036, or use Explorer for one character).\n"
+        "• Background music: `Background Music / BGM (b/ - bgm_*)` (~4.0 GiB).\n"
+        "• Sound effects: `Sound Effects / SE (s/ - se_*)` (~1.5 GiB; excludes ambient loops).\n"
+        "  Enable Audio (.wav) and configure Audio Codec via Settings -> Auto-Detect to convert downloaded .awb files.\n"
+        "• Union Burst cut-ins: `Union Burst Cut-Ins (m/ - cutin_*)` (~993.5 MiB; for per-character 3*/6* character_* animations, use Explorer's UB / Char chip).\n"
+        "• Story cutscene videos: `Story Cutscene Videos (m/ - story_*)` (~63.7 GiB total — preview, filter, or pick episodes in Explorer; subtitles live in Movie Subtitles).\n"
+        "  Enable Video (.mp4) and configure Video Codec via Settings -> Auto-Detect to convert downloaded .usm files.",
+    ),
+    (
+        "Custom Filters, Saved Recipes & Glossary Search Aliases",
+        "• Custom RegEx or literal filters: double-click `All CDN Targets (* — clear filters)` to clear every filter and include all CDN roots, or save your active filters and conversion flags as a reusable recipe in user_presets.json.\n"
+        "• Glossary -> Search Aliases: inspect Official Codenames, Built-in Aliases & Intents, User Aliases, and Event Registry / DB entries with Candidate provenance.\n"
+        "• Edit user_aliases.json via Options -> Edit User Aliases (user_aliases.json)... and apply changes live with Options -> Reload Aliases.",
+    ),
+    (
+        "Other Workspaces, Settings & Shortcuts",
+        "• Manifests inspects raw CDN manifest indices and sends individual exact targets to Download; Preview lists exact matched files and byte sizes.\n"
+        "• Converter converts local .unity3d, .awb, and .usm files already on disk; Spine assembles .cysp/.skel rigs.\n"
+        "• Failed lists retryable download/conversion errors without discarding valid raw files.\n"
+        "• Glossary decodes Unit IDs, Story IDs, and asset paths (ID Decoder) alongside the Search Aliases sub-tab.\n"
+        "• Settings configures output paths, Audio/Video Codec Auto-Detect, workers, timeouts, tray behavior, and Master DB source.\n"
+        "Hover any control for a tooltip, or press F1 anytime to reopen this Quick Guide.",
+    ),
+)
+
+
+def _delta_scope_code(raw_scope: Any) -> str:
+    val = str(raw_scope or "").strip()
+    mapping = {
+        "all": "all",
+        "All new / changed": "all",
+        "event": "event",
+        "Event-linked only": "event",
+        "unit": "unit",
+        "Unit-linked only": "unit",
+    }
+    return mapping.get(val, mapping.get(val.casefold(), "all"))
+
+
+def _delta_scope_display(code: str) -> str:
+    return {
+        "all": "All new / changed",
+        "event": "Event-linked only",
+        "unit": "Unit-linked only",
+    }.get(_delta_scope_code(code), "All new / changed")
+
+
+def _load_cached_manifest_snapshot(
+    truth_version: int,
+    output_dir: Path,
+    *,
+    on_log: Callable[[str, str], None] | None = None,
+    cancel_event: threading.Event | None = None,
+) -> list[ManifestTarget] | None:
+    """Load a complete older manifest snapshot only from already-cached manifest files."""
+    version_dir = output_dir / "manifests" / str(int(truth_version))
+    required = (
+        version_dir / "manifest_assetmanifest",
+        version_dir / "soundmanifest",
+        version_dir / "movie2manifest",
+    )
+    if not all(path.is_file() for path in required):
+        return None
+
+    settings = RuntimeSettings(output_dir=str(output_dir), version=int(truth_version))
+    downloader = RobustDownloader(settings, cancel_event=cancel_event, on_log=on_log)
+    try:
+        asset_root = AssetManifest(
+            int(truth_version), downloader=downloader, base_dir=output_dir
+        )
+        asset_root.bind_downloader(downloader, DownloadMode.SKIP, base_dir=output_dir)
+        asset_manifests = asset_root.files
+        if not asset_manifests or any(not item.path.is_file() for item in asset_manifests):
+            return None
+        for item in asset_manifests:
+            item.bind_downloader(downloader, DownloadMode.SKIP, base_dir=output_dir)
+
+        sound_manifest = SoundManifest(
+            int(truth_version), downloader=downloader, base_dir=output_dir
+        )
+        movie_manifest = MovieManifest(
+            int(truth_version), downloader=downloader, base_dir=output_dir
+        )
+        sound_manifest.bind_downloader(downloader, DownloadMode.SKIP, base_dir=output_dir)
+        movie_manifest.bind_downloader(downloader, DownloadMode.SKIP, base_dir=output_dir)
+        if not sound_manifest.path.is_file() or not movie_manifest.path.is_file():
+            return None
+        manifests = [*asset_manifests, sound_manifest, movie_manifest]
+        return build_manifest_targets(manifests)
+    except Exception as exc:
+        if on_log is not None:
+            on_log(
+                "warn",
+                f"Could not use cached TruthVersion {truth_version} as a complete Delta baseline: "
+                f"{type(exc).__name__}: {exc}",
+            )
+        return None
+    finally:
+        downloader.close()
+
+
+COLORS = {
+    "bg": "#F6F3FB",
+    "surface": "#FFFFFF",
+    "surface_alt": "#EEE9F7",
+    "input_bg": "#FCFAFF",
+    "border": "#D8CDE9",
+    "text": "#29243A",
+    "muted": "#766D89",
+    "accent": "#9474C8",
+    "accent_hover": "#805FB8",
+    "accent_soft": "#E5DDF4",
+    "blue": "#BFD7F2",
+    "navy": "#39334F",
+    "gold": "#D7B45D",
+    "success": "#438866",
+    "warn": "#A87824",
+    "danger": "#B84F67",
+    "danger_hover": "#A33F58",
+    "skip": "#8B839A",
+}
+
+
+class HoverTooltip:
+    """Small delayed tooltip helper used for dense tables and preset descriptions."""
+
+    _active_tooltips: "weakref.WeakSet[HoverTooltip]" = weakref.WeakSet()
+
+    @classmethod
+    def hide_all(cls) -> None:
+        """Hide any currently visible or pending HoverTooltip popups."""
+        for tip in list(cls._active_tooltips):
+            try:
+                tip._hide()
+            except Exception:
+                pass
+
+    def __init__(
+        self,
+        widget: tk.Widget,
+        text_provider: Callable[[Any], str],
+        *,
+        delay_ms: int = 90,
+    ) -> None:
+        self.widget = widget
+        self.text_provider = text_provider
+        setattr(widget, "_kyouka_tooltip_attached", True)
+        setattr(widget, "_kyouka_tooltip_instance", self)
+        self.delay_ms = max(40, int(delay_ms))
+        self._after_id: str | None = None
+        self._pending_text = ""
+        self._window: tk.Toplevel | None = None
+        self._visible_text = ""
+        widget.bind("<Motion>", self._on_motion, add="+")
+        widget.bind("<Leave>", self._hide, add="+")
+        widget.bind("<ButtonPress>", self._hide, add="+")
+        widget.bind("<Destroy>", self._hide, add="+")
+
+    def _on_motion(self, event: Any) -> None:
+        try:
+            content = str(self.text_provider(event) or "").strip()
+        except Exception:
+            content = ""
+        if not content:
+            self._hide()
+            return
+        if content == self._visible_text and self._window is not None:
+            return
+        if content == self._pending_text and self._after_id is not None:
+            return
+        self._hide()
+        self._pending_text = content
+        HoverTooltip._active_tooltips.add(self)
+        try:
+            self._after_id = self.widget.after(
+                self.delay_ms, lambda value=content: self._show(value)
+            )
+        except tk.TclError:
+            self._after_id = None
+            HoverTooltip._active_tooltips.discard(self)
+

@@ -1,0 +1,472 @@
+class ProgressTelemetryFooter:
+    """Compact 2-row (+ collapsible sub-bars) Little Lyrical telemetry footer."""
+
+    def __init__(
+        self,
+        *,
+        container: ttk.Frame,
+        status_row: ttk.Frame,
+        progress_row: ttk.Frame,
+        subbars_row: ttk.Frame,
+        signal_canvas: ConnectionSignalCanvas,
+        total_bar: GradientProgressBar,
+        dl_bar: GradientProgressBar,
+        conv_bar: GradientProgressBar,
+        stage_var: tk.StringVar,
+        stats_var: tk.StringVar,
+        total_pct_var: tk.StringVar,
+        dl_detail_var: tk.StringVar,
+        conv_detail_var: tk.StringVar,
+        btn_minimize_tray: ttk.Button,
+        btn_cancel: ttk.Button,
+        can_resume: Callable[[], bool] | None = None,
+    ) -> None:
+        self.container = container
+        self.status_row = status_row
+        self.progress_row = progress_row
+        self.subbars_row = subbars_row
+        self.signal_canvas = signal_canvas
+        self.total_bar = total_bar
+        self.dl_bar = dl_bar
+        self.conv_bar = conv_bar
+        self.stage_var = stage_var
+        self.stats_var = stats_var
+        self.total_pct_var = total_pct_var
+        self.dl_detail_var = dl_detail_var
+        self.conv_detail_var = conv_detail_var
+        self.btn_minimize_tray = btn_minimize_tray
+        self.btn_cancel = btn_cancel
+        self._can_resume = can_resume
+
+        self._subbars_visible: bool = False
+        self._active_http_count: int = 0
+        self._indeterminate: bool = False
+        self._paused: bool = False
+        self._destroyed: bool = False
+        self._phase: float = 0.0
+        self._anim_after_id: str | None = None
+        self._facade = ProgressBarFacade(self)
+
+        self.subbars_row.grid_remove()
+        self.container.bind("<Unmap>", self._on_container_unmap, add="+")
+        self.container.bind("<Map>", self._on_container_map, add="+")
+        self.container.bind("<Destroy>", self._on_container_destroy, add="+")
+
+    def compat_progress_facade(self) -> ProgressBarFacade:
+        return self._facade
+
+    def set_subbars_visible(self, visible: bool) -> None:
+        if self._destroyed:
+            return
+        want = bool(visible)
+        if want == self._subbars_visible:
+            return
+        self._subbars_visible = want
+        try:
+            if want:
+                self.subbars_row.grid()
+            else:
+                self.subbars_row.grid_remove()
+        except tk.TclError:
+            return
+
+    def set_indeterminate(self, active: bool) -> None:
+        if self._destroyed:
+            return
+        self._indeterminate = bool(active)
+        if not self._indeterminate:
+            self.total_bar.set_fraction(
+                min(
+                    1.0,
+                    max(
+                        0.0,
+                        float(self._facade._state["value"])
+                        / max(1.0, float(self._facade._state["maximum"])),
+                    ),
+                )
+            )
+        self._sync_animation_timer()
+
+    def set_activity(
+        self,
+        *,
+        active_http_count: int,
+        indeterminate: bool | None = None,
+    ) -> None:
+        if self._destroyed:
+            return
+        self._active_http_count = max(0, int(active_http_count or 0))
+        if indeterminate is not None:
+            self._indeterminate = bool(indeterminate)
+        self._sync_animation_timer()
+        if self._active_http_count <= 0 and not self._indeterminate:
+            self.signal_canvas.set_idle()
+
+    def set_paused(self, paused: bool) -> None:
+        if self._destroyed:
+            return
+        self._paused = bool(paused)
+        if self._paused:
+            self._cancel_anim_timer()
+        else:
+            self._sync_animation_timer()
+            if self._active_http_count > 0 or self._indeterminate:
+                self.signal_canvas.step(
+                    self._phase,
+                    active_http_count=self._active_http_count,
+                    indeterminate=self._indeterminate,
+                )
+
+    def reset_for_run(
+        self,
+        *,
+        pipeline_mode: bool,
+        indeterminate: bool,
+    ) -> None:
+        """Clear all bar fills, facade state, and detail strings before a new run."""
+        if self._destroyed:
+            return
+        self._active_http_count = 0
+        self._indeterminate = bool(indeterminate)
+        self._facade.reset(
+            mode="indeterminate" if indeterminate else "determinate",
+            value=0.0,
+            maximum=100.0,
+        )
+        self.total_bar.set_fraction(0.0)
+        self.dl_bar.set_fraction(0.0)
+        self.conv_bar.set_fraction(0.0)
+        self.dl_detail_var.set("0/0")
+        self.conv_detail_var.set("Disabled / Raw only")
+        self.total_pct_var.set("..." if indeterminate else "0.00%")
+        self.set_subbars_visible(bool(pipeline_mode and not indeterminate))
+        self._sync_animation_timer()
+        if not self._indeterminate:
+            self.signal_canvas.set_idle()
+
+    def apply_snapshot(self, snapshot: TelemetrySnapshot) -> None:
+        if self._destroyed:
+            return
+        terminal = bool(snapshot.completed or snapshot.cancelled or snapshot.failed)
+        self._active_http_count = (
+            0 if terminal else max(0, int(snapshot.active_http_count))
+        )
+        self._indeterminate = snapshot.mode == "indeterminate" and not terminal
+
+        if snapshot.mode == "pipeline":
+            if not self._subbars_visible and not terminal:
+                self.set_subbars_visible(True)
+            self.total_bar.set_fraction(snapshot.total_fraction)
+            self.total_pct_var.set(f"{snapshot.total_fraction * 100.0:.2f}%")
+
+            if snapshot.n_dl > 0:
+                self.dl_bar.set_fraction(snapshot.dl_fraction)
+                if snapshot.dl_bytes_total > 0:
+                    self.dl_detail_var.set(
+                        f"{format_compact_bytes(snapshot.dl_bytes_done)}/"
+                        f"{format_compact_bytes(snapshot.dl_bytes_total)} · "
+                        f"{snapshot.dl_done:,}/{snapshot.n_dl:,}"
+                    )
+                else:
+                    self.dl_detail_var.set(
+                        f"{snapshot.dl_done:,}/{snapshot.n_dl:,}"
+                    )
+            else:
+                self.dl_bar.set_fraction(0.0)
+                self.dl_detail_var.set("Local only")
+
+            if snapshot.proc_disabled:
+                self.conv_bar.set_fraction(0.0)
+                self.conv_detail_var.set("Disabled / Raw only")
+            else:
+                self.conv_bar.set_fraction(snapshot.proc_fraction)
+                self.conv_detail_var.set(
+                    f"{snapshot.proc_resolved:,}/{snapshot.n_proc:,}"
+                )
+        elif snapshot.mode == "single":
+            self.total_bar.set_fraction(snapshot.total_fraction)
+            if not terminal:
+                self.total_pct_var.set(f"{snapshot.total_fraction * 100.0:.2f}%")
+        elif snapshot.mode == "idle":
+            self.total_bar.set_fraction(0.0)
+        else:
+            if not self._indeterminate:
+                self.total_bar.set_fraction(snapshot.total_fraction)
+
+        self._sync_animation_timer()
+        if self._active_http_count <= 0 and not self._indeterminate:
+            self.signal_canvas.set_idle()
+
+    def _cancel_anim_timer(self) -> None:
+        if self._anim_after_id is not None:
+            try:
+                self.container.after_cancel(self._anim_after_id)
+            except tk.TclError:
+                pass
+            self._anim_after_id = None
+
+    def _sync_animation_timer(self) -> None:
+        should_run = (
+            not self._destroyed
+            and not self._paused
+            and (self._active_http_count > 0 or self._indeterminate)
+        )
+        if should_run:
+            if self._anim_after_id is None:
+                try:
+                    self._anim_after_id = self.container.after(
+                        ANIM_INTERVAL_MS, self._on_anim_tick
+                    )
+                except tk.TclError:
+                    self._anim_after_id = None
+        else:
+            self._cancel_anim_timer()
+
+    def _on_anim_tick(self) -> None:
+        self._anim_after_id = None
+        if (
+            self._destroyed
+            or self._paused
+            or (self._active_http_count <= 0 and not self._indeterminate)
+        ):
+            self.signal_canvas.set_idle()
+            return
+        self._phase = (self._phase + 0.08) % 1.0
+        self.signal_canvas.step(
+            self._phase,
+            active_http_count=self._active_http_count,
+            indeterminate=self._indeterminate,
+        )
+        if self._indeterminate:
+            self.total_bar.step_indeterminate(self._phase)
+        self._sync_animation_timer()
+
+    def _on_container_unmap(self, event: Any = None) -> None:
+        if event is not None and getattr(event, "widget", None) is not self.container:
+            return
+        self.set_paused(True)
+
+    def _on_container_map(self, event: Any = None) -> None:
+        if event is not None and getattr(event, "widget", None) is not self.container:
+            return
+        if self._can_resume is not None and not self._can_resume():
+            return
+        self.set_paused(False)
+
+    def _on_container_destroy(self, event: Any = None) -> None:
+        if event is not None and getattr(event, "widget", None) is not self.container:
+            return
+        self._destroyed = True
+        self._cancel_anim_timer()
+
+
+def build_progress_telemetry_footer(
+    parent: ttk.Widget,
+    *,
+    colors: Mapping[str, str] | None = None,
+    on_minimize_tray: Callable[[], None],
+    on_cancel: Callable[[], None],
+    bind_tooltip: Callable[[tk.Widget, Callable[[Any], str]], None] | None = None,
+    can_resume: Callable[[], bool] | None = None,
+) -> ProgressTelemetryFooter:
+    """Build the compact Little Lyrical footer using pure ``grid()`` layout."""
+    palette = colors or {}
+    surface_bg = str(palette.get("surface", "#FFFFFF"))
+    track_bg = str(palette.get("input_bg", "#FCFAFF"))
+    border_color = str(palette.get("border", "#D8CDE9"))
+
+    parent.columnconfigure(0, weight=1)
+
+    status_row = ttk.Frame(parent, style="Card.TFrame")
+    status_row.grid(row=0, column=0, sticky="ew")
+    status_row.columnconfigure(1, weight=1)
+
+    signal_canvas = ConnectionSignalCanvas(
+        status_row,
+        bg=surface_bg,
+        idle_color=border_color,
+        width=20,
+        height=16,
+    )
+    signal_canvas.grid(row=0, column=0, sticky="w", padx=(0, 6))
+
+    stage_var = tk.StringVar(value="Ready.")
+    stage_label = ttk.Label(
+        status_row,
+        textvariable=stage_var,
+        style="Section.TLabel",
+        anchor="w",
+    )
+    stage_label.grid(row=0, column=1, sticky="ew")
+
+    stats_var = tk.StringVar(value="DL: 0  |  SKIP: 0  |  FAIL: 0  |  CONV: 0")
+    stats_label = ttk.Label(
+        status_row,
+        textvariable=stats_var,
+        style="Muted.TLabel",
+        anchor="e",
+    )
+    stats_label.grid(row=0, column=2, sticky="e", padx=(10, 0))
+
+    progress_row = ttk.Frame(parent, style="Card.TFrame")
+    progress_row.grid(row=1, column=0, sticky="ew", pady=(3, 0))
+    progress_row.columnconfigure(1, weight=1)
+
+    ttk.Label(progress_row, text="Total", style="Muted.TLabel").grid(
+        row=0, column=0, sticky="w", padx=(0, 6)
+    )
+    total_bar = GradientProgressBar(
+        progress_row,
+        width=120,
+        height=14,
+        segments=DEFAULT_GRADIENT_SEGMENTS,
+        track_bg=track_bg,
+        border_color=border_color,
+        canvas_bg=surface_bg,
+    )
+    total_bar.grid(row=0, column=1, sticky="ew", padx=(0, 6))
+
+    total_pct_var = tk.StringVar(value="0.00%")
+    ttk.Label(
+        progress_row,
+        textvariable=total_pct_var,
+        style="Card.TLabel",
+        width=11,
+        anchor="e",
+    ).grid(row=0, column=2, padx=(0, 6))
+
+    btn_minimize_tray = ttk.Button(
+        progress_row,
+        text="Minimize to Tray",
+        command=on_minimize_tray,
+        state="disabled",
+    )
+    btn_minimize_tray.grid(row=0, column=3, padx=(0, 6))
+
+    btn_cancel = ttk.Button(
+        progress_row,
+        text="Cancel",
+        style="Danger.TButton",
+        command=on_cancel,
+        state="disabled",
+    )
+    btn_cancel.grid(row=0, column=4)
+
+    subbars_row = ttk.Frame(parent, style="Card.TFrame")
+    subbars_row.grid(row=2, column=0, sticky="ew", pady=(3, 0))
+    subbars_row.columnconfigure(1, weight=1, uniform="subbar")
+    subbars_row.columnconfigure(4, weight=1, uniform="subbar")
+
+    ttk.Label(subbars_row, text="DL", style="Muted.TLabel").grid(
+        row=0, column=0, sticky="w", padx=(0, 4)
+    )
+    dl_bar = GradientProgressBar(
+        subbars_row,
+        width=80,
+        height=8,
+        segments=DEFAULT_GRADIENT_SEGMENTS,
+        track_bg=track_bg,
+        border_color=border_color,
+        canvas_bg=surface_bg,
+    )
+    dl_bar.grid(row=0, column=1, sticky="ew", padx=(0, 6))
+
+    dl_detail_var = tk.StringVar(value="0/0")
+    ttk.Label(
+        subbars_row,
+        textvariable=dl_detail_var,
+        style="Muted.TLabel",
+        width=-28,
+        anchor="w",
+    ).grid(row=0, column=2, sticky="w", padx=(0, 12))
+
+    ttk.Label(subbars_row, text="Conv", style="Muted.TLabel").grid(
+        row=0, column=3, sticky="w", padx=(0, 4)
+    )
+    conv_bar = GradientProgressBar(
+        subbars_row,
+        width=80,
+        height=8,
+        segments=DEFAULT_GRADIENT_SEGMENTS,
+        track_bg=track_bg,
+        border_color=border_color,
+        canvas_bg=surface_bg,
+    )
+    conv_bar.grid(row=0, column=4, sticky="ew", padx=(0, 6))
+
+    conv_detail_var = tk.StringVar(value="Disabled / Raw only")
+    ttk.Label(
+        subbars_row,
+        textvariable=conv_detail_var,
+        style="Muted.TLabel",
+        width=-19,
+        anchor="w",
+    ).grid(row=0, column=5, sticky="w")
+
+    footer = ProgressTelemetryFooter(
+        container=parent,  # type: ignore[arg-type]
+        status_row=status_row,
+        progress_row=progress_row,
+        subbars_row=subbars_row,
+        signal_canvas=signal_canvas,
+        total_bar=total_bar,
+        dl_bar=dl_bar,
+        conv_bar=conv_bar,
+        stage_var=stage_var,
+        stats_var=stats_var,
+        total_pct_var=total_pct_var,
+        dl_detail_var=dl_detail_var,
+        conv_detail_var=conv_detail_var,
+        btn_minimize_tray=btn_minimize_tray,
+        btn_cancel=btn_cancel,
+        can_resume=can_resume,
+    )
+
+    if bind_tooltip is not None:
+        bind_tooltip(
+            btn_minimize_tray,
+            lambda _event: (
+                "Minimize Kyouka to the system tray (or taskbar if tray support is unavailable) "
+                "while the active download or conversion continues in the background."
+            ),
+        )
+        bind_tooltip(
+            btn_cancel,
+            lambda _event: (
+                "Request safe cancellation. Active downloads/processes finish or stop at their "
+                "next safe boundary and temporary partial files are cleaned up."
+            ),
+        )
+        bind_tooltip(
+            signal_canvas,
+            lambda _event: (
+                f"Live HTTP connection indicator ({footer._active_http_count} active HTTP request(s)). "
+                "Animates only while network requests are open or discovery is running, and rests idle "
+                "during cache skips, retry backoff sleep, and offline conversion."
+            ),
+        )
+        bind_tooltip(
+            total_bar.canvas,
+            lambda _event: (
+                "Overall job progress combining fixed-denominator per-target download work units "
+                "and Stage 2/3 inspection or conversion tasks without mid-job resets."
+            ),
+        )
+        bind_tooltip(
+            dl_bar.canvas,
+            lambda _event: (
+                "Download stage progress weighted by expected manifest bytes with live in-flight "
+                "bytes when known, or target count when sizes are unavailable."
+            ),
+        )
+        bind_tooltip(
+            conv_bar.canvas,
+            lambda _event: (
+                "Stage 2 bundle inventory/content indexing and Stage 3 conversion progress, "
+                "counting each eligible non-CDB asset once when resolved (converted, skipped, "
+                "content-filtered, or failed). Displays 'Disabled / Raw only' when no Stage 2 "
+                "or conversion work is scheduled."
+            ),
+        )
+
+    return footer

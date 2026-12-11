@@ -1,0 +1,517 @@
+class ProgressTelemetryUITests(unittest.TestCase):
+    def test_palette_interpolates_little_lyrical_stops(self) -> None:
+        palette = build_gradient_palette(48, GRADIENT_STOPS)
+        self.assertEqual(len(palette), 48)
+        self.assertEqual(palette[0], GRADIENT_STOPS[0])
+        self.assertEqual(palette[-1], GRADIENT_STOPS[-1])
+
+    def test_gradient_bar_constant_51_items_and_o1_coords_over_1000_ticks(self) -> None:
+        with (
+            patch("src.ui.progress_telemetry.ttk.Frame.__init__", return_value=None),
+            patch("src.ui.progress_telemetry.ttk.Frame.columnconfigure"),
+            patch("src.ui.progress_telemetry.ttk.Frame.rowconfigure"),
+            patch("src.ui.progress_telemetry.tk.Canvas", _FakeCanvas),
+        ):
+            bar = GradientProgressBar(None, height=14, segments=DEFAULT_GRADIENT_SEGMENTS)
+            self.assertEqual(len(bar.canvas.items), 51)
+
+            for i in range(1050):
+                if i % 2 == 0:
+                    bar.set_fraction((i % 100) / 100.0)
+                else:
+                    bar.step_indeterminate((i % 50) / 50.0)
+
+            for width in (320, 480, 640):
+                bar._on_configure(SimpleNamespace(width=width, height=14))
+            self.assertEqual(len(bar.canvas.after_idle_calls), 1)
+            idle_fn = next(iter(bar.canvas.after_idle_calls.values()))
+            idle_fn()
+
+            self.assertEqual(len(bar.canvas.items), 51)
+            self.assertEqual(bar.canvas.delete_calls, 0)
+
+    def test_connection_signal_timer_pause_unmap_tray_resume_map_and_destroy(self) -> None:
+        container = _FakeContainer()
+
+        class _DummySignal(_FakeCanvas):
+            def __init__(self) -> None:
+                super().__init__(width=20, height=16)
+                self._idle_color = "#D8CDE9"
+                self._width = 20
+                self._height = 16
+                self._bar_ids = [
+                    self.create_rectangle(0, 0, 3, 4) for _ in range(4)
+                ]
+                self.idle_calls = 0
+                self.step_calls = 0
+
+            def set_idle(self) -> None:
+                self.idle_calls += 1
+
+            def step(self, phase: float, *, active_http_count: int = 0, indeterminate: bool = False) -> None:
+                del phase, active_http_count, indeterminate
+                self.step_calls += 1
+
+        sig = _DummySignal()
+        self.assertEqual(len(sig._bar_ids), 4)
+        total_bar = SimpleNamespace(
+            set_fraction=Mock(),
+            step_indeterminate=Mock(),
+            cget=Mock(return_value="determinate"),
+            canvas=object(),
+        )
+        dl_bar = SimpleNamespace(set_fraction=Mock(), canvas=object())
+        conv_bar = SimpleNamespace(set_fraction=Mock(), canvas=object())
+        subbars_row = _FakeContainer()
+        footer = ProgressTelemetryFooter(
+            container=container,  # type: ignore[arg-type]
+            status_row=_FakeContainer(),  # type: ignore[arg-type]
+            progress_row=_FakeContainer(),  # type: ignore[arg-type]
+            subbars_row=subbars_row,  # type: ignore[arg-type]
+            signal_canvas=sig,  # type: ignore[arg-type]
+            total_bar=total_bar,  # type: ignore[arg-type]
+            dl_bar=dl_bar,  # type: ignore[arg-type]
+            conv_bar=conv_bar,  # type: ignore[arg-type]
+            stage_var=_FakeStringVar("Ready."),  # type: ignore[arg-type]
+            stats_var=_FakeStringVar(""),  # type: ignore[arg-type]
+            total_pct_var=_FakeStringVar("0.00%"),  # type: ignore[arg-type]
+            dl_detail_var=_FakeStringVar("0/0"),  # type: ignore[arg-type]
+            conv_detail_var=_FakeStringVar("Disabled / Raw only"),  # type: ignore[arg-type]
+            btn_minimize_tray=_FakeContainer(),  # type: ignore[arg-type]
+            btn_cancel=_FakeContainer(),  # type: ignore[arg-type]
+        )
+        self.assertEqual(subbars_row.grid_remove_calls, 1)
+        self.assertEqual(len(container.after_calls), 0)
+
+        footer.set_activity(active_http_count=0, indeterminate=False)
+        self.assertEqual(len(container.after_calls), 0)
+
+        footer.set_activity(active_http_count=2, indeterminate=False)
+        self.assertEqual(len(container.after_calls), 1)
+        tid, (ms, tick_fn) = next(iter(container.after_calls.items()))
+        self.assertEqual(ms, ANIM_INTERVAL_MS)
+        container.after_calls.pop(tid)
+        tick_fn()
+        self.assertEqual(sig.step_calls, 1)
+        self.assertEqual(len(container.after_calls), 1)
+
+        footer._on_container_unmap(SimpleNamespace(widget=_FakeContainer()))
+        self.assertEqual(len(container.after_calls), 1)
+        footer._on_container_unmap(SimpleNamespace(widget=container))
+        self.assertEqual(len(container.after_calls), 0)
+
+        footer._on_container_map(SimpleNamespace(widget=container))
+        self.assertEqual(len(container.after_calls), 1)
+
+        footer.set_paused(True)
+        self.assertEqual(len(container.after_calls), 0)
+        footer.set_paused(False)
+        self.assertEqual(len(container.after_calls), 1)
+
+        facade = footer.compat_progress_facade()
+        facade.configure(mode="determinate", maximum=200, value=50)
+        self.assertEqual(facade["maximum"], 200.0)
+        self.assertEqual(facade.cget("value"), 50.0)
+        total_bar.set_fraction.assert_called_with(0.25)
+
+        footer._on_container_destroy(SimpleNamespace(widget=_FakeContainer()))
+        self.assertFalse(footer._destroyed)
+        footer._on_container_destroy(SimpleNamespace(widget=container))
+        self.assertTrue(footer._destroyed)
+        self.assertEqual(len(container.after_calls), 0)
+
+    def test_gui_app_wiring_delta_and_cancel_honesty_headless(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app._busy = False
+        app._cancel_event = threading.Event()
+        app._ui_queue = __import__("queue").Queue(maxsize=100)
+        app._ui_control_queue = __import__("queue").SimpleQueue()
+        app._dropped_ui_events = 0
+        app._pending_completion_data = None
+        app._run_started_monotonic = None
+        app._run_token = 0
+        app._pipeline_download_progress = None
+        app._set_busy = Mock()
+        app._append_log = Mock()
+        app.root = _FakeContainer()
+        app.notebook = Mock()
+        app.log_tab = object()
+        app.log_text = Mock()
+
+        subbars_row = _FakeContainer()
+        footer = ProgressTelemetryFooter(
+            container=_FakeContainer(),  # type: ignore[arg-type]
+            status_row=_FakeContainer(),  # type: ignore[arg-type]
+            progress_row=_FakeContainer(),  # type: ignore[arg-type]
+            subbars_row=subbars_row,  # type: ignore[arg-type]
+            signal_canvas=Mock(),  # type: ignore[arg-type]
+            total_bar=Mock(),  # type: ignore[arg-type]
+            dl_bar=Mock(),  # type: ignore[arg-type]
+            conv_bar=Mock(),  # type: ignore[arg-type]
+            stage_var=_FakeStringVar("Ready."),  # type: ignore[arg-type]
+            stats_var=_FakeStringVar(""),  # type: ignore[arg-type]
+            total_pct_var=_FakeStringVar("0.00%"),  # type: ignore[arg-type]
+            dl_detail_var=_FakeStringVar("0/0"),  # type: ignore[arg-type]
+            conv_detail_var=_FakeStringVar("Disabled / Raw only"),  # type: ignore[arg-type]
+            btn_minimize_tray=_FakeContainer(),  # type: ignore[arg-type]
+            btn_cancel=_FakeContainer(),  # type: ignore[arg-type]
+        )
+        app._telemetry_footer = footer
+        app.progress_bar = footer.compat_progress_facade()
+        app.progress_pct_var = footer.total_pct_var
+        app.stage_var = footer.stage_var
+        app.stats_var = footer.stats_var
+
+        plan = ([("t1", 100), ("t2", 100)], ["t1", "t2"])
+
+        def _cancelled_task(cb: DatamineCallbacks, _cancel: threading.Event) -> DatamineSummary:
+            cb.on_telemetry(
+                {
+                    "kind": "dl_settled",
+                    "target_id": "t1",
+                    "status": "downloaded",
+                    "expected_size": 100,
+                }
+            )
+            cb.on_telemetry(
+                {"kind": "proc_settled", "target_id": "t1", "outcome": "converted"}
+            )
+            return DatamineSummary(
+                total_targets=2, downloaded=1, converted=1, cancelled=True
+            )
+
+        class _InlineThread:
+            def __init__(self, target, daemon=True) -> None:
+                self._target = target
+                del daemon
+
+            def start(self) -> None:
+                self._target()
+
+        with patch("src.gui.threading.Thread", _InlineThread):
+            KyoukaAssetExplorerApp._run_in_background(
+                app,
+                _cancelled_task,
+                pipeline_mode=True,
+                initial_plan=plan,
+            )
+
+        KyoukaAssetExplorerApp._drain_queue(app)
+        self.assertEqual(app.progress_pct_var.get(), "50.00%")
+        self.assertFalse(footer._subbars_visible)
+        self.assertEqual(footer._active_http_count, 0)
+
+    def test_single_bar_60ms_drain_lockstep_and_cross_run_hygiene(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app._busy = False
+        app._cancel_event = threading.Event()
+        app._ui_queue = queue.Queue(maxsize=100)
+        app._ui_control_queue = queue.SimpleQueue()
+        app._dropped_ui_events = 0
+        app._pending_completion_data = None
+        app._run_started_monotonic = None
+        app._run_token = 0
+        app._pipeline_download_progress = None
+        app._set_busy = lambda busy: setattr(app, "_busy", bool(busy))
+        app._append_log = Mock()
+        app.root = _FakeContainer()
+        app.notebook = Mock()
+        app.log_tab = object()
+        app.log_text = Mock()
+
+        subbars_row = _FakeContainer()
+        total_bar = Mock()
+        dl_bar = Mock()
+        conv_bar = Mock()
+        footer = ProgressTelemetryFooter(
+            container=_FakeContainer(),  # type: ignore[arg-type]
+            status_row=_FakeContainer(),  # type: ignore[arg-type]
+            progress_row=_FakeContainer(),  # type: ignore[arg-type]
+            subbars_row=subbars_row,  # type: ignore[arg-type]
+            signal_canvas=Mock(),  # type: ignore[arg-type]
+            total_bar=total_bar,  # type: ignore[arg-type]
+            dl_bar=dl_bar,  # type: ignore[arg-type]
+            conv_bar=conv_bar,  # type: ignore[arg-type]
+            stage_var=_FakeStringVar("Ready."),  # type: ignore[arg-type]
+            stats_var=_FakeStringVar(""),  # type: ignore[arg-type]
+            total_pct_var=_FakeStringVar("0.00%"),  # type: ignore[arg-type]
+            dl_detail_var=_FakeStringVar("0/0"),  # type: ignore[arg-type]
+            conv_detail_var=_FakeStringVar("Disabled / Raw only"),  # type: ignore[arg-type]
+            btn_minimize_tray=_FakeContainer(),  # type: ignore[arg-type]
+            btn_cancel=_FakeContainer(),  # type: ignore[arg-type]
+        )
+        app._telemetry_footer = footer
+        app.progress_bar = footer.compat_progress_facade()
+        app.progress_bar.set_single_bar_observer(
+            lambda mode, value, maximum: KyoukaAssetExplorerApp._on_single_bar_changed(
+                app, mode, value, maximum
+            )
+        )
+        app.progress_pct_var = footer.total_pct_var
+        app.stage_var = footer.stage_var
+        app.stats_var = footer.stats_var
+
+        class _InlineThread:
+            def __init__(self, target, daemon=True) -> None:
+                self._target = target
+                del daemon
+
+            def start(self) -> None:
+                self._target()
+
+        # Run 1: indeterminate single-bar finishes cleanly -> 100% lockstep without clobber
+        with patch("src.gui.threading.Thread", _InlineThread):
+            KyoukaAssetExplorerApp._run_in_background(
+                app,
+                lambda _cb, _c: "ok",
+                pipeline_mode=False,
+            )
+        KyoukaAssetExplorerApp._drain_queue(app)
+        self.assertEqual(app.progress_pct_var.get(), "100%")
+        self.assertEqual(app.progress_bar.cget("value"), 100.0)
+        total_bar.set_fraction.assert_called_with(1.0)
+
+        # Run 2: single-bar determinate progress survives repeated 60ms _drain_queue polls
+        captured_cb: list[DatamineCallbacks] = []
+
+        class _ManualThread:
+            def __init__(self, target, daemon=True) -> None:
+                del target, daemon
+
+            def start(self) -> None:
+                pass
+
+        with patch("src.gui.threading.Thread", _ManualThread):
+            # Pre-seed stale Run 1 log + stale Run 1 stage/progress to test selective purge
+            app._ui_queue.put_nowait(("log", ("warn", "Run 1 warning preserved")))
+            app._ui_queue.put_nowait(("stage", "Stale Run 1 stage"))
+            app._ui_queue.put_nowait(("progress", ("download", 9, 10, "stale", DatamineSummary())))
+            KyoukaAssetExplorerApp._run_in_background(
+                app,
+                lambda cb, _c: captured_cb.append(cb),
+                pipeline_mode=False,
+            )
+        # Drain preserved log and verify stale stage/progress were dropped
+        KyoukaAssetExplorerApp._drain_queue(app)
+        app._append_log.assert_any_call("warn", "Run 1 warning preserved")
+        self.assertNotEqual(app.stage_var.get(), "Stale Run 1 stage")
+
+        # Simulate single-bar determinate progress while busy
+        KyoukaAssetExplorerApp._handle_ui_event(
+            app, "progress", ("Explorer", 3, 10, "m3", DatamineSummary())
+        )
+        for _ in range(3):
+            KyoukaAssetExplorerApp._drain_queue(app)
+        self.assertFalse(footer._indeterminate)
+        self.assertAlmostEqual(app._pipeline_telemetry.snapshot().total_fraction, 0.3)
+        total_bar.set_fraction.assert_called_with(0.3)
+
+        # Finish Run 2 cleanly, then Run 3 errors while indeterminate -> must NOT snap to 1.0
+        app._busy = False
+        with patch("src.gui.threading.Thread", _InlineThread):
+            KyoukaAssetExplorerApp._run_in_background(
+                app,
+                lambda _cb, _c: (_ for _ in ()).throw(RuntimeError("boom")),
+                on_error=lambda _exc: None,
+                pipeline_mode=False,
+            )
+        KyoukaAssetExplorerApp._drain_queue(app)
+        err_snap = app._pipeline_telemetry.snapshot(None)
+        self.assertTrue(err_snap.failed)
+        self.assertFalse(err_snap.cancelled)
+        self.assertEqual(app.progress_pct_var.get(), "Failed")
+        total_bar.set_fraction.assert_called_with(0.0)
+
+        # apply_snapshot on cancelled/failed pipeline must NOT re-show collapsed subbars_row
+        footer.set_subbars_visible(False)
+        failed_pipe = PipelineTelemetryState(run_token=99)
+        failed_pipe.declare_plan(dl_targets=[("x", 100)], proc_ids=["x"])
+        failed_pipe.mark_failed()
+        footer.apply_snapshot(failed_pipe.snapshot(None))
+        self.assertFalse(footer._subbars_visible)
+
+    def test_gradient_bar_unmapped_winfo_1_and_narrow_width_slice_clamping(self) -> None:
+        class _UnmappedCanvas(_FakeCanvas):
+            def winfo_width(self) -> int:
+                return 1
+
+            def winfo_height(self) -> int:
+                return 1
+
+        with (
+            patch("src.ui.progress_telemetry.ttk.Frame.__init__", return_value=None),
+            patch("src.ui.progress_telemetry.ttk.Frame.columnconfigure"),
+            patch("src.ui.progress_telemetry.ttk.Frame.rowconfigure"),
+            patch("src.ui.progress_telemetry.tk.Canvas", _UnmappedCanvas),
+        ):
+            bar = GradientProgressBar(None, width=120, height=14, segments=48)
+            bar._width_hint = 200
+            bar._flush_relayout()
+            self.assertEqual(bar._width_hint, 200)
+            self.assertEqual(bar._height, 14)
+
+            bar._relayout(width=20, height=12)
+            ix0, _iy0, ix1, _iy1 = bar._inner_bounds(20, 12)
+            for rect_id in bar._slice_ids:
+                x0, _y0, x1, _y1 = bar.canvas.items[rect_id]["coords"]
+                self.assertGreaterEqual(x0, ix0)
+                self.assertLess(x0, x1)
+                self.assertLessEqual(x1, ix1)
+
+    def test_container_map_respects_can_resume_tray_guard(self) -> None:
+        container = _FakeContainer()
+        resumable = [False]
+        footer = ProgressTelemetryFooter(
+            container=container,  # type: ignore[arg-type]
+            status_row=_FakeContainer(),  # type: ignore[arg-type]
+            progress_row=_FakeContainer(),  # type: ignore[arg-type]
+            subbars_row=_FakeContainer(),  # type: ignore[arg-type]
+            signal_canvas=Mock(),  # type: ignore[arg-type]
+            total_bar=Mock(),  # type: ignore[arg-type]
+            dl_bar=Mock(),  # type: ignore[arg-type]
+            conv_bar=Mock(),  # type: ignore[arg-type]
+            stage_var=_FakeStringVar("Ready."),  # type: ignore[arg-type]
+            stats_var=_FakeStringVar(""),  # type: ignore[arg-type]
+            total_pct_var=_FakeStringVar("0.00%"),  # type: ignore[arg-type]
+            dl_detail_var=_FakeStringVar("0/0"),  # type: ignore[arg-type]
+            conv_detail_var=_FakeStringVar("Disabled / Raw only"),  # type: ignore[arg-type]
+            btn_minimize_tray=_FakeContainer(),  # type: ignore[arg-type]
+            btn_cancel=_FakeContainer(),  # type: ignore[arg-type]
+            can_resume=lambda: resumable[0],
+        )
+        footer.set_activity(active_http_count=1, indeterminate=False)
+        footer.set_paused(True)
+        self.assertEqual(len(container.after_calls), 0)
+
+        footer._on_container_map(SimpleNamespace(widget=container))
+        self.assertTrue(footer._paused)
+        self.assertEqual(len(container.after_calls), 0)
+
+        resumable[0] = True
+        footer._on_container_map(SimpleNamespace(widget=container))
+        self.assertFalse(footer._paused)
+        self.assertEqual(len(container.after_calls), 1)
+
+    def test_start_delta_update_attaches_telemetry_to_db_updater(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app.delta_scope_var = _FakeStringVar("all")
+        app.delta_include_media_var = SimpleNamespace(get=lambda: False)
+        app.version_var = _FakeStringVar("10071800")
+        app.preset_desc_var = _FakeStringVar("")
+        app.stage_var = _FakeStringVar("")
+        app.settings = RuntimeSettings(output_dir=".")
+        app._active_master_db_path = lambda: Path("master.db")
+
+        captured_tasks: list[object] = []
+        app._run_in_background = lambda task_fn, **_kw: captured_tasks.append(task_fn)
+        KyoukaAssetExplorerApp._start_delta_update(app)
+        self.assertEqual(len(captured_tasks), 1)
+
+        mailbox = TransferTelemetryMailbox()
+        fake_updater = Mock()
+        fake_updater.ensure_latest.side_effect = RuntimeError("stop after attach")
+        cancel_ev = threading.Event()
+        cancel_ev.set()
+        cb = DatamineCallbacks(
+            on_log=lambda *_a: None,
+            on_stage=lambda *_a: None,
+            transfer_mailbox=mailbox,
+        )
+        with (
+            patch("src.gui.DatabaseUpdater.for_settings", return_value=fake_updater),
+            patch("src.gui.DatabaseUpdater.validate_database_file", return_value=SimpleNamespace(valid=False)),
+            patch("src.gui.Dataminer.reset_database_cache"),
+        ):
+            with self.assertRaises(RuntimeError):
+                captured_tasks[0](cb, cancel_ev)
+        fake_updater.set_telemetry.assert_called_once_with(mailbox)
+
+    def test_real_tk_smoke_skipped_when_headless(self) -> None:
+        try:
+            root = tk.Tk()
+        except tk.TclError as exc:
+            self.skipTest(f"No Tk display available in headless environment: {exc}")
+        try:
+            root.withdraw()
+            container = ttk.Frame(root)
+            container.grid(row=0, column=0, sticky="ew")
+            bound_widgets: list[tk.Widget] = []
+            bound_providers: list[object] = []
+
+            def _record_tooltip(widget: tk.Widget, provider) -> None:
+                bound_widgets.append(widget)
+                bound_providers.append(provider)
+
+            footer = build_progress_telemetry_footer(
+                container,
+                on_minimize_tray=lambda: None,
+                on_cancel=lambda: None,
+                bind_tooltip=_record_tooltip,
+            )
+            self.assertEqual(len(footer.total_bar.canvas.find_all()), 51)
+            self.assertEqual(len(footer.dl_bar.canvas.find_all()), 51)
+            self.assertEqual(len(footer.conv_bar.canvas.find_all()), 51)
+            self.assertEqual(len(footer.signal_canvas.find_all()), 4)
+
+            self.assertIn(footer.signal_canvas, bound_widgets)
+            self.assertIn(footer.total_bar.canvas, bound_widgets)
+            self.assertIn(footer.dl_bar.canvas, bound_widgets)
+            self.assertIn(footer.conv_bar.canvas, bound_widgets)
+            self.assertIn(footer.btn_minimize_tray, bound_widgets)
+            self.assertIn(footer.btn_cancel, bound_widgets)
+            for prov in bound_providers:
+                text = prov(None)
+                self.assertTrue(text.strip())
+                self.assertIsNone(_JP_CHAR_RE.search(text))
+
+            root.geometry("980x680")
+            state = PipelineTelemetryState(run_token=1)
+            state.declare_plan(dl_targets=[("a", 100)], proc_ids=["a"])
+            footer.set_subbars_visible(True)
+            footer.apply_snapshot(
+                state.snapshot(TransferSnapshot(active_http_count=1, inflight=()))
+            )
+            footer.dl_detail_var.set("999.9 MiB/1.2 GiB · 1,234/2,000")
+            footer.conv_detail_var.set("Disabled / Raw only")
+            root.update_idletasks()
+            self.assertLessEqual(container.winfo_reqwidth(), 960)
+            self.assertGreaterEqual(footer.dl_bar.winfo_reqwidth(), 80)
+            self.assertGreaterEqual(footer.conv_bar.winfo_reqwidth(), 80)
+            self.assertGreater(footer.btn_minimize_tray.winfo_reqwidth(), 0)
+            self.assertGreater(footer.btn_cancel.winfo_reqwidth(), 0)
+
+            footer.set_paused(True)
+            footer.set_paused(False)
+            footer.set_subbars_visible(False)
+            root.update_idletasks()
+            self.assertEqual(len(footer.total_bar.canvas.find_all()), 51)
+
+            # High-DPI (150% / scaling 2.0 on 96-DPI baseline) fresh footer geometry check
+            orig_scaling = root.tk.call("tk", "scaling")
+            try:
+                root.tk.call("tk", "scaling", 2.0)
+                hidpi_container = ttk.Frame(root)
+                hidpi_container.grid(row=1, column=0, sticky="ew")
+                hidpi_footer = build_progress_telemetry_footer(
+                    hidpi_container,
+                    on_minimize_tray=lambda: None,
+                    on_cancel=lambda: None,
+                )
+                hidpi_footer.set_subbars_visible(True)
+                hidpi_footer.dl_detail_var.set("999.9 MiB/1.2 GiB · 1,234/2,000")
+                hidpi_footer.conv_detail_var.set("Disabled / Raw only")
+                root.update_idletasks()
+                self.assertGreaterEqual(hidpi_footer.dl_bar.winfo_reqwidth(), 80)
+                self.assertGreaterEqual(hidpi_footer.conv_bar.winfo_reqwidth(), 80)
+                self.assertLessEqual(hidpi_container.winfo_reqwidth(), 960)
+            finally:
+                root.tk.call("tk", "scaling", orig_scaling)
+        finally:
+            try:
+                root.destroy()
+            except tk.TclError:
+                pass
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,239 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import platform
+import re
+import struct
+import sys
+import tempfile
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Literal, Mapping
+from uuid import uuid4
+
+from . import __version__
+from .asset_bundle import MAX_BUNDLE_JAPANESE_TEXT_BYTES, _get_unitypy
+from .coneshell_v3 import V3_MAGIC, inspect_cdb_v3
+from .story_deserializer import deserialize_story_raw
+from .unity_text import (
+    decode_text_asset_payload,
+    extract_japanese_text_fields,
+    extract_text_asset_fields,
+    has_game_specific_typetree,
+    read_monoscript_metadata,
+)
+
+StageStatus = Literal["passed", "partial", "failed", "skipped", "unsupported"]
+SUPPORTED_UNITY_SUFFIXES = {".unity3d", ".asset"}
+# Match the raw TextAsset byte ceiling used by the normal Unity inventory path.
+MAX_PARSER_LAB_STORY_PAYLOAD_BYTES = MAX_BUNDLE_JAPANESE_TEXT_BYTES
+CDB_EXTENSIONS = {".cdb"}
+SIGNATURE_EXTENSIONS = {".sig"}
+SUPPORTED_OBJECT_TYPES = {
+    "TextAsset",
+    "Texture2D",
+    "Sprite",
+    "MonoBehaviour",
+    "ScriptableObject",
+}
+
+
+@dataclass
+class ParserLabStage:
+    name: str
+    status: StageStatus
+    message: str
+    metrics: dict[str, int | float | str | bool] = field(default_factory=dict)
+    errors: list[str] = field(default_factory=list)
+
+
+@dataclass
+class ParserLabReport:
+    input_path: str
+    input_name: str
+    extension: str
+    inspected_at_utc: str
+    operating_system: str
+    python_version: str
+    application_version: str
+    unitypy_version: str = ""
+    byte_size: int | None = None
+    actual_md5: str = ""
+    sha256: str = ""
+    expected_size: int | None = None
+    expected_md5: str = ""
+    expected_sha256: str = ""
+    expected_output_sha256: str = ""
+    format_candidate: str = "unknown"
+    outcome: str = "failed"
+    first_failed_stage: str = ""
+    first_blocked_stage: str = ""
+    rsa_signature: dict[str, Any] = field(default_factory=dict)
+    aes_gcm: dict[str, Any] = field(default_factory=dict)
+    sqlite_summary: dict[str, Any] = field(default_factory=dict)
+    output_sha256: str = ""
+    output_path: str = ""
+    output_promoted: bool = False
+    warnings: list[str] = field(default_factory=list)
+    serialized_file_count: int | None = None
+    object_count: int = 0
+    object_scan_truncated: bool = False
+    object_type_counts: dict[str, int] = field(default_factory=dict)
+    object_read_failures: int = 0
+    supported_payload_objects: int = 0
+    successfully_read_payload_objects: int = 0
+    unparsed_script_objects: int = 0
+    text_decode_failures: int = 0
+    japanese_text_field_count: int = 0
+    japanese_text_samples: list[dict[str, str | int]] = field(default_factory=list)
+    story_text_asset_count: int = 0
+    story_payload_bytes: int = 0
+    story_payload_limit_exceeded: bool = False
+    story_command_count: int = 0
+    story_japanese_command_count: int = 0
+    story_command_id_counts: dict[str, int] = field(default_factory=dict)
+    story_command_id_counts_truncated: bool = False
+    story_parse_failures: int = 0
+    story_text_assets: list[dict[str, str | int]] = field(default_factory=list)
+    stages: list[ParserLabStage] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def _normalize_expected_md5(value: str | None) -> str:
+    digest = str(value or "").strip().casefold()
+    if digest and re.fullmatch(r"[0-9a-f]{32}", digest) is None:
+        raise ValueError("Expected manifest MD5 must be exactly 32 hexadecimal characters.")
+    return digest
+
+
+def _normalize_expected_sha256(value: str | None, label: str = "Expected SHA-256") -> str:
+    digest = str(value or "").strip().casefold()
+    if digest and re.fullmatch(r"[0-9a-f]{64}", digest) is None:
+        raise ValueError(f"{label} must be exactly 64 hexadecimal characters.")
+    return digest
+
+
+def _value(data: Any, key: str, default: Any = None) -> Any:
+    if isinstance(data, Mapping):
+        return data.get(key, default)
+    return getattr(data, key, default)
+
+
+def _bounded_error(value: object, limit: int = 500) -> str:
+    text = f"{type(value).__name__}: {value}"
+    return text[:limit]
+
+
+def _add_stage(
+    report: ParserLabReport,
+    name: str,
+    status: StageStatus,
+    message: str,
+    *,
+    metrics: dict[str, int | float | str | bool] | None = None,
+    errors: list[str] | None = None,
+) -> None:
+    report.stages.append(
+        ParserLabStage(
+            name=name,
+            status=status,
+            message=message,
+            metrics=metrics or {},
+            errors=(errors or [])[:50],
+        )
+    )
+    if status == "failed" and not report.first_failed_stage:
+        report.first_failed_stage = name
+    if status in {"partial", "failed", "unsupported"} and not report.first_blocked_stage:
+        report.first_blocked_stage = name
+
+
+def _finalize(report: ParserLabReport, *, forced_outcome: str = "") -> ParserLabReport:
+    statuses = [stage.status for stage in report.stages]
+    if "failed" in statuses:
+        report.outcome = "failed"
+    elif "unsupported" in statuses:
+        report.outcome = "unsupported"
+    elif "partial" in statuses or forced_outcome == "partial":
+        report.outcome = "partial"
+    else:
+        report.outcome = "complete"
+    return report
+
+
+def _bounded_story_payload(
+    raw_payload: Any,
+    max_bytes: int,
+) -> tuple[bytearray | bytes | None, int]:
+    """Restore Story bytes without allocating an unbounded UTF-8 copy.
+
+    For UnityPy strings, encode in bounded chunks and stop as soon as the
+    remaining aggregate byte budget would be exceeded. A size of -1 means the
+    full encoded size was intentionally not materialized.
+    """
+    if isinstance(raw_payload, str):
+        encoded = bytearray()
+        for offset in range(0, len(raw_payload), 64 * 1024):
+            chunk = raw_payload[offset : offset + 64 * 1024].encode(
+                "utf-8",
+                errors="surrogateescape",
+            )
+            if len(encoded) + len(chunk) > max_bytes:
+                return None, -1
+            encoded.extend(chunk)
+        return encoded, len(encoded)
+    if isinstance(raw_payload, memoryview):
+        payload_size = raw_payload.nbytes
+        if payload_size > max_bytes:
+            return None, payload_size
+        return raw_payload.tobytes(), payload_size
+    if isinstance(raw_payload, (bytes, bytearray)):
+        payload_size = len(raw_payload)
+        if payload_size > max_bytes:
+            return None, payload_size
+        return bytes(raw_payload), payload_size
+    raise TypeError("Story TextAsset payload is not a string or bytes-like value.")
+
+
+def _hash_file(path: Path) -> tuple[int, str, str]:
+    md5 = hashlib.md5(usedforsecurity=False)
+    sha256 = hashlib.sha256()
+    byte_count = 0
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            byte_count += len(chunk)
+            md5.update(chunk)
+            sha256.update(chunk)
+    return byte_count, md5.hexdigest(), sha256.hexdigest()
+
+
+def _append_text_samples(
+    report: ParserLabReport,
+    *,
+    path_id: int,
+    object_type: str,
+    object_name: str,
+    fields: tuple[Any, ...],
+    max_samples: int,
+) -> None:
+    report.japanese_text_field_count += len(fields)
+    for item in fields:
+        if len(report.japanese_text_samples) >= max_samples:
+            return
+        source_text = str(getattr(item, "source_text", "") or "")
+        field_path = str(getattr(item, "field_path", "") or "")
+        report.japanese_text_samples.append(
+            {
+                "path_id": path_id,
+                "object_type": object_type,
+                "object_name": object_name[:200],
+                "field_path": field_path[:400],
+                "source_text": source_text[:500],
+            }
+        )
+
+

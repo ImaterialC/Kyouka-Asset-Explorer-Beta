@@ -1,0 +1,386 @@
+def extract_monobehaviour_structures(
+    *,
+    env: Any,
+    bundle_name: str,
+    bundle_path: Path,
+    bundle_raw_path: str,
+    base_dir: Path,
+    regex: Pattern[str] | None = None,
+    settings: RuntimeSettings | None = None,
+    content_profile: str = BundleContentProfile.ALL.value,
+    layout_session: DerivativeLayoutSession | None = None,
+    on_log: Callable[[str, str], None] | None = None,
+    max_objects: int = 100_000,
+    cancel_event: Any | None = None,
+) -> tuple[int, int, list[str]]:
+    """Extract supported structured MonoBehaviours (UIAtlas, SubtitleData).
+
+    Fail-safe: missing, stripped, or unreadable TypeTrees log a bounded warning
+    and return cleanly without aborting raw downloads or Texture2D/TextAsset extraction.
+    """
+    extracted = 0
+    skipped = 0
+    errors: list[str] = []
+
+    if cancel_event is not None and cancel_event.is_set():
+        return 0, 0, []
+
+    objects = getattr(env, "objects", None)
+    if not objects:
+        return 0, 0, []
+
+    monobehaviours: list[tuple[int, Any]] = []
+    raw_objects: dict[tuple[str, int], Any] = {}
+    texture_objects: list[Any] = []
+
+    inspected = 0
+    for obj in objects:
+        if cancel_event is not None and cancel_event.is_set():
+            return 0, 0, []
+        inspected += 1
+        if inspected > max_objects:
+            break
+        obj_type = str(getattr(getattr(obj, "type", None), "name", "") or "")
+        sf_name = _object_sf_name(obj)
+        path_id = _object_path_id(obj)
+        if path_id:
+            raw_objects[(sf_name, path_id)] = obj
+            raw_objects.setdefault(("", path_id), obj)
+        if obj_type == "MonoBehaviour":
+            monobehaviours.append((inspected, obj))
+        elif obj_type == "Texture2D":
+            texture_objects.append(obj)
+
+    if not monobehaviours:
+        return 0, 0, []
+
+    textures_loaded = False
+    textures_by_key: dict[tuple[str, int], _TextureInfo] = {}
+    textures_list: list[_TextureInfo] = []
+
+    def _ensure_textures_loaded() -> None:
+        nonlocal textures_loaded
+        if textures_loaded:
+            return
+        textures_loaded = True
+        for tex_obj in texture_objects:
+            tex_info = _read_texture_info(tex_obj)
+            if tex_info is not None:
+                textures_list.append(tex_info)
+                if tex_info.path_id:
+                    textures_by_key[(tex_info.sf_name, tex_info.path_id)] = tex_info
+                    textures_by_key.setdefault(("", tex_info.path_id), tex_info)
+
+    should_overwrite = settings.overwrite if settings is not None else False
+    material_cache: dict[tuple[str, int], _LinkedObjectMeta | None] = {}
+    gameobject_cache: dict[tuple[str, int], _LinkedObjectMeta | None] = {}
+    seen_atlases: set[tuple[str, str]] = set()
+    seen_skipped_atlases: set[tuple[str, str]] = set()
+    emitted_paths_in_bundle: set[str] = set()
+    pending_outputs: list[_PendingMonoBehaviourOutput] = []
+
+    for obj_index, obj in monobehaviours:
+        if cancel_event is not None and cancel_event.is_set():
+            return extracted, skipped, errors
+        path_id = _object_path_id(obj)
+        sf_name = _object_sf_name(obj)
+        sf_or_idx = f"{sf_name}:{obj_index}" if sf_name else str(obj_index)
+
+        try:
+            data = obj.read(check_read=False)
+        except Exception as exc:
+            _emit_log(
+                on_log,
+                "warn",
+                f"{bundle_name} (Path ID {path_id}): Unable to read MonoBehaviour header: "
+                f"{type(exc).__name__}: {exc}",
+            )
+            continue
+
+        script_name, script_namespace, script_assembly = read_monoscript_metadata(data)
+        is_uiatlas = script_name == "UIAtlas"
+        is_subtitle = script_name == "SubtitleData"
+        if not is_uiatlas and not is_subtitle:
+            continue
+
+        if is_uiatlas and not _is_uiatlas_enabled(settings, content_profile):
+            skipped += 1
+            continue
+        if is_subtitle and not _is_subtitle_enabled(settings, content_profile):
+            skipped += 1
+            continue
+
+        if not has_game_specific_typetree(
+            obj,
+            env,
+            script_name=script_name,
+            script_namespace=script_namespace,
+            script_assembly=script_assembly,
+        ):
+            _emit_log(
+                on_log,
+                "warn",
+                f"{bundle_name} (Path ID {path_id}, {script_name}): Missing or stripped TypeTree; "
+                "skipping structured export cleanly.",
+            )
+            continue
+
+        try:
+            tree = _read_typetree_safe(obj)
+        except Exception as exc:
+            _emit_log(
+                on_log,
+                "warn",
+                f"{bundle_name} (Path ID {path_id}, {script_name}): Failed to read TypeTree: "
+                f"{type(exc).__name__}: {exc}",
+            )
+            continue
+
+        mb_container = _object_container(obj)
+
+        if is_uiatlas:
+            source_identity = f"monobehaviour|{bundle_raw_path}|{sf_or_idx}|{path_id}|UIAtlas"
+            if not should_overwrite:
+                prospective = _derive_prospective_uiatlas_meta(
+                    tree=tree,
+                    data=data,
+                    sf_name=sf_name,
+                    mb_container=mb_container,
+                    raw_objects=raw_objects,
+                    texture_objects=texture_objects,
+                    material_cache=material_cache,
+                    gameobject_cache=gameobject_cache,
+                )
+                if prospective is not None:
+                    prospective_name, prospective_container, pre_tex_dedup_key = prospective
+                    if pre_tex_dedup_key in seen_skipped_atlases:
+                        continue
+                    prospective_out = f"{_sanitize_filename(prospective_name)}.atlas.json"
+                    if regex is not None and not regex.search(prospective_out):
+                        continue
+                    target_label = prospective_out
+                    try:
+                        prospective_path = _resolve_monobehaviour_target_path(
+                            base_dir=base_dir,
+                            bundle_path=bundle_path,
+                            bundle_name=bundle_name,
+                            bundle_raw_path=bundle_raw_path,
+                            container=prospective_container,
+                            filename=prospective_out,
+                            source_identity=source_identity,
+                            settings=settings,
+                            layout_session=layout_session,
+                            persist_claim=False,
+                        )
+                        target_label = prospective_path.name
+                        prospective_key = _path_key(prospective_path)
+                        if prospective_key in emitted_paths_in_bundle:
+                            stem, ext = _split_compound_ext(prospective_out)
+                            disambig_out = f"{stem}__{_sanitize_filename(sf_or_idx)}{ext}"
+                            target_label = disambig_out
+                            prospective_path = _resolve_monobehaviour_target_path(
+                                base_dir=base_dir,
+                                bundle_path=bundle_path,
+                                bundle_name=bundle_name,
+                                bundle_raw_path=bundle_raw_path,
+                                container=prospective_container,
+                                filename=disambig_out,
+                                source_identity=source_identity,
+                                settings=settings,
+                                layout_session=layout_session,
+                                persist_claim=False,
+                            )
+                            target_label = prospective_path.name
+                            prospective_key = _path_key(prospective_path)
+                    except Exception as exc:
+                        errors.append(f"{bundle_name}::{target_label} -> {exc}")
+                        continue
+
+                    if prospective_path.exists():
+                        emitted_paths_in_bundle.add(prospective_key)
+                        seen_skipped_atlases.add(pre_tex_dedup_key)
+                        skipped += 1
+                        continue
+
+            _ensure_textures_loaded()
+            built = _build_uiatlas_payload(
+                tree=tree,
+                data=data,
+                sf_name=sf_name,
+                bundle_name=bundle_name,
+                path_id=path_id,
+                raw_objects=raw_objects,
+                textures_by_key=textures_by_key,
+                textures_list=textures_list,
+                material_cache=material_cache,
+                gameobject_cache=gameobject_cache,
+                on_log=on_log,
+            )
+            if built is None:
+                continue
+            atlas_name, payload, canonical_digest, preferred_container = built
+            dedup_key = (atlas_name.casefold(), canonical_digest)
+            if dedup_key in seen_atlases:
+                continue
+            seen_atlases.add(dedup_key)
+
+            out_filename = f"{_sanitize_filename(atlas_name)}.atlas.json"
+            if regex is not None and not regex.search(out_filename):
+                continue
+
+            pending_outputs.append(
+                _PendingMonoBehaviourOutput(
+                    out_filename=out_filename,
+                    container_for_path=mb_container or preferred_container,
+                    source_identity=source_identity,
+                    sf_or_idx=sf_or_idx,
+                    payload=payload,
+                )
+            )
+            continue
+
+        if is_subtitle:
+            if script_namespace != "Elements" and not _matches_subtitle_record_list(
+                tree.get("recordList")
+            ):
+                continue
+            built_sub = _build_subtitle_payload(
+                tree=tree,
+                data=data,
+                bundle_name=bundle_name,
+                path_id=path_id,
+                on_log=on_log,
+            )
+            if built_sub is None:
+                continue
+            sub_name, payload = built_sub
+            out_filename = f"{_sanitize_filename(sub_name)}.subtitle.json"
+            if regex is not None and not regex.search(out_filename):
+                continue
+
+            pending_outputs.append(
+                _PendingMonoBehaviourOutput(
+                    out_filename=out_filename,
+                    container_for_path=mb_container,
+                    source_identity=f"monobehaviour|{bundle_raw_path}|{sf_or_idx}|{path_id}|SubtitleData",
+                    sf_or_idx=sf_or_idx,
+                    payload=payload,
+                )
+            )
+
+    if not pending_outputs:
+        return extracted, skipped, errors
+
+    use_layout_batch = bool(
+        layout_session is not None
+        and settings is not None
+        and (
+            getattr(settings, "flatten_extracted_output", False)
+            or getattr(settings, "prefix_extracted_filenames", False)
+        )
+    )
+    claimed_paths: dict[str, Path] = {}
+    valid_pending_outputs: list[_PendingMonoBehaviourOutput] = []
+    if use_layout_batch and layout_session is not None:
+        claim_requests: list[DerivativeClaimRequest] = []
+        for item in pending_outputs:
+            if cancel_event is not None and cancel_event.is_set():
+                return extracted, skipped, errors
+            try:
+                root_dir, rel_dir, out_name, _use_reg = _monobehaviour_rel_location(
+                    base_dir=base_dir,
+                    bundle_path=bundle_path,
+                    bundle_name=bundle_name,
+                    container=item.container_for_path,
+                    filename=item.out_filename,
+                    settings=settings,
+                )
+                _prepare_claim_parts(
+                    root_dir,
+                    rel_dir,
+                    out_name,
+                    source_identity=item.source_identity,
+                )
+            except Exception as exc:
+                errors.append(f"{bundle_name}::{item.out_filename} -> {exc}")
+                continue
+            valid_pending_outputs.append(item)
+            claim_requests.append(
+                DerivativeClaimRequest(
+                    base_dir=root_dir,
+                    rel_dir=rel_dir,
+                    filename=out_name,
+                    source_identity=item.source_identity,
+                )
+            )
+        if claim_requests:
+            if cancel_event is not None and cancel_event.is_set():
+                return extracted, skipped, errors
+            claimed_paths = layout_session.preclaim_batch(claim_requests)
+    else:
+        valid_pending_outputs = pending_outputs
+
+    for item in valid_pending_outputs:
+        if cancel_event is not None and cancel_event.is_set():
+            return extracted, skipped, errors
+        target_label = item.out_filename
+        try:
+            if item.source_identity in claimed_paths:
+                target_path = claimed_paths[item.source_identity]
+            else:
+                target_path = _resolve_monobehaviour_target_path(
+                    base_dir=base_dir,
+                    bundle_path=bundle_path,
+                    bundle_name=bundle_name,
+                    bundle_raw_path=bundle_raw_path,
+                    container=item.container_for_path,
+                    filename=item.out_filename,
+                    source_identity=item.source_identity,
+                    settings=settings,
+                    layout_session=layout_session,
+                )
+            target_label = target_path.name
+
+            target_key = _path_key(target_path)
+            if target_key in emitted_paths_in_bundle:
+                stem, ext = _split_compound_ext(item.out_filename)
+                disambig_filename = f"{stem}__{_sanitize_filename(item.sf_or_idx)}{ext}"
+                target_label = disambig_filename
+                target_path = _resolve_monobehaviour_target_path(
+                    base_dir=base_dir,
+                    bundle_path=bundle_path,
+                    bundle_name=bundle_name,
+                    bundle_raw_path=bundle_raw_path,
+                    container=item.container_for_path,
+                    filename=disambig_filename,
+                    source_identity=item.source_identity,
+                    settings=settings,
+                    layout_session=layout_session,
+                )
+                target_label = target_path.name
+                target_key = _path_key(target_path)
+
+            if target_path.exists() and not should_overwrite:
+                emitted_paths_in_bundle.add(target_key)
+                skipped += 1
+                continue
+
+            _write_json_atomic(target_path, item.payload)
+            emitted_paths_in_bundle.add(target_key)
+            extracted += 1
+            _emit_log(on_log, "success", f"EX {target_path.name} -> {target_path.absolute()}")
+        except Exception as exc:
+            errors.append(f"{bundle_name}::{target_label} -> {exc}")
+
+    return extracted, skipped, errors
+
+
+__all__ = [
+    "MAX_ATLAS_SPRITES",
+    "MAX_ATLAS_STRING_LENGTH",
+    "MAX_SUBTITLE_RECORDS",
+    "MAX_SUBTITLE_TEXT_LENGTH",
+    "SUBTITLE_SCHEMA_VERSION",
+    "UIATLAS_SCHEMA_VERSION",
+    "extract_monobehaviour_structures",
+]

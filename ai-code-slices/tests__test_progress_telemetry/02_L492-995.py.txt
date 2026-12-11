@@ -1,0 +1,504 @@
+class PipelineTelemetryStateTests(unittest.TestCase):
+    def test_monotonic_run_token_ignores_stale_events(self) -> None:
+        state = PipelineTelemetryState(run_token=2)
+        state.declare_plan(dl_targets=[("a", 100)], proc_ids=[], run_token=2)
+        state.handle_event(
+            {
+                "kind": "dl_settled",
+                "target_id": "a",
+                "status": "downloaded",
+                "expected_size": 100,
+            },
+            run_token=1,
+        )
+        snap = state.snapshot()
+        self.assertEqual(snap.dl_done, 0)
+        self.assertEqual(snap.total_fraction, 0.0)
+
+        state.handle_event(
+            {
+                "kind": "dl_settled",
+                "target_id": "a",
+                "status": "downloaded",
+                "expected_size": 100,
+            },
+            run_token=2,
+        )
+        snap2 = state.snapshot()
+        self.assertEqual(snap2.dl_done, 1)
+        self.assertAlmostEqual(snap2.total_fraction, 1.0)
+
+    def test_cdb_exclusion_and_disabled_convert_state(self) -> None:
+        settings_conv_on = RuntimeSettings(enable_convert=True, convert_images=True)
+        cdb = CdbFile(
+            "a/masterdata_master_0003.cdb",
+            "pool1",
+            1024,
+            base_dir=".",
+            content_md5="a" * 32,
+            manifest_name="masterdata_assetmanifest",
+            truth_version=10071800,
+        )
+        bundle = AssetBundle("a/unit.unity3d", "pool2", 500, base_dir=".")
+        eligible = compute_proc_eligible(
+            [("cdb", cdb), ("asset_bundle", bundle)],
+            settings=settings_conv_on,
+            needs_stage2=False,
+        )
+        self.assertEqual(len(eligible), 1)
+
+        state = PipelineTelemetryState(run_token=1)
+        cdb_id = canonical_telemetry_target_id(
+            "cdb", cdb.raw_path, cdb.hash, cdb.manifest_name
+        )
+        state.declare_plan(dl_targets=[(cdb_id, 1024)], proc_ids=[])
+        snap0 = state.snapshot()
+        self.assertEqual(snap0.n_proc, 0)
+        self.assertTrue(snap0.proc_disabled)
+        state.handle_event(
+            {
+                "kind": "dl_settled",
+                "target_id": cdb_id,
+                "status": "downloaded",
+                "expected_size": 1024,
+            }
+        )
+        snap1 = state.snapshot()
+        self.assertAlmostEqual(snap1.dl_fraction, 1.0)
+        self.assertAlmostEqual(snap1.total_fraction, 1.0)
+
+    def test_stage2_only_inspection_and_exact_once_resolution(self) -> None:
+        state = PipelineTelemetryState(run_token=1)
+        state.declare_plan(
+            dl_targets=[("b1", 100), ("b2", 100), ("b3", 100)],
+            proc_ids=["b1", "b2", "b3"],
+        )
+        state.handle_event(
+            {
+                "kind": "dl_settled",
+                "target_id": "b1",
+                "status": "failed",
+                "expected_size": 100,
+            }
+        )
+        state.handle_event(
+            {
+                "kind": "dl_settled",
+                "target_id": "b2",
+                "status": "downloaded",
+                "expected_size": 100,
+            }
+        )
+        state.handle_event(
+            {"kind": "proc_settled", "target_id": "b2", "outcome": "content_filtered"}
+        )
+        state.handle_event(
+            {"kind": "proc_settled", "target_id": "b2", "outcome": "converted"}
+        )
+        snap_mid = state.snapshot()
+        self.assertEqual(snap_mid.proc_resolved, 2)
+        self.assertEqual(snap_mid.n_proc, 3)
+
+        state.handle_event(
+            {
+                "kind": "dl_settled",
+                "target_id": "b3",
+                "status": "downloaded",
+                "expected_size": 100,
+            }
+        )
+        state.handle_event(
+            {"kind": "proc_settled", "target_id": "b3", "outcome": "converted"}
+        )
+        snap_end = state.snapshot()
+        self.assertEqual(snap_end.proc_resolved, 3)
+        self.assertAlmostEqual(snap_end.proc_fraction, 1.0)
+        self.assertAlmostEqual(snap_end.total_fraction, 1.0)
+
+    def test_delta_multi_batch_and_retry_multi_scope_no_reset(self) -> None:
+        state = PipelineTelemetryState(run_token=1)
+        t1 = canonical_telemetry_target_id("asset_bundle", "a/first.unity3d", "h1", "m1")
+        t2 = canonical_telemetry_target_id("asset_bundle", "a/second.unity3d", "h2", "m1")
+        state.declare_plan(dl_targets=[(t1, 100), (t2, 300)], proc_ids=[t1, t2])
+
+        state.handle_event(
+            {"kind": "batch_start", "dl_targets": [(t1, 100)], "proc_ids": [t1]}
+        )
+        state.handle_event(
+            {
+                "kind": "dl_settled",
+                "target_id": t1,
+                "status": "downloaded",
+                "expected_size": 100,
+            }
+        )
+        state.handle_event(
+            {"kind": "proc_settled", "target_id": t1, "outcome": "converted"}
+        )
+        mid = state.snapshot()
+        self.assertEqual(mid.n_dl, 2)
+        self.assertEqual(mid.dl_done, 1)
+        self.assertAlmostEqual(mid.dl_fraction, 0.25)
+        self.assertAlmostEqual(mid.proc_fraction, 0.5)
+
+        state.handle_event(
+            {"kind": "batch_start", "dl_targets": [(t2, 300)], "proc_ids": [t2]}
+        )
+        after_b2_start = state.snapshot()
+        self.assertGreaterEqual(after_b2_start.total_fraction, mid.total_fraction)
+        self.assertEqual(after_b2_start.dl_done, 1)
+
+        state.handle_event(
+            {
+                "kind": "dl_settled",
+                "target_id": t2,
+                "status": "downloaded",
+                "expected_size": 300,
+            }
+        )
+        state.handle_event(
+            {"kind": "proc_settled", "target_id": t2, "outcome": "converted"}
+        )
+        done = state.snapshot()
+        self.assertAlmostEqual(done.total_fraction, 1.0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            local_file = root / "local.awb"
+            local_file.write_bytes(b"RIFF")
+            records = [
+                {
+                    "source": "local",
+                    "failure_stage": "conversion",
+                    "kind": "sound",
+                    "raw_path": str(local_file.resolve()),
+                    "local_path": str(local_file.resolve()),
+                    "hash": "",
+                    "size": 4,
+                    "name": "local.awb",
+                    "file_filter": "",
+                    "literal": False,
+                    "asset_content_profile": BundleContentProfile.ALL.value,
+                },
+                {
+                    "source": "cdn",
+                    "failure_stage": "download",
+                    "kind": "sound",
+                    "raw_path": "v/vo_retry.awb",
+                    "hash": "h_dl",
+                    "size": 200,
+                    "name": "vo_retry.awb",
+                    "manifest_name": "soundmanifest",
+                    "file_filter": "",
+                    "literal": False,
+                    "asset_content_profile": BundleContentProfile.ALL.value,
+                },
+            ]
+            settings = RuntimeSettings(
+                output_dir=str(root),
+                enable_convert=True,
+                convert_audio=True,
+            )
+            dm = Dataminer(version=10071800, settings=settings)
+            retry_state = PipelineTelemetryState(run_token=7)
+            observed_totals: list[float] = []
+
+            def on_tel(ev: dict) -> None:
+                retry_state.handle_event(ev, run_token=7)
+                observed_totals.append(retry_state.snapshot().total_fraction)
+
+            with (
+                patch.object(Dataminer, "load_failed_records", return_value=records),
+                patch.object(Dataminer, "_save_failed_records"),
+                patch(
+                    "src.dataminer._iter_worker_results",
+                    side_effect=lambda _fn, jobs, **_kw: [
+                        (i, {"converted": 1, "skipped": 0, "errors": [], "logs": []}, None)
+                        for i in range(len(jobs))
+                    ],
+                ),
+                patch.object(
+                    SoundFile,
+                    "download",
+                    autospec=True,
+                    side_effect=lambda self_obj, **_kw: (
+                        self_obj.path.parent.mkdir(parents=True, exist_ok=True),
+                        self_obj.path.write_bytes(b"x" * 200),
+                        "downloaded",
+                    )[-1],
+                ),
+            ):
+                summary = dm.retry_failed(
+                    settings=settings,
+                    callbacks=DatamineCallbacks(on_telemetry=on_tel),
+                )
+            self.assertFalse(summary.cancelled)
+            final = retry_state.snapshot()
+            self.assertEqual(final.n_dl, 1)
+            self.assertEqual(final.n_proc, 2)
+            self.assertAlmostEqual(final.total_fraction, 1.0)
+            self.assertEqual(observed_totals, sorted(observed_totals))
+
+    def test_byte_weighted_unknown_size_zero_byte_and_gzip_overflow_clamping(
+        self,
+    ) -> None:
+        state = PipelineTelemetryState(run_token=1)
+        state.declare_plan(dl_targets=[("u1", 0), ("u2", 0)], proc_ids=[])
+        t_snap = TransferSnapshot(
+            active_http_count=1,
+            inflight=(
+                InFlightTransfer(
+                    token=1,
+                    name="u1",
+                    bytes_written=1500,
+                    expected_bytes=500,
+                    updated_at=0.0,
+                    target_id="u1",
+                ),
+            ),
+        )
+        snap = state.snapshot(t_snap)
+        self.assertGreater(snap.dl_fraction, 0.0)
+        self.assertLess(snap.dl_fraction, 0.5)
+
+        state.handle_event(
+            {"kind": "dl_settled", "target_id": "u1", "status": "downloaded", "expected_size": 0}
+        )
+        state.handle_event(
+            {"kind": "dl_settled", "target_id": "u2", "status": "downloaded", "expected_size": 0}
+        )
+        self.assertAlmostEqual(state.snapshot().dl_fraction, 1.0)
+
+        mixed = PipelineTelemetryState(run_token=1)
+        mixed.declare_plan(dl_targets=[("k1", 1000), ("u1", 0)], proc_ids=[])
+        mixed.handle_event(
+            {"kind": "dl_settled", "target_id": "k1", "status": "downloaded", "expected_size": 1000}
+        )
+        self.assertAlmostEqual(mixed.snapshot().dl_fraction, 0.5)
+        mixed.handle_event(
+            {"kind": "dl_settled", "target_id": "u1", "status": "downloaded", "expected_size": 0}
+        )
+        self.assertAlmostEqual(mixed.snapshot().dl_fraction, 1.0)
+
+    def test_local_converter_zero_download_denominator(self) -> None:
+        state = PipelineTelemetryState(run_token=1)
+        state.declare_plan(dl_targets=[], proc_ids=["l1", "l2"])
+        snap0 = state.snapshot()
+        self.assertEqual(snap0.n_dl, 0)
+        self.assertEqual(snap0.n_proc, 2)
+        self.assertFalse(snap0.proc_disabled)
+        state.handle_event(
+            {"kind": "proc_settled", "target_id": "l1", "outcome": "converted"}
+        )
+        self.assertAlmostEqual(state.snapshot().total_fraction, 0.5)
+        state.handle_event(
+            {"kind": "proc_settled", "target_id": "l2", "outcome": "skipped_convert"}
+        )
+        self.assertAlmostEqual(state.snapshot().total_fraction, 1.0)
+
+    def test_concurrent_multithread_stress_zero_drops_without_ui_queue(self) -> None:
+        state = PipelineTelemetryState(run_token=1)
+        mailbox = TransferTelemetryMailbox()
+        total = 120
+        targets = [(f"id_{i}", 100) for i in range(total)]
+        proc_ids = [f"id_{i}" for i in range(total)]
+        state.declare_plan(dl_targets=targets, proc_ids=proc_ids)
+
+        def work(idx: int) -> None:
+            tok = mailbox.allocate_token()
+            mailbox.begin_http()
+            mailbox.start_transfer(tok, f"file_{idx}", 100, target_id=f"id_{idx}")
+            mailbox.update_transfer(tok, f"file_{idx}", 50, 100, target_id=f"id_{idx}")
+            mailbox.finish_transfer(tok)
+            mailbox.end_http()
+            state.handle_event(
+                {
+                    "kind": "dl_settled",
+                    "target_id": f"id_{idx}",
+                    "status": "downloaded",
+                    "expected_size": 100,
+                }
+            )
+            state.handle_event(
+                {
+                    "kind": "proc_settled",
+                    "target_id": f"id_{idx}",
+                    "outcome": "converted",
+                }
+            )
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(work, range(total)))
+
+        snap = state.snapshot(mailbox.snapshot())
+        self.assertEqual(snap.active_http_count, 0)
+        self.assertEqual(snap.dl_done, total)
+        self.assertEqual(snap.proc_resolved, total)
+        self.assertAlmostEqual(snap.total_fraction, 1.0)
+
+    def test_cancellation_honesty_never_jumps_to_100_percent(self) -> None:
+        state = PipelineTelemetryState(run_token=1)
+        state.declare_plan(dl_targets=[("a", 100), ("b", 100)], proc_ids=["a", "b"])
+        state.handle_event(
+            {"kind": "dl_settled", "target_id": "a", "status": "downloaded", "expected_size": 100}
+        )
+        state.handle_event(
+            {"kind": "proc_settled", "target_id": "a", "outcome": "converted"}
+        )
+        state.handle_event({"kind": "run_finished", "cancelled": True})
+        snap = state.snapshot()
+        self.assertTrue(snap.cancelled)
+        self.assertFalse(snap.failed)
+        self.assertLess(snap.total_fraction, 1.0)
+        self.assertAlmostEqual(snap.total_fraction, 0.5)
+
+    def test_unequal_size_batch_work_unit_total_vs_byte_weighted_dl(self) -> None:
+        s1 = PipelineTelemetryState(run_token=1)
+        s1.declare_plan(dl_targets=[("small", 100), ("large", 900)], proc_ids=["small", "large"])
+        s1.handle_event(
+            {"kind": "dl_settled", "target_id": "small", "status": "downloaded", "expected_size": 100}
+        )
+        snap1 = s1.snapshot()
+        self.assertAlmostEqual(snap1.dl_fraction, 0.10)
+        self.assertAlmostEqual(snap1.total_fraction, 0.25)
+        self.assertAlmostEqual(snap1.proc_fraction, 0.0)
+
+        s2 = PipelineTelemetryState(run_token=2)
+        s2.declare_plan(dl_targets=[("small", 100), ("large", 900)], proc_ids=["small", "large"])
+        s2.handle_event(
+            {"kind": "dl_settled", "target_id": "large", "status": "downloaded", "expected_size": 900}
+        )
+        snap2 = s2.snapshot()
+        self.assertAlmostEqual(snap2.dl_fraction, 0.90)
+        self.assertAlmostEqual(snap2.total_fraction, 0.25)
+
+        s1.handle_event({"kind": "proc_settled", "target_id": "small", "outcome": "converted"})
+        t_snap = TransferSnapshot(
+            active_http_count=1,
+            inflight=(
+                InFlightTransfer(
+                    token=1,
+                    name="large.unity3d",
+                    bytes_written=450,
+                    expected_bytes=900,
+                    updated_at=0.0,
+                    target_id="large",
+                ),
+            ),
+        )
+        snap_mid = s1.snapshot(t_snap)
+        self.assertAlmostEqual(snap_mid.dl_fraction, 0.55)
+        self.assertAlmostEqual(snap_mid.total_fraction, 0.625)
+
+    def test_cancel_and_fail_clear_inflight_watermarks_and_distinguish_failed_flag(self) -> None:
+        in_flight = TransferSnapshot(
+            active_http_count=1,
+            inflight=(
+                InFlightTransfer(
+                    token=1,
+                    name="big.unity3d",
+                    bytes_written=950,
+                    expected_bytes=1000,
+                    updated_at=0.0,
+                    target_id="big",
+                ),
+            ),
+        )
+        s_cancel = PipelineTelemetryState(run_token=1)
+        s_cancel.declare_plan(dl_targets=[("big", 1000)], proc_ids=[])
+        mid = s_cancel.snapshot(in_flight)
+        self.assertAlmostEqual(mid.dl_fraction, 0.95)
+        self.assertAlmostEqual(mid.total_fraction, 0.95)
+        s_cancel.mark_cancelled()
+        after_cancel = s_cancel.snapshot(None)
+        self.assertTrue(after_cancel.cancelled)
+        self.assertFalse(after_cancel.failed)
+        self.assertAlmostEqual(after_cancel.dl_fraction, 0.0)
+        self.assertAlmostEqual(after_cancel.total_fraction, 0.0)
+
+        s_fail = PipelineTelemetryState(run_token=2)
+        s_fail.declare_plan(dl_targets=[("big", 1000)], proc_ids=[])
+        self.assertAlmostEqual(s_fail.snapshot(in_flight).dl_fraction, 0.95)
+        s_fail.mark_failed()
+        after_fail = s_fail.snapshot(None)
+        self.assertTrue(after_fail.failed)
+        self.assertFalse(after_fail.cancelled)
+        self.assertAlmostEqual(after_fail.dl_fraction, 0.0)
+        self.assertAlmostEqual(after_fail.total_fraction, 0.0)
+
+    def test_target_scoped_inflight_prevents_unknown_content_length_and_manifest_pollution(self) -> None:
+        state = PipelineTelemetryState(run_token=1)
+        state.declare_plan(dl_targets=[("k1", 1000), ("u1", 0)], proc_ids=[])
+        t_snap = TransferSnapshot(
+            active_http_count=2,
+            inflight=(
+                InFlightTransfer(
+                    token=1,
+                    name="u1.awb",
+                    bytes_written=1000,
+                    expected_bytes=5000,
+                    updated_at=0.0,
+                    target_id="u1",
+                ),
+                InFlightTransfer(
+                    token=2,
+                    name="story_assetmanifest",
+                    bytes_written=900,
+                    expected_bytes=1000,
+                    updated_at=0.0,
+                    target_id="",
+                ),
+            ),
+        )
+        snap = state.snapshot(t_snap)
+        self.assertEqual(snap.dl_bytes_done, 0)
+        self.assertEqual(snap.active_http_count, 2)
+        self.assertEqual(snap.inflight_count, 1)
+        self.assertEqual(snap.inflight_label, "u1.awb")
+        self.assertGreater(snap.dl_fraction, 0.0)
+        self.assertLess(snap.dl_fraction, 0.5)
+
+    def test_canonical_target_id_normalizes_paths_and_matches_real_assetbundle_hash_vs_md5(self) -> None:
+        sound = SoundFile("v/awb/vo_001.awb", "h1", 100, raw_path="v/vo_001.awb")
+        self.assertEqual(
+            canonical_telemetry_target_id("sound", "./v//vo_001.awb", "h1", ""),
+            item_canonical_telemetry_id("sound", sound),
+        )
+        self.assertEqual(
+            canonical_telemetry_target_id("asset_bundle", "", "h1", "m1"),
+            "asset_bundle|m1||h1",
+        )
+
+        bundle = AssetBundle(
+            "a/storydata_001.unity3d",
+            "pool_tok_333",
+            500,
+            base_dir=Path("."),
+            manifest_name="a_story_assetmanifest",
+            content_md5="a" * 32,
+        )
+        fake_manifest = type("Manifest", (), {})()
+        fake_manifest.name = "a_story_assetmanifest"
+        fake_manifest._base_dir = Path(".")
+        fake_manifest.files = [bundle]
+        targets = build_manifest_targets([fake_manifest])
+        self.assertEqual(len(targets), 1)
+        self.assertEqual(targets[0].content_hash, "pool_tok_333")
+        delta_tid = canonical_telemetry_target_id(
+            targets[0].kind,
+            targets[0].cdn_path,
+            targets[0].content_hash,
+            targets[0].manifest_name,
+        )
+        self.assertEqual(delta_tid, item_canonical_telemetry_id("asset_bundle", bundle))
+
+    def test_set_single_bar_cannot_clobber_active_pipeline_mode(self) -> None:
+        state = PipelineTelemetryState(run_token=1)
+        state.declare_plan(dl_targets=[("t1", 100)], proc_ids=[])
+        state.set_single_bar(mode="indeterminate", run_token=1)
+        state.set_single_bar(mode="determinate", value=50.0, maximum=100.0, run_token=1)
+        snap = state.snapshot()
+        self.assertEqual(snap.mode, "pipeline")
+        self.assertEqual(snap.n_dl, 1)
+
+

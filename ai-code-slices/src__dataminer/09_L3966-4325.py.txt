@@ -1,0 +1,360 @@
+        def _process_conversion_result(
+            kind: str,
+            item: AssetBundle | SoundFile | MovieFile,
+            result: Any,
+            error: BaseException | None,
+        ) -> None:
+            nonlocal convert_done, cancelled
+            if error is not None:
+                if isinstance(error, BrokenProcessPool):
+                    _handle_broken_convert_pool(error, (kind, item))
+                    return
+                if _is_external_process_cancelled(error, ()):
+                    cancelled = True
+                    summary.cancelled = True
+                    _emit_telemetry(
+                        callbacks,
+                        {
+                            "kind": "proc_settled",
+                            "target_id": item_canonical_telemetry_id(kind, item),
+                            "outcome": "cancelled",
+                            "name": item.name,
+                        },
+                    )
+                    return
+                _record_conversion_failure(
+                    kind,
+                    item,
+                    f"Conversion worker failed for {item.name}: "
+                    f"{type(error).__name__}: {error}",
+                )
+                return
+
+            result = result or {}
+            worker_errors = [
+                str(value) for value in (result.get("errors", ()) or ())
+            ]
+            if _is_external_process_cancelled(None, worker_errors):
+                cancelled = True
+                summary.cancelled = True
+                for level, message in result.get("logs", ()) or ():
+                    _emit_log(callbacks, level, message)
+                _emit_telemetry(
+                    callbacks,
+                    {
+                        "kind": "proc_settled",
+                        "target_id": item_canonical_telemetry_id(kind, item),
+                        "outcome": "cancelled",
+                        "name": item.name,
+                    },
+                )
+                return
+
+            convert_done += 1
+            summary.converted += int(result.get("converted", 0) or 0)
+            summary.skipped_convert += int(result.get("skipped", 0) or 0)
+            for level, message in result.get("logs", ()) or ():
+                _emit_log(callbacks, level, message)
+
+            if worker_errors:
+                summary.failed_converts += len(worker_errors)
+                summary.errors.extend(worker_errors)
+                for err_msg in worker_errors:
+                    _emit_log(callbacks, "error", f"  [CONV-FAIL] {err_msg}")
+                pending_failed_records.append(
+                    _failed_record_for_target(
+                        kind,
+                        item,
+                        failure_stage="conversion",
+                        error="; ".join(worker_errors),
+                        file_filter=file_filter,
+                        literal=literal,
+                        content_profile=content_profile,
+                    )
+                )
+            elif _conversion_enabled_for_kind(kind, settings):
+                pending_resolved_records.append(
+                    _failed_record_for_target(
+                        kind,
+                        item,
+                        failure_stage="conversion",
+                        error="",
+                        file_filter=file_filter,
+                        literal=literal,
+                        content_profile=content_profile,
+                    )
+                )
+            if not worker_errors:
+                key = _item_key(kind, item)
+                if key not in scan_failed_keys:
+                    summary.satisfied_target_keys.append(key)
+
+            _emit_telemetry(
+                callbacks,
+                {
+                    "kind": "proc_settled",
+                    "target_id": item_canonical_telemetry_id(kind, item),
+                    "outcome": (
+                        "failed_convert"
+                        if worker_errors
+                        else (
+                            "converted"
+                            if int(result.get("converted", 0) or 0) > 0
+                            else "skipped_convert"
+                        )
+                    ),
+                    "name": item.name,
+                },
+            )
+            _emit_progress(
+                callbacks,
+                "convert",
+                convert_done,
+                max(convert_done, convert_scheduled_total),
+                item.name,
+                summary,
+            )
+
+        def _initiate_cancel() -> None:
+            nonlocal cancelled
+            if not cancelled:
+                cancelled = True
+                summary.cancelled = True
+                effective_cancel_event.set()
+                dl.cancel()
+                inspect_pool.signal_cancel()
+                convert_pool.signal_cancel()
+                inspect_queue.clear()
+                convert_queue.clear()
+                for fut in tuple(download_in_flight):
+                    if fut.cancel():
+                        download_in_flight.pop(fut, None)
+                for fut in tuple(inspect_in_flight):
+                    if fut.cancel():
+                        inspect_in_flight.pop(fut, None)
+                for fut in tuple(convert_in_flight):
+                    if fut.cancel():
+                        convert_in_flight.pop(fut, None)
+
+        try:
+            next_target_idx = 0
+            gc_counter = 0
+            while (
+                download_in_flight
+                or inspect_in_flight
+                or convert_in_flight
+                or (
+                    not cancelled
+                    and (
+                        next_target_idx < len(targets)
+                        or inspect_queue
+                        or convert_queue
+                    )
+                )
+            ):
+                if effective_cancel_event.is_set() or dl.is_cancelled:
+                    _initiate_cancel()
+
+                # Stage 3: feed conversion workers first to relieve downstream backpressure.
+                while (
+                    not cancelled
+                    and not convert_pool_broken
+                    and convert_queue
+                    and len(convert_in_flight) < convert_inflight_cap
+                ):
+                    c_kind, c_item = convert_queue.popleft()
+                    payload = (
+                        c_kind,
+                        str(c_item.path),
+                        str(output_dir),
+                        settings,
+                        file_filter,
+                        literal,
+                        content_profile,
+                    )
+                    if use_patched_iter:
+                        try:
+                            for _idx, res, err in _iter_worker_results(
+                                _convert_target_worker,
+                                [payload],
+                                max_workers=convert_workers,
+                                cancel_event=effective_cancel_event,
+                            ):
+                                _process_conversion_result(c_kind, c_item, res, err)
+                        except Exception as exc:
+                            _process_conversion_result(c_kind, c_item, None, exc)
+                    else:
+                        try:
+                            fut = convert_pool.submit(payload)
+                            convert_in_flight[fut] = (c_kind, c_item)
+                        except (BrokenProcessPool, OSError, RuntimeError) as exc:
+                            _handle_broken_convert_pool(exc, (c_kind, c_item))
+                            break
+
+                # Stage 2: feed bundle inspection workers when downstream queue has capacity.
+                while (
+                    not cancelled
+                    and not inspect_pool_broken
+                    and inspect_queue
+                    and len(inspect_in_flight) < inspect_inflight_cap
+                    and len(convert_queue) < convert_queue_cap
+                ):
+                    task = inspect_queue.popleft()
+                    b_item: AssetBundle = task["item"]
+                    payload = (
+                        str(b_item.path),
+                        str(b_item.base_dir),
+                        b_item.raw_path,
+                        b_item.hash,
+                        b_item.size,
+                        b_item.manifest_name,
+                        b_item.truth_version or self.version,
+                    )
+                    if use_patched_iter:
+                        try:
+                            for _idx, res, err in _iter_worker_results(
+                                _inspect_bundle_content_worker,
+                                [payload],
+                                max_workers=inspect_workers,
+                                cancel_event=effective_cancel_event,
+                            ):
+                                _process_inspection_result(task, res, err)
+                        except Exception as exc:
+                            _process_inspection_result(task, None, exc)
+                    else:
+                        try:
+                            fut = inspect_pool.submit(payload)
+                            inspect_in_flight[fut] = task
+                        except (BrokenProcessPool, OSError, RuntimeError) as exc:
+                            _handle_broken_inspect_pool(exc, task)
+                            break
+
+                # Stage 1: feed bounded downloads while upstream staging queues are below cap.
+                while (
+                    not cancelled
+                    and next_target_idx < len(targets)
+                    and len(download_in_flight) < download_inflight_cap
+                    and len(inspect_queue) < inspect_queue_cap
+                    and len(convert_queue) < convert_queue_cap
+                ):
+                    d_kind, d_item = targets[next_target_idx]
+                    fut = download_pool.submit(_download_item, d_kind, d_item)
+                    download_in_flight[fut] = (d_kind, d_item)
+                    next_target_idx += 1
+
+                active_futures = (
+                    list(convert_in_flight)
+                    + list(inspect_in_flight)
+                    + list(download_in_flight)
+                )
+                if not active_futures:
+                    if cancelled:
+                        break
+                    if not inspect_queue and not convert_queue and next_target_idx >= len(targets):
+                        break
+                    continue
+
+                completed, _ = wait(
+                    active_futures,
+                    timeout=0.1,
+                    return_when=FIRST_COMPLETED,
+                )
+                if effective_cancel_event.is_set() or dl.is_cancelled:
+                    _initiate_cancel()
+                if not completed:
+                    continue
+
+                completed_set = set(completed)
+
+                # Drain Stage 3 completions first to immediately open backpressure capacity.
+                for fut in [f for f in list(convert_in_flight) if f in completed_set]:
+                    c_kind, c_item = convert_in_flight.pop(fut)
+                    if fut.cancelled():
+                        continue
+                    try:
+                        res = fut.result()
+                        _process_conversion_result(c_kind, c_item, res, None)
+                    except Exception as exc:
+                        _process_conversion_result(c_kind, c_item, None, exc)
+                    gc_counter += 1
+
+                # Drain Stage 2 completions (parent-only integrity & DB commits).
+                for fut in [f for f in list(inspect_in_flight) if f in completed_set]:
+                    task = inspect_in_flight.pop(fut)
+                    if fut.cancelled():
+                        continue
+                    try:
+                        res = fut.result()
+                        _process_inspection_result(task, res, None)
+                    except Exception as exc:
+                        _process_inspection_result(task, None, exc)
+                    gc_counter += 1
+
+                # Drain Stage 1 completions and route directly into Stage 2 or Stage 3.
+                for fut in [f for f in list(download_in_flight) if f in completed_set]:
+                    orig_kind, orig_item = download_in_flight.pop(fut)
+                    if fut.cancelled():
+                        continue
+                    try:
+                        k, obj, status, msg = fut.result()
+                    except Exception as exc:
+                        k, obj = orig_kind, orig_item
+                        status = "failed"
+                        msg = f"{type(exc).__name__}: {exc}"
+
+                    was_downloaded_now = (
+                        status == "downloaded" and isinstance(obj, AssetBundle)
+                    )
+                    if was_downloaded_now:
+                        newly_downloaded_bundles.add(_bundle_identity(obj))
+                    if k == "cdb" and isinstance(obj, CdbFile):
+                        cdb_attempt_records.append(
+                            (
+                                obj,
+                                status,
+                                datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                                msg,
+                            )
+                        )
+                        if status in {"downloaded", "skipped"}:
+                            cdb_satisfied_keys.append(_item_key("cdb", obj))
+                    if status in {"downloaded", "skipped"}:
+                        pending_resolved_records.append(
+                            _failed_record_for_target(
+                                k,
+                                obj,
+                                failure_stage="download",
+                                error="",
+                                file_filter=file_filter,
+                                literal=literal,
+                                content_profile=content_profile,
+                            )
+                        )
+                    download_done += 1
+                    ready_count_before = len(ready_targets_sink)
+                    self._handle_download_result(
+                        download_done,
+                        summary.total_targets,
+                        k,
+                        obj,
+                        status,
+                        msg,
+                        file_filter,
+                        literal,
+                        summary,
+                        ready_targets_sink,
+                        pending_failed_records,
+                        callbacks,
+                        content_profile,
+                    )
+                    _emit_telemetry(
+                        callbacks,
+                        {
+                            "kind": "dl_settled",
+                            "target_id": item_canonical_telemetry_id(k, obj),
+                            "kind_name": k,
+                            "status": status,
+                            "expected_size": max(0, int(getattr(obj, "size", 0) or 0)),
+                            "name": obj.name,
+                        },
+                    )

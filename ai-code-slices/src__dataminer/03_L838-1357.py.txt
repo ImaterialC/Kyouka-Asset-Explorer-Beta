@@ -1,0 +1,520 @@
+class Dataminer:
+    _mdb: MDB | None = None
+    _cysp2skel: Cysp2Skel | None = None
+    _cysp_base_dir: Path | None = None
+
+    __slots__ = (
+        "_version",
+        "_settings",
+        "_on_log",
+        "_cancel_event",
+        "_asset_manifest",
+        "_sound_manifest",
+        "_movie_manifest",
+    )
+
+    def __init__(
+        self,
+        *,
+        version: int | None = None,
+        settings: RuntimeSettings | None = None,
+        on_log: Callable[[str, str], None] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> None:
+        self._settings: RuntimeSettings = (
+            settings if settings is not None else RuntimeSettings.for_legacy_api()
+        )
+        self._on_log = on_log
+        self._cancel_event = cancel_event
+        resolved_version = version if version is not None else self._settings.version
+        if resolved_version is None:
+            resolved_version = version_finder.get_latest_version(
+                Config.host, on_log=on_log, cancel_event=cancel_event
+            )
+        self._version: int = resolved_version
+        base_dir = self._settings.resolve_output_dir()
+        self._asset_manifest: AssetManifest = AssetManifest(
+            resolved_version, base_dir=base_dir
+        )
+        self._sound_manifest: SoundManifest = SoundManifest(
+            resolved_version, base_dir=base_dir
+        )
+        self._movie_manifest: MovieManifest = MovieManifest(
+            resolved_version, base_dir=base_dir
+        )
+
+    @property
+    def version(self) -> int:
+        return self._version
+
+    @property
+    def settings(self) -> RuntimeSettings:
+        return self._settings
+
+    @settings.setter
+    def settings(self, value: RuntimeSettings) -> None:
+        previous_path = get_master_db_path(self._settings).resolve()
+        next_path = get_master_db_path(value).resolve()
+        self._settings = value
+        if previous_path != next_path:
+            Dataminer.reset_database_cache()
+
+    @staticmethod
+    def reset_database_cache() -> None:
+        """Close cached SQLite state so an activated database can be reopened safely."""
+        MetadataCatalog.clear_japanese_text_cache()
+        if Dataminer._mdb is not None:
+            Dataminer._mdb.close()
+        Dataminer._mdb = None
+        Dataminer._cysp2skel = None
+        Dataminer._cysp_base_dir = None
+        Cysp2Skel._unit_class_data = None
+
+    @staticmethod
+    def download_mdb(
+        mdb_name: str = "master.db",
+        *,
+        on_log: Callable[[str, str], None] | None = None,
+        force: bool = False,
+    ) -> str:
+        # Keep the historical no-argument API, but store the canonical DB beside
+        # the application rather than inside the selected asset-download folder.
+        dest = MASTER_DB_PATH if mdb_name == "master.db" else Path(mdb_name)
+        Dataminer.reset_database_cache()
+        updater = DatabaseUpdater(dest)
+        installed = updater.ensure_latest(
+            on_log=on_log,
+            legacy_candidates=(
+                Path.cwd() / "master.db",
+                *bundled_database_candidates(),
+            ),
+            force=force,
+        )
+        return str(installed)
+
+    @staticmethod
+    def disable_multiprocessing() -> None:
+        Config.disable_multiprocessing = True
+
+    @staticmethod
+    def enable_multiprocessing() -> None:
+        Config.disable_multiprocessing = False
+
+    def get_master_db_path(self) -> Path:
+        """Return the active Master DB path for the configured provider."""
+        return get_master_db_path(self._settings)
+
+    @property
+    def mdb(self) -> MDB:
+        expected_db_path = self.get_master_db_path().resolve()
+        cached_path = getattr(Dataminer._mdb, "path", None)
+        if (
+            Dataminer._mdb is not None
+            and isinstance(cached_path, Path)
+            and cached_path.resolve() != expected_db_path
+        ):
+            Dataminer.reset_database_cache()
+        if Dataminer._mdb is None:
+            source = getattr(
+                self._settings, "master_db_source", MASTER_DB_SOURCE_OFFICIAL_CDB
+            )
+            legacy_candidates: tuple[Path | str, ...] = ()
+            if source != MASTER_DB_SOURCE_OFFICIAL_CDB:
+                output_legacy_db = self._settings.resolve_output_dir() / "master.db"
+                legacy_candidates = (
+                    output_legacy_db,
+                    Path.cwd() / "master.db",
+                    *bundled_database_candidates(),
+                )
+            db_path = DatabaseUpdater.for_settings(
+                self._settings,
+            ).ensure_latest(
+                on_log=self._on_log,
+                legacy_candidates=legacy_candidates,
+                cancel_event=self._cancel_event,
+            )
+            Dataminer._mdb = MDB(db_path)
+        return Dataminer._mdb
+
+    def get_metadata_catalog(self) -> MetadataCatalog:
+        """Return a schema-aware reader for the locally validated master database."""
+        return MetadataCatalog(self.mdb)
+
+    def get_asset_inventory(
+        self,
+        settings: RuntimeSettings | None = None,
+    ) -> AssetInventory:
+        """Return the local Unity object/text inventory for the active output folder."""
+        active = settings or self._settings
+        return AssetInventory(active.resolve_output_dir() / INVENTORY_FILENAME)
+    def find_cdn_assets(
+        self,
+        query: str,
+        *,
+        limit: int = 500,
+        settings: RuntimeSettings | None = None,
+        callbacks: DatamineCallbacks | None = None,
+        cancel_event: threading.Event | None = None,
+        query_role: str = "unclassified_identifier",
+        query_evidence: str = "",
+        allowed_kinds: tuple[str, ...] | None = None,
+    ) -> list[MetadataAssetMatch]:
+        """Compatibility wrapper for a single typed CDN filename lookup."""
+        needle = str(query or "").strip()
+        if not needle:
+            raise ValueError("Enter a Unit, Story, Skill, or other metadata ID first.")
+        kinds = (
+            tuple(str(value) for value in allowed_kinds)
+            if allowed_kinds is not None
+            else ("asset_bundle", "sound", "movie")
+        )
+        return self.find_cdn_asset_queries(
+            (
+                MetadataAssetQuery(
+                    value=needle,
+                    role=query_role,
+                    manifest_kinds=kinds,
+                    evidence=query_evidence,
+                ),
+            ),
+            limit=limit,
+            settings=settings,
+            callbacks=callbacks,
+            cancel_event=cancel_event,
+        )
+
+    def find_cdn_asset_queries(
+        self,
+        queries: tuple[MetadataAssetQuery, ...] | list[MetadataAssetQuery],
+        *,
+        limit: int = 500,
+        settings: RuntimeSettings | None = None,
+        callbacks: DatamineCallbacks | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> list[MetadataAssetMatch]:
+        """Search multiple typed DB identifiers against the CDN manifests in one pass.
+
+        Each match retains the exact query value, semantic role, and DB relationship
+        explanation. Duplicate manifest entries are merged without losing provenance.
+        """
+        active_queries = tuple(
+            query for query in queries if str(getattr(query, "value", "")).strip()
+        )
+        if not active_queries:
+            raise ValueError("At least one typed metadata identifier is required.")
+
+        active = settings or self._settings
+        active_limit = max(1, int(limit))
+        dl = RobustDownloader(
+            active,
+            cancel_event=cancel_event,
+            on_log=callbacks.on_log if callbacks else None,
+            telemetry=getattr(callbacks, "transfer_mailbox", None),
+        )
+        try:
+            _emit_stage(callbacks, "Loading CDN manifests for metadata cross-reference...")
+            manifests = self.get_manifests(
+                "",
+                downloader=dl,
+                mode=DownloadMode.SKIP,
+                base_dir=active.resolve_output_dir(),
+            )
+            # Preserve deterministic ordering while loading/parsing the manifests only once.
+            manifests.sort(
+                key=lambda item: (
+                    0 if _metadata_manifest_kind(item) == "sound"
+                    else 2 if _metadata_manifest_kind(item) == "movie"
+                    else 1
+                )
+            )
+
+            results: dict[
+                tuple[str, str, str, str, str, str], MetadataAssetMatch
+            ] = {}
+            # Preserve a fair share for each DB-linked identifier. A broad Unit ID
+            # must not consume the whole display limit before prefab/bg/still IDs
+            # have had a chance to contribute their more specific candidates.
+            per_query_limit = max(25, active_limit // len(active_queries))
+            for query_index, query in enumerate(active_queries, start=1):
+                if cancel_event is not None and cancel_event.is_set():
+                    break
+                needle = str(query.value).strip()
+                allowed = set(query.manifest_kinds)
+                if not allowed:
+                    continue
+                allowed_manifest_names = {
+                    str(name).strip().casefold()
+                    for name in getattr(query, "manifest_names", ())
+                    if str(name).strip()
+                }
+                query_match_count = 0
+
+                for manifest_index, manifest in enumerate(manifests, start=1):
+                    if cancel_event is not None and cancel_event.is_set():
+                        break
+                    remaining_query_matches = per_query_limit - query_match_count
+                    if remaining_query_matches <= 0 or len(results) >= active_limit:
+                        break
+                    kind = _metadata_manifest_kind(manifest)
+                    if kind not in allowed:
+                        continue
+                    manifest_name = str(getattr(manifest, "name", "") or "").strip()
+                    if (
+                        allowed_manifest_names
+                        and manifest_name.casefold() not in allowed_manifest_names
+                    ):
+                        continue
+
+                    _emit_stage(
+                        callbacks,
+                        f"Searching CDN query {query_index}/{len(active_queries)} "
+                        f"({query.role}={needle}) in manifest {manifest_index}/{len(manifests)}: "
+                        f"{manifest.name}",
+                    )
+                    try:
+                        found = iter_manifest_asset_matches(
+                            (manifest,),
+                            needle,
+                            limit=remaining_query_matches,
+                            query_role=query.role,
+                            query_evidence=query.evidence,
+                            allowed_kinds=query.manifest_kinds,
+                        )
+                    except DownloadCancelledError:
+                        break
+                    except Exception as exc:
+                        _emit_log(
+                            callbacks,
+                            "warn",
+                            f"Could not search manifest {manifest.name} for "
+                            f"{query.role}={needle}: {exc}",
+                        )
+                        continue
+
+                    query_match_count += len(found)
+                    for match in found:
+                        key = (
+                            match.manifest_name,
+                            match.asset_name,
+                            match.kind,
+                            match.path,
+                            match.hash,
+                            match.raw_path,
+                        )
+                        existing = results.get(key)
+                        if existing is None:
+                            results[key] = match
+                            continue
+                        provenance = list(
+                            zip(
+                                existing.matched_queries,
+                                existing.match_roles,
+                                existing.match_evidence,
+                            )
+                        )
+                        for record in zip(
+                            match.matched_queries,
+                            match.match_roles,
+                            match.match_evidence,
+                        ):
+                            if record not in provenance:
+                                provenance.append(record)
+                        results[key] = replace(
+                            existing,
+                            matched_queries=tuple(item[0] for item in provenance),
+                            match_roles=tuple(item[1] for item in provenance),
+                            match_evidence=tuple(item[2] for item in provenance),
+                        )
+
+                    if len(results) >= active_limit:
+                        _emit_log(
+                            callbacks,
+                            "warn",
+                            f"CDN search reached the {active_limit}-match display limit; "
+                            "narrow the metadata search.",
+                        )
+                        break
+
+            return list(results.values())
+        finally:
+            dl.close()
+
+    def cross_reference_metadata_with_indexed_unity_text(
+        self,
+        result: Any,
+        *,
+        settings: RuntimeSettings | None = None,
+        callbacks: DatamineCallbacks | None = None,
+        cancel_event: threading.Event | None = None,
+        max_metadata_texts: int = 150,
+        max_exact_text_matches: int = 5000,
+        max_object_identifier_matches: int = 2500,
+        max_cdn_candidates: int = 500,
+    ) -> dict[str, Any]:
+        """Cross-reference one master.db result with CDN candidates and indexed Unity evidence.
+
+        Japanese text is matched by exact equality. Typed DB identifiers are
+        separately searched as complete tokens in Unity object names/containers.
+        CDN manifest matches remain filename candidates. None of these signals,
+        alone or combined, proves semantic ownership.
+        """
+        active = settings or self._settings
+        try:
+            plan = build_metadata_search_plan(result)
+            entity_label = plan.entity_label
+            explanation = plan.explanation
+            typed_queries = plan.typed_queries
+        except ValueError as exc:
+            # A text-only DB row can still be compared with locally indexed Unity
+            # strings even when it has no usable identifier for CDN filename search.
+            plan = None
+            entity_label = (
+                str(getattr(result, "title", "") or "").strip()
+                or str(getattr(result, "table_name", "") or "Metadata row")
+            )
+            explanation = (
+                "No supported DB identifier was available for CDN filename lookup. "
+                "The selected row's Japanese strings can still be compared with the "
+                "local Unity text inventory. " + str(exc)
+            )
+            typed_queries = ()
+        reference_limit = max(1, min(999, int(max_metadata_texts)))
+        collected_references = collect_metadata_japanese_texts(
+            result,
+            limit=reference_limit + 1,
+        )
+        references = collected_references[:reference_limit]
+        references_truncated = len(collected_references) > reference_limit
+        if cancel_event is not None and cancel_event.is_set():
+            return {
+                "entity_label": entity_label,
+                "explanation": explanation,
+                "cancelled": True,
+                "links": [],
+            }
+
+        cdn_matches: list[MetadataAssetMatch] = []
+        cdn_error = ""
+        try:
+            if typed_queries:
+                if callbacks is not None:
+                    _emit_stage(callbacks, "Searching CDN manifests for DB-linked resource candidates...")
+                cdn_matches = self.find_cdn_asset_queries(
+                    typed_queries,
+                    limit=max_cdn_candidates,
+                    settings=active,
+                    callbacks=callbacks,
+                    cancel_event=cancel_event,
+                )
+        except Exception as exc:
+            if cancel_event is not None and cancel_event.is_set():
+                return {
+                    "entity_label": entity_label,
+                    "explanation": explanation,
+                    "cancelled": True,
+                    "links": [],
+                }
+            cdn_error = f"{type(exc).__name__}: {exc}"
+            _emit_log(
+                callbacks,
+                "warn",
+                "[DB-UNITY] CDN manifest lookup failed; continuing with local Unity evidence: "
+                + cdn_error,
+            )
+        if cancel_event is not None and cancel_event.is_set():
+            return {
+                "entity_label": entity_label,
+                "explanation": explanation,
+                "cancelled": True,
+                "links": [],
+            }
+
+        inventory_path = active.resolve_output_dir() / INVENTORY_FILENAME
+        inventory_available = inventory_path.is_file()
+        indexed_text_matches: list[dict[str, object]] = []
+        indexed_object_identifier_matches: list[dict[str, object]] = []
+        inventory_error = ""
+        active_version = max(
+            0,
+            int(getattr(self, "_version", active.version or 0) or 0),
+        )
+        object_queries = tuple(
+            query
+            for query in typed_queries
+            if "asset_bundle" in tuple(query.manifest_kinds)
+        )
+        if inventory_available and (references or object_queries):
+            try:
+                if callbacks is not None:
+                    _emit_stage(
+                        callbacks,
+                        "Comparing exact Japanese strings against the local Unity text inventory...",
+                    )
+                inventory = AssetInventory(inventory_path)
+                if references:
+                    indexed_text_matches = inventory.find_exact_japanese_texts(
+                        (item.source_text for item in references),
+                        truth_version=active_version,
+                        limit=max_exact_text_matches,
+                    )
+                if object_queries:
+                    if callbacks is not None:
+                        _emit_stage(
+                            callbacks,
+                            "Searching typed DB identifiers in indexed Unity object names and containers...",
+                        )
+                    indexed_object_identifier_matches = inventory.find_object_identifier_matches(
+                        object_queries,
+                        truth_version=active_version,
+                        limit=max_object_identifier_matches,
+                    )
+            except Exception as exc:
+                inventory_error = f"{type(exc).__name__}: {exc}"
+                _emit_log(
+                    callbacks,
+                    "warn",
+                    "[DB-UNITY] Local Unity text inventory search failed: " + inventory_error,
+                )
+
+        links = build_metadata_unity_link_rows(
+            references,
+            indexed_text_matches,
+            cdn_matches,
+            indexed_object_identifier_matches,
+        )
+        return {
+            "entity_label": entity_label,
+            "explanation": explanation,
+            "truth_version": active_version,
+            "inventory_available": inventory_available,
+            "inventory_error": inventory_error,
+            "cdn_error": cdn_error,
+            "metadata_text_reference_count": len(references),
+            "metadata_text_reference_limit": reference_limit,
+            "metadata_text_references_truncated": references_truncated,
+            "exact_text_match_count": len(indexed_text_matches),
+            "object_identifier_match_count": len(indexed_object_identifier_matches),
+            "cdn_candidate_count": len(cdn_matches),
+            "cdn_lookup_skipped": not bool(typed_queries),
+            "link_count": len(links),
+            "metadata_text_references": [
+                {
+                    "source_table": item.source_table,
+                    "record_key": item.record_key,
+                    "field_path": item.field_path,
+                    "source_text": item.source_text,
+                    "record_title": item.record_title,
+                }
+                for item in references
+            ],
+            "links": links,
+            "evidence_policy": (
+                "Identifier-only filename matches are candidates. Exact Japanese text matches "
+                "mean the same string exists in a serialized Unity field. A combined link specifically means "
+                "the CDN candidate and exact Japanese text match the same TruthVersion, manifest, CDN-relative path, "
+                "and equal non-empty CDN pool token; when manifest content MD5 values are present, they must also agree. Typed object identifiers are separately reported as complete-token "
+                "evidence from object_name/container fields only. Numeric namespaces can collide, so an identifier "
+                "token does not establish semantic ownership."
+            ),
+        }
+

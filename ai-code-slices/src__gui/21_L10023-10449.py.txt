@@ -1,0 +1,427 @@
+    def _inspect_selected_manifest(self) -> None:
+        selected = self._get_selected_manifests()
+        if not selected:
+            messagebox.showinfo("Select a Manifest", "Select a manifest from the table first.")
+            return
+        manifest = selected[0]
+
+        def _task(cb: DatamineCallbacks, cancel: threading.Event) -> list[Any]:
+            cb.on_stage(f"Reading {manifest.name}...")
+            dm = self._get_dataminer(cb, cancel)
+            ms = dm.get_manifests(
+                f"^{re.escape(manifest.name)}$",
+                base_dir=self.settings.resolve_output_dir(),
+            )
+            if not ms:
+                return []
+            return ms[0].get_files("")
+
+        def _done(files: list[Any]) -> None:
+            self.stage_var.set(f"Contents of {manifest.name}: {len(files)} files.")
+            win = tk.Toplevel(self.root)
+            win.after_idle(lambda window=win: self._install_control_tooltips(window))
+            win.title(f"Manifest Contents: {manifest.name} ({len(files)} files)")
+            win.geometry("1240x600")
+            win.minsize(900, 460)
+            win.configure(bg=COLORS["bg"])
+            win.columnconfigure(0, weight=1)
+            win.rowconfigure(1, weight=1)
+            win.transient(self.root)
+
+            top = ttk.Frame(win, style="Card.TFrame", padding=8)
+            top.grid(row=0, column=0, sticky="ew", padx=8, pady=(8, 4))
+            top.columnconfigure(1, weight=1)
+            ttk.Label(top, text="Search name or CDN path:", style="Card.TLabel").grid(
+                row=0, column=0, padx=(0, 6)
+            )
+            q_var = tk.StringVar()
+            q_entry = ttk.Entry(top, textvariable=q_var)
+            q_entry.grid(row=0, column=1, sticky="ew")
+            page_info_var = tk.StringVar(value="")
+            ttk.Label(top, textvariable=page_info_var, style="Muted.TLabel").grid(
+                row=0, column=2, padx=(8, 8)
+            )
+            previous_button = ttk.Button(top, text="Previous", state="disabled")
+            previous_button.grid(row=0, column=3, padx=(0, 4))
+            next_button = ttk.Button(top, text="Next", state="disabled")
+            next_button.grid(row=0, column=4)
+
+            tree = ttk.Treeview(
+                win, columns=("name", "cdn_path", "local_path", "size"), show="headings"
+            )
+            tree.heading("name", text="File Name / Bundle")
+            tree.heading("cdn_path", text="Original CDN Path")
+            tree.heading("local_path", text="Local Output Path")
+            tree.heading("size", text="Size")
+            tree.column("name", width=260, anchor="w")
+            tree.column("cdn_path", width=300, anchor="w")
+            tree.column("local_path", width=520, anchor="w")
+            tree.column("size", width=100, anchor="e", stretch=False)
+            sb = ttk.Scrollbar(win, orient="vertical", command=tree.yview)
+            tree.configure(yscrollcommand=sb.set)
+            tree.grid(row=1, column=0, sticky="nsew", padx=(8, 0), pady=4)
+            sb.grid(row=1, column=1, sticky="ns", pady=4, padx=(0, 8))
+
+            def _path_text(value: Any) -> str:
+                if value is None:
+                    return "Unavailable"
+                as_posix = getattr(value, "as_posix", None)
+                return str(as_posix() if callable(as_posix) else value)
+
+            def _local_relative(file_entry: Any) -> str:
+                local_value = getattr(file_entry, "path", None)
+                if local_value is None:
+                    return "Unavailable"
+                local_path = Path(local_value)
+                base_dir = getattr(manifest, "_base_dir", None)
+                try:
+                    return (
+                        local_path.relative_to(Path(base_dir)).as_posix()
+                        if base_dir is not None
+                        else local_path.as_posix()
+                    )
+                except (ValueError, OSError):
+                    return local_path.as_posix()
+
+            page_state = {"page": 0}
+
+            def _render_page() -> None:
+                indices, current_page, page_count, match_count = _delta_review_page_indices(
+                    files,
+                    q_var.get(),
+                    page_state["page"],
+                    DELTA_REVIEW_PAGE_SIZE,
+                )
+                page_state["page"] = current_page
+                old_rows = tree.get_children()
+                if old_rows:
+                    tree.delete(*old_rows)
+                for index in indices:
+                    file_entry = files[index]
+                    raw_path = getattr(file_entry, "raw_path", None)
+                    tree.insert(
+                        "", "end", iid=str(index),
+                        values=(
+                            file_entry.name,
+                            _path_text(raw_path) if raw_path is not None else "Unavailable",
+                            _local_relative(file_entry),
+                            _format_bytes(getattr(file_entry, "size", 0)),
+                        ),
+                    )
+                if match_count:
+                    first = current_page * DELTA_REVIEW_PAGE_SIZE + 1
+                    last = first + len(indices) - 1
+                    page_info_var.set(
+                        f"Showing {first:,}–{last:,} of {match_count:,} · "
+                        f"Page {current_page + 1}/{page_count}"
+                    )
+                else:
+                    page_info_var.set("No matching entries")
+                previous_button.configure(
+                    state="normal" if current_page > 0 else "disabled"
+                )
+                next_button.configure(
+                    state="normal" if current_page + 1 < page_count else "disabled"
+                )
+
+            def _change_page(offset: int) -> None:
+                page_state["page"] += offset
+                _render_page()
+
+            def _search_changed(*_: Any) -> None:
+                page_state["page"] = 0
+                _render_page()
+
+            def _use_as_target(event: Any) -> str | None:
+                row = tree.identify_row(event.y)
+                if not row:
+                    return None
+                file_entry = files[int(row)]
+                same_name_entries = [
+                    entry for entry in files
+                    if str(getattr(entry, "name", "")) == str(file_entry.name)
+                ]
+                if len(same_name_entries) > 1:
+                    messagebox.showwarning(
+                        "Filename Is Not Unique",
+                        "This manifest contains multiple entries with the same filename. "
+                        "The Download filename filter cannot distinguish their full paths, "
+                        "so the handoff was cancelled to prevent an unintended download.",
+                        parent=win,
+                    )
+                    return "break"
+                raw_path = getattr(file_entry, "raw_path", None)
+                if raw_path is None:
+                    messagebox.showwarning(
+                        "Original CDN Path Unavailable",
+                        "This entry has no preserved original CDN path. It cannot be safely handed off.",
+                        parent=win,
+                    )
+                    return "break"
+                as_posix = getattr(raw_path, "as_posix", None)
+                raw_path_text = str(as_posix() if callable(as_posix) else raw_path)
+                if self._apply_exact_download_target(
+                    manifest.name,
+                    file_entry.name,
+                    raw_cdn_path=raw_path_text,
+                    source="Inspect Manifest",
+                ):
+                    win.destroy()
+                return "break"
+
+            previous_button.configure(command=lambda: _change_page(-1))
+            next_button.configure(command=lambda: _change_page(1))
+            q_var.trace_add("write", _search_changed)
+            tree.bind("<Double-1>", _use_as_target)
+
+            footer = ttk.Frame(win, style="Card.TFrame", padding=8)
+            footer.grid(row=2, column=0, columnspan=2, sticky="ew", padx=8, pady=(4, 8))
+            ttk.Label(
+                footer,
+                text=(
+                    "Double-click a unique entry to prepare its exact CDN-root filter. "
+                    "No download starts until Preview and Start Download."
+                ),
+                style="Muted.TLabel",
+            ).pack(side="left")
+
+            _render_page()
+            q_entry.focus_set()
+            win.bind("<Escape>", lambda _event: win.destroy())
+
+        self._run_in_background(_task, on_done=_done)
+
+    def _apply_exact_download_target(
+        self,
+        manifest_name: str,
+        target_name: str,
+        *,
+        raw_cdn_path: str | None = None,
+        source: str = "manifest inspection",
+    ) -> bool:
+        """Prepare one concrete CDN entry as exact filters without starting a download."""
+        if getattr(self, "_busy", False):
+            return False
+        try:
+            filters = build_exact_target_filters(
+                manifest_name, target_name, raw_cdn_path=raw_cdn_path
+            )
+        except ValueError as exc:
+            messagebox.showwarning("Unsupported Download Target", str(exc))
+            return False
+        if filters.cdn_path_filter == "*":
+            messagebox.showwarning(
+                "Original CDN Path Required",
+                "The original CDN path could not be verified. Select the entry again from Inspect Manifest.",
+            )
+            return False
+
+        self._applying_preset = True
+        try:
+            self._set_cdn_path_filter_value(filters.cdn_path_filter)
+            self.manifest_filter_var.set(filters.manifest_filter)
+            self.bundle_filter_var.set(filters.assetbundle_filter)
+            self.file_filter_var.set(filters.file_filter)
+            self.literal_search_var.set(False)
+            self._exact_target_requires_all_content = filters.requires_all_bundle_content
+        finally:
+            self._applying_preset = False
+
+        self._last_preview = None
+        self._last_preview_key = None
+        if hasattr(self, "_set_legacy_delta_scope_badge"):
+            self._set_legacy_delta_scope_badge("all")
+        self._active_capability_override = None
+        self._clear_preset_selection()
+
+        if filters.requires_all_bundle_content:
+            detail = (
+                "All supported bundle content is enabled for this run only; "
+                "the saved content profile is unchanged."
+            )
+        elif target_name.casefold().endswith(".awb"):
+            detail = "Exact audio target; its original CDN root is preserved."
+        elif target_name.casefold().endswith(".acb"):
+            detail = "Exact audio container target; its original CDN root is preserved."
+        else:
+            detail = "Exact video target; its original CDN root is preserved."
+        self.preset_desc_var.set(
+            f"[Exact target · {source}] {manifest_name} → {target_name} · "
+            f"CDN {filters.cdn_path_filter}. {detail}"
+        )
+        self._show_download_targets_tab()
+        if hasattr(self, "_download_right_panel"):
+            self._sync_download_capability_ui()
+        else:
+            self._validate_filters_live()
+            self._update_download_action_summary()
+        self.stage_var.set(
+            f"Exact target prepared: {target_name} ({filters.cdn_path_filter}). Run Preview Targets before downloading."
+        )
+        self._append_log(
+            "info",
+            f"Prepared exact target from {source}: {manifest_name} → {target_name}; "
+            f"CDN root {filters.cdn_path_filter}. No download was started.",
+        )
+        return True
+
+    def _send_manifest_to_download_tab(self) -> None:
+        if getattr(self, "_busy", False):
+            return
+        selected = self._get_selected_manifests()
+        if not selected:
+            messagebox.showinfo("Select a Manifest", "Select at least one manifest first.")
+            return
+        try:
+            cdn_path_filter = manifest_cdn_path_filter(selected)
+        except ValueError as exc:
+            messagebox.showwarning("Unsupported Manifest Selection", str(exc))
+            return
+
+        pattern = "|".join(f"^{re.escape(m.name)}$" for m in selected)
+        self._applying_preset = True
+        try:
+            self._exact_target_requires_all_content = False
+            self.literal_search_var.set(False)
+            self._set_cdn_path_filter_value(cdn_path_filter)
+            self.manifest_filter_var.set(pattern)
+            self.bundle_filter_var.set("")
+            self.file_filter_var.set("")
+        finally:
+            self._applying_preset = False
+        self._last_preview = None
+        self._last_preview_key = None
+        if hasattr(self, "_set_legacy_delta_scope_badge"):
+            self._set_legacy_delta_scope_badge("all")
+        self._active_capability_override = None
+        self._clear_preset_selection()
+        self.preset_desc_var.set(
+            f"[Manual CDN manifest] {len(selected)} selected · CDN roots {cdn_path_filter}. "
+            "Review the actual targets in Preview."
+        )
+        self._show_download_targets_tab()
+        if hasattr(self, "_download_right_panel"):
+            self._sync_download_capability_ui()
+        else:
+            self._update_download_action_summary()
+        self._append_log(
+            "info",
+            f"Manifest filter sent to Download tab: {pattern}; CDN roots: {cdn_path_filter}",
+        )
+
+    def _download_selected_manifests(self) -> None:
+        selected = self._get_selected_manifests()
+        if not selected:
+            messagebox.showinfo("Select a Manifest", "Select at least one manifest first.")
+            return
+        pattern = "|".join(f"^{m.name}$" for m in selected)
+        names = ", ".join(m.name for m in selected[:5])
+        if len(selected) > 5:
+            names += f" (+{len(selected) - 5} more)"
+        if not messagebox.askyesno(
+            "Confirm Download",
+            f"Download the full contents of {len(selected)} selected manifests?\n({names})",
+        ):
+            return
+        run_settings = replace(self.settings)
+
+        def _task(cb: DatamineCallbacks, cancel: threading.Event) -> DatamineSummary:
+            dm = self._get_dataminer(cb, cancel)
+            return dm.datamine(
+                manifest_filter=pattern,
+                assetbundle_filter="",
+                file_filter="",
+                literal=False,
+                settings=run_settings,
+                callbacks=cb,
+                cancel_event=cancel,
+            )
+
+        self._run_in_background(_task, on_done=self._on_pipeline_finished, show_log=True, pipeline_mode=True)
+
+    # ------------------------------------------------------------------
+    # Actions: Local Offline Converter
+    # ------------------------------------------------------------------
+    def _add_local_files(self) -> None:
+        picked = filedialog.askopenfilenames(
+            title="Select Raw Asset Files",
+            filetypes=[
+                ("Game Raw Assets", "*.unity3d *.awb *.usm"),
+                ("Unity AssetBundle", "*.unity3d"),
+                ("Audio Archive", "*.awb"),
+                ("Criware Video", "*.usm"),
+                ("All Files", "*.*"),
+            ],
+        )
+        for p_str in picked:
+            p = Path(p_str)
+            if p not in self._local_paths:
+                self._local_paths.append(p)
+                self.local_listbox.insert("end", str(p))
+
+    def _add_local_folder(self) -> None:
+        folder = filedialog.askdirectory(title="Select a folder containing .unity3d / .awb / .usm files")
+        if folder:
+            p = Path(folder)
+            if p not in self._local_paths:
+                self._local_paths.append(p)
+                self.local_listbox.insert("end", f"[FOLDER] {p}")
+
+    def _clear_local_files(self) -> None:
+        self._local_paths.clear()
+        self.local_listbox.delete(0, "end")
+
+    def _start_local_convert(self) -> None:
+        if not self._local_paths:
+            messagebox.showinfo("Empty List", "Add at least one file or folder first.")
+            return
+        conv_settings = replace(
+            self.settings,
+            enable_convert=True,
+            download_mode=(
+                DownloadMode.REDOWNLOAD.value
+                if self.local_overwrite_var.get()
+                else DownloadMode.SKIP.value
+            ),
+            convert_images=self.local_img_var.get(),
+            convert_storydata=self.local_story_var.get(),
+            convert_text=self.local_text_var.get(),
+            convert_spine=self.local_spine_var.get(),
+            convert_audio=self.local_audio_var.get(),
+            convert_video=self.local_video_var.get(),
+        )
+        targets = list(self._local_paths)
+        flt = self.local_filter_var.get().strip()
+
+        def _task(cb: DatamineCallbacks, cancel: threading.Event) -> DatamineSummary:
+            return Dataminer.convert_local_files(
+                targets,
+                file_filter=flt,
+                literal=False,
+                settings=conv_settings,
+                callbacks=cb,
+                cancel_event=cancel,
+            )
+
+        self._run_in_background(_task, on_done=self._on_pipeline_finished, show_log=True, pipeline_mode=True)
+
+    # ------------------------------------------------------------------
+    # Actions: Glossary & Decoder
+    # ------------------------------------------------------------------
+    def _run_decoder(self) -> None:
+        target = self.decode_input_var.get().strip()
+        lines = explain_asset_name(target) if target else ["Enter an asset path or numeric ID."]
+        self.decode_output.configure(state="normal")
+        self.decode_output.delete("1.0", "end")
+        self.decode_output.insert("1.0", "\n".join(f"• {line}" for line in lines))
+        self.decode_output.configure(state="disabled")
+
+    def _populate_glossary_table(self, keyword: str) -> None:
+        for child in self.gloss_tree.get_children():
+            self.gloss_tree.delete(child)
+        terms = search_glossary(keyword) if keyword.strip() else ASSET_GLOSSARY
+        for term in terms:
+            self.gloss_tree.insert(
+                "", "end", values=(term.scope, term.code, term.meaning, term.notes)
+            )
+

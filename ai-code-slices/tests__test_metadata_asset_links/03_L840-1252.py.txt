@@ -1,0 +1,413 @@
+    def test_manifest_search_preserves_same_filename_from_different_paths(self) -> None:
+        first = AssetBundle(
+            "same_name.unity3d", 2048, "a/one/assetbundle/same_name.unity3d", "hash-one"
+        )
+        second = AssetBundle(
+            "same_name.unity3d", 2048, "a/two/assetbundle/same_name.unity3d", "hash-two"
+        )
+        manifest = Manifest([first, second], Path("."))
+
+        matches = iter_manifest_asset_matches([manifest], "same_name", limit=10)
+
+        self.assertEqual(len(matches), 2)
+        self.assertEqual(
+            {match.path for match in matches},
+            {
+                "a/one/assetbundle/same_name.unity3d",
+                "a/two/assetbundle/same_name.unity3d",
+            },
+        )
+        self.assertEqual({match.hash for match in matches}, {"hash-one", "hash-two"})
+
+    def test_manifest_match_keeps_local_and_raw_cdn_paths_separate(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            raw_path = "a/unit_100101.unity3d"
+            local_path = root / "a/unit/assetbundle/unit_100101.unity3d"
+            item = AssetBundle(
+                "unit_100101.unity3d",
+                2048,
+                local_path,
+                "content-pool-token",
+                raw_path=raw_path,
+            )
+            manifest = Manifest([item], base_dir=root)
+
+            matches = iter_manifest_asset_matches(
+                [manifest],
+                "100101",
+                query_role="unit_id",
+                query_evidence="DB unit_id",
+            )
+
+            self.assertEqual(len(matches), 1)
+            self.assertEqual(
+                matches[0].path,
+                "a/unit/assetbundle/unit_100101.unity3d",
+            )
+            self.assertEqual(matches[0].raw_path, raw_path)
+            self.assertEqual(matches[0].hash, "content-pool-token")
+
+    def test_download_api_routes_exact_objects_and_bypasses_unrelated_profile(self) -> None:
+        miner = Dataminer.__new__(Dataminer)
+        calls = []
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            chosen_bundle = AssetBundle(
+                'unit_chara_serif_100101.unity3d',
+                2048,
+                root / 'a/unit/assetbundle/unit_chara_serif_100101.unity3d',
+                'bundle-hash-chosen',
+            )
+            # Same exposed filename, different CDN path/hash: only the chosen one
+            # may enter the download pipeline.
+            duplicate_bundle = AssetBundle(
+                'unit_chara_serif_100101.unity3d',
+                2048,
+                root / 'a/legacy/assetbundle/unit_chara_serif_100101.unity3d',
+                'bundle-hash-duplicate',
+            )
+            chosen_sound = SoundFile(
+                'vo_cmn_100101.awb',
+                4096,
+                root / 'v/sound/awb/vo_cmn_100101.awb',
+                'sound-hash',
+            )
+            manifests = [
+                Manifest([chosen_bundle, duplicate_bundle], root),
+                SoundManifest([chosen_sound], root),
+            ]
+            selected = [
+                MetadataAssetMatch(
+                    'unit2_assetmanifest',
+                    'unit_chara_serif_100101.unity3d',
+                    'asset_bundle',
+                    2048,
+                    'a/unit/assetbundle/unit_chara_serif_100101.unity3d',
+                    'bundle-hash-chosen',
+                ),
+                MetadataAssetMatch(
+                    'soundmanifest',
+                    'vo_cmn_100101.awb',
+                    'sound',
+                    4096,
+                    'v/sound/awb/vo_cmn_100101.awb',
+                    'sound-hash',
+                ),
+            ]
+            settings = RuntimeSettings(
+                asset_content_profile='text_story',
+                skip_unindexed_content_bundles=True,
+                output_dir=str(root),
+            )
+
+            def fake_pipeline(_self, **kwargs):
+                calls.append(kwargs)
+                return DatamineSummary(
+                    total_targets=len(kwargs["bundles"]) + len(kwargs["sounds"]) + len(kwargs["movies"]),
+                    downloaded=len(kwargs["bundles"]) + len(kwargs["sounds"]) + len(kwargs["movies"]),
+                )
+
+            with (
+                patch.object(Dataminer, "get_manifests", return_value=manifests),
+                patch.object(Dataminer, "_run_pipeline", new=fake_pipeline),
+                patch("src.dataminer.RobustDownloader") as downloader_cls,
+            ):
+                summary = miner.download_cdn_assets(selected, settings=settings)
+
+            downloader_cls.return_value.close.assert_called_once()
+            self.assertEqual(summary.downloaded, 2)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0]["bundles"], [chosen_bundle])
+            self.assertEqual(calls[0]["sounds"], [chosen_sound])
+            self.assertEqual(calls[0]["movies"], [])
+            self.assertEqual(calls[0]["content_profile"], "all")
+            self.assertTrue(calls[0]["index_asset_inventory"])
+            self.assertEqual(calls[0]["settings"].asset_content_profile, "all")
+            self.assertFalse(calls[0]["settings"].skip_unindexed_content_bundles)
+            self.assertEqual(settings.asset_content_profile, "text_story")
+            self.assertTrue(settings.skip_unindexed_content_bundles)
+
+    def test_download_api_preserves_explicit_content_profile_for_exact_targets(self) -> None:
+        miner = Dataminer.__new__(Dataminer)
+        calls = []
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            bundle = AssetBundle(
+                "unit_chara_serif_100101.unity3d",
+                2048,
+                root / "a/unit/assetbundle/unit_chara_serif_100101.unity3d",
+                "bundle-hash",
+            )
+            manifest = Manifest([bundle], root)
+            selected = [
+                MetadataAssetMatch(
+                    "unit2_assetmanifest",
+                    bundle.name,
+                    "asset_bundle",
+                    bundle.size,
+                    "a/unit/assetbundle/unit_chara_serif_100101.unity3d",
+                    bundle.hash,
+                )
+            ]
+            settings = RuntimeSettings(
+                asset_content_profile=BundleContentProfile.ALL.value,
+                skip_unindexed_content_bundles=True,
+                output_dir=str(root),
+            )
+
+            def fake_pipeline(_self, **kwargs):
+                calls.append(kwargs)
+                return DatamineSummary(total_targets=1, downloaded=1)
+
+            with (
+                patch.object(Dataminer, "get_manifests", return_value=[manifest]),
+                patch.object(Dataminer, "_run_pipeline", new=fake_pipeline),
+                patch("src.dataminer.RobustDownloader") as downloader_cls,
+            ):
+                summary = miner.download_cdn_assets(
+                    selected,
+                    settings=settings,
+                    content_profile=BundleContentProfile.TEXT_AND_STORY,
+                )
+
+            downloader_cls.return_value.close.assert_called_once()
+            self.assertEqual(summary.downloaded, 1)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(
+                calls[0]["content_profile"],
+                BundleContentProfile.TEXT_AND_STORY.value,
+            )
+            self.assertEqual(
+                calls[0]["settings"].asset_content_profile,
+                BundleContentProfile.TEXT_AND_STORY.value,
+            )
+            self.assertFalse(calls[0]["settings"].skip_unindexed_content_bundles)
+            # A one-shot Delta/target profile must not mutate saved user settings.
+            self.assertEqual(
+                settings.asset_content_profile,
+                BundleContentProfile.ALL.value,
+            )
+            self.assertTrue(settings.skip_unindexed_content_bundles)
+
+    def test_download_api_rejects_unknown_content_profile_before_network_access(self) -> None:
+        miner = Dataminer.__new__(Dataminer)
+        match = MetadataAssetMatch(
+            "unit2_assetmanifest",
+            "target.unity3d",
+            "asset_bundle",
+            10,
+            "a/target.unity3d",
+            "hash",
+        )
+        with self.assertRaisesRegex(ValueError, "Unknown AssetBundle content profile"):
+            miner.download_cdn_assets([match], content_profile="not-a-profile")
+
+    def test_metadata_selected_bundle_is_indexed_even_when_content_profile_is_all(self) -> None:
+        class FakeDownloader:
+            is_cancelled = False
+
+            def __init__(self, *_args, **_kwargs) -> None:
+                self.closed = False
+
+            def close(self) -> None:
+                self.closed = True
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            bundle = RealAssetBundle(
+                "a/storydata_1001012.unity3d",
+                "story-hash",
+                4,
+                base_dir=root,
+                manifest_name="storydata2_assetmanifest",
+                truth_version=123456,
+            )
+            bundle.path.parent.mkdir(parents=True)
+            bundle.path.write_bytes(b"data")
+            miner = Dataminer.__new__(Dataminer)
+            miner._version = 123456
+            settings = RuntimeSettings(
+                enable_convert=False,
+                output_dir=str(root),
+                max_convert_workers=1,
+            )
+            object_records = [
+                {
+                    "path_id": 101,
+                    "object_type": "TextAsset",
+                    "object_name": "storydata_1001012",
+                    "container": "assets/resources/story/storydata_1001012",
+                    "name_error": "",
+                }
+            ]
+
+            def fake_worker_results(_worker, jobs, **_kwargs):
+                self.assertEqual(len(jobs), 1)
+                return iter(
+                    [
+                        (
+                            0,
+                            (BundleContentSummary(story_assets=1), object_records),
+                            None,
+                        )
+                    ]
+                )
+
+            with (
+                patch("src.dataminer.RobustDownloader", FakeDownloader),
+                patch.object(RealAssetBundle, "download", return_value="skipped"),
+                patch("src.dataminer._iter_worker_results", side_effect=fake_worker_results),
+                patch.object(Dataminer, "_save_failed_records"),
+            ):
+                summary = miner._run_pipeline(
+                    bundles=[bundle],
+                    sounds=[],
+                    movies=[],
+                    file_filter="",
+                    literal=False,
+                    settings=settings,
+                    workers=1,
+                    content_profile="all",
+                    index_asset_inventory=True,
+                )
+
+            self.assertEqual(summary.skipped, 1)
+            self.assertEqual(summary.asset_inventory_indexed_bundles, 1)
+            self.assertEqual(summary.asset_inventory_indexed_objects, 1)
+            self.assertEqual(summary.asset_inventory_failures, 0)
+
+            inventory = AssetInventory(root / INVENTORY_FILENAME)
+            indexed = inventory.list_bundle_objects(
+                raw_path="a/storydata_1001012.unity3d",
+                manifest_name="storydata2_assetmanifest",
+                truth_version=123456,
+            )
+            self.assertEqual(len(indexed), 1)
+            self.assertEqual(indexed[0]["path_id"], 101)
+            self.assertEqual(indexed[0]["object_name"], "storydata_1001012")
+
+    def test_download_api_rejects_stale_or_ambiguous_manifest_candidates_before_queueing(self) -> None:
+        miner = Dataminer.__new__(Dataminer)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            item_a = AssetBundle(
+                "same.unity3d", 100, root / "a/one/assetbundle/same.unity3d", "hash-a"
+            )
+            item_b = AssetBundle(
+                "same.unity3d", 100, root / "a/two/assetbundle/same.unity3d", "hash-b"
+            )
+            manifest = Manifest([item_a, item_b], root)
+            settings = RuntimeSettings(output_dir=str(root))
+            match = MetadataAssetMatch(
+                "unit2_assetmanifest",
+                "same.unity3d",
+                "asset_bundle",
+                100,
+                "a/missing/assetbundle/same.unity3d",
+                "missing-hash",
+            )
+            pipeline = patch.object(Dataminer, "_run_pipeline")
+            with (
+                patch.object(Dataminer, "get_manifests", return_value=[manifest]),
+                pipeline as pipeline_mock,
+                patch("src.dataminer.RobustDownloader"),
+            ):
+                with self.assertRaisesRegex(ValueError, "not found"):
+                    miner.download_cdn_assets([match], settings=settings)
+            pipeline_mock.assert_not_called()
+
+    def test_download_api_rejects_empty_selection(self) -> None:
+        miner = Dataminer.__new__(Dataminer)
+        with self.assertRaises(ValueError):
+            miner.download_cdn_assets([], settings=RuntimeSettings())
+
+    def test_exact_regex_rejects_partial_filename(self) -> None:
+        pattern = re.compile(build_exact_regex(['unit_a.unity3d', 'unit_b.unity3d']))
+        self.assertIsNotNone(pattern.fullmatch('unit_a.unity3d'))
+        self.assertIsNone(pattern.fullmatch('prefix_unit_a.unity3d'))
+
+    def test_uncurated_text_rows_use_their_real_sqlite_primary_key(self) -> None:
+        result = SimpleNamespace(
+            table_name="future_numeric_line_table",
+            key="line_id=7001001",
+            values={"comment_text": "A newly discovered dialogue line"},
+        )
+
+        plan = build_metadata_search_plan(result)
+
+        self.assertEqual(plan.query, "7001001")
+        self.assertIn("line_id=7001001", plan.entity_label)
+
+    def test_indexed_unity_object_search_returns_none_before_inventory_exists(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            miner = Dataminer.__new__(Dataminer)
+            miner._settings = RuntimeSettings(output_dir=temp_dir)
+
+            self.assertIsNone(
+                miner.find_indexed_unity_objects(("100101",), settings=miner.settings)
+            )
+
+    def test_indexed_unity_object_search_deduplicates_ids_and_preserves_bundle_identity(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            miner = Dataminer.__new__(Dataminer)
+            miner._settings = RuntimeSettings(output_dir=str(root))
+            inventory = AssetInventory(root / INVENTORY_FILENAME)
+
+            inventory.index_bundle(
+                truth_version=123456,
+                manifest_name="storydata2_assetmanifest",
+                raw_path="a/storydata_1001012.unity3d",
+                original_name="storydata_1001012.unity3d",
+                content_hash="story-hash",
+                expected_size=2048,
+                local_path=root / "a/storydata/assetbundle/storydata_1001012.unity3d",
+                objects=[
+                    UnityObjectRecord(101, "TextAsset", "storydata_1001012"),
+                    UnityObjectRecord(102, "MonoBehaviour", "story_reference_100101"),
+                ],
+            )
+            inventory.index_bundle(
+                truth_version=123456,
+                manifest_name="unit2_assetmanifest",
+                raw_path="a/unit_chara_100101.unity3d",
+                original_name="unit_chara_100101.unity3d",
+                content_hash="unit-hash",
+                expected_size=4096,
+                local_path=root / "a/unit/assetbundle/unit_chara_100101.unity3d",
+                objects=[
+                    UnityObjectRecord(201, "TextAsset", "unit_chara_100101"),
+                ],
+            )
+
+            results = miner.find_indexed_unity_objects(
+                ("1001012", "100101", "1001012"),
+                settings=miner.settings,
+            )
+
+            self.assertIsNotNone(results)
+            assert results is not None
+            story_record = next(
+                row for row in results if row["path_id"] == 101
+            )
+            self.assertEqual(
+                story_record["matched_queries"], ["1001012", "100101"]
+            )
+            self.assertEqual(story_record["original_name"], "storydata_1001012.unity3d")
+            self.assertEqual(story_record["manifest_name"], "storydata2_assetmanifest")
+            self.assertEqual(story_record["raw_path"], "a/storydata_1001012.unity3d")
+            self.assertEqual(story_record["object_type"], "TextAsset")
+            self.assertEqual(len(results), 3)
+
+    def test_missing_identifier_is_rejected(self) -> None:
+        with self.assertRaises(ValueError):
+            build_metadata_search_plan(
+                SimpleNamespace(table_name='unknown_table', values={'name': 'No ID'})
+            )
+        with self.assertRaises(ValueError):
+            iter_manifest_asset_matches([Manifest()], '')
+
+
+if __name__ == '__main__':
+    unittest.main()

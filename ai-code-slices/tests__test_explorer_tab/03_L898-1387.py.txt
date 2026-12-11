@@ -1,0 +1,490 @@
+    def test_set_tree_version_selection_persistence_and_reset_tree(self) -> None:
+        targets_full = [
+            cet.ExplorerTarget.create(
+                root_key="sound",
+                manifest_name="soundmanifest",
+                raw_path="v/vo_cmn_103601.acb",
+                size=1024,
+                pool_token="sv1",
+            ),
+            cet.ExplorerTarget.create(
+                root_key="asset_bundles",
+                manifest_name="misc_assetmanifest",
+                raw_path="a/comic_001.unity3d",
+                size=2048,
+                content_md5="a" * 32,
+                pool_token="c1",
+            ),
+            cet.ExplorerTarget.create(
+                root_key="asset_bundles",
+                manifest_name="misc_assetmanifest",
+                raw_path="a/wac_001.unity3d",
+                size=2048,
+                content_md5="b" * 32,
+                pool_token="w1",
+            ),
+        ]
+        widgets = _make_headless_explorer_widgets()
+        model_v1 = cet.CdnExplorerTree.from_targets(targets_full, truth_version=10071800)
+        widgets.set_tree(model_v1)
+        gen_v1 = widgets.model_generation
+        widgets.handle_item_activate("grp:sound:voice")
+        widgets.navigate_to("grp:sound:voice")
+        widgets.navigate_to("sub:asset_bundles:other:comic")
+        self.assertEqual(model_v1.get_selection_stats().selected_count, 1)
+
+        # Same TruthVersion refresh where comic subgroup disappeared falls back to grp:other,
+        # filters back_stack, and preserves valid checked leaf IDs.
+        targets_no_comic = [targets_full[0], targets_full[2]]
+        model_v1_refresh = cet.CdnExplorerTree.from_targets(targets_no_comic, truth_version=10071800)
+        widgets.schedule_filter()
+        self.assertIsNotNone(widgets._search_after_id)
+        widgets.set_tree(model_v1_refresh)
+        self.assertIsNone(widgets._search_after_id)
+        self.assertEqual(widgets.model_generation, gen_v1)
+        self.assertEqual(model_v1_refresh.get_selection_stats().selected_count, 1)
+        self.assertEqual(widgets.current_folder_id, "grp:asset_bundles:other")
+        self.assertEqual(list(widgets.back_stack), [cet.ROOT_ALL_ID, "grp:sound:voice"])
+
+        # Different TruthVersion increments model_generation, clears selection & history.
+        model_v2 = cet.CdnExplorerTree.from_targets(targets_full, truth_version=10071900)
+        widgets.set_tree(model_v2)
+        self.assertEqual(widgets.model_generation, gen_v1 + 1)
+        self.assertEqual(model_v2.get_selection_stats().selected_count, 0)
+        self.assertEqual(widgets.current_folder_id, cet.ROOT_ALL_ID)
+        self.assertEqual(list(widgets.back_stack), [])
+
+        # reset_tree increments generation, cancels debounce, clears both panes, disables send.
+        widgets.schedule_filter()
+        self.assertIsNotNone(widgets._search_after_id)
+        widgets.reset_tree("Settings changed — click Load Manifests")
+        self.assertIsNone(widgets._search_after_id)
+        self.assertEqual(widgets.model_generation, gen_v1 + 2)
+        self.assertIsNone(widgets.model)
+        self.assertEqual(widgets.tree.get_children(""), ())
+        self.assertEqual(widgets.folder_tree.get_children(""), ())
+        self.assertEqual(widgets.btn_send_to_download.state, "disabled")
+
+    # ------------------------------------------------------------------
+    # Wave 5C (1.0.112) Navigation, Global Search, Icons & Geometry Tests
+    # ------------------------------------------------------------------
+    def test_navigation_back_up_breadcrumb_state_machine(self) -> None:
+        targets = [
+            cet.ExplorerTarget.create(
+                root_key="asset_bundles",
+                manifest_name="misc_assetmanifest",
+                raw_path="a/comic_001.unity3d",
+                size=100,
+                content_md5="a" * 32,
+                pool_token="c1",
+            ),
+            cet.ExplorerTarget.create(
+                root_key="sound",
+                manifest_name="soundmanifest",
+                raw_path="v/vo_1.acb",
+                size=200,
+                pool_token="s1",
+            ),
+            cet.ExplorerTarget.create(
+                root_key="movie",
+                manifest_name="movie2manifest",
+                raw_path="m/mv_1.usm",
+                size=300,
+                pool_token="m1",
+            ),
+        ]
+        model = cet.CdnExplorerTree.from_targets(targets, truth_version=10071800)
+        widgets = _make_headless_explorer_widgets()
+        widgets.set_tree(model)
+        widgets.handle_item_activate("grp:sound:voice")
+        self.assertEqual(widgets.btn_back.state, "disabled")
+        self.assertEqual(widgets.btn_up.state, "disabled")
+
+        # Programmatic select echo does not push history.
+        self.assertFalse(widgets.on_folder_select(cet.ROOT_ALL_ID))
+        self.assertEqual(len(widgets.back_stack), 0)
+
+        # Same-folder navigate is a no-op.
+        self.assertFalse(widgets.navigate_to(cet.ROOT_ALL_ID))
+
+        # Back stack caps at 50 after 60 navigations and dedupes consecutive entries.
+        cycle = ["root:asset_bundles", "root:sound", "root:movie"]
+        for idx in range(60):
+            widgets.navigate_to(cycle[idx % len(cycle)])
+        self.assertEqual(len(widgets.back_stack), explorer_tab_module.BACK_STACK_LIMIT)
+        self.assertEqual(widgets.btn_back.state, "normal")
+
+        # Up walks sub -> grp -> root -> root:all -> disabled.
+        widgets.navigate_to("sub:asset_bundles:other:comic")
+        self.assertEqual(
+            [fid for fid, _ in widgets.breadcrumb_segments()],
+            [cet.ROOT_ALL_ID, "root:asset_bundles", "grp:asset_bundles:other", "sub:asset_bundles:other:comic"],
+        )
+        self.assertTrue(widgets.go_up())
+        self.assertEqual(widgets.current_folder_id, "grp:asset_bundles:other")
+        self.assertTrue(widgets.go_up())
+        self.assertEqual(widgets.current_folder_id, "root:asset_bundles")
+        self.assertTrue(widgets.go_up())
+        self.assertEqual(widgets.current_folder_id, cet.ROOT_ALL_ID)
+        self.assertEqual(widgets.btn_up.state, "disabled")
+        self.assertFalse(widgets.go_up())
+
+        # Back skips invalid IDs cleanly.
+        widgets.back_stack.append("grp:invalid:missing")
+        self.assertTrue(widgets.go_back())
+        self.assertEqual(widgets.current_folder_id, "root:asset_bundles")
+
+        # Navigation never modifies selection.
+        self.assertEqual(model.get_selection_stats().selected_count, 1)
+
+    def test_global_search_cross_root_and_folder_narrowing_transitions(self) -> None:
+        units = [
+            UnitAliasRecord(
+                unit_id=103601,
+                unit_name="Kyouka",
+                unit_name_jp="\u30ad\u30e7\u30a6\u30ab",
+                kana="\u304d\u3087\u3046\u304b",
+            )
+        ]
+        catalog = AliasCatalog(units=units)
+        targets = [
+            cet.ExplorerTarget.create(
+                root_key="asset_bundles",
+                manifest_name="unit_assetmanifest",
+                raw_path="a/unit_unit_103601.unity3d",
+                size=100,
+                content_md5="a" * 32,
+                pool_token="u1",
+            ),
+            cet.ExplorerTarget.create(
+                root_key="sound",
+                manifest_name="soundmanifest",
+                raw_path="v/vo_cmn_103601.acb",
+                size=200,
+                pool_token="v1",
+            ),
+            cet.ExplorerTarget.create(
+                root_key="movie",
+                manifest_name="movie2manifest",
+                raw_path="m/movie_999.usm",
+                size=300,
+                pool_token="m1",
+            ),
+        ]
+        model = cet.CdnExplorerTree.from_targets(targets, truth_version=10071800)
+        widgets = _make_headless_explorer_widgets(resolve_alias_catalog=lambda: catalog)
+        widgets.set_tree(model)
+
+        # Path 1: Untouched search -> Clear Filter returns to pre-search folder.
+        widgets.navigate_to("grp:movie:other_movie")
+        widgets.apply_filter("kyouka")
+        self.assertEqual(widgets.resolve_item_scope()[2], "global")
+        self.assertIn("CDN Search (2): 'kyouka'", widgets.right_header_var.get())
+        self.assertEqual(widgets.breadcrumb_var.get(), "CDN > Search Results")
+        self.assertEqual(widgets.btn_up.state, "disabled")
+        self.assertIn("folder", widgets.tree.cget("displaycolumns"))
+        self.assertEqual(len(widgets.tree.get_children("")), 2)
+        self.assertNotIn("grp:movie:other_movie", widgets._materialized_folder_iids)
+        self.assertTrue(widgets.alias_banner_label.mapped)
+        self.assertTrue(all(not i.startswith("banner") for i in widgets._iter_materialized_iids()))
+
+        widgets.clear_search()
+        self.assertEqual(widgets.current_folder_id, "grp:movie:other_movie")
+        self.assertEqual(widgets.resolve_item_scope()[2], "folder")
+        self.assertEqual(len(widgets.tree.get_children("")), 1)
+
+        # Path 2: Global search -> click Left folder to narrow -> click root:all -> Clear Filter stays
+        # on navigated folder, and Back returns to pre-search folder then earlier history!
+        widgets.apply_filter("kyouka")
+        widgets.handle_folder_click(
+            region="tree", column="#0", iid="grp:sound:voice", element="text"
+        )
+        self.assertEqual(widgets.resolve_item_scope()[2], "narrowed")
+        self.assertEqual(widgets.current_folder_id, "grp:sound:voice")
+        self.assertEqual(len(widgets.tree.get_children("")), 1)
+        self.assertIn("Search Results", widgets.breadcrumb_var.get())
+        self.assertEqual(widgets.btn_up.state, "normal")
+
+        # Clicking CDN breadcrumb widens back to global search.
+        self.assertTrue(widgets._on_breadcrumb_slot_click(0))
+        self.assertEqual(widgets.resolve_item_scope()[2], "global")
+        self.assertEqual(len(widgets.tree.get_children("")), 2)
+
+        # Narrow again to grp:sound:voice, then Clear Filter stays on grp:sound:voice unfiltered
+        # and pushes pre-search grp:movie:other_movie onto unfiltered back_stack.
+        widgets.handle_folder_click(
+            region="tree", column="#0", iid="grp:sound:voice", element="text"
+        )
+        widgets.clear_search()
+        self.assertEqual(widgets.current_folder_id, "grp:sound:voice")
+        self.assertTrue(widgets.go_back())
+        self.assertEqual(widgets.current_folder_id, "grp:movie:other_movie")
+        self.assertTrue(widgets.go_back())
+        self.assertEqual(widgets.current_folder_id, cet.ROOT_ALL_ID)
+
+        # Clicking already-active root:all in global mode is a pure no-op preserving Clear Filter.
+        widgets.navigate_to("grp:movie:other_movie")
+        widgets.apply_filter("kyouka")
+        self.assertEqual(widgets.folder_tree.selection(), (cet.ROOT_ALL_ID,))
+        self.assertIsNone(
+            widgets.handle_folder_click(
+                region="tree", column="#0", iid=cet.ROOT_ALL_ID, element="text"
+            )
+        )
+        self.assertFalse(widgets._navigated_during_filter)
+        self.assertEqual(widgets.btn_back.state, "disabled")
+        widgets.clear_search()
+        self.assertEqual(widgets.current_folder_id, "grp:movie:other_movie")
+
+        # Zero-match search still renders root:all at 0/N without crashing.
+        widgets.apply_filter("no_such_match_xyz")
+        self.assertIn(cet.ROOT_ALL_ID, widgets._materialized_folder_iids)
+        self.assertEqual(widgets.folder_tree.item(cet.ROOT_ALL_ID)["values"][1], "0/3")
+        self.assertEqual(len(widgets.tree.get_children("")), 0)
+
+    def test_filtered_navigation_matrix_traces_and_set_tree_hygiene(self) -> None:
+        units = [
+            UnitAliasRecord(
+                unit_id=103601,
+                unit_name="Kyouka",
+                unit_name_jp="\u30ad\u30e7\u30a6\u30ab",
+                kana="\u304d\u3087\u3046\u304b",
+            )
+        ]
+        catalog = AliasCatalog(units=units)
+        targets = [
+            cet.ExplorerTarget.create(
+                root_key="asset_bundles",
+                manifest_name="unit_assetmanifest",
+                raw_path="a/unit_unit_103601.unity3d",
+                size=100,
+                content_md5="a" * 32,
+                pool_token="u1",
+            ),
+            cet.ExplorerTarget.create(
+                root_key="asset_bundles",
+                manifest_name="misc_assetmanifest",
+                raw_path="a/comic_001.unity3d",
+                size=110,
+                content_md5="b" * 32,
+                pool_token="c1",
+            ),
+            cet.ExplorerTarget.create(
+                root_key="sound",
+                manifest_name="soundmanifest",
+                raw_path="v/vo_cmn_103601.acb",
+                size=200,
+                pool_token="v1",
+            ),
+            cet.ExplorerTarget.create(
+                root_key="movie",
+                manifest_name="movie2manifest",
+                raw_path="m/movie_999.usm",
+                size=300,
+                pool_token="m1",
+            ),
+        ]
+        model = cet.CdnExplorerTree.from_targets(targets, truth_version=10071800)
+        widgets = _make_headless_explorer_widgets(
+            resolve_alias_catalog=lambda: catalog, page_size=1
+        )
+        widgets.set_tree(model)
+
+        # Trace A: unfiltered grp:asset_bundles:unit -> apply_filter("kyouka") -> narrow to grp:sound:voice
+        # -> < Back returns to global "CDN > Search Results" (NOT sideways to grp:asset_bundles:unit).
+        widgets.navigate_to("grp:asset_bundles:unit")
+        widgets.apply_filter("kyouka")
+        self.assertEqual(widgets.btn_back.state, "disabled")
+        self.assertTrue(widgets.navigate_to("grp:sound:voice"))
+        self.assertEqual(list(widgets._filter_back_stack), [cet.ROOT_ALL_ID])
+        self.assertEqual(widgets.btn_back.state, "normal")
+        self.assertTrue(widgets.go_back())
+        self.assertEqual(widgets.resolve_item_scope()[2], "global")
+        self.assertEqual(widgets.breadcrumb_var.get(), "CDN > Search Results")
+        self.assertEqual(widgets.btn_back.state, "disabled")
+
+        # Trace B: unfiltered grp:sound:voice -> apply_filter("kyouka") -> click grp:sound:voice
+        # -> btn_back MUST be enabled and return to "CDN > Search Results".
+        widgets.clear_search()
+        widgets.navigate_to("grp:sound:voice")
+        widgets.apply_filter("kyouka")
+        self.assertEqual(widgets.btn_back.state, "disabled")
+        self.assertIsNone(
+            widgets.handle_folder_click(
+                region="tree", column="#0", iid="grp:sound:voice", element="text"
+            )
+        )
+        self.assertEqual(widgets.resolve_item_scope()[2], "narrowed")
+        self.assertEqual(widgets.btn_back.state, "normal")
+        self.assertTrue(widgets.go_back())
+        self.assertEqual(widgets.resolve_item_scope()[2], "global")
+        self.assertEqual(widgets.breadcrumb_var.get(), "CDN > Search Results")
+
+        # go_up() while filtered walks grp:sound:voice -> root:sound -> ROOT_ALL_ID via _filter_back_stack.
+        self.assertTrue(widgets.navigate_to("grp:sound:voice"))
+        self.assertTrue(widgets.go_up())
+        self.assertEqual(widgets.resolve_item_scope()[0], "root:sound")
+        self.assertTrue(widgets.go_up())
+        self.assertEqual(widgets.resolve_item_scope()[0], cet.ROOT_ALL_ID)
+        self.assertFalse(widgets.go_up())
+
+        # Query edit while already filtered clears _filter_back_stack & resets narrowed scope.
+        self.assertTrue(widgets.navigate_to("grp:sound:voice"))
+        self.assertTrue(widgets._filter_back_stack)
+        widgets.apply_filter("103601")
+        self.assertEqual(list(widgets._filter_back_stack), [])
+        self.assertEqual(widgets._search_scope_folder_id, cet.ROOT_ALL_ID)
+        self.assertFalse(widgets._navigated_during_filter)
+        self.assertEqual(widgets.page_offset, 0)
+
+        # Trace C: mixed valid + 0-match unfiltered history stays intact via dedicated _filter_back_stack.
+        widgets.clear_search()
+        widgets.back_stack.clear()
+        widgets.navigate_to("grp:asset_bundles:unit")
+        widgets.navigate_to("sub:asset_bundles:other:comic")
+        widgets.navigate_to("grp:sound:voice")
+        unfiltered_hist_before = list(widgets.back_stack)
+        widgets.apply_filter("movie_999")
+        self.assertEqual(widgets.btn_back.state, "disabled")
+        self.assertFalse(widgets.go_back())
+        # Zero-match non-root folders are not navigable while filtered.
+        self.assertFalse(widgets.navigate_to("grp:asset_bundles:unit"))
+        self.assertFalse(widgets.navigate_to("sub:asset_bundles:other:comic"))
+        self.assertEqual(list(widgets.back_stack), unfiltered_hist_before)
+        # Clear Filter restores pre-filter folder and full unfiltered back_stack.
+        widgets.clear_search()
+        self.assertEqual(widgets.current_folder_id, "grp:sound:voice")
+        self.assertEqual(list(widgets.back_stack), unfiltered_hist_before)
+
+        # set_tree(same_tv=True): 0-match fallback normalizes scope to ROOT_ALL_ID & resets page_offset.
+        widgets.apply_filter("103601")
+        widgets.navigate_to("grp:sound:voice")
+        self.assertEqual(widgets._search_scope_folder_id, "grp:sound:voice")
+        widgets.page_offset = 1
+        # Remove voice 103601 in same-TV refresh -> grp:sound:voice disappears/0-match.
+        model_no_voice = cet.CdnExplorerTree.from_targets([targets[0], targets[1]], truth_version=10071800)
+        widgets.set_tree(model_no_voice)
+        self.assertEqual(widgets._search_scope_folder_id, cet.ROOT_ALL_ID)
+        self.assertEqual(widgets.resolve_item_scope()[0], cet.ROOT_ALL_ID)
+        self.assertEqual(widgets.page_offset, 0)
+
+        # set_tree(same_tv=False): clears stale filter_result even with active query in search_var.
+        widgets.navigate_to("grp:asset_bundles:unit")
+        model_v2 = cet.CdnExplorerTree.from_targets(targets, truth_version=10071900)
+        widgets.set_tree(model_v2)
+        self.assertIsNotNone(widgets.filter_result)
+        self.assertEqual(widgets._search_scope_folder_id, cet.ROOT_ALL_ID)
+        self.assertFalse(widgets._navigated_during_filter)
+        self.assertEqual(list(widgets._filter_back_stack), [])
+
+    def test_primary_column_first_click_flip_raw_toggle_and_breadcrumbs(self) -> None:
+        targets = [
+            cet.ExplorerTarget.create(
+                root_key="asset_bundles",
+                manifest_name="misc_assetmanifest",
+                raw_path="a/comic_001.unity3d",
+                size=100,
+                content_md5="a" * 32,
+                pool_token="c1",
+            ),
+            cet.ExplorerTarget.create(
+                root_key="asset_bundles",
+                manifest_name="misc_assetmanifest",
+                raw_path="a/comic_002.unity3d",
+                size=200,
+                content_md5="b" * 32,
+                pool_token="c2",
+            ),
+            cet.ExplorerTarget.create(
+                root_key="asset_bundles",
+                manifest_name="misc_assetmanifest",
+                raw_path="a/comic_003.unity3d",
+                size=300,
+                content_md5="c" * 32,
+                pool_token="c3",
+            ),
+        ]
+        model = cet.CdnExplorerTree.from_targets(targets, truth_version=10071800)
+        widgets = _make_headless_explorer_widgets(page_size=2)
+        widgets.set_tree(model)
+
+        # First click on #0 in default friendly mode flips immediately instead of visual no-op.
+        self.assertEqual(widgets.sort_key, "path")
+        self.assertFalse(widgets.sort_desc)
+        widgets.sort_by_column("#0")
+        self.assertEqual(widgets.sort_key, "name")
+        self.assertTrue(widgets.sort_desc)
+        self.assertEqual(widgets.tree.heading("#0")["text"], "Name / Path v")
+        self.assertEqual(
+            [widgets.tree.item(iid)["text"] for iid in widgets.tree.get_children("")],
+            ["[ ] comic_003.unity3d", "[ ] comic_002.unity3d"],
+        )
+
+        # Second click flips back ascending.
+        widgets.sort_by_column("#0")
+        self.assertEqual(widgets.sort_key, "name")
+        self.assertFalse(widgets.sort_desc)
+        self.assertEqual(widgets.tree.heading("#0")["text"], "Name / Path ^")
+
+        # Raw toggle remaps "name" -> "path" and resets page_offset to 0 on resort.
+        widgets.go_next_page()
+        self.assertEqual(widgets.page_offset, 2)
+        widgets.raw_path_var.set(True)
+        widgets.toggle_raw_path()
+        self.assertEqual(widgets.sort_key, "path")
+        self.assertEqual(widgets.page_offset, 0)
+
+        # Switching from another column to #0 starts ascending.
+        widgets.sort_by_column("size")
+        self.assertEqual(widgets.sort_key, "size")
+        widgets.sort_by_column("#0")
+        self.assertEqual(widgets.sort_key, "path")
+        self.assertFalse(widgets.sort_desc)
+
+        # truncate_breadcrumb_label edge cases 0..18.
+        sample_lbl = "Story & Bond CG Illustrations (still)"
+        self.assertEqual(explorer_tab_module.truncate_breadcrumb_label(sample_lbl, 0), "")
+        self.assertEqual(explorer_tab_module.truncate_breadcrumb_label(sample_lbl, 1), "S")
+        self.assertEqual(explorer_tab_module.truncate_breadcrumb_label(sample_lbl, 2), "St")
+        self.assertEqual(explorer_tab_module.truncate_breadcrumb_label(sample_lbl, 3), "Sto")
+        for n in range(4, 19):
+            trunc = explorer_tab_module.truncate_breadcrumb_label(sample_lbl, n)
+            self.assertLessEqual(len(trunc), n)
+            self.assertTrue(trunc.endswith("..."))
+        self.assertEqual(explorer_tab_module.truncate_breadcrumb_label("CDN", 15), "CDN")
+
+        # Breadcrumb button shows truncated label while tooltip & breadcrumb_var keep full labels.
+        widgets.raw_path_var.set(False)
+        widgets.toggle_raw_path()
+        widgets.navigate_to("sub:asset_bundles:other:comic")
+        self.assertIn("Four-Panel Comics (comic)", widgets.breadcrumb_var.get())
+        self.assertIn("Four-Panel Comics (comic)", widgets._breadcrumb_slot_tooltip(3))
+        self.assertLessEqual(
+            len(widgets.breadcrumb_buttons[3].configured[-1]["text"]),
+            explorer_tab_module.BREADCRUMB_MAX_LABEL_CHARS,
+        )
+
+        # Headless #1 click moves focus & calls focus_set() without changing selection(); double-click breaks.
+        widgets.folder_tree.reset_call_counts()
+        sel_before = widgets.folder_tree.selection()
+        self.assertEqual(
+            widgets.handle_folder_click(
+                region="cell", column="#1", iid="grp:asset_bundles:other", element="text"
+            ),
+            "break",
+        )
+        self.assertEqual(widgets.folder_tree.focus(), "grp:asset_bundles:other")
+        self.assertGreaterEqual(widgets.folder_tree.focus_set_calls, 1)
+        self.assertEqual(widgets.folder_tree.selection(), sel_before)
+        self.assertEqual(
+            widgets.handle_folder_double_click(
+                region="cell", column="#1", iid="grp:asset_bundles:other", element="text"
+            ),
+            "break",
+        )
+        self.assertIsNone(
+            widgets.handle_folder_double_click(
+                region="tree", column="#0", iid="grp:asset_bundles:other", element="text"
+            )
+        )
+

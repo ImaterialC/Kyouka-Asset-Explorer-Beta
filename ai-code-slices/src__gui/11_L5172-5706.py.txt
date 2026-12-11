@@ -1,0 +1,535 @@
+    def _show_metadata_unity_cross_reference(
+        self,
+        report: dict[str, Any],
+        metadata_result: MetadataSearchResult | None = None,
+    ) -> None:
+        """Display the evidence layers and exact source/object provenance."""
+        if report.get("cancelled"):
+            self.stage_var.set("Metadata ↔ Unity cross-reference cancelled.")
+            return
+
+        entity_label = str(report.get("entity_label", "Selected metadata record"))
+        win = tk.Toplevel(self.root)
+        win.after_idle(lambda window=win: self._install_control_tooltips(window))
+        win.title(f"DB ↔ Unity Evidence — {entity_label}")
+        win.geometry("1280x760")
+        win.minsize(960, 560)
+        win.configure(bg=COLORS["bg"])
+        win.columnconfigure(0, weight=1)
+        win.rowconfigure(1, weight=3)
+        win.rowconfigure(2, weight=2)
+
+        reference_count = int(report.get("metadata_text_reference_count", 0) or 0)
+        exact_count = int(report.get("exact_text_match_count", 0) or 0)
+        object_identifier_count = int(report.get("object_identifier_match_count", 0) or 0)
+        candidate_count = int(report.get("cdn_candidate_count", 0) or 0)
+        link_count = int(report.get("link_count", 0) or 0)
+        version = report.get("truth_version", "")
+        inventory_available = bool(report.get("inventory_available"))
+        summary_parts = [
+            f"TruthVersion {version}",
+            f"{reference_count} DB Japanese field(s)",
+            f"{exact_count} exact Unity field match(es)",
+            f"{object_identifier_count} Unity object ID token hit(s)",
+            f"{candidate_count} CDN candidate(s)",
+            f"{link_count} evidence row(s)",
+        ]
+        if not inventory_available:
+            summary_parts.append("Unity text inventory not built")
+        if report.get("metadata_text_references_truncated"):
+            summary_parts.append("DB text reference cap reached")
+        if report.get("cdn_error"):
+            summary_parts.append("CDN lookup failed; local text checks retained")
+        if report.get("cdn_lookup_skipped"):
+            summary_parts.append("No DB identifier; text-only local comparison")
+        if report.get("inventory_error"):
+            summary_parts.append("Unity inventory could not be searched")
+        inspection = report.get("inspection_summary")
+        if isinstance(inspection, dict):
+            summary_parts.append(
+                "Inspection: "
+                f"{inspection.get('downloaded', 0)} downloaded / "
+                f"{inspection.get('skipped', 0)} skipped / "
+                f"{inspection.get('failed_downloads', 0)} failed; "
+                f"{inspection.get('indexed_objects', 0)} Unity object(s) indexed"
+            )
+        ttk.Label(
+            win,
+            text=" · ".join(summary_parts),
+            style="Section.TLabel",
+            wraplength=1220,
+        ).grid(row=0, column=0, sticky="ew", padx=12, pady=12)
+
+        links = list(report.get("links", []) or [])
+        tree = ttk.Treeview(
+            win,
+            columns=("evidence", "asset", "manifest", "text_count", "object_ids", "matched_by", "path"),
+            show="headings",
+            selectmode="browse",
+        )
+        for key, label, width in (
+            ("evidence", "Evidence", 200),
+            ("asset", "CDN / Unity Bundle", 200),
+            ("manifest", "Manifest", 160),
+            ("text_count", "Exact Text Fields", 85),
+            ("object_ids", "Object ID Hits", 85),
+            ("matched_by", "CDN Matched By", 150),
+            ("path", "Manifest-relative Path", 280),
+        ):
+            tree.heading(key, text=label)
+            tree.column(key, width=width, minwidth=75, anchor="w")
+        tree.grid(row=1, column=0, sticky="nsew", padx=(12, 0), pady=(0, 6))
+        y_scroll = ttk.Scrollbar(win, orient="vertical", command=tree.yview)
+        y_scroll.grid(row=1, column=1, sticky="ns", padx=(0, 12), pady=(0, 6))
+        tree.configure(yscrollcommand=y_scroll.set)
+
+        for index, link in enumerate(links):
+            queries = [
+                f"{role}={query}"
+                for query, role in zip(
+                    link.get("matched_queries", []) or [],
+                    link.get("match_roles", []) or [],
+                )
+            ]
+            tree.insert(
+                "",
+                "end",
+                iid=str(index),
+                values=(
+                    link.get("evidence_label", link.get("evidence_level", "")),
+                    link.get("asset_name", ""),
+                    link.get("manifest_name", ""),
+                    link.get("matched_text_count", 0),
+                    link.get("matched_identifier_count", 0),
+                    ", ".join(queries),
+                    link.get("path", ""),
+                ),
+            )
+
+        detail = tk.Text(
+            win,
+            wrap="word",
+            bg=COLORS["input_bg"],
+            fg=COLORS["text"],
+            insertbackground=COLORS["text"],
+            relief="flat",
+            font=("Consolas", 9) if sys.platform == "win32" else ("Monospace", 9),
+            state="disabled",
+        )
+        detail.grid(row=2, column=0, sticky="nsew", padx=12, pady=(0, 8))
+        detail_scroll = ttk.Scrollbar(win, orient="vertical", command=detail.yview)
+        detail_scroll.grid(row=2, column=1, sticky="ns", padx=(0, 12), pady=(0, 8))
+        detail.configure(yscrollcommand=detail_scroll.set)
+
+        def _set_detail(value: str) -> None:
+            detail.configure(state="normal")
+            detail.delete("1.0", "end")
+            detail.insert("1.0", value)
+            detail.configure(state="disabled")
+
+        def _show_link_detail(_event: Any = None) -> None:
+            selected_rows = tree.selection()
+            if not selected_rows:
+                return
+            link = links[int(selected_rows[0])]
+            lines = [
+                str(link.get("evidence_label", "")),
+                "",
+                str(link.get("evidence_note", "")),
+                "",
+                "CDN / bundle provenance:",
+                f"  Manifest: {link.get('manifest_name', '')}",
+                f"  CDN path: {link.get('path', '')}",
+                f"  CDN pool token: {link.get('pool_token', link.get('hash', ''))}",
+                f"  Manifest content MD5: {link.get('manifest_content_md5', '')}",
+                f"  Expected size: {link.get('expected_size') or link.get('cdn_size') or ''}",
+                f"  Actual local size: {link.get('actual_size') or ''}",
+                f"  Local MD5: {link.get('local_md5', '')}",
+                f"  Local SHA-256: {link.get('local_sha256', '')}",
+                f"  TruthVersion: {link.get('truth_version') or version}",
+                f"  Local path: {link.get('local_path', '')}",
+            ]
+            if link.get("matched_queries"):
+                lines.extend(["", "DB-derived CDN candidate evidence:"])
+                for query, role, evidence in zip(
+                    link.get("matched_queries", []) or [],
+                    link.get("match_roles", []) or [],
+                    link.get("match_evidence", []) or [],
+                ):
+                    lines.append(f"  {role}={query} — {evidence}")
+            if link.get("metadata_fields"):
+                lines.extend(["", "Exact master.db source fields:"])
+                for item in link["metadata_fields"][:20]:
+                    lines.extend([
+                        f"  {item.get('source_table')} · {item.get('record_key')}",
+                        f"  {item.get('field_path')}: {item.get('source_text')}",
+                    ])
+                if len(link["metadata_fields"]) > 20:
+                    lines.append(
+                        f"  … {len(link['metadata_fields']) - 20} more source field(s) omitted from this view"
+                    )
+            if link.get("unity_identifier_matches"):
+                lines.extend(["", "Typed Unity identifier token matches:"])
+                for item in link["unity_identifier_matches"][:30]:
+                    lines.extend([
+                        (
+                            f"  {item.get('match_role')}={item.get('matched_query')} · "
+                            f"{item.get('object_type')} · path_id={item.get('path_id')}"
+                        ),
+                        f"  Matched field: {item.get('matched_field')}",
+                        f"  Matched value: {item.get('matched_value')}",
+                        f"  Object name: {item.get('object_name')}",
+                        f"  Container: {item.get('container')}",
+                        f"  Script: {item.get('script_namespace') or ''}.{item.get('script_name') or '(not available)'}",
+                        f"  DB link note: {item.get('match_evidence')}",
+                    ])
+                    if item.get("content_parser"):
+                        lines.append(
+                            f"  Story payload parser: {item.get('content_parser')} · "
+                            f"status={item.get('content_parse_status') or 'unknown'}"
+                        )
+                    if item.get("content_parse_error"):
+                        lines.append(f"  Story parse note: {item.get('content_parse_error')}")
+                    story_fields = item.get("japanese_text_fields", ()) or ()
+                    if story_fields:
+                        lines.append("  Parsed Story Japanese source fields:")
+                        for field in story_fields[:20]:
+                            lines.append(
+                                f"    {field.get('field_path')}: {field.get('source_text')}"
+                            )
+                        if len(story_fields) > 20:
+                            lines.append(
+                                f"    … {len(story_fields) - 20} more Story field(s) omitted from this view"
+                            )
+                if len(link["unity_identifier_matches"]) > 30:
+                    lines.append(
+                        f"  … {len(link['unity_identifier_matches']) - 30} more object identifier match(es) omitted from this view"
+                    )
+            if link.get("unity_text_matches"):
+                lines.extend(["", "Serialized Unity text matches:"])
+                for item in link["unity_text_matches"][:20]:
+                    lines.extend([
+                        (
+                            f"  {item.get('object_type')} · path_id={item.get('path_id')} · "
+                            f"{item.get('object_name')}"
+                        ),
+                        f"  Script: {item.get('script_name') or '(not available)'}",
+                        f"  Unity field: {item.get('field_path')}",
+                        f"  Exact Japanese text: {item.get('source_text')}",
+                        f"  Container: {item.get('container')}",
+                    ])
+                    if item.get("content_parser"):
+                        lines.append(
+                            f"  Payload parser: {item.get('content_parser')} · "
+                            f"status={item.get('content_parse_status') or 'unknown'}"
+                        )
+                    if item.get("content_parse_error"):
+                        lines.append(f"  Parse note: {item.get('content_parse_error')}")
+                if len(link["unity_text_matches"]) > 20:
+                    lines.append(
+                        f"  … {len(link['unity_text_matches']) - 20} more Unity field match(es) omitted from this view"
+                    )
+            _set_detail("\n".join(lines))
+
+        tree.bind("<<TreeviewSelect>>", _show_link_detail)
+
+        footer = ttk.Frame(win, style="Card.TFrame", padding=8)
+        footer.grid(row=3, column=0, columnspan=2, sticky="ew", padx=12, pady=(0, 12))
+        footer.columnconfigure(0, weight=1)
+        status_messages = [
+            str(report.get("evidence_policy", "")),
+            "Japanese text matches use exact equality. Object IDs are complete tokens in object_name/container only; their typed DB role is not semantic proof.",
+        ]
+        if report.get("cdn_error"):
+            status_messages.append("CDN manifest lookup error: " + str(report["cdn_error"]))
+        if report.get("cdn_lookup_skipped"):
+            status_messages.append("No supported DB identifier was found; CDN filename lookup was skipped.")
+        if report.get("inventory_error"):
+            status_messages.append("Unity inventory error: " + str(report["inventory_error"]))
+        inspection = report.get("inspection_summary")
+        if isinstance(inspection, dict):
+            status_messages.append(
+                "Selected bundle inspection: "
+                f"{inspection.get('downloaded', 0)} downloaded, "
+                f"{inspection.get('skipped', 0)} skipped, "
+                f"{inspection.get('failed_downloads', 0)} failed; "
+                f"{inspection.get('indexed_bundles', 0)} bundle(s) and "
+                f"{inspection.get('indexed_objects', 0)} object(s) indexed."
+            )
+            if inspection.get("inventory_failures"):
+                status_messages.append(
+                    f"{inspection['inventory_failures']} inventory indexing warning(s)."
+                )
+        status_var = tk.StringVar(value=" ".join(item for item in status_messages if item))
+        ttk.Label(
+            footer,
+            textvariable=status_var,
+            style="Muted.TLabel",
+            wraplength=720,
+            justify="left",
+        ).grid(row=0, column=0, sticky="w")
+
+        def _export_report() -> None:
+            target = filedialog.asksaveasfilename(
+                parent=win,
+                title="Export DB to Unity Cross-reference Report",
+                defaultextension=".json",
+                filetypes=[("JSON files", "*.json"), ("All files", "*.*")],
+                initialfile="metadata_unity_cross_reference.json",
+            )
+            if not target:
+                return
+            output = Path(target)
+            temporary = output.with_name(output.name + ".tmp")
+            try:
+                with temporary.open("w", encoding="utf-8") as stream:
+                    json.dump(report, stream, ensure_ascii=False, indent=2, default=str)
+                    stream.write("\n")
+                os.replace(temporary, output)
+            except Exception as exc:
+                temporary.unlink(missing_ok=True)
+                messagebox.showerror(
+                    "Cross-reference Export Failed",
+                    str(exc),
+                    parent=win,
+                )
+                return
+            messagebox.showinfo(
+                "Cross-reference Exported",
+                f"Saved {link_count} evidence row(s) to:\n{output}",
+                parent=win,
+            )
+
+        inspect_button = ttk.Button(
+            footer,
+            text="Download & Inspect Selected Bundle",
+            style="Primary.TButton",
+            command=lambda: _inspect_selected_bundle(),
+            state="disabled",
+        )
+        inspect_button.grid(row=0, column=1, sticky="e", padx=(8, 0))
+        HoverTooltip(
+            inspect_button,
+            lambda _event: (
+                "Download only the selected identifier-only Unity AssetBundle, inspect its serialized objects "
+                "with UnityPy, and refresh the DB ↔ Unity evidence report. Requires UnityPy; audio/video and "
+                "bundles already matched by exact Japanese text are not eligible."
+            ),
+            delay_ms=90,
+        )
+        ttk.Button(
+            footer,
+            text="Export Evidence Report (JSON)",
+            command=_export_report,
+        ).grid(row=0, column=2, sticky="e", padx=(8, 0))
+
+        def _selected_evidence_link() -> dict[str, Any] | None:
+            selected_rows = tree.selection()
+            if not selected_rows:
+                return None
+            index = int(selected_rows[0])
+            return links[index] if 0 <= index < len(links) else None
+
+        def _update_inspect_button() -> None:
+            link = _selected_evidence_link()
+            eligible = (
+                HAS_UNITYPY
+                and metadata_result is not None
+                and link is not None
+                and str(link.get("evidence_level", "")) == "identifier_candidate"
+                and str(link.get("kind", "")) == "asset_bundle"
+                and bool(link.get("manifest_name"))
+                and bool(link.get("asset_name"))
+                and bool(link.get("path"))
+            )
+            inspect_button.configure(state="normal" if eligible else "disabled")
+            if not HAS_UNITYPY:
+                status_var.set(
+                    "UnityPy is unavailable; this application cannot inspect selected Unity bundles."
+                )
+
+        def _inspect_selected_bundle() -> None:
+            link = _selected_evidence_link()
+            if link is None:
+                messagebox.showinfo(
+                    "Select a Bundle Candidate",
+                    "Select one identifier-only Unity AssetBundle candidate first.",
+                    parent=win,
+                )
+                return
+            if not HAS_UNITYPY:
+                messagebox.showwarning(
+                    "UnityPy Unavailable",
+                    "UnityPy is required to inspect serialized AssetBundle contents.",
+                    parent=win,
+                )
+                return
+            if metadata_result is None:
+                messagebox.showwarning(
+                    "Metadata Context Unavailable",
+                    "The original Master DB result is no longer available to refresh the cross-reference.",
+                    parent=win,
+                )
+                return
+            try:
+                target = build_unity_inspection_target(link)
+            except ValueError as exc:
+                messagebox.showwarning(
+                    "Bundle Cannot Be Inspected",
+                    str(exc),
+                    parent=win,
+                )
+                return
+
+            size_text = _format_bytes(target.size) if target.size else "unknown size"
+            confirmed = messagebox.askyesno(
+                "Download & Inspect Selected Bundle",
+                (
+                    f"Download and inspect only this Unity AssetBundle?\n\n"
+                    f"File: {target.asset_name}\n"
+                    f"Manifest: {target.manifest_name}\n"
+                    f"Path: {target.path}\n"
+                    f"TruthVersion: {version}\n"
+                    f"Estimated size: {size_text}\n\n"
+                    "The application will revalidate the current manifest path/hash, download this one "
+                    "target if needed, parse it with UnityPy, update the local inventory, and refresh "
+                    "the evidence report. No other candidate will be downloaded."
+                ),
+                parent=win,
+            )
+            if not confirmed:
+                return
+            if self._busy:
+                messagebox.showinfo(
+                    "Task in Progress",
+                    "Finish or cancel the current task before inspecting another AssetBundle.",
+                    parent=win,
+                )
+                return
+
+            run_settings = replace(self.settings)
+            inspect_button.configure(state="disabled")
+            status_var.set(
+                f"Inspecting {target.asset_name}; downloading only this selected AssetBundle..."
+            )
+
+            def _task(
+                cb: DatamineCallbacks, cancel: threading.Event
+            ) -> tuple[DatamineSummary, dict[str, Any] | None]:
+                dm = self._get_dataminer(cb, cancel)
+                summary = dm.download_cdn_assets(
+                    [target],
+                    settings=run_settings,
+                    callbacks=cb,
+                    cancel_event=cancel,
+                )
+                if summary.cancelled or cancel.is_set():
+                    return summary, None
+                if cb.on_stage is not None:
+                    cb.on_stage("Refreshing exact Japanese text evidence after bundle inspection...")
+                refreshed = dm.cross_reference_metadata_with_indexed_unity_text(
+                    metadata_result,
+                    settings=run_settings,
+                    callbacks=cb,
+                    cancel_event=cancel,
+                )
+                if refreshed.get("cancelled"):
+                    return summary, None
+                refreshed["inspection_summary"] = {
+                    "downloaded": summary.downloaded,
+                    "skipped": summary.skipped,
+                    "failed_downloads": summary.failed_downloads,
+                    "indexed_bundles": summary.asset_inventory_indexed_bundles,
+                    "indexed_objects": summary.asset_inventory_indexed_objects,
+                    "inventory_failures": summary.asset_inventory_failures,
+                    "errors": list(summary.errors),
+                }
+                return summary, refreshed
+
+            def _report_window_open() -> bool:
+                try:
+                    return bool(win.winfo_exists())
+                except tk.TclError:
+                    return False
+
+            def _done(
+                outcome: tuple[DatamineSummary, dict[str, Any] | None]
+            ) -> None:
+                summary, refreshed = outcome
+                self._on_pipeline_finished(summary)
+                if refreshed is None:
+                    if _report_window_open():
+                        status_var.set(
+                            "Bundle inspection cancelled; the current evidence report is unchanged."
+                        )
+                        _update_inspect_button()
+                    else:
+                        self.stage_var.set("Selected bundle inspection was cancelled.")
+                    return
+                if _report_window_open():
+                    win.destroy()
+                    self._show_metadata_unity_cross_reference(refreshed, metadata_result)
+                else:
+                    self.stage_var.set(
+                        "Selected AssetBundle inspection completed. Select the same Master DB record "
+                        "and rerun Cross-check DB ↔ Unity Text to view the refreshed evidence."
+                    )
+
+            def _error(exc: Exception) -> None:
+                if _report_window_open():
+                    status_var.set(f"Bundle inspection failed: {type(exc).__name__}: {exc}")
+                    _update_inspect_button()
+                    messagebox.showerror(
+                        "Selected Bundle Inspection Failed",
+                        str(exc),
+                        parent=win,
+                    )
+                else:
+                    self.stage_var.set(f"Selected bundle inspection failed: {type(exc).__name__}: {exc}")
+
+            self._run_in_background(
+                _task,
+                on_done=_done,
+                on_error=_error,
+                show_log=True,
+                pipeline_mode=True,
+            )
+
+        def _on_link_selection_changed(_event: Any = None) -> None:
+            _show_link_detail()
+            _update_inspect_button()
+
+        tree.bind("<<TreeviewSelect>>", _on_link_selection_changed)
+        if links:
+            _update_inspect_button()
+
+        if links:
+            first = tree.get_children()[0]
+            tree.selection_set(first)
+            tree.focus(first)
+            _show_link_detail()
+            _update_inspect_button()
+        else:
+            note_parts = [
+                "No cross-reference row was found.",
+                f"DB Japanese source fields collected: {reference_count}.",
+                f"CDN filename candidates: {candidate_count}.",
+            ]
+            if report.get("cdn_error"):
+                note_parts.append("CDN manifest lookup failed: " + str(report["cdn_error"]))
+            if report.get("inventory_error"):
+                note_parts.append("Unity inventory search failed: " + str(report["inventory_error"]))
+            if not inventory_available:
+                note_parts.append(
+                    "Build the local Unity text inventory with a content-aware bundle inspection first."
+                )
+            elif not reference_count:
+                note_parts.append(
+                    "The selected master.db row did not contain Japanese scalar text fields to compare."
+                )
+            else:
+                note_parts.append(
+                    "No exact source-text string was found in the active TruthVersion inventory."
+                )
+            _set_detail("\n".join(note_parts))
+

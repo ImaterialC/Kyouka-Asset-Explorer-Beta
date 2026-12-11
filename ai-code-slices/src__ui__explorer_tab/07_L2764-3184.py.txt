@@ -1,0 +1,421 @@
+    btn_toggle_check.grid(row=0, column=1, sticky="e", padx=(10, 6))
+
+    btn_send_to_download = ttk.Button(
+        bottom,
+        text="Send Selection to Download",
+        style="Primary.TButton",
+        state="disabled",
+    )
+    btn_send_to_download.grid(row=0, column=2, sticky="e")
+
+    widgets = ExplorerTabWidgets(
+        container=container,
+        btn_load_manifests=btn_load_manifests,
+        btn_refresh_manifests=btn_refresh_manifests,
+        truth_version_var=truth_version_var,
+        truth_version_label=truth_version_label,
+        search_var=search_var,
+        search_entry=search_entry,
+        btn_clear_search=btn_clear_search,
+        raw_path_var=raw_path_var,
+        raw_path_check=raw_path_check,
+        btn_expand_groups=btn_expand_groups,
+        btn_collapse_all=btn_collapse_all,
+        btn_clear_selection=btn_clear_selection,
+        alias_banner_var=alias_banner_var,
+        alias_banner_label=alias_banner_label,
+        tree=tree,
+        selection_summary_var=selection_summary_var,
+        selection_summary_label=selection_summary_label,
+        btn_send_to_download=btn_send_to_download,
+        on_load_manifests=on_load_manifests,
+        on_send_selection=on_send_selection,
+        resolve_alias_catalog=resolve_alias_catalog,
+        resolve_intent_resolver=resolve_intent_resolver,
+        on_open_alias_inspector=on_open_alias_inspector,
+        on_edit_user_aliases=on_edit_user_aliases,
+        page_size=page_size,
+        is_busy=is_busy,
+        btn_toggle_check=btn_toggle_check,
+        alias_banner_frame=alias_banner_frame,
+        btn_alias_inspector=btn_alias_inspector,
+        btn_edit_aliases=btn_edit_aliases,
+        chip_toolbar_frame=chip_toolbar_frame,
+        what_chip_container=what_chip_container,
+        what_row_frames=what_row_frames,
+        what_chip_buttons=what_chip_buttons,
+        variant_chip_container=variant_chip_container,
+        variant_row_frames=variant_row_frames,
+        variant_all_button=variant_all_button,
+        variant_chip_buttons=variant_chip_buttons,
+        variant_overflow_label=variant_overflow_label,
+        variant_overflow_var=variant_overflow_var,
+        tree_frame=tree_frame,
+        folder_tree=folder_tree,
+        folder_tree_frame=folder_tree_frame,
+        paned=paned,
+        btn_back=btn_back,
+        btn_up=btn_up,
+        breadcrumb_var=breadcrumb_var,
+        breadcrumb_buttons=tuple(breadcrumb_buttons_list),
+        breadcrumb_separators=tuple(breadcrumb_seps_list),
+        breadcrumb_search_label=breadcrumb_search_label,
+        right_header_var=right_header_var,
+        right_header_label=right_header_label,
+        pager_frame=pager_frame,
+        btn_first_page=btn_first_page,
+        btn_prev_page=btn_prev_page,
+        btn_next_page=btn_next_page,
+        btn_last_page=btn_last_page,
+        page_status_var=page_status_var,
+        page_status_label=page_status_label,
+        left_min_px=left_min_px,
+        right_min_px=right_min_px,
+        sash_width_px=sash_width_px,
+        icon_px=icon_px,
+        rowheight_px=rowheight_px,
+        _icon_images=icon_images,
+    )
+
+    # Wire widget callbacks
+    raw_path_check.configure(command=widgets.toggle_raw_path)
+    btn_expand_groups.configure(command=widgets.expand_groups)
+    btn_collapse_all.configure(command=widgets.collapse_all)
+    btn_clear_search.configure(command=widgets.clear_search)
+    btn_clear_selection.configure(command=widgets.clear_selection)
+    btn_toggle_check.configure(command=widgets.toggle_focused_check)
+    btn_send_to_download.configure(command=widgets.send_selection)
+    btn_back.configure(command=widgets.go_back)
+    btn_up.configure(command=widgets.go_up)
+    btn_first_page.configure(command=widgets.go_first_page)
+    btn_prev_page.configure(command=widgets.go_prev_page)
+    btn_next_page.configure(command=widgets.go_next_page)
+    btn_last_page.configure(command=widgets.go_last_page)
+    for fkey, chip_btn in what_chip_buttons.items():
+        chip_btn.configure(command=lambda fk=fkey: widgets.select_facet(fk))
+    variant_all_button.configure(command=widgets.select_all_variants)
+    for v_idx, v_btn in enumerate(variant_chip_buttons):
+        v_btn.configure(command=lambda idx=v_idx: widgets._on_variant_slot_click(idx))
+    for slot_idx, seg_btn in enumerate(breadcrumb_buttons_list):
+        seg_btn.configure(command=lambda idx=slot_idx: widgets._on_breadcrumb_slot_click(idx))
+
+    for col_id in ("#0", "size", "type", "manifest", "folder"):
+        tree.heading(col_id, command=lambda c=col_id: widgets.sort_by_column(c))
+
+    widgets._search_trace_id = search_var.trace_add(
+        "write", lambda *_args: widgets.schedule_filter()
+    )
+
+    # Left folder pane bindings
+    def _on_folder_click(event: Any) -> str | None:
+        try:
+            region = str(folder_tree.identify_region(event.x, event.y) or "")
+            column = str(folder_tree.identify_column(event.x) or "")
+            iid = str(folder_tree.identify_row(event.y) or "")
+            element = str(folder_tree.identify_element(event.x, event.y) or "")
+        except (tk.TclError, AttributeError):
+            return None
+        return widgets.handle_folder_click(
+            region=region, column=column, iid=iid, element=element
+        )
+
+    def _on_folder_double_click(event: Any) -> str | None:
+        try:
+            region = str(folder_tree.identify_region(event.x, event.y) or "")
+            column = str(folder_tree.identify_column(event.x) or "")
+            iid = str(folder_tree.identify_row(event.y) or "")
+            element = str(folder_tree.identify_element(event.x, event.y) or "")
+        except (tk.TclError, AttributeError):
+            return None
+        return widgets.handle_folder_double_click(
+            region=region, column=column, iid=iid, element=element
+        )
+
+    def _on_folder_key(event: Any) -> str | None:
+        keysym = str(getattr(event, "keysym", "") or "")
+        return widgets.handle_folder_key(keysym)
+
+    folder_tree.bind("<FocusIn>", lambda _e: setattr(widgets, "_last_focus_pane", "folders"), add="+")
+    folder_tree.bind("<Button-1>", _on_folder_click, add="+")
+    folder_tree.bind("<Double-Button-1>", _on_folder_double_click, add="+")
+    folder_tree.bind("<Triple-Button-1>", _on_folder_double_click, add="+")
+    folder_tree.bind("<<TreeviewSelect>>", lambda _e: widgets.on_folder_select(), add="+")
+    folder_tree.bind("<space>", _on_folder_key, add="+")
+    folder_tree.bind("<Return>", _on_folder_key, add="+")
+    folder_tree.bind("<BackSpace>", _on_folder_key, add="+")
+    folder_tree.bind("<Alt-Left>", lambda _e: (widgets.go_back(), "break")[1], add="+")
+    folder_tree.bind("<Alt-Up>", lambda _e: (widgets.go_up(), "break")[1], add="+")
+
+    # Right item list bindings
+    def _on_tree_click(event: Any) -> str | None:
+        try:
+            region = str(tree.identify_region(event.x, event.y) or "")
+            iid = str(tree.identify_row(event.y) or "")
+            element = str(tree.identify_element(event.x, event.y) or "")
+        except (tk.TclError, AttributeError):
+            return None
+        return widgets.handle_tree_click(region=region, iid=iid, element=element)
+
+    def _on_tree_double_click(event: Any) -> str | None:
+        try:
+            region = str(tree.identify_region(event.x, event.y) or "")
+            iid = str(tree.identify_row(event.y) or "")
+            element = str(tree.identify_element(event.x, event.y) or "")
+        except (tk.TclError, AttributeError):
+            return None
+        return widgets.handle_tree_double_click(region=region, iid=iid, element=element)
+
+    def _on_tree_triple_click(event: Any) -> str | None:
+        try:
+            iid = str(tree.identify_row(event.y) or "")
+        except (tk.TclError, AttributeError):
+            return None
+        return widgets.handle_tree_triple_click(iid=iid)
+
+    def _on_tree_key(event: Any) -> str | None:
+        keysym = str(getattr(event, "keysym", "") or "")
+        return widgets.handle_tree_key(keysym)
+
+    tree.bind("<FocusIn>", lambda _e: setattr(widgets, "_last_focus_pane", "items"), add="+")
+    tree.bind("<Button-1>", _on_tree_click, add="+")
+    tree.bind("<Double-Button-1>", _on_tree_double_click, add="+")
+    tree.bind("<Triple-Button-1>", _on_tree_triple_click, add="+")
+    tree.bind("<space>", _on_tree_key, add="+")
+    tree.bind("<Return>", _on_tree_key, add="+")
+    tree.bind("<BackSpace>", _on_tree_key, add="+")
+    tree.bind("<Alt-Left>", lambda _e: (widgets.go_back(), "break")[1], add="+")
+    tree.bind("<Alt-Up>", lambda _e: (widgets.go_up(), "break")[1], add="+")
+
+    # Dynamic wraplength, post-map sash placement, and clean destroy
+    def _on_container_configure(event: Any) -> None:
+        if getattr(event, "widget", None) is container:
+            width = int(getattr(event, "width", 0) or 0)
+            if width > 0:
+                widgets.handle_container_configure(width)
+
+    def _on_paned_map_or_configure(_event: Any) -> None:
+        if not widgets._sash_placed:
+            widgets._schedule_sash_placement()
+
+    def _on_container_destroy(event: Any) -> None:
+        if getattr(event, "widget", None) is container:
+            widgets.dispose()
+
+    container.bind("<Configure>", _on_container_configure, add="+")
+    container.bind("<Destroy>", _on_container_destroy, add="+")
+    paned.bind("<Map>", _on_paned_map_or_configure, add="+")
+    paned.bind("<Configure>", _on_paned_map_or_configure, add="+")
+
+    if callable(bind_tooltip):
+        bind_tooltip(
+            btn_load_manifests,
+            lambda _e: (
+                "Load the active TruthVersion CDN manifest indexes into the 2-pane Explorer. "
+                "Only small manifest index files are fetched; no game assets are downloaded."
+            ),
+        )
+        bind_tooltip(
+            btn_refresh_manifests,
+            lambda _e: "Force-refresh CDN manifest indexes from the server and rebuild the Explorer model.",
+        )
+        bind_tooltip(
+            search_entry,
+            lambda _e: (
+                "Search globally across all CDN roots by filename, raw path, numeric ID, glossary term "
+                "(e.g. guildhouse, hatsune, subtitle), or character alias (e.g. karyl, s.kyouka). "
+                "Click any folder on the left to narrow matches."
+            ),
+        )
+        bind_tooltip(
+            btn_clear_search,
+            lambda _e: "Clear the Filter / Alias search box and restore unfiltered folder browsing.",
+        )
+        bind_tooltip(
+            raw_path_check,
+            lambda _e: (
+                "Toggle between friendly grouped labels and exact raw CDN paths (a/, v/, b/, s/, m/) "
+                "across folders, breadcrumbs, and items without changing underlying target identities."
+            ),
+        )
+        bind_tooltip(
+            btn_expand_groups,
+            lambda _e: "Expand all CDN roots and prefix subgroups in the left folder pane.",
+        )
+        bind_tooltip(
+            btn_collapse_all,
+            lambda _e: "Collapse nested folders in the left pane back to the top-level CDN roots.",
+        )
+        bind_tooltip(
+            btn_clear_selection,
+            lambda _e: "Clear every checked file across the entire CDN Explorer.",
+        )
+        bind_tooltip(
+            btn_back,
+            lambda _e: "Return to the previously viewed CDN folder (Alt+Left or Backspace).",
+        )
+        bind_tooltip(
+            btn_up,
+            lambda _e: "Move up one level to the parent CDN folder (Alt+Up).",
+        )
+        for fkey, chip_btn in what_chip_buttons.items():
+            desc = FACET_SPECS[fkey].description
+            bind_tooltip(
+                chip_btn,
+                lambda _e, d=desc, lbl=FACET_SPECS[fkey].label: (
+                    f"Filter Explorer results by '{lbl}': {d}"
+                ),
+            )
+        bind_tooltip(
+            variant_all_button,
+            lambda _e: "Include all enumerated costume variants for the resolved character.",
+        )
+        for v_idx, v_btn in enumerate(variant_chip_buttons):
+            bind_tooltip(
+                v_btn,
+                lambda _e, idx=v_idx: widgets._variant_slot_tooltip(idx),
+            )
+        if btn_alias_inspector is not None:
+            bind_tooltip(
+                btn_alias_inspector,
+                lambda _e: "Open the Glossary Search Aliases sub-tab to inspect official codenames, built-in intents, user aliases, and Event Registry entries.",
+            )
+        if btn_edit_aliases is not None:
+            bind_tooltip(
+                btn_edit_aliases,
+                lambda _e: "Open user_aliases.json in your editor to add or customize character, variant, feature, or event aliases.",
+            )
+        for slot_idx, seg_btn in enumerate(breadcrumb_buttons_list):
+            bind_tooltip(
+                seg_btn,
+                lambda _e, idx=slot_idx: widgets._breadcrumb_slot_tooltip(idx),
+            )
+
+        def _folder_tree_tooltip(event: Any) -> str:
+            if event is not None:
+                try:
+                    region = str(folder_tree.identify_region(event.x, event.y) or "")
+                    if region == "heading":
+                        col = str(folder_tree.identify_column(event.x) or "")
+                        return _LEFT_HEADING_TOOLTIPS.get(
+                            col, "Virtual CDN folder hierarchy."
+                        )
+                except (tk.TclError, AttributeError):
+                    pass
+            return (
+                "Click a folder name or icon to browse its files in the right pane without bulk-selecting. "
+                "Click the Sel ([ ] / [-] / [x]) column or press Space (or Toggle Check) to check or uncheck "
+                "all matching files in a folder. Click a disclosure arrow to expand or collapse subfolders."
+            )
+
+        def _right_tree_tooltip(event: Any) -> str:
+            if event is not None:
+                try:
+                    region = str(tree.identify_region(event.x, event.y) or "")
+                    if region == "heading":
+                        col = str(tree.identify_column(event.x) or "")
+                        return _RIGHT_HEADING_TOOLTIPS.get(
+                            col, "Click a column heading to sort items."
+                        )
+                except (tk.TclError, AttributeError):
+                    pass
+            return (
+                "Files inside the active CDN folder (bounded to <=250 rows per page). "
+                "Single-click column #0 or double-click a row to toggle its checkbox, or press Space. "
+                "Click column headings to sort. Checked [x] items—not just the focused/highlighted row—are "
+                "sent to Download."
+            )
+
+        bind_tooltip(folder_tree, _folder_tree_tooltip)
+        bind_tooltip(tree, _right_tree_tooltip)
+        bind_tooltip(
+            btn_first_page,
+            lambda _e: "Jump to the first page of items in the current folder or search results.",
+        )
+        bind_tooltip(
+            btn_prev_page,
+            lambda _e: "Show the previous page of items (up to 250 items per page).",
+        )
+        bind_tooltip(
+            btn_next_page,
+            lambda _e: "Show the next page of items (up to 250 items per page).",
+        )
+        bind_tooltip(
+            btn_last_page,
+            lambda _e: "Jump to the last page of items in the current folder or search results.",
+        )
+        bind_tooltip(
+            btn_toggle_check,
+            lambda _e: (
+                "Check or uncheck the currently focused file (right pane) or entire folder (left pane), "
+                "same as pressing Space. Clicking a folder name navigates without bulk-selecting files."
+            ),
+        )
+        bind_tooltip(
+            truth_version_label,
+            lambda _e: str(
+                widgets.truth_version_var.get()
+                or "Loaded TruthVersion and manifest file count."
+            ),
+        )
+        bind_tooltip(
+            right_header_label,
+            lambda _e: str(
+                widgets.right_header_var.get()
+                or "Active CDN folder or search result summary."
+            ),
+        )
+        bind_tooltip(
+            page_status_label,
+            lambda _e: str(
+                widgets.page_status_var.get()
+                or "Current bounded item page status."
+            ),
+        )
+        bind_tooltip(
+            selection_summary_label,
+            lambda _e: str(
+                widgets.selection_summary_var.get()
+                or "Currently checked CDN files ready for Download handoff."
+            ),
+        )
+        bind_tooltip(
+            btn_send_to_download,
+            lambda _e: (
+                "Send checked targets to the Download tab for preview or queued download without starting "
+                "a download automatically. Master Data (.cdb/.sig) files remain isolated to the CDB panel."
+            ),
+        )
+
+    return widgets
+
+
+__all__ = [
+    "BACK_STACK_LIMIT",
+    "BREADCRUMB_MAX_LABEL_CHARS",
+    "BREADCRUMB_SLOT_COUNT",
+    "DEFAULT_CHILDREN_PAGE_SIZE",
+    "DEFAULT_CHIP_GAP_PX",
+    "DEFAULT_EXPLORER_BORDER_COLOR",
+    "DEFAULT_EXPLORER_SURFACE_COLOR",
+    "DEFAULT_INITIAL_BANNER_WRAPLENGTH",
+    "DEFAULT_LEFT_PANE_MIN_PX",
+    "DEFAULT_RIGHT_PANE_MIN_PX",
+    "DEFAULT_SASH_WIDTH_PX",
+    "ExplorerTabWidgets",
+    "FilterOrigin",
+    "LOAD_MORE_PREFIX",
+    "MAX_CHIP_WRAP_ROWS",
+    "MAX_ITEM_PAGE_SIZE",
+    "MAX_VARIANT_CHIPS",
+    "PLACEHOLDER_PREFIX",
+    "SEARCH_DEBOUNCE_MS",
+    "ScopeMode",
+    "build_bordered_tree_frame",
+    "build_explorer_tab",
+    "compute_banner_wraplength",
+    "compute_chip_grid_layout",
+    "compute_initial_sash",
+    "is_sentinel_iid",
+    "parse_load_more_iid",
+    "truncate_breadcrumb_label",
+]

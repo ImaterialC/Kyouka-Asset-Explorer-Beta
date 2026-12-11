@@ -1,0 +1,464 @@
+    def _reset_settings_to_default(self) -> None:
+        defaults = RuntimeSettings()
+        try:
+            defaults.save()
+        except OSError as exc:
+            messagebox.showerror("Unable to Reset Settings", str(exc))
+            self._append_log("error", f"Settings reset failed: {exc}")
+            return
+        previous_version = self.settings.version
+        previous_output_dir = self.settings.resolve_output_dir()
+        self.settings = defaults
+        Config.image_format = defaults.image_format
+        Dataminer.reset_database_cache()
+        explorer_widgets = getattr(self, "_explorer_tab_widgets", None)
+        if explorer_widgets is not None and (
+            previous_version != defaults.version
+            or previous_output_dir != defaults.resolve_output_dir()
+        ):
+            explorer_widgets.reset_tree(
+                "Settings reset (TruthVersion / output folder) — click Load Manifests"
+            )
+        self._invalidate_explorer_alias_cache()
+        with self._dm_lock:
+            self._dm = None
+        if hasattr(self, "_metadata_units_cache_signature"):
+            self._metadata_units_cache_signature = None
+            self._metadata_units = []
+            self._metadata_units_by_label = {}
+        self._last_preview = None
+        self._last_preview_key = None
+        self._sync_settings_to_widgets()
+        self._refresh_tool_badges()
+        self._refresh_master_db_status()
+        self._append_log("info", f"Settings were reset to defaults and saved to {SETTINGS_PATH}.")
+
+    def _refresh_tool_badges(self) -> None:
+        vgm_ok = self.settings.resolve_vgmstream_path() is not None
+        usm_ok = self.settings.resolve_usmtoolkit_path() is not None
+
+        def _style_badge(lbl: tk.Label, name: str, ok: bool) -> None:
+            if ok:
+                lbl.configure(text=f"{name}: OK", bg="#E3F2E9", fg=COLORS["success"])
+            else:
+                lbl.configure(text=f"{name}: Not Found", bg="#F7ECD3", fg=COLORS["warn"])
+
+        _style_badge(self.badge_unity, "UnityPy", HAS_UNITYPY)
+        _style_badge(self.badge_vgm, "Audio codec", vgm_ok)
+        _style_badge(self.badge_usm, "Video codec", usm_ok)
+
+    def _open_vgmstream_repository(self) -> None:
+        """Open the upstream vgmstream audio conversion repository."""
+        webbrowser.open_new_tab("https://github.com/vgmstream/vgmstream")
+
+    def _open_usmtoolkit_repository(self) -> None:
+        """Open the upstream UsmToolkit source repository."""
+        webbrowser.open_new_tab("https://github.com/Rikux3/UsmToolkit")
+
+    def _open_roboninon_site(self) -> None:
+        """Open Robo Ninon's main site, beyond the database endpoint integrated here."""
+        webbrowser.open_new_tab("https://roboninon.win/")
+
+    def _show_download_targets_tab(self) -> None:
+        """Return to the single Download workspace."""
+        self.notebook.select(self.download_tab)
+
+    def _clear_preset_selection(self, *, mark_manual_edit: bool = False) -> None:
+        """Clear any active preset row selection and disable Delete Preset."""
+        if hasattr(self, "preset_tree"):
+            try:
+                selection = self.preset_tree.selection()
+            except (tk.TclError, AttributeError):
+                selection = ()
+            if selection:
+                if mark_manual_edit:
+                    statuses = getattr(self, "_preset_status_by_index", None)
+                    if isinstance(statuses, dict):
+                        try:
+                            index = int(selection[0])
+                        except (TypeError, ValueError):
+                            index = None
+                        if index is not None and index in statuses:
+                            statuses[index] = f"{statuses[index]} · Manual filters modified"
+                try:
+                    self.preset_tree.selection_remove(*selection)
+                except (tk.TclError, AttributeError):
+                    pass
+        if hasattr(self, "btn_delete_preset"):
+            try:
+                self.btn_delete_preset.configure(state="disabled")
+            except (tk.TclError, AttributeError):
+                pass
+
+    def _on_manual_filter_edit(self) -> None:
+        """Invalidate preset verification when a user edits filters manually."""
+        if getattr(self, "_applying_preset", False):
+            if hasattr(self, "_validate_filters_live"):
+                self._validate_filters_live()
+            return
+        self._set_legacy_delta_scope_badge("all")
+        self._active_capability_override = None
+        self._clear_preset_selection(mark_manual_edit=True)
+        if hasattr(self, "preset_desc_var"):
+            self.preset_desc_var.set(
+                "Manual filters are active. Preset verification no longer describes these edited values."
+            )
+        if hasattr(self, "_last_preview"):
+            self._last_preview = None
+            self._last_preview_key = None
+        if hasattr(self, "_download_right_panel"):
+            self._sync_download_capability_ui()
+        elif hasattr(self, "_validate_filters_live"):
+            self._validate_filters_live()
+
+    def _update_filter_scope_hint(self) -> None:
+        """Refresh the File Filter explanation when the manifest or CDN root changes."""
+        if hasattr(self, "filter_scope_var"):
+            cdn_filter = (
+                self._cdn_path_filter_value()
+                if hasattr(self, "cdn_path_display_var")
+                else ""
+            )
+            self.filter_scope_var.set(
+                describe_filter_scope(self.manifest_filter_var.get(), cdn_filter)
+            )
+
+    def _preset_tooltip_text(self, event: Any) -> str:
+        """Explain whether a preset applies fixed filters or performs a Delta comparison."""
+        row = self.preset_tree.identify_row(event.y)
+        if not row:
+            return ""
+        entries = getattr(self, "_preset_entries", PRESETS)
+        try:
+            preset = entries[int(row)]
+        except (IndexError, ValueError):
+            return ""
+        if preset.get("manifest_filter") == "__CUSTOM__":
+            return (
+                "ALL CDN PATHS (*). Double-click this row to clear CDN Path, Manifest, AssetBundle, "
+                "File, and Except filters. It does not start a download."
+            )
+        kind = preset.get("preset_type", "builtin")
+        if kind == "delta":
+            return (
+                "DELTA UPDATE · Compare the current CDN manifest snapshot and validated Master DB "
+                "against saved baselines. Added/hash-or-size-changed CDN targets and changed DB "
+                "translation rows are queued separately. Use Include A/V, Filter by Bundle Content, "
+                "and Download Options to customize what is acquired and converted. A first run may only "
+                "establish a baseline. Select it and click Run Delta Update to review changes and confirm."
+            )
+        if kind == "custom":
+            if preset.get("preset_kind") == "delta":
+                scope_desc = _delta_scope_display(preset.get("delta_scope", "all"))
+                return (
+                    f"SAVED DELTA RECIPE · {preset['name']}\n"
+                    f"Scope: {scope_desc} · "
+                    f"Include audio/video: {bool(preset.get('delta_include_media', False))}\n\n"
+                    "Select this recipe and click Run Delta Update to compare the current "
+                    "CDN/Master DB snapshots, review changes, and confirm."
+                )
+            if preset.get("preset_kind") == "cdb":
+                return (
+                    f"SAVED CDB RECIPE · {preset['name']}\n\n"
+                    "Stage A raw targets remain locked to masterdata_master_*.cdb(.sig). "
+                    "Double-click to restore the saved Phase C1/C2 decode/export and verification options."
+                )
+            return (
+                f"SAVED DOWNLOAD RECIPE · {preset['name']}\n\n"
+                f"{preset.get('desc', '')}\n\n"
+                "Double-click to restore the saved filters, exclusions, content profile, existing-file mode, "
+                "and conversion choices. Then use Preview Targets and Start Download when ready."
+            )
+        status = getattr(self, "_preset_status_by_index", {}).get(
+            int(row), "Not checked in this session."
+        )
+        return (
+            f"{preset.get('label', 'Quick Target Preset')}\n"
+            f"CDN path filter (applied): {preset.get('cdn', '*')}\n\n"
+            f"{preset.get('desc', '')}\n\n"
+            f"Verification status: {status}\n\n"
+            "Double-click to verify the current TruthVersion and apply the resolved filters only. "
+            "This does not preview or download. Use Preview Targets to inspect the exact targets."
+        )
+
+
+    def _on_preset_double_click(self, event: Any) -> str | None:
+        """Double-click a normal preset to verify/apply filters without starting a download."""
+        if getattr(self, "_busy", False):
+            return "break"
+        row = self.preset_tree.identify_row(event.y)
+        if not row:
+            return None
+        self.preset_tree.selection_set(row)
+        self._on_preset_selected()
+        entries = getattr(self, "_preset_entries", PRESETS)
+        try:
+            preset = entries[int(row)]
+        except (IndexError, ValueError):
+            return "break"
+        is_delta = preset.get("preset_type") == "delta" or (
+            preset.get("preset_type") == "custom" and preset.get("preset_kind") == "delta"
+        )
+        if is_delta:
+            self.preset_desc_var.set(
+                "Delta Update has no fixed filename filters. Configure Bundle Content, Include A/V, "
+                "and Download Options, then click Run Delta Update."
+            )
+            return "break"
+        self._apply_selected_quick_preset()
+        return "break"
+
+
+    def _selected_preset_entry(self) -> dict[str, Any] | None:
+        if not hasattr(self, "preset_tree"):
+            return None
+        try:
+            selection = self.preset_tree.selection()
+        except (tk.TclError, AttributeError):
+            return None
+        if not selection:
+            return None
+        try:
+            idx = int(selection[0])
+            entries = getattr(self, "_preset_entries", PRESETS)
+            return dict(entries[idx])
+        except (IndexError, TypeError, ValueError):
+            return None
+
+    def _active_capability_profile(self) -> CapabilityProfile:
+        override = getattr(self, "_active_capability_override", None)
+        if isinstance(override, CapabilityProfile):
+            return override
+        if hasattr(self, "preset_tree"):
+            selected = self._selected_preset_entry()
+            if selected is not None:
+                return resolve_preset_capability(selected)
+            if hasattr(self, "cdn_path_display_var"):
+                return resolve_preset_capability(
+                    {"cdn_path_filter": self._cdn_path_filter_value()}
+                )
+        return resolve_preset_capability(None)
+
+    def _schedule_download_panel_refresh(self) -> None:
+        canvas = getattr(self, "download_filter_canvas", None)
+        if canvas is None:
+            return
+        prev_after_id = getattr(self, "_right_panel_refresh_after_id", None)
+        if prev_after_id is not None:
+            try:
+                canvas.after_cancel(prev_after_id)
+            except (tk.TclError, AttributeError):
+                pass
+            self._right_panel_refresh_after_id = None
+
+        if not getattr(canvas, "_kyouka_refresh_destroy_bound", False) and hasattr(canvas, "bind"):
+            def _cancel_on_destroy(event: Any = None) -> None:
+                if event is not None and getattr(event, "widget", None) not in (None, canvas):
+                    return
+                pending = getattr(self, "_right_panel_refresh_after_id", None)
+                if pending is not None:
+                    try:
+                        canvas.after_cancel(pending)
+                    except (tk.TclError, AttributeError):
+                        pass
+                    self._right_panel_refresh_after_id = None
+
+            try:
+                canvas.bind("<Destroy>", _cancel_on_destroy, add="+")
+                setattr(canvas, "_kyouka_refresh_destroy_bound", True)
+            except (tk.TclError, AttributeError):
+                pass
+
+        def _refresh() -> None:
+            self._right_panel_refresh_after_id = None
+            try:
+                if not canvas.winfo_exists():
+                    return
+                sync_fn = getattr(self, "_sync_right_filter_scroll_fn", None)
+                if callable(sync_fn):
+                    sync_fn()
+                scroll_ctrl = getattr(self, "_right_scroll_controller", None)
+                if scroll_ctrl is not None and hasattr(scroll_ctrl, "tag_subtree"):
+                    scroll_ctrl.tag_subtree()
+                self._install_control_tooltips(canvas)
+            except tk.TclError:
+                return
+
+        try:
+            if hasattr(canvas, "winfo_exists") and not canvas.winfo_exists():
+                return
+            self._right_panel_refresh_after_id = canvas.after_idle(_refresh)
+        except (tk.TclError, AttributeError):
+            self._right_panel_refresh_after_id = None
+
+    def _move_focus_from_unmapped_widget(self, profile: CapabilityProfile) -> None:
+        root = getattr(self, "root", None)
+        if root is None:
+            return
+        try:
+            focused = root.focus_get()
+        except (tk.TclError, AttributeError):
+            return
+        if focused is None:
+            return
+        try:
+            if focused.winfo_ismapped():
+                return
+        except (tk.TclError, AttributeError):
+            return
+        panel = getattr(self, "_download_right_panel", None)
+        candidates: list[Any] = []
+        if panel is not None:
+            if profile.panel_mode == "delta":
+                candidates = [panel.delta_include_media_check, panel.btn_run_delta]
+            elif profile.panel_mode == "cdb":
+                candidates = [panel.cdb_mode_combo, panel.btn_cdb_local_run]
+            else:
+                candidates = [panel.manifest_filter_entry, panel.cdn_path_combo]
+        if hasattr(self, "preset_tree"):
+            candidates.append(self.preset_tree)
+        for target in candidates:
+            try:
+                if target.winfo_exists() and target.winfo_ismapped():
+                    target.focus_set()
+                    return
+            except (tk.TclError, AttributeError):
+                continue
+
+    def _refresh_cdb_default_path_hints(self) -> None:
+        panel = getattr(self, "_download_right_panel", None)
+        if panel is None or not hasattr(panel, "update_cdb_default_path_hints"):
+            return
+        if not hasattr(self, "settings"):
+            return
+        try:
+            panel.update_cdb_default_path_hints(self.settings.resolve_output_dir())
+        except OSError:
+            pass
+
+    def _sync_download_capability_ui(
+        self, profile: CapabilityProfile | None = None
+    ) -> None:
+        active = profile or self._active_capability_profile()
+        prev_mode = getattr(self, "_last_right_panel_mode", None)
+        prev_kind = getattr(self, "_last_right_panel_kind", None)
+        self._active_capability = active
+        self._last_right_panel_mode = active.panel_mode
+        self._last_right_panel_kind = active.kind
+        panel = getattr(self, "_download_right_panel", None)
+        if panel is not None:
+            if active.panel_mode == "delta" and hasattr(self, "settings"):
+                try:
+                    panel.delta_baseline_status_var.set(
+                        _delta_baseline_summary(self.settings.resolve_output_dir())
+                    )
+                except OSError:
+                    pass
+            elif active.panel_mode == "cdb":
+                self._refresh_cdb_default_path_hints()
+            panel.apply_capability(active)
+            panel_changed = (
+                (prev_mode is not None and active.panel_mode != prev_mode)
+                or (prev_kind is not None and active.kind != prev_kind)
+            )
+            if panel_changed:
+                canvas = getattr(self, "download_filter_canvas", None)
+                if canvas is not None:
+                    try:
+                        canvas.yview_moveto(0.0)
+                    except (tk.TclError, AttributeError):
+                        pass
+            self._move_focus_from_unmapped_widget(active)
+            self._schedule_download_panel_refresh()
+
+        if hasattr(self, "btn_preview"):
+            try:
+                if active.show_preview_targets_button:
+                    self.btn_preview.grid()
+                else:
+                    self.btn_preview.grid_remove()
+            except (tk.TclError, AttributeError):
+                pass
+        if hasattr(self, "btn_download"):
+            try:
+                if active.panel_mode != "delta":
+                    self.btn_download.configure(
+                        text=(
+                            "Download / Update Raw CDB"
+                            if active.panel_mode == "cdb"
+                            else "Start Download"
+                        )
+                    )
+                    self.btn_download.grid()
+                else:
+                    self.btn_download.grid_remove()
+            except (tk.TclError, AttributeError):
+                pass
+        for attr in ("btn_metadata_queue", "btn_clear_metadata_queue"):
+            btn = getattr(self, attr, None)
+            if btn is not None:
+                try:
+                    if active.show_download_metadata_button:
+                        btn.grid()
+                    else:
+                        btn.grid_remove()
+                except (tk.TclError, AttributeError):
+                    pass
+
+        if hasattr(self, "_validate_filters_live"):
+            self._validate_filters_live()
+        else:
+            self._update_download_action_summary()
+
+    def _apply_cdb_panel_fields(self, preset: Mapping[str, Any]) -> None:
+        panel = getattr(self, "_download_right_panel", None)
+        if panel is None:
+            return
+        panel.cdb_decode_sqlite_var.set(bool(preset.get("cdb_decode_sqlite", False)))
+        panel.cdb_export_nonstory_var.set(bool(preset.get("cdb_export_nonstory", False)))
+        selected_cats = {
+            str(item).strip().casefold()
+            for item in (preset.get("cdb_export_categories") or ())
+        }
+        if not selected_cats or "all" in selected_cats:
+            selected_cats = set(panel.cdb_category_vars)
+        for key, var in panel.cdb_category_vars.items():
+            var.set(key in selected_cats)
+        fmt = str(preset.get("cdb_export_format", "csv") or "csv").strip().casefold()
+        if fmt not in {"csv", "tsv", "json", "all"}:
+            fmt = "csv"
+        panel.cdb_export_format_var.set(fmt)
+        panel.cdb_skip_signature_var.set(bool(preset.get("cdb_skip_signature", False)))
+        if hasattr(panel, "cdb_overwrite_var"):
+            panel.cdb_overwrite_var.set(bool(preset.get("cdb_overwrite", False)))
+        panel.cdb_cert_path_var.set(str(preset.get("cdb_cert_path", "") or ""))
+        panel.cdb_tally_path_var.set(str(preset.get("cdb_tally_path", "") or ""))
+        panel.cdb_output_sqlite_var.set(str(preset.get("cdb_output_sqlite_path", "") or ""))
+        panel.cdb_export_dir_var.set(str(preset.get("cdb_export_dir", "") or ""))
+        panel.sync_cdb_option_states()
+
+    def _set_legacy_delta_scope_badge(self, raw_scope: Any) -> str:
+        """Apply a saved legacy Delta scope and toggle the muted legacy scope badge."""
+        code = _delta_scope_code(raw_scope)
+        if hasattr(self, "delta_scope_var"):
+            self.delta_scope_var.set(code)
+        label_widget = getattr(self, "delta_legacy_scope_label", None)
+        text_var = getattr(self, "delta_legacy_scope_var", None)
+        if code != "all":
+            if text_var is not None:
+                text_var.set(f"Legacy saved scope active: {_delta_scope_display(code)}")
+            if label_widget is not None:
+                try:
+                    label_widget.grid()
+                except (tk.TclError, AttributeError):
+                    pass
+        else:
+            if text_var is not None:
+                text_var.set("")
+            if label_widget is not None:
+                try:
+                    label_widget.grid_remove()
+                except (tk.TclError, AttributeError):
+                    pass
+        return code
+

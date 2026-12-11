@@ -1,0 +1,589 @@
+"""Regression and external-fixture acceptance tests for Wave 2A:
+- NGUI UIAtlas Schema v1 JSON exporter
+- Elements.SubtitleData Schema v1 JSON exporter
+- Per-bundle derivative layout batching (DerivativeLayoutSession)
+"""
+from __future__ import annotations
+
+import json
+import multiprocessing
+import re
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import patch
+
+from src.asset_bundle import AssetBundle
+from src.bundle_content_index import BundleContentProfile
+from src.config import DownloadMode, RuntimeSettings
+from src.derivative_layout import DERIVATIVE_LAYOUT_FILENAME
+
+
+def _make_monoscript(
+    class_name: str,
+    namespace: str = "",
+    assembly: str = "Assembly-CSharp",
+) -> SimpleNamespace:
+    return SimpleNamespace(
+        m_ClassName=class_name,
+        m_Namespace=namespace,
+        m_AssemblyName=assembly,
+    )
+
+
+def _make_pptr(script_obj: SimpleNamespace | None) -> SimpleNamespace:
+    return SimpleNamespace(
+        deref_parse_as_object=lambda: script_obj,
+        read=lambda: script_obj,
+    )
+
+
+class FakeUnityObject:
+    def __init__(
+        self,
+        type_name: str,
+        name: str,
+        *,
+        path_id: int = 1,
+        container: str | None = None,
+        assets_file: SimpleNamespace | None = None,
+        script_name: str = "",
+        script_namespace: str = "",
+        script_assembly: str = "Assembly-CSharp",
+        typetree: dict | None = None,
+        has_typetree: bool = True,
+        typetree_error: Exception | None = None,
+        read_error: Exception | None = None,
+        tex_width: int | None = None,
+        tex_height: int | None = None,
+    ) -> None:
+        self.type = SimpleNamespace(name=type_name)
+        self.path_id = path_id
+        self.container = container
+        self.assets_file = assets_file
+        self.serialized_type = SimpleNamespace(node=[{"type": type_name}] if has_typetree else [])
+        self.read_calls = 0
+        self._typetree = typetree
+        self._typetree_error = typetree_error
+        self._read_error = read_error
+
+        m_script = (
+            _make_pptr(_make_monoscript(script_name, script_namespace, script_assembly))
+            if script_name
+            else None
+        )
+        image_obj = SimpleNamespace(
+            size=(tex_width or 64, tex_height or 64),
+            save=lambda path, **_kw: Path(path).write_bytes(b"PNGDATA"),
+        )
+        self._data = SimpleNamespace(
+            m_Name=name,
+            m_Script=m_script,
+            m_Width=tex_width,
+            m_Height=tex_height,
+            m_ScriptBytes=b"",
+            image=image_obj,
+        )
+
+    def peek_name(self) -> str:
+        return self._data.m_Name
+
+    def read(self, check_read: bool = True):
+        self.read_calls += 1
+        if self._read_error is not None:
+            raise self._read_error
+        return self._data
+
+    def read_typetree(self) -> dict:
+        if self._typetree_error is not None:
+            raise self._typetree_error
+        if self._typetree is None:
+            raise RuntimeError("No typetree configured")
+        return self._typetree
+
+
+class FakeUnityEnvironment:
+    def __init__(self, objects: list[FakeUnityObject]) -> None:
+        self.objects = objects
+
+
+def _sprite(name: str, x: int, y: int, w: int, h: int, **extra: int) -> dict:
+    return {
+        "name": name,
+        "x": x,
+        "y": y,
+        "width": w,
+        "height": h,
+        "borderLeft": extra.get("borderLeft", 1),
+        "borderRight": extra.get("borderRight", 2),
+        "borderTop": extra.get("borderTop", 3),
+        "borderBottom": extra.get("borderBottom", 4),
+        "paddingLeft": extra.get("paddingLeft", 5),
+        "paddingRight": extra.get("paddingRight", 6),
+        "paddingTop": extra.get("paddingTop", 7),
+        "paddingBottom": extra.get("paddingBottom", 8),
+    }
+
+
+def _mp_preclaim_worker(
+    root_str: str,
+    source_identity: str,
+    payload_bytes: bytes,
+    barrier: Any,
+    result_queue: Any,
+) -> None:
+    from src.derivative_layout import DerivativeClaimRequest, DerivativeLayoutSession
+
+    root = Path(root_str)
+    barrier.wait(timeout=15.0)
+    with DerivativeLayoutSession(root) as session:
+        claimed = session.preclaim_batch(
+            [
+                DerivativeClaimRequest(
+                    base_dir=root,
+                    rel_dir=Path("."),
+                    filename="Banner.png",
+                    source_identity=source_identity,
+                )
+            ]
+        )
+        target = claimed[source_identity]
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(payload_bytes)
+    result_queue.put((source_identity, str(target)))
+
+
+class MonoBehaviourExtractorTests(unittest.TestCase):
+    def test_uiatlas_schema_v1_uv_math_dedup_flatten_prefix_and_skip_overwrite(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bundle_path = root / "a" / "atlasngui" / "assetbundle" / "atlasngui_sample.unity3d"
+            bundle_path.parent.mkdir(parents=True)
+            bundle_path.write_bytes(b"fake-bundle")
+
+            sprites_unsorted = [
+                _sprite("zeta_btn", 100, 200, 50, 40),
+                _sprite("alpha_icon", 0, 0, 128, 64, borderLeft=0, borderRight=0),
+            ]
+            # Two identical UIAtlas objects (one with additive material) -> must deduplicate to 1 JSON.
+            tex = FakeUnityObject(
+                "Texture2D",
+                "SampleAtlas",
+                path_id=10,
+                container="assets/_elementsresources/resources/atlasngui/sample/sampleatlas.png",
+                assets_file=SimpleNamespace(name="CAB-sample"),
+                tex_width=1024,
+                tex_height=512,
+            )
+            mat_main = FakeUnityObject(
+                "Material",
+                "SampleAtlas",
+                path_id=20,
+                container="assets/_elementsresources/resources/atlasngui/sample/sampleatlas.mat",
+                assets_file=SimpleNamespace(name="CAB-sample"),
+                typetree={
+                    "m_Name": "SampleAtlas",
+                    "m_SavedProperties": {
+                        "m_TexEnvs": [
+                            ("_MainTex", {"m_Texture": {"m_FileID": 0, "m_PathID": 10}})
+                        ]
+                    },
+                },
+            )
+            mat_add = FakeUnityObject(
+                "Material",
+                "SampleAtlas_Additive",
+                path_id=21,
+                container="assets/_elementsresources/resources/atlasngui/sample/sampleatlas_additive.mat",
+                assets_file=SimpleNamespace(name="CAB-sample"),
+                typetree={
+                    "m_Name": "SampleAtlas_Additive",
+                    "m_SavedProperties": {
+                        "m_TexEnvs": [
+                            ("_MainTex", {"m_Texture": {"m_FileID": 0, "m_PathID": 10}})
+                        ]
+                    },
+                },
+            )
+            atlas1 = FakeUnityObject(
+                "MonoBehaviour",
+                "",
+                path_id=30,
+                assets_file=SimpleNamespace(name="CAB-sample"),
+                script_name="UIAtlas",
+                typetree={
+                    "m_Name": "",
+                    "material": {"m_FileID": 0, "m_PathID": 21},
+                    "mPixelSize": 1.0,
+                    "mSprites": sprites_unsorted,
+                },
+            )
+            atlas2 = FakeUnityObject(
+                "MonoBehaviour",
+                "",
+                path_id=31,
+                assets_file=SimpleNamespace(name="CAB-sample"),
+                script_name="UIAtlas",
+                typetree={
+                    "m_Name": "",
+                    "material": {"m_FileID": 0, "m_PathID": 20},
+                    "mPixelSize": 1.0,
+                    "mSprites": list(sprites_unsorted),
+                },
+            )
+
+            ab = AssetBundle("a/atlasngui_sample.unity3d", "tok", 11, base_dir=root)
+            ab._local_override = bundle_path
+            env = FakeUnityEnvironment([tex, mat_main, mat_add, atlas1, atlas2])
+
+            settings = RuntimeSettings(
+                output_dir=str(root),
+                download_mode=DownloadMode.SKIP.value,
+                enable_convert=True,
+                convert_images=True,
+                convert_text=False,
+                flatten_extracted_output=True,
+                prefix_extracted_filenames=True,
+            )
+
+            with patch("src.asset_bundle.UnityPy", SimpleNamespace(load=lambda _p: env)):
+                ex, sk, errs = ab.extract_matching(settings=settings)
+
+            self.assertEqual((ex, sk, errs), (2, 0, []))
+            atlas_files = list(root.glob("*.atlas.json"))
+            self.assertEqual([p.name for p in atlas_files], ["atlasngui_sample__SampleAtlas.atlas.json"])
+            self.assertTrue((root / "atlasngui_sample__SampleAtlas.png").is_file())
+
+            payload = json.loads(atlas_files[0].read_text(encoding="utf-8"))
+            self.assertEqual(payload["schema_version"], 1)
+            self.assertEqual(payload["source_type"], "NGUI.UIAtlas")
+            self.assertEqual(payload["atlas"], "SampleAtlas")
+            self.assertEqual(payload["source_bundle"], "atlasngui_sample.unity3d")
+            self.assertEqual(payload["texture_name"], "SampleAtlas")
+            self.assertEqual(payload["texture_width"], 1024)
+            self.assertEqual(payload["texture_height"], 512)
+            self.assertEqual(payload["pixel_size"], 1.0)
+            self.assertEqual(payload["sprite_count"], 2)
+            self.assertEqual(payload["coordinate_origin"], "top_left_pixels")
+            self.assertEqual(payload["derived_uv_origin"], "unity_bottom_left")
+            self.assertNotIn("material", payload)
+            self.assertNotIn("instanceID", atlas_files[0].read_text(encoding="utf-8"))
+
+            # Sorted deterministically by name: alpha_icon then zeta_btn
+            self.assertEqual([s["name"] for s in payload["sprites"]], ["alpha_icon", "zeta_btn"])
+            alpha = payload["sprites"][0]
+            self.assertEqual(alpha["x"], 0)
+            self.assertEqual(alpha["y"], 0)
+            self.assertEqual(alpha["width"], 128)
+            self.assertEqual(alpha["height"], 64)
+            self.assertEqual(alpha["borderLeft"], 0)
+            self.assertEqual(alpha["paddingBottom"], 8)
+            self.assertEqual(
+                alpha["derived_uv"],
+                {
+                    "u": 0.0,
+                    "v": (512 - 0 - 64) / 512,
+                    "w": 128 / 1024,
+                    "h": 64 / 512,
+                },
+            )
+            zeta = payload["sprites"][1]
+            self.assertEqual(
+                zeta["derived_uv"],
+                {
+                    "u": 100 / 1024,
+                    "v": (512 - 200 - 40) / 512,
+                    "w": 50 / 1024,
+                    "h": 40 / 512,
+                },
+            )
+
+            # Skip rerun is idempotent and performs zero Texture2D.read() calls
+            tex.read_calls = 0
+            with patch("src.asset_bundle.UnityPy", SimpleNamespace(load=lambda _p: env)):
+                ex2, sk2, errs2 = ab.extract_matching(settings=settings)
+            self.assertEqual((ex2, sk2, errs2), (0, 2, []))
+            self.assertEqual(tex.read_calls, 0)
+
+            # Overwrite rerun re-extracts both
+            settings_ow = RuntimeSettings(
+                output_dir=str(root),
+                download_mode=DownloadMode.REDOWNLOAD.value,
+                enable_convert=True,
+                convert_images=True,
+                flatten_extracted_output=True,
+                prefix_extracted_filenames=True,
+            )
+            with patch("src.asset_bundle.UnityPy", SimpleNamespace(load=lambda _p: env)):
+                ex3, sk3, errs3 = ab.extract_matching(settings=settings_ow)
+            self.assertEqual((ex3, sk3, errs3), (2, 0, []))
+
+    def test_genuinely_different_uiatlas_with_same_name_disambiguates_deterministically(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bundle_path = root / "a" / "atlasngui" / "assetbundle" / "multi.unity3d"
+            bundle_path.parent.mkdir(parents=True)
+            bundle_path.write_bytes(b"fake")
+
+            tex = FakeUnityObject(
+                "Texture2D",
+                "SharedAtlas",
+                path_id=10,
+                container="assets/_elementsresources/resources/atlasngui/shared/sharedatlas.png",
+                assets_file=SimpleNamespace(name="CAB-1"),
+                tex_width=256,
+                tex_height=256,
+            )
+            a1 = FakeUnityObject(
+                "MonoBehaviour",
+                "SharedAtlas",
+                path_id=20,
+                assets_file=SimpleNamespace(name="CAB-1"),
+                script_name="UIAtlas",
+                typetree={"m_Name": "SharedAtlas", "mPixelSize": 1.0, "mSprites": [_sprite("one", 0, 0, 10, 10)]},
+            )
+            a2 = FakeUnityObject(
+                "MonoBehaviour",
+                "SharedAtlas",
+                path_id=21,
+                assets_file=SimpleNamespace(name="CAB-2"),
+                script_name="UIAtlas",
+                typetree={"m_Name": "SharedAtlas", "mPixelSize": 1.0, "mSprites": [_sprite("two", 10, 10, 20, 20)]},
+            )
+
+            ab = AssetBundle("a/multi.unity3d", "tok", 4, base_dir=root)
+            ab._local_override = bundle_path
+            settings = RuntimeSettings(output_dir=str(root), enable_convert=True, convert_images=True)
+            env = FakeUnityEnvironment([tex, a1, a2])
+
+            with patch("src.asset_bundle.UnityPy", SimpleNamespace(load=lambda _p: env)):
+                ex, sk, errs = ab.extract_matching(settings=settings)
+
+            self.assertEqual((ex, sk, errs), (3, 0, []))
+            jsons = sorted(root.rglob("*.atlas.json"))
+            self.assertEqual(len(jsons), 2)
+            self.assertEqual(
+                {p.name for p in jsons},
+                {"SharedAtlas.atlas.json", "SharedAtlas__CAB-2_3.atlas.json"},
+            )
+
+            tex.read_calls = 0
+            settings_skip = RuntimeSettings(
+                output_dir=str(root),
+                download_mode=DownloadMode.SKIP.value,
+                enable_convert=True,
+                convert_images=True,
+            )
+            with patch("src.asset_bundle.UnityPy", SimpleNamespace(load=lambda _p: env)):
+                ex2, sk2, errs2 = ab.extract_matching(settings=settings_skip)
+            self.assertEqual((ex2, sk2, errs2), (0, 3, []))
+            self.assertEqual(tex.read_calls, 0)
+
+    def test_stripped_or_throwing_typetree_does_not_fail_texture2d_extraction(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bundle_path = root / "a" / "atlasngui" / "assetbundle" / "broken_tt.unity3d"
+            bundle_path.parent.mkdir(parents=True)
+            bundle_path.write_bytes(b"fake")
+
+            tex = FakeUnityObject(
+                "Texture2D",
+                "SafeTex",
+                path_id=10,
+                container="assets/_elementsresources/resources/atlasngui/safe/safetex.png",
+                tex_width=512,
+                tex_height=512,
+            )
+            stripped_atlas = FakeUnityObject(
+                "MonoBehaviour",
+                "SafeTex",
+                path_id=20,
+                script_name="UIAtlas",
+                has_typetree=False,
+            )
+            throwing_atlas = FakeUnityObject(
+                "MonoBehaviour",
+                "SafeTex",
+                path_id=21,
+                script_name="UIAtlas",
+                has_typetree=True,
+                typetree_error=RuntimeError("corrupt node"),
+            )
+
+            ab = AssetBundle("a/broken_tt.unity3d", "tok", 4, base_dir=root)
+            ab._local_override = bundle_path
+            settings = RuntimeSettings(output_dir=str(root), enable_convert=True, convert_images=True)
+            logs: list[tuple[str, str]] = []
+            env = FakeUnityEnvironment([tex, stripped_atlas, throwing_atlas])
+
+            with patch("src.asset_bundle.UnityPy", SimpleNamespace(load=lambda _p: env)):
+                ex, sk, errs = ab.extract_matching(
+                    settings=settings,
+                    on_log=lambda lvl, msg: logs.append((lvl, msg)),
+                )
+
+            self.assertEqual(ex, 1)
+            self.assertEqual(sk, 0)
+            self.assertEqual(errs, [])
+            self.assertTrue((root / "a" / "atlasngui" / "safe" / "SafeTex.png").is_file())
+            self.assertEqual(list(root.rglob("*.atlas.json")), [])
+            warn_msgs = [msg for lvl, msg in logs if lvl == "warn"]
+            self.assertEqual(len(warn_msgs), 2)
+            self.assertTrue(all(len(msg) <= 300 for msg in warn_msgs))
+
+    def test_missing_texture_dimensions_emits_null_dims_and_derived_uv(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bundle_path = root / "a" / "atlasngui" / "assetbundle" / "no_tex.unity3d"
+            bundle_path.parent.mkdir(parents=True)
+            bundle_path.write_bytes(b"fake")
+
+            atlas = FakeUnityObject(
+                "MonoBehaviour",
+                "OrphanAtlas",
+                path_id=50,
+                script_name="UIAtlas",
+                typetree={
+                    "m_Name": "OrphanAtlas",
+                    "mPixelSize": 2.0,
+                    "mSprites": [_sprite("btn", 10, 20, 30, 40)],
+                },
+            )
+            ab = AssetBundle("a/no_tex.unity3d", "tok", 4, base_dir=root)
+            ab._local_override = bundle_path
+            settings = RuntimeSettings(output_dir=str(root), enable_convert=True, convert_images=True)
+            logs: list[tuple[str, str]] = []
+            env = FakeUnityEnvironment([atlas])
+
+            with patch("src.asset_bundle.UnityPy", SimpleNamespace(load=lambda _p: env)):
+                ex, sk, errs = ab.extract_matching(
+                    settings=settings,
+                    on_log=lambda lvl, msg: logs.append((lvl, msg)),
+                )
+
+            self.assertEqual((ex, sk, errs), (1, 0, []))
+            out = list(root.rglob("*.atlas.json"))[0]
+            payload = json.loads(out.read_text(encoding="utf-8"))
+            self.assertIsNone(payload["texture_name"])
+            self.assertIsNone(payload["texture_width"])
+            self.assertIsNone(payload["texture_height"])
+            self.assertEqual(payload["pixel_size"], 2.0)
+            self.assertIsNone(payload["sprites"][0]["derived_uv"])
+            self.assertTrue(any(lvl == "warn" for lvl, _ in logs))
+
+    def test_elements_subtitledata_extraction_gating_flatten_prefix_and_skip_overwrite(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bundle_path = root / "a" / "storydata" / "assetbundle" / "storydata_movie_999.unity3d"
+            bundle_path.parent.mkdir(parents=True)
+            bundle_path.write_bytes(b"fake")
+
+            sub_obj = FakeUnityObject(
+                "MonoBehaviour",
+                "movie_999",
+                path_id=77,
+                container="assets/_elementsresources/resources/storydata/subtitle/movie_999.asset",
+                script_name="SubtitleData",
+                script_namespace="Elements",
+                typetree={
+                    "m_Name": "movie_999",
+                    "recordList": [
+                        {"startTime": 1.25, "endTime": 3.5, "text": "Opening line"},
+                        {"startTime": 4.0, "endTime": 6.75, "text": "Second line"},
+                    ],
+                },
+            )
+            ab = AssetBundle("a/storydata_movie_999.unity3d", "tok", 4, base_dir=root)
+            ab._local_override = bundle_path
+            env = FakeUnityEnvironment([sub_obj])
+
+            # Gated off by IMAGES_ONLY profile
+            s_img_only = RuntimeSettings(
+                output_dir=str(root),
+                enable_convert=True,
+                convert_storydata=True,
+                convert_text=True,
+            )
+            with patch("src.asset_bundle.UnityPy", SimpleNamespace(load=lambda _p: env)):
+                ex0, sk0, errs0 = ab.extract_matching(
+                    settings=s_img_only,
+                    content_profile=BundleContentProfile.IMAGES_ONLY.value,
+                )
+            self.assertEqual((ex0, sk0, errs0), (0, 1, []))
+
+            # Gated off when both convert_storydata and convert_text are False
+            s_off = RuntimeSettings(
+                output_dir=str(root),
+                enable_convert=True,
+                convert_images=True,
+                convert_storydata=False,
+                convert_text=False,
+            )
+            with patch("src.asset_bundle.UnityPy", SimpleNamespace(load=lambda _p: env)):
+                ex_off, sk_off, errs_off = ab.extract_matching(settings=s_off)
+            self.assertEqual((ex_off, sk_off, errs_off), (0, 1, []))
+
+            # Enabled via convert_text=True (with convert_storydata=False) and canonical container path
+            s_text = RuntimeSettings(
+                output_dir=str(root),
+                download_mode=DownloadMode.SKIP.value,
+                enable_convert=True,
+                convert_storydata=False,
+                convert_text=True,
+            )
+            with patch("src.asset_bundle.UnityPy", SimpleNamespace(load=lambda _p: env)):
+                ex1, sk1, errs1 = ab.extract_matching(settings=s_text)
+            self.assertEqual((ex1, sk1, errs1), (1, 0, []))
+            canonical = root / "a" / "storydata" / "subtitle" / "movie_999.subtitle.json"
+            self.assertTrue(canonical.is_file())
+            data = json.loads(canonical.read_text(encoding="utf-8"))
+            self.assertEqual(data["schema_version"], 1)
+            self.assertEqual(data["source_type"], "Elements.SubtitleData")
+            self.assertEqual(data["name"], "movie_999")
+            self.assertEqual(data["source_bundle"], "storydata_movie_999.unity3d")
+            self.assertEqual(data["record_count"], 2)
+            self.assertEqual(
+                data["records"],
+                [
+                    {"index": 0, "startTime": 1.25, "endTime": 3.5, "text": "Opening line"},
+                    {"index": 1, "startTime": 4.0, "endTime": 6.75, "text": "Second line"},
+                ],
+            )
+
+            # Flatten + prefix + Skip/Overwrite
+            s_flat = RuntimeSettings(
+                output_dir=str(root),
+                download_mode=DownloadMode.SKIP.value,
+                enable_convert=True,
+                convert_storydata=True,
+                convert_text=False,
+                flatten_extracted_output=True,
+                prefix_extracted_filenames=True,
+            )
+            with patch("src.asset_bundle.UnityPy", SimpleNamespace(load=lambda _p: env)):
+                ex2, sk2, errs2 = ab.extract_matching(
+                    settings=s_flat,
+                    content_profile=BundleContentProfile.STORY_ONLY.value,
+                )
+            self.assertEqual((ex2, sk2, errs2), (1, 0, []))
+            flat_file = root / "storydata_movie_999__movie_999.subtitle.json"
+            self.assertTrue(flat_file.is_file())
+
+            with patch("src.asset_bundle.UnityPy", SimpleNamespace(load=lambda _p: env)):
+                ex3, sk3, errs3 = ab.extract_matching(settings=s_flat)
+            self.assertEqual((ex3, sk3, errs3), (0, 1, []))
+
+            s_flat_ow = RuntimeSettings(
+                output_dir=str(root),
+                download_mode=DownloadMode.REDOWNLOAD.value,
+                enable_convert=True,
+                convert_storydata=True,
+                flatten_extracted_output=True,
+                prefix_extracted_filenames=True,
+            )
+            with patch("src.asset_bundle.UnityPy", SimpleNamespace(load=lambda _p: env)):
+                ex4, sk4, errs4 = ab.extract_matching(settings=s_flat_ow)
+            self.assertEqual((ex4, sk4, errs4), (1, 0, []))
+

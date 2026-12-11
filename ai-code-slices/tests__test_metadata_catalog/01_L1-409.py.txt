@@ -1,0 +1,409 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+import tempfile
+import unittest
+from contextlib import contextmanager
+from unittest.mock import patch
+from pathlib import Path
+
+@contextmanager
+def _sqlite_connection(path: Path):
+    """Commit test fixture writes and always release the file handle (Windows-safe)."""
+    connection = sqlite3.connect(path)
+    try:
+        with connection:
+            yield connection
+    finally:
+        connection.close()
+
+
+from src.mdb import MDB
+from src.metadata_catalog import MetadataCatalog
+
+
+def create_metadata_db(path: Path, *, singular_room_table: bool = False) -> None:
+    with _sqlite_connection(path) as conn:
+        conn.execute(
+            "CREATE TABLE unit_comments "
+            "(id INTEGER PRIMARY KEY, unit_id INTEGER, description TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE unit_skill_data "
+            "(unit_id INTEGER PRIMARY KEY, union_burst INTEGER, main_skill_1 INTEGER, ex_skill_1 INTEGER)"
+        )
+        conn.execute(
+            "CREATE TABLE skill_data "
+            "(skill_id INTEGER PRIMARY KEY, name TEXT, description TEXT, name_jp TEXT, "
+            "description_jp TEXT, action_1 INTEGER, action_2 INTEGER, "
+            "depend_action_2 INTEGER, skill_cast_time REAL)"
+        )
+        conn.execute(
+            "CREATE TABLE skill_action "
+            "(action_id INTEGER PRIMARY KEY, action_type INTEGER, class_id INTEGER, "
+            "action_detail_1 INTEGER, action_detail_2 INTEGER, action_detail_3 INTEGER, "
+            "action_value_1 REAL, action_value_2 REAL, action_value_3 REAL, "
+            "action_value_4 REAL, action_value_5 REAL, action_value_6 REAL, "
+            "action_value_7 REAL, description TEXT, level_up_disp TEXT, "
+            "target_assignment INTEGER, target_area INTEGER, target_type INTEGER, "
+            "target_number INTEGER, target_range INTEGER, target_count INTEGER)"
+        )
+        conn.execute(
+            "CREATE TABLE unit_skill_data_rf "
+            "(id INTEGER PRIMARY KEY, skill_id INTEGER, rf_skill_id INTEGER, "
+            "min_lv INTEGER, max_lv INTEGER)"
+        )
+        room_table = "room_unit_comment" if singular_room_table else "room_unit_comments"
+        conn.execute(
+            f'CREATE TABLE "{room_table}" '
+            "(voice_id INTEGER, time INTEGER, trigger INTEGER, unit_id INTEGER, "
+            "description TEXT, PRIMARY KEY (voice_id, time, trigger, unit_id))"
+        )
+        conn.execute(
+            "CREATE TABLE unit_enemy_data "
+            "(unit_id INTEGER PRIMARY KEY, unit_name TEXT, prefab_id INTEGER, motion_type INTEGER, comment TEXT)"
+        )
+        for table_name in (
+            "story_detail",
+            "event_story_detail",
+            "seven_story_data",
+            "dear_story_detail",
+            "tower_story_detail",
+        ):
+            requirement_column = ", requirement_id INTEGER" if table_name == "story_detail" else ""
+            conn.execute(
+                f'CREATE TABLE "{table_name}" '
+                "(story_id INTEGER PRIMARY KEY, title TEXT, sub_title TEXT, "
+                "start_time TEXT, end_time TEXT"
+                + requirement_column
+                + ")"
+            )
+        conn.execute(
+            "CREATE TABLE caravan_navi_comment "
+            "(comment_id INTEGER PRIMARY KEY, character_name TEXT, description TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE event_navi_comment "
+            "(comment_id INTEGER PRIMARY KEY, event_id INTEGER, character_name TEXT, description TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE seven_navi_comment "
+            "(comment_id INTEGER PRIMARY KEY, event_id INTEGER, character_name TEXT, description TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE enemy_comment_override (enemy_id INTEGER PRIMARY KEY, comment TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE unit_data "
+            "(unit_id INTEGER PRIMARY KEY, unit_name TEXT, unit_name_jp TEXT, comment TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE unit_profile "
+            "(unit_id INTEGER PRIMARY KEY, unit_name TEXT, unit_name_jp TEXT, self_text TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE unit_background "
+            "(unit_id INTEGER PRIMARY KEY, unit_name TEXT, bg_name TEXT, bg_id INTEGER)"
+        )
+        conn.execute(
+            "CREATE TABLE still "
+            "(story_id INTEGER, still_id INTEGER, my_page_flag INTEGER, unit_id_1 INTEGER)"
+        )
+        conn.execute(
+            "CREATE TABLE login_bonus_message_data (id INTEGER PRIMARY KEY, message TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE hatsune_diary_script (id INTEGER PRIMARY KEY, diary_text TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE navi_comment (comment_id INTEGER PRIMARY KEY, description TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE voice_group "
+            "(group_id INTEGER PRIMARY KEY, group_id_comment TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE voice_group_chara "
+            "(group_unit_id INTEGER PRIMARY KEY, group_unit_id_comment TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE future_numeric_line_table (line_id INTEGER, comment_id INTEGER)"
+        )
+        conn.execute(
+            "INSERT INTO unit_comments VALUES "
+            "(1001001, 100101, 'Homescreen greeting: welcome back')"
+        )
+        conn.execute(
+            "INSERT INTO skill_data "
+            "(skill_id, name, description, name_jp, description_jp, action_1, action_2, depend_action_2, skill_cast_time) "
+            "VALUES (1001001, 'Hiyori Rush', 'Deals large P.DMG to an enemy directly in front.', "
+            "'ヒヨリラッシュ', '目の前の敵１キャラに物理大ダメージを与える。', "
+            "100100101, 0, 0, 0.0)"
+        )
+        conn.execute(
+            "INSERT INTO skill_action "
+            "(action_id, action_type, class_id, action_detail_1, action_value_1, "
+            "action_value_2, action_value_3, action_value_4, description, level_up_disp) "
+            "VALUES (100100101, 1, 1, 1, 30, 30, 2.4, 0, "
+            "'敵単体に{0}の物理ダメージ', '物理ダメージ+{0}')"
+        )
+        conn.execute(
+            "INSERT INTO skill_action "
+            "(action_id, action_type, class_id, action_detail_1, action_value_1, "
+            "action_value_2, action_value_3, action_value_4, description, level_up_disp, "
+            "target_assignment, target_area, target_type, target_number, target_range, target_count) "
+            "VALUES (100100302, 1, 1, 1, 22.5, 22.5, 1.8, 0, "
+            "'敵単体に{0}の物理ダメージ', '物理ダメージ+{0}', 1, 1, 3, 0, -1, 1)"
+        )
+        conn.execute(
+            "INSERT INTO skill_action "
+            "(action_id, action_type, class_id, action_detail_1, action_value_1, "
+            "action_value_2, action_value_3, action_value_4, description, level_up_disp, "
+            "target_assignment, target_area, target_type, target_number, target_range, target_count) "
+            "VALUES (100100301, 10, 1, 10, 1, 30, 30, 180, "
+            "'自分の物理攻撃力を{0}アップ', '物理攻撃力アップ+{0}', 2, 1, 7, 0, 0, 1)"
+        )
+        conn.execute(
+            "INSERT INTO skill_action "
+            "(action_id, action_type, class_id, action_detail_1, action_value_1, "
+            "action_value_2, action_value_3, action_value_4, description, level_up_disp, "
+            "target_assignment, target_area, target_type, target_number, target_range, target_count) "
+            "VALUES (100150101, 90, 1, 2, 1, 15, 15, 1, "
+            "'自分の物理攻撃力を{0}アップ', '物理攻撃力アップ+{0}', 0, 0, 0, 0, 0, 0)"
+        )
+        conn.execute(
+            "INSERT INTO skill_data "
+            "(skill_id, name, description, action_1) VALUES "
+            "(1001003, 'Kitty Combo', 'Deals small P.DMG to an enemy directly in front. Boosts own P.ATK.', 100100301)"
+        )
+        conn.execute(
+            "INSERT INTO skill_data "
+            "(skill_id, name, description, action_1) VALUES "
+            "(1001501, 'Paw Power', 'Moderate boost to own physical attack.', 100150101)"
+        )
+        conn.execute(
+            f'INSERT INTO "{room_table}" VALUES '
+            "(1, 1, 1, 100101, 'Guildhouse chibi chirp sample')"
+        )
+        conn.execute(
+            "INSERT INTO unit_enemy_data VALUES "
+            "(200100, 'Monkey King', 200100, 0, '[Physical] A fiendish monkey attacks from afar')"
+        )
+        conn.execute(
+            "INSERT INTO story_detail VALUES "
+            "(1058001, 'Pecorine Episode 1', 'A character story', '', '', 100101)"
+        )
+        conn.execute(
+            "INSERT INTO still VALUES (1058001, 110001, 1, 100101)"
+        )
+        conn.execute(
+            "INSERT INTO event_story_detail VALUES "
+            "(5001001, 'Old event episode', 'Before seven-alpha', '', '')"
+        )
+        conn.execute(
+            "INSERT INTO seven_story_data VALUES "
+            "(5203052, 'Seven-year event episode', 'After seven-alpha', '', '')"
+        )
+        conn.execute(
+            "INSERT INTO dear_story_detail VALUES "
+            "(6001001, 'Dear story episode', 'Intimacy', '', '')"
+        )
+        conn.execute(
+            "INSERT INTO tower_story_detail VALUES "
+            "(7001001, 'Luna Tower episode', 'Chapter one', '', '')"
+        )
+        conn.execute(
+            "INSERT INTO caravan_navi_comment VALUES "
+            "(10001, 'Croce', 'Caravan shop greeting')"
+        )
+        conn.execute(
+            "INSERT INTO event_navi_comment VALUES "
+            "(10002, 10038, 'Karin', 'Event mission comment')"
+        )
+        conn.execute(
+            "INSERT INTO seven_navi_comment VALUES "
+            "(10003, 10039, 'Karin', 'Seven-year event mission comment')"
+        )
+        conn.execute(
+            "INSERT INTO enemy_comment_override VALUES "
+            "(200101, 'Override monster comment')"
+        )
+        conn.execute(
+            "INSERT INTO unit_data VALUES "
+            "(100101, 'Hiyori', 'ヒヨリ', 'Unit flavor comment')"
+        )
+        conn.execute(
+            "INSERT INTO unit_profile VALUES "
+            "(100101, 'Hiyori', 'ヒヨリ', '元気いっぱいの剣士')"
+        )
+        conn.execute(
+            "INSERT INTO unit_background VALUES "
+            "(100101, 'Hiyori', 'home_hiyori', 500040)"
+        )
+        conn.execute(
+            "INSERT INTO unit_skill_data VALUES (100101, 1001001, 1001003, 1001501)"
+        )
+        conn.execute(
+            "INSERT INTO unit_skill_data_rf VALUES "
+            "(1001001, 1001001, 1001002, 261, -1)"
+        )
+        conn.execute(
+            "INSERT INTO login_bonus_message_data VALUES "
+            "(1, 'Daily login message sample')"
+        )
+        conn.execute(
+            "INSERT INTO hatsune_diary_script VALUES "
+            "(1, 'Diary script sample')"
+        )
+        conn.execute(
+            "INSERT INTO navi_comment VALUES "
+            "(10004, 'Generic navigation comment')"
+        )
+        conn.execute("INSERT INTO voice_group VALUES (20001, 'Twinkle Wish')")
+        conn.execute(
+            "INSERT INTO voice_group_chara VALUES "
+            "(100101001, 'Twinkle Wish (Hiyori)')"
+        )
+        conn.execute("CREATE TABLE arbitrary_extra_table (id INTEGER, payload TEXT)")
+        conn.execute(
+            "CREATE TABLE future_dialogue_source "
+            "(id INTEGER PRIMARY KEY, comment_text TEXT, locale TEXT)"
+        )
+        conn.execute(
+            "INSERT INTO future_dialogue_source VALUES "
+            "(1, 'Unlisted narrative phrase', 'ja-JP')"
+        )
+        conn.execute(
+            "INSERT INTO future_dialogue_source VALUES (2, '   ', 'en-US')"
+        )
+        conn.commit()
+
+
+class MetadataCatalogTests(unittest.TestCase):
+    def test_unit_list_is_built_from_current_unit_data_names_and_ids(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            database_path = Path(temp_dir) / "master.db"
+            create_metadata_db(database_path)
+            with _database_context(database_path) as db:
+                units = MetadataCatalog(db).list_units()
+
+            self.assertEqual(len(units), 1)
+            self.assertEqual(units[0]["unit_id"], 100101)
+            self.assertEqual(units[0]["unit_name"], "Hiyori")
+            self.assertEqual(units[0]["unit_name_jp"], "ヒヨリ")
+            self.assertEqual(units[0]["label"], "ヒヨリ / Hiyori  [100101]")
+
+    def test_specific_unit_category_browses_records_from_verified_unit_links(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            database_path = Path(temp_dir) / "master.db"
+            create_metadata_db(database_path)
+            with _database_context(database_path) as db:
+                results = MetadataCatalog(db).search(
+                    "",
+                    category="Specific Unit (ID)",
+                    unit_id=100101,
+                    limit=100,
+                )
+
+            tables = {item.table_name for item in results}
+            self.assertIn("unit_data", tables)
+            self.assertIn("unit_comments", tables)
+            self.assertIn("room_unit_comments", tables)
+            self.assertIn("unit_profile", tables)
+            self.assertIn("unit_background", tables)
+            self.assertIn("story_detail", tables)
+            self.assertIn("still", tables)
+            self.assertIn("unit_skill_data → skill_data → skill_action", tables)
+            self.assertTrue(
+                all(
+                    item.derived.get("Selected Unit ID") == 100101
+                    for item in results
+                    if item.table_name not in {"still"}
+                )
+            )
+
+    def test_specific_unit_text_filter_narrows_only_that_units_linked_records(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            database_path = Path(temp_dir) / "master.db"
+            create_metadata_db(database_path)
+            with _database_context(database_path) as db:
+                results = MetadataCatalog(db).search(
+                    "Homescreen greeting",
+                    category="Specific Unit (ID)",
+                    unit_id=100101,
+                    limit=100,
+                )
+
+            self.assertTrue(results)
+            self.assertTrue(all(item.table_name == "unit_comments" for item in results))
+            self.assertIn("Homescreen greeting", results[0].preview)
+
+    def test_empty_query_browses_selected_category_with_limit(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            database_path = Path(temp_dir) / "master.db"
+            create_metadata_db(database_path)
+            with _database_context(database_path) as db:
+                results = MetadataCatalog(db).search(
+                    "",
+                    category="Homescreen dialogue",
+                    limit=50,
+                    browse=True,
+                )
+
+            self.assertEqual(len(results), 1)
+            self.assertEqual(results[0].table_name, "unit_comments")
+
+    def test_searches_homescreen_dialogue_by_text_and_returns_full_row(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "master.db"
+            create_metadata_db(path)
+            with _sqlite_connection(path) as conn:
+                conn.execute("ALTER TABLE unit_data ADD COLUMN prefab_id INTEGER")
+                conn.execute("ALTER TABLE unit_data ADD COLUMN prefab_id_battle INTEGER")
+                conn.execute(
+                    "UPDATE unit_data SET prefab_id=101001, prefab_id_battle=0 "
+                    "WHERE unit_id=100101"
+                )
+                conn.execute(
+                    "UPDATE unit_background SET bg_name='Guildhouse' WHERE unit_id=100101"
+                )
+                conn.execute(
+                    "INSERT INTO story_detail "
+                    "(story_id, title, sub_title, requirement_id) "
+                    "VALUES (1001001, 'Hiyori Episode 1', 'Sample', 100101)"
+                )
+                # More than the old 250-row pre-filter cap: the My Page still must
+                # still be found even though earlier rows are not My Page assets.
+                conn.executemany(
+                    "INSERT INTO still VALUES (1001001, ?, 0, 100111)",
+                    ((100200000 + index,) for index in range(260)),
+                )
+                conn.execute(
+                    "INSERT INTO still VALUES (1001001, 100100101, 1, 100111)"
+                )
+            with _database_context(path) as db:
+                catalog = MetadataCatalog(db)
+                results = catalog.search("welcome back", category="Homescreen dialogue")
+
+            self.assertEqual(len(results), 1)
+            self.assertEqual(results[0].table_name, "unit_comments")
+            self.assertEqual(results[0].values["unit_id"], 100101)
+            self.assertIn("Homescreen greeting", results[0].values["description"])
+            self.assertEqual(results[0].key, "id=1001001")
+            self.assertEqual(
+                results[0].derived["Related unit data for CDN search"]["prefab_id"],
+                101001,
+            )
+            self.assertEqual(
+                results[0].derived["Related homepage background for CDN search"]["bg_id"],
+                500040,
+            )
+            still = next(
+                item
+                for item in results[0].derived["My Page still assets for CDN search"]
+                if item.get("story_id") == 1001001
+            )
+            self.assertEqual(still["still_id"], 100100101)
+            self.assertEqual(still["unit_id_1"], 100111)
+

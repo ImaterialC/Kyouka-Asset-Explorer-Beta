@@ -1,0 +1,466 @@
+    def go_next_page(self) -> bool:
+        if self.current_page is None:
+            return False
+        return self.go_to_page(self.current_page.page_index + 1)
+
+    def go_last_page(self) -> bool:
+        if self.current_page is None:
+            return False
+        return self.go_to_page(self.current_page.page_count - 1)
+
+    def sort_by_column(self, col_id: str) -> None:
+        """Sort the Right-pane item list by heading click without touching history."""
+        if col_id == "#0":
+            mapped: ItemSortKey = "path" if self._show_raw_path() else "name"
+            self._user_sorted_primary_col = True
+            if self.sort_key in ("path", "name"):
+                self.sort_desc = not self.sort_desc
+                self.sort_key = mapped
+            else:
+                self.sort_key = mapped
+                self.sort_desc = False
+        elif col_id in ("size", "type", "manifest", "folder"):
+            mapped = col_id  # type: ignore[assignment]
+            self._user_sorted_primary_col = False
+            if self.sort_key == mapped:
+                self.sort_desc = not self.sort_desc
+            else:
+                self.sort_key = mapped
+                self.sort_desc = False
+        else:
+            return
+
+        self.page_offset = 0
+        if self.model is not None:
+            self._render_item_page(scroll_top=True)
+        else:
+            self._update_sort_headings()
+
+    # ------------------------------------------------------------------
+    # Model lifecycle: set_tree / reset_tree / apply_filter
+    # ------------------------------------------------------------------
+    def set_tree(self, model: CdnExplorerTree) -> None:
+        """Install a newly built ``CdnExplorerTree`` and sync both panes safely."""
+        self._cancel_pending_search()
+        previous = self.model
+        previous_tv = previous.truth_version if previous is not None else None
+        same_tv = (
+            previous is not None
+            and previous_tv is not None
+            and model.truth_version == previous_tv
+        )
+
+        if same_tv:
+            assert previous is not None
+            if not model.get_checked_leaf_ids():
+                model.restore_checked_leaf_ids(previous.get_checked_leaf_ids())
+            old_current = self.current_folder_id
+            old_path = previous.folder_path(self.current_folder_id)
+            self.current_folder_id = model.nearest_existing_folder(old_path)
+            if self.current_folder_id != old_current:
+                self.page_offset = 0
+            if self._pre_filter_folder_id is not None:
+                pre_path = previous.folder_path(self._pre_filter_folder_id)
+                self._pre_filter_folder_id = model.nearest_existing_folder(pre_path)
+            if self._search_scope_folder_id != ROOT_ALL_ID:
+                old_scope = self._search_scope_folder_id
+                scope_path = previous.folder_path(self._search_scope_folder_id)
+                self._search_scope_folder_id = model.nearest_existing_folder(scope_path)
+                if self._search_scope_folder_id != old_scope:
+                    self.page_offset = 0
+
+            filtered_history: list[str] = []
+            for fid in self.back_stack:
+                if not model.is_folder(fid):
+                    continue
+                if filtered_history and filtered_history[-1] == fid:
+                    continue
+                filtered_history.append(fid)
+            while filtered_history and filtered_history[-1] == self.current_folder_id:
+                filtered_history.pop()
+            self.back_stack.clear()
+            self.back_stack.extend(filtered_history[-BACK_STACK_LIMIT:])
+
+            filtered_scope_history: list[str] = []
+            for fid in self._filter_back_stack:
+                if not model.is_folder(fid):
+                    continue
+                if filtered_scope_history and filtered_scope_history[-1] == fid:
+                    continue
+                filtered_scope_history.append(fid)
+            self._filter_back_stack.clear()
+            self._filter_back_stack.extend(filtered_scope_history[-BACK_STACK_LIMIT:])
+        else:
+            self.model_generation += 1
+            model.clear_selection()
+            self.filter_result = None
+            self.current_folder_id = ROOT_ALL_ID
+            self._pre_filter_folder_id = None
+            self._search_scope_folder_id = ROOT_ALL_ID
+            self._navigated_during_filter = False
+            self.back_stack.clear()
+            self._filter_back_stack.clear()
+            self.page_offset = 0
+            self._reset_chip_and_variant_state()
+
+        self.model = model
+        if model.truth_version is not None:
+            self._set_var(
+                self.truth_version_var,
+                f"TruthVersion: {model.truth_version} · "
+                f"{model.total_file_count:,} files ({format_bytes(model.total_bytes)})",
+            )
+        else:
+            self._set_var(
+                self.truth_version_var,
+                f"Loaded: {model.total_file_count:,} files ({format_bytes(model.total_bytes)})",
+            )
+
+        self.apply_filter(_preserve_same_tv_state=same_tv, origin="refresh")
+        if same_tv and self._is_filtered():
+            scope_changed = False
+            if (
+                self._search_scope_folder_id != ROOT_ALL_ID
+                and not self._is_navigable_in_scope(self._search_scope_folder_id)
+            ):
+                self._search_scope_folder_id = ROOT_ALL_ID
+                self.current_folder_id = ROOT_ALL_ID
+                self.page_offset = 0
+                scope_changed = True
+            eff_folder, _vis, _mode = self.resolve_item_scope()
+            pruned_filter_stack: list[str] = []
+            for fid in self._filter_back_stack:
+                if not self._is_navigable_in_scope(fid):
+                    continue
+                if pruned_filter_stack and pruned_filter_stack[-1] == fid:
+                    continue
+                pruned_filter_stack.append(fid)
+            while pruned_filter_stack and pruned_filter_stack[-1] == eff_folder:
+                pruned_filter_stack.pop()
+            if list(self._filter_back_stack) != pruned_filter_stack:
+                self._filter_back_stack.clear()
+                self._filter_back_stack.extend(pruned_filter_stack[-BACK_STACK_LIMIT:])
+                scope_changed = True
+            if scope_changed:
+                self._highlight_left_folder(
+                    eff_folder if eff_folder in self._materialized_folder_iids else ROOT_ALL_ID
+                )
+                self._render_item_page(scroll_top=True)
+                self._update_address_bar()
+
+    def reset_tree(self, notice: str = "TruthVersion changed — click Load Manifests") -> None:
+        """Clear a stale Explorer tree when Settings changes TruthVersion or output dir."""
+        self._cancel_pending_search()
+        self.model_generation += 1
+        self.model = None
+        self.filter_result = None
+        self.current_folder_id = ROOT_ALL_ID
+        self._pre_filter_folder_id = None
+        self._search_scope_folder_id = ROOT_ALL_ID
+        self._navigated_during_filter = False
+        self._programmatic_left_iids.clear()
+        self.back_stack.clear()
+        self._filter_back_stack.clear()
+        self.page_offset = 0
+        self._reset_chip_and_variant_state()
+        self._set_var(self.truth_version_var, str(notice or "TruthVersion: not loaded"))
+        self._set_alias_banner("")
+        self._clear_all_panes()
+        self.update_selection_bar()
+
+    def apply_filter(
+        self,
+        query: str | None = None,
+        *,
+        _preserve_same_tv_state: bool = False,
+        origin: FilterOrigin = "query",
+    ) -> ExplorerFilterResult | None:
+        """Apply global literal + IntentResolver + facet/variant filtering across all roots."""
+        self._cancel_pending_search()
+        if query is not None:
+            self._suppress_search_trace = True
+            try:
+                self.search_var.set(query)
+            finally:
+                self._suppress_search_trace = False
+
+        active_query = str(self.search_var.get() or "").strip()
+
+        # Preserve a locked non-"all" What chip when typing a character/literal query;
+        # clear _explicit_facet only when the new query specifies a What facet or overrides "all".
+        query_changed = active_query != self._last_applied_query
+        if origin == "query" and query_changed:
+            if self._explicit_facet == "all":
+                self._explicit_facet = None
+            elif self._explicit_facet is not None:
+                if detect_query_facet(active_query) != "all":
+                    self._explicit_facet = None
+        self._last_applied_query = active_query
+
+        if self.model is None:
+            self.filter_result = None
+            self.active_facet = self._explicit_facet or "all"
+            self._update_what_chip_styles()
+            self._render_variant_chips((), total_count=0, active_ids=())
+            self._set_alias_banner("")
+            self._clear_all_panes()
+            self.update_selection_bar()
+            return None
+
+        was_filtered = self._is_filtered()
+        intent_resolver = None
+        alias_catalog = None
+        if callable(self.resolve_intent_resolver):
+            try:
+                intent_resolver = self.resolve_intent_resolver()
+            except Exception:
+                intent_resolver = None
+        if intent_resolver is None and (active_query or self._explicit_facet not in (None, "all")) and callable(self.resolve_alias_catalog):
+            try:
+                alias_catalog = self.resolve_alias_catalog()
+            except Exception:
+                alias_catalog = None
+
+        # Check variant reset signature before applying selected_variant_ids on query changes
+        # so same-character edits (e.g. "kyouka" -> "kyouka ub") stay synchronized.
+        effective_selected_variants = self.selected_variant_ids
+        effective_override_all = self._variant_override_all
+        if origin == "query" and query_changed:
+            if (
+                intent_resolver is not None
+                and self._last_variant_signature != ("", "", None)
+                and (effective_selected_variants is not None or effective_override_all)
+            ):
+                try:
+                    probe = intent_resolver.resolve_intent(
+                        active_query,
+                        facet_filter=self._explicit_facet,
+                    )
+                    if (
+                        probe.variant_reset_signature != self._last_variant_signature
+                        or len(probe.all_variants) < 2
+                    ):
+                        effective_selected_variants = None
+                        effective_override_all = False
+                except Exception:
+                    effective_selected_variants = None
+                    effective_override_all = False
+            else:
+                effective_selected_variants = None
+                effective_override_all = False
+
+        result = self.model.filter_tree(
+            active_query,
+            alias_catalog=alias_catalog,
+            intent_resolver=intent_resolver,
+            facet_filter=self._explicit_facet,
+            selected_variant_ids=effective_selected_variants,
+            variant_override_all=effective_override_all,
+        )
+
+        # Sync What & Variant chips from IntentResolution without mutating search_var.
+        intent = result.intent_resolution
+        self.active_facet = result.active_facet
+        self._update_what_chip_styles()
+
+        if intent is not None and len(intent.all_variants) >= 2:
+            if effective_selected_variants is not None:
+                active_set = frozenset(intent.active_variant_ids)
+                if (
+                    active_set
+                    and active_set <= effective_selected_variants
+                    and len(active_set) < intent.total_variant_count
+                ):
+                    self.selected_variant_ids = active_set
+                    self._variant_override_all = False
+                else:
+                    self.selected_variant_ids = None
+                    self._variant_override_all = False
+            else:
+                self.selected_variant_ids = None
+                self._variant_override_all = bool(effective_override_all)
+            self._last_variant_signature = intent.variant_reset_signature
+            self._render_variant_chips(
+                intent.all_variants,
+                total_count=intent.total_variant_count,
+                active_ids=intent.active_variant_ids,
+            )
+        else:
+            self.selected_variant_ids = None
+            self._variant_override_all = False
+            self._last_variant_signature = ("", "", None)
+            self._render_variant_chips((), total_count=0, active_ids=())
+
+        self.filter_result = result
+        self._set_alias_banner(result.alias_banner_text)
+
+        if result.is_filtered:
+            if not was_filtered:
+                self._pre_filter_folder_id = self.current_folder_id
+                self._navigated_during_filter = False
+                self._filter_back_stack.clear()
+                self._search_scope_folder_id = ROOT_ALL_ID
+                self.page_offset = 0
+            elif origin in ("facet_chip", "variant_chip"):
+                # Tempering Lock 3: preserve narrowed in-filter folder if still non-empty.
+                cur_scope = self._search_scope_folder_id
+                if cur_scope != ROOT_ALL_ID and result.filtered_counts.get(cur_scope, (0, 0))[0] > 0:
+                    self.page_offset = 0
+                else:
+                    self._search_scope_folder_id = ROOT_ALL_ID
+                    self.current_folder_id = ROOT_ALL_ID
+                    self.page_offset = 0
+            elif not _preserve_same_tv_state:
+                self._filter_back_stack.clear()
+                self._search_scope_folder_id = ROOT_ALL_ID
+                self._navigated_during_filter = False
+                self.page_offset = 0
+        else:
+            self._filter_back_stack.clear()
+            if was_filtered and not _preserve_same_tv_state:
+                if (
+                    not self._navigated_during_filter
+                    and self._pre_filter_folder_id is not None
+                    and self.model.is_folder(self._pre_filter_folder_id)
+                ):
+                    self.current_folder_id = self._pre_filter_folder_id
+                elif (
+                    self._navigated_during_filter
+                    and self._pre_filter_folder_id is not None
+                    and self.model.is_folder(self._pre_filter_folder_id)
+                    and self._pre_filter_folder_id != self.current_folder_id
+                ):
+                    if not self.back_stack or self.back_stack[-1] != self._pre_filter_folder_id:
+                        self.back_stack.append(self._pre_filter_folder_id)
+            self._pre_filter_folder_id = None
+            self._search_scope_folder_id = ROOT_ALL_ID
+            self._navigated_during_filter = False
+            if not _preserve_same_tv_state:
+                self.page_offset = 0
+
+        self._render_folder_pane()
+        self._render_item_page(scroll_top=not _preserve_same_tv_state)
+        self._update_address_bar()
+        self.update_selection_bar()
+        return result
+
+    def clear_search(self) -> None:
+        self._cancel_pending_search()
+        self._explicit_facet = None
+        self.selected_variant_ids = None
+        self._variant_override_all = False
+        self._last_variant_signature = ("", "", None)
+        self.apply_filter("", origin="query")
+
+    def _cancel_pending_search(self) -> None:
+        if self._search_after_id is not None:
+            try:
+                self.container.after_cancel(self._search_after_id)
+            except (tk.TclError, AttributeError, ValueError):
+                pass
+            self._search_after_id = None
+
+    def _cancel_pending_sash(self) -> None:
+        if self._sash_after_id is not None:
+            try:
+                self.container.after_cancel(self._sash_after_id)
+            except (tk.TclError, AttributeError, ValueError):
+                pass
+            self._sash_after_id = None
+
+    def schedule_filter(self) -> None:
+        if self._suppress_search_trace:
+            return
+        self._cancel_pending_search()
+        expected_gen = self.model_generation
+        after_fn = getattr(self.container, "after", None)
+        if callable(after_fn):
+            try:
+                self._search_after_id = after_fn(
+                    SEARCH_DEBOUNCE_MS,
+                    lambda gen=expected_gen: self._run_debounced_filter(gen),
+                )
+                return
+            except (tk.TclError, AttributeError):
+                pass
+        self.apply_filter()
+
+    def _run_debounced_filter(self, expected_gen: int | None = None) -> None:
+        self._search_after_id = None
+        if expected_gen is not None and expected_gen != self.model_generation:
+            return
+        self.apply_filter()
+
+    # ------------------------------------------------------------------
+    # Selection toggles & in-place row refreshes (zero reinsert)
+    # ------------------------------------------------------------------
+    def handle_folder_toggle(self, folder_id: str | None = None) -> bool:
+        """Explicitly toggle tri-state selection for a Left-pane folder."""
+        if self.model is None:
+            return False
+        target_id = folder_id
+        if target_id is None and self.folder_tree is not None:
+            try:
+                target_id = str(self.folder_tree.focus() or "")
+            except (tk.TclError, AttributeError):
+                return False
+        if not target_id or is_sentinel_iid(target_id) or not self.model.is_folder(target_id):
+            return False
+        return self.handle_item_activate(target_id)
+
+    def toggle_focused_check(self) -> bool:
+        """Toggle check state for the focused row in whichever pane last held focus."""
+        if self.model is None:
+            return False
+        if self._last_focus_pane == "folders" and self.folder_tree is not None:
+            try:
+                fid = str(self.folder_tree.focus() or "")
+            except (tk.TclError, AttributeError):
+                fid = ""
+            if fid and self.model.is_folder(fid):
+                return self.handle_item_activate(fid)
+        if self.tree is not None:
+            try:
+                iid = str(self.tree.focus() or "")
+            except (tk.TclError, AttributeError):
+                iid = ""
+            if iid:
+                return self.handle_item_activate(iid)
+        if self.folder_tree is not None:
+            try:
+                fid = str(self.folder_tree.focus() or "")
+            except (tk.TclError, AttributeError):
+                fid = ""
+            if fid:
+                return self.handle_item_activate(fid)
+        return False
+
+    def handle_item_activate(self, iid: str | None = None) -> bool:
+        """Toggle selection for one file leaf or folder and update both panes in place."""
+        if self.model is None:
+            return False
+        target_iid = iid
+        if target_iid is None:
+            return self.toggle_focused_check()
+        if not target_iid or is_sentinel_iid(target_iid):
+            return False
+
+        node = self.model.get_node(target_iid)
+        if node is None:
+            return False
+        affected = self.model.toggle_node(
+            target_iid,
+            visible_leaf_ids=self._active_visible_leaf_ids(),
+        )
+        if not affected:
+            return False
+
+        if node.node_kind == "file":
+            self._refresh_item_rows((target_iid,))
+            self._refresh_folder_rows(affected)
+        else:
+            self._refresh_folder_rows(affected)
+            self._refresh_item_rows(None)
+        self.update_selection_bar()
+        return True
+

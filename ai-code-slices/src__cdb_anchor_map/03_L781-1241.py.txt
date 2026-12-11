@@ -1,0 +1,461 @@
+def _is_text_type(col_type: str) -> bool:
+    upper = (col_type or "").upper()
+    return any(token in upper for token in ("TEXT", "CHAR", "CLOB"))
+
+
+def _open_readonly_sqlite(
+    sqlite_path: Path,
+    limits: ReadLimits,
+) -> tuple[sqlite3.Connection, dict[str, int]]:
+    _reject_link_components(sqlite_path)
+    st = sqlite_path.lstat()
+    if _is_reparse_or_symlink(sqlite_path) or not stat.S_ISREG(st.st_mode):
+        raise CdbError("anchor_resolution", "Decoded SQLite input must be a regular non-symlink file.")
+    with sqlite_path.open("rb") as stream:
+        if stream.read(len(SQLITE_MAGIC)) != SQLITE_MAGIC:
+            raise CdbError("anchor_resolution", "Input file is not a valid SQLite 3 database.")
+
+    connection = sqlite3.connect(_sqlite_uri(sqlite_path), uri=True)
+    ticks = {"count": 0}
+
+    def _bounded_progress() -> int:
+        ticks["count"] += 1
+        return 1 if ticks["count"] > limits.max_sqlite_progress_ticks else 0
+
+    try:
+        connection.set_progress_handler(_bounded_progress, 1_000)
+        connection.execute("PRAGMA query_only = ON")
+    except Exception:
+        connection.set_progress_handler(None, 0)
+        connection.close()
+        raise
+    return connection, ticks
+
+
+@dataclass(frozen=True)
+class _TableSchema:
+    table_name: str
+    col_count: int
+    int_cols: tuple[str, ...]
+    text_cols: tuple[str, ...]
+    pk_cols: tuple[str, ...]
+    all_cols: tuple[str, ...] = ()
+    col_types: Mapping[str, str] = field(default_factory=dict)
+
+
+def _load_v1_schemas(cursor: sqlite3.Cursor) -> list[_TableSchema]:
+    table_names = [
+        str(row[0])
+        for row in cursor.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'v1_%' ORDER BY name"
+        ).fetchall()
+    ]
+    schemas: list[_TableSchema] = []
+    for table_name in table_names:
+        pragma_rows = cursor.execute(f"PRAGMA table_info({_quote_ident(table_name)})").fetchall()
+        int_cols = tuple(str(r[1]) for r in pragma_rows if _is_int_type(str(r[2])))
+        text_cols = tuple(str(r[1]) for r in pragma_rows if _is_text_type(str(r[2])))
+        pk_cols = tuple(
+            str(r[1])
+            for r in sorted((r for r in pragma_rows if int(r[5] or 0) > 0), key=lambda r: int(r[5]))
+        )
+        all_cols = tuple(str(r[1]) for r in pragma_rows)
+        col_types = {str(r[1]): str(r[2] or "TEXT").upper() or "TEXT" for r in pragma_rows}
+        schemas.append(
+            _TableSchema(
+                table_name=table_name,
+                col_count=len(pragma_rows),
+                int_cols=int_cols,
+                text_cols=text_cols,
+                pk_cols=pk_cols,
+                all_cols=all_cols,
+                col_types=col_types,
+            )
+        )
+    return schemas
+
+
+def _match_composite_text_winners(
+    cursor: sqlite3.Cursor,
+    schema: _TableSchema,
+    phys_pk_cols: tuple[str, ...],
+    comp_anchors: Mapping[tuple[int, ...], str],
+    min_anchor_hits: int,
+) -> list[str]:
+    """Return physical text column names matching composite anchor digests."""
+    key_tuples = tuple(comp_anchors.keys())
+    if not key_tuples or not schema.text_cols:
+        return []
+    k_arity = len(phys_pk_cols)
+    where_clause = " OR ".join(
+        "(" + " AND ".join(f"{_quote_ident(col)} = ?" for col in phys_pk_cols) + ")"
+        for _ in key_tuples
+    )
+    params = [val for key_tuple in key_tuples for val in key_tuple]
+    select_cols = ", ".join(_quote_ident(c) for c in (*phys_pk_cols, *schema.text_cols))
+    rows = cursor.execute(
+        f"SELECT {select_cols} FROM {_quote_ident(schema.table_name)} WHERE {where_clause}",
+        params,
+    ).fetchall()
+    if not rows:
+        return []
+    matched_keys_by_text: dict[str, set[tuple[int, ...]]] = {tc: set() for tc in schema.text_cols}
+    for row in rows:
+        raw_keys = row[:k_arity]
+        if any(isinstance(k, bool) or not isinstance(k, int) for k in raw_keys):
+            continue
+        key_tuple = tuple(int(k) for k in raw_keys)
+        expected_digest = comp_anchors.get(key_tuple)
+        if expected_digest is None:
+            continue
+        for idx, text_col in enumerate(schema.text_cols, start=k_arity):
+            text_val = row[idx]
+            if (
+                isinstance(text_val, str)
+                and anchor_digest_composite(key_tuple, text_val) == expected_digest
+            ):
+                matched_keys_by_text[text_col].add(key_tuple)
+    return [tc for tc, hits in matched_keys_by_text.items() if len(hits) >= min_anchor_hits]
+
+
+def _match_composite_primary(
+    cursor: sqlite3.Cursor,
+    schema: _TableSchema,
+    spec: TableAnchorSpec,
+    logical_pk_cols: tuple[str, ...],
+    logical_text: str,
+    pairs: tuple[CompositeAnchorDigestPair, ...],
+) -> tuple[dict[str, str] | None, str | None]:
+    """Resolve a composite-PK primary anchor across all PK column permutations."""
+    k_arity = len(logical_pk_cols)
+    if k_arity < 2 or k_arity > 4 or len(schema.pk_cols) != k_arity:
+        return None, None
+    if any(pk_col not in schema.int_cols for pk_col in schema.pk_cols):
+        return None, None
+
+    comp_anchors = {tuple(int(v) for v in pair.key_values): pair.sha256 for pair in pairs}
+    col_map: dict[str, str] | None = None
+
+    for perm in itertools.permutations(schema.pk_cols):
+        winners = _match_composite_text_winners(
+            cursor, schema, perm, comp_anchors, spec.min_anchor_hits
+        )
+        if len(winners) > 1:
+            return None, (
+                f"Ambiguous composite primary text match in {schema.table_name} for "
+                f"{spec.logical_name}.{logical_text}: {len(winners)} columns matched"
+            )
+        if len(winners) == 1:
+            if col_map is not None:
+                return None, (
+                    f"Ambiguous composite primary key order in {schema.table_name} for "
+                    f"{spec.logical_name}"
+                )
+            col_map = {
+                logical_k: phys_k for logical_k, phys_k in zip(logical_pk_cols, perm)
+            }
+            col_map[logical_text] = winners[0]
+
+    return col_map, None
+
+
+def _match_table_candidate(
+    cursor: sqlite3.Cursor,
+    schema: _TableSchema,
+    spec: TableAnchorSpec,
+) -> tuple[dict[str, str] | None, str | None, str | None]:
+    """Attempt to resolve one candidate table against a TableAnchorSpec.
+
+    Returns ``(column_map, error_kind, error_message)`` where ``error_kind``
+    is ``None``, ``"ambiguous"``, or ``"secondary_miss"``.
+    """
+    primary_pair = (spec.primary_anchor_key, spec.primary_anchor_text)
+    composite_primary_key: tuple[tuple[str, ...], str] | None = None
+    if spec.composite_column_anchors:
+        if spec.pk_columns and (spec.pk_columns, spec.primary_anchor_text) in spec.composite_column_anchors:
+            composite_primary_key = (spec.pk_columns, spec.primary_anchor_text)
+        elif primary_pair not in spec.column_anchors:
+            composite_primary_key = next(iter(spec.composite_column_anchors))
+
+    col_map: dict[str, str] | None = None
+    if composite_primary_key is not None:
+        col_map, comp_err = _match_composite_primary(
+            cursor,
+            schema,
+            spec,
+            composite_primary_key[0],
+            composite_primary_key[1],
+            spec.composite_column_anchors[composite_primary_key],
+        )
+        if comp_err is not None:
+            return None, "ambiguous", comp_err
+    elif primary_pair in spec.column_anchors:
+        primary_anchors = {pair.key_value: pair.sha256 for pair in spec.column_anchors[primary_pair]}
+        primary_keys = tuple(primary_anchors.keys())
+        placeholders = ", ".join("?" for _ in primary_keys)
+        key_candidates = (schema.pk_cols[0],) if spec.pk_arity == 1 else schema.pk_cols
+
+        for key_col in key_candidates:
+            if key_col not in schema.int_cols:
+                continue
+            select_cols = ", ".join(_quote_ident(c) for c in (key_col, *schema.text_cols))
+            rows = cursor.execute(
+                f"SELECT {select_cols} FROM {_quote_ident(schema.table_name)} "
+                f"WHERE {_quote_ident(key_col)} IN ({placeholders})",
+                primary_keys,
+            ).fetchall()
+            if not rows:
+                continue
+            matched_keys_by_text: dict[str, set[int]] = {tc: set() for tc in schema.text_cols}
+            for row in rows:
+                key_val = row[0]
+                if isinstance(key_val, bool) or not isinstance(key_val, int):
+                    continue
+                expected_digest = primary_anchors.get(key_val)
+                if expected_digest is None:
+                    continue
+                for idx, text_col in enumerate(schema.text_cols, start=1):
+                    text_val = row[idx]
+                    if isinstance(text_val, str) and anchor_digest(key_val, text_val) == expected_digest:
+                        matched_keys_by_text[text_col].add(key_val)
+            winners = [
+                tc for tc, hits in matched_keys_by_text.items() if len(hits) >= spec.min_anchor_hits
+            ]
+            if len(winners) > 1:
+                return None, "ambiguous", (
+                    f"Ambiguous primary text match in {schema.table_name} for "
+                    f"{spec.logical_name}.{spec.primary_anchor_text}: {len(winners)} columns matched"
+                )
+            if len(winners) == 1:
+                if col_map is not None:
+                    return None, "ambiguous", (
+                        f"Ambiguous primary key column match in {schema.table_name} for "
+                        f"{spec.logical_name}.{spec.primary_anchor_key}"
+                    )
+                col_map = {
+                    spec.primary_anchor_key: key_col,
+                    spec.primary_anchor_text: winners[0],
+                }
+    elif primary_pair in spec.value_column_anchors:
+        primary_anchors = {
+            pair.key_value: pair.sha256 for pair in spec.value_column_anchors[primary_pair]
+        }
+        primary_keys = tuple(primary_anchors.keys())
+        placeholders = ", ".join("?" for _ in primary_keys)
+        key_candidates = (schema.pk_cols[0],) if spec.pk_arity == 1 else schema.pk_cols
+        candidate_cols_base = schema.all_cols or tuple(dict.fromkeys((*schema.int_cols, *schema.text_cols)))
+
+        for key_col in key_candidates:
+            if key_col not in schema.int_cols:
+                continue
+            search_cols = tuple(c for c in candidate_cols_base if c != key_col)
+            if not search_cols:
+                continue
+            select_cols = ", ".join(_quote_ident(c) for c in (key_col, *search_cols))
+            rows = cursor.execute(
+                f"SELECT {select_cols} FROM {_quote_ident(schema.table_name)} "
+                f"WHERE {_quote_ident(key_col)} IN ({placeholders})",
+                primary_keys,
+            ).fetchall()
+            if not rows:
+                continue
+            matched_keys_by_col: dict[str, set[int]] = {c: set() for c in search_cols}
+            for row in rows:
+                key_val = row[0]
+                if isinstance(key_val, bool) or not isinstance(key_val, int):
+                    continue
+                expected_digest = primary_anchors.get(key_val)
+                if expected_digest is None:
+                    continue
+                for idx, cand_col in enumerate(search_cols, start=1):
+                    val = row[idx]
+                    if val is not None and anchor_digest_value(key_val, val) == expected_digest:
+                        matched_keys_by_col[cand_col].add(key_val)
+            required_hits = max(spec.min_anchor_hits, len(primary_anchors))
+            winners = [
+                c for c, hits in matched_keys_by_col.items() if len(hits) >= required_hits
+            ]
+            if len(winners) > 1:
+                return None, "ambiguous", (
+                    f"Ambiguous primary value match in {schema.table_name} for "
+                    f"{spec.logical_name}.{spec.primary_anchor_text}: {len(winners)} columns matched"
+                )
+            if len(winners) == 1:
+                if col_map is not None:
+                    return None, "ambiguous", (
+                        f"Ambiguous primary key column match in {schema.table_name} for "
+                        f"{spec.logical_name}.{spec.primary_anchor_key}"
+                    )
+                col_map = {
+                    spec.primary_anchor_key: key_col,
+                    spec.primary_anchor_text: winners[0],
+                }
+
+    if col_map is None:
+        return None, None, None
+
+    # Resolve all remaining (logical_int_col, logical_text_col) pairs.
+    for (logical_key, logical_text), pairs in spec.column_anchors.items():
+        if (logical_key, logical_text) == primary_pair:
+            continue
+        anchor_map = {pair.key_value: pair.sha256 for pair in pairs}
+        anchor_keys = tuple(anchor_map.keys())
+        anchor_placeholders = ", ".join("?" for _ in anchor_keys)
+
+        if logical_key in col_map and logical_text not in col_map:
+            physical_key = col_map[logical_key]
+            select_cols = ", ".join(_quote_ident(c) for c in (physical_key, *schema.text_cols))
+            rows = cursor.execute(
+                f"SELECT {select_cols} FROM {_quote_ident(schema.table_name)} "
+                f"WHERE {_quote_ident(physical_key)} IN ({anchor_placeholders})",
+                anchor_keys,
+            ).fetchall()
+            matched_keys_by_text = {tc: set() for tc in schema.text_cols}
+            for row in rows:
+                key_val = row[0]
+                if isinstance(key_val, bool) or not isinstance(key_val, int):
+                    continue
+                expected_digest = anchor_map.get(key_val)
+                if expected_digest is None:
+                    continue
+                for idx, text_col in enumerate(schema.text_cols, start=1):
+                    text_val = row[idx]
+                    if isinstance(text_val, str) and anchor_digest(key_val, text_val) == expected_digest:
+                        matched_keys_by_text[text_col].add(key_val)
+            winners = [
+                tc for tc, hits in matched_keys_by_text.items() if len(hits) >= spec.min_anchor_hits
+            ]
+            if len(winners) > 1:
+                return None, "ambiguous", (
+                    f"Ambiguous text column match in {schema.table_name} for "
+                    f"{spec.logical_name}.{logical_text}: {len(winners)} columns matched"
+                )
+            if len(winners) != 1:
+                return None, "secondary_miss", (
+                    f"Missing required text column match in {schema.table_name} for "
+                    f"{spec.logical_name}.{logical_text}"
+                )
+            col_map[logical_text] = winners[0]
+
+        elif logical_text in col_map and logical_key not in col_map:
+            physical_text = col_map[logical_text]
+            matched_int_cols: list[str] = []
+            for int_col in schema.int_cols:
+                rows = cursor.execute(
+                    f"SELECT {_quote_ident(int_col)}, {_quote_ident(physical_text)} "
+                    f"FROM {_quote_ident(schema.table_name)} "
+                    f"WHERE {_quote_ident(int_col)} IN ({anchor_placeholders})",
+                    anchor_keys,
+                ).fetchall()
+                seen_keys: set[int] = set()
+                for key_val, text_val in rows:
+                    if isinstance(key_val, bool) or not isinstance(key_val, int):
+                        continue
+                    if key_val in seen_keys or not isinstance(text_val, str):
+                        continue
+                    expected_digest = anchor_map.get(key_val)
+                    if expected_digest is not None and anchor_digest(key_val, text_val) == expected_digest:
+                        seen_keys.add(key_val)
+                if len(seen_keys) >= spec.min_anchor_hits:
+                    matched_int_cols.append(int_col)
+            if len(matched_int_cols) > 1:
+                return None, "ambiguous", (
+                    f"Ambiguous key column match in {schema.table_name} for "
+                    f"{spec.logical_name}.{logical_key}: {len(matched_int_cols)} columns matched"
+                )
+            if len(matched_int_cols) != 1:
+                return None, "secondary_miss", (
+                    f"Missing required key column match in {schema.table_name} for "
+                    f"{spec.logical_name}.{logical_key}"
+                )
+            col_map[logical_key] = matched_int_cols[0]
+
+    # Resolve any additional (logical_pk_cols, logical_text) composite anchor pairs.
+    for (logical_pk_cols, logical_text), pairs in spec.composite_column_anchors.items():
+        if (logical_pk_cols, logical_text) == composite_primary_key:
+            continue
+        if not all(lk in col_map for lk in logical_pk_cols) or logical_text in col_map:
+            continue
+        phys_pk_cols = tuple(col_map[lk] for lk in logical_pk_cols)
+        if any(pk_col not in schema.int_cols for pk_col in phys_pk_cols):
+            return None, "secondary_miss", (
+                f"Missing required composite key column match in {schema.table_name} for "
+                f"{spec.logical_name}.{logical_text}"
+            )
+        comp_anchors = {tuple(int(v) for v in pair.key_values): pair.sha256 for pair in pairs}
+        winners = _match_composite_text_winners(
+            cursor, schema, phys_pk_cols, comp_anchors, spec.min_anchor_hits
+        )
+        if len(winners) > 1:
+            return None, "ambiguous", (
+                f"Ambiguous composite text column match in {schema.table_name} for "
+                f"{spec.logical_name}.{logical_text}: {len(winners)} columns matched"
+            )
+        if len(winners) != 1:
+            return None, "secondary_miss", (
+                f"Missing required composite text column match in {schema.table_name} for "
+                f"{spec.logical_name}.{logical_text}"
+            )
+        col_map[logical_text] = winners[0]
+
+    # Resolve any additional typed/scalar (logical_key_col, logical_col) pairs.
+    all_schema_cols = schema.all_cols or tuple(dict.fromkeys((*schema.int_cols, *schema.text_cols)))
+    for (logical_key, logical_target), pairs in spec.value_column_anchors.items():
+        if (logical_key, logical_target) == primary_pair:
+            continue
+        if logical_key not in col_map or logical_target in col_map:
+            continue
+        physical_key = col_map[logical_key]
+        already_mapped = set(col_map.values())
+        candidate_cols = tuple(c for c in all_schema_cols if c not in already_mapped)
+        if not candidate_cols:
+            return None, "secondary_miss", (
+                f"No unmapped columns left in {schema.table_name} for "
+                f"{spec.logical_name}.{logical_target}"
+            )
+        anchor_map = {pair.key_value: pair.sha256 for pair in pairs}
+        anchor_keys = tuple(anchor_map.keys())
+        anchor_placeholders = ", ".join("?" for _ in anchor_keys)
+        select_cols = ", ".join(_quote_ident(c) for c in (physical_key, *candidate_cols))
+        rows = cursor.execute(
+            f"SELECT {select_cols} FROM {_quote_ident(schema.table_name)} "
+            f"WHERE {_quote_ident(physical_key)} IN ({anchor_placeholders})",
+            anchor_keys,
+        ).fetchall()
+        matched_keys_by_col: dict[str, set[int]] = {c: set() for c in candidate_cols}
+        for row in rows:
+            key_val = row[0]
+            if isinstance(key_val, bool) or not isinstance(key_val, int):
+                continue
+            expected_digest = anchor_map.get(key_val)
+            if expected_digest is None:
+                continue
+            for idx, cand_col in enumerate(candidate_cols, start=1):
+                val = row[idx]
+                if val is not None and anchor_digest_value(key_val, val) == expected_digest:
+                    matched_keys_by_col[cand_col].add(key_val)
+        required_hits = max(spec.min_anchor_hits, len(anchor_map))
+        winners = [
+            c for c, hits in matched_keys_by_col.items() if len(hits) >= required_hits
+        ]
+        if len(winners) > 1:
+            return None, "ambiguous", (
+                f"Ambiguous value column match in {schema.table_name} for "
+                f"{spec.logical_name}.{logical_target}: {len(winners)} columns matched"
+            )
+        if len(winners) != 1:
+            return None, "secondary_miss", (
+                f"Missing required value column match in {schema.table_name} for "
+                f"{spec.logical_name}.{logical_target}"
+            )
+        col_map[logical_target] = winners[0]
+
+    # Every logical column must resolve to a distinct physical column.
+    if len(set(col_map.values())) != len(col_map):
+        return None, "ambiguous", (
+            f"Duplicate physical column mapping in {schema.table_name} for {spec.logical_name}"
+        )
+
+    return col_map, None, None
+
+

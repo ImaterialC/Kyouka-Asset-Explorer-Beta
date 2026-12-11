@@ -1,0 +1,428 @@
+    def test_assetbundle_conversion_fallback_reuses_persisted_content_md5(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            failed_path = root / "failed_tasks.json"
+            expected_md5 = "b" * 32
+            record = {
+                "source": "cdn",
+                "failure_stage": "conversion",
+                "kind": "asset_bundle",
+                "raw_path": "a/storydata_100002.unity3d",
+                "hash": "pool-token",
+                "content_md5": expected_md5,
+                "size": 128,
+                "name": "storydata_100002.unity3d",
+                "file_filter": "",
+                "literal": False,
+                "asset_content_profile": "all",
+                "error": "previous extraction failure",
+            }
+            failed_path.write_text(json.dumps([record]), encoding="utf-8")
+            captured = {}
+
+            def fake_pipeline(_self, **kwargs):
+                captured["bundle"] = kwargs["bundles"][0]
+                return DatamineSummary(downloaded=1)
+
+            settings = RuntimeSettings(
+                output_dir=str(root),
+                enable_convert=False,
+                convert_text=True,
+                convert_storydata=True,
+            )
+            with (
+                patch("src.dataminer.runtime_state_path", return_value=failed_path),
+                patch.object(Dataminer, "_run_pipeline", new=fake_pipeline),
+                patch("src.dataminer._iter_worker_results") as conversion_workers,
+            ):
+                Dataminer(version=123456, settings=settings).retry_failed()
+
+            self.assertEqual(captured["bundle"].content_md5, expected_md5)
+            conversion_workers.assert_not_called()
+
+    def test_assetbundle_conversion_failed_record_keeps_content_md5(self) -> None:
+        expected_md5 = "c" * 32
+        bundle = AssetBundle(
+            "a/storydata_100003.unity3d",
+            "pool-token",
+            128,
+            content_md5=expected_md5,
+        )
+        record = _failed_record_for_target(
+            "asset_bundle",
+            bundle,
+            failure_stage="conversion",
+            error="parser failed",
+            file_filter="",
+            literal=False,
+            content_profile="all",
+        )
+        self.assertEqual(record["content_md5"], expected_md5)
+
+    def test_failed_record_identity_keeps_manifest_truth_version_distinct(self) -> None:
+        base = {
+            "source": "cdn",
+            "failure_stage": "download",
+            "kind": "asset_bundle",
+            "raw_path": "a/storydata_1001001.unity3d",
+            "hash": "same-pool-token",
+            "file_filter": "storydata",
+            "literal": True,
+            "asset_content_profile": "text_and_story",
+        }
+        original = {
+            **base,
+            "manifest_name": "storydata2_assetmanifest",
+            "truth_version": 779,
+        }
+        other_manifest = {
+            **original,
+            "manifest_name": "storydata3_assetmanifest",
+        }
+        other_version = {
+            **original,
+            "truth_version": 780,
+        }
+        other_content = {
+            **original,
+            "content_md5": "different-md5",
+        }
+
+        self.assertNotEqual(_failed_record_identity(original), _failed_record_identity(other_manifest))
+        self.assertNotEqual(_failed_record_identity(original), _failed_record_identity(other_version))
+        self.assertNotEqual(_failed_record_identity(original), _failed_record_identity(other_content))
+
+    def test_unrelated_run_does_not_erase_existing_failures(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            failed_path = Path(temp_dir) / "failed_tasks.json"
+            record_a = {
+                "source": "cdn",
+                "failure_stage": "download",
+                "kind": "movie",
+                "raw_path": "a/first.usm",
+                "hash": "hash-a",
+                "size": 100,
+                "name": "first.usm",
+                "error": "timeout",
+            }
+            record_b = {
+                "source": "cdn",
+                "failure_stage": "download",
+                "kind": "sound",
+                "raw_path": "a/second.awb",
+                "hash": "hash-b",
+                "size": 200,
+                "name": "second.awb",
+                "error": "HTTP 503",
+            }
+            with patch("src.dataminer.runtime_state_path", return_value=failed_path):
+                Dataminer._save_failed_records([record_a])
+                Dataminer._save_failed_records([record_b])
+                records = Dataminer.load_failed_records()
+
+            self.assertEqual({record["name"] for record in records}, {"first.usm", "second.awb"})
+
+    def test_concurrent_process_writers_preserve_every_failed_task_record(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            failed_path = Path(temp_dir) / "failed_tasks.json"
+            context = multiprocessing.get_context("spawn")
+            worker_count = 3
+            records_per_worker = 8
+            start_barrier = context.Barrier(worker_count)
+            processes = [
+                context.Process(
+                    target=_save_failed_queue_records_from_process,
+                    args=(
+                        str(failed_path),
+                        worker_index,
+                        records_per_worker,
+                        start_barrier,
+                    ),
+                )
+                for worker_index in range(worker_count)
+            ]
+
+            try:
+                for process in processes:
+                    process.start()
+                for process in processes:
+                    process.join(timeout=45)
+                still_running = [process for process in processes if process.is_alive()]
+                for process in still_running:
+                    process.terminate()
+                    process.join(timeout=5)
+
+                self.assertFalse(
+                    still_running,
+                    "A failed-task queue writer did not finish within 45 seconds.",
+                )
+                self.assertEqual(
+                    [process.exitcode for process in processes],
+                    [0] * worker_count,
+                )
+                records = Dataminer.load_failed_records(path=failed_path)
+            finally:
+                for process in processes:
+                    if process.is_alive():
+                        process.terminate()
+                        process.join(timeout=5)
+
+            expected_count = worker_count * records_per_worker
+            self.assertEqual(len(records), expected_count)
+            self.assertEqual(
+                len({record["raw_path"] for record in records}),
+                expected_count,
+            )
+
+
+    def test_resolving_download_failure_keeps_conversion_failure_for_same_file(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            failed_path = Path(temp_dir) / "failed_tasks.json"
+            download_failure = {
+                "source": "cdn",
+                "failure_stage": "download",
+                "kind": "movie",
+                "raw_path": "a/video.usm",
+                "hash": "same-hash",
+                "size": 100,
+                "name": "video.usm",
+                "error": "timeout",
+            }
+            conversion_failure = {
+                **download_failure,
+                "failure_stage": "conversion",
+                "error": "UsmToolkit missing",
+            }
+            with patch("src.dataminer.runtime_state_path", return_value=failed_path):
+                Dataminer._save_failed_records([download_failure, conversion_failure])
+                Dataminer._save_failed_records(
+                    [],
+                    resolved_records=[download_failure],
+                )
+                records = Dataminer.load_failed_records()
+
+            self.assertEqual(len(records), 1)
+            self.assertEqual(records[0]["failure_stage"], "conversion")
+            self.assertEqual(records[0]["error"], "UsmToolkit missing")
+
+    def test_different_filters_are_distinct_retry_tasks(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            failed_path = Path(temp_dir) / "failed_tasks.json"
+            base = {
+                "source": "local",
+                "failure_stage": "conversion",
+                "kind": "asset_bundle",
+                "raw_path": str(Path(temp_dir) / "same.unity3d"),
+                "local_path": str(Path(temp_dir) / "same.unity3d"),
+                "hash": "",
+                "size": 100,
+                "name": "same.unity3d",
+                "error": "partial extraction",
+            }
+            all_text = {**base, "file_filter": "TextAsset"}
+            sprites = {**base, "file_filter": "Texture2D"}
+            with patch("src.dataminer.runtime_state_path", return_value=failed_path):
+                Dataminer._save_failed_records([all_text, sprites])
+                Dataminer._save_failed_records(
+                    [],
+                    resolved_records=[all_text],
+                )
+                remaining = Dataminer.load_failed_records()
+
+            self.assertEqual(len(remaining), 1)
+            self.assertEqual(remaining[0]["file_filter"], "Texture2D")
+
+
+class ConverterFallbackTests(unittest.TestCase):
+    def test_enabled_movie_conversion_without_tool_is_a_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            raw = Path(temp_dir) / "intro.usm"
+            raw.write_bytes(b"raw-usm")
+            movie = MovieFile.from_local(raw)
+            settings = RuntimeSettings(enable_convert=True, convert_video=True)
+            with patch.object(settings, "resolve_usmtoolkit_path", return_value=None):
+                with self.assertRaisesRegex(RuntimeError, "UsmToolkit was not found"):
+                    movie.convert(settings=settings)
+            self.assertEqual(raw.read_bytes(), b"raw-usm")
+
+    def test_enabled_audio_conversion_without_tool_is_a_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            raw = Path(temp_dir) / "voice.awb"
+            raw.write_bytes(b"raw-awb")
+            sound = SoundFile.from_local(raw)
+            settings = RuntimeSettings(enable_convert=True, convert_audio=True)
+            with patch.object(settings, "resolve_vgmstream_path", return_value=None):
+                with self.assertRaisesRegex(RuntimeError, "vgmstream-cli was not found"):
+                    sound.convert(settings=settings)
+            self.assertEqual(raw.read_bytes(), b"raw-awb")
+
+    def test_success_exit_without_movie_output_is_a_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            raw = root / "intro.usm"
+            raw.write_bytes(b"raw-usm")
+            tool = root / "UsmToolkit.exe"
+            tool.write_bytes(b"tool")
+            movie = MovieFile.from_local(raw)
+            settings = RuntimeSettings(enable_convert=True, convert_video=True)
+            completed = SimpleNamespace(returncode=0, stdout="", stderr="")
+            with (
+                patch.object(settings, "resolve_usmtoolkit_path", return_value=tool),
+                patch("src.files.movie_file.subprocess.run", return_value=completed),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "did not produce a non-empty MP4"):
+                    movie.convert(settings=settings)
+            self.assertTrue(raw.is_file())
+
+    def test_success_exit_without_audio_output_is_a_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            raw = root / "voice.awb"
+            raw.write_bytes(b"raw-awb")
+            tool = root / "vgmstream-cli.exe"
+            tool.write_bytes(b"tool")
+            sound = SoundFile.from_local(raw)
+            settings = RuntimeSettings(enable_convert=True, convert_audio=True)
+            completed = SimpleNamespace(returncode=0, stdout="", stderr="")
+            with (
+                patch.object(settings, "resolve_vgmstream_path", return_value=tool),
+                patch("src.files.sound_file.subprocess.run", return_value=completed),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "did not produce a non-empty WAV"):
+                    sound.convert(settings=settings)
+            self.assertTrue(raw.is_file())
+
+    def test_successful_movie_conversion_promotes_staged_output(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            raw = root / "intro.usm"
+            raw.write_bytes(b"raw-usm")
+            old_output = root / "intro.mp4"
+            old_output.write_bytes(b"old-mp4")
+            tool = root / "UsmToolkit.exe"
+            tool.write_bytes(b"tool")
+            movie = MovieFile.from_local(raw)
+            settings = RuntimeSettings(enable_convert=True, convert_video=True)
+
+            def fake_converter(cmd, **_kwargs):
+                staging_dir = Path(cmd[-1])
+                (staging_dir / "intro.mp4").write_bytes(b"new-mp4")
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            with (
+                patch.object(settings, "resolve_usmtoolkit_path", return_value=tool),
+                patch("src.files.movie_file.run_external_process", side_effect=fake_converter),
+            ):
+                status = movie.convert(settings=settings, overwrite=True)
+
+            self.assertEqual(status, "converted")
+            self.assertEqual(old_output.read_bytes(), b"new-mp4")
+            self.assertEqual(raw.read_bytes(), b"raw-usm")
+            self.assertFalse(list(root.glob(".kconv-*")))
+
+    def test_success_exit_without_refreshing_existing_movie_output_is_a_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            raw = root / "intro.usm"
+            raw.write_bytes(b"raw-usm")
+            stale_output = root / "intro.mp4"
+            stale_output.write_bytes(b"old-mp4")
+            tool = root / "UsmToolkit.exe"
+            tool.write_bytes(b"tool")
+            movie = MovieFile.from_local(raw)
+            settings = RuntimeSettings(
+                enable_convert=True,
+                convert_video=True,
+                download_mode="redownload",
+            )
+            completed = SimpleNamespace(returncode=0, stdout="", stderr="")
+            with (
+                patch.object(settings, "resolve_usmtoolkit_path", return_value=tool),
+                patch("src.files.movie_file.subprocess.run", return_value=completed),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "did not refresh the existing MP4"):
+                    movie.convert(settings=settings)
+            self.assertEqual(stale_output.read_bytes(), b"old-mp4")
+
+    def test_multiple_awb_subsongs_keep_distinct_wav_outputs(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            raw = root / "voice.awb"
+            raw.write_bytes(b"raw-awb")
+            tool = root / "vgmstream-cli.exe"
+            tool.write_bytes(b"tool")
+            sound = SoundFile.from_local(raw)
+            settings = RuntimeSettings(enable_convert=True, convert_audio=True)
+
+            def fake_vgmstream(*_args, **_kwargs):
+                output_dir = Path(_args[0][-1]).parent
+                (output_dir / "voice;1.wav").write_bytes(b"track-one")
+                (output_dir / "voice;2.wav").write_bytes(b"track-two")
+                (output_dir / "voice;3.wav").write_bytes(b"track-three")
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            with (
+                patch.object(settings, "resolve_vgmstream_path", return_value=tool),
+                patch("src.files.sound_file.subprocess.run", side_effect=fake_vgmstream),
+            ):
+                status = sound.convert(settings=settings)
+
+            self.assertEqual(status, "converted")
+            self.assertEqual((root / "voice.wav").read_bytes(), b"track-one")
+            self.assertEqual((root / "voice_1.wav").read_bytes(), b"track-two")
+            self.assertEqual((root / "voice_2.wav").read_bytes(), b"track-three")
+            self.assertFalse((root / "voice;1.wav").exists())
+            self.assertFalse((root / "voice;2.wav").exists())
+            self.assertFalse((root / "voice;3.wav").exists())
+            self.assertEqual(raw.read_bytes(), b"raw-awb")
+
+    def test_awb_subsong_target_collision_fails_before_renaming_any_track(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            raw = root / "voice.awb"
+            raw.write_bytes(b"raw-awb")
+            tool = root / "vgmstream-cli.exe"
+            tool.write_bytes(b"tool")
+            sound = SoundFile.from_local(raw)
+            settings = RuntimeSettings(enable_convert=True, convert_audio=True)
+
+            def fake_vgmstream(*_args, **_kwargs):
+                output_dir = Path(_args[0][-1]).parent
+                (output_dir / "voice.wav").write_bytes(b"direct-output")
+                (output_dir / "voice;1.wav").write_bytes(b"subsong-one")
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            with (
+                patch.object(settings, "resolve_vgmstream_path", return_value=tool),
+                patch("src.files.sound_file.subprocess.run", side_effect=fake_vgmstream),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "refusing to overwrite an AWB subsong"):
+                    sound.convert(settings=settings)
+
+            self.assertFalse((root / "voice.wav").exists())
+            self.assertFalse((root / "voice;1.wav").exists())
+            self.assertFalse(list(root.glob(".kconv-*")))
+            self.assertEqual(raw.read_bytes(), b"raw-awb")
+
+    def test_audio_skip_detects_existing_later_subsong_output(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            raw = root / "voice.awb"
+            raw.write_bytes(b"raw-awb")
+            existing = root / "voice_2.wav"
+            existing.write_bytes(b"track-three")
+            tool = root / "vgmstream-cli.exe"
+            tool.write_bytes(b"tool")
+            sound = SoundFile.from_local(raw)
+            settings = RuntimeSettings(enable_convert=True, convert_audio=True)
+
+            with (
+                patch.object(settings, "resolve_vgmstream_path", return_value=tool),
+                patch("src.files.sound_file.subprocess.run") as run,
+            ):
+                status = sound.convert(settings=settings)
+
+            self.assertEqual(status, "skipped")
+            run.assert_not_called()
+            self.assertEqual(existing.read_bytes(), b"track-three")
+

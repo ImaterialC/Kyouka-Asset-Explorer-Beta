@@ -1,0 +1,381 @@
+from __future__ import annotations
+
+import gc
+import inspect
+import json
+import multiprocessing
+import os
+import threading
+from collections import deque
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, ThreadPoolExecutor, wait
+from concurrent.futures.process import BrokenProcessPool
+from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable, Iterator, Mapping, Sequence
+
+from . import version_finder
+from .abc.abstract_manifest_file import AbstractManifestFile
+from .asset_bundle import AssetBundle
+from .asset_inventory import (
+    AssetInventory,
+    INVENTORY_FILENAME,
+    _local_file_integrity,
+)
+from .bundle_content_index import BundleContentIndex, BundleContentProfile, BundleContentSummary
+from .config import (
+    Config,
+    DownloadMode,
+    HAS_UNITYPY,
+    MASTER_DB_SOURCE_OFFICIAL_CDB,
+    MAX_CONVERSION_WORKERS,
+    MAX_DOWNLOAD_WORKERS,
+    available_cpu_count,
+    RuntimeSettings,
+    get_master_db_path,
+    runtime_state_path,
+)
+from .cysp2skel import Cysp2Skel
+from .db_updater import DatabaseUpdater, MASTER_DB_PATH, bundled_database_candidates
+from .downloader import DownloadCancelledError, RobustDownloader, TransferTelemetryMailbox
+from .files import CdbFile, MovieFile, SoundFile
+from .files.file_container import (
+    compile_filter,
+    filter_files_by_cdn_path,
+    exclude_files_by_terms,
+    parse_exclude_terms,
+)
+from .manifests import AssetManifest, Manifest, MovieManifest, SoundManifest
+from .mdb import MDB
+from .metadata_catalog import MetadataCatalog
+from .metadata_asset_links import (
+    MetadataAssetMatch,
+    MetadataAssetQuery,
+    build_exact_regex,
+    iter_manifest_asset_matches,
+)
+from .metadata_asset_links import build_metadata_search_plan
+from .metadata_unity_links import (
+    build_metadata_unity_link_rows,
+    collect_metadata_japanese_texts,
+)
+from .process_control import ExternalProcessCancelledError
+from .progress_telemetry import (
+    canonical_telemetry_target_id,
+    compute_proc_eligible,
+    item_canonical_telemetry_id,
+)
+
+
+def _metadata_manifest_kind(manifest: object) -> str:
+    """Return the supported manifest kind, including compatible test doubles."""
+    class_name = type(manifest).__name__
+    if isinstance(manifest, SoundManifest) or class_name == "SoundManifest":
+        return "sound"
+    if isinstance(manifest, MovieManifest) or class_name == "MovieManifest":
+        return "movie"
+    if isinstance(manifest, Manifest) or class_name == "Manifest":
+        return "asset_bundle"
+    return ""
+
+
+@dataclass
+class DataminePreview:
+    matched_manifests: list[str] = field(default_factory=list)
+    bundles: list[AssetBundle] = field(default_factory=list)
+    sounds: list[SoundFile] = field(default_factory=list)
+    movies: list[MovieFile] = field(default_factory=list)
+    excluded_targets: int = 0
+    except_terms: tuple[str, ...] = ()
+    content_profile: str = BundleContentProfile.ALL.value
+    request_key: tuple[Any, ...] = ()
+    content_filtered_bundles: int = 0
+    unknown_content_bundles: int = 0
+    unknown_content_skipped: int = 0
+    indexed_local_bundles: int = 0
+    content_scan_failures: int = 0
+    asset_inventory_indexed_bundles: int = 0
+    asset_inventory_indexed_objects: int = 0
+    asset_inventory_failures: int = 0
+    # Appended to preserve positional compatibility of the pre-existing fields.
+    cdb_files: list[CdbFile] = field(default_factory=list)
+
+    @property
+    def total_files(self) -> int:
+        return len(self.bundles) + len(self.cdb_files) + len(self.sounds) + len(self.movies)
+
+    @property
+    def total_bytes(self) -> int:
+        return (
+            sum(b.size for b in self.bundles)
+            + sum(item.size for item in self.cdb_files)
+            + sum(s.size for s in self.sounds)
+            + sum(m.size for m in self.movies)
+        )
+
+
+@dataclass
+class DatamineSummary:
+    total_targets: int = 0
+    downloaded: int = 0
+    skipped: int = 0
+    failed_downloads: int = 0
+    converted: int = 0
+    skipped_convert: int = 0
+    failed_converts: int = 0
+    cancelled: bool = False
+    errors: list[str] = field(default_factory=list)
+    excluded_targets: int = 0
+    content_filtered_bundles: int = 0
+    content_indexed_bundles: int = 0
+    content_scan_failures: int = 0
+    unknown_content_skipped: int = 0
+    asset_inventory_indexed_bundles: int = 0
+    asset_inventory_indexed_objects: int = 0
+    asset_inventory_failures: int = 0
+    cdb_post_summary: dict[str, Any] | None = None
+    satisfied_target_keys: list[tuple[str, str, str]] = field(default_factory=list)
+    excluded_target_keys: list[tuple[str, str, str]] = field(default_factory=list)
+
+
+def _target_identity_key(kind: str, item: Any) -> tuple[str, str, str]:
+    manifest_name = str(getattr(item, "manifest_name", "") or "")
+    if not manifest_name:
+        if kind == "sound":
+            manifest_name = "soundmanifest"
+        elif kind == "movie":
+            manifest_name = "movie2manifest"
+    raw_path = getattr(item, "raw_path", None)
+    if raw_path is None or not str(raw_path).strip():
+        raw_path = getattr(item, "_path", "")
+    cdn_path = Path(raw_path).as_posix() if raw_path else str(getattr(item, "name", "") or "")
+    return (
+        str(kind or "").casefold(),
+        manifest_name.casefold(),
+        cdn_path.replace("\\", "/").casefold(),
+    )
+
+
+@dataclass
+class DatamineCallbacks:
+    """Optional hooks for GUI / progress UIs without coupling core logic to Tkinter."""
+
+    on_log: Callable[[str, str], None] | None = None  # (level, message)
+    on_stage: Callable[[str], None] | None = None
+    on_progress: Callable[[str, int, int, str, DatamineSummary], None] | None = None
+    transfer_mailbox: TransferTelemetryMailbox | None = None
+    on_telemetry: Callable[[dict[str, Any]], None] | None = None
+
+
+def _preview_request_key(
+    manifest_filter: str,
+    assetbundle_filter: str,
+    file_filter: str,
+    except_terms: tuple[str, ...],
+    literal: bool,
+    settings: RuntimeSettings,
+    resolved_version: int,
+    cdn_path_filter: str = "*",
+) -> tuple[Any, ...]:
+    return (
+        manifest_filter,
+        assetbundle_filter,
+        file_filter,
+        except_terms,
+        literal,
+        str(cdn_path_filter or "*").strip().casefold(),
+        settings.asset_content_profile,
+        settings.skip_unindexed_content_bundles,
+        str(settings.resolve_output_dir()),
+        settings.version,
+        resolved_version,
+    )
+
+
+def _bundle_identity(bundle: AssetBundle) -> str:
+    """Stable identity for distinguishing this run's new downloads from existing files."""
+    return f"{bundle.hash.casefold()}|{bundle.raw_path.casefold()}"
+
+
+def _inventory_needs_reindex(inventory_contains: bool, text_scan_current: bool) -> bool:
+    """Re-index absent bundles and existing bundles scanned by an older extractor."""
+    return not inventory_contains or not text_scan_current
+
+
+
+_FAILED_TASKS_LOCK = threading.RLock()
+_IN_PROCESS_UNITYPY_LOCK = threading.RLock()
+
+_PROCESS_POOL_CANCEL_EVENT: Any | None = None
+_THREAD_POOL_CANCEL_LOCAL = threading.local()
+
+
+def _initialize_process_pool_cancel_event(cancel_event: Any | None) -> None:
+    """Expose a shared cancellation event to spawned conversion workers."""
+    global _PROCESS_POOL_CANCEL_EVENT
+    _PROCESS_POOL_CANCEL_EVENT = cancel_event
+
+
+def _get_process_pool_cancel_event() -> Any | None:
+    """Return the shared cancellation event installed for the current worker."""
+    local_event = getattr(_THREAD_POOL_CANCEL_LOCAL, "event", None)
+    if local_event is not None:
+        return local_event
+    return _PROCESS_POOL_CANCEL_EVENT
+
+
+
+
+@contextmanager
+def _failed_tasks_process_lock(path: Path) -> Iterator[None]:
+    """Serialize failed-task queue mutations across independent app processes."""
+    lock_path = path.with_name(f".{path.name}.lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a+b") as lock_file:
+        if os.name == "nt":
+            # msvcrt.locking locks a byte range at the current file position.
+            import msvcrt
+
+            # Lock byte zero directly. Windows byte-range locks may extend
+            # beyond EOF, so no sentinel write is required. Avoiding a shared
+            # first-write removes a race when several processes create/open the
+            # sidecar for the first time at the same time.
+            lock_file.seek(0)
+            msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                lock_file.seek(0)
+                msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            # flock releases automatically when the process/file descriptor exits.
+            import fcntl
+
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+
+def _failed_record_identity(
+    record: dict[str, Any],
+) -> tuple[str, str, str, str, str, str, str, str, str, bool, str]:
+    """Stable identity includes source, stage, scope, and AssetBundle provenance."""
+    target = str(record.get("local_path") or record.get("raw_path") or "")
+    return (
+        str(record.get("source", "cdn") or "cdn").casefold(),
+        str(record.get("kind", "") or "").casefold(),
+        target.replace("\\", "/").casefold(),
+        str(record.get("hash", "") or "").casefold(),
+        str(record.get("content_md5", "") or "").casefold(),
+        str(record.get("manifest_name", "") or "").casefold(),
+        str(record.get("truth_version", "") or ""),
+        str(record.get("failure_stage", "download") or "download").casefold(),
+        str(record.get("file_filter", "") or ""),
+        bool(record.get("literal", False)),
+        str(record.get("asset_content_profile", BundleContentProfile.ALL.value)),
+    )
+
+
+def _conversion_enabled_for_kind(kind: str, settings: RuntimeSettings) -> bool:
+    if kind == "asset_bundle":
+        return settings.should_extract_unity
+    if kind == "sound":
+        return settings.should_convert_audio
+    if kind == "movie":
+        return settings.should_convert_video
+    return False
+
+
+def _failed_record_for_target(
+    kind: str,
+    item: AssetBundle | CdbFile | SoundFile | MovieFile,
+    *,
+    failure_stage: str,
+    error: str,
+    file_filter: str,
+    literal: bool,
+    content_profile: str,
+    source: str = "cdn",
+) -> dict[str, Any]:
+    raw_path = str(getattr(item, "raw_path", "") or item._path.as_posix())
+    return {
+        "source": source,
+        "failure_stage": failure_stage,
+        "kind": kind,
+        "raw_path": raw_path,
+        "hash": item.hash,
+        "content_md5": str(getattr(item, "content_md5", "") or ""),
+        "manifest_name": str(getattr(item, "manifest_name", "") or ""),
+        "truth_version": getattr(item, "truth_version", None),
+        "size": item.size,
+        "name": item.name,
+        "file_filter": file_filter,
+        "literal": literal,
+        "asset_content_profile": content_profile,
+        "error": error,
+    }
+
+
+
+def _inspect_bundle_content_worker(
+    payload: tuple[str, str, str, str, int, str, int | None],
+    *,
+    cancel_event: Any | None = None,
+) -> tuple[BundleContentSummary, list[dict[str, object]]]:
+    """Inspect one bundle and return plain metadata safe for the parent process."""
+    active_cancel = (
+        cancel_event
+        if cancel_event is not None
+        else _get_process_pool_cancel_event()
+    )
+    (
+        local_path,
+        base_dir,
+        raw_path,
+        content_hash,
+        expected_size,
+        manifest_name,
+        truth_version,
+    ) = payload
+    bundle = AssetBundle(
+        raw_path,
+        content_hash,
+        expected_size,
+        base_dir=Path(base_dir),
+        local_path=Path(local_path),
+        manifest_name=manifest_name,
+        truth_version=truth_version,
+    )
+    try:
+        summary, records = bundle.inspect_bundle_details(cancel_event=active_cancel)
+        return summary, [
+            {
+                "path_id": record.path_id,
+                "object_type": record.object_type,
+                "object_name": record.object_name,
+                "container": record.container,
+                "name_error": record.name_error,
+                "script_name": record.script_name,
+                "script_namespace": record.script_namespace,
+                "script_assembly": record.script_assembly,
+                "content_parser": record.content_parser,
+                "content_parse_status": record.content_parse_status,
+                "content_parse_error": record.content_parse_error,
+                "japanese_texts": [
+                    {
+                        "field_path": item.field_path,
+                        "source_text": item.source_text,
+                    }
+                    for item in record.japanese_texts
+                ],
+            }
+            for record in records
+        ]
+    finally:
+        bundle.release()
+        gc.collect()
+
+

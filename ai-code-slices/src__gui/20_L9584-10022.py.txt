@@ -1,0 +1,439 @@
+    def _start_cdb_local_action(self) -> None:
+        """Run Phase C1/C2 read-only inspection/export on a local 0003.cdb in background."""
+        try:
+            opts = self._collect_cdb_panel_options()
+        except ValueError as exc:
+            messagebox.showwarning("CDB Verification Options", str(exc), parent=self.root)
+            return
+
+        def _task(cb: DatamineCallbacks, cancel: threading.Event) -> dict[str, Any]:
+            if cancel.is_set():
+                raise RuntimeError("CDB inspection cancelled.")
+            cb.on_stage("Locating local masterdata_master_0003.cdb...")
+            source_cdb = self._find_local_cdb_0003(opts.get("local_input_path"))
+            if source_cdb is None:
+                return {"outcome": "not_found"}
+            if cancel.is_set():
+                raise RuntimeError("CDB inspection cancelled.")
+            report = self._execute_cdb_c1_c2(source_cdb, opts, cb)
+            resolved_sqlite = opts.get("output_sqlite_path")
+            if opts.get("decode_sqlite") and resolved_sqlite is None:
+                resolved_sqlite = source_cdb.with_suffix(".sqlite")
+            resolved_export_dir = (
+                Path(report["export_dir"])
+                if report.get("export_dir")
+                else opts.get("export_dir")
+            )
+            summary_info = self._build_cdb_post_summary(
+                report,
+                opts=opts,
+                source_cdb=source_cdb,
+                resolved_sqlite=resolved_sqlite,
+                resolved_export_dir=resolved_export_dir,
+            )
+            enriched = dict(report)
+            enriched["_cdb_summary"] = summary_info
+            return enriched
+
+        def _done(report: dict[str, Any]) -> None:
+            outcome = str(report.get("outcome", "unknown"))
+            if outcome == "not_found":
+                self.stage_var.set("Local 0003.cdb not found.")
+                messagebox.showinfo(
+                    "Local 0003.cdb Not Found",
+                    "No local masterdata_master_0003.cdb was found. Download Stage A CDB targets "
+                    "first or browse to masterdata_master_0003.cdb.",
+                    parent=self.root,
+                )
+                return
+            cdb_info = report.get("_cdb_summary")
+            if isinstance(cdb_info, Mapping):
+                dest_hint = cdb_info.get("export_dir") or cdb_info.get("sqlite_path") or ""
+                stage_msg = f"CDB inspection finished: outcome={outcome}"
+                if cdb_info.get("reused_identical"):
+                    stage_msg += " (reused identical SQLite)"
+                if dest_hint:
+                    stage_msg += f" -> {dest_hint}"
+                self.stage_var.set(stage_msg)
+                self._show_cdb_completion_dialog(cdb_info, title_prefix="CDB")
+                return
+
+            self.stage_var.set(f"CDB inspection finished: outcome={outcome}")
+            if outcome == "complete":
+                messagebox.showinfo(
+                    "CDB Read-Only Complete",
+                    "Coneshell V3 0003.cdb completed with outcome: complete "
+                    "(RSA + AES-GCM + SQLite verified).\n"
+                    "Raw .cdb bytes were preserved untouched. See Log for details.",
+                    parent=self.root,
+                )
+            elif outcome == "partial":
+                detail = str(
+                    report.get("message")
+                    or "RSA verification skipped or incomplete source identity."
+                )
+                messagebox.showinfo(
+                    "CDB Read-Only Partial",
+                    "Coneshell V3 0003.cdb completed with outcome: partial "
+                    "(RSA skipped or incomplete source identity).\n"
+                    f"{detail}\n"
+                    "Raw .cdb bytes were preserved untouched. See Log for details.",
+                    parent=self.root,
+                )
+            else:
+                messagebox.showerror(
+                    "CDB Inspection Failed",
+                    str(report.get("message") or f"Failed at stage {report.get('first_failed_stage')}"),
+                    parent=self.root,
+                )
+
+        def _error(exc: Exception) -> None:
+            self.stage_var.set("CDB inspection failed.")
+            messagebox.showerror("CDB Inspection Error", str(exc), parent=self.root)
+
+        self._run_in_background(_task, on_done=_done, on_error=_error, show_log=True)
+
+    def _start_download(self) -> None:
+        active_profile = self._active_capability_profile()
+        if active_profile.kind == PresetCapabilityKind.DELTA:
+            messagebox.showinfo(
+                "Delta Update",
+                "Delta Update compares live CDN and Master DB snapshots. Click Run Delta Update.",
+                parent=self.root,
+            )
+            return
+        if not self._validate_filters_live():
+            messagebox.showwarning("Invalid Filter", self.filter_status_label.cget("text"))
+            return
+
+        cdb_post_opts: dict[str, Any] | None = None
+        if active_profile.kind == PresetCapabilityKind.CDB and hasattr(self, "_download_right_panel"):
+            panel = self._download_right_panel
+            if panel.cdb_decode_sqlite_var.get() or panel.cdb_export_nonstory_var.get():
+                try:
+                    cdb_post_opts = self._collect_cdb_panel_options()
+                except ValueError as exc:
+                    messagebox.showwarning("CDB Post-Download Options", str(exc), parent=self.root)
+                    return
+
+        mf, bf, ff, literal, cdn_path = self._effective_filters()
+        except_filter = self._effective_except_filter()
+        preview_ui_key = self._current_preview_key(
+            mf, bf, ff, literal, except_filter, cdn_path
+        )
+        if not mf and not bf and not ff and cdn_path == "*" and not except_filter:
+            if not messagebox.askyesno(
+                "Confirm Download All",
+                "All filters are empty. This may download EVERY game asset (potentially tens of gigabytes). Continue?",
+            ):
+                return
+
+        cached_preview = (
+            self._last_preview
+            if self._last_preview is not None
+            and self._last_preview_key == preview_ui_key
+            else None
+        )
+        run_settings = self._settings_for_current_target()
+
+        def _task(cb: DatamineCallbacks, cancel: threading.Event) -> DatamineSummary:
+            dm = self._get_dataminer(cb, cancel)
+            summary = dm.datamine(
+                manifest_filter=mf,
+                assetbundle_filter=bf,
+                file_filter=ff,
+                except_filter=except_filter,
+                literal=literal,
+                cdn_path_filter=cdn_path,
+                settings=run_settings,
+                preview=cached_preview,
+                callbacks=cb,
+                cancel_event=cancel,
+            )
+            if cdb_post_opts is not None:
+                if cancel.is_set() or summary.cancelled:
+                    summary.cdb_post_summary = {
+                        "outcome": "skipped",
+                        "first_failed_stage": None,
+                        "message": "Post-download CDB C1/C2 skipped because the download was cancelled.",
+                        "decode_sqlite": bool(cdb_post_opts.get("decode_sqlite", False)),
+                        "export_nonstory": bool(cdb_post_opts.get("export_nonstory", False)),
+                        "export_format": None,
+                        "by_category": {},
+                        "total_exported_entries": 0,
+                        "sqlite_path": None,
+                        "export_dir": None,
+                        "provenance_path": None,
+                        "reused_identical": False,
+                        "source_cdb_path": None,
+                    }
+                else:
+                    cdb_0003_failed = any(
+                        _CDB_0003_DOWNLOAD_ERROR_RE.search(str(err))
+                        for err in (summary.errors or ())
+                    )
+                    local_0003 = self._find_local_cdb_0003(
+                        cdb_post_opts.get("local_input_path")
+                    )
+                    if cdb_0003_failed:
+                        msg = (
+                            "Post-download CDB C1/C2 skipped because "
+                            "masterdata_master_0003.cdb failed Stage A download."
+                        )
+                        cb.on_log("error", f"[CDB] {msg}")
+                        summary.cdb_post_summary = {
+                            "outcome": "skipped",
+                            "first_failed_stage": "stage_a_download",
+                            "message": msg,
+                            "decode_sqlite": bool(cdb_post_opts.get("decode_sqlite", False)),
+                            "export_nonstory": bool(cdb_post_opts.get("export_nonstory", False)),
+                            "export_format": None,
+                            "by_category": {},
+                            "total_exported_entries": 0,
+                            "sqlite_path": None,
+                            "export_dir": None,
+                            "provenance_path": None,
+                            "reused_identical": False,
+                            "source_cdb_path": None,
+                        }
+                    elif local_0003 is None:
+                        msg = (
+                            "Post-download CDB C1/C2 could not locate local "
+                            "masterdata_master_0003.cdb."
+                        )
+                        cb.on_log("error", f"[CDB] {msg}")
+                        summary.cdb_post_summary = {
+                            "outcome": "failed",
+                            "first_failed_stage": "input_read",
+                            "message": msg,
+                            "decode_sqlite": bool(cdb_post_opts.get("decode_sqlite", False)),
+                            "export_nonstory": bool(cdb_post_opts.get("export_nonstory", False)),
+                            "export_format": None,
+                            "by_category": {},
+                            "total_exported_entries": 0,
+                            "sqlite_path": None,
+                            "export_dir": None,
+                            "provenance_path": None,
+                            "reused_identical": False,
+                            "source_cdb_path": None,
+                        }
+                    else:
+                        if summary.failed_downloads > 0:
+                            cb.on_log(
+                                "warn",
+                                "[CDB] Another Stage A target (such as .sig or 0004.cdb) failed download, "
+                                "but valid local masterdata_master_0003.cdb is present; running read-only C1/C2.",
+                            )
+                        resolved_sqlite = cdb_post_opts.get("output_sqlite_path")
+                        if cdb_post_opts.get("decode_sqlite") and resolved_sqlite is None:
+                            resolved_sqlite = local_0003.with_suffix(".sqlite")
+                        resolved_export_dir = cdb_post_opts.get("export_dir")
+                        try:
+                            report = self._execute_cdb_c1_c2(
+                                local_0003, cdb_post_opts, cb
+                            )
+                            if report.get("export_dir"):
+                                resolved_export_dir = Path(report["export_dir"])
+                            post_info = self._build_cdb_post_summary(
+                                report,
+                                opts=cdb_post_opts,
+                                source_cdb=local_0003,
+                                resolved_sqlite=resolved_sqlite,
+                                resolved_export_dir=resolved_export_dir,
+                            )
+                            summary.cdb_post_summary = post_info
+                            if post_info["outcome"] not in {"complete", "partial"}:
+                                cb.on_log(
+                                    "error",
+                                    f"[CDB] Post-download C1/C2 failed at stage "
+                                    f"'{post_info.get('first_failed_stage') or 'unknown'}': "
+                                    f"{post_info.get('message')}",
+                                )
+                            else:
+                                cb.on_log(
+                                    "success",
+                                    f"[CDB] Post-download C1/C2 finished: outcome={post_info['outcome']}"
+                                    + (
+                                        " (reused identical SQLite)"
+                                        if post_info.get("reused_identical")
+                                        else ""
+                                    ),
+                                )
+                        except (CdbError, OSError, ValueError) as exc:
+                            err_stage = getattr(exc, "stage", "internal")
+                            err_msg = str(exc)
+                            cb.on_log(
+                                "error",
+                                f"[CDB] Post-download C1/C2 failed at stage '{err_stage}': {err_msg}",
+                            )
+                            summary.cdb_post_summary = {
+                                "outcome": "failed",
+                                "first_failed_stage": err_stage,
+                                "message": err_msg,
+                                "decode_sqlite": bool(cdb_post_opts.get("decode_sqlite", False)),
+                                "export_nonstory": bool(cdb_post_opts.get("export_nonstory", False)),
+                                "export_format": (
+                                    str(cdb_post_opts.get("export_format", "csv"))
+                                    if cdb_post_opts.get("export_nonstory")
+                                    else None
+                                ),
+                                "by_category": {},
+                                "total_exported_entries": 0,
+                                "sqlite_path": (
+                                    str(resolved_sqlite)
+                                    if cdb_post_opts.get("decode_sqlite") and resolved_sqlite is not None
+                                    else None
+                                ),
+                                "export_dir": str(resolved_export_dir) if resolved_export_dir is not None else None,
+                                "provenance_path": None,
+                                "reused_identical": False,
+                                "source_cdb_path": str(local_0003),
+                            }
+            return summary
+
+        self._run_in_background(_task, on_done=self._on_pipeline_finished, show_log=True, pipeline_mode=True)
+
+    def _on_pipeline_finished(self, summary: DatamineSummary) -> None:
+        self._refresh_failed_table()
+        self.stats_var.set(
+            f"DL: {summary.downloaded}  |  SKIP: {summary.skipped}  |  "
+            f"FAIL DL: {summary.failed_downloads}  |  CONV: {summary.converted}  |  "
+            f"FAIL CONV: {summary.failed_converts}"
+        )
+        cdb_info = getattr(summary, "cdb_post_summary", None)
+        cdb_failed = isinstance(cdb_info, Mapping) and cdb_info.get("outcome") in {
+            "failed",
+            "unsupported",
+        }
+        status_txt = "Cancelled" if summary.cancelled else "Complete"
+        failure_count = summary.failed_downloads + summary.failed_converts + (1 if cdb_failed else 0)
+        if isinstance(cdb_info, Mapping):
+            cdb_outcome = str(cdb_info.get("outcome", "unknown"))
+            dest_hint = cdb_info.get("export_dir") or cdb_info.get("sqlite_path") or ""
+            if cdb_failed:
+                stage_detail = cdb_info.get("first_failed_stage") or "cdb"
+                self.stage_var.set(
+                    f"{status_txt} (CDB C1/C2 failed: {stage_detail}) — "
+                    f"{summary.downloaded:,} downloaded · {summary.skipped:,} skipped · "
+                    f"{failure_count:,} failed"
+                    + (f" · {dest_hint}" if dest_hint else "")
+                )
+            else:
+                reused_txt = " · reused identical SQLite" if cdb_info.get("reused_identical") else ""
+                exported_txt = (
+                    f" · {int(cdb_info.get('total_exported_entries', 0)):,} exported"
+                    if cdb_info.get("export_nonstory")
+                    else ""
+                )
+                self.stage_var.set(
+                    f"{status_txt} — {summary.downloaded:,} downloaded · "
+                    f"{summary.skipped:,} skipped · CDB C1/C2 {cdb_outcome}"
+                    f"{reused_txt}{exported_txt}"
+                    + (f" -> {dest_hint}" if dest_hint else "")
+                )
+        else:
+            self.stage_var.set(
+                f"{status_txt} — {summary.downloaded:,} downloaded · "
+                f"{summary.converted:,} converted · {failure_count:,} failed"
+            )
+        self._append_log(
+            "warn" if (failure_count or summary.cancelled) else "success",
+            f"=== SUMMARY ({status_txt}) === Target: {summary.total_targets} | "
+            f"DL: {summary.downloaded} | SKIP: {summary.skipped} | "
+            f"FAIL DL: {summary.failed_downloads} | CONV: {summary.converted} | "
+            f"CONTENT FILTERED: {summary.content_filtered_bundles} | "
+            f"INDEXED: {summary.content_indexed_bundles} | "
+            f"SCAN WARNINGS: {summary.content_scan_failures} | "
+            f"FAIL CONV: {summary.failed_converts}",
+        )
+        if isinstance(cdb_info, Mapping):
+            cdb_outcome = str(cdb_info.get("outcome", "unknown"))
+            cdb_level = (
+                "error"
+                if cdb_failed
+                else ("warn" if cdb_outcome == "skipped" else "success")
+            )
+            detail_one_line = " | ".join(
+                line.strip()
+                for line in self._format_cdb_completion_detail(cdb_info).splitlines()
+            )
+            self._append_log(cdb_level, f"[CDB SUMMARY] {detail_one_line}")
+
+        started_at = getattr(self, "_run_started_monotonic", None)
+        self._run_started_monotonic = None
+        elapsed_seconds = (
+            max(0.0, time.monotonic() - float(started_at))
+            if started_at is not None
+            else None
+        )
+        if getattr(self, "_close_when_idle", False):
+            self._pending_completion_data = None
+            return
+
+        in_tray = bool(getattr(self, "_in_tray", False))
+        is_minimized = self._is_window_minimized()
+        bring_to_front = bool(getattr(getattr(self, "settings", None), "bring_to_front_on_finish", False))
+        attention = resolve_completion_attention(
+            in_tray=in_tray,
+            is_minimized=is_minimized,
+            bring_to_front_on_finish=bring_to_front,
+        )
+        if attention["send_tray_toast"]:
+            toast_msg = (
+                f"{status_txt}: {summary.downloaded:,} DL · {summary.skipped:,} skip · "
+                f"{summary.converted:,} conv · {failure_count:,} failed"
+            )
+            self._get_tray_controller().notify("Kyouka Asset Explorer", toast_msg)
+        if attention["flash_taskbar"]:
+            flash_window(self.root)
+        if attention["restore_window"]:
+            self._pending_completion_data = None
+            self._restore_from_tray()
+        if attention["defer_dialog_until_restore"]:
+            self._pending_completion_data = (summary, elapsed_seconds)
+            return
+
+        self._show_completion_dialog(summary, elapsed_seconds=elapsed_seconds)
+
+    # ------------------------------------------------------------------
+    # Actions: Manifest Browser
+    # ------------------------------------------------------------------
+    def _start_load_manifests(self, *, force_refresh: bool) -> None:
+        def _task(cb: DatamineCallbacks, cancel: threading.Event) -> list[Any]:
+            dm = self._get_dataminer(cb, cancel)
+            cb.on_stage("Fetching manifest list from the CDN...")
+            return dm.list_available_manifests(
+                settings=self.settings,
+                force_refresh=force_refresh,
+                callbacks=cb,
+                cancel_event=cancel,
+            )
+
+        def _done(manifests: list[Any]) -> None:
+            self._loaded_manifests = manifests
+            self._filter_manifest_tree()
+            self.stage_var.set(f"Loaded {len(manifests)} manifest.")
+            self.progress_bar.configure(maximum=100, value=100)
+            self.progress_pct_var.set("100%")
+            self._append_log("success", f"Loaded {len(manifests)} manifests from the CDN.")
+
+        self._run_in_background(_task, on_done=_done)
+
+    def _filter_manifest_tree(self) -> None:
+        kw = self.manifest_search_var.get().strip().lower()
+        for item in self.manifest_tree.get_children():
+            self.manifest_tree.delete(item)
+        shown = 0
+        for idx, m in enumerate(self._loaded_manifests):
+            desc = explain_manifest_name(m.name)
+            if kw and kw not in m.name.lower() and kw not in desc.lower():
+                continue
+            size_str = _format_bytes(m.size) if getattr(m, "size", 0) > 0 else "-"
+            self.manifest_tree.insert("", "end", iid=str(idx), values=(m.name, size_str, desc))
+            shown += 1
+        self.manifest_count_var.set(f"{shown} / {len(self._loaded_manifests)} manifests")
+
+    def _get_selected_manifests(self) -> list[Any]:
+        sels = self.manifest_tree.selection()
+        return [self._loaded_manifests[int(i)] for i in sels if int(i) < len(self._loaded_manifests)]
+

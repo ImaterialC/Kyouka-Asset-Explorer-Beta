@@ -1,0 +1,508 @@
+class DatabaseUpdater:
+    """Fetch, validate, and atomically activate a selected Master DB provider."""
+
+    def __init__(
+        self,
+        db_path: Path | str = MASTER_DB_PATH,
+        *,
+        remote_url: str = ROBONINON_DATABASE_URL,
+        source_name: str = "Robo Ninon",
+        timeout: int = 30,
+        provider: str = "",
+        settings: object | None = None,
+        certificate_path: Path | str | None = None,
+        tally_path: Path | str | None = None,
+    ) -> None:
+        self.db_path = Path(db_path).expanduser().resolve()
+        self.remote_url = str(remote_url).strip()
+        _validate_https_endpoint(self.remote_url, context="Master DB source")
+        resolved_provider = str(provider or "").strip()
+        if not resolved_provider:
+            if self.remote_url == OFFICIAL_CDB_SOURCE_URL:
+                resolved_provider = MASTER_DB_SOURCE_OFFICIAL_CDB
+            elif self.remote_url == ROBONINON_DATABASE_URL:
+                resolved_provider = MASTER_DB_SOURCE_ROBO_NINON
+            else:
+                resolved_provider = MASTER_DB_SOURCE_CUSTOM
+        self.provider = resolved_provider
+        if self.provider == MASTER_DB_SOURCE_OFFICIAL_CDB and source_name == "Robo Ninon":
+            source_name = "Official Direct CDN (0003.cdb)"
+        self.source_name = str(source_name).strip() or "Custom source"
+        self.timeout = max(5, int(timeout))
+        self.settings = settings
+        self.certificate_path = Path(certificate_path).expanduser() if certificate_path else None
+        self.tally_path = Path(tally_path).expanduser() if tally_path else None
+        self.meta_path = self.db_path.with_name(self.db_path.name + ".meta.json")
+        self.backup_path = self.db_path.with_name(self.db_path.name + ".bak")
+        self._telemetry: Any = None
+
+    def set_telemetry(self, telemetry: Any) -> None:
+        """Attach an optional TransferTelemetryMailbox for download activity tracking."""
+        self._telemetry = telemetry
+
+    @contextmanager
+    def _tracked_https_open(self, request: Request) -> Iterator[Any]:
+        """Open a direct HTTPS request while tracking active HTTP activity in telemetry."""
+        tel = getattr(self, "_telemetry", None)
+        if tel is not None:
+            tel.begin_http()
+        try:
+            with _open_https_url(request, timeout=self.timeout) as response:
+                yield response
+        finally:
+            if tel is not None:
+                tel.end_http()
+
+    @classmethod
+    def for_settings(
+        cls,
+        settings: object,
+        db_path: Path | str | None = None,
+        *,
+        timeout: int = 30,
+        certificate_path: Path | str | None = None,
+        tally_path: Path | str | None = None,
+    ) -> "DatabaseUpdater":
+        """Build an updater for the provider saved in RuntimeSettings."""
+        source = str(
+            getattr(settings, "master_db_source", MASTER_DB_SOURCE_OFFICIAL_CDB)
+            or MASTER_DB_SOURCE_OFFICIAL_CDB
+        )
+        source_name, remote_url = master_db_source_details(settings)
+        resolved_path = Path(db_path) if db_path is not None else get_master_db_path(settings)
+        return cls(
+            resolved_path,
+            remote_url=remote_url,
+            source_name=source_name,
+            timeout=timeout,
+            provider=source,
+            settings=settings,
+            certificate_path=certificate_path,
+            tally_path=tally_path,
+        )
+
+    def _log(
+        self,
+        callback: Callable[[str, str], None] | None,
+        level: str,
+        message: str,
+    ) -> None:
+        if callback:
+            callback(level, message)
+        else:
+            print(f"[{level.upper()}] {message}")
+
+    @staticmethod
+    def validate_database_file(
+        path: Path | str,
+        *,
+        min_tables: int = MIN_DERIVED_TABLES,
+    ) -> DatabaseValidation:
+        """Check SQLite integrity, expected table coverage, and Spine-required columns."""
+        db_path = Path(path)
+        if not db_path.is_file():
+            return DatabaseValidation(False, "Database file does not exist.")
+        try:
+            if db_path.stat().st_size < 100:
+                return DatabaseValidation(False, "Database file is unexpectedly small.")
+            with db_path.open("rb") as stream:
+                if stream.read(16) != b"SQLite format 3\x00":
+                    return DatabaseValidation(False, "File is not a SQLite 3 database.")
+
+            # URI mode prevents this validation pass from modifying the database.
+            uri_path = quote(db_path.resolve().as_posix(), safe="/:")
+            conn = sqlite3.connect(f"file:{uri_path}?mode=ro", uri=True)
+            try:
+                result = conn.execute("PRAGMA quick_check").fetchone()
+                if not result or str(result[0]).casefold() != "ok":
+                    return DatabaseValidation(
+                        False, f"SQLite quick_check failed: {result!r}"
+                    )
+
+                table_rows = conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                ).fetchall()
+                table_names = {str(row[0]) for row in table_rows}
+                table_count = len(table_names)
+                required_min = max(1, int(min_tables))
+                if table_count < required_min:
+                    return DatabaseValidation(
+                        False,
+                        f"Only {table_count} tables found; expected at least "
+                        f"{required_min} for a validated Master DB.",
+                        table_count,
+                    )
+
+                for table_name, required_columns in REQUIRED_TABLE_COLUMNS.items():
+                    if table_name not in table_names:
+                        return DatabaseValidation(
+                            False, f"Required table '{table_name}' is missing.", table_count
+                        )
+                    actual_columns = {
+                        str(row[1])
+                        for row in conn.execute(f'PRAGMA table_info("{table_name}")')
+                    }
+                    missing = sorted(required_columns - actual_columns)
+                    if missing:
+                        return DatabaseValidation(
+                            False,
+                            f"Table '{table_name}' is missing required columns: "
+                            + ", ".join(missing),
+                            table_count,
+                        )
+
+                metadata_ok, metadata_message = validate_metadata_connection(conn)
+                if not metadata_ok:
+                    return DatabaseValidation(
+                        False, metadata_message, table_count
+                    )
+                return DatabaseValidation(
+                    True,
+                    f"SQLite quick_check passed; {table_count} tables, Spine dependencies, "
+                    f"and core metadata coverage verified. {metadata_message}",
+                    table_count,
+                )
+            finally:
+                conn.close()
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            return DatabaseValidation(False, f"SQLite validation failed: {exc}")
+
+    def get_local_metadata(self) -> dict[str, object]:
+        if not self.db_path.is_file():
+            return {}
+        try:
+            raw = json.loads(self.meta_path.read_text(encoding="utf-8"))
+            return raw if isinstance(raw, dict) else {}
+        except (OSError, json.JSONDecodeError):
+            return {}
+
+    def _record_adopted_database(
+        self,
+        source_path: Path,
+        validation: DatabaseValidation,
+    ) -> None:
+        """Record provenance/version when a legacy or bundled DB becomes master.db."""
+        source_meta_path = source_path.with_name(source_path.name + ".meta.json")
+        source_metadata: dict[str, object] = {}
+        try:
+            raw = json.loads(source_meta_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                source_metadata = raw
+        except (OSError, json.JSONDecodeError):
+            pass
+
+        version_match = _BUNDLED_DATABASE_PATTERN.match(source_path.name)
+        version = str(
+            source_metadata.get("version")
+            or (version_match.group(1) if version_match else "")
+        )
+        metadata = {
+            **source_metadata,
+            "source": source_metadata.get("source")
+            or ("Repository database snapshot" if version_match else "Adopted local database"),
+            "source_filename": source_path.name,
+            "filename": source_metadata.get("filename") or source_path.name,
+            "version": version,
+            "size_bytes": self.db_path.stat().st_size,
+            "table_count": validation.table_count,
+            "adopted_from": str(source_path),
+            "adopted_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        }
+        temporary = _create_unique_staging_path(self.meta_path, suffix=".tmp")
+        try:
+            temporary.write_text(
+                json.dumps(metadata, indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            os.replace(temporary, self.meta_path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+    def _downloader_settings(self) -> RuntimeSettings:
+        if isinstance(self.settings, RuntimeSettings):
+            return self.settings
+        return RuntimeSettings(
+            connect_timeout=self.timeout,
+            read_timeout=max(self.timeout, 45),
+        )
+
+    def _cdb_cache_dir(self) -> Path:
+        return self.db_path.parent / "cdb_cache"
+
+    def _resolve_official_cdb_target(
+        self,
+        *,
+        cancel_event: threading.Event | None = None,
+    ) -> tuple[int, Any]:
+        """Resolve TruthVersion and ``masterdata_master_0003.cdb`` from ``masterdata_assetmanifest``."""
+        from .downloader import DownloadCancelledError, RobustDownloader
+        from .files import CdbFile
+        from .manifests import AssetManifest
+        from .version_finder import VersionDetectionCancelled, get_latest_version
+
+        _raise_if_cancelled(cancel_event)
+        pinned_version = getattr(self.settings, "version", None) if self.settings is not None else None
+        try:
+            if isinstance(pinned_version, int) and not isinstance(pinned_version, bool) and pinned_version > 0:
+                truth_version = int(pinned_version)
+            else:
+                truth_version = get_latest_version(PricoHost.JP, cancel_event=cancel_event)
+        except VersionDetectionCancelled as exc:
+            raise DatabaseUpdateCancelledError("Master DB update cancelled.") from exc
+        except Exception as exc:
+            if cancel_event is not None and cancel_event.is_set():
+                raise DatabaseUpdateCancelledError("Master DB update cancelled.") from exc
+            raise DatabaseUpdateError(
+                f"Unable to detect JP TruthVersion for {self.source_name}: {exc}"
+            ) from exc
+
+        _raise_if_cancelled(cancel_event)
+        cache_dir = self._cdb_cache_dir()
+        dl = RobustDownloader(
+            self._downloader_settings(),
+            cancel_event=cancel_event,
+            telemetry=getattr(self, "_telemetry", None),
+        )
+        try:
+            asset_manifest = AssetManifest(truth_version, downloader=dl, base_dir=cache_dir)
+            master_manifest = next(
+                (entry for entry in asset_manifest.files if entry.name == "masterdata_assetmanifest"),
+                None,
+            )
+            if master_manifest is None:
+                raise DatabaseUpdateError(
+                    f"masterdata_assetmanifest was not found for TruthVersion {truth_version}."
+                )
+            master_manifest.bind_downloader(dl, mode=DownloadMode.SKIP, base_dir=cache_dir)
+            cdb_target = next(
+                (
+                    item
+                    for item in master_manifest.files
+                    if isinstance(item, CdbFile)
+                    and PurePosixPath(item.raw_path.replace("\\", "/")).name == "masterdata_master_0003.cdb"
+                ),
+                None,
+            )
+            if cdb_target is None:
+                raise DatabaseUpdateError(
+                    f"masterdata_master_0003.cdb was not found in masterdata_assetmanifest "
+                    f"for TruthVersion {truth_version}."
+                )
+            return truth_version, cdb_target
+        except DownloadCancelledError as exc:
+            raise DatabaseUpdateCancelledError("Master DB update cancelled.") from exc
+        except DatabaseUpdateError:
+            raise
+        except Exception as exc:
+            if cancel_event is not None and cancel_event.is_set():
+                raise DatabaseUpdateCancelledError("Master DB update cancelled.") from exc
+            raise DatabaseUpdateError(
+                f"Unable to check {self.source_name} manifest for TruthVersion {truth_version}: {exc}"
+            ) from exc
+        finally:
+            dl.close()
+
+    @staticmethod
+    def _file_md5(path: Path) -> str:
+        digest = hashlib.md5(usedforsecurity=False)
+        with path.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+
+    def _find_verified_local_cdb(
+        self,
+        expected_size: int,
+        expected_md5: str,
+    ) -> Path | None:
+        normalized_md5 = str(expected_md5 or "").strip().casefold()
+        if expected_size <= 0 or len(normalized_md5) != 32:
+            return None
+        candidates: list[Path] = [
+            self._cdb_cache_dir() / "a" / "masterdata_master_0003.cdb",
+            self._cdb_cache_dir() / "masterdata_master_0003.cdb",
+        ]
+        if self.settings is not None and hasattr(self.settings, "resolve_output_dir"):
+            try:
+                out_dir = Path(self.settings.resolve_output_dir())
+                candidates.append(out_dir / "a" / "masterdata_master_0003.cdb")
+            except Exception:
+                pass
+        seen: set[Path] = set()
+        for candidate in candidates:
+            try:
+                if candidate.is_symlink():
+                    continue
+                resolved = candidate.resolve()
+            except OSError:
+                continue
+            if resolved in seen or not resolved.is_file():
+                continue
+            seen.add(resolved)
+            try:
+                if resolved.stat().st_size != expected_size:
+                    continue
+                if self._file_md5(resolved) == normalized_md5:
+                    return resolved
+            except OSError:
+                continue
+        return None
+
+    def inspect_remote(
+        self,
+        *,
+        cancel_event: threading.Event | None = None,
+    ) -> RemoteDatabaseInfo:
+        if self.provider == MASTER_DB_SOURCE_OFFICIAL_CDB:
+            truth_version, cdb_target = self._resolve_official_cdb_target(
+                cancel_event=cancel_event
+            )
+            return RemoteDatabaseInfo(
+                url=cdb_target.url,
+                filename="masterdata_master_0003.cdb",
+                version=str(truth_version),
+                size_bytes=int(cdb_target.size),
+                etag=str(cdb_target.content_md5),
+                content_md5=str(cdb_target.content_md5),
+                pool_token=str(cdb_target.hash),
+                raw_path=str(cdb_target.raw_path),
+                provider=MASTER_DB_SOURCE_OFFICIAL_CDB,
+            )
+
+        request = Request(
+            self.remote_url,
+            headers={"User-Agent": USER_AGENT},
+            method="HEAD",
+        )
+        try:
+            with self._tracked_https_open(request) as response:
+                info = parse_remote_database_info(response.headers, self.remote_url)
+        except Exception as exc:
+            raise DatabaseUpdateError(
+                f"Unable to check the {self.source_name} database endpoint: {exc}"
+            ) from exc
+        if not info.filename and not info.version and not info.etag and not info.size_bytes:
+            raise DatabaseUpdateError(
+                "The database server returned no usable version or file metadata."
+            )
+        return info
+
+    def check_for_update(
+        self,
+        *,
+        cancel_event: threading.Event | None = None,
+    ) -> RemoteDatabaseInfo:
+        """Check the configured provider for the latest Master DB metadata."""
+        return self.inspect_remote(cancel_event=cancel_event)
+
+    def _needs_update(
+        self,
+        remote: RemoteDatabaseInfo,
+        local_validation: DatabaseValidation,
+    ) -> bool:
+        if not local_validation.valid:
+            return True
+        metadata = self.get_local_metadata()
+        if self.provider == MASTER_DB_SOURCE_OFFICIAL_CDB:
+            if not metadata or metadata.get("provider") != MASTER_DB_SOURCE_OFFICIAL_CDB:
+                return True
+            expected_sha256 = str(metadata.get("sha256") or "").strip().casefold()
+            if len(expected_sha256) != 64 or any(
+                character not in "0123456789abcdef" for character in expected_sha256
+            ):
+                return True
+            digest = hashlib.sha256()
+            try:
+                with self.db_path.open("rb") as database_file:
+                    for chunk in iter(lambda: database_file.read(1024 * 1024), b""):
+                        digest.update(chunk)
+            except OSError:
+                return True
+            if digest.hexdigest() != expected_sha256:
+                return True
+            from .cdb_master_adapter import MASTER_CDB_PROVENANCE_FILENAME
+
+            prov_path = self.db_path.with_name(MASTER_CDB_PROVENANCE_FILENAME)
+            if not prov_path.is_file():
+                return True
+            try:
+                prov = json.loads(prov_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                return True
+            if not isinstance(prov, dict) or prov.get("provider") != MASTER_DB_SOURCE_OFFICIAL_CDB:
+                return True
+            recorded_filename = str(prov.get("derived_db_filename") or "").strip()
+            if recorded_filename and recorded_filename != self.db_path.name:
+                return True
+            prov_sha = str(prov.get("derived_db_sha256") or "").strip().casefold()
+            if prov_sha != expected_sha256:
+                return True
+            if (self.certificate_path is not None or self.tally_path is not None) and (
+                str(metadata.get("rsa_signature_status") or "").strip() != "verified"
+            ):
+                return True
+            local_version = str(metadata.get("version") or "")
+            local_md5 = str(metadata.get("content_md5") or metadata.get("etag") or "").casefold()
+            if remote.version and local_version != remote.version:
+                return True
+            if remote.content_md5 and local_md5 != remote.content_md5.casefold():
+                return True
+            return False
+
+        local_source_url = str(metadata.get("source_url") or "")
+        if local_source_url and local_source_url.rstrip("/") != self.remote_url.rstrip("/"):
+            return True
+        if metadata and not local_source_url and self.remote_url != ROBONINON_DATABASE_URL:
+            return True
+        # The sidecar records the digest of the exact activated SQLite file.
+        # Size/version/ETag alone cannot detect same-size local modification.
+        expected_sha256 = str(metadata.get("sha256") or "").strip().casefold()
+        if expected_sha256:
+            if len(expected_sha256) != 64 or any(
+                character not in "0123456789abcdef" for character in expected_sha256
+            ):
+                return True
+            digest = hashlib.sha256()
+            try:
+                with self.db_path.open("rb") as database_file:
+                    for chunk in iter(lambda: database_file.read(1024 * 1024), b""):
+                        digest.update(chunk)
+            except OSError:
+                return True
+            if digest.hexdigest() != expected_sha256:
+                return True
+
+        local_version = str(metadata.get("version") or "")
+        local_etag = str(metadata.get("etag") or "")
+        local_size = self.db_path.stat().st_size
+
+        if remote.version and not local_version:
+            return True
+        if remote.version and local_version and remote.version != local_version:
+            return True
+        if remote.etag and (not local_etag or remote.etag != local_etag):
+            return True
+        if remote.size_bytes and remote.size_bytes != local_size:
+            return True
+        if remote.version and local_version:
+            return False
+        # A valid but untracked legacy DB should be refreshed once from Robo Ninon.
+        return not metadata
+
+    def ensure_latest(
+        self,
+        *,
+        on_log: Callable[[str, str], None] | None = None,
+        legacy_candidates: tuple[Path | str, ...] = (),
+        force: bool = False,
+        cancel_event: threading.Event | None = None,
+    ) -> Path:
+        """Ensure a current DB exists while serializing every update attempt."""
+        with _master_db_update_lock(self.db_path, cancel_event):
+            return self._ensure_latest_locked(
+                on_log=on_log,
+                legacy_candidates=legacy_candidates,
+                force=force,
+                cancel_event=cancel_event,
+            )
+

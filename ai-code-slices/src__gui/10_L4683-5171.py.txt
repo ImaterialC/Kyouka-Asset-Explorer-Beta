@@ -1,0 +1,489 @@
+    def _refresh_metadata_unit_choices(self, *, force: bool = False) -> None:
+        """Reload the Unit selector from unit_data when the active DB snapshot changes."""
+        if not hasattr(self, "metadata_unit_combo"):
+            return
+        signature = self._metadata_db_signature()
+        if (
+            not force
+            and self._metadata_units_cache_signature == signature
+            and self._metadata_units
+        ):
+            return
+        if self._metadata_units_loading:
+            return
+        if self._busy:
+            self.metadata_unit_combo.configure(state="disabled")
+            self.metadata_unit_var.set("Unit list will refresh after the current task")
+            return
+
+        self._metadata_units_loading = True
+        self._metadata_units_request_generation += 1
+        generation = self._metadata_units_request_generation
+        previous_unit_id = self._metadata_units_by_label.get(
+            self.metadata_unit_var.get().strip()
+        )
+        self.metadata_unit_combo.configure(state="disabled", values=("Loading Units...",))
+        self.metadata_unit_var.set("Loading Units...")
+
+        def _task(cb: DatamineCallbacks, cancel: threading.Event) -> list[dict[str, Any]]:
+            if cancel.is_set():
+                raise RuntimeError("Unit list refresh cancelled.")
+            cb.on_stage("Loading Unit names and IDs from the active Master DB...")
+            dm = self._get_dataminer(cb, cancel)
+            return dm.get_metadata_catalog().list_units()
+
+        def _done(units: list[dict[str, Any]]) -> None:
+            if generation != self._metadata_units_request_generation:
+                return
+            self._metadata_units_loading = False
+            self._metadata_units = list(units)
+            self._metadata_units_cache_signature = signature
+            labels = ["Select a Unit..."]
+            self._metadata_units_by_label = {}
+            for item in self._metadata_units:
+                label = str(item.get("label", "") or "")
+                unit_id = item.get("unit_id")
+                if not label or unit_id is None or label in self._metadata_units_by_label:
+                    continue
+                labels.append(label)
+                self._metadata_units_by_label[label] = int(unit_id)
+            self.metadata_unit_combo.configure(values=labels)
+            self.metadata_unit_combo.configure(
+                state="readonly" if self._metadata_units_by_label else "disabled"
+            )
+            selected_label = next(
+                (
+                    label for label, unit_id in self._metadata_units_by_label.items()
+                    if unit_id == previous_unit_id
+                ),
+                labels[0],
+            )
+            self.metadata_unit_var.set(selected_label)
+            self._append_log(
+                "info",
+                f"Loaded {len(self._metadata_units_by_label)} Unit ID(s) from the active Master DB.",
+            )
+
+        def _error(exc: Exception) -> None:
+            if generation != self._metadata_units_request_generation:
+                return
+            self._metadata_units_loading = False
+            self._metadata_units = []
+            self._metadata_units_by_label = {}
+            self.metadata_unit_combo.configure(
+                values=("Unit list unavailable — check Master DB",),
+                state="disabled",
+            )
+            self.metadata_unit_var.set("Unit list unavailable — check Master DB")
+            self._append_log("warn", f"Unable to load Unit choices from master.db: {exc}")
+
+        self._run_in_background(_task, on_done=_done, on_error=_error)
+
+    def _export_metadata_results(self) -> None:
+        if not self._require_master_db():
+            return
+        """Export the currently displayed master.db search results without CDN access."""
+        if not self._metadata_results:
+            messagebox.showinfo("No Metadata Results", "Run a metadata search first.")
+            return
+        target = filedialog.asksaveasfilename(
+            title="Export Master DB Search Results",
+            defaultextension=".json",
+            filetypes=[("JSON files", "*.json"), ("All files", "*.*")],
+            initialfile="metadata_search_results.json",
+        )
+        if not target:
+            return
+        payload = [
+            {
+                "source_table": result.table_name,
+                "record_key": result.key,
+                "title": result.title,
+                "preview": result.preview,
+                "values": result.values,
+                "derived": result.derived,
+            }
+            for result in self._metadata_results
+        ]
+
+        def _json_default(value: Any) -> Any:
+            if isinstance(value, bytes):
+                return {"__bytes_hex__": value.hex()}
+            return str(value)
+
+        try:
+            Path(target).write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2, default=_json_default),
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            messagebox.showerror("Export Failed", f"Could not write metadata JSON:\n{exc}")
+            return
+        self._append_log("success", f"Exported {len(payload)} metadata record(s) to {target}")
+        self.stage_var.set(f"Exported {len(payload)} metadata record(s).")
+
+    def _export_translation_entries(self) -> None:
+        if not self._require_master_db():
+            return
+        """Export Japanese strings from the currently displayed metadata results."""
+        if not self._metadata_results:
+            messagebox.showinfo("No Metadata Results", "Run a metadata search first.")
+            return
+        entries = extract_translation_entries(self._metadata_results)
+        if not entries:
+            messagebox.showinfo(
+                "No Japanese Text Found",
+                "The current search results do not contain Japanese text fields to export.",
+            )
+            return
+        target = filedialog.asksaveasfilename(
+            title="Export Translation Entries",
+            defaultextension=".json",
+            filetypes=[("JSON files", "*.json"), ("All files", "*.*")],
+            initialfile="translation_entries.json",
+        )
+        if not target:
+            return
+        try:
+            Path(target).write_text(
+                json.dumps(entries, ensure_ascii=False, indent=2, default=str),
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            messagebox.showerror(
+                "Translation Export Failed",
+                f"Could not write translation entries:\n{exc}",
+            )
+            return
+        self._append_log(
+            "success",
+            f"Exported {len(entries)} Japanese translation entries to {target}",
+        )
+        self.stage_var.set(f"Exported {len(entries)} translation entries.")
+
+    def _export_all_japanese_text(self) -> None:
+        if not self._require_master_db():
+            return
+        """Export every Japanese-bearing text cell in the active master.db."""
+        target = filedialog.asksaveasfilename(
+            title="Export All Japanese Text from Master DB",
+            defaultextension=".json",
+            filetypes=[("JSON files", "*.json"), ("All files", "*.*")],
+            initialfile="all_japanese_text.json",
+        )
+        if not target:
+            return
+
+        output_path = Path(target)
+        temporary_path = output_path.with_name(output_path.name + ".tmp")
+
+        def _task(cb: DatamineCallbacks, cancel: threading.Event) -> int:
+            dm = self._get_dataminer(cb, cancel)
+            catalog = dm.get_metadata_catalog()
+            count = 0
+            cb.on_stage("Scanning master.db for Japanese-bearing text columns...")
+            try:
+                with temporary_path.open("w", encoding="utf-8") as stream:
+                    stream.write("[\n")
+                    for entry in catalog.iter_japanese_text_entries():
+                        if cancel.is_set():
+                            raise RuntimeError("Japanese text export cancelled.")
+                        if count:
+                            stream.write(",\n")
+                        json.dump(entry, stream, ensure_ascii=False, default=str)
+                        count += 1
+                        if count % 5000 == 0:
+                            cb.on_stage(
+                                f"Writing Japanese translation entries: {count:,}..."
+                            )
+                    stream.write("\n]\n")
+                if cancel.is_set():
+                    raise RuntimeError("Japanese text export cancelled.")
+                os.replace(temporary_path, output_path)
+                return count
+            except Exception:
+                temporary_path.unlink(missing_ok=True)
+                raise
+
+        def _done(count: int) -> None:
+            if count == 0:
+                self.stage_var.set("No Japanese text values were found in master.db.")
+                messagebox.showinfo(
+                    "No Japanese Text Found",
+                    "No Japanese-bearing text cells were found in the active master.db.",
+                )
+                return
+            self._append_log(
+                "success",
+                f"Exported {count:,} Japanese translation entries to {output_path}",
+            )
+            self.stage_var.set(f"Exported {count:,} Japanese translation entries.")
+            messagebox.showinfo(
+                "Japanese Text Export Complete",
+                f"Exported {count:,} Japanese text entries to:\n{output_path}",
+            )
+
+        def _error(exc: Exception) -> None:
+            temporary_path.unlink(missing_ok=True)
+            if self._cancel_event.is_set():
+                self.stage_var.set("Japanese text export cancelled.")
+                return
+            messagebox.showerror("Japanese Text Export Failed", str(exc))
+
+        self._run_in_background(_task, on_done=_done, on_error=_error)
+
+    def _export_metadata_category_corpus(self) -> None:
+        if not self._require_master_db():
+            return
+        """Export the complete selected Master DB corpus as CSV, TSV, or JSON."""
+        category = self.metadata_category_var.get().strip()
+        if category == "Specific Unit (ID)":
+            messagebox.showinfo(
+                "Unit Selection Required",
+                "Specific Unit (ID) is a relationship-based view. Select a Unit, run the search, "
+                "then use Export Translation Entries for the displayed Unit records.",
+            )
+            return
+
+        slug = "".join(
+            character.casefold() if character.isalnum() else "_"
+            for character in category
+        ).strip("_")
+        target = filedialog.asksaveasfilename(
+            title=f"Export {category} Translation Corpus",
+            filetypes=[
+                ("CSV spreadsheet (Excel, UTF-8)", "*.csv"),
+                ("Tab-separated spreadsheet (TSV)", "*.tsv"),
+                ("JSON data", "*.json"),
+            ],
+            initialfile=f"{slug or 'master_db'}_translation_entries",
+        )
+        if not target:
+            return
+
+        output_path = Path(target)
+        output_format = output_path.suffix.casefold()
+        if output_format not in {".csv", ".tsv", ".json"}:
+            messagebox.showerror(
+                "Unsupported Export Format",
+                "Choose a .csv, .tsv, or .json filename.",
+            )
+            return
+        temporary_path = output_path.with_name(output_path.name + ".tmp")
+
+        def _task(cb: DatamineCallbacks, cancel: threading.Event) -> int:
+            dm = self._get_dataminer(cb, cancel)
+            catalog = dm.get_metadata_catalog()
+            count = 0
+            cb.on_stage(f"Discovering Japanese text in Master DB category: {category}...")
+
+            def _checked_entries():
+                nonlocal count
+                for entry in iter_category_translation_entries(
+                    catalog, category, batch_size=500
+                ):
+                    if cancel.is_set():
+                        raise RuntimeError("Category translation export cancelled.")
+                    yield entry
+                    count += 1
+                    if count % 1000 == 0:
+                        cb.on_stage(
+                            f"Writing {category} translation entries: {count:,}..."
+                        )
+
+            try:
+                if output_format in {".csv", ".tsv"}:
+                    with temporary_path.open(
+                        "w", encoding="utf-8-sig", newline=""
+                    ) as stream:
+                        count = write_translation_entries_table(
+                            _checked_entries(),
+                            stream,
+                            delimiter="\t" if output_format == ".tsv" else ",",
+                        )
+                else:
+                    with temporary_path.open("w", encoding="utf-8") as stream:
+                        stream.write("[\n")
+                        first = True
+                        for entry in _checked_entries():
+                            if not first:
+                                stream.write(",\n")
+                            json.dump(entry, stream, ensure_ascii=False, default=str)
+                            first = False
+                        stream.write("\n]\n")
+                if cancel.is_set():
+                    raise RuntimeError("Category translation export cancelled.")
+                os.replace(temporary_path, output_path)
+                return count
+            except Exception:
+                temporary_path.unlink(missing_ok=True)
+                raise
+
+        def _done(count: int) -> None:
+            if count == 0:
+                self.stage_var.set(f"No Japanese text was found in '{category}'.")
+                messagebox.showinfo(
+                    "No Japanese Text Found",
+                    f"No Japanese-bearing cells were found in the '{category}' category.",
+                )
+                return
+            self._append_log(
+                "success",
+                f"Exported {count:,} '{category}' translation entries to {output_path}",
+            )
+            self.stage_var.set(
+                f"Exported {count:,} Japanese entries from '{category}'."
+            )
+            messagebox.showinfo(
+                "Category Translation Export Complete",
+                f"Exported {count:,} Japanese text entries to:\n{output_path}",
+            )
+
+        def _error(exc: Exception) -> None:
+            temporary_path.unlink(missing_ok=True)
+            if self._cancel_event.is_set():
+                self.stage_var.set("Category translation export cancelled.")
+                return
+            messagebox.showerror("Category Translation Export Failed", str(exc))
+
+        self._run_in_background(_task, on_done=_done, on_error=_error)
+
+    def _export_indexed_unity_text(self) -> None:
+        """Export Japanese strings extracted from locally indexed Unity objects."""
+        inventory_path = (
+            self.settings.resolve_output_dir() / ".kyouka_asset_inventory.sqlite3"
+        )
+        if not inventory_path.is_file():
+            messagebox.showinfo(
+                "Unity Text Inventory Not Found",
+                "No local Unity object inventory exists yet. Download or inspect a Unity AssetBundle "
+                "through the content-aware workflow or Master DB CDN search first.",
+            )
+            return
+
+        target = filedialog.asksaveasfilename(
+            title="Export Japanese Text from Indexed Unity Objects",
+            defaultextension=".json",
+            filetypes=[("JSON files", "*.json"), ("All files", "*.*")],
+            initialfile="indexed_unity_japanese_text.json",
+        )
+        if not target:
+            return
+
+        output_path = Path(target)
+        temporary_path = output_path.with_name(output_path.name + ".tmp")
+
+        def _task(cb: DatamineCallbacks, cancel: threading.Event) -> int:
+            dm = self._get_dataminer(cb, cancel)
+            inventory = dm.get_asset_inventory(self.settings)
+            count = 0
+            cb.on_stage("Exporting Japanese text from the local Unity object inventory...")
+            try:
+                with temporary_path.open("w", encoding="utf-8") as stream:
+                    stream.write("[\n")
+                    for entry in inventory.iter_japanese_text_entries(batch_size=500):
+                        if cancel.is_set():
+                            raise RuntimeError("Unity text export cancelled.")
+                        if count:
+                            stream.write(",\n")
+                        json.dump(entry, stream, ensure_ascii=False, default=str)
+                        count += 1
+                        if count % 1000 == 0:
+                            cb.on_stage(
+                                f"Writing indexed Unity translation entries: {count:,}..."
+                            )
+                    stream.write("\n]\n")
+                if cancel.is_set():
+                    raise RuntimeError("Unity text export cancelled.")
+                os.replace(temporary_path, output_path)
+                return count
+            except Exception:
+                temporary_path.unlink(missing_ok=True)
+                raise
+
+        def _done(count: int) -> None:
+            if count == 0:
+                self.stage_var.set("No Japanese text was found in the indexed Unity objects.")
+                messagebox.showinfo(
+                    "No Unity Japanese Text Found",
+                    "The local inventory has no extracted Japanese strings. Some custom "
+                    "MonoBehaviour TypeTrees may be unavailable without an external type-tree source.",
+                )
+                return
+            self._append_log(
+                "success",
+                f"Exported {count:,} indexed Unity Japanese text entries to {output_path}",
+            )
+            self.stage_var.set(f"Exported {count:,} indexed Unity text entries.")
+            messagebox.showinfo(
+                "Unity Japanese Text Export Complete",
+                f"Exported {count:,} Unity text entries to:\n{output_path}",
+            )
+
+        def _error(exc: Exception) -> None:
+            temporary_path.unlink(missing_ok=True)
+            if self._cancel_event.is_set():
+                self.stage_var.set("Unity text export cancelled.")
+                return
+            messagebox.showerror("Unity Text Export Failed", str(exc))
+
+        self._run_in_background(_task, on_done=_done, on_error=_error)
+
+    def _on_metadata_record_double_click(self, event: Any = None) -> str | None:
+        """Double-click a metadata row to inspect its DB-backed CDN relationships."""
+        if not self._require_master_db():
+            return "break"
+        if getattr(self, "_busy", False):
+            return "break"
+        if event is not None:
+            row = self.metadata_tree.identify_row(event.y)
+            if not row:
+                return None
+            self.metadata_tree.selection_set(row)
+            self._show_selected_metadata_record()
+        self._start_metadata_asset_search()
+        return "break"
+
+    def _start_metadata_unity_cross_reference(self) -> None:
+        if not self._require_master_db():
+            return
+        """Compare the selected master.db row with indexed Unity text and CDN candidates."""
+        selected = self.metadata_tree.selection()
+        if not selected:
+            messagebox.showinfo(
+                "Select a Metadata Record",
+                "Select one Master DB result first, then cross-check its text against indexed Unity objects.",
+            )
+            return
+        try:
+            result = self._metadata_results[int(selected[0])]
+        except (IndexError, ValueError) as exc:
+            messagebox.showwarning("Cannot Cross-check Metadata", str(exc))
+            return
+
+        entity_label = (
+            str(result.title or "").strip()
+            or str(result.table_name or "Metadata row")
+        )
+        self._set_metadata_detail(
+            f"{entity_label}\n\n"
+            "The cross-check compares complete Japanese strings from this DB result with serialized "
+            "Unity text in the active TruthVersion inventory. CDN filename matches remain candidates. "
+            "Combined evidence is stronger, but is not proof of semantic ownership."
+        )
+
+        def _task(cb: DatamineCallbacks, cancel: threading.Event) -> dict[str, Any]:
+            dm = self._get_dataminer(cb, cancel)
+            return dm.cross_reference_metadata_with_indexed_unity_text(
+                result,
+                settings=self.settings,
+                callbacks=cb,
+                cancel_event=cancel,
+            )
+
+        self._run_in_background(
+            _task,
+            on_done=lambda report: self._show_metadata_unity_cross_reference(report, result),
+            show_log=True,
+        )
+

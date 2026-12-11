@@ -1,0 +1,579 @@
+    def _build_tab_spine(self) -> None:
+        tab = ttk.Frame(self.notebook, padding=10)
+        self.notebook.add(tab, text="Spine")
+        tab.columnconfigure(0, weight=1)
+
+        card = ttk.LabelFrame(
+            tab,
+            text="Build Spine2D (.cysp → .skel) animation files for chibi characters",
+            padding=14,
+        )
+        card.grid(row=0, column=0, sticky="ew")
+        card.columnconfigure(1, weight=1)
+
+        ttk.Label(card, text="6-Digit Unit ID:", style="Card.TLabel").grid(
+            row=0, column=0, sticky="w", padx=(0, 8), pady=4
+        )
+        self.spine_unit_var = tk.StringVar(value="100111")
+        self.spine_unit_var.trace_add("write", lambda *_: self._update_spine_hint())
+        ttk.Entry(card, textvariable=self.spine_unit_var, width=20).grid(
+            row=0, column=1, sticky="w", pady=4
+        )
+
+        self.spine_hint_var = tk.StringVar()
+        ttk.Label(card, textvariable=self.spine_hint_var, style="Muted.TLabel").grid(
+            row=1, column=0, columnspan=2, sticky="w", pady=(2, 12)
+        )
+        self._update_spine_hint()
+
+        steps = ttk.Frame(card, style="Card.TFrame")
+        steps.grid(row=2, column=0, columnspan=2, sticky="w")
+
+        self.btn_spine_deps = ttk.Button(
+            steps,
+            text="Step 1: Download Required Spine Assets (000000 + common + unit)",
+            command=self._start_download_spine_deps,
+        )
+        self.btn_spine_deps.pack(side="left", padx=(0, 10))
+        self.btn_spine_build = ttk.Button(
+            steps,
+            text="Step 2: Build .skel File",
+            style="Primary.TButton",
+            command=self._start_build_skel,
+        )
+        self.btn_spine_build.pack(side="left")
+
+        ttk.Label(
+            card,
+            text=(
+                "The Master DB is checked and updated from your configured Master DB provider (Official Direct CDN 0003.cdb by default) when the builder first needs it. "
+                "It is stored beside the application, separate from the asset output folder, and validated before activation. "
+                "The current .skel builder reads unit_data and unit_enemy_data. "
+                "Output: a/spine/sdnormal/spine_<unit_id>/<unit_id>.skel."
+            ),
+            style="Muted.TLabel",
+            wraplength=820,
+        ).grid(row=3, column=0, columnspan=2, sticky="w", pady=(12, 0))
+
+    # ------------------------------------------------------------------
+    # Tab 7: Settings (kyouka_config.json)
+    # ------------------------------------------------------------------
+    def _build_tab_settings(self) -> None:
+        tab = ttk.Frame(self.notebook, padding=10)
+        self.notebook.add(tab, text="Settings")
+        tab.columnconfigure(0, weight=1)
+        tab.columnconfigure(1, weight=1)
+
+        # Left: Paths & Stability
+        left = ttk.LabelFrame(tab, text="Output Folder, External Tools & Stability", padding=10)
+        left.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+        left.columnconfigure(1, weight=1)
+
+        self.set_output_dir = tk.StringVar()
+        self.set_vgm_path = tk.StringVar()
+        self.set_usm_path = tk.StringVar()
+        self.audio_codec_hint_var = tk.StringVar(value="Not detected")
+        self.video_codec_hint_var = tk.StringVar(value="Not detected")
+        self.set_workers = tk.IntVar(value=self.settings.max_workers)
+        self.set_convert_workers = tk.IntVar(value=self.settings.max_convert_workers)
+        self.set_conn_timeout = tk.IntVar(value=15)
+        self.set_read_timeout = tk.IntVar(value=45)
+        self.set_retries = tk.IntVar(value=4)
+        self.set_conv_timeout = tk.IntVar(value=180)
+        self.set_version = tk.StringVar(value="auto")
+        self.set_master_db_source = tk.StringVar(value="Official Direct CDN (0003.cdb)")
+        self.set_master_db_custom_url = tk.StringVar(value="")
+
+        out_dir_label = ttk.Label(left, text="Output Folder:", style="Card.TLabel")
+        out_dir_label.grid(row=0, column=0, sticky="w", pady=4)
+        self.set_output_dir_entry = ttk.Entry(left, textvariable=self.set_output_dir)
+        self.set_output_dir_entry.grid(row=0, column=1, sticky="ew", padx=6)
+        self.btn_browse_output_dir = ttk.Button(left, text="Browse...", command=self._browse_output_dir)
+        self.btn_browse_output_dir.grid(row=0, column=2)
+
+        ext_tools_box = ttk.LabelFrame(left, text="External Media Tools", padding=(8, 6))
+        ext_tools_box.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(4, 6))
+        ext_tools_box.columnconfigure(1, weight=1)
+
+        self.audio_codec_label = ttk.Label(ext_tools_box, text="Audio Codec:", style="Card.TLabel")
+        self.audio_codec_label.grid(row=0, column=0, sticky="w", pady=2)
+        self.set_vgm_entry = ttk.Entry(ext_tools_box, textvariable=self.set_vgm_path)
+        self.set_vgm_entry.grid(row=0, column=1, sticky="ew", padx=6, pady=2)
+        self.btn_browse_vgm = ttk.Button(
+            ext_tools_box,
+            text="Browse...",
+            command=lambda: self._browse_exe(self.set_vgm_path, "vgmstream-cli"),
+        )
+        self.btn_browse_vgm.grid(row=0, column=2, pady=2)
+        self.audio_codec_hint_label = ttk.Label(
+            ext_tools_box,
+            textvariable=self.audio_codec_hint_var,
+            style="Muted.TLabel",
+            wraplength=420,
+            justify="left",
+        )
+        self.audio_codec_hint_label.grid(row=1, column=1, columnspan=2, sticky="ew", padx=6, pady=(0, 4))
+
+        self.video_codec_label = ttk.Label(ext_tools_box, text="Video Codec:", style="Card.TLabel")
+        self.video_codec_label.grid(row=2, column=0, sticky="w", pady=2)
+        self.set_usm_entry = ttk.Entry(ext_tools_box, textvariable=self.set_usm_path)
+        self.set_usm_entry.grid(row=2, column=1, sticky="ew", padx=6, pady=2)
+        self.btn_browse_usm = ttk.Button(
+            ext_tools_box,
+            text="Browse...",
+            command=lambda: self._browse_exe(self.set_usm_path, "UsmToolkit"),
+        )
+        self.btn_browse_usm.grid(row=2, column=2, pady=2)
+        self.video_codec_hint_label = ttk.Label(
+            ext_tools_box,
+            textvariable=self.video_codec_hint_var,
+            style="Muted.TLabel",
+            wraplength=420,
+            justify="left",
+        )
+        self.video_codec_hint_label.grid(row=3, column=1, columnspan=2, sticky="ew", padx=6, pady=(0, 4))
+
+        self.btn_auto_detect_codecs = ttk.Button(
+            ext_tools_box,
+            text="Auto-Detect",
+            command=self._auto_detect_codecs,
+        )
+        self.btn_auto_detect_codecs.grid(row=4, column=0, sticky="w", pady=(2, 0))
+
+        if not isinstance(getattr(self, "_auto_detected_codec_paths", None), dict):
+            self._auto_detected_codec_paths = {}
+        self.set_vgm_path.trace_add(
+            "write",
+            lambda *_: self._on_codec_entry_changed("audio", self.set_vgm_path),
+        )
+        self.set_usm_path.trace_add(
+            "write",
+            lambda *_: self._on_codec_entry_changed("video", self.set_usm_path),
+        )
+
+        effective_process_limit = min(MAX_CONVERSION_WORKERS, available_cpu_count())
+        spin_rows = [
+            (
+                "Parallel Download Threads (1-12):",
+                self.set_workers,
+                1,
+                MAX_DOWNLOAD_WORKERS,
+                (
+                    "Maximum concurrent HTTP download threads (1-12). Network I/O concurrency; "
+                    "does not affect CPU parsing/conversion worker count."
+                ),
+            ),
+            (
+                f"Parallel Conversion / Parse Processes (1-{effective_process_limit}; hard cap 8):",
+                self.set_convert_workers,
+                1,
+                effective_process_limit,
+                (
+                    f"Maximum separate Python worker processes for Unity bundle inspection and asset conversion "
+                    f"(1-{effective_process_limit}, application safety cap 8). Higher counts speed up CPU work but use more RAM."
+                ),
+            ),
+            (
+                "Connect Timeout (seconds):",
+                self.set_conn_timeout,
+                3,
+                120,
+                "Maximum seconds to wait when opening a CDN or Master DB TCP/TLS connection before retrying.",
+            ),
+            (
+                "Read Timeout (seconds):",
+                self.set_read_timeout,
+                5,
+                300,
+                "Maximum seconds to wait for the next response chunk while streaming a manifest, bundle, or media file.",
+            ),
+            (
+                "Maximum Auto-Retries:",
+                self.set_retries,
+                0,
+                10,
+                "Number of automatic retry attempts (0-10) for transient HTTP or network errors before recording a failed download.",
+            ),
+            (
+                "Converter Timeout (seconds):",
+                self.set_conv_timeout,
+                15,
+                900,
+                "Maximum seconds allowed per external audio/video converter invocation (vgmstream-cli or UsmToolkit) before cancellation.",
+            ),
+        ]
+        settings_widgets: list[tk.Misc] = [
+            out_dir_label,
+            self.set_output_dir_entry,
+            self.btn_browse_output_dir,
+            self.audio_codec_label,
+            self.set_vgm_entry,
+            self.btn_browse_vgm,
+            self.audio_codec_hint_label,
+            self.video_codec_label,
+            self.set_usm_entry,
+            self.btn_browse_usm,
+            self.video_codec_hint_label,
+            self.btn_auto_detect_codecs,
+        ]
+        for idx, (label, var, lo, hi, tip) in enumerate(spin_rows, start=2):
+            spin_lbl = ttk.Label(left, text=label, style="Card.TLabel")
+            spin_lbl.grid(row=idx, column=0, sticky="w", pady=4)
+            spin_box = ttk.Spinbox(left, from_=lo, to=hi, textvariable=var, width=10)
+            spin_box.grid(row=idx, column=1, sticky="w", padx=6)
+            self._register_widget_tooltip(spin_lbl, tip)
+            self._register_widget_tooltip(spin_box, tip)
+            settings_widgets.extend((spin_lbl, spin_box))
+
+        version_lbl = ttk.Label(left, text="TruthVersion ('auto' / number):", style="Card.TLabel")
+        version_lbl.grid(row=8, column=0, sticky="w", pady=4)
+        self.set_version_entry = ttk.Entry(left, textvariable=self.set_version, width=16)
+        self.set_version_entry.grid(row=8, column=1, sticky="w", padx=6)
+
+        db_source_box = ttk.LabelFrame(left, text="Master DB Source", padding=(8, 5))
+        db_source_box.grid(row=9, column=0, columnspan=3, sticky="ew", pady=(9, 0))
+        db_source_box.columnconfigure(1, weight=1)
+        db_provider_lbl = ttk.Label(db_source_box, text="Provider:", style="Card.TLabel")
+        db_provider_lbl.grid(row=0, column=0, sticky="w", padx=(0, 8), pady=3)
+        self.master_db_source_combo = ttk.Combobox(
+            db_source_box, textvariable=self.set_master_db_source,
+            values=("Official Direct CDN (0003.cdb)", "Robo Ninon", "Custom URL"),
+            state="readonly", width=28,
+        )
+        self.master_db_source_combo.grid(row=0, column=1, sticky="w", pady=3)
+        self.master_db_source_combo.bind(
+            "<<ComboboxSelected>>", self._on_master_db_source_changed
+        )
+        db_provider_tip = (
+            "Choose which provider supplies the Master DB. Official Direct CDN (0003.cdb) is the default "
+            "(derives a read-only SQLite cache in master_cdb_derived.db from the official JP CDN). "
+            "Robo Ninon and Custom URL store a separate master.db and remain selectable fallback providers. "
+            "Custom URL accepts a direct HTTPS download endpoint returning a valid SQLite Master DB."
+        )
+        db_url_lbl = ttk.Label(db_source_box, text="Custom HTTPS URL:", style="Card.TLabel")
+        db_url_lbl.grid(row=1, column=0, sticky="w", padx=(0, 8), pady=3)
+        self.master_db_custom_url_entry = ttk.Entry(
+            db_source_box, textvariable=self.set_master_db_custom_url
+        )
+        self.master_db_custom_url_entry.grid(
+            row=1, column=1, columnspan=2, sticky="ew", pady=3
+        )
+        db_url_tip = (
+            "Enabled only when Custom URL is selected. Enter a direct HTTPS URL that returns the SQLite database file itself, "
+            "not a web page or repository landing page. The updater checks HEAD headers before downloading, then validates SQLite integrity and required schema."
+        )
+        self._on_master_db_source_changed()
+
+        # Right: Default Conversion & Save
+        right = ttk.LabelFrame(tab, text="Default Conversion & Format", padding=10)
+        right.grid(row=0, column=1, sticky="nsew")
+        right.columnconfigure(1, weight=1)
+
+        self.set_mode = tk.StringVar(value=DownloadMode.SKIP.value)
+        self.set_img_fmt = tk.StringVar(value=".png")
+        self.set_enable_conv = tk.BooleanVar(value=False)
+        self.set_conv_img = tk.BooleanVar(value=True)
+        self.set_conv_story = tk.BooleanVar(value=True)
+        self.set_conv_text = tk.BooleanVar(value=True)
+        self.set_conv_spine = tk.BooleanVar(value=False)
+        self.set_conv_audio = tk.BooleanVar(value=False)
+        self.set_conv_video = tk.BooleanVar(value=False)
+        self.set_minimize_to_tray_on_close = tk.BooleanVar(value=False)
+        self.set_bring_to_front_on_finish = tk.BooleanVar(value=False)
+
+        mode_lbl = ttk.Label(right, text="Existing File Mode:", style="Card.TLabel")
+        mode_lbl.grid(row=0, column=0, sticky="w", pady=4)
+        self.set_mode_combo = ttk.Combobox(
+            right,
+            textvariable=self.set_mode,
+            state="readonly",
+            values=[m.value for m in DownloadMode],
+            width=16,
+        )
+        self.set_mode_combo.grid(row=0, column=1, sticky="w", padx=6)
+
+        img_fmt_lbl = ttk.Label(right, text="Image Format:", style="Card.TLabel")
+        img_fmt_lbl.grid(row=1, column=0, sticky="w", pady=4)
+        self.set_img_fmt_combo = ttk.Combobox(
+            right,
+            textvariable=self.set_img_fmt,
+            state="readonly",
+            values=[".png", ".webp", ".jpg"],
+            width=16,
+        )
+        self.set_img_fmt_combo.grid(row=1, column=1, sticky="w", padx=6)
+
+        toggles = [
+            (
+                "Enable automatic conversion after download",
+                self.set_enable_conv,
+                "Master conversion switch: run enabled extractors/converters after each raw file is verified. Disable to keep raw downloads only.",
+            ),
+            (
+                "Convert Unity Images (.unity3d -> png/webp)",
+                self.set_conv_img,
+                "Extract Texture2D and Sprite assets from Unity AssetBundles (plus NGUI UIAtlas .atlas.json metadata when present).",
+            ),
+            (
+                "Convert Storydata Dialog (.unity3d -> .json)",
+                self.set_conv_story,
+                "Deserialize Story dialogue scripts and Elements.SubtitleData movie subtitles into structured JSON alongside raw files.",
+            ),
+            (
+                "Extract TextAssets (.txt)",
+                self.set_conv_text,
+                "Export readable Unity TextAsset payloads (including consttext, .atlas, and .subtitle.json exports) without replacing raw bundles.",
+            ),
+            (
+                "Extract Spine (.cysp/.skel)",
+                self.set_conv_spine,
+                "Extract Spine skeleton files (.cysp, .skel, .skel.bytes) and companion assets from Unity AssetBundles.",
+            ),
+            (
+                "Convert Audio (.awb -> .wav, requires vgmstream)",
+                self.set_conv_audio,
+                "Decode Criware .awb audio archives to .wav using the configured or auto-detected Audio Codec (vgmstream-cli).",
+            ),
+            (
+                "Convert Video (.usm -> .mp4, requires UsmToolkit)",
+                self.set_conv_video,
+                "Remux Criware .usm cutscene videos to .mp4 using the configured or auto-detected Video Codec (UsmToolkit).",
+            ),
+        ]
+        self.set_conv_checks: list[ttk.Checkbutton] = []
+        for idx, (label, var, tip) in enumerate(toggles, start=2):
+            cb = ttk.Checkbutton(right, text=label, variable=var)
+            cb.grid(row=idx, column=0, columnspan=2, sticky="w", pady=3)
+            self._register_widget_tooltip(cb, tip)
+            self.set_conv_checks.append(cb)
+            settings_widgets.append(cb)
+
+        ttk.Separator(right, orient="horizontal").grid(
+            row=9, column=0, columnspan=2, sticky="ew", pady=(8, 6)
+        )
+        self.set_minimize_tray_check = ttk.Checkbutton(
+            right,
+            text="Minimize to tray when closing window (X)",
+            variable=self.set_minimize_to_tray_on_close,
+        )
+        self.set_minimize_tray_check.grid(row=10, column=0, columnspan=2, sticky="w", pady=3)
+        minimize_tray_tip = (
+            "Opt-in: when enabled, clicking the window Close (X) button hides Kyouka to the system tray "
+            "instead of exiting. Use Options -> Exit Kyouka or the tray menu to quit."
+        )
+        self._register_widget_tooltip(self.set_minimize_tray_check, minimize_tray_tip)
+        settings_widgets.append(self.set_minimize_tray_check)
+
+        self.set_bring_front_check = ttk.Checkbutton(
+            right,
+            text="Bring window to front when datamine finishes",
+            variable=self.set_bring_to_front_on_finish,
+        )
+        self.set_bring_front_check.grid(row=11, column=0, columnspan=2, sticky="w", pady=3)
+        bring_front_tip = (
+            "Opt-in: when enabled, finishing a background datamine restores a minimized or tray-hidden "
+            "window to the front and raises the completion summary. When disabled (default), Kyouka sends "
+            "a tray toast and flashes the taskbar without stealing focus."
+        )
+        self._register_widget_tooltip(self.set_bring_front_check, bring_front_tip)
+        settings_widgets.append(self.set_bring_front_check)
+
+        btn_save_row = ttk.Frame(tab, style="Card.TFrame", padding=8)
+        btn_save_row.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+        self.btn_save_settings = ttk.Button(
+            btn_save_row,
+            text="Save Settings to kyouka_config.json",
+            style="Primary.TButton",
+            command=self._save_settings_from_tab,
+        )
+        self.btn_save_settings.pack(side="left", padx=(0, 8))
+        self.btn_reset_settings = ttk.Button(
+            btn_save_row,
+            text="Reset to Defaults",
+            command=self._reset_settings_to_default,
+        )
+        self.btn_reset_settings.pack(side="left")
+
+        output_tip = (
+            "Root folder where downloaded raw CDN files, manifests, Delta state, and extracted/converted derivatives are stored."
+        )
+        audio_codec_tip = (
+            "Optional explicit path to the Audio Codec executable (vgmstream-cli) used to convert .awb audio to .wav. "
+            "Leave blank to auto-detect from PATH or the application directory."
+        )
+        video_codec_tip = (
+            "Optional explicit path to the Video Codec executable (UsmToolkit) used to convert .usm cutscenes to .mp4. "
+            "Leave blank to auto-detect from bundled usmtoolkit/ or PATH."
+        )
+        auto_detect_tip = (
+            "Probe bundled directories and system PATH for Audio Codec (vgmstream-cli) and Video Codec (UsmToolkit), "
+            "populating blank fields while preserving any valid custom override."
+        )
+        version_tip = (
+            "Pin a specific game TruthVersion number, or enter 'auto' to detect the latest published CDN TruthVersion at startup."
+        )
+        mode_tip = (
+            "Default Existing File Mode for downloads: skip verifies size/MD5, skip_any trusts any non-empty local file, "
+            "and redownload always fetches and replaces."
+        )
+        img_fmt_tip = (
+            "Target image file format (.png, .webp, or .jpg) used when extracting Texture2D and Sprite images from AssetBundles."
+        )
+        save_settings_tip = (
+            "Validate paths, worker limits, and Master DB source, then persist all Settings tab values to kyouka_config.json."
+        )
+        reset_settings_tip = (
+            "Restore default application settings and save them to kyouka_config.json. Downloaded assets on disk are not deleted."
+        )
+
+        explicit_pairs: list[tuple[tk.Misc, str]] = [
+            (out_dir_label, output_tip),
+            (self.set_output_dir_entry, output_tip),
+            (
+                self.btn_browse_output_dir,
+                "Choose the root Output Folder using a directory picker. Saved when you click Save Settings.",
+            ),
+            (self.audio_codec_label, audio_codec_tip),
+            (self.set_vgm_entry, audio_codec_tip),
+            (
+                self.btn_browse_vgm,
+                "Browse for a custom vgmstream-cli executable for Audio (.awb -> .wav) conversion.",
+            ),
+            (
+                self.audio_codec_hint_label,
+                "Shows whether Audio Codec (vgmstream-cli) is auto-detected, overridden by a custom path, or not detected.",
+            ),
+            (self.video_codec_label, video_codec_tip),
+            (self.set_usm_entry, video_codec_tip),
+            (
+                self.btn_browse_usm,
+                "Browse for a custom UsmToolkit executable for Video (.usm -> .mp4) conversion.",
+            ),
+            (
+                self.video_codec_hint_label,
+                "Shows whether Video Codec (UsmToolkit) is auto-detected, overridden by a custom path, or not detected.",
+            ),
+            (self.btn_auto_detect_codecs, auto_detect_tip),
+            (version_lbl, version_tip),
+            (self.set_version_entry, version_tip),
+            (db_provider_lbl, db_provider_tip),
+            (self.master_db_source_combo, db_provider_tip),
+            (db_url_lbl, db_url_tip),
+            (self.master_db_custom_url_entry, db_url_tip),
+            (mode_lbl, mode_tip),
+            (self.set_mode_combo, mode_tip),
+            (img_fmt_lbl, img_fmt_tip),
+            (self.set_img_fmt_combo, img_fmt_tip),
+            (self.btn_save_settings, save_settings_tip),
+            (self.btn_reset_settings, reset_settings_tip),
+        ]
+        for widget, tip in explicit_pairs:
+            self._register_widget_tooltip(widget, tip)
+        settings_widgets.extend(
+            [
+                version_lbl,
+                self.set_version_entry,
+                db_provider_lbl,
+                self.master_db_source_combo,
+                db_url_lbl,
+                self.master_db_custom_url_entry,
+                mode_lbl,
+                self.set_mode_combo,
+                img_fmt_lbl,
+                self.set_img_fmt_combo,
+                self.btn_save_settings,
+                self.btn_reset_settings,
+            ]
+        )
+        self._settings_tab_widgets = settings_widgets
+        self._refresh_codec_status_hints()
+
+    @staticmethod
+    def _resolve_codec_display(
+        configured_raw: str,
+        resolved_path: Path | None,
+        *,
+        base_label: str,
+        tool_name: str,
+        auto_detected_unsaved_path: str = "",
+    ) -> tuple[str, str]:
+        """Compute dynamic codec label and muted status hint without mutating settings."""
+        raw = str(configured_raw or "").strip()
+        unsaved_raw = str(auto_detected_unsaved_path or "").strip()
+        if raw:
+            custom_path = Path(raw).expanduser()
+            if custom_path.is_file():
+                if unsaved_raw and raw == unsaved_raw:
+                    return (
+                        f"{base_label} ({tool_name}):",
+                        f"Auto-detected (unsaved): {custom_path.resolve()}",
+                    )
+                return (
+                    f"{base_label} ({tool_name}):",
+                    f"Custom override: {custom_path.resolve()}",
+                )
+            if resolved_path is not None:
+                return (
+                    f"{base_label} ({tool_name}):",
+                    f"Auto-detected: {resolved_path} (custom path not found)",
+                )
+            return (f"{base_label}:", "Not detected (custom path not found)")
+        if resolved_path is not None:
+            return (
+                f"{base_label} ({tool_name}):",
+                f"Auto-detected: {resolved_path}",
+            )
+        return (f"{base_label}:", "Not detected")
+
+    def _on_codec_entry_changed(self, kind: str, var: tk.StringVar) -> None:
+        auto_map = getattr(self, "_auto_detected_codec_paths", None)
+        if isinstance(auto_map, dict) and kind in auto_map:
+            current = str(var.get() or "").strip()
+            if current != auto_map[kind]:
+                auto_map.pop(kind, None)
+        self._refresh_codec_status_hints()
+
+    def _refresh_codec_status_hints(self) -> None:
+        """Refresh Audio/Video Codec labels and status hints without modifying saved settings."""
+        if not hasattr(self, "set_vgm_path") or not hasattr(self, "set_usm_path"):
+            return
+        cur_vgm = str(self.set_vgm_path.get() or "").strip()
+        cur_usm = str(self.set_usm_path.get() or "").strip()
+        auto_map = getattr(self, "_auto_detected_codec_paths", None)
+        unsaved_vgm = auto_map.get("audio", "") if isinstance(auto_map, dict) else ""
+        unsaved_usm = auto_map.get("video", "") if isinstance(auto_map, dict) else ""
+        if isinstance(auto_map, dict):
+            if unsaved_vgm and cur_vgm != unsaved_vgm:
+                auto_map.pop("audio", None)
+                unsaved_vgm = ""
+            if unsaved_usm and cur_usm != unsaved_usm:
+                auto_map.pop("video", None)
+                unsaved_usm = ""
+        probe = replace(self.settings, vgmstream_path=cur_vgm, usmtoolkit_path=cur_usm)
+        resolved_vgm = probe.resolve_vgmstream_path()
+        resolved_usm = probe.resolve_usmtoolkit_path()
+
+        audio_label, audio_hint = self._resolve_codec_display(
+            cur_vgm,
+            resolved_vgm,
+            base_label="Audio Codec",
+            tool_name="vgmstream-cli",
+            auto_detected_unsaved_path=unsaved_vgm,
+        )
+        video_label, video_hint = self._resolve_codec_display(
+            cur_usm,
+            resolved_usm,
+            base_label="Video Codec",
+            tool_name="UsmToolkit",
+            auto_detected_unsaved_path=unsaved_usm,
+        )
+
+        if hasattr(self, "audio_codec_label"):
+            self.audio_codec_label.configure(text=audio_label)
+        if hasattr(self, "audio_codec_hint_var"):
+            self.audio_codec_hint_var.set(audio_hint)
+        if hasattr(self, "video_codec_label"):
+            self.video_codec_label.configure(text=video_label)
+        if hasattr(self, "video_codec_hint_var"):
+            self.video_codec_hint_var.set(video_hint)
+

@@ -1,0 +1,504 @@
+class CdnExplorerTree:
+    """Pure headless virtual CDN folder tree with tri-state selection & alias search."""
+
+    def __init__(
+        self,
+        *,
+        nodes: dict[str, ExplorerNode],
+        root_ids: tuple[str, ...],
+        leaf_ids_by_node: dict[str, tuple[str, ...]],
+        truth_version: int | None = None,
+        manifest_count: int = 0,
+    ) -> None:
+        self._nodes: dict[str, ExplorerNode] = dict(nodes)
+        self._root_ids: tuple[str, ...] = tuple(root_ids)
+        self._leaf_ids_by_node: dict[str, tuple[str, ...]] = dict(leaf_ids_by_node)
+        self._truth_version: int | None = truth_version
+        self._manifest_count: int = manifest_count
+
+        # Synthesize virtual top-level root "root:all" (CDN) defensively while
+        # keeping the three real roots at parent_id=None and self._root_ids intact.
+        if ROOT_ALL_ID not in self._leaf_ids_by_node:
+            all_leaves: list[str] = []
+            for rid in self._root_ids:
+                all_leaves.extend(self._leaf_ids_by_node.get(rid, ()))
+            self._leaf_ids_by_node[ROOT_ALL_ID] = tuple(all_leaves)
+        if ROOT_ALL_ID not in self._nodes:
+            total_root_bytes = sum(
+                self._nodes[rid].total_bytes
+                for rid in self._root_ids
+                if rid in self._nodes
+            )
+            self._nodes[ROOT_ALL_ID] = ExplorerNode(
+                node_id=ROOT_ALL_ID,
+                parent_id=None,
+                node_kind="virtual_root",
+                friendly_label="CDN",
+                raw_label="CDN",
+                description="All loaded CDN manifests (AssetBundles, Sound, Movie).",
+                manifest_label=f"{self._manifest_count} manifest(s)",
+                child_ids=self._root_ids,
+                file_count=len(self._leaf_ids_by_node[ROOT_ALL_ID]),
+                total_bytes=total_root_bytes,
+            )
+
+        self._checked_leaf_ids: set[str] = set()
+        self._container_ids: tuple[str, ...] = tuple(
+            nid for nid, node in self._nodes.items() if node.node_kind != "file"
+        )
+        self._non_leaf_children: dict[str, tuple[str, ...]] = {
+            nid: tuple(
+                cid
+                for cid in node.child_ids
+                if cid in self._nodes and self._nodes[cid].node_kind != "file"
+            )
+            for nid, node in self._nodes.items()
+            if node.node_kind != "file"
+        }
+        self._non_leaf_children[ROOT_ALL_ID] = self._root_ids
+
+        # Navigation parent links (real roots link to ROOT_ALL_ID for navigation
+        # only, keeping node.parent_id=None so get_ancestors(leaf) excludes CDN).
+        self._folder_parent: dict[str, str | None] = {ROOT_ALL_ID: None}
+        root_id_set = set(self._root_ids)
+        for nid in self._container_ids:
+            if nid == ROOT_ALL_ID:
+                continue
+            if nid in root_id_set:
+                self._folder_parent[nid] = ROOT_ALL_ID
+            else:
+                self._folder_parent[nid] = self._nodes[nid].parent_id
+
+        # Precompute folder ancestor chains (ending in ROOT_ALL_ID) and forward paths.
+        self._folder_chain: dict[str, tuple[str, ...]] = {}
+        self._folder_path_cache: dict[str, tuple[str, ...]] = {}
+        for fid in self._container_ids:
+            chain: list[str] = []
+            cur: str | None = fid
+            seen_chain: set[str] = set()
+            while cur is not None and cur not in seen_chain:
+                seen_chain.add(cur)
+                chain.append(cur)
+                cur = self._folder_parent.get(cur)
+            if not chain or chain[-1] != ROOT_ALL_ID:
+                chain.append(ROOT_ALL_ID)
+            chain_tuple = tuple(chain)
+            self._folder_chain[fid] = chain_tuple
+            self._folder_path_cache[fid] = tuple(reversed(chain_tuple))
+
+        # Precompute DFS folder order starting at ROOT_ALL_ID.
+        dfs_folders: list[str] = []
+        dfs_stack: list[str] = [ROOT_ALL_ID]
+        seen_dfs: set[str] = set()
+        while dfs_stack:
+            fid = dfs_stack.pop()
+            if fid in seen_dfs:
+                continue
+            seen_dfs.add(fid)
+            dfs_folders.append(fid)
+            children = self._non_leaf_children.get(fid, ())
+            for cid in reversed(children):
+                dfs_stack.append(cid)
+        self._iter_folder_ids: tuple[str, ...] = tuple(dfs_folders)
+
+        # Precompute qualified folder labels for cross-root / flattened views.
+        self._qualified_labels_friendly: dict[str, str] = {}
+        self._qualified_labels_raw: dict[str, str] = {}
+        for fid in self._container_ids:
+            if fid == ROOT_ALL_ID:
+                self._qualified_labels_friendly[fid] = "CDN"
+                self._qualified_labels_raw[fid] = "CDN"
+                continue
+            parts: list[str] = []
+            for seg_id in self._folder_path_cache[fid]:
+                if seg_id == ROOT_ALL_ID:
+                    continue
+                seg_node = self._nodes[seg_id]
+                if seg_node.node_kind == "root":
+                    parts.append(seg_node.friendly_label.split(" (", 1)[0].strip())
+                elif seg_id == "grp:asset_bundles:other":
+                    parts.append("Other")
+                else:
+                    parts.append(seg_node.friendly_label)
+            self._qualified_labels_friendly[fid] = " / ".join(parts) if parts else self._nodes[fid].friendly_label
+            self._qualified_labels_raw[fid] = self._nodes[fid].raw_label
+
+        # O(1) incremental selection counters & protected two-slot scope cache.
+        self._checked_count: dict[str, int] = {cid: 0 for cid in self._container_ids}
+        self._sel_bytes: int = 0
+        self._sel_cdb_count: int = 0
+        self._sel_cdb_bytes: int = 0
+        self._active_scope_key: frozenset[str] | None = None
+        self._active_scope_total: dict[str, int] = {}
+        self._active_scope_checked: dict[str, int] = {}
+        self._scratch_scope_key: frozenset[str] | None = None
+        self._scratch_scope_total: dict[str, int] = {}
+        self._scratch_scope_checked: dict[str, int] = {}
+        self._scope_rebuild_count: int = 0
+
+        # Sort every container's leaf tuple once by (raw_path, manifest_name, pool_token)
+        # while leaving node.child_ids and folder_children() order untouched.
+        nodes = self._nodes
+
+        def _path_sort_key(lid: str) -> tuple[str, str, str]:
+            node = nodes.get(lid)
+            target = node.target if node is not None else None
+            if target is None:
+                return ("", "", "")
+            return (
+                target.raw_path.casefold(),
+                target.manifest_name.casefold(),
+                target.pool_token,
+            )
+
+        for cid in self._container_ids:
+            leaves = self._leaf_ids_by_node.get(cid, ())
+            if len(leaves) > 1:
+                self._leaf_ids_by_node[cid] = tuple(sorted(leaves, key=_path_sort_key))
+
+        # Bounded 4-entry LRU cache for sorted/scoped item page IDs.
+        self._page_order_cache: OrderedDict[
+            tuple[str, int, str, bool, bool],
+            tuple[frozenset[str] | None, tuple[str, ...]],
+        ] = OrderedDict()
+
+        # Precompute leaf order from ROOT_ALL_ID, CDB leaf set, and normalized search index
+        # with O(1) (root_key, group_key) dispatch columns.
+        self._leaf_search_index: list[tuple[str, str, str, str, str, str, str]] = []
+        self._leaf_order: dict[str, int] = {}
+        cdb_leaves: set[str] = set()
+        for order_idx, leaf_id in enumerate(self._leaf_ids_by_node.get(ROOT_ALL_ID, ())):
+            leaf = self._nodes[leaf_id]
+            target = leaf.target
+            assert target is not None
+            self._leaf_order[leaf_id] = order_idx
+            if _is_target_cdb(target):
+                cdb_leaves.add(leaf_id)
+            anc_ids = self.get_ancestors(leaf_id)
+            anc_labels = " ".join(
+                self._nodes[aid].friendly_label.casefold()
+                for aid in anc_ids
+            )
+            group_key = ""
+            for aid in anc_ids:
+                if aid.startswith("grp:"):
+                    parts = aid.split(":", 2)
+                    if len(parts) == 3:
+                        group_key = parts[2]
+                        break
+            self._leaf_search_index.append(
+                (
+                    leaf_id,
+                    target.raw_path.casefold(),
+                    target.asset_name.casefold(),
+                    target.manifest_name.casefold(),
+                    anc_labels,
+                    target.root_key,
+                    group_key,
+                )
+            )
+        self._cdb_leaf_ids: frozenset[str] = frozenset(cdb_leaves)
+
+    @property
+    def top_folder_id(self) -> str:
+        return ROOT_ALL_ID
+
+    @property
+    def folder_count(self) -> int:
+        return len(self._iter_folder_ids)
+
+    @property
+    def truth_version(self) -> int | None:
+        return self._truth_version
+
+    @property
+    def manifest_count(self) -> int:
+        return self._manifest_count
+
+    @property
+    def root_ids(self) -> tuple[str, ...]:
+        return self._root_ids
+
+    @property
+    def total_file_count(self) -> int:
+        return len(self._leaf_search_index)
+
+    @property
+    def total_bytes(self) -> int:
+        return sum(self._nodes[rid].total_bytes for rid in self._root_ids)
+
+    @classmethod
+    def from_targets(
+        cls,
+        targets: Iterable[ExplorerTarget],
+        *,
+        truth_version: int | None = None,
+        manifest_count: int | None = None,
+    ) -> "CdnExplorerTree":
+        """Build a deterministic virtual folder tree from an iterable of ``ExplorerTarget``s."""
+        deduped: dict[str, ExplorerTarget] = {}
+        manifests_seen: set[str] = set()
+        for target in targets:
+            if target.target_id not in deduped:
+                deduped[target.target_id] = target
+                if target.manifest_name:
+                    manifests_seen.add(target.manifest_name)
+
+        # Group targets deterministically: root -> group -> optional subgroup -> leaves.
+        root_groups: dict[RootKey, dict[str, dict[str, Any]]] = {
+            rk: {} for rk in ROOT_ORDER
+        }
+        for target in sorted(
+            deduped.values(),
+            key=lambda t: (
+                ROOT_ORDER.index(t.root_key),
+                t.raw_path.casefold(),
+                t.manifest_name.casefold(),
+                t.pool_token,
+            ),
+        ):
+            g = classify_explorer_group(target)
+            gmap = root_groups[g.root_key]
+            gentry = gmap.get(g.group_key)
+            if gentry is None:
+                gentry = {
+                    "friendly": g.group_friendly,
+                    "raw": g.group_raw,
+                    "description": g.group_description,
+                    "subgroups": {},
+                    "targets": [],
+                }
+                gmap[g.group_key] = gentry
+            if g.subgroup_key is not None:
+                smap = gentry["subgroups"]
+                sentry = smap.get(g.subgroup_key)
+                if sentry is None:
+                    sentry = {
+                        "friendly": g.subgroup_friendly or g.subgroup_key,
+                        "raw": g.subgroup_raw or g.subgroup_key,
+                        "description": g.subgroup_description,
+                        "targets": [],
+                    }
+                    smap[g.subgroup_key] = sentry
+                sentry["targets"].append(target)
+            else:
+                gentry["targets"].append(target)
+
+        nodes: dict[str, ExplorerNode] = {}
+        leaf_ids_by_node: dict[str, tuple[str, ...]] = {}
+        root_ids: list[str] = []
+
+        prefix_keys = [item[0] for item in _ASSET_PREFIX_GROUPS]
+        hatsune_idx = (
+            prefix_keys.index("hatsune") if "hatsune" in prefix_keys else len(prefix_keys)
+        )
+        asset_group_order = [
+            "masterdata_cdb",
+            *prefix_keys[:hatsune_idx],
+            "event",
+            *prefix_keys[hatsune_idx:],
+            "other",
+        ]
+        sound_group_order = ["voice", "bgm", "se", "other_sound"]
+        movie_group_order = [
+            *(item[0] for item in _MOVIE_PREFIX_GROUPS),
+            "other_movie",
+        ]
+        order_lookup: dict[RootKey, dict[str, int]] = {
+            "asset_bundles": {k: idx for idx, k in enumerate(asset_group_order)},
+            "sound": {k: idx for idx, k in enumerate(sound_group_order)},
+            "movie": {k: idx for idx, k in enumerate(movie_group_order)},
+        }
+
+        for root_key in ROOT_ORDER:
+            root_id = f"root:{root_key}"
+            root_ids.append(root_id)
+            root_friendly, root_raw, root_desc = _ROOT_META[root_key]
+            group_child_ids: list[str] = []
+            root_leaves: list[str] = []
+            root_bytes = 0
+
+            gmap = root_groups[root_key]
+            sorted_group_keys = sorted(
+                gmap.keys(),
+                key=lambda k: (order_lookup[root_key].get(k, 999), k),
+            )
+            for gkey in sorted_group_keys:
+                gentry = gmap[gkey]
+                group_id = f"grp:{root_key}:{gkey}"
+                group_child_ids.append(group_id)
+                group_leaves: list[str] = []
+                group_bytes = 0
+                group_children: list[str] = []
+
+                smap = gentry["subgroups"]
+                if smap:
+                    if gentry["targets"]:
+                        misc_entry = smap.setdefault(
+                            "misc",
+                            {
+                                "friendly": f"{gentry['friendly']} (misc)",
+                                "raw": f"{gentry['raw']} (misc)",
+                                "description": gentry["description"],
+                                "targets": [],
+                            },
+                        )
+                        misc_entry["targets"].extend(gentry["targets"])
+                    for skey in sorted(smap.keys()):
+                        sentry = smap[skey]
+                        sub_id = f"sub:{root_key}:{gkey}:{skey}"
+                        group_children.append(sub_id)
+                        sub_leaves: list[str] = []
+                        sub_bytes = 0
+                        for target in sentry["targets"]:
+                            leaf_id = f"leaf:{target.target_id}"
+                            nodes[leaf_id] = ExplorerNode(
+                                node_id=leaf_id,
+                                parent_id=sub_id,
+                                node_kind="file",
+                                friendly_label=target.asset_name,
+                                raw_label=target.raw_path,
+                                description=target.raw_path,
+                                manifest_label=target.manifest_name,
+                                target=target,
+                                child_ids=(),
+                                file_count=1,
+                                total_bytes=target.size,
+                            )
+                            leaf_ids_by_node[leaf_id] = (leaf_id,)
+                            sub_leaves.append(leaf_id)
+                            sub_bytes += target.size
+
+                        nodes[sub_id] = ExplorerNode(
+                            node_id=sub_id,
+                            parent_id=group_id,
+                            node_kind="subgroup",
+                            friendly_label=sentry["friendly"],
+                            raw_label=sentry["raw"],
+                            description=sentry["description"],
+                            manifest_label=f"{len(sub_leaves):,} file(s)",
+                            child_ids=tuple(sub_leaves),
+                            file_count=len(sub_leaves),
+                            total_bytes=sub_bytes,
+                        )
+                        leaf_ids_by_node[sub_id] = tuple(sub_leaves)
+                        group_leaves.extend(sub_leaves)
+                        group_bytes += sub_bytes
+                else:
+                    for target in gentry["targets"]:
+                        leaf_id = f"leaf:{target.target_id}"
+                        nodes[leaf_id] = ExplorerNode(
+                            node_id=leaf_id,
+                            parent_id=group_id,
+                            node_kind="file",
+                            friendly_label=target.asset_name,
+                            raw_label=target.raw_path,
+                            description=target.raw_path,
+                            manifest_label=target.manifest_name,
+                            target=target,
+                            child_ids=(),
+                            file_count=1,
+                            total_bytes=target.size,
+                        )
+                        leaf_ids_by_node[leaf_id] = (leaf_id,)
+                        group_children.append(leaf_id)
+                        group_leaves.append(leaf_id)
+                        group_bytes += target.size
+
+                group_manifests = sorted(
+                    {
+                        nodes[lid].target.manifest_name
+                        for lid in group_leaves
+                        if nodes[lid].target is not None and nodes[lid].target.manifest_name
+                    }
+                )
+                if len(group_manifests) == 1:
+                    manifest_lbl = group_manifests[0]
+                elif group_manifests:
+                    manifest_lbl = f"{len(group_manifests)} manifests"
+                else:
+                    manifest_lbl = "-"
+
+                nodes[group_id] = ExplorerNode(
+                    node_id=group_id,
+                    parent_id=root_id,
+                    node_kind="group",
+                    friendly_label=gentry["friendly"],
+                    raw_label=gentry["raw"],
+                    description=gentry["description"],
+                    manifest_label=manifest_lbl,
+                    child_ids=tuple(group_children),
+                    file_count=len(group_leaves),
+                    total_bytes=group_bytes,
+                )
+                leaf_ids_by_node[group_id] = tuple(group_leaves)
+                root_leaves.extend(group_leaves)
+                root_bytes += group_bytes
+
+            nodes[root_id] = ExplorerNode(
+                node_id=root_id,
+                parent_id=None,
+                node_kind="root",
+                friendly_label=root_friendly,
+                raw_label=root_raw,
+                description=root_desc,
+                manifest_label=f"{len(group_child_ids)} group(s)",
+                child_ids=tuple(group_child_ids),
+                file_count=len(root_leaves),
+                total_bytes=root_bytes,
+            )
+            leaf_ids_by_node[root_id] = tuple(root_leaves)
+
+        resolved_manifest_count = (
+            int(manifest_count) if manifest_count is not None else len(manifests_seen)
+        )
+        return cls(
+            nodes=nodes,
+            root_ids=tuple(root_ids),
+            leaf_ids_by_node=leaf_ids_by_node,
+            truth_version=truth_version,
+            manifest_count=resolved_manifest_count,
+        )
+
+    @classmethod
+    def from_manifests(
+        cls,
+        manifests: Sequence[Any],
+        *,
+        truth_version: int | None = None,
+        base_dir: Path | None = None,
+        cancel_event: threading.Event | None = None,
+        on_manifest_progress: Callable[[int, int, str], None] | None = None,
+    ) -> "CdnExplorerTree":
+        """Read manifest entries off the UI thread and construct a ``CdnExplorerTree``."""
+        targets: list[ExplorerTarget] = []
+        total = len(manifests)
+        for idx, manifest in enumerate(manifests, start=1):
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("CDN Explorer manifest load cancelled.")
+            manifest_name = str(getattr(manifest, "name", "") or "").strip()
+            if on_manifest_progress is not None:
+                on_manifest_progress(idx, total, manifest_name)
+            root_key = _manifest_root_key(manifest)
+            manifest_base = base_dir if base_dir is not None else getattr(manifest, "_base_dir", None)
+            items = manifest.get_files("") if hasattr(manifest, "get_files") else getattr(manifest, "files", ())
+            for item in items:
+                targets.append(
+                    ExplorerTarget.from_manifest_item(
+                        item,
+                        manifest_name=manifest_name,
+                        root_key=root_key,
+                        base_dir=manifest_base,
+                    )
+                )
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError("CDN Explorer manifest load cancelled.")
+        return cls.from_targets(
+            targets,
+            truth_version=truth_version,
+            manifest_count=total,
+        )
+
+    def get_node(self, node_id: str) -> ExplorerNode | None:
+        return self._nodes.get(node_id)
+

@@ -1,0 +1,407 @@
+    def preview_targets(
+        self,
+        *,
+        manifest_filter: str,
+        assetbundle_filter: str = "",
+        file_filter: str = "",
+        except_filter: str = "",
+        literal: bool = False,
+        cdn_path_filter: str = "*",
+        settings: RuntimeSettings | None = None,
+        callbacks: DatamineCallbacks | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> DataminePreview:
+        """Resolve targets using CDN path, filename, and content filters before asset downloads."""
+        compile_filter(manifest_filter, literal=literal)
+        compile_filter(assetbundle_filter, literal=literal)
+        compile_filter(file_filter, literal=literal)
+        except_terms = parse_exclude_terms(except_filter)
+
+        active = settings or self._settings
+        content_profile = active.asset_content_profile
+        if content_profile not in BundleContentProfile.choices():
+            raise ValueError(f"Unknown AssetBundle content profile: {content_profile}")
+        request_key = _preview_request_key(
+            manifest_filter,
+            assetbundle_filter,
+            file_filter,
+            except_terms,
+            literal,
+            active,
+            self.version,
+            cdn_path_filter,
+        )
+        content_index = (
+            BundleContentIndex(active.resolve_output_dir() / ".kyouka_bundle_index.json")
+            if content_profile != BundleContentProfile.ALL.value
+            else None
+        )
+        asset_inventory: AssetInventory | None = None
+        if content_index is not None:
+            try:
+                asset_inventory = AssetInventory(
+                    active.resolve_output_dir() / INVENTORY_FILENAME
+                )
+            except Exception as inventory_exc:
+                preview_inventory_error = (
+                    f"{type(inventory_exc).__name__}: {inventory_exc}"
+                )
+                _emit_log(
+                    callbacks,
+                    "warn",
+                    "[ASSET INVENTORY] Could not open the local object inventory; "
+                    f"content preview will continue without it: {preview_inventory_error}",
+                )
+        dl = RobustDownloader(
+            active,
+            cancel_event=cancel_event,
+            on_log=callbacks.on_log if callbacks else None,
+            telemetry=getattr(callbacks, "transfer_mailbox", None),
+        )
+        preview = DataminePreview(
+            except_terms=except_terms,
+            content_profile=content_profile,
+            request_key=request_key,
+        )
+        try:
+            _emit_stage(callbacks, "Checking manifest list...")
+            manifests = self.get_manifests(
+                manifest_filter,
+                literal=literal,
+                downloader=dl,
+                mode=DownloadMode.SKIP,
+                base_dir=active.resolve_output_dir(),
+            )
+            total_m = len(manifests)
+            for idx, manifest in enumerate(manifests, start=1):
+                if cancel_event is not None and cancel_event.is_set():
+                    break
+                preview.matched_manifests.append(manifest.name)
+                _emit_stage(
+                    callbacks,
+                    f"Reading manifest ({idx}/{total_m}): {manifest.name}",
+                )
+                try:
+                    if isinstance(manifest, Manifest):
+                        selected = filter_files_by_cdn_path(
+                            manifest.get_files(assetbundle_filter, literal=literal),
+                            cdn_path_filter,
+                        )
+                        included, excluded = exclude_files_by_terms(selected, except_terms)
+                        preview.excluded_targets += excluded
+                        cdb_targets = [
+                            item for item in included if isinstance(item, CdbFile)
+                        ]
+                        bundle_targets = [
+                            item for item in included if isinstance(item, AssetBundle)
+                        ]
+                        preview.cdb_files.extend(cdb_targets)
+                        if content_profile == BundleContentProfile.ALL.value:
+                            preview.bundles.extend(bundle_targets)
+                        elif bundle_targets:
+                            if not HAS_UNITYPY and not active.skip_unindexed_content_bundles:
+                                raise RuntimeError(
+                                    "Content-aware bundle filtering requires UnityPy. "
+                                    "Install it with: python -m pip install -r requirements.txt"
+                                )
+                            assert content_index is not None
+                            for bundle in bundle_targets:
+                                if cancel_event is not None and cancel_event.is_set():
+                                    break
+                                local_integrity: tuple[int, str, str] | None = None
+                                if bundle.path.is_file():
+                                    try:
+                                        local_integrity = _local_file_integrity(
+                                            bundle.path,
+                                            expected_size=bundle.size,
+                                            manifest_content_md5="",
+                                        )
+                                    except (OSError, RuntimeError, ValueError):
+                                        local_integrity = None
+                                local_sha256 = (
+                                    local_integrity[2] if local_integrity is not None else ""
+                                )
+                                content = content_index.lookup(
+                                    bundle.hash,
+                                    bundle.size,
+                                    bundle.raw_path,
+                                    manifest_content_md5=bundle.content_md5,
+                                    local_sha256=local_sha256,
+                                )
+                                inventory_contains = True
+                                if asset_inventory is not None:
+                                    try:
+                                        inventory_contains = asset_inventory.contains_bundle(
+                                            truth_version=bundle.truth_version or self.version,
+                                            manifest_name=bundle.manifest_name,
+                                            raw_path=bundle.raw_path,
+                                            pool_token=bundle.hash,
+                                            manifest_content_md5=bundle.content_md5,
+                                            local_sha256=local_sha256,
+                                            expected_size=bundle.size,
+                                        )
+                                    except Exception as inventory_exc:
+                                        inventory_contains = False
+                                        preview.asset_inventory_failures += 1
+                                        _emit_log(
+                                            callbacks,
+                                            "warn",
+                                            f"[ASSET INVENTORY] Could not check {bundle.name}: "
+                                            f"{type(inventory_exc).__name__}: {inventory_exc}",
+                                        )
+
+                                text_scan_current = False
+                                if asset_inventory is not None and inventory_contains:
+                                    try:
+                                        text_scan_current = asset_inventory.has_current_text_scan(
+                                            truth_version=bundle.truth_version or self.version,
+                                            manifest_name=bundle.manifest_name,
+                                            raw_path=bundle.raw_path,
+                                            pool_token=bundle.hash,
+                                            manifest_content_md5=bundle.content_md5,
+                                            local_sha256=local_sha256,
+                                            expected_size=bundle.size,
+                                        )
+                                    except Exception as inventory_exc:
+                                        preview.asset_inventory_failures += 1
+                                        _emit_log(
+                                            callbacks,
+                                            "warn",
+                                            f"[ASSET INVENTORY] Could not check text scan version for "
+                                            f"{bundle.name}: {type(inventory_exc).__name__}: {inventory_exc}",
+                                        )
+
+                                inventory_needs_reindex = _inventory_needs_reindex(
+                                    inventory_contains, text_scan_current
+                                )
+                                needs_inspection = content is None or (
+                                    asset_inventory is not None and inventory_needs_reindex
+                                )
+                                if needs_inspection:
+                                    try:
+                                        # Re-validate manifest MD5 before inspecting. The
+                                        # preliminary SHA-256 was measured without assuming
+                                        # that the optional manifest digest is present.
+                                        validated_integrity = _local_file_integrity(
+                                            bundle.path,
+                                            expected_size=bundle.size,
+                                            manifest_content_md5=bundle.content_md5,
+                                        )
+                                        if validated_integrity != local_integrity:
+                                            raise RuntimeError(
+                                                "Local bundle changed or failed manifest verification before inspection."
+                                            )
+                                        local_integrity = validated_integrity
+                                        if not local_integrity[2]:
+                                            raise ValueError(
+                                                "Local bundle bytes could not be verified for content inspection."
+                                            )
+                                        _emit_stage(
+                                            callbacks,
+                                            f"Inspecting cached bundle content: {bundle.name}",
+                                        )
+                                        inspected_content, object_records = bundle.inspect_bundle_details()
+                                        verified_integrity = _local_file_integrity(
+                                            bundle.path,
+                                            expected_size=bundle.size,
+                                            manifest_content_md5=bundle.content_md5,
+                                        )
+                                        if verified_integrity != local_integrity:
+                                            raise RuntimeError(
+                                                "Local bundle changed while content inspection was running."
+                                            )
+                                        if asset_inventory is not None and inventory_needs_reindex:
+                                            object_count = asset_inventory.index_bundle(
+                                                truth_version=bundle.truth_version or self.version,
+                                                manifest_name=bundle.manifest_name,
+                                                raw_path=bundle.raw_path,
+                                                original_name=bundle.original_name,
+                                                pool_token=bundle.hash,
+                                                manifest_content_md5=bundle.content_md5,
+                                                expected_size=bundle.size,
+                                                local_path=bundle.path,
+                                                objects=object_records,
+                                                expected_local_sha256=verified_integrity[2],
+                                            )
+                                            preview.asset_inventory_indexed_bundles += 1
+                                            preview.asset_inventory_indexed_objects += object_count
+                                            inventory_action = "Re-indexed" if inventory_contains else "Indexed"
+                                            _emit_log(
+                                                callbacks,
+                                                "info",
+                                                f"[ASSET INVENTORY] {inventory_action} {object_count} Unity "
+                                                f"object(s) from {bundle.name}.",
+                                            )
+                                        content_index.store(
+                                            bundle.hash,
+                                            bundle.size,
+                                            bundle.raw_path,
+                                            bundle.name,
+                                            inspected_content,
+                                            manifest_content_md5=bundle.content_md5,
+                                            local_sha256=verified_integrity[2],
+                                            persist=False,
+                                        )
+                                        if content is None:
+                                            preview.indexed_local_bundles += 1
+                                        content = inspected_content
+                                    except Exception as exc:
+                                        if content is None:
+                                            preview.content_scan_failures += 1
+                                        if asset_inventory is not None and inventory_needs_reindex:
+                                            preview.asset_inventory_failures += 1
+                                        _emit_log(
+                                            callbacks,
+                                            "warn",
+                                            f"[CONTENT INDEX] Could not inspect cached bundle "
+                                            f"{bundle.name}; keeping it as unknown: {exc}",
+                                        )
+                                if content is None:
+                                    if active.skip_unindexed_content_bundles:
+                                        preview.unknown_content_skipped += 1
+                                    else:
+                                        preview.unknown_content_bundles += 1
+                                        preview.bundles.append(bundle)
+                                elif content.matches(content_profile):
+                                    if content.unparsed_script_objects:
+                                        _emit_log(
+                                            callbacks,
+                                            "warn",
+                                            f"[CONTENT INDEX] {bundle.name} contains "
+                                            f"{content.unparsed_script_objects} MonoBehaviour/"
+                                            "ScriptableObject object(s) with unavailable TypeTrees. "
+                                            "The bundle is kept conservatively because their serialized "
+                                            "fields could not be searched for Japanese text.",
+                                        )
+                                    preview.bundles.append(bundle)
+                                else:
+                                    preview.content_filtered_bundles += 1
+                    elif isinstance(manifest, SoundManifest):
+                        selected = filter_files_by_cdn_path(
+                            manifest.get_files(file_filter, literal=literal),
+                            cdn_path_filter,
+                        )
+                        included, excluded = exclude_files_by_terms(selected, except_terms)
+                        preview.sounds.extend(included)
+                        preview.excluded_targets += excluded
+                    elif isinstance(manifest, MovieManifest):
+                        selected = filter_files_by_cdn_path(
+                            manifest.get_files(file_filter, literal=literal),
+                            cdn_path_filter,
+                        )
+                        included, excluded = exclude_files_by_terms(selected, except_terms)
+                        preview.movies.extend(included)
+                        preview.excluded_targets += excluded
+                except DownloadCancelledError:
+                    break
+                except Exception as exc:
+                    _emit_log(
+                        callbacks,
+                        "warn",
+                        f"[WARN] Failed to read manifest {manifest.name}: {exc}",
+                    )
+            if content_index is not None and content_index.dirty:
+                try:
+                    content_index.save()
+                except OSError as exc:
+                    preview.content_scan_failures += 1
+                    _emit_log(
+                        callbacks,
+                        "warn",
+                        f"[CONTENT INDEX] Could not save the local bundle index: {exc}",
+                    )
+        finally:
+            dl.close()
+        if preview.excluded_targets:
+            _emit_log(
+                callbacks,
+                "info",
+                f"[EXCEPT] Excluded {preview.excluded_targets} downloadable targets by keyword.",
+            )
+        if content_profile != BundleContentProfile.ALL.value:
+            _emit_log(
+                callbacks,
+                "info",
+                f"[CONTENT] Profile={content_profile}; "
+                f"{preview.content_filtered_bundles} cached non-matching bundle(s) skipped, "
+                f"{preview.unknown_content_bundles} unknown bundle(s) queued for first-time inspection, "
+                f"{preview.unknown_content_skipped} unknown bundle(s) skipped by strict cache-only mode.",
+            )
+        return preview
+
+    def datamine(
+        self,
+        *,
+        manifest_filter: str,
+        assetbundle_filter: str = "",
+        file_filter: str = "",
+        except_filter: str = "",
+        literal: bool = False,
+        cdn_path_filter: str = "*",
+        settings: RuntimeSettings | None = None,
+        preview: DataminePreview | None = None,
+        callbacks: DatamineCallbacks | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> DatamineSummary:
+        """
+        Execute a resilient 3-stage streaming datamine pipeline:
+          Stage 1: Download raw files via bounded ThreadPoolExecutor with timeout,
+                   auto-retry, atomic .part writes, and skip/redownload handling.
+          Stage 2: Inspect AssetBundles in a bounded CPU pool (<= 2 workers) with
+                   parent-only integrity verification, inventory/content-index
+                   commits, and profile retention gating.
+          Stage 3: Extract/convert verified targets immediately while remaining
+                   downloads continue under bounded backpressure.
+        """
+        active = settings or self._settings
+        workers = 1 if Config.disable_multiprocessing else max(1, active.max_workers)
+
+        requested_except_terms = parse_exclude_terms(except_filter)
+        requested_key = _preview_request_key(
+            manifest_filter,
+            assetbundle_filter,
+            file_filter,
+            requested_except_terms,
+            literal,
+            active,
+            self.version,
+            cdn_path_filter,
+        )
+        resolved = (
+            preview
+            if preview is not None and preview.request_key == requested_key
+            else self.preview_targets(
+                manifest_filter=manifest_filter,
+                assetbundle_filter=assetbundle_filter,
+                file_filter=file_filter,
+                except_filter=except_filter,
+                literal=literal,
+                cdn_path_filter=cdn_path_filter,
+                settings=active,
+                callbacks=callbacks,
+                cancel_event=cancel_event,
+            )
+        )
+
+        if cancel_event is not None and cancel_event.is_set():
+            return DatamineSummary(cancelled=True)
+
+        return self._run_pipeline(
+            bundles=resolved.bundles,
+            sounds=resolved.sounds,
+            movies=resolved.movies,
+            cdb_files=resolved.cdb_files,
+            file_filter=file_filter,
+            literal=literal,
+            settings=active,
+            workers=workers,
+            excluded_targets=resolved.excluded_targets,
+            content_profile=resolved.content_profile,
+            prefiltered_bundles=resolved.content_filtered_bundles,
+            unknown_content_skipped=resolved.unknown_content_skipped,
+            content_scan_failures=resolved.content_scan_failures,
+            indexed_local_bundles=resolved.indexed_local_bundles,
+            callbacks=callbacks,
+            cancel_event=cancel_event,
+        )
+

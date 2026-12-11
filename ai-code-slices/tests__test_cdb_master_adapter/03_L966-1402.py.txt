@@ -1,0 +1,437 @@
+    def test_real_0003_cdb_full_parity(self) -> None:
+        sample_cdb = _resolve_cdb_sample_path(REAL_0003_CDB["local_name"])
+        if sample_cdb is None:
+            self.skipTest("Local sample masterdata_master_0003.cdb not present.")
+        before_sha = _sha256_file(sample_cdb)
+        self.assertEqual(before_sha, REAL_0003_CDB["sha256"])
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            derived_db = root / "master_cdb_derived.db"
+            result = cma.build_derived_master_db(
+                sample_cdb,
+                derived_db,
+                truth_version="10071800",
+                skip_signature=True,
+                expected_size=REAL_0003_CDB["size"],
+                expected_md5=REAL_0003_CDB["md5"],
+                expected_sha256=REAL_0003_CDB["sha256"],
+            )
+
+            self.assertFalse(result.reused)
+            self.assertEqual(result.rsa_signature_status, "skipped_by_config")
+            self.assertEqual(result.aes_gcm_status, "authenticated")
+            self.assertEqual(result.source_cdb_sha256, REAL_0003_CDB["sha256"])
+            self.assertEqual(_sha256_file(sample_cdb), before_sha)
+
+            validation = DatabaseUpdater.validate_database_file(derived_db)
+            self.assertTrue(validation.valid, validation.message)
+            self.assertEqual(validation.table_count, len(MASTER_ADAPTER_ANCHOR_SPECS))
+
+            conn = sqlite3.connect(derived_db)
+            try:
+                views = conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='view'"
+                ).fetchall()
+                self.assertEqual(views, [])
+                room_pk = [
+                    r[1]
+                    for r in sorted(
+                        (row for row in conn.execute('PRAGMA table_info("room_unit_comments")') if row[5] > 0),
+                        key=lambda row: row[5],
+                    )
+                ]
+                self.assertEqual(room_pk, ["unit_id", "trigger", "voice_id", "time"])
+            finally:
+                conn.close()
+
+            mdb = MDB(derived_db)
+            try:
+                catalog = MetadataCatalog(mdb)
+                audit = catalog.audit()
+                self.assertTrue(audit.is_complete, msg=audit.missing_required)
+                self.assertGreaterEqual(len(catalog.list_units()), 400)
+
+                for cat in (
+                    "Homescreen dialogue",
+                    "Guildhouse chibi chirps",
+                    "Monster descriptions",
+                    "Story metadata",
+                    "Caravan / event navigation comments",
+                ):
+                    hits = catalog.search("", category=cat, browse=True, limit=10)
+                    self.assertGreater(len(hits), 0, msg=cat)
+
+                skill_hits = catalog.search("100101", category="Unit skills", limit=10)
+                self.assertGreater(len(skill_hits), 0)
+                unit_hits = catalog.search("", category="Specific Unit (ID)", unit_id=103601, limit=25)
+                self.assertGreater(len(unit_hits), 0)
+
+                alias_cat = AliasCatalog.from_mdb(mdb)
+                alias_res = alias_cat.resolve("kyouka")
+                self.assertIn(103601, alias_res.resolved_unit_ids)
+
+                Cysp2Skel._unit_class_data = None
+                cysp = Cysp2Skel(root, mdb)
+                self.assertIn("103601", cysp.unit_data)
+                self.assertTrue(cysp.unit_data["103601"]["prefab_id"].isdecimal())
+            finally:
+                Cysp2Skel._unit_class_data = None
+                mdb.close()
+
+            snap1 = build_master_record_snapshot(derived_db)
+            snap2 = build_master_record_snapshot(derived_db)
+            self.assertEqual(snap1, snap2)
+            self.assertIn("unit_data", snap1)
+            self.assertIn("story_detail", snap1)
+            for tbl, rows in snap1.items():
+                if tbl == "__snapshot_meta__":
+                    continue
+                for row_key in rows:
+                    self.assertFalse(row_key.startswith("row:"), msg=f"{tbl}: {row_key}")
+
+            prov = json.loads(result.provenance_path.read_text(encoding="utf-8"))
+            self.assertEqual(prov["rsa_signature_status"], "skipped_by_config")
+            self.assertEqual(prov["aes_gcm_status"], "authenticated")
+            self.assertEqual(prov["optional_missing_tables"], [])
+
+    def test_stale_or_corrupt_cdb_provenance_does_not_invalidate_non_cdb_master_db(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src_sqlite = root / "decoded_0003.sqlite"
+            derived_db = root / "master_cdb_derived.db"
+            specs, _ = _build_synthetic_obfuscated_db(src_sqlite)
+            result = cma.build_derived_master_db(
+                src_sqlite,
+                derived_db,
+                truth_version="10071800",
+                anchor_specs=specs,
+            )
+
+            # Create a separate healthy non-CDB master.db and .bak baselines in the same folder.
+            non_cdb_master = root / "master.db"
+            shutil.copy2(derived_db, non_cdb_master)
+            conn = sqlite3.connect(non_cdb_master)
+            try:
+                cur = conn.execute(
+                    "UPDATE unit_comments SET description = 'Updated Robo Ninon line' WHERE id = 1001001"
+                )
+                self.assertEqual(cur.rowcount, 1)
+                conn.commit()
+            finally:
+                conn.close()
+            non_cdb_bak = root / "master.db.bak"
+            shutil.copy2(non_cdb_master, non_cdb_bak)
+            derived_bak = root / "master_cdb_derived.db.bak"
+            shutil.copy2(non_cdb_master, derived_bak)
+
+            # Stale cdb_master_provenance.json must NOT misclassify master.db or .bak baselines.
+            snap_master = build_master_record_snapshot(non_cdb_master)
+            self.assertIn("unit_comments", snap_master)
+            self.assertIn("unit_comments", build_master_record_snapshot(non_cdb_bak))
+            self.assertIn("unit_comments", build_master_record_snapshot(derived_bak))
+
+            delta_out = root / "delta_non_cdb"
+            plan = prepare_delta_plan(
+                output_dir=delta_out,
+                current_truth_version=10071800,
+                current_targets=[],
+                master_db_path=non_cdb_master,
+                previous_master_db_path=non_cdb_bak,
+            )
+            self.assertTrue(plan.master_snapshot_available)
+            self.assertEqual(plan.warnings, [])
+
+            # Corrupted cdb_master_provenance.json must STILL allow non-CDB master.db,
+            # while failing closed on master_cdb_derived.db.
+            result.provenance_path.write_text("{broken json", encoding="utf-8")
+            self.assertIn("unit_comments", build_master_record_snapshot(non_cdb_master))
+            self.assertEqual(build_master_record_snapshot(derived_db), {})
+
+            # Missing cdb_master_provenance.json must fail closed on master_cdb_derived.db,
+            # and still allow non-CDB master.db.
+            result.provenance_path.unlink()
+            self.assertIn("unit_comments", build_master_record_snapshot(non_cdb_master))
+            self.assertEqual(build_master_record_snapshot(derived_db), {})
+
+            plan_missing_prov = prepare_delta_plan(
+                output_dir=root / "delta_derived_missing_prov",
+                current_truth_version=10071801,
+                current_targets=[],
+                master_db_path=derived_db,
+            )
+            self.assertFalse(plan_missing_prov.master_snapshot_available)
+            self.assertTrue(plan_missing_prov.warnings)
+
+            # Custom-named derived DB bound via derived_db_filename fails closed when tampered.
+            custom_dir = root / "custom_derived_dir"
+            custom_dir.mkdir()
+            custom_derived = custom_dir / "custom_derived.db"
+            cma.build_derived_master_db(
+                src_sqlite,
+                custom_derived,
+                truth_version="10071800",
+                anchor_specs=specs,
+            )
+            self.assertIn("unit_comments", build_master_record_snapshot(custom_derived))
+            with custom_derived.open("ab") as fh:
+                fh.write(b"\x00" * 16)
+            self.assertEqual(build_master_record_snapshot(custom_derived), {})
+
+    def test_symlink_rejection_runs_before_resolve_on_target_and_provenance(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src_sqlite = root / "decoded_0003.sqlite"
+            specs, _ = _build_synthetic_obfuscated_db(src_sqlite)
+
+            # Direct unit check that _reject_link_components is invoked with the pre-resolve paths.
+            seen_paths: list[Path] = []
+            real_reject = cma._reject_link_components
+
+            def _record_reject(path: Path) -> None:
+                seen_paths.append(Path(path))
+                real_reject(path)
+
+            target_db = root / "master_cdb_derived.db"
+            prov_path = root / "custom_prov.json"
+            with patch.object(cma, "_reject_link_components", side_effect=_record_reject):
+                cma.build_derived_master_db(
+                    src_sqlite,
+                    target_db,
+                    provenance_path=prov_path,
+                    anchor_specs=specs,
+                )
+            self.assertGreaterEqual(len(seen_paths), 3)
+            self.assertEqual(seen_paths[0].name, src_sqlite.name)
+            self.assertEqual(seen_paths[1].name, target_db.name)
+            self.assertEqual(seen_paths[2].name, prov_path.name)
+
+            # Real filesystem symlink rejection for target_db and provenance_path (when OS permits).
+            real_dir = root / "real_target_dir"
+            real_dir.mkdir()
+            link_dir = root / "link_dir"
+            try:
+                os.symlink(real_dir, link_dir, target_is_directory=True)
+            except (OSError, NotImplementedError):
+                return
+
+            with self.assertRaises(cma.CdbMasterAdapterError) as ctx_db:
+                cma.build_derived_master_db(
+                    src_sqlite,
+                    link_dir / "master_cdb_derived.db",
+                    anchor_specs=specs,
+                )
+            self.assertEqual(ctx_db.exception.stage, "path_safety")
+            self.assertFalse((real_dir / "master_cdb_derived.db").exists())
+
+            with self.assertRaises(cma.CdbMasterAdapterError) as ctx_prov:
+                cma.build_derived_master_db(
+                    src_sqlite,
+                    root / "safe_out.db",
+                    provenance_path=link_dir / "cdb_master_provenance.json",
+                    anchor_specs=specs,
+                )
+            self.assertEqual(ctx_prov.exception.stage, "path_safety")
+            self.assertFalse((real_dir / "cdb_master_provenance.json").exists())
+
+    def test_input_output_and_provenance_path_aliasing_rejected_without_mutation(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src_sqlite = root / "decoded_0003.sqlite"
+            specs, _ = _build_synthetic_obfuscated_db(src_sqlite)
+            before_sha = _sha256_file(src_sqlite)
+
+            # 1) source == target_db
+            with self.assertRaises(cma.CdbMasterAdapterError) as ctx1:
+                cma.build_derived_master_db(src_sqlite, src_sqlite, anchor_specs=specs)
+            self.assertEqual(ctx1.exception.code, "path_alias")
+
+            # 2) source == provenance_path
+            with self.assertRaises(cma.CdbMasterAdapterError) as ctx2:
+                cma.build_derived_master_db(
+                    src_sqlite,
+                    root / "derived.db",
+                    provenance_path=src_sqlite,
+                    anchor_specs=specs,
+                )
+            self.assertEqual(ctx2.exception.code, "path_alias")
+
+            # 3) target_db == provenance_path
+            shared_out = root / "shared_target.db"
+            with self.assertRaises(cma.CdbMasterAdapterError) as ctx3:
+                cma.build_derived_master_db(
+                    src_sqlite,
+                    shared_out,
+                    provenance_path=shared_out,
+                    anchor_specs=specs,
+                )
+            self.assertEqual(ctx3.exception.code, "path_alias")
+
+            # Case-variant alias on Windows/case-insensitive filesystems.
+            if os.name == "nt":
+                with self.assertRaises(cma.CdbMasterAdapterError) as ctx_case:
+                    cma.build_derived_master_db(
+                        src_sqlite,
+                        root / "DECODED_0003.SQLITE",
+                        anchor_specs=specs,
+                    )
+                self.assertEqual(ctx_case.exception.code, "path_alias")
+
+            self.assertEqual(_sha256_file(src_sqlite), before_sha)
+            self.assertFalse(shared_out.exists())
+
+    def test_create_table_ddl_sanitizes_column_types_to_canonical_sqlite_affinities(self) -> None:
+        cases = {
+            "INTEGER PRIMARY KEY": "INTEGER",
+            "INT NOT NULL": "INTEGER",
+            "BIGINT": "INTEGER",
+            "UNSIGNED BIG INT": "INTEGER",
+            "VARCHAR(255)": "TEXT",
+            "NVARCHAR(64) COLLATE NOCASE": "TEXT",
+            "CLOB": "TEXT",
+            "TEXT, injected INT": "TEXT",
+            "TEXT CHECK(1=0)": "TEXT",
+            "DOUBLE PRECISION": "REAL",
+            "FLOAT": "REAL",
+            "BLOB": "BLOB",
+            "DECIMAL(10, 2)": "NUMERIC",
+            "NUMERIC": "NUMERIC",
+            "": "TEXT",
+            None: "TEXT",
+            "$$$": "TEXT",
+            "PRIMARY KEY": "TEXT",
+        }
+        canonical_set = {"INTEGER", "TEXT", "BLOB", "REAL", "NUMERIC"}
+        for raw, expected in cases.items():
+            actual = cma._normalize_sqlite_type_affinity(raw)
+            self.assertIn(actual, canonical_set)
+            self.assertEqual(actual, expected, msg=f"raw={raw!r}")
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src_sqlite = root / "decoded_exotic.sqlite"
+            derived_db = root / "master_cdb_derived.db"
+            specs, _ = _build_synthetic_obfuscated_db(src_sqlite)
+            before_sha = _sha256_file(src_sqlite)
+
+            real_resolve = cma.resolve_cdb_anchor_map
+
+            def _inject_hostile_column_types(*args, **kwargs):
+                report = real_resolve(*args, **kwargs)
+                ud_types = report["resolved_tables"]["unit_data"]["column_types"]
+                ud_types["unit_id"] = "INTEGER PRIMARY KEY"
+                ud_types["unit_name"] = "TEXT, injected INT CHECK(1=0)"
+                ud_types["kana"] = "VARCHAR(255) NOT NULL COLLATE NOCASE"
+                ud_types["comment"] = "DOUBLE PRECISION"
+                return report
+
+            with patch.object(cma, "resolve_cdb_anchor_map", side_effect=_inject_hostile_column_types):
+                result = cma.build_derived_master_db(
+                    src_sqlite,
+                    derived_db,
+                    truth_version="10071800",
+                    anchor_specs=specs,
+                )
+
+            self.assertEqual(_sha256_file(src_sqlite), before_sha)
+            self.assertTrue(DatabaseUpdater.validate_database_file(derived_db).valid)
+            conn = sqlite3.connect(derived_db)
+            try:
+                views = conn.execute("SELECT name FROM sqlite_master WHERE type='view'").fetchall()
+                self.assertEqual(views, [])
+                table_names = [
+                    row[0]
+                    for row in conn.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+                    ).fetchall()
+                ]
+                for tbl in table_names:
+                    pragma = conn.execute(f'PRAGMA table_info("{tbl}")').fetchall()
+                    self.assertTrue(any(int(r[5]) > 0 for r in pragma), msg=f"Missing PK on {tbl}")
+                    for col_row in pragma:
+                        self.assertIn(col_row[2], canonical_set, msg=f"{tbl}.{col_row[1]}={col_row[2]!r}")
+                ud_cols = {
+                    r[1]: r[2] for r in conn.execute('PRAGMA table_info("unit_data")').fetchall()
+                }
+                self.assertNotIn("injected", ud_cols)
+                self.assertEqual(ud_cols["unit_id"], "INTEGER")
+                self.assertEqual(ud_cols["unit_name"], "TEXT")
+                self.assertEqual(ud_cols["kana"], "TEXT")
+                self.assertEqual(ud_cols["comment"], "REAL")
+            finally:
+                conn.close()
+            self.assertEqual(result.provenance["derived_db_filename"], derived_db.name)
+
+    def test_divergent_twin_tables_fail_closed_for_row_count_and_content_mismatch(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src_sqlite = root / "decoded_0003.sqlite"
+            specs, _ = _build_synthetic_obfuscated_db(src_sqlite)
+
+            # Baseline: identical twins resolve cleanly.
+            clean_report = cam.resolve_cdb_anchor_map(src_sqlite, anchor_specs=specs)
+            self.assertEqual(clean_report["status"], "passed")
+            uc_info = clean_report["resolved_tables"]["unit_comments"]
+            self.assertEqual(uc_info["twin_count"], 2)
+            self.assertTrue(uc_info["row_counts_consistent"])
+            self.assertTrue(uc_info["content_consistent"])
+            twin_a, twin_b = uc_info["twin_tables"]
+            twin_a_cols = uc_info["columns_by_table"][twin_a]
+            twin_b_cols = uc_info["columns_by_table"][twin_b]
+
+            # Case 1: same row count (4 == 4), different mapped content on a non-anchor row -> fails closed.
+            content_diff_db = root / "content_diff.sqlite"
+            shutil.copy2(src_sqlite, content_diff_db)
+            conn = sqlite3.connect(content_diff_db)
+            try:
+                conn.execute(
+                    f'INSERT INTO "{twin_a}" ("{twin_a_cols["id"]}", "{twin_a_cols["unit_id"]}", "{twin_a_cols["description"]}") '
+                    "VALUES (9999001, 100101, 'Twin A extra line')"
+                )
+                conn.execute(
+                    f'INSERT INTO "{twin_b}" ("{twin_b_cols["id"]}", "{twin_b_cols["unit_id"]}", "{twin_b_cols["description"]}") '
+                    "VALUES (9999001, 100101, 'Twin B tampered line')"
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            diff_report = cam.resolve_cdb_anchor_map(content_diff_db, anchor_specs=specs)
+            self.assertEqual(diff_report["status"], "failed")
+            self.assertIn("unit_comments", diff_report["unresolved_tables"])
+            self.assertEqual(
+                diff_report["unresolved_tables"]["unit_comments"]["reason"],
+                "divergent_twins",
+            )
+            self.assertTrue(diff_report["unresolved_tables"]["unit_comments"]["row_counts_consistent"])
+            self.assertFalse(diff_report["unresolved_tables"]["unit_comments"]["content_consistent"])
+            self.assertNotIn("unit_comments", diff_report["resolved_tables"])
+            with self.assertRaises(cma.CdbMasterAdapterError) as ctx_content:
+                cma.build_derived_master_db(
+                    content_diff_db,
+                    root / "out_content_diff.db",
+                    anchor_specs=specs,
+                )
+            self.assertEqual(ctx_content.exception.stage, "anchor_resolution")
+
+            # Case 2: row-count divergence (4 vs 3) -> fails closed.
+            row_diff_db = root / "row_diff.sqlite"
+            shutil.copy2(src_sqlite, row_diff_db)
+            conn = sqlite3.connect(row_diff_db)
+            try:
+                conn.execute(
+                    f'INSERT INTO "{twin_a}" ("{twin_a_cols["id"]}", "{twin_a_cols["unit_id"]}", "{twin_a_cols["description"]}") '
+                    "VALUES (9999002, 100101, 'Extra row only in twin A')"
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            row_report = cam.resolve_cdb_anchor_map(row_diff_db, anchor_specs=specs)
+            self.assertEqual(row_report["status"], "failed")
+            self.assertEqual(
+                row_report["unresolved_tables"]["unit_comments"]["reason"],
+                "divergent_twins",
+            )
+            self.assertFalse(row_report["unresolved_tables"]["unit_comments"]["row_counts_consistent"])
+

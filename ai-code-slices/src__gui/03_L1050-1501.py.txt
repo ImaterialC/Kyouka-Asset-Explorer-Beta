@@ -1,0 +1,452 @@
+    def _notebook_tooltip_text(self, notebook: ttk.Notebook, event: Any) -> str:
+        """Explain workspace and nested tabs when the user hovers over a tab label."""
+        try:
+            index = notebook.index(f"@{event.x},{event.y}")
+            tab_id = notebook.tabs()[index]
+            tab_name = str(notebook.tab(tab_id, "text") or "").strip()
+        except (tk.TclError, IndexError, ValueError):
+            return ""
+        descriptions = {
+            "Download": "One continuous target-selection workspace. Double-click an ordinary preset to verify/apply its filters only; edit Manifest, AssetBundle, and File filters, set filename exclusions, post-download bundle content, and download options. Use the separate Preview tab, then Start Download.",
+            "Explorer": "Browse all CDN manifests (AssetBundles, Sound, Movie) in a 2-pane folder-and-file Explorer with clickable breadcrumbs, global alias/glossary search, Raw CDN Path toggle, tri-state checkboxes, bounded pagination, and exact handoff to Download without blanket CDN downloads.",
+            "Manifests": "Browse the CDN manifest index for the active TruthVersion. Load or refresh manifest lists, inspect individual entries, and send exact targets to Download.",
+            "Converter": "Convert existing .unity3d, .awb, and .usm files from disk without downloading them from the CDN.",
+            "Glossary": "Decode common asset paths, Story IDs, Unit IDs, and project naming conventions. Use this when a filename or identifier is unfamiliar.",
+            "Failed": "Review saved download and conversion failures. Retry routes each task through its failed stage and keeps unresolved work in the list.",
+            "Spine": "Download the CYSP dependencies for a Unit and build its Spine .skel skeleton file.",
+            "Settings": "Configure output folders, external conversion tools, network timeouts, download threads, CPU parsing/conversion processes, and conversion options.",
+            "Metadata": "Search and browse the external local Master DB, inspect Unit/skill/Event records, find related CDN/Unity evidence, and export Japanese translation data. When the database is missing, DB-dependent controls stay disabled until you click the Master DB header indicator to install a validated source.",
+            "Log": "View the session activity history, including download, parsing, conversion, retry, warning, and error messages. Download and parsing workflows open this tab automatically; logs remain available until cleared.",
+            "Preview": "Review the exact resolved manifest targets, counts, exclusions, and estimated byte size before starting a download. Preview is a main workspace tab beside Download.",
+        }
+        if tab_name in descriptions:
+            return descriptions[tab_name]
+        lowered = tab_name.casefold()
+        if "cdn filename" in lowered:
+            return "Exact CDN manifest matches for the selected metadata IDs. Select entries to download, queue, or use as a specific Download target."
+        if "unity" in lowered or "object" in lowered:
+            return "Local Unity object search results. Inspect Path IDs, object types, names, script metadata, and Japanese text without assuming a semantic DB link."
+        return f"Open the '{tab_name}' workspace/view. Hover its controls for action-specific instructions."
+
+    def _install_control_tooltips(self, container: tk.Misc | None = None) -> None:
+        """Attach a tooltip to every interactive control unless a precise one exists."""
+        widget_types = (
+            ttk.Button,
+            ttk.Checkbutton,
+            ttk.Radiobutton,
+            ttk.Entry,
+            ttk.Spinbox,
+            ttk.Combobox,
+            ttk.Treeview,
+            ttk.Scrollbar,
+            ttk.Scale,
+            ttk.Notebook,
+            ttk.Label,
+            tk.Label,
+            tk.Button,
+            tk.Checkbutton,
+            tk.Radiobutton,
+            tk.Entry,
+            tk.Spinbox,
+            tk.Scale,
+            tk.Listbox,
+            tk.Text,
+        )
+        root_widget = container or self.root
+        try:
+            if not root_widget.winfo_exists():
+                return
+            stack = list(root_widget.winfo_children())
+        except tk.TclError:
+            return
+        registry = getattr(self, "_explicit_widget_tooltips", None)
+        explicit_widgets = set(registry) if isinstance(registry, Mapping) else set()
+        while stack:
+            widget = stack.pop()
+            try:
+                stack.extend(widget.winfo_children())
+            except tk.TclError:
+                pass
+            if not isinstance(widget, widget_types):
+                continue
+            if getattr(widget, "_kyouka_tooltip_attached", False):
+                continue
+            try:
+                if isinstance(widget, ttk.Notebook):
+                    HoverTooltip(
+                        widget,
+                        lambda event, target=widget: self._notebook_tooltip_text(target, event),
+                        delay_ms=90,
+                    )
+                    continue
+                if isinstance(widget, (ttk.Label, tk.Label)) and widget not in explicit_widgets:
+                    cursor = str(widget.cget("cursor") or "").casefold()
+                    if cursor not in {"hand2", "hand"}:
+                        continue
+                HoverTooltip(
+                    widget,
+                    lambda _event, target=widget: self._tooltip_widget_text(target),
+                    delay_ms=90,
+                )
+            except (tk.TclError, AttributeError):
+                continue
+
+    def _build_menubar(self) -> None:
+        menubar = tk.Menu(self.root)
+        options_menu = tk.Menu(menubar, tearoff=False)
+        options_menu.add_command(
+            label="Edit User Aliases (user_aliases.json)...",
+            command=self._edit_user_aliases,
+        )
+        options_menu.add_command(
+            label="Open Alias Folder...",
+            command=self._open_alias_folder,
+        )
+        options_menu.add_separator()
+        options_menu.add_command(
+            label="Reload Aliases",
+            command=self._reload_aliases,
+        )
+        options_menu.add_separator()
+        options_menu.add_command(
+            label="Open Output Folder...",
+            command=self._open_output_folder,
+        )
+        options_menu.add_separator()
+        options_menu.add_command(
+            label="Exit Kyouka",
+            command=lambda: self._on_close(force_quit=True),
+        )
+        menubar.add_cascade(label="Options", menu=options_menu)
+        self.options_menu = options_menu
+        self._options_menu_tooltip = HoverTooltip(
+            options_menu, self._options_menu_tooltip_text, delay_ms=90
+        )
+
+        help_menu = tk.Menu(menubar, tearoff=False)
+        help_menu.add_command(label="Quick Guide", command=self._show_help, accelerator="F1")
+        help_menu.add_command(label="About Kyouka Asset Explorer", command=self._show_about)
+        help_menu.add_separator()
+        help_menu.add_command(label="Support the Author...", command=self._show_support)
+        help_menu.add_command(label="Project Repository", command=self._open_project_repository)
+        help_menu.add_command(label="Report an Issue", command=self._open_issue_tracker)
+        menubar.add_cascade(label="Help", menu=help_menu)
+        self.help_menu = help_menu
+        self._help_menu_tooltip = HoverTooltip(
+            help_menu, self._help_menu_tooltip_text, delay_ms=90
+        )
+        self.root.configure(menu=menubar)
+        self.root.bind("<F1>", lambda _event: self._show_help())
+
+    def _options_menu_tooltip_text(self, event: Any) -> str:
+        """Explain each Options-menu command when the user hovers over its row."""
+        try:
+            index = self.options_menu.index(f"@{event.x},{event.y}")
+            if self.options_menu.type(index) != "command":
+                return ""
+            label = str(self.options_menu.entrycget(index, "label") or "")
+        except (tk.TclError, AttributeError, TypeError, ValueError):
+            return ""
+        descriptions = {
+            "Edit User Aliases (user_aliases.json)...": (
+                "Open user_aliases.json in your default editor. Creates a clean schema_version=1 "
+                "template if missing, and never overwrites an existing malformed file."
+            ),
+            "Open Alias Folder...": "Open the directory containing user_aliases.json.",
+            "Reload Aliases": (
+                "Clear cached alias indexes and reload user_aliases.json and packaged aliases "
+                "without restarting the application."
+            ),
+            "Open Output Folder...": (
+                "Open the configured output directory containing downloaded raw assets, manifests, "
+                "and converted files."
+            ),
+            "Exit Kyouka": (
+                "Exit Kyouka Asset Explorer cleanly. If a background task is active, requests cancellation "
+                "and waits for safe shutdown before closing."
+            ),
+        }
+        return descriptions.get(label, "")
+
+    def _edit_user_aliases(self) -> None:
+        """Ensure a valid template exists if missing (never overwriting corrupt JSON), then open it."""
+        try:
+            target, created, warning = ensure_user_aliases_template()
+        except TimeoutError as exc:
+            self._append_log("error", f"Timed out locking user_aliases.json: {exc}")
+            messagebox.showerror(
+                "User Aliases Busy",
+                f"Could not acquire lock for user_aliases.json:\n{exc}",
+                parent=self.root,
+            )
+            return
+        if warning is not None:
+            self._append_log("warn", f"User aliases file warning ({target.name}): {warning}")
+            messagebox.showwarning(
+                "User Aliases JSON Warning",
+                (
+                    f"{warning}\n\n"
+                    "The existing file was preserved without modification. "
+                    "It will now be opened so you can review and fix it directly."
+                ),
+                parent=self.root,
+            )
+        elif created:
+            self._append_log("info", f"Created user_aliases.json template at {target}.")
+        try:
+            _open_file_in_os(target)
+        except OSError as exc:
+            messagebox.showerror(
+                "Unable to Open Aliases File",
+                f"Could not open {target}:\n{exc}",
+                parent=self.root,
+            )
+
+    def _open_alias_folder(self) -> None:
+        """Open the runtime state folder containing user_aliases.json."""
+        target = runtime_state_path("user_aliases.json")
+        try:
+            _open_folder_in_os(target.parent)
+        except OSError as exc:
+            messagebox.showerror(
+                "Unable to Open Alias Folder",
+                f"Could not open {target.parent}:\n{exc}",
+                parent=self.root,
+            )
+
+    def _reload_aliases(self) -> None:
+        """Clear cached AliasCatalog & IntentResolver instances, reload user_aliases.json, and refresh Glossary, Explorer, and Metadata."""
+        MetadataCatalog.clear_japanese_text_cache()
+        self._invalidate_explorer_alias_cache()
+        catalog = AliasCatalog()
+        warnings = catalog.warnings
+        if warnings:
+            joined = "; ".join(warnings)
+            self._append_log("warn", f"Aliases reloaded with warnings: {joined}")
+            if hasattr(self, "_set_metadata_alias_banner"):
+                self._set_metadata_alias_banner(f"Alias reload warning: {joined}")
+            if hasattr(self, "stage_var"):
+                self.stage_var.set("Aliases reloaded with warnings (see Log).")
+            messagebox.showwarning(
+                "Alias Reload Warnings",
+                f"Aliases were reloaded, but warnings were reported:\n\n{joined}",
+                parent=self.root,
+            )
+        else:
+            self._append_log(
+                "success",
+                "Reloaded packaged and user aliases cleanly without restarting.",
+            )
+            if hasattr(self, "_set_metadata_alias_banner"):
+                self._set_metadata_alias_banner("")
+            if hasattr(self, "stage_var"):
+                self.stage_var.set("Aliases reloaded cleanly.")
+
+    def _help_menu_tooltip_text(self, event: Any) -> str:
+        """Explain each Help-menu command when the user hovers over its row."""
+        try:
+            index = self.help_menu.index(f"@{event.x},{event.y}")
+            if self.help_menu.type(index) != "command":
+                return ""
+            label = str(self.help_menu.entrycget(index, "label") or "")
+        except (tk.TclError, AttributeError, TypeError, ValueError):
+            return ""
+        descriptions = {
+            "Quick Guide": "Open the beginner guide covering Delta Update, Quick Target Presets, download filters, conversion, metadata, and the main workflows. You can also press F1.",
+            "About Kyouka Asset Explorer": "Show the application version, project identity, credits, and project links.",
+            "Support the Author...": "Open the optional support dialog. This does not unlock or change application features.",
+            "Project Repository": "Open the public GitHub repository containing source code, releases, documentation, and development history.",
+            "Report an Issue": "Open the GitHub issue tracker to report a reproducible bug or request a feature. Include steps, expected behavior, actual behavior, and relevant logs.",
+        }
+        return descriptions.get(label, "")
+
+    @staticmethod
+    def _open_external_url(url: str) -> None:
+        try:
+            webbrowser.open(url, new=2)
+        except Exception:
+            pass
+
+    def _open_project_repository(self) -> None:
+        self._open_external_url("https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta")
+
+    def _open_issue_tracker(self) -> None:
+        self._open_external_url("https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues")
+
+    def _show_support(self, parent: tk.Misc | None = None) -> None:
+        """Open one support dialog and keep it above the window that requested it."""
+        if self._support_dialog is not None:
+            try:
+                if self._support_dialog.window.winfo_exists():
+                    self._support_dialog.window.lift()
+                    self._support_dialog.window.focus_force()
+                    return
+            except tk.TclError:
+                pass
+            self._support_dialog = None
+        self._support_dialog = SupportAuthorDialog(parent or self.root)
+
+    def _show_help(self) -> None:
+        """Show a clean, scrollable guide without a selectable text overlay."""
+        win = tk.Toplevel(self.root)
+        win.after_idle(lambda window=win: self._install_control_tooltips(window))
+        win.title("Kyouka Asset Explorer Beta — Quick Guide")
+        win.geometry("740x620")
+        win.minsize(560, 440)
+        win.configure(bg=COLORS["bg"])
+        win.transient(self.root)
+
+        outer = ttk.Frame(win, style="Card.TFrame", padding=18)
+        outer.pack(fill="both", expand=True, padx=12, pady=12)
+        outer.columnconfigure(0, weight=1)
+        outer.rowconfigure(1, weight=1)
+
+        header = ttk.Frame(outer, style="Card.TFrame")
+        header.grid(row=0, column=0, sticky="ew")
+        ttk.Label(header, text="Quick Guide", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(
+            header,
+            text="A practical overview of the main tools and their workflows.",
+            style="Muted.TLabel",
+        ).pack(anchor="w", pady=(4, 0))
+
+        content_frame = tk.Frame(outer, bg=COLORS["surface"], highlightthickness=0, bd=0)
+        content_frame.grid(row=1, column=0, sticky="nsew", pady=(14, 12))
+        content_frame.columnconfigure(0, weight=1)
+        content_frame.rowconfigure(0, weight=1)
+
+        canvas = tk.Canvas(
+            content_frame,
+            bg=COLORS["surface"],
+            highlightthickness=0,
+            bd=0,
+            relief="flat",
+        )
+        scrollbar = ttk.Scrollbar(content_frame, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=scrollbar.set)
+        canvas.grid(row=0, column=0, sticky="nsew")
+        scrollbar.grid(row=0, column=1, sticky="ns")
+
+        inner = tk.Frame(canvas, bg=COLORS["surface"], padx=14, pady=12)
+        inner_id = canvas.create_window((0, 0), window=inner, anchor="nw")
+        descriptions: list[tk.Label] = []
+
+        for heading, description in QUICK_GUIDE_SECTIONS:
+            title_label = tk.Label(
+                inner,
+                text=heading,
+                anchor="w",
+                justify="left",
+                font=("Segoe UI", 10, "bold"),
+                fg=COLORS["text"],
+                bg=COLORS["surface"],
+                bd=0,
+                highlightthickness=0,
+                padx=0,
+                pady=5,
+            )
+            title_label.pack(fill="x", anchor="w")
+            body_label = tk.Label(
+                inner,
+                text=description,
+                anchor="w",
+                justify="left",
+                font=("Segoe UI", 10),
+                fg=COLORS["text"],
+                bg=COLORS["surface"],
+                bd=0,
+                highlightthickness=0,
+                padx=0,
+                pady=0,
+            )
+            body_label.pack(fill="x", anchor="w", pady=(0, 8))
+            descriptions.append(body_label)
+
+        def _update_scroll_region(_event: Any = None) -> None:
+            try:
+                bbox = canvas.bbox("all")
+                if bbox is not None:
+                    canvas.configure(scrollregion=bbox)
+            except tk.TclError:
+                pass
+
+        def _resize_content(event: tk.Event) -> None:
+            canvas.itemconfigure(inner_id, width=event.width)
+            wrap = max(300, event.width - 30)
+            for label in descriptions:
+                label.configure(wraplength=wrap)
+            _update_scroll_region()
+
+        def _on_mousewheel(event: Any) -> str | None:
+            delta = getattr(event, "delta", 0)
+            if delta:
+                step = int(-delta / 120) if abs(delta) >= 120 else (-1 if delta > 0 else 1)
+                canvas.yview_scroll(step, "units")
+                return "break"
+            return None
+
+        def _on_scroll_up(_event: Any) -> str:
+            canvas.yview_scroll(-1, "units")
+            return "break"
+
+        def _on_scroll_down(_event: Any) -> str:
+            canvas.yview_scroll(1, "units")
+            return "break"
+
+        canvas.bind("<Configure>", _resize_content)
+        inner.bind("<Configure>", _update_scroll_region)
+
+        footer = ttk.Frame(outer, style="Card.TFrame")
+        footer.grid(row=2, column=0, sticky="e")
+        ttk.Button(footer, text="Close", command=win.destroy).pack(side="right")
+
+        guide_bindtag = f"kyouka_quick_guide_{id(win)}"
+        if hasattr(win, "bind_class"):
+            win.bind_class(guide_bindtag, "<MouseWheel>", _on_mousewheel, add="+")
+            win.bind_class(guide_bindtag, "<Button-4>", _on_scroll_up, add="+")
+            win.bind_class(guide_bindtag, "<Button-5>", _on_scroll_down, add="+")
+
+            def _attach_guide_bindtag(root_widget: Any) -> None:
+                stack = [root_widget]
+                while stack:
+                    item = stack.pop()
+                    if hasattr(item, "winfo_children"):
+                        try:
+                            stack.extend(item.winfo_children())
+                        except tk.TclError:
+                            pass
+                    if hasattr(item, "bindtags"):
+                        try:
+                            current_tags = tuple(item.bindtags())
+                            if guide_bindtag not in current_tags:
+                                item.bindtags((guide_bindtag, *current_tags))
+                        except tk.TclError:
+                            pass
+
+            _attach_guide_bindtag(win)
+
+            def _cleanup_guide_bindtag(event: Any = None) -> None:
+                if event is not None and getattr(event, "widget", win) is not win:
+                    return
+                if hasattr(win, "unbind_class"):
+                    for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+                        try:
+                            win.unbind_class(guide_bindtag, sequence)
+                        except tk.TclError:
+                            pass
+
+            win.bind("<Destroy>", _cleanup_guide_bindtag, add="+")
+        else:
+            canvas.bind("<MouseWheel>", _on_mousewheel)
+            canvas.bind("<Button-4>", _on_scroll_up)
+            canvas.bind("<Button-5>", _on_scroll_down)
+
+        win.bind("<Escape>", lambda _event: win.destroy())
+        win.update_idletasks()
+        _update_scroll_region()
+        win.after_idle(_update_scroll_region)
+        width, height = win.winfo_width(), win.winfo_height()
+        x = max(0, self.root.winfo_rootx() + (self.root.winfo_width() - width) // 2)
+        y = max(0, self.root.winfo_rooty() + (self.root.winfo_height() - height) // 2)
+        win.geometry(f"+{x}+{y}")
+

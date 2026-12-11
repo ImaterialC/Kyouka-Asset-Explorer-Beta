@@ -1,0 +1,451 @@
+from __future__ import annotations
+
+import hashlib
+import sqlite3
+import tempfile
+import unittest
+from contextlib import contextmanager
+from pathlib import Path
+from unittest.mock import patch
+
+from src.asset_inventory import (
+    LEGACY_MIGRATION_BATCH_SIZE,
+    UNITY_TEXT_SCAN_VERSION,
+    AssetInventory,
+    UnityObjectRecord,
+    UnityTextField,
+    _iter_cursor_batches,
+)
+
+
+@contextmanager
+def _sqlite_connection(path: Path):
+    """Commit test writes and always release the SQLite file handle (Windows-safe)."""
+    connection = sqlite3.connect(path)
+    connection.row_factory = sqlite3.Row
+    try:
+        with connection:
+            yield connection
+    finally:
+        connection.close()
+
+
+class AssetInventoryTests(unittest.TestCase):
+    def test_indexes_and_searches_object_metadata_with_cdn_identity(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            database_path = root / ".kyouka_asset_inventory.sqlite3"
+            local_path = root / "a" / "storydata" / "assetbundle" / "storydata_1001001.unity3d"
+            inventory = AssetInventory(database_path)
+
+            indexed = inventory.index_bundle(
+                truth_version=123456,
+                manifest_name="storydata2_assetmanifest",
+                raw_path="a/storydata_1001001.unity3d",
+                original_name="storydata_1001001.unity3d",
+                content_hash="ABCDEF1234",
+                expected_size=4096,
+                local_path=local_path,
+                objects=[
+                    UnityObjectRecord(
+                        101,
+                        "TextAsset",
+                        "storydata_1001001",
+                        "assets/_elementsresources/resources/a/story/storydata_1001001",
+                    ),
+                    UnityObjectRecord(
+                        202,
+                        "MonoBehaviour",
+                        "story_label_component",
+                        "assets/resources/story/story_label_component",
+                        "Type tree unavailable",
+                    ),
+                ],
+            )
+
+            self.assertEqual(indexed, 2)
+            self.assertEqual(inventory.stats().bundle_count, 1)
+            self.assertEqual(inventory.stats().object_count, 2)
+
+            # A bundle-name match intentionally returns every object in that bundle.
+            bundle_results = inventory.search_objects("storydata_1001001")
+            self.assertEqual(len(bundle_results), 2)
+
+            results = inventory.search_objects(
+                "storydata_1001001", object_type="TextAsset"
+            )
+            self.assertEqual(len(results), 1)
+            self.assertEqual(results[0]["truth_version"], 123456)
+            self.assertEqual(results[0]["manifest_name"], "storydata2_assetmanifest")
+            self.assertEqual(results[0]["raw_path"], "a/storydata_1001001.unity3d")
+            self.assertEqual(results[0]["original_name"], "storydata_1001001.unity3d")
+            self.assertEqual(results[0]["content_hash"], "abcdef1234")
+            self.assertEqual(results[0]["path_id"], 101)
+            self.assertEqual(results[0]["object_type"], "TextAsset")
+
+            script_results = inventory.search_objects(
+                "story_label", object_type="MonoBehaviour"
+            )
+            self.assertEqual(len(script_results), 1)
+            self.assertEqual(script_results[0]["name_error"], "Type tree unavailable")
+
+            exact_bundle = inventory.list_bundle_objects(
+                raw_path="a/storydata_1001001.unity3d",
+                manifest_name="storydata2_assetmanifest",
+                truth_version=123456,
+            )
+            self.assertEqual(len(exact_bundle), 2)
+
+    def test_stores_pool_token_manifest_md5_and_actual_local_hashes_separately(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            raw_bytes = b"storydata raw"
+            local_path = root / "storydata.unity3d"
+            local_path.write_bytes(raw_bytes)
+            inventory = AssetInventory(root / "inventory.sqlite3")
+
+            inventory.index_bundle(
+                truth_version=123456,
+                manifest_name="storydata2_assetmanifest",
+                raw_path="a/storydata.unity3d",
+                original_name="storydata.unity3d",
+                pool_token="CDN-Pool-Token",
+                manifest_content_md5=hashlib.md5(raw_bytes).hexdigest(),
+                expected_size=len(raw_bytes),
+                local_path=local_path,
+                objects=[UnityObjectRecord(77, "TextAsset", "storydata_label")],
+            )
+
+            with _sqlite_connection(inventory.path) as connection:
+                row = connection.execute("SELECT * FROM bundles").fetchone()
+
+            self.assertEqual(row["pool_token"], "cdn-pool-token")
+            self.assertEqual(row["manifest_content_md5"], hashlib.md5(raw_bytes).hexdigest())
+            self.assertEqual(row["expected_size"], len(raw_bytes))
+            self.assertEqual(row["actual_size"], len(raw_bytes))
+            self.assertEqual(row["local_md5"], hashlib.md5(raw_bytes).hexdigest())
+            self.assertEqual(row["local_sha256"], hashlib.sha256(raw_bytes).hexdigest())
+
+            # The compatibility alias remains available to older read callers,
+            # but it means the pool token, never the byte-level digest.
+            result = inventory.search_objects("storydata_label")[0]
+            self.assertEqual(result["pool_token"], "cdn-pool-token")
+            self.assertEqual(result["content_hash"], "cdn-pool-token")
+            self.assertEqual(result["manifest_content_md5"], hashlib.md5(raw_bytes).hexdigest())
+            self.assertEqual(result["local_sha256"], hashlib.sha256(raw_bytes).hexdigest())
+
+            self.assertFalse(
+                inventory.contains_bundle(
+                    truth_version=123456,
+                    manifest_name="storydata2_assetmanifest",
+                    raw_path="a/storydata.unity3d",
+                    pool_token="cdn-pool-token",
+                    manifest_content_md5="0" * 32,
+                    expected_size=len(raw_bytes),
+                )
+            )
+            self.assertFalse(
+                inventory.has_current_text_scan(
+                    truth_version=123456,
+                    manifest_name="storydata2_assetmanifest",
+                    raw_path="a/storydata.unity3d",
+                    pool_token="cdn-pool-token",
+                    manifest_content_md5="0" * 32,
+                    expected_size=len(raw_bytes),
+                )
+            )
+
+    def test_same_size_local_bundle_mutation_invalidates_inventory_and_text_scan(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            local_path = root / "bundle.unity3d"
+            original = b"ORIGINAL-BUNDLE"
+            changed = b"CHANGED--BUNDLE"
+            self.assertEqual(len(original), len(changed))
+            local_path.write_bytes(original)
+            inventory = AssetInventory(root / "inventory.sqlite3")
+            identity = dict(truth_version=99, manifest_name="unit2_assetmanifest",
+                raw_path="a/bundle.unity3d", pool_token="stable-pool-token",
+                expected_size=len(original))
+            inventory.index_bundle(**identity, original_name="bundle.unity3d",
+                local_path=local_path, objects=[UnityObjectRecord(1, "TextAsset", "original_object")])
+            original_sha = hashlib.sha256(original).hexdigest()
+            self.assertTrue(inventory.contains_bundle(**identity, local_sha256=original_sha))
+            self.assertTrue(inventory.has_current_text_scan(**identity, local_sha256=original_sha))
+            local_path.write_bytes(changed)
+            changed_sha = hashlib.sha256(changed).hexdigest()
+            self.assertNotEqual(original_sha, changed_sha)
+            self.assertFalse(inventory.contains_bundle(**identity, local_sha256=changed_sha))
+            self.assertFalse(inventory.has_current_text_scan(**identity, local_sha256=changed_sha))
+            self.assertFalse(inventory.contains_bundle(**identity, local_sha256=""))
+            self.assertFalse(inventory.has_current_text_scan(**identity, local_sha256=""))
+
+    def test_inventory_local_digest_mismatch_invalidates_even_with_manifest_md5(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            local_path = root / "bundle.unity3d"
+            original, changed = b"MANIFEST-ORIGINAL", b"MANIFEST-CHANGED!"
+            self.assertEqual(len(original), len(changed))
+            local_path.write_bytes(original)
+            inventory = AssetInventory(root / "inventory.sqlite3")
+            identity = dict(truth_version=100, manifest_name="unit2_assetmanifest",
+                raw_path="a/bundle.unity3d", pool_token="stable-pool-token",
+                manifest_content_md5=hashlib.md5(original).hexdigest(),
+                expected_size=len(original))
+            inventory.index_bundle(**identity, original_name="bundle.unity3d",
+                local_path=local_path, objects=[UnityObjectRecord(1, "TextAsset", "original_object")])
+            local_path.write_bytes(changed)
+            changed_sha = hashlib.sha256(changed).hexdigest()
+            self.assertFalse(inventory.contains_bundle(**identity, local_sha256=changed_sha))
+            self.assertFalse(inventory.has_current_text_scan(**identity, local_sha256=changed_sha))
+
+    def test_manifest_digest_requires_local_file_bytes(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            inventory = AssetInventory(root / "inventory.sqlite3")
+            with self.assertRaisesRegex(FileNotFoundError, "local bundle is missing"):
+                inventory.index_bundle(
+                    truth_version=1,
+                    manifest_name="storydata2_assetmanifest",
+                    raw_path="a/missing.unity3d",
+                    original_name="missing.unity3d",
+                    pool_token="pool-token",
+                    manifest_content_md5="a" * 32,
+                    expected_size=10,
+                    local_path=root / "missing.unity3d",
+                    objects=[UnityObjectRecord(1, "TextAsset", "must_not_index")],
+                )
+            self.assertEqual(inventory.stats().bundle_count, 0)
+            self.assertEqual(inventory.stats().object_count, 0)
+
+    def test_manifest_md5_mismatch_does_not_replace_existing_inventory_rows(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            local_path = root / "bundle.unity3d"
+            original_bytes = b"ORIGINAL"
+            changed_bytes = b"REVISED!"
+            self.assertEqual(len(original_bytes), len(changed_bytes))
+            local_path.write_bytes(original_bytes)
+            inventory = AssetInventory(root / "inventory.sqlite3")
+            manifest_md5 = hashlib.md5(original_bytes).hexdigest()
+
+            inventory.index_bundle(
+                truth_version=456,
+                manifest_name="unit2_assetmanifest",
+                raw_path="a/bundle.unity3d",
+                original_name="bundle.unity3d",
+                pool_token="same-pool-token",
+                manifest_content_md5=manifest_md5,
+                expected_size=len(original_bytes),
+                local_path=local_path,
+                objects=[UnityObjectRecord(1, "TextAsset", "original_index")],
+            )
+            local_path.write_bytes(changed_bytes)
+
+            with self.assertRaisesRegex(ValueError, "MD5 does not match"):
+                inventory.index_bundle(
+                    truth_version=456,
+                    manifest_name="unit2_assetmanifest",
+                    raw_path="a/bundle.unity3d",
+                    original_name="bundle.unity3d",
+                    pool_token="same-pool-token",
+                    manifest_content_md5=manifest_md5,
+                    expected_size=len(original_bytes),
+                    local_path=local_path,
+                    objects=[UnityObjectRecord(2, "TextAsset", "corrupted_reindex")],
+                )
+
+            # Integrity is checked before the inventory transaction replaces
+            # object rows, so the previous successful scan remains intact.
+            self.assertEqual(
+                [row["object_name"] for row in inventory.search_objects("bundle.unity3d")],
+                ["original_index"],
+            )
+
+    def test_indexes_and_exports_japanese_fields_with_exact_unity_provenance(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            inventory = AssetInventory(root / "inventory.sqlite3")
+            inventory.index_bundle(
+                truth_version=987654,
+                manifest_name="unit2_assetmanifest",
+                raw_path="a/unit_chara_100101.unity3d",
+                original_name="unit_chara_100101.unity3d",
+                content_hash="bundle-hash",
+                expected_size=8192,
+                local_path=root / "unit_chara_100101.unity3d",
+                objects=[
+                    UnityObjectRecord(
+                        path_id=3001,
+                        object_type="MonoBehaviour",
+                        object_name="unit_skill_label",
+                        container="assets/resources/unit/unit_skill_label",
+                        script_name="UnitSkillLabel",
+                        script_namespace="Game.Localization",
+                        script_assembly="Assembly-CSharp",
+                        japanese_texts=(
+                            UnityTextField("m_Data.labels[0].text", "ヒヨリのスキル"),
+                            UnityTextField("m_Data.labels[1].text", "物理ダメージ"),
+                        ),
+                    )
+                ],
+            )
+
+            stats = inventory.stats()
+            self.assertEqual(stats.bundle_count, 1)
+            self.assertEqual(stats.object_count, 1)
+            self.assertEqual(stats.japanese_text_count, 2)
+            self.assertTrue(
+                inventory.has_current_text_scan(
+                    truth_version=987654,
+                    manifest_name="unit2_assetmanifest",
+                    raw_path="a/unit_chara_100101.unity3d",
+                    content_hash="bundle-hash",
+                    expected_size=8192,
+                )
+            )
+
+            object_row = inventory.search_objects("UnitSkillLabel")[0]
+            self.assertEqual(object_row["script_name"], "UnitSkillLabel")
+            self.assertEqual(object_row["script_namespace"], "Game.Localization")
+            self.assertEqual(object_row["script_assembly"], "Assembly-CSharp")
+            self.assertEqual(object_row["japanese_text_count"], 2)
+
+            results = inventory.search_japanese_text("物理")
+            self.assertEqual(len(results), 1)
+            self.assertEqual(results[0]["field_path"], "m_Data.labels[1].text")
+            self.assertEqual(results[0]["source_text"], "物理ダメージ")
+            self.assertEqual(results[0]["path_id"], 3001)
+            self.assertEqual(results[0]["raw_path"], "a/unit_chara_100101.unity3d")
+
+            entries = list(inventory.iter_japanese_text_entries(batch_size=1))
+            self.assertEqual(len(entries), 2)
+            self.assertEqual(
+                {entry["field_path"] for entry in entries},
+                {"m_Data.labels[0].text", "m_Data.labels[1].text"},
+            )
+            self.assertTrue(all(entry["source_table"] == "unity_assetbundle" for entry in entries))
+            self.assertTrue(all(entry["translation"] == "" for entry in entries))
+            self.assertTrue(
+                all(entry["context"]["path_id"] == 3001 for entry in entries)
+            )
+            self.assertTrue(all(entry["entry_id"] for entry in entries))
+
+    def test_v1_inventory_migrates_without_losing_existing_bundle_objects(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "legacy_inventory.sqlite3"
+            connection = sqlite3.connect(path)
+            try:
+                connection.executescript(
+                    """
+                    CREATE TABLE bundles (
+                        bundle_id INTEGER PRIMARY KEY,
+                        truth_version INTEGER NOT NULL DEFAULT 0,
+                        manifest_name TEXT NOT NULL DEFAULT '',
+                        raw_path TEXT NOT NULL,
+                        original_name TEXT NOT NULL,
+                        content_hash TEXT NOT NULL DEFAULT '',
+                        expected_size INTEGER NOT NULL DEFAULT 0,
+                        local_path TEXT NOT NULL,
+                        indexed_at TEXT NOT NULL,
+                        UNIQUE (truth_version, manifest_name, raw_path, content_hash)
+                    );
+                    CREATE TABLE unity_objects (
+                        object_id INTEGER PRIMARY KEY,
+                        bundle_id INTEGER NOT NULL REFERENCES bundles(bundle_id) ON DELETE CASCADE,
+                        path_id INTEGER NOT NULL,
+                        object_type TEXT NOT NULL,
+                        object_name TEXT NOT NULL DEFAULT '',
+                        container TEXT NOT NULL DEFAULT '',
+                        name_error TEXT NOT NULL DEFAULT '',
+                        UNIQUE (bundle_id, path_id, object_type)
+                    );
+                    INSERT INTO bundles VALUES
+                        (1, 100, 'assetmanifest', 'a/unit_100101.unity3d',
+                         'unit_100101.unity3d', 'old-hash', 500,
+                         'C:/assets/unit_100101.unity3d', '2026-01-01T00:00:00+00:00');
+                    INSERT INTO unity_objects VALUES
+                        (1, 1, 101, 'TextAsset', 'old_label', 'assets/old_label', '');
+                    PRAGMA user_version = 1;
+                    """
+                )
+                connection.commit()
+            finally:
+                connection.close()
+
+            inventory = AssetInventory(path)
+
+            self.assertEqual(inventory.stats().bundle_count, 1)
+            self.assertEqual(inventory.stats().object_count, 1)
+            self.assertEqual(
+                inventory.search_objects("old_label")[0]["object_name"],
+                "old_label",
+            )
+            with _sqlite_connection(path) as upgraded:
+                self.assertEqual(upgraded.execute("PRAGMA user_version").fetchone()[0], 6)
+                columns = {
+                    row[1] for row in upgraded.execute("PRAGMA table_info(unity_objects)")
+                }
+                bundle_columns = {
+                    row[1] for row in upgraded.execute("PRAGMA table_info(bundles)")
+                }
+            self.assertIn("script_name", columns)
+            self.assertIn("script_namespace", columns)
+            self.assertIn("script_assembly", columns)
+            self.assertIn("content_parser", columns)
+            self.assertIn("content_parse_status", columns)
+            self.assertIn("content_parse_error", columns)
+            self.assertIn("object_index", columns)
+            self.assertIn("text_scan_version", bundle_columns)
+            self.assertIn("pool_token", bundle_columns)
+            self.assertIn("manifest_content_md5", bundle_columns)
+            self.assertIn("local_sha256", bundle_columns)
+            with _sqlite_connection(path) as migrated:
+                bundle_row = migrated.execute(
+                    "SELECT pool_token, manifest_content_md5 FROM bundles WHERE bundle_id = 1"
+                ).fetchone()
+            self.assertEqual(bundle_row["pool_token"], "old-hash")
+            self.assertEqual(bundle_row["manifest_content_md5"], "")
+            self.assertNotIn("content_hash", bundle_columns)
+
+            # Legacy v1 data is preserved, but it is explicitly marked for a
+            # new text pass rather than considered complete after migration.
+            self.assertFalse(
+                inventory.has_current_text_scan(
+                    truth_version=100,
+                    manifest_name="assetmanifest",
+                    raw_path="a/unit_100101.unity3d",
+                    content_hash="old-hash",
+                    expected_size=500,
+                )
+            )
+            inventory.index_bundle(
+                truth_version=100,
+                manifest_name="assetmanifest",
+                raw_path="a/unit_100101.unity3d",
+                original_name="unit_100101.unity3d",
+                content_hash="old-hash",
+                expected_size=500,
+                local_path=Path("C:/assets/unit_100101.unity3d"),
+                objects=[
+                    UnityObjectRecord(
+                        101,
+                        "TextAsset",
+                        "old_label",
+                        japanese_texts=(
+                            UnityTextField("m_Script", "古いラベル"),
+                        ),
+                    )
+                ],
+            )
+            self.assertTrue(
+                inventory.has_current_text_scan(
+                    truth_version=100,
+                    manifest_name="assetmanifest",
+                    raw_path="a/unit_100101.unity3d",
+                    content_hash="old-hash",
+                    expected_size=500,
+                )
+            )
+            self.assertEqual(inventory.stats().japanese_text_count, 1)
+

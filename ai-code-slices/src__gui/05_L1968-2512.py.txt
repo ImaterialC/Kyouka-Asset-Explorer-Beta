@@ -1,0 +1,545 @@
+    def _build_tab_download(self) -> None:
+        """Build a compact download workspace with persistent primary actions."""
+        tab = ttk.Frame(self.notebook, padding=8)
+        self.notebook.add(tab, text="Download")
+        self.download_tab = tab
+        tab.columnconfigure(0, weight=1)
+        tab.rowconfigure(0, weight=1)
+        targets_tab = ttk.Frame(tab, padding=6)
+        targets_tab.grid(row=0, column=0, sticky="nsew")
+        self.targets_tab = targets_tab
+        preview_tab = ttk.Frame(self.notebook, padding=10)
+        self.notebook.add(preview_tab, text="Preview")
+        self.preview_tab = preview_tab
+
+        # --------------------------------------------------------------
+        # 1. Targets & Filters
+        # --------------------------------------------------------------
+        targets_tab.columnconfigure(0, weight=5)
+        targets_tab.columnconfigure(1, weight=6)
+        targets_tab.rowconfigure(0, weight=1)
+
+        left = ttk.LabelFrame(
+            targets_tab, text="Quick Target Presets — instant shortcuts", padding=6
+        )
+        left.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+        left.columnconfigure(0, weight=1)
+        left.rowconfigure(0, weight=1)
+
+        self.preset_tree = ttk.Treeview(
+            left,
+            columns=("cdn", "label"),
+            show="headings",
+            selectmode="browse",
+        )
+        self.preset_tree.heading("cdn", text="CDN Path")
+        self.preset_tree.heading("label", text="Target Category")
+        self.preset_tree.column("cdn", width=66, minwidth=58, anchor="center", stretch=False)
+        self.preset_tree.column("label", width=235, minwidth=155, anchor="w", stretch=True)
+        p_scroll = ttk.Scrollbar(
+            left, orient="vertical", command=self.preset_tree.yview
+        )
+        self.preset_tree.configure(yscrollcommand=p_scroll.set)
+        self.preset_tree.grid(row=0, column=0, sticky="nsew")
+        p_scroll.grid(row=0, column=1, sticky="ns")
+
+        self.preset_tree.tag_configure(
+            "special_delta", background="#F4ECDC", foreground=COLORS["navy"]
+        )
+        self.preset_tree.tag_configure(
+            "special_cdb", background="#E6EFFA", foreground=COLORS["navy"]
+        )
+        self.preset_tree.tag_configure(
+            "saved_recipe", background=COLORS["surface_alt"], foreground=COLORS["text"]
+        )
+        self.preset_tree.tag_configure(
+            "common_preset", background=COLORS["input_bg"], foreground=COLORS["text"]
+        )
+
+        for idx, preset in enumerate(self._preset_entries):
+            self.preset_tree.insert(
+                "", "end", iid=str(idx),
+                values=(preset.get("cdn", "CUSTOM"), preset.get("label", "Saved preset")),
+                tags=(_preset_tree_tag(preset),),
+            )
+        self.preset_tree.bind("<<TreeviewSelect>>", self._on_preset_selected)
+        self.preset_tree.bind("<Double-1>", self._on_preset_double_click)
+        self._preset_tooltip = HoverTooltip(
+            self.preset_tree, self._preset_tooltip_text, delay_ms=90
+        )
+
+        self.preset_desc_var = tk.StringVar(
+            value=(
+                "Delta Update is first: compare current CDN and Master DB changes. "
+                "Other presets are one-click shortcuts; saved presets remember your own recipe."
+            )
+        )
+        preset_actions = ttk.Frame(left)
+        preset_actions.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(5, 0))
+        for column in range(2):
+            preset_actions.columnconfigure(column, weight=1)
+        self.btn_save_preset = ttk.Button(
+            preset_actions, text="Save Preset…", command=self._save_current_preset
+        )
+        self.btn_save_preset.grid(row=0, column=0, sticky="ew", padx=(0, 4))
+        self.btn_delete_preset = ttk.Button(
+            preset_actions, text="Delete Preset", command=self._delete_selected_preset,
+            state="disabled",
+        )
+        self.btn_delete_preset.grid(row=0, column=1, sticky="ew", padx=(4, 0))
+
+        right_host = ttk.Frame(targets_tab)
+        right_host.grid(row=0, column=1, sticky="nsew")
+        right_host.columnconfigure(0, weight=1)
+        right_host.rowconfigure(0, weight=1)
+        right_canvas = tk.Canvas(
+            right_host, background=COLORS["bg"], highlightthickness=0, borderwidth=0
+        )
+        right_canvas.grid(row=0, column=0, sticky="nsew")
+        right_scroll = ttk.Scrollbar(
+            right_host, orient="vertical", command=right_canvas.yview
+        )
+        right_canvas.configure(yscrollcommand=right_scroll.set)
+        right = ttk.Frame(right_canvas)
+        right_window = right_canvas.create_window((0, 0), window=right, anchor="nw")
+
+        def _sync_right_filter_scroll(_event: Any = None) -> None:
+            try:
+                if not right_canvas.winfo_exists() or not right.winfo_exists():
+                    return
+                bbox = right_canvas.bbox("all")
+                if bbox is not None:
+                    right_canvas.configure(scrollregion=bbox)
+                needs_scroll = right.winfo_reqheight() > right_canvas.winfo_height() + 2
+                if needs_scroll and not right_scroll.winfo_ismapped():
+                    right_scroll.grid(row=0, column=1, sticky="ns")
+                elif not needs_scroll:
+                    if right_scroll.winfo_ismapped():
+                        right_scroll.grid_remove()
+                    right_canvas.yview_moveto(0.0)
+            except tk.TclError:
+                return
+
+        def _resize_right_filter_content(event: Any) -> None:
+            try:
+                if not right_canvas.winfo_exists():
+                    return
+                width = max(1, int(event.width))
+                right_canvas.itemconfigure(right_window, width=width)
+                panel_ref = getattr(self, "_download_right_panel", None)
+                if panel_ref is not None and hasattr(panel_ref, "update_wraplengths"):
+                    panel_ref.update_wraplengths(width)
+                prev_sync_id = getattr(self, "_right_filter_scroll_after_id", None)
+                if prev_sync_id is not None:
+                    try:
+                        right_canvas.after_cancel(prev_sync_id)
+                    except (tk.TclError, AttributeError):
+                        pass
+                self._right_filter_scroll_after_id = right_canvas.after_idle(_sync_right_filter_scroll)
+            except tk.TclError:
+                return
+
+        def _on_right_canvas_destroy(event: Any = None) -> None:
+            if event is not None and getattr(event, "widget", None) not in (None, right_canvas):
+                return
+            for attr in ("_right_panel_refresh_after_id", "_right_filter_scroll_after_id"):
+                pending = getattr(self, attr, None)
+                if pending is not None:
+                    try:
+                        right_canvas.after_cancel(pending)
+                    except (tk.TclError, AttributeError):
+                        pass
+                    setattr(self, attr, None)
+
+        right.bind("<Configure>", _sync_right_filter_scroll)
+        right_canvas.bind("<Configure>", _resize_right_filter_content)
+        right_canvas.bind("<Destroy>", _on_right_canvas_destroy, add="+")
+        setattr(right_canvas, "_kyouka_refresh_destroy_bound", True)
+        self.download_filter_canvas = right_canvas
+        self.download_filter_scrollbar = right_scroll
+        self._sync_right_filter_scroll_fn = _sync_right_filter_scroll
+        self._right_panel_refresh_after_id = None
+        self._right_filter_scroll_after_id = right_canvas.after_idle(_sync_right_filter_scroll)
+
+        bundle_content_options = {
+            BundleContentProfile.label(profile): profile
+            for profile in BundleContentProfile.choices()
+        }
+        panel = build_download_right_panel(
+            right,
+            colors=COLORS,
+            cdn_path_choices=CDN_PATH_CHOICES,
+            bundle_content_options=bundle_content_options,
+            initial_filter_scope=describe_filter_scope("story", "a/"),
+            initial_mode=DownloadMode.SKIP.value,
+            on_manual_filter_edit=self._on_manual_filter_edit,
+            on_validate_filters=self._validate_filters_live,
+            on_content_profile_changed=self._on_asset_content_profile_changed,
+            on_quick_mode_changed=self._on_quick_mode_changed,
+            on_quick_conv_toggled=self._on_quick_conv_toggled,
+            on_push_quick_settings=self._push_quick_settings,
+            on_run_delta=self._start_delta_update,
+            on_run_cdb_local=self._start_cdb_local_action,
+            bind_tooltip=self._bind_tooltip_provider,
+            on_flatten_toggled=self._on_flatten_toggled,
+        )
+        self._download_right_panel: DownloadRightPanelWidgets = panel
+        self._right_scroll_controller: SubtreeScrollController = attach_subtree_mousewheel(
+            right_canvas,
+            right,
+            on_scroll=HoverTooltip.hide_all,
+        )
+
+        # Narrow preset_tree wheel forwarder so Windows Tk 8.6 focus on preset_tree
+        # still scrolls the right panel when the pointer hovers over right_canvas/right.
+        self.preset_tree.bind(
+            "<MouseWheel>",
+            lambda event: self._right_scroll_controller.route_external_wheel(
+                event, horizontal=False
+            ),
+            add="+",
+        )
+        self.preset_tree.bind(
+            "<Shift-MouseWheel>",
+            lambda event: self._right_scroll_controller.route_external_wheel(
+                event, horizontal=True
+            ),
+            add="+",
+        )
+        self.preset_tree.bind(
+            "<Button-4>",
+            lambda event: self._right_scroll_controller.route_external_button_scroll(
+                event, direction=-1, horizontal=False
+            ),
+            add="+",
+        )
+        self.preset_tree.bind(
+            "<Button-5>",
+            lambda event: self._right_scroll_controller.route_external_button_scroll(
+                event, direction=1, horizontal=False
+            ),
+            add="+",
+        )
+        self.preset_tree.bind(
+            "<Shift-Button-4>",
+            lambda event: self._right_scroll_controller.route_external_button_scroll(
+                event, direction=-1, horizontal=True
+            ),
+            add="+",
+        )
+        self.preset_tree.bind(
+            "<Shift-Button-5>",
+            lambda event: self._right_scroll_controller.route_external_button_scroll(
+                event, direction=1, horizontal=True
+            ),
+            add="+",
+        )
+
+        self.delta_scope_var = panel.delta_scope_var
+        self.delta_legacy_scope_var = panel.delta_legacy_scope_var
+        self.delta_legacy_scope_label = panel.delta_legacy_scope_label
+        self.delta_include_media_var = panel.delta_include_media_var
+        self.delta_include_media_check = panel.delta_include_media_check
+        self.btn_run_delta = panel.btn_run_delta
+
+        self.cdb_mode_combo = panel.cdb_mode_combo
+        self.cdb_decode_sqlite_var = panel.cdb_decode_sqlite_var
+        self.cdb_output_sqlite_var = panel.cdb_output_sqlite_var
+        self.cdb_export_nonstory_var = panel.cdb_export_nonstory_var
+        self.cdb_category_vars = panel.cdb_category_vars
+        self.cdb_export_format_var = panel.cdb_export_format_var
+        self.cdb_export_dir_var = panel.cdb_export_dir_var
+        self.cdb_skip_signature_var = panel.cdb_skip_signature_var
+        self.cdb_overwrite_var = panel.cdb_overwrite_var
+        self.cdb_cert_path_var = panel.cdb_cert_path_var
+        self.cdb_tally_path_var = panel.cdb_tally_path_var
+        self.cdb_local_input_var = panel.cdb_local_input_var
+        self.btn_cdb_local_run = panel.btn_cdb_local_run
+
+        self.manifest_filter_var = panel.manifest_filter_var
+        self.bundle_filter_var = panel.bundle_filter_var
+        self.file_filter_var = panel.file_filter_var
+        self.except_filter_var = panel.except_filter_var
+        self.literal_search_var = panel.literal_search_var
+        self.filter_scope_var = panel.filter_scope_var
+        self.regex_check = panel.regex_check
+        self.filter_status_label = panel.filter_status_label
+        self.cdn_path_display_var = panel.cdn_path_display_var
+        self.cdn_path_combo = panel.cdn_path_combo
+        self.manifest_filter_entry = panel.manifest_filter_entry
+        self.bundle_filter_entry = panel.bundle_filter_entry
+        self.file_filter_entry = panel.file_filter_entry
+        self.except_filter_entry = panel.except_filter_entry
+        self.asset_content_profile_var = panel.asset_content_profile_var
+        self.asset_content_profile_options = panel.asset_content_profile_options
+        self.asset_content_profile_combo = panel.asset_content_profile_combo
+        self.skip_unindexed_content_var = panel.skip_unindexed_content_var
+        self.skip_unindexed_content_check = panel.skip_unindexed_content_check
+        self.quick_mode_var = panel.quick_mode_var
+        self.quick_mode_combo = panel.quick_mode_combo
+        self.quick_enable_conv_var = panel.quick_enable_conv_var
+        self.quick_enable_conv_check = panel.quick_enable_conv_check
+        self.quick_conv_img = panel.quick_conv_img
+        self.quick_conv_story = panel.quick_conv_story
+        self.quick_conv_text = panel.quick_conv_text
+        self.quick_conv_spine = panel.quick_conv_spine
+        self.quick_conv_audio = panel.quick_conv_audio
+        self.quick_conv_video = panel.quick_conv_video
+        self._quick_conv_checks = panel.quick_conv_checks
+        self.quick_flatten_output_var = panel.quick_flatten_output_var
+        self.quick_prefix_filenames_var = panel.quick_prefix_filenames_var
+
+        self.manifest_filter_var.trace_add(
+            "write", lambda *_: self._update_filter_scope_hint()
+        )
+        self.cdn_path_display_var.trace_add(
+            "write", lambda *_: self._update_filter_scope_hint()
+        )
+
+
+        # --------------------------------------------------------------
+        # 4. Preview
+        # --------------------------------------------------------------
+        preview_tab.columnconfigure(0, weight=1)
+        preview_tab.rowconfigure(0, weight=1)
+        preview_box = ttk.LabelFrame(
+            preview_tab, text="Target Preview & Download Estimate", padding=10
+        )
+        preview_box.grid(row=0, column=0, sticky="nsew", padx=8, pady=8)
+        preview_box.columnconfigure(0, weight=1)
+        preview_box.rowconfigure(1, weight=1)
+        self.preview_summary_var = tk.StringVar(value="No preview generated.")
+        ttk.Label(
+            preview_box,
+            textvariable=self.preview_summary_var,
+            style="Section.TLabel",
+            anchor="w",
+        ).grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 8))
+        self.preview_tree = ttk.Treeview(
+            preview_box,
+            columns=("kind", "name", "path", "size"),
+            show="headings",
+            selectmode="browse",
+        )
+        for key, label, width, stretch in (
+            ("kind", "Target Type", 175, False),
+            ("name", "File Name", 260, True),
+            ("path", "Resolved Local Path", 620, True),
+            ("size", "Size", 100, False),
+        ):
+            self.preview_tree.heading(key, text=label)
+            self.preview_tree.column(
+                key,
+                width=width,
+                minwidth=80,
+                anchor="e" if key == "size" else "w",
+                stretch=stretch,
+            )
+        preview_y_scroll = ttk.Scrollbar(
+            preview_box, orient="vertical", command=self.preview_tree.yview
+        )
+        preview_x_scroll = ttk.Scrollbar(
+            preview_box, orient="horizontal", command=self.preview_tree.xview
+        )
+        self.preview_tree.configure(
+            yscrollcommand=preview_y_scroll.set,
+            xscrollcommand=preview_x_scroll.set,
+        )
+        self.preview_tree.grid(row=1, column=0, sticky="nsew")
+        preview_y_scroll.grid(row=1, column=1, sticky="ns")
+        preview_x_scroll.grid(row=2, column=0, sticky="ew")
+        self._preview_tooltip = HoverTooltip(
+            self.preview_tree,
+            lambda _event: (
+                "This table lists every target returned by the current preview. "
+                "No sample-only or first-N truncation is applied."
+            ),
+            delay_ms=90,
+        )
+
+        # Persistent action bar: these controls never move into a subtab.
+        action_bar = ttk.Frame(tab, style="Card.TFrame", padding=(10, 8))
+        action_bar.grid(row=1, column=0, sticky="ew", pady=(8, 0))
+        action_bar.columnconfigure(0, weight=1)
+        action_summary = ttk.Frame(action_bar, style="Card.TFrame")
+        action_summary.grid(row=0, column=0, sticky="ew", padx=(0, 12))
+        action_summary.columnconfigure(0, weight=1)
+        self.action_target_summary_var = tk.StringVar(value="Targets: preparing filter summary...")
+        self.action_preview_summary_var = tk.StringVar(
+            value="Preview: not generated for the current filters."
+        )
+        ttk.Label(
+            action_summary,
+            textvariable=self.action_target_summary_var,
+            style="Section.TLabel",
+        ).grid(row=0, column=0, sticky="w")
+        ttk.Label(
+            action_summary,
+            textvariable=self.action_preview_summary_var,
+            style="Muted.TLabel",
+        ).grid(row=1, column=0, sticky="w", pady=(3, 0))
+        action_buttons = ttk.Frame(action_bar, style="Card.TFrame")
+        action_buttons.grid(row=0, column=1, sticky="e")
+        self.btn_preview = ttk.Button(
+            action_buttons,
+            text="Preview Targets",
+            command=self._start_preview,
+        )
+        self.btn_preview.grid(row=0, column=0, padx=(0, 8))
+        self.btn_download = ttk.Button(
+            action_buttons,
+            text="Start Download",
+            style="Primary.TButton",
+            command=self._start_download,
+        )
+        self.btn_download.grid(row=0, column=1)
+
+        def _download_button_tooltip(_event: Any = None) -> str:
+            active = getattr(self, "_active_capability", None)
+            if active is not None and active.panel_mode == "cdb":
+                return (
+                    "Stage A raw download: fetch or update the official locked Master Data "
+                    "0003.cdb / 0004.cdb and detached .sig files under your Output Folder. "
+                    "When Decode 0003.cdb -> SQLite or Export Non-Story Text is checked, "
+                    "those read-only C1/C2/C3 steps run automatically after Stage A completes."
+                )
+            return (
+                "Download the exact targets selected by the Manifest, AssetBundle, File, and Exclude "
+                "filters currently shown. This is the manual-filter action; it does not resolve or "
+                "apply a selected Quick Target Preset. Preview first when you are unsure what the "
+                "current filters match."
+            )
+
+        self._bind_tooltip_provider(self.btn_download, _download_button_tooltip)
+        self.btn_metadata_queue = ttk.Button(
+            action_buttons,
+            text="Download Metadata (0)",
+            command=self._download_metadata_queue,
+            state="disabled",
+        )
+        self.btn_metadata_queue.grid(row=0, column=2, padx=(8, 0))
+        self.btn_clear_metadata_queue = ttk.Button(
+            action_buttons,
+            text="Clear",
+            command=self._clear_metadata_queue,
+            state="disabled",
+        )
+        self.btn_clear_metadata_queue.grid(row=0, column=3, padx=(4, 0))
+
+        # Select the first preset so the initial capability panel matches Delta Update.
+        self.preset_tree.selection_set("0")
+        self._on_preset_selected()
+        self._validate_filters_live()
+        self._update_download_action_summary()
+
+    # ------------------------------------------------------------------
+    # Tab 1B: Virtual CDN Folder Tree Explorer (Stage 3, Issue #146)
+    # ------------------------------------------------------------------
+    def _build_tab_explorer(self) -> None:
+        widgets = build_explorer_tab(
+            self.notebook,
+            on_load_manifests=lambda force: self._start_load_explorer_manifests(
+                force_refresh=force
+            ),
+            on_send_selection=self._handle_explorer_send_to_download,
+            resolve_alias_catalog=self._get_explorer_alias_catalog,
+            resolve_intent_resolver=self._get_intent_resolver,
+            on_open_alias_inspector=self._open_glossary_search_aliases,
+            on_edit_user_aliases=self._edit_user_aliases,
+            bind_tooltip=self._bind_tooltip_provider,
+            is_busy=lambda: bool(getattr(self, "_busy", False)),
+            border_color=COLORS["border"],
+            surface_color=COLORS["surface"],
+        )
+        self.explorer_tab = widgets.container
+        self._explorer_tab_widgets = widgets
+        self.notebook.add(self.explorer_tab, text="Explorer")
+
+    def _invalidate_explorer_alias_cache(self) -> None:
+        self._explorer_alias_catalog_cache = None
+        self._intent_resolver_cache = None
+        widgets = getattr(self, "_explorer_tab_widgets", None)
+        if widgets is not None and getattr(widgets, "model", None) is not None:
+            has_filter = False
+            if callable(getattr(widgets, "has_active_filter", None)):
+                try:
+                    has_filter = bool(widgets.has_active_filter())
+                except (tk.TclError, AttributeError):
+                    has_filter = False
+            else:
+                try:
+                    has_filter = bool(str(widgets.search_var.get() or "").strip())
+                except (tk.TclError, AttributeError):
+                    has_filter = False
+            if has_filter:
+                try:
+                    widgets.apply_filter(origin="refresh")
+                except TypeError:
+                    try:
+                        widgets.apply_filter()
+                    except (tk.TclError, AttributeError):
+                        pass
+                except (tk.TclError, AttributeError):
+                    pass
+        if hasattr(self, "_refresh_glossary_aliases_panel"):
+            self._refresh_glossary_aliases_panel()
+
+    def _get_explorer_alias_catalog(self) -> AliasCatalog:
+        cached = getattr(self, "_explorer_alias_catalog_cache", None)
+        if cached is not None:
+            return cached
+        catalog: AliasCatalog | None = None
+        if hasattr(self, "_active_master_db_path"):
+            try:
+                active_db = self._active_master_db_path()
+                if active_db.is_file():
+                    catalog = AliasCatalog.from_sqlite(active_db)
+            except Exception:
+                catalog = None
+        if catalog is None:
+            catalog = AliasCatalog()
+        self._explorer_alias_catalog_cache = catalog
+        return catalog
+
+    def _get_intent_resolver(self) -> IntentResolver:
+        cached = getattr(self, "_intent_resolver_cache", None)
+        if cached is not None:
+            return cached
+        catalog = self._get_explorer_alias_catalog()
+        sqlite_path: Path | None = None
+        if hasattr(self, "_active_master_db_path"):
+            try:
+                active_db = self._active_master_db_path()
+                if active_db.is_file():
+                    sqlite_path = active_db
+            except Exception:
+                sqlite_path = None
+        resolver = IntentResolver(
+            alias_catalog=catalog,
+            sqlite_path=sqlite_path,
+        )
+        self._intent_resolver_cache = resolver
+        return resolver
+
+    def _refresh_glossary_aliases_panel(self) -> None:
+        widgets = getattr(self, "_glossary_aliases_widgets", None)
+        if widgets is not None and getattr(widgets, "is_populated", False):
+            try:
+                widgets.refresh()
+            except (tk.TclError, AttributeError):
+                pass
+
+    def _open_glossary_search_aliases(self) -> None:
+        """Jump from Explorer's G-06 banner straight to Glossary -> Search Aliases."""
+        glossary_tab = getattr(self, "glossary_tab", None)
+        sub_nb = getattr(self, "glossary_subnotebook", None)
+        widgets = getattr(self, "_glossary_aliases_widgets", None)
+        try:
+            if glossary_tab is not None and hasattr(self, "notebook"):
+                self.notebook.select(glossary_tab)
+            if sub_nb is not None and widgets is not None:
+                sub_nb.select(widgets.container)
+                widgets.ensure_populated()
+        except (tk.TclError, AttributeError):
+            pass
+

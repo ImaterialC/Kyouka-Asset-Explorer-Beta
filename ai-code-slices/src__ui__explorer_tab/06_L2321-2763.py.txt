@@ -1,0 +1,443 @@
+def build_explorer_tab(
+    parent: ttk.Widget,
+    *,
+    on_load_manifests: Callable[[bool], None],
+    on_send_selection: Callable[[ExplorerHandoffPlan], None],
+    resolve_alias_catalog: Callable[[], Any] | None = None,
+    resolve_intent_resolver: Callable[[], Any] | None = None,
+    on_open_alias_inspector: Callable[[], None] | None = None,
+    on_edit_user_aliases: Callable[[], None] | None = None,
+    bind_tooltip: Callable[[tk.Widget, Callable[[Any], str]], None] | None = None,
+    page_size: int = DEFAULT_CHILDREN_PAGE_SIZE,
+    is_busy: Callable[[], bool] | None = None,
+    border_color: str = DEFAULT_EXPLORER_BORDER_COLOR,
+    surface_color: str = DEFAULT_EXPLORER_SURFACE_COLOR,
+) -> ExplorerTabWidgets:
+    """Build the decoupled 2-pane Explorer tab using pure grid + PanedWindow.add()."""
+    container = ttk.Frame(parent, padding=10)
+    container.columnconfigure(0, weight=1)
+    container.rowconfigure(4, weight=1)
+
+    # Startup-DPI metrics & dedicated Explorer.Treeview style (no icon clipping).
+    try:
+        tk_scaling = float(container.tk.call("tk", "scaling"))
+    except (tk.TclError, AttributeError, ValueError):
+        tk_scaling = STANDARD_TK_SCALING
+    icon_px = compute_icon_px(tk_scaling)
+    style = ttk.Style(container)
+    linespace = resolve_treeview_font_linespace(container, style)
+    rowheight_px = compute_explorer_rowheight(linespace, icon_px)
+    try:
+        style.configure("Explorer.Treeview", rowheight=rowheight_px)
+    except tk.TclError:
+        pass
+    try:
+        card_bg = str(style.lookup("Card.TFrame", "background") or "").strip()
+    except tk.TclError:
+        card_bg = ""
+    crumb_bg = card_bg or surface_color
+    try:
+        style.configure(
+            "ExplorerBreadcrumb.Toolbutton",
+            background=crumb_bg,
+            padding=(4, 2),
+        )
+        style.map(
+            "ExplorerBreadcrumb.Toolbutton",
+            background=[
+                ("pressed", border_color),
+                ("active", border_color),
+                ("disabled", crumb_bg),
+            ],
+        )
+        style.configure("ExplorerPager.TButton", padding=(3, 2))
+        accent_bg = (
+            str(style.lookup("Primary.TButton", "background") or "").strip()
+            or DEFAULT_EXPLORER_ACCENT_COLOR
+        )
+        accent_fg = (
+            str(style.lookup("Primary.TButton", "foreground") or "").strip()
+            or "#FFFFFF"
+        )
+        try:
+            from tkinter import font as tkfont
+
+            base_f = tkfont.nametofont("TkDefaultFont")
+            actual = base_f.actual()
+            chip_bold_font: Any = (
+                actual.get("family", "TkDefaultFont"),
+                actual.get("size", 9),
+                "bold",
+            )
+        except Exception:
+            chip_bold_font = ("TkDefaultFont", 9, "bold")
+        style.configure("ExplorerChip.TButton", padding=(5, 1))
+        style.configure(
+            "ExplorerChipActive.TButton",
+            padding=(5, 1),
+            background=accent_bg,
+            foreground=accent_fg,
+            font=chip_bold_font,
+        )
+        style.map(
+            "ExplorerChipActive.TButton",
+            background=[("active", accent_bg), ("!disabled", accent_bg)],
+            foreground=[("active", accent_fg), ("!disabled", accent_fg)],
+        )
+        style.configure("ExplorerLink.Toolbutton", background=crumb_bg, padding=(4, 1))
+    except tk.TclError:
+        pass
+    left_min_px = _scale_px(DEFAULT_LEFT_PANE_MIN_PX, tk_scaling)
+    right_min_px = _scale_px(DEFAULT_RIGHT_PANE_MIN_PX, tk_scaling)
+    sash_width_px = _scale_px(DEFAULT_SASH_WIDTH_PX, tk_scaling)
+    icon_images = build_icon_images(container, icon_px)
+
+    # Row 0: Toolbar (two compact grid rows inside Card.TFrame)
+    toolbar = ttk.Frame(container, style="Card.TFrame", padding=8)
+    toolbar.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+    toolbar.columnconfigure(3, weight=1)
+
+    btn_load_manifests = ttk.Button(
+        toolbar,
+        text="Load Manifests",
+        style="Primary.TButton",
+        command=lambda: on_load_manifests(False),
+    )
+    btn_load_manifests.grid(row=0, column=0, padx=(0, 6), pady=(0, 6), sticky="w")
+
+    btn_refresh_manifests = ttk.Button(
+        toolbar,
+        text="Refresh",
+        command=lambda: on_load_manifests(True),
+    )
+    btn_refresh_manifests.grid(row=0, column=1, padx=(0, 12), pady=(0, 6), sticky="w")
+
+    truth_version_var = tk.StringVar(value="TruthVersion: not loaded")
+    truth_version_label = ttk.Label(
+        toolbar,
+        textvariable=truth_version_var,
+        style="Muted.TLabel",
+        width=1,
+        anchor="w",
+    )
+    truth_version_label.grid(row=0, column=2, columnspan=3, sticky="ew", padx=(0, 6), pady=(0, 6))
+
+    raw_path_var = tk.BooleanVar(value=False)
+    raw_path_check = ttk.Checkbutton(
+        toolbar,
+        text="Raw CDN Path",
+        variable=raw_path_var,
+    )
+    raw_path_check.grid(row=0, column=5, padx=(8, 6), pady=(0, 6), sticky="e")
+
+    btn_expand_groups = ttk.Button(toolbar, text="Expand Groups")
+    btn_expand_groups.grid(row=0, column=6, padx=(0, 6), pady=(0, 6), sticky="e")
+
+    btn_collapse_all = ttk.Button(toolbar, text="Collapse All")
+    btn_collapse_all.grid(row=0, column=7, pady=(0, 6), sticky="e")
+
+    ttk.Label(toolbar, text="Filter / Alias:", style="Card.TLabel").grid(
+        row=1, column=0, sticky="w", padx=(0, 6)
+    )
+    search_var = tk.StringVar(value="")
+    search_entry = ttk.Entry(toolbar, textvariable=search_var)
+    search_entry.grid(row=1, column=1, columnspan=5, sticky="ew", padx=(0, 6))
+
+    btn_clear_search = ttk.Button(toolbar, text="Clear Filter")
+    btn_clear_search.grid(row=1, column=6, padx=(0, 6), sticky="e")
+
+    btn_clear_selection = ttk.Button(toolbar, text="Clear Selection", state="disabled")
+    btn_clear_selection.grid(row=1, column=7, sticky="e")
+
+    # Row 1: Wrap-aware What & Dynamic Variant Chip Toolbar (per-row ttk.Frames)
+    chip_toolbar_frame = ttk.Frame(container, style="Card.TFrame", padding=(6, 4))
+    chip_toolbar_frame.grid(row=1, column=0, sticky="ew", pady=(0, 4))
+    chip_toolbar_frame.columnconfigure(0, weight=1)
+
+    what_chip_container = ttk.Frame(chip_toolbar_frame, style="Card.TFrame")
+    what_chip_container.grid(row=0, column=0, sticky="ew")
+    what_row_frames = tuple(
+        ttk.Frame(what_chip_container, style="Card.TFrame")
+        for _ in range(MAX_CHIP_WRAP_ROWS)
+    )
+    for r_idx, rframe in enumerate(what_row_frames):
+        rframe.grid(row=r_idx, column=0, sticky="w")
+        if r_idx > 1:
+            rframe.grid_remove()
+
+    what_chip_buttons: dict[FacetKey, ttk.Button] = {}
+    for idx, fkey in enumerate(FACET_ORDER):
+        spec = FACET_SPECS[fkey]
+        btn = ttk.Button(
+            what_chip_container,
+            text=spec.label,
+            width=0,
+            style="ExplorerChipActive.TButton" if fkey == "all" else "ExplorerChip.TButton",
+        )
+        # Conservative initial 2-row wrap (4 chips/row) keeps 150%-DPI reqwidth <= 940.
+        init_r = 0 if idx < 4 else 1
+        init_c = idx if idx < 4 else (idx - 4)
+        btn.grid(
+            in_=what_row_frames[init_r],
+            row=0,
+            column=init_c,
+            padx=(0, DEFAULT_CHIP_GAP_PX),
+            pady=1,
+            sticky="w",
+        )
+        what_chip_buttons[fkey] = btn
+
+    variant_chip_container = ttk.Frame(chip_toolbar_frame, style="Card.TFrame")
+    variant_chip_container.grid(row=1, column=0, sticky="ew", pady=(3, 0))
+    variant_row_frames = tuple(
+        ttk.Frame(variant_chip_container, style="Card.TFrame")
+        for _ in range(MAX_CHIP_WRAP_ROWS)
+    )
+    for r_idx, rframe in enumerate(variant_row_frames):
+        rframe.grid(row=r_idx, column=0, sticky="w")
+        rframe.grid_remove()
+
+    variant_all_button = ttk.Button(
+        variant_chip_container,
+        text="All",
+        width=0,
+        style="ExplorerChipActive.TButton",
+    )
+    variant_chip_buttons = tuple(
+        ttk.Button(
+            variant_chip_container,
+            text="",
+            width=0,
+            style="ExplorerChip.TButton",
+        )
+        for _ in range(MAX_VARIANT_CHIPS)
+    )
+    variant_overflow_var = tk.StringVar(value="")
+    variant_overflow_label = ttk.Label(
+        variant_chip_container,
+        textvariable=variant_overflow_var,
+        style="Muted.TLabel",
+    )
+    variant_chip_container.grid_remove()
+
+    # Row 2: Dedicated alias/intent banner strictly OUTSIDE both Treeviews (G-06)
+    alias_banner_frame = ttk.Frame(container, padding=(4, 0))
+    alias_banner_frame.grid(row=2, column=0, sticky="ew", pady=(0, 4))
+    alias_banner_frame.columnconfigure(0, weight=1)
+
+    alias_banner_var = tk.StringVar(value="")
+    alias_banner_label = ttk.Label(
+        alias_banner_frame,
+        textvariable=alias_banner_var,
+        style="Muted.TLabel",
+        wraplength=DEFAULT_INITIAL_BANNER_WRAPLENGTH,
+        justify="left",
+    )
+    alias_banner_label.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+
+    btn_alias_inspector: ttk.Button | None = None
+    btn_edit_aliases: ttk.Button | None = None
+    if callable(on_open_alias_inspector):
+        btn_alias_inspector = ttk.Button(
+            alias_banner_frame,
+            text="Alias Inspector",
+            width=0,
+            style="ExplorerLink.Toolbutton",
+            command=on_open_alias_inspector,
+        )
+        btn_alias_inspector.grid(row=0, column=1, sticky="e", padx=(0, 4))
+    if callable(on_edit_user_aliases):
+        btn_edit_aliases = ttk.Button(
+            alias_banner_frame,
+            text="Edit Aliases...",
+            width=0,
+            style="ExplorerLink.Toolbutton",
+            command=on_edit_user_aliases,
+        )
+        btn_edit_aliases.grid(row=0, column=2, sticky="e")
+    alias_banner_frame.grid_remove()
+
+    # Row 3: Top Read-Only Clickable Breadcrumb Address Bar (fixed 4-slot pool)
+    address_bar = ttk.Frame(container, style="Card.TFrame", padding=(6, 4))
+    address_bar.grid(row=3, column=0, sticky="ew", pady=(0, 6))
+    address_bar.columnconfigure(11, weight=1)
+
+    btn_back = ttk.Button(address_bar, text="< Back", width=7, state="disabled")
+    btn_back.grid(row=0, column=0, padx=(0, 4), sticky="w")
+
+    btn_up = ttk.Button(address_bar, text="^ Up", width=6, state="disabled")
+    btn_up.grid(row=0, column=1, padx=(0, 8), sticky="w")
+
+    breadcrumb_var = tk.StringVar(value="")
+    breadcrumb_buttons_list: list[ttk.Button] = []
+    breadcrumb_seps_list: list[ttk.Label] = []
+    for slot_idx in range(BREADCRUMB_SLOT_COUNT):
+        btn_col = 2 + slot_idx * 2
+        sep_col = btn_col + 1
+        seg_btn = ttk.Button(
+            address_bar,
+            text="",
+            style="ExplorerBreadcrumb.Toolbutton",
+        )
+        seg_btn.grid(row=0, column=btn_col, padx=(0, 2), sticky="w")
+        seg_btn.grid_remove()
+        breadcrumb_buttons_list.append(seg_btn)
+
+        sep_lbl = ttk.Label(address_bar, text=">", style="Muted.TLabel")
+        sep_lbl.grid(row=0, column=sep_col, padx=(2, 2), sticky="w")
+        sep_lbl.grid_remove()
+        breadcrumb_seps_list.append(sep_lbl)
+
+    breadcrumb_search_label = ttk.Label(
+        address_bar,
+        text="Search Results",
+        style="Section.TLabel",
+    )
+    breadcrumb_search_label.grid(row=0, column=10, padx=(2, 4), sticky="w")
+    breadcrumb_search_label.grid_remove()
+
+    # Row 4: 2-Pane Horizontal Split (classic tk.PanedWindow supports per-pane minsize)
+    paned = tk.PanedWindow(
+        container,
+        orient="horizontal",
+        sashwidth=sash_width_px,
+        bg=surface_color,
+        bd=0,
+        relief="flat",
+        showhandle=False,
+    )
+    paned.grid(row=4, column=0, sticky="nsew")
+
+    # Left Pane: Virtual CDN Folder Tree (folders only, zero sentinels)
+    folder_tree_frame = build_bordered_tree_frame(
+        paned,
+        border_color=border_color,
+        surface_color=surface_color,
+    )
+    folder_tree = ttk.Treeview(
+        folder_tree_frame,
+        columns=("check", "count"),
+        show="tree headings",
+        selectmode="browse",
+        style="Explorer.Treeview",
+    )
+    folder_tree.heading("#0", text="Folder", anchor="w")
+    folder_tree.heading("check", text="Sel", anchor="center")
+    folder_tree.heading("count", text="Items", anchor="e")
+    folder_tree.column("#0", width=_scale_px(96, tk_scaling), minwidth=_scale_px(80, tk_scaling), anchor="w", stretch=True)
+    folder_tree.column("check", width=_scale_px(34, tk_scaling), minwidth=_scale_px(30, tk_scaling), anchor="center", stretch=False)
+    folder_tree.column("count", width=_scale_px(60, tk_scaling), minwidth=_scale_px(50, tk_scaling), anchor="e", stretch=False)
+
+    f_vscroll = ttk.Scrollbar(folder_tree_frame, orient="vertical", command=folder_tree.yview)
+    f_hscroll = ttk.Scrollbar(folder_tree_frame, orient="horizontal", command=folder_tree.xview)
+    folder_tree.configure(yscrollcommand=f_vscroll.set, xscrollcommand=f_hscroll.set)
+    folder_tree.grid(row=0, column=0, sticky="nsew")
+    f_vscroll.grid(row=0, column=1, sticky="ns")
+    f_hscroll.grid(row=1, column=0, sticky="ew")
+
+    # Right Pane: Header + Bounded Item Treeview (<= 250 rows) + Compact Pager Strip
+    right_pane = ttk.Frame(paned)
+    right_pane.columnconfigure(0, weight=1)
+    right_pane.rowconfigure(1, weight=1)
+
+    right_header_var = tk.StringVar(value="")
+    right_header_label = ttk.Label(
+        right_pane,
+        textvariable=right_header_var,
+        style="Muted.TLabel",
+        width=1,
+        anchor="w",
+    )
+    right_header_label.grid(row=0, column=0, sticky="ew", padx=2, pady=(0, 4))
+
+    tree_frame = build_bordered_tree_frame(
+        right_pane,
+        border_color=border_color,
+        surface_color=surface_color,
+    )
+    tree_frame.grid(row=1, column=0, sticky="nsew")
+
+    tree = ttk.Treeview(
+        tree_frame,
+        columns=("size", "type", "manifest", "folder"),
+        show="tree headings",
+        selectmode="browse",
+        style="Explorer.Treeview",
+    )
+    tree.heading("#0", text="Name / Path", anchor="w")
+    tree.heading("size", text="Size", anchor="e")
+    tree.heading("type", text="Type", anchor="w")
+    tree.heading("manifest", text="Manifest", anchor="w")
+    tree.heading("folder", text="Folder / Group", anchor="w")
+    tree.column("#0", width=_scale_px(110, tk_scaling), minwidth=_scale_px(84, tk_scaling), anchor="w", stretch=True)
+    tree.column("size", width=_scale_px(56, tk_scaling), minwidth=_scale_px(48, tk_scaling), anchor="e", stretch=False)
+    tree.column("type", width=_scale_px(54, tk_scaling), minwidth=_scale_px(48, tk_scaling), anchor="w", stretch=False)
+    tree.column("manifest", width=_scale_px(70, tk_scaling), minwidth=_scale_px(56, tk_scaling), anchor="w", stretch=False)
+    tree.column("folder", width=_scale_px(70, tk_scaling), minwidth=_scale_px(56, tk_scaling), anchor="w", stretch=False)
+
+    v_scroll = ttk.Scrollbar(tree_frame, orient="vertical", command=tree.yview)
+    h_scroll = ttk.Scrollbar(tree_frame, orient="horizontal", command=tree.xview)
+    tree.configure(yscrollcommand=v_scroll.set, xscrollcommand=h_scroll.set)
+    tree.grid(row=0, column=0, sticky="nsew")
+    v_scroll.grid(row=0, column=1, sticky="ns")
+    h_scroll.grid(row=1, column=0, sticky="ew")
+
+    # Compact Right-pane fixed-window pagination bar (hidden when total <= page_size)
+    pager_frame = ttk.Frame(right_pane, padding=(2, 4, 2, 0))
+    pager_frame.grid(row=2, column=0, sticky="ew")
+    pager_frame.columnconfigure(2, weight=1)
+
+    btn_first_page = ttk.Button(
+        pager_frame, text="|<", width=3, style="ExplorerPager.TButton", state="disabled"
+    )
+    btn_first_page.grid(row=0, column=0, padx=(0, 2), sticky="w")
+
+    btn_prev_page = ttk.Button(
+        pager_frame, text="< Prev", width=6, style="ExplorerPager.TButton", state="disabled"
+    )
+    btn_prev_page.grid(row=0, column=1, padx=(0, 4), sticky="w")
+
+    page_status_var = tk.StringVar(value="Page 1 / 1 (0 of 0)")
+    page_status_label = ttk.Label(
+        pager_frame,
+        textvariable=page_status_var,
+        style="Muted.TLabel",
+        width=1,
+        anchor="w",
+    )
+    page_status_label.grid(row=0, column=2, sticky="ew")
+
+    btn_next_page = ttk.Button(
+        pager_frame, text="Next >", width=6, style="ExplorerPager.TButton", state="disabled"
+    )
+    btn_next_page.grid(row=0, column=3, padx=(4, 2), sticky="e")
+
+    btn_last_page = ttk.Button(
+        pager_frame, text=">|", width=3, style="ExplorerPager.TButton", state="disabled"
+    )
+    btn_last_page.grid(row=0, column=4, sticky="e")
+    pager_frame.grid_remove()
+
+    paned.add(folder_tree_frame, minsize=left_min_px, stretch="never")
+    paned.add(right_pane, minsize=right_min_px, stretch="always")
+
+    # Row 5: Bottom selection summary bar
+    bottom = ttk.Frame(container, style="Card.TFrame", padding=8)
+    bottom.grid(row=5, column=0, sticky="ew", pady=(6, 0))
+    bottom.columnconfigure(0, weight=1)
+
+    selection_summary_var = tk.StringVar(value="Selected: 0 files (0 B)")
+    selection_summary_label = ttk.Label(
+        bottom,
+        textvariable=selection_summary_var,
+        style="Section.TLabel",
+        width=1,
+        anchor="w",
+    )
+    selection_summary_label.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+
+    btn_toggle_check = ttk.Button(
+        bottom,
+        text="Toggle Check (Space)",
+        state="disabled",
+    )

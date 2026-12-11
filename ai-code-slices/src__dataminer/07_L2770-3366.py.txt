@@ -1,0 +1,597 @@
+    @staticmethod
+    def convert_local_files(
+        paths: list[Path],
+        *,
+        file_filter: str = "",
+        literal: bool = False,
+        settings: RuntimeSettings | None = None,
+        callbacks: DatamineCallbacks | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> DatamineSummary:
+        """Convert local raw assets offline using bounded parallel worker processes."""
+        active = replace(settings or RuntimeSettings(), enable_convert=True)
+        discovered = _discover_local_conversion_files(paths)
+
+        summary = DatamineSummary(total_targets=len(discovered))
+        if not discovered:
+            _emit_log(
+                callbacks,
+                "warn",
+                "No .unity3d, .awb, or .usm files were found in the selected location.",
+            )
+            return summary
+
+        workers = _conversion_worker_count(active, len(discovered))
+        _emit_stage(
+            callbacks,
+            f"Local Conversion ({len(discovered)} files · {workers} process worker(s))...",
+        )
+        _emit_log(
+            callbacks,
+            "info",
+            f"Starting offline conversion for {len(discovered)} local files "
+            f"(conversion workers={workers}; download workers are separate).",
+        )
+
+        jobs = [
+            (
+                (
+                    "asset_bundle" if path.suffix.lower() == ".unity3d"
+                    else "sound" if path.suffix.lower() == ".awb"
+                    else "movie"
+                ),
+                str(path),
+                str(path.parent),
+                active,
+                file_filter,
+                literal,
+                active.asset_content_profile,
+            )
+            for path in discovered
+        ]
+        _emit_telemetry(
+            callbacks,
+            {
+                "kind": "batch_start",
+                "dl_targets": [],
+                "proc_ids": [
+                    canonical_telemetry_target_id(
+                        job[0], str(Path(job[1]).resolve()), "", "local"
+                    )
+                    for job in jobs
+                    if _conversion_enabled_for_kind(job[0], active)
+                ],
+                "stage2_enabled": False,
+            },
+        )
+
+        completed = 0
+        local_failed_records: list[dict[str, Any]] = []
+        resolved_local_records: list[dict[str, Any]] = []
+        try:
+            for index, result, error in _iter_worker_results(
+                _convert_target_worker,
+                jobs,
+                max_workers=workers,
+                cancel_event=cancel_event,
+            ):
+                completed += 1
+                file_path = discovered[index]
+                kind = jobs[index][0]
+                worker_errors: list[str] = []
+                if error is not None:
+                    if _is_external_process_cancelled(error, ()):
+                        summary.cancelled = True
+                        _emit_telemetry(
+                            callbacks,
+                            {
+                                "kind": "proc_settled",
+                                "target_id": canonical_telemetry_target_id(
+                                    kind, str(file_path.resolve()), "", "local"
+                                ),
+                                "outcome": "cancelled",
+                                "name": file_path.name,
+                            },
+                        )
+                        continue
+                    worker_errors.append(
+                        f"Conversion worker failed for {file_path.name}: "
+                        f"{type(error).__name__}: {error}"
+                    )
+                else:
+                    result = result or {}
+                    raw_errors = [
+                        str(value) for value in (result.get("errors") or ())
+                    ]
+                    if _is_external_process_cancelled(None, raw_errors):
+                        summary.cancelled = True
+                        for level, message in result.get("logs", ()) or ():
+                            _emit_log(callbacks, level, message)
+                        _emit_telemetry(
+                            callbacks,
+                            {
+                                "kind": "proc_settled",
+                                "target_id": canonical_telemetry_target_id(
+                                    kind, str(file_path.resolve()), "", "local"
+                                ),
+                                "outcome": "cancelled",
+                                "name": file_path.name,
+                            },
+                        )
+                        continue
+                    summary.converted += int(result["converted"])
+                    summary.skipped_convert += int(result["skipped"])
+                    for level, message in result["logs"]:
+                        _emit_log(callbacks, level, message)
+                    worker_errors.extend(raw_errors)
+
+                if worker_errors:
+                    summary.failed_converts += len(worker_errors)
+                    summary.errors.extend(worker_errors)
+                    for err_msg in worker_errors:
+                        _emit_log(callbacks, "error", f"[CONV-FAIL] {err_msg}")
+
+                if _conversion_enabled_for_kind(kind, active):
+                    record = {
+                        "source": "local",
+                        "failure_stage": "conversion",
+                        "kind": kind,
+                        "raw_path": str(file_path.resolve()),
+                        "local_path": str(file_path.resolve()),
+                        "hash": "",
+                        "size": file_path.stat().st_size if file_path.is_file() else 0,
+                        "name": file_path.name,
+                        "file_filter": file_filter,
+                        "literal": literal,
+                        "asset_content_profile": active.asset_content_profile,
+                    }
+                    if worker_errors:
+                        local_failed_records.append({**record, "error": "; ".join(worker_errors)})
+                    else:
+                        resolved_local_records.append(record)
+
+                _emit_telemetry(
+                    callbacks,
+                    {
+                        "kind": "proc_settled",
+                        "target_id": canonical_telemetry_target_id(
+                            kind, str(file_path.resolve()), "", "local"
+                        ),
+                        "outcome": (
+                            "failed_convert"
+                            if worker_errors
+                            else (
+                                "converted"
+                                if int(result.get("converted", 0) or 0) > 0
+                                else "skipped_convert"
+                            )
+                        ),
+                        "name": file_path.name,
+                    },
+                )
+                _emit_progress(
+                    callbacks, "convert", completed, len(discovered), file_path.name, summary
+                )
+                if completed % 25 == 0:
+                    gc.collect()
+        except KeyboardInterrupt:
+            summary.cancelled = True
+            _emit_log(callbacks, "warn", "[!] Conversion cancelled by user (Ctrl+C).")
+
+        if cancel_event is not None and cancel_event.is_set():
+            summary.cancelled = True
+            _emit_log(callbacks, "warn", "Conversion cancelled; active files were allowed to finish safely.")
+
+        Dataminer._save_failed_records(
+            local_failed_records,
+            resolved_records=resolved_local_records,
+        )
+        _emit_stage(callbacks, "Cancelled." if summary.cancelled else "Completed.")
+        return summary
+
+    def download_spine_dependencies(
+        self,
+        unit_id: int,
+        *,
+        settings: RuntimeSettings | None = None,
+        callbacks: DatamineCallbacks | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> DatamineSummary:
+        """
+        One-click helper that downloads & extracts all required Spine .cysp bundles
+        (000000 base, common class motions, and unit variants) for a given 6-digit unit_id.
+        """
+        base = settings or self._settings
+        spine_settings = replace(
+            base,
+            enable_convert=True,
+            convert_text=False,
+            convert_spine=True,
+            convert_images=False,
+            convert_storydata=False,
+            convert_audio=False,
+            convert_video=False,
+            asset_content_profile=BundleContentProfile.SPINE_ONLY.value,
+            skip_unindexed_content_bundles=False,
+        )
+        prefix = str(unit_id // 100)
+        bundle_regex = rf"(?:000000|common|{prefix}[0-9]{{2}})"
+        _emit_log(
+            callbacks,
+            "info",
+            f"Downloading Spine .cysp dependencies for Unit {unit_id} (pattern: {bundle_regex})...",
+        )
+        return self.datamine(
+            manifest_filter="spine",
+            assetbundle_filter=bundle_regex,
+            file_filter="cysp",
+            literal=False,
+            settings=spine_settings,
+            callbacks=callbacks,
+            cancel_event=cancel_event,
+        )
+
+    def _index_asset_inventory_only(
+        self,
+        ready_targets: list[tuple[str, AssetBundle | SoundFile | MovieFile]],
+        newly_downloaded_bundles: set[str],
+        *,
+        settings: RuntimeSettings,
+        callbacks: DatamineCallbacks | None,
+        cancel_event: threading.Event | None,
+        summary: DatamineSummary,
+    ) -> None:
+        """Index explicitly selected metadata bundles without applying content filters."""
+        bundles = [
+            item
+            for kind, item in ready_targets
+            if kind == "asset_bundle" and isinstance(item, AssetBundle)
+        ]
+        if not bundles:
+            return
+
+        try:
+            inventory = AssetInventory(
+                settings.resolve_output_dir() / INVENTORY_FILENAME
+            )
+        except Exception as exc:
+            summary.asset_inventory_failures += len(bundles)
+            _emit_log(
+                callbacks,
+                "warn",
+                "[ASSET INVENTORY] Could not open the local object inventory; "
+                f"selected metadata bundles remain downloaded but unindexed: {type(exc).__name__}: {exc}",
+            )
+            return
+
+        scan_targets: list[AssetBundle] = []
+        scan_integrity_by_identity: dict[str, tuple[int, str, str]] = {}
+        for bundle in bundles:
+            local_integrity = None
+            if bundle.path.is_file():
+                try:
+                    local_integrity = _local_file_integrity(
+                        bundle.path,
+                        expected_size=bundle.size,
+                        manifest_content_md5=bundle.content_md5,
+                    )
+                except (OSError, RuntimeError, ValueError):
+                    local_integrity = None
+            local_sha256 = local_integrity[2] if local_integrity is not None else ""
+            identity = _bundle_identity(bundle)
+            if (
+                local_integrity is not None
+                and local_integrity[0] > 0
+                and local_integrity[2]
+            ):
+                scan_integrity_by_identity[identity] = local_integrity
+            try:
+                already_indexed = inventory.contains_bundle(
+                    truth_version=bundle.truth_version or getattr(self, "_version", 0),
+                    manifest_name=bundle.manifest_name,
+                    raw_path=bundle.raw_path,
+                    pool_token=bundle.hash,
+                    manifest_content_md5=bundle.content_md5,
+                    local_sha256=local_sha256,
+                    expected_size=bundle.size,
+                )
+            except Exception as exc:
+                summary.asset_inventory_failures += 1
+                _emit_log(
+                    callbacks,
+                    "warn",
+                    f"[ASSET INVENTORY] Could not check {bundle.name}: {type(exc).__name__}: {exc}",
+                )
+                continue
+            text_scan_current = False
+            if already_indexed:
+                try:
+                    text_scan_current = inventory.has_current_text_scan(
+                        truth_version=bundle.truth_version or getattr(self, "_version", 0),
+                        manifest_name=bundle.manifest_name,
+                        raw_path=bundle.raw_path,
+                        pool_token=bundle.hash,
+                        manifest_content_md5=bundle.content_md5,
+                        local_sha256=local_sha256,
+                        expected_size=bundle.size,
+                    )
+                except Exception as exc:
+                    summary.asset_inventory_failures += 1
+                    _emit_log(
+                        callbacks,
+                        "warn",
+                        f"[ASSET INVENTORY] Could not check text scan version for "
+                        f"{bundle.name}: {type(exc).__name__}: {exc}",
+                    )
+                    continue
+            if already_indexed and text_scan_current:
+                continue
+
+            # A selected bundle is eligible only when its exact local bytes
+            # have a stable, verified digest. Newly downloaded status alone is
+            # not proof that the file still exists or remained unchanged.
+            local_is_current = (
+                identity in scan_integrity_by_identity
+                and scan_integrity_by_identity[identity][0] > 0
+            )
+
+            if local_is_current:
+                scan_targets.append(bundle)
+            else:
+                summary.asset_inventory_failures += 1
+                _emit_log(
+                    callbacks,
+                    "warn",
+                    f"[ASSET INVENTORY] Cannot safely inspect {bundle.name}: the local file is "
+                    "missing or its size differs from the selected manifest entry. "
+                    "The download result is retained; use Redownload to refresh it.",
+                )
+
+        if not scan_targets:
+            return
+
+        scan_workers = _bundle_inspection_worker_count(settings, len(scan_targets))
+        _emit_stage(
+            callbacks,
+            f"Indexing {len(scan_targets)} selected metadata bundle(s) "
+            f"({scan_workers} process worker(s))...",
+        )
+        scan_jobs = [
+            (
+                str(bundle.path),
+                str(bundle.base_dir),
+                bundle.raw_path,
+                bundle.hash,
+                bundle.size,
+                bundle.manifest_name,
+                bundle.truth_version or getattr(self, "_version", 0),
+            )
+            for bundle in scan_targets
+        ]
+
+        completed = 0
+        for index, result, error in _iter_worker_results(
+            _inspect_bundle_content_worker,
+            scan_jobs,
+            max_workers=scan_workers,
+            cancel_event=cancel_event,
+        ):
+            completed += 1
+            bundle = scan_targets[index]
+            if cancel_event is not None and cancel_event.is_set():
+                summary.cancelled = True
+                _emit_stage(callbacks, "Metadata bundle indexing cancelled by user.")
+                return
+            if error is not None:
+                summary.asset_inventory_failures += 1
+                _emit_log(
+                    callbacks,
+                    "warn",
+                    f"[ASSET INVENTORY] Could not inspect {bundle.name}: "
+                    f"{type(error).__name__}: {error}",
+                )
+            else:
+                _content_summary, object_records = result
+                try:
+                    before_integrity = scan_integrity_by_identity.get(
+                        _bundle_identity(bundle)
+                    )
+                    after_integrity = _local_file_integrity(
+                        bundle.path,
+                        expected_size=bundle.size,
+                        manifest_content_md5=bundle.content_md5,
+                    )
+                    if before_integrity is None or after_integrity != before_integrity:
+                        raise RuntimeError(
+                            "Local bundle changed while metadata inventory inspection was running."
+                        )
+                    object_count = inventory.index_bundle(
+                        truth_version=bundle.truth_version or getattr(self, "_version", 0),
+                        manifest_name=bundle.manifest_name,
+                        raw_path=bundle.raw_path,
+                        original_name=bundle.original_name,
+                        pool_token=bundle.hash,
+                        manifest_content_md5=bundle.content_md5,
+                        expected_size=bundle.size,
+                        local_path=bundle.path,
+                        objects=object_records,
+                        expected_local_sha256=before_integrity[2],
+                    )
+                    summary.asset_inventory_indexed_bundles += 1
+                    summary.asset_inventory_indexed_objects += object_count
+                    _emit_log(
+                        callbacks,
+                        "info",
+                        f"[ASSET INVENTORY] Indexed {object_count} Unity object(s) "
+                        f"from metadata-selected bundle {bundle.name}.",
+                    )
+                except Exception as exc:
+                    summary.asset_inventory_failures += 1
+                    _emit_log(
+                        callbacks,
+                        "warn",
+                        f"[ASSET INVENTORY] Could not save {bundle.name}: "
+                        f"{type(exc).__name__}: {exc}",
+                    )
+            _emit_progress(
+                callbacks,
+                "asset_inventory",
+                completed,
+                len(scan_targets),
+                bundle.name,
+                summary,
+            )
+
+    def _run_pipeline(
+        self,
+        *,
+        bundles: list[AssetBundle],
+        sounds: list[SoundFile],
+        movies: list[MovieFile],
+        file_filter: str,
+        literal: bool,
+        settings: RuntimeSettings,
+        workers: int,
+        cdb_files: list[CdbFile] | None = None,
+        excluded_targets: int = 0,
+        content_profile: str = BundleContentProfile.ALL.value,
+        prefiltered_bundles: int = 0,
+        unknown_content_skipped: int = 0,
+        content_scan_failures: int = 0,
+        indexed_local_bundles: int = 0,
+        index_asset_inventory: bool = False,
+        target_identities: Mapping[int, tuple[str, str, str]] | None = None,
+        callbacks: DatamineCallbacks | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> DatamineSummary:
+        cdb_files = list(cdb_files or ())
+        summary = DatamineSummary(
+            total_targets=len(bundles) + len(cdb_files) + len(sounds) + len(movies),
+            excluded_targets=excluded_targets,
+            content_filtered_bundles=prefiltered_bundles,
+            unknown_content_skipped=unknown_content_skipped,
+            content_scan_failures=content_scan_failures,
+            content_indexed_bundles=indexed_local_bundles,
+        )
+        if summary.total_targets == 0:
+            _emit_log(callbacks, "warn", "No files matched the selected filter.")
+            return summary
+
+        targets: list[tuple[str, AssetBundle | CdbFile | SoundFile | MovieFile]] = (
+            [("asset_bundle", b) for b in bundles]
+            + [("cdb", item) for item in cdb_files]
+            + [("sound", s) for s in sounds]
+            + [("movie", m) for m in movies]
+        )
+
+        effective_cancel_event = (
+            cancel_event if cancel_event is not None else threading.Event()
+        )
+        download_workers = max(1, min(MAX_DOWNLOAD_WORKERS, int(workers)))
+        bundle_task_count = max(1, len(bundles))
+        inspect_workers = _bundle_inspection_worker_count(settings, bundle_task_count)
+        convert_task_count = max(1, len(bundles) + len(sounds) + len(movies))
+        convert_workers = _conversion_worker_count(settings, convert_task_count)
+
+        content_filtering_active = content_profile != BundleContentProfile.ALL.value
+        output_dir = settings.resolve_output_dir()
+
+        content_index: BundleContentIndex | None = (
+            BundleContentIndex(output_dir / ".kyouka_bundle_index.json")
+            if content_filtering_active and bundles
+            else None
+        )
+        inventory: AssetInventory | None = None
+        if bundles and (content_filtering_active or index_asset_inventory):
+            try:
+                inventory = AssetInventory(output_dir / INVENTORY_FILENAME)
+            except Exception as inventory_exc:
+                inventory_open_error = (
+                    f"{type(inventory_exc).__name__}: {inventory_exc}"
+                )
+                if not content_filtering_active and index_asset_inventory:
+                    summary.asset_inventory_failures += len(bundles)
+                    _emit_log(
+                        callbacks,
+                        "warn",
+                        "[ASSET INVENTORY] Could not open the local object inventory; "
+                        f"selected metadata bundles remain downloaded but unindexed: "
+                        f"{inventory_open_error}",
+                    )
+                else:
+                    _emit_log(
+                        callbacks,
+                        "warn",
+                        "[ASSET INVENTORY] Could not open the local object inventory; "
+                        f"content filtering will continue without it: {inventory_open_error}",
+                    )
+
+        needs_stage2 = bool(
+            bundles and (content_filtering_active or (index_asset_inventory and inventory is not None))
+        )
+
+        download_inflight_cap = max(download_workers, download_workers * 2)
+        inspect_inflight_cap = max(2, inspect_workers * 2)
+        inspect_queue_cap = max(4, inspect_workers * 2)
+        convert_inflight_cap = max(2, convert_workers * 2)
+        convert_queue_cap = max(4, convert_workers * 2)
+
+        dl = RobustDownloader(
+            settings,
+            cancel_event=effective_cancel_event,
+            on_log=callbacks.on_log if callbacks else None,
+            telemetry=getattr(callbacks, "transfer_mailbox", None),
+        )
+        _emit_telemetry(
+            callbacks,
+            {
+                "kind": "batch_start",
+                "dl_targets": [
+                    (
+                        item_canonical_telemetry_id(k, it),
+                        max(0, int(getattr(it, "size", 0) or 0)),
+                    )
+                    for k, it in targets
+                ],
+                "proc_ids": compute_proc_eligible(
+                    targets, settings=settings, needs_stage2=needs_stage2
+                ),
+                "stage2_enabled": needs_stage2,
+            },
+        )
+
+        cdb_attempt_records: list[tuple[CdbFile, str, str, str]] = []
+        cdb_satisfied_keys: list[tuple[str, str, str]] = []
+        scan_failed_keys: set[tuple[str, str, str]] = set()
+        newly_downloaded_bundles: set[str] = set()
+
+        def _item_key(kind: str, item: Any) -> tuple[str, str, str]:
+            if target_identities is not None:
+                mapped = target_identities.get(id(item))
+                if mapped is not None:
+                    return mapped
+            return _target_identity_key(kind, item)
+        pending_failed_records: list[dict[str, Any]] = []
+        pending_resolved_records: list[dict[str, Any]] = []
+        ready_targets_sink: list[tuple[str, AssetBundle | SoundFile | MovieFile]] = []
+
+        inspect_queue: deque[dict[str, Any]] = deque()
+        convert_queue: deque[tuple[str, AssetBundle | SoundFile | MovieFile]] = deque()
+
+        download_in_flight: dict[Any, tuple[str, AssetBundle | CdbFile | SoundFile | MovieFile]] = {}
+        inspect_in_flight: dict[Any, dict[str, Any]] = {}
+        convert_in_flight: dict[Any, tuple[str, AssetBundle | SoundFile | MovieFile]] = {}
+
+        download_done = 0
+        inspect_discovered_total = 0
+        inspect_done = 0
+        convert_scheduled_total = 0
+        convert_done = 0
+        content_stores_since_save = 0
+        cancelled = False
+        inspect_pool_broken = False
+        inspect_broken_reason = ""
+        convert_pool_broken = False
+        convert_broken_reason = ""
+
+        use_patched_iter = _iter_worker_results is not _DEFAULT_ITER_WORKER_RESULTS

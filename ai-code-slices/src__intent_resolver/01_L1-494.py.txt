@@ -1,0 +1,494 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+src/intent_resolver.py
+======================
+Pure headless Who x What intent resolver, costume-variant enumerator, and
+Event Registry for Kyouka Asset Explorer.
+
+Architecture & Guardrails:
+- Pure stdlib + internal catalog/glossary/MDB modules only. Never imports
+  ``tkinter``, ``UnityPy``, ``PIL``, or ``src.gui``.
+- Wraps ``AliasCatalog`` as the single source of truth shared by the CDN
+  Explorer tab, Metadata lookup, and Glossary Search Aliases sub-tab.
+- Never inflates ``AliasResolution.resolved_unit_ids`` with synthetic rarity
+  suffixes (``11``, ``12``, ``31``, ``61``) or 4-digit base IDs.
+- All Master DB lookups (``story_detail``, ``still``, ``hatsune_schedule``,
+  ``shiori_event_list``, ``event_story_detail``, ``seven_story_data``) are
+  strictly read-only (``?mode=ro&immutable=1``, ``PRAGMA query_only = ON``,
+  bounded VM ticks), cached once lazily per instance, gracefully handle both
+  full ``master.db`` and ``master_cdb_derived.db``, and label every DB-derived
+  CDN link as **Candidate**.
+"""
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+import stat
+import unicodedata
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal, Mapping, Sequence
+from urllib.parse import quote
+
+from .alias_catalog import (
+    AliasCatalog,
+    AliasResolution,
+    AliasStoreError,
+    MAX_QUERY_LENGTH,
+    MAX_RESOLVED_UNIT_IDS,
+    MAX_SQLITE_PROGRESS_TICKS,
+    SCHEMA_VERSION,
+    UnitAliasRecord,
+    _contains_japanese,
+    _is_pure_kana,
+    _normalize_ascii_phrase,
+    _quote_ident,
+    _strip_variant_suffix,
+    _validate_events_mapping,
+    normalize_romaji,
+)
+from .config import APP_ROOT
+from .mdb import MDB
+
+FacetKey = Literal[
+    "all",
+    "ub_video",
+    "bond_story",
+    "cg_still",
+    "unit_icon",
+    "spine",
+    "voice",
+    "event",
+]
+
+CollisionKind = Literal["none", "char_vs_event"]
+
+DEFAULT_EVENT_ALIASES_PATH = APP_ROOT / "config" / "event_aliases.json"
+
+MAX_INTENT_VARIANTS = 24
+MAX_DB_STORY_IDS = 500
+MAX_DB_STILL_IDS = 500
+MAX_DB_EVENT_ROWS = 500
+MAX_DB_SCAN_ROWS = 50_000
+
+PLAYABLE_UNIT_ID_MIN = 100100
+PLAYABLE_UNIT_ID_MAX = 199999
+BOND_STORY_ID_MIN = 1_000_000
+BOND_STORY_ID_MAX = 1_999_999
+BOND_STILL_ID_MIN = 100_000_000
+BOND_STILL_ID_MAX = 199_999_999
+
+_RARITY_SIX_TOKENS: frozenset[str] = frozenset({"6*", "star6", "6star", "\u26056"})
+_FILE_EXT_RE = re.compile(
+    r"\.(?:unity3d|usm|acb|awb|cdb(?:\.sig)?|sig|json|png|jpg|jpeg|gif|skel|cysp|atlas|db|sqlite|txt|csv|tsv)$",
+    re.IGNORECASE,
+)
+_WHITESPACE_RE = re.compile(r"\s+")
+_EVENT_NUMERIC_ID_RE = re.compile(r"^\d{4,7}$")
+
+# Strictly ordered facet chips shown in Explorer toolbar (compact 150%-DPI labels).
+FACET_ORDER: tuple[FacetKey, ...] = (
+    "all",
+    "ub_video",
+    "bond_story",
+    "cg_still",
+    "unit_icon",
+    "spine",
+    "voice",
+    "event",
+)
+
+CHARACTER_SCOPED_FACETS: frozenset[FacetKey] = frozenset(
+    {"ub_video", "bond_story", "cg_still", "unit_icon", "spine", "voice"}
+)
+
+
+@dataclass(frozen=True)
+class FacetSpec:
+    """Single canonical What-facet definition shared across Explorer and Glossary."""
+
+    key: FacetKey
+    label: str
+    triggers: tuple[str, ...]
+    cdn_groups: tuple[str, ...]
+    cdn_prefixes: tuple[str, ...]
+    character_scoped: bool
+    description: str
+
+
+FACET_SPECS: dict[FacetKey, FacetSpec] = {
+    "all": FacetSpec(
+        key="all",
+        label="All",
+        triggers=(),
+        cdn_groups=(),
+        cdn_prefixes=(),
+        character_scoped=False,
+        description="Show all matching asset families without facet restriction.",
+    ),
+    "ub_video": FacetSpec(
+        key="ub_video",
+        label="UB / Char",
+        triggers=(
+            "union burst",
+            "char video",
+            "character video",
+            "cut in",
+            "cut-in",
+            "unionburst",
+            "cutin",
+            "ub",
+        ),
+        cdn_groups=("cutin", "character", "new_character"),
+        cdn_prefixes=("m/cutin_", "m/character_", "m/new_character_"),
+        character_scoped=True,
+        description="Union Burst cut-ins (m/cutin_) and character animation videos (m/character_, m/new_character_).",
+    ),
+    "bond_story": FacetSpec(
+        key="bond_story",
+        label="Bond Story",
+        triggers=(
+            "bond stories",
+            "bond story",
+            "episodes",
+            "episode",
+            "stories",
+            "story",
+            "bond",
+        ),
+        cdn_groups=("storydata", "voice"),
+        cdn_prefixes=("a/storydata_1", "v/vo_adv_1", "v/t/vo_adv_1"),
+        character_scoped=True,
+        description="Character 7-digit Bond Story scripts (a/storydata_1xxxxxx) and ADV voices (v/t/vo_adv_1xxxxxx).",
+    ),
+    "cg_still": FacetSpec(
+        key="cg_still",
+        label="CG / Still",
+        triggers=(
+            "bond cg",
+            "illustrations",
+            "illustration",
+            "stills",
+            "still",
+            "cgs",
+            "cg",
+        ),
+        cdn_groups=("still",),
+        cdn_prefixes=("a/storydata_still_", "a/storydata_spine_still_", "a/still_"),
+        character_scoped=True,
+        description="Full-screen Story and Bond CG illustrations (a/storydata_still_*, a/storydata_spine_still_*).",
+    ),
+    "unit_icon": FacetSpec(
+        key="unit_icon",
+        label="Unit / Icon",
+        triggers=(
+            "unit icon",
+            "portraits",
+            "portrait",
+            "plates",
+            "plate",
+            "avatar",
+            "units",
+            "unit",
+            "icons",
+            "icon",
+        ),
+        cdn_groups=("unit", "icon"),
+        cdn_prefixes=("a/unit_icon_unit_", "a/icon_unit_plate_", "a/unit_", "a/icon_unit_"),
+        character_scoped=True,
+        description="Character unit art, portraits, and unit icon plates (a/unit_*, a/icon_unit_*).",
+    ),
+    "spine": FacetSpec(
+        key="spine",
+        label="Spine",
+        triggers=(
+            "spine2d",
+            "spine",
+            "skel",
+            "cysp",
+            "rigs",
+            "rig",
+            "sd",
+        ),
+        cdn_groups=("spine",),
+        cdn_prefixes=("a/spine_full_", "a/spine_sdnormal_", "a/spine_sdshadow_", "a/spine_"),
+        character_scoped=True,
+        description="Character Spine2D battle and SD rigs (a/spine_full_*, a/spine_sdnormal_*, a/spine_sdshadow_*).",
+    ),
+    "voice": FacetSpec(
+        key="voice",
+        label="Voice",
+        triggers=(
+            "voices",
+            "voice",
+            "lines",
+            "vo",
+        ),
+        cdn_groups=("voice",),
+        cdn_prefixes=("v/vo_cmn_", "v/vo_btl_", "v/vo_adv_", "v/t/vo_adv_"),
+        character_scoped=True,
+        description="Character common, battle, and story voices (v/vo_cmn_*, v/vo_btl_*, v/t/vo_adv_*).",
+    ),
+    "event": FacetSpec(
+        key="event",
+        label="Event",
+        triggers=(
+            "event archive",
+            "event video",
+            "story event",
+            "side story",
+            "sidestory",
+            "teasers",
+            "teaser",
+            "events",
+            "event",
+        ),
+        cdn_groups=("event", "hatsune", "shiori"),
+        cdn_prefixes=(
+            "a/event_",
+            "a/storydata_5",
+            "a/storydata_still_5",
+            "m/event_",
+            "a/hatsune",
+            "a/shiori",
+        ),
+        character_scoped=False,
+        description="Story Event and Side Story assets (a/event_*, a/storydata_5*, a/storydata_still_5*, m/event_*).",
+    ),
+}
+
+_UB_STRICT_TRIGGERS: frozenset[str] = frozenset(
+    {"ub", "union burst", "unionburst", "cutin", "cut-in", "cut in"}
+)
+
+# Pre-sorted trigger table: longest token count first, then longest char length.
+_FACET_TRIGGER_TABLE: tuple[tuple[tuple[str, ...], FacetKey, str], ...] = tuple(
+    sorted(
+        (
+            (tuple(trig.split()), spec.key, trig)
+            for spec in FACET_SPECS.values()
+            for trig in spec.triggers
+        ),
+        key=lambda item: (-len(item[0]), -len(item[2]), item[2]),
+    )
+)
+
+
+@dataclass(frozen=True)
+class CharacterVariantInfo:
+    """Single playable costume variant enumerated from ``unit_data``."""
+
+    unit_id: int
+    base4: str
+    display_label: str
+    variant_tag: str
+    unit_name: str = ""
+    unit_name_jp: str = ""
+
+
+@dataclass(frozen=True)
+class EventRegistryEntry:
+    """Event identity and Candidate CDN mappings from Master DB or alias JSON."""
+
+    key: str
+    title: str
+    aliases: tuple[str, ...] = ()
+    event_ids: tuple[int, ...] = ()
+    story_group_ids: tuple[int, ...] = ()
+    story_ids: tuple[int, ...] = ()
+    still_ids: tuple[int, ...] = ()
+    shiori_event_ids: tuple[int, ...] = ()
+    cdn_slugs: tuple[str, ...] = ()
+    source: str = "master.db"
+    evidence: str = "Candidate"
+    notes: str = ""
+
+
+@dataclass(frozen=True)
+class DerivedCdnPatterns:
+    """Prefix-anchored O(1) lookup sets derived from resolved Who/Event intent."""
+
+    active_unit_ids: frozenset[int] = frozenset()
+    active_unit_id_strs: frozenset[str] = frozenset()
+    active_base4s: frozenset[str] = frozenset()
+    art_variant_ids: frozenset[str] = frozenset()
+    cutin_ids: frozenset[str] = frozenset()
+    rarity_hint: int | None = None
+    include_base4_vo_cmn: bool = False
+    include_vo_adv_for_voice: bool = True
+    bond_story_ids: frozenset[str] = frozenset()
+    bond_cg_still_ids: frozenset[str] = frozenset()
+    event_story_group_ids: frozenset[str] = frozenset()
+    event_story_ids: frozenset[str] = frozenset()
+    event_still_ids: frozenset[str] = frozenset()
+    event_shiori_ids: frozenset[str] = frozenset()
+    event_movie_ids: frozenset[str] = frozenset()
+    event_cdn_slugs: frozenset[str] = frozenset()
+    collision_codename_prefixes: tuple[str, ...] = ()
+    evidence_notes: tuple[str, ...] = ()
+
+    @property
+    def has_who_patterns(self) -> bool:
+        return bool(
+            self.active_unit_id_strs
+            or self.active_base4s
+            or self.art_variant_ids
+            or self.cutin_ids
+            or self.bond_story_ids
+            or self.bond_cg_still_ids
+        )
+
+    @property
+    def has_event_patterns(self) -> bool:
+        return bool(
+            self.event_story_group_ids
+            or self.event_story_ids
+            or self.event_still_ids
+            or self.event_shiori_ids
+            or self.event_movie_ids
+            or self.event_cdn_slugs
+        )
+
+
+@dataclass(frozen=True)
+class IntentResolution:
+    """Complete deterministic output of ``IntentResolver.resolve_intent``."""
+
+    original_query: str
+    normalized_query: str
+    who_query: str = ""
+    canonical_who_key: str = ""
+    typed_variant_key: str = ""
+    detected_facet: FacetKey = "all"
+    effective_facet: FacetKey = "all"
+    ub_strict_movie: bool = False
+    alias_resolution: AliasResolution | None = None
+    all_variants: tuple[CharacterVariantInfo, ...] = ()
+    total_variant_count: int = 0
+    variants_truncated: bool = False
+    total_unit_count: int = 0
+    unit_ids_truncated: bool = False
+    typed_variant_ids: tuple[int, ...] = ()
+    active_variant_ids: tuple[int, ...] = ()
+    rarity_hint: int | None = None
+    matched_events: tuple[EventRegistryEntry, ...] = ()
+    patterns: DerivedCdnPatterns = DerivedCdnPatterns()
+    is_composite_and: bool = False
+    is_literal_x_what: bool = False
+    is_character_plus_event_conflict: bool = False
+    collision_kind: CollisionKind = "none"
+    disambiguation_note: str = ""
+    candidate_evidence_label: str = ""
+    db_available: bool = False
+    db_notice: str = ""
+    bond_stories_truncated: bool = False
+    bond_cgs_truncated: bool = False
+    blocked_reason: str = ""
+    warnings: tuple[str, ...] = ()
+    summary_note: str = ""
+
+    @property
+    def variant_reset_signature(self) -> tuple[str, str, int | None]:
+        """Composite signature used by UI to reset/sync Variant chips reliably."""
+        return (self.canonical_who_key, self.typed_variant_key, self.rarity_hint)
+
+
+def _sqlite_ro_uri(path: Path) -> str:
+    resolved = path.expanduser().resolve()
+    quoted = quote(resolved.as_posix(), safe="/:")
+    return f"file:{quoted}?mode=ro&immutable=1"
+
+
+def _is_raw_path_or_filename(text: str) -> bool:
+    cleaned = text.strip()
+    if not cleaned:
+        return False
+    if "/" in cleaned or "\\" in cleaned:
+        return True
+    if _FILE_EXT_RE.search(cleaned):
+        return True
+    return False
+
+
+def _extract_edge_ascii_facet(
+    trimmed: str,
+) -> tuple[str, FacetKey, bool, str]:
+    """Extract a leading or trailing whitespace-delimited ASCII facet trigger."""
+    raw_tokens = [tok for tok in _WHITESPACE_RE.split(trimmed) if tok]
+    if len(raw_tokens) < 2:
+        return trimmed, "all", False, ""
+    lower_tokens = [tok.casefold() for tok in raw_tokens]
+    for trig_tokens, fkey, trig_str in _FACET_TRIGGER_TABLE:
+        tlen = len(trig_tokens)
+        if tlen >= len(lower_tokens):
+            continue
+        if tuple(lower_tokens[:tlen]) == trig_tokens:
+            rem = " ".join(raw_tokens[tlen:]).strip()
+            return rem, fkey, (trig_str in _UB_STRICT_TRIGGERS), trig_str
+        if tuple(lower_tokens[len(lower_tokens) - tlen :]) == trig_tokens:
+            rem = " ".join(raw_tokens[: len(lower_tokens) - tlen]).strip()
+            return rem, fkey, (trig_str in _UB_STRICT_TRIGGERS), trig_str
+    return trimmed, "all", False, ""
+
+
+def _extract_facet_and_rarity_tokens(
+    trimmed: str,
+) -> tuple[str, FacetKey, bool, int | None, str]:
+    """Whitespace-only order-insensitive extraction of What facet and 6* rarity."""
+    raw_tokens = [tok for tok in _WHITESPACE_RE.split(trimmed) if tok]
+    if not raw_tokens:
+        return "", "all", False, None, ""
+
+    lower_tokens = [tok.casefold() for tok in raw_tokens]
+    detected_facet: FacetKey = "all"
+    ub_strict_movie = False
+    matched_trigger = ""
+
+    for trig_tokens, fkey, trig_str in _FACET_TRIGGER_TABLE:
+        tlen = len(trig_tokens)
+        if tlen > len(lower_tokens):
+            continue
+        found_idx = -1
+        for start in range(0, len(lower_tokens) - tlen + 1):
+            if tuple(lower_tokens[start : start + tlen]) == trig_tokens:
+                found_idx = start
+                break
+        if found_idx >= 0:
+            detected_facet = fkey
+            matched_trigger = trig_str
+            ub_strict_movie = trig_str in _UB_STRICT_TRIGGERS
+            del raw_tokens[found_idx : found_idx + tlen]
+            del lower_tokens[found_idx : found_idx + tlen]
+            break
+
+    rarity_hint: int | None = None
+    kept_tokens: list[str] = []
+    for tok, low in zip(raw_tokens, lower_tokens):
+        if low in _RARITY_SIX_TOKENS:
+            rarity_hint = 6
+        else:
+            kept_tokens.append(tok)
+
+    return " ".join(kept_tokens).strip(), detected_facet, ub_strict_movie, rarity_hint, matched_trigger
+
+
+def detect_query_facet(query: str) -> FacetKey:
+    """Return the What-facet detected purely from ``query`` text (zero DB I/O)."""
+    trimmed = unicodedata.normalize("NFKC", str(query or "")).strip()
+    if not trimmed or len(trimmed) > MAX_QUERY_LENGTH or _is_raw_path_or_filename(trimmed):
+        return "all"
+    if trimmed.isascii() and trimmed.isdigit():
+        return "all"
+    if _contains_japanese(trimmed):
+        _rem, detected, _ub_strict, _trig = _extract_edge_ascii_facet(trimmed)
+        return detected
+    _who, detected, _ub_strict, _rarity, _trig = _extract_facet_and_rarity_tokens(trimmed)
+    return detected
+
+
+def _is_playable_unit_id(uid: int) -> bool:
+    return PLAYABLE_UNIT_ID_MIN <= int(uid) <= PLAYABLE_UNIT_ID_MAX
+
+

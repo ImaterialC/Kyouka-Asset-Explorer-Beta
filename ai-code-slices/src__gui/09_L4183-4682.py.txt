@@ -1,0 +1,500 @@
+    def _set_master_db_status(self, short_status: str, details: str) -> None:
+        """Display compact provider status in the header; full detail remains in its tooltip."""
+        self.master_db_status_var.set(details)
+        label = getattr(self, "master_db_info_label", None)
+        if label is not None:
+            lowered = short_status.casefold()
+            if "ready" in lowered or "current" in lowered:
+                bg, fg = "#E3F2E9", COLORS["success"]
+            elif "checking" in lowered:
+                bg, fg = "#E8EAF7", COLORS["accent"]
+            else:
+                bg, fg = "#F7ECD3", COLORS["warn"]
+            label.configure(text=f"Master DB: {short_status} ⓘ", bg=bg, fg=fg)
+
+    def _set_metadata_alias_banner(self, text: str) -> None:
+        """Display or hide the dedicated alias-resolution banner outside metadata_tree."""
+        clean = str(text or "").strip()
+        if hasattr(self, "metadata_alias_banner_var"):
+            self.metadata_alias_banner_var.set(clean)
+        banner = getattr(self, "metadata_alias_banner_label", None)
+        if banner is not None:
+            try:
+                if clean:
+                    banner.grid()
+                else:
+                    banner.grid_remove()
+            except (tk.TclError, AttributeError):
+                pass
+
+    def _set_metadata_availability(self, available: bool) -> None:
+        """Disable DB-dependent Metadata controls when the external database is missing."""
+        self._master_db_available = bool(available)
+        notice = getattr(self, "metadata_db_notice_label", None)
+        if available:
+            if notice is not None:
+                notice.grid_remove()
+        else:
+            notice_var = getattr(self, "metadata_db_notice_var", None)
+            if notice_var is not None:
+                notice_var.set(
+                    "Master DB is not installed. Metadata search, database exports, and DB-to-Unity linking are disabled. "
+                    "Click the Master DB indicator in the header to check the selected source and install a validated copy. "
+                    "CDN downloads, manifests, and local Unity tools remain available."
+                )
+            if notice is not None:
+                notice.grid()
+        for widget in getattr(self, "_metadata_db_controls", []):
+            try:
+                widget.configure(state="normal" if available else "disabled")
+            except (tk.TclError, AttributeError):
+                continue
+        if hasattr(self, "_metadata_footer"):
+            self._metadata_footer.set_db_export_enabled(available)
+        if hasattr(self, "metadata_category_combo"):
+            self.metadata_category_combo.configure(
+                state="readonly" if available else "disabled"
+            )
+        if hasattr(self, "metadata_query_entry"):
+            self.metadata_query_entry.configure(
+                state="normal" if available else "disabled"
+            )
+        if hasattr(self, "metadata_unit_combo"):
+            unit_values = tuple(getattr(self, "_metadata_units_by_label", {}).keys())
+            self.metadata_unit_combo.configure(
+                state="readonly" if available and unit_values else "disabled",
+                values=unit_values if available else (),
+            )
+            if not available and hasattr(self, "metadata_unit_var"):
+                self.metadata_unit_var.set("")
+        if not available:
+            self._set_metadata_alias_banner("")
+            if hasattr(self, "metadata_count_var"):
+                self.metadata_count_var.set(
+                    "Master DB missing · install a database source to browse metadata."
+                )
+            if hasattr(self, "metadata_detail_text"):
+                self._set_metadata_detail(
+                    "The external Master DB is not installed.\n\n"
+                    "Choose a provider in Settings, then click the Master DB indicator in the top header. "
+                    "The updater validates the SQLite database before making it active."
+                )
+
+    def _active_master_db_path(self) -> Path:
+        """Return the isolated Master DB path for the currently configured provider."""
+        source = str(
+            getattr(self.settings, "master_db_source", MASTER_DB_SOURCE_OFFICIAL_CDB)
+            or MASTER_DB_SOURCE_OFFICIAL_CDB
+        )
+        if source == MASTER_DB_SOURCE_OFFICIAL_CDB:
+            return MASTER_CDB_DERIVED_PATH
+        return MASTER_DB_PATH
+
+    @staticmethod
+    def _read_official_cdb_provenance_fallback(db_path: Path) -> dict[str, Any]:
+        """Read sibling cdb_master_provenance.json lightly without hashing on the UI thread."""
+        prov_path = db_path.with_name("cdb_master_provenance.json")
+        if not prov_path.is_file():
+            return {}
+        try:
+            raw = json.loads(prov_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return {}
+        if not isinstance(raw, dict) or raw.get("provider") != MASTER_DB_SOURCE_OFFICIAL_CDB:
+            return {}
+        recorded_filename = str(raw.get("derived_db_filename") or "").strip()
+        if recorded_filename and recorded_filename != db_path.name:
+            return {}
+        return raw
+
+    @staticmethod
+    def _format_master_db_badge_status(
+        source: str,
+        metadata: Mapping[str, Any],
+    ) -> tuple[str, str]:
+        """Format honest badge summary and provenance note for the active Master DB."""
+        if source == MASTER_DB_SOURCE_OFFICIAL_CDB:
+            rsa_status = str(metadata.get("rsa_signature_status") or "").strip() or "unknown"
+            aes_status = str(metadata.get("aes_gcm_status") or "").strip() or "unknown"
+            if rsa_status == "verified" and aes_status == "authenticated":
+                return (
+                    "OK (0003.cdb, RSA/GCM)",
+                    "RSA-2048 signature verified; AES-128-GCM authenticated",
+                )
+            if aes_status == "authenticated":
+                return (
+                    "OK (0003.cdb, partial/GCM)",
+                    f"RSA signature: {rsa_status} (partial); AES-GCM: {aes_status}",
+                )
+            if rsa_status == "not_applicable" and aes_status == "not_applicable":
+                return (
+                    "OK (0003.cdb, local SQLite)",
+                    "Derived from local decoded SQLite (RSA/AES-GCM not applicable)",
+                )
+            return (
+                "Unverified (0003.cdb)",
+                f"RSA signature: {rsa_status}; AES-GCM: {aes_status}",
+            )
+        if source == MASTER_DB_SOURCE_ROBO_NINON:
+            return ("OK (Robo Ninon)", "Source: Robo Ninon mirror")
+        return ("OK (Custom URL)", "Source: Custom HTTPS URL")
+
+    def _require_master_db(self) -> bool:
+        """Guard direct callbacks as well as disabling Metadata controls visibly."""
+        if self._active_master_db_path().is_file():
+            return True
+        self._set_metadata_availability(False)
+        messagebox.showinfo(
+            "Master DB Required",
+            "The external Master DB is not installed for the active provider. "
+            "Choose its source in Settings, then click the Master DB indicator in the header.",
+            parent=self.root,
+        )
+        return False
+
+    def _refresh_master_db_status(self) -> None:
+        """Report local DB presence and the selected Master DB provider."""
+        active_source = str(
+            getattr(self.settings, "master_db_source", MASTER_DB_SOURCE_OFFICIAL_CDB)
+            or MASTER_DB_SOURCE_OFFICIAL_CDB
+        )
+        active_db = self._active_master_db_path()
+        try:
+            source_name, source_url = master_db_source_details(self.settings)
+            source_error = ""
+        except DatabaseUpdateError as exc:
+            source_name, source_url, source_error = "Invalid source", "", str(exc)
+
+        try:
+            if not active_db.is_file():
+                snapshots = (
+                    bundled_database_candidates()
+                    if active_source != MASTER_DB_SOURCE_OFFICIAL_CDB
+                    else ()
+                )
+                if snapshots:
+                    self._set_master_db_status(
+                        f"Snapshot found · {source_name}",
+                        "No active master.db exists. A legacy snapshot "
+                        f"{snapshots[0].name} was found but has not been adopted or validated. "
+                        f"Click this indicator to validate it and check {source_name}.",
+                    )
+                elif source_error:
+                    self._set_master_db_status(
+                        "Missing · invalid source",
+                        f"No active Master DB is installed. {source_error} Choose a valid provider in Settings, "
+                        "then click this indicator to install a validated database.",
+                    )
+                else:
+                    self._set_master_db_status(
+                        f"Missing · {source_name}",
+                        f"No local {active_db.name} is installed for {source_name}. "
+                        f"Click this indicator to check {source_name} and prepare a validated copy. "
+                        "You can switch providers in Settings.",
+                    )
+                self._set_metadata_availability(False)
+                return
+
+            metadata = dict(DatabaseUpdater(active_db).get_local_metadata())
+            if active_source == MASTER_DB_SOURCE_OFFICIAL_CDB and (
+                not str(metadata.get("rsa_signature_status") or "").strip()
+                or not str(metadata.get("aes_gcm_status") or "").strip()
+                or not str(metadata.get("version") or "").strip()
+            ):
+                prov_fallback = self._read_official_cdb_provenance_fallback(active_db)
+                if prov_fallback:
+                    if not str(metadata.get("rsa_signature_status") or "").strip():
+                        metadata["rsa_signature_status"] = prov_fallback.get("rsa_signature_status")
+                    if not str(metadata.get("aes_gcm_status") or "").strip():
+                        metadata["aes_gcm_status"] = prov_fallback.get("aes_gcm_status")
+                    if not str(metadata.get("version") or "").strip() and prov_fallback.get("truth_version"):
+                        metadata["version"] = prov_fallback.get("truth_version")
+            version = str(metadata.get("version") or "version not recorded")
+            size_mb = active_db.stat().st_size / (1024 * 1024)
+            local_source = str(metadata.get("source") or "source not recorded")
+            local_url = str(metadata.get("source_url") or "")
+            source_changed = bool(
+                active_source != MASTER_DB_SOURCE_OFFICIAL_CDB
+                and local_url
+                and source_url
+                and local_url.rstrip("/") != source_url.rstrip("/")
+            )
+            badge_short, provenance_note = self._format_master_db_badge_status(
+                active_source, metadata
+            )
+            if source_error:
+                short = "Present · invalid source"
+                detail = (
+                    f"Local {active_db.name} is present · version {version} · {size_mb:.1f} MiB. "
+                    f"{source_error}"
+                )
+            elif source_changed:
+                short = f"Present · switch to {source_name}"
+                detail = (
+                    f"Local {active_db.name} is present · version {version} · {size_mb:.1f} MiB · "
+                    f"last source: {local_source}. The selected provider is {source_name}; "
+                    "click this indicator to compare/download from it."
+                )
+            else:
+                short = badge_short
+                detail = (
+                    f"Local {active_db.name} is present · version {version} · {size_mb:.1f} MiB · "
+                    f"provider: {source_name} ({provenance_note}). "
+                    "Click this indicator to validate and check for updates."
+                )
+            self._set_master_db_status(short, detail)
+            self._set_metadata_availability(True)
+        except OSError as exc:
+            self._set_master_db_status("Check failed", f"Unable to inspect local {active_db.name}: {exc}")
+            self._set_metadata_availability(False)
+
+    def _start_master_db_update(self) -> None:
+        """Validate local Master DB and check/download from the provider selected in Settings."""
+        if self._busy:
+            messagebox.showinfo(
+                "Task In Progress",
+                "Wait for the current task to finish before checking the Master DB.",
+            )
+            return
+        active_source = str(
+            getattr(self.settings, "master_db_source", MASTER_DB_SOURCE_OFFICIAL_CDB)
+            or MASTER_DB_SOURCE_OFFICIAL_CDB
+        )
+        active_db = self._active_master_db_path()
+        try:
+            updater = DatabaseUpdater.for_settings(self.settings, active_db)
+        except DatabaseUpdateError as exc:
+            self._set_master_db_status("Source invalid", str(exc))
+            messagebox.showerror("Invalid Master DB Source", str(exc), parent=self.root)
+            return
+        self._set_master_db_status(
+            "Checking…",
+            f"Checking {updater.source_name} and validating local {active_db.name}...",
+        )
+
+        def _task(cb: DatamineCallbacks, cancel: threading.Event) -> tuple[dict[str, Any], Any, int]:
+            if cancel.is_set():
+                raise RuntimeError("Master DB check cancelled.")
+            cb.on_stage(f"Checking {updater.source_name} Master DB endpoint and current version...")
+            # Cached MDB readers hold file handles. Close them before the updater can
+            # replace the active DB atomically; Windows does not permit replacing an open DB.
+            Dataminer.reset_database_cache()
+            legacy_candidates: tuple[Path | str, ...] = ()
+            if active_source != MASTER_DB_SOURCE_OFFICIAL_CDB:
+                legacy_candidates = (
+                    self.settings.resolve_output_dir() / "master.db",
+                    Path.cwd() / "master.db",
+                    *bundled_database_candidates(),
+                )
+            if hasattr(updater, "set_telemetry"):
+                updater.set_telemetry(getattr(cb, "transfer_mailbox", None))
+            path = updater.ensure_latest(
+                on_log=cb.on_log,
+                legacy_candidates=legacy_candidates,
+                cancel_event=cancel,
+            )
+            min_tables = (
+                MIN_DERIVED_TABLES
+                if active_source == MASTER_DB_SOURCE_OFFICIAL_CDB
+                else MIN_EXPECTED_TABLES
+            )
+            validation = updater.validate_database_file(path, min_tables=min_tables)
+            if not validation.valid:
+                raise RuntimeError(f"Master DB validation failed: {validation.message}")
+            return updater.get_local_metadata(), validation, path.stat().st_size
+
+        def _done(result: tuple[dict[str, Any], Any, int]) -> None:
+            metadata, validation, size_bytes = result
+            version = str(metadata.get("version") or "unknown")
+            source = str(metadata.get("source") or updater.source_name)
+            badge_short, provenance_note = self._format_master_db_badge_status(
+                active_source, metadata
+            )
+            self._set_master_db_status(
+                badge_short,
+                f"Validated and ready · source: {source} ({provenance_note}) · version {version} · "
+                f"{validation.table_count:,} tables · {size_bytes / (1024 * 1024):.1f} MiB",
+            )
+            self._set_metadata_availability(True)
+            Dataminer.reset_database_cache()
+            self._invalidate_explorer_alias_cache()
+            with self._dm_lock:
+                self._dm = None
+            if hasattr(self, "_metadata_units_cache_signature"):
+                self._metadata_units_cache_signature = None
+                self._metadata_units_request_generation += 1
+                if self.metadata_category_var.get() == "Specific Unit (ID)":
+                    self._refresh_metadata_unit_choices(force=True)
+                else:
+                    self._metadata_units = []
+                    self._metadata_units_by_label = {}
+            self.stage_var.set(f"Master DB validated and ready (version {version}).")
+            self._append_log(
+                "success",
+                f"Master DB validated from {source}: version {version}, {validation.table_count:,} tables.",
+            )
+
+        def _error(exc: Exception) -> None:
+            Dataminer.reset_database_cache()
+            with self._dm_lock:
+                self._dm = None
+            self._refresh_master_db_status()
+            if isinstance(exc, DatabaseUpdateCancelledError) or self._cancel_event.is_set():
+                self.stage_var.set("Master DB check/download cancelled.")
+                self._append_log("warn", "Master DB check/download cancelled by user.")
+                return
+            messagebox.showerror("Master DB Check / Download Failed", str(exc))
+
+        self._run_in_background(_task, on_done=_done, on_error=_error, show_log=True)
+
+
+    def _start_metadata_search(self) -> None:
+        if not self._require_master_db():
+            return
+        query = self.metadata_query_var.get().strip()
+        category = self.metadata_category_var.get()
+        selected_unit_id: int | None = None
+        selected_unit_label = ""
+        if category == "Specific Unit (ID)":
+            selected_unit_label = self.metadata_unit_var.get().strip()
+            selected_unit_id = self._metadata_units_by_label.get(selected_unit_label)
+            if selected_unit_id is None:
+                messagebox.showinfo(
+                    "Choose a Unit",
+                    "Choose a Unit name / ID from the list loaded from the active Master DB.",
+                )
+                if not self._metadata_units_loading:
+                    self._refresh_metadata_unit_choices()
+                return
+        elif not query:
+            confirmed = messagebox.askyesno(
+                "Browse Metadata Category",
+                (
+                    f"No ID or text filter was entered.\n\n"
+                    f"Show the first 250 record(s) in '{category}'?\n\n"
+                    "Large categories are intentionally capped. Enter an ID or text "
+                    "keyword to narrow the results."
+                ),
+            )
+            if not confirmed:
+                return
+
+        skill_level = 1
+        if category == "Unit skills":
+            try:
+                skill_level = int(self.metadata_skill_level_var.get() or "1")
+            except ValueError:
+                messagebox.showerror(
+                    "Invalid Skill Level",
+                    "Skill Level must be a whole number from 1 to 999.",
+                )
+                return
+            if not 1 <= skill_level <= 999:
+                messagebox.showerror(
+                    "Invalid Skill Level",
+                    "Skill Level must be a whole number from 1 to 999.",
+                )
+                return
+
+        def _task(cb: DatamineCallbacks, cancel: threading.Event) -> list[MetadataSearchResult]:
+            if cancel.is_set():
+                raise RuntimeError("Metadata search cancelled.")
+            cb.on_stage("Opening the validated master.db and searching metadata...")
+            dm = self._get_dataminer(cb, cancel)
+            return dm.get_metadata_catalog().search(
+                query,
+                category=category,
+                limit=250,
+                skill_level=skill_level,
+                unit_id=selected_unit_id,
+                browse=(not bool(query) and category != "Specific Unit (ID)"),
+            )
+
+        def _done(results: list[MetadataSearchResult]) -> None:
+            self._metadata_results = results
+            existing_selection = self.metadata_tree.selection()
+            if existing_selection:
+                self.metadata_tree.selection_remove(*existing_selection)
+            existing_rows = self.metadata_tree.get_children()
+            if existing_rows:
+                self.metadata_tree.delete(*existing_rows)
+            for idx, result in enumerate(results):
+                self.metadata_tree.insert(
+                    "",
+                    "end",
+                    iid=str(idx),
+                    values=(
+                        result.table_name,
+                        result.key,
+                        result.title,
+                        result.preview,
+                    ),
+                )
+            note = f"{len(results)} result(s) · category: {category}"
+            if not query:
+                note += " · browse mode (first 250 results)"
+            if selected_unit_id is not None:
+                note += f" · Unit ID {selected_unit_id}"
+            if query.isdigit() and len(query) == 7:
+                note += f" · {MetadataCatalog.story_id_type(query)}"
+            if len(results) >= 250:
+                note += " · result limit reached; narrow your search"
+            self.metadata_count_var.set(note)
+            alias_res = getattr(results, "alias_resolution", None)
+            self._set_metadata_alias_banner(
+                alias_res.summary_note
+                if alias_res is not None and alias_res.summary_note
+                else ""
+            )
+            if results:
+                first = self.metadata_tree.get_children()[0]
+                self.metadata_tree.selection_set(first)
+                self.metadata_tree.focus(first)
+                self._show_selected_metadata_record()
+            else:
+                self._set_metadata_detail(
+                    "No matching row was found in the selected metadata category.\n\n"
+                    "Use Audit Expected Tables to check table availability, or All DB Tables "
+                    "to inspect the complete SQLite schema."
+                )
+
+        self._run_in_background(_task, on_done=_done)
+
+    def _on_metadata_category_changed(self) -> None:
+        """Keep category-specific controls compact and load Unit IDs from the active DB."""
+        category = self.metadata_category_var.get()
+        if hasattr(self, "metadata_skill_level_bar"):
+            if category == "Unit skills":
+                self.metadata_skill_level_bar.grid()
+            else:
+                self.metadata_skill_level_bar.grid_remove()
+
+        if not hasattr(self, "metadata_unit_combo"):
+            return
+        if category == "Specific Unit (ID)":
+            self.metadata_unit_label.grid()
+            self.metadata_unit_combo.grid()
+            self.metadata_query_label.configure(
+                text="Optional Japanese / English filter:"
+            )
+            self._refresh_metadata_unit_choices()
+        else:
+            self.metadata_unit_label.grid_remove()
+            self.metadata_unit_combo.grid_remove()
+            self.metadata_query_label.configure(
+                text="ID / Japanese / English text:"
+            )
+
+    def _metadata_db_signature(self) -> tuple[Any, ...]:
+        """Identify the active Master DB snapshot so Unit choices can be refreshed."""
+        db_path = self._active_master_db_path()
+        try:
+            stat = db_path.stat()
+            return (
+                str(db_path.resolve()),
+                int(stat.st_size),
+                int(stat.st_mtime_ns),
+            )
+        except OSError:
+            return (str(db_path), 0, 0)
+

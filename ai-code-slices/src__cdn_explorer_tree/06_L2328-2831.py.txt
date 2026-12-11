@@ -1,0 +1,504 @@
+    def get_item_page(
+        self,
+        folder_id: str,
+        offset: int = 0,
+        limit: int = MAX_ITEM_PAGE_SIZE,
+        *,
+        visible_leaf_ids: frozenset[str] | None = None,
+        sort_key: ItemSortKey = "path",
+        sort_desc: bool = False,
+        show_raw_path: bool = False,
+    ) -> ExplorerItemPage:
+        """Return one bounded immutable page (<= 250 rows) of descendant files."""
+        clamped_limit = max(1, min(int(limit), MAX_ITEM_PAGE_SIZE))
+        resolved_sort: ItemSortKey = sort_key if sort_key in _VALID_ITEM_SORT_KEYS else "path"
+        scoped = visible_leaf_ids is not None
+        if not self.is_folder(folder_id):
+            return ExplorerItemPage(
+                folder_id=folder_id,
+                rows=(),
+                offset=0,
+                limit=clamped_limit,
+                total=0,
+                sort_key=resolved_sort,
+                sort_desc=bool(sort_desc),
+                scoped=scoped,
+            )
+
+        ordered_ids = self._ordered_folder_leaf_ids(
+            folder_id,
+            visible_leaf_ids=visible_leaf_ids,
+            sort_key=resolved_sort,
+            sort_desc=bool(sort_desc),
+            show_raw_path=bool(show_raw_path),
+        )
+        total = len(ordered_ids)
+        page_count = max(1, (total + clamped_limit - 1) // clamped_limit) if total > 0 else 1
+        max_offset = (page_count - 1) * clamped_limit
+        req = max(0, int(offset))
+        clamped_offset = min((req // clamped_limit) * clamped_limit, max_offset)
+        page_ids = ordered_ids[clamped_offset : clamped_offset + clamped_limit]
+        nodes = self._nodes
+        rows = tuple(
+            ExplorerItemRow(
+                leaf_id=lid,
+                folder_id=nodes[lid].parent_id or ROOT_ALL_ID,
+                target=nodes[lid].target,  # type: ignore[arg-type]
+            )
+            for lid in page_ids
+            if lid in nodes and nodes[lid].target is not None
+        )
+        return ExplorerItemPage(
+            folder_id=folder_id,
+            rows=rows,
+            offset=clamped_offset,
+            limit=clamped_limit,
+            total=total,
+            sort_key=resolved_sort,
+            sort_desc=bool(sort_desc),
+            scoped=scoped,
+        )
+
+    def format_node_label(
+        self,
+        node_id: str,
+        *,
+        show_raw_path: bool = False,
+        visible_leaf_ids: frozenset[str] | None = None,
+    ) -> str:
+        node = self._nodes.get(node_id)
+        if node is None:
+            return ""
+        state = self.get_check_state(node_id, visible_leaf_ids=visible_leaf_ids)
+        label = node.raw_label if show_raw_path else node.friendly_label
+        return f"{CHECK_MARKERS[state]} {label}"
+
+    def format_node_count_size(
+        self,
+        node_id: str,
+        *,
+        filter_result: ExplorerFilterResult | None = None,
+    ) -> str:
+        node = self._nodes.get(node_id)
+        if node is None:
+            return ""
+        if node.node_kind == "file":
+            return format_bytes(node.total_bytes)
+        if filter_result is not None and filter_result.is_filtered:
+            matched_cnt, matched_bytes = filter_result.filtered_counts.get(node_id, (0, 0))
+            return f"{matched_cnt:,} / {node.file_count:,} ({format_bytes(matched_bytes)})"
+        return f"{node.file_count:,} ({format_bytes(node.total_bytes)})"
+
+    def format_folder_compact_count(
+        self,
+        node_id: str,
+        *,
+        filter_result: ExplorerFilterResult | None = None,
+    ) -> str:
+        """Format compact file count for the Left-pane ``Items`` column."""
+        node = self._nodes.get(node_id)
+        if node is None or node.node_kind == "file":
+            return ""
+        if filter_result is not None and filter_result.is_filtered:
+            matched_cnt, _ = filter_result.filtered_counts.get(node_id, (0, 0))
+            return f"{_compact_count_text(matched_cnt)}/{_compact_count_text(node.file_count)}"
+        return f"{node.file_count:,}"
+
+    def filter_tree(
+        self,
+        query: str,
+        *,
+        alias_catalog: AliasCatalog | None = None,
+        intent_resolver: IntentResolver | None = None,
+        facet_filter: FacetKey | None = None,
+        selected_variant_ids: frozenset[int] | None = None,
+        variant_override_all: bool = False,
+    ) -> ExplorerFilterResult:
+        """Filter tree nodes globally across all roots with Who x What AND intersection."""
+        for cache_key in [
+            ck for ck, entry in self._page_order_cache.items() if entry[0] is not None
+        ]:
+            self._page_order_cache.pop(cache_key, None)
+
+        cleaned = str(query or "").strip()
+        explicit_facet: FacetKey | None = (
+            facet_filter if facet_filter in FACET_SPECS else None
+        )
+        eff_unfiltered = (
+            not cleaned
+            and (explicit_facet is None or explicit_facet == "all")
+            and selected_variant_ids is None
+        )
+        total_leaves = len(self._leaf_search_index)
+        if eff_unfiltered:
+            self._active_scope_key = None
+            self._active_scope_total.clear()
+            self._active_scope_checked.clear()
+            self._scratch_scope_key = None
+            self._scratch_scope_total.clear()
+            self._scratch_scope_checked.clear()
+            all_nodes = frozenset(self._nodes.keys())
+            all_leaves = frozenset(item[0] for item in self._leaf_search_index)
+            counts = {
+                nid: (node.file_count, node.total_bytes)
+                for nid, node in self._nodes.items()
+            }
+            return ExplorerFilterResult(
+                query="",
+                visible_node_ids=all_nodes,
+                visible_leaf_ids=all_leaves,
+                filtered_counts=counts,
+                matched_leaf_count=total_leaves,
+                total_leaf_count=total_leaves,
+                alias_resolution=None,
+                alias_banner_text="",
+                matched_glossary_codes=(),
+                intent_resolution=None,
+                active_facet="all",
+                selected_variant_ids=None,
+            )
+
+        kw = cleaned.casefold()
+        resolver = intent_resolver
+        duck_catalog: Any = None
+        if resolver is None:
+            if alias_catalog is not None and not isinstance(alias_catalog, AliasCatalog):
+                duck_catalog = alias_catalog
+                if (explicit_facet is not None and explicit_facet != "all") or selected_variant_ids is not None:
+                    resolver = IntentResolver(
+                        alias_catalog=AliasCatalog(units=[]),
+                        event_aliases_path=None,
+                    )
+            elif (
+                alias_catalog is not None
+                or (explicit_facet is not None and explicit_facet != "all")
+                or selected_variant_ids is not None
+            ):
+                resolver = IntentResolver(
+                    alias_catalog=alias_catalog if alias_catalog is not None else AliasCatalog(units=[]),
+                    event_aliases_path=None,
+                )
+
+        intent: IntentResolution | None = None
+        resolution: AliasResolution | None = None
+        if duck_catalog is not None:
+            try:
+                resolution = duck_catalog.resolve(cleaned)
+            except Exception:
+                resolution = None
+        if resolver is not None:
+            try:
+                intent = resolver.resolve_intent(
+                    cleaned,
+                    facet_filter=explicit_facet,
+                    selected_variant_ids=selected_variant_ids,
+                    variant_override_all=variant_override_all,
+                )
+                if resolution is None:
+                    resolution = intent.alias_resolution
+            except Exception:
+                intent = None
+                if duck_catalog is None:
+                    resolution = None
+
+        active_facet: FacetKey = (
+            intent.effective_facet
+            if intent is not None
+            else (explicit_facet or "all")
+        )
+        ub_strict_movie = bool(intent.ub_strict_movie) if intent is not None else False
+        rarity_hint = intent.rarity_hint if intent is not None else None
+        patterns = intent.patterns if intent is not None else DerivedCdnPatterns()
+
+        # G-07 strict CDB exclusion whenever any facet chip or variant selection is active.
+        exclude_cdb_unconditionally = (
+            active_facet != "all" or selected_variant_ids is not None
+        )
+
+        cdn_prefixes: tuple[str, ...] = ()
+        if resolution is not None and not resolution.blocked_reason:
+            cdn_prefixes = tuple(
+                str(p).strip().casefold()
+                for p in resolution.cdn_prefixes
+                if str(p).strip()
+            )
+
+        glossary_codes: list[str] = []
+        glossary_tokens: list[str] = []
+        if cleaned and (intent is None or (not intent.is_composite_and and not intent.is_literal_x_what and not patterns.has_who_patterns and not patterns.has_event_patterns and active_facet == "all")):
+            glossary_codes, glossary_tokens = _match_explorer_glossary_terms(
+                cleaned, alias_resolution=resolution
+            )
+
+        cdb_set = self._cdb_leaf_ids
+        matched_leaves: set[str] = set()
+
+        # Mode dispatch (evaluated once outside the 50k leaf loop)
+        if intent is not None and (
+            intent.is_character_plus_event_conflict or intent.blocked_reason
+        ):
+            # Explicit Character + Event chip conflict or blocked query -> 0 matches with G-06 notice.
+            matched_leaves = set()
+        elif (
+            intent is not None
+            and intent.collision_kind == "char_vs_event"
+            and active_facet == "event"
+            and (patterns.collision_codename_prefixes or patterns.has_event_patterns)
+        ):
+            # hatsune/shiori Rule 2 (Event wins): scoped strictly to the codename's prefixes
+            # plus any matching Event Registry entries (never blanket a/event_).
+            for leaf_id, raw_lower, _name_lower, _manifest_lower, _anc_labels, rk, gk in self._leaf_search_index:
+                if leaf_id in cdb_set:
+                    continue
+                hit = False
+                if patterns.collision_codename_prefixes:
+                    hit = any(
+                        raw_lower.startswith(pfx)
+                        for pfx in patterns.collision_codename_prefixes
+                    )
+                if not hit and patterns.has_event_patterns:
+                    hit = _leaf_matches_event_patterns(
+                        root_key=rk, group_key=gk, raw_lower=raw_lower, patterns=patterns
+                    )
+                if hit:
+                    matched_leaves.add(leaf_id)
+        elif intent is not None and patterns.has_event_patterns:
+            # Specific Event Registry entry resolved (strictly scoped to entry IDs/slugs,
+            # intersected with active_facet when cg_still/voice is active).
+            require_what = active_facet not in ("all", "event")
+            for leaf_id, raw_lower, _name_lower, _manifest_lower, _anc_labels, rk, gk in self._leaf_search_index:
+                if leaf_id in cdb_set:
+                    continue
+                if require_what and not _leaf_matches_what(
+                    root_key=rk,
+                    group_key=gk,
+                    raw_lower=raw_lower,
+                    facet=active_facet,
+                    who_empty=False,
+                    ub_strict_movie=ub_strict_movie,
+                    rarity_hint=rarity_hint,
+                ):
+                    continue
+                if _leaf_matches_event_patterns(
+                    root_key=rk, group_key=gk, raw_lower=raw_lower, patterns=patterns
+                ):
+                    matched_leaves.add(leaf_id)
+        elif intent is not None and patterns.has_who_patterns:
+            # Character Who resolved (with or without What facet -> AND when facet != "all").
+            require_what = active_facet != "all"
+            # Suppress raw literal OR-fallback when a Variant chip is selected or when
+            # hatsune/shiori Rule 1 explicitly disambiguated to character-only.
+            allow_literal_or = (
+                bool(kw)
+                and selected_variant_ids is None
+                and not (
+                    intent.collision_kind == "char_vs_event"
+                    and not patterns.collision_codename_prefixes
+                )
+            )
+            for leaf_id, raw_lower, name_lower, _manifest_lower, _anc_labels, rk, gk in self._leaf_search_index:
+                if leaf_id in cdb_set:
+                    continue
+                if require_what:
+                    if not _leaf_matches_what(
+                        root_key=rk,
+                        group_key=gk,
+                        raw_lower=raw_lower,
+                        facet=active_facet,
+                        who_empty=False,
+                        ub_strict_movie=ub_strict_movie,
+                        rarity_hint=rarity_hint,
+                    ):
+                        continue
+                    if _leaf_matches_who_patterns(
+                        root_key=rk, group_key=gk, raw_lower=raw_lower, patterns=patterns
+                    ) or (allow_literal_or and (kw in raw_lower or kw in name_lower)):
+                        matched_leaves.add(leaf_id)
+                else:
+                    if (
+                        _leaf_matches_who_patterns(
+                            root_key=rk, group_key=gk, raw_lower=raw_lower, patterns=patterns
+                        )
+                        or (allow_literal_or and (kw in raw_lower or kw in name_lower))
+                    ):
+                        matched_leaves.add(leaf_id)
+        elif intent is not None and intent.is_literal_x_what:
+            # Mode 1b (Tempering Lock 4): Literal x What AND (preserving non-facet Layer 3 prefixes).
+            lit_kw = (intent.who_query or cleaned).casefold()
+            for leaf_id, raw_lower, name_lower, manifest_lower, anc_labels, rk, gk in self._leaf_search_index:
+                if leaf_id in cdb_set:
+                    continue
+                if not _leaf_matches_what(
+                    root_key=rk,
+                    group_key=gk,
+                    raw_lower=raw_lower,
+                    facet=active_facet,
+                    who_empty=False,
+                    ub_strict_movie=ub_strict_movie,
+                    rarity_hint=rarity_hint,
+                ):
+                    continue
+                lit_hit = (
+                    lit_kw in raw_lower
+                    or lit_kw in name_lower
+                    or lit_kw in manifest_lower
+                    or lit_kw in anc_labels
+                )
+                if not lit_hit and cdn_prefixes:
+                    lit_hit = _matches_cdn_prefixes(raw_lower, manifest_lower, cdn_prefixes)
+                if lit_hit:
+                    matched_leaves.add(leaf_id)
+        elif active_facet != "all" and (
+            not cleaned or (intent is not None and not intent.who_query)
+        ):
+            # What-only / chip-only mode (strictly gated on empty who_query).
+            for leaf_id, raw_lower, _name_lower, _manifest_lower, _anc_labels, rk, gk in self._leaf_search_index:
+                if leaf_id in cdb_set:
+                    continue
+                if _leaf_matches_what(
+                    root_key=rk,
+                    group_key=gk,
+                    raw_lower=raw_lower,
+                    facet=active_facet,
+                    who_empty=True,
+                    ub_strict_movie=ub_strict_movie,
+                    rarity_hint=rarity_hint,
+                ):
+                    matched_leaves.add(leaf_id)
+        elif active_facet != "all":
+            # Non-empty Who/Event query resolved without playable unit IDs or Event patterns:
+            # never flood What-only mode; return 0 matches with explicit db_notice in banner.
+            matched_leaves = set()
+        else:
+            # Literal-first + non-facet Layer 3 feature + conservative glossary fallback.
+            duck_uid_re: re.Pattern[str] | None = None
+            if (
+                duck_catalog is not None
+                and resolution is not None
+                and not resolution.blocked_reason
+                and resolution.resolved_unit_ids
+            ):
+                uid_alts = "|".join(re.escape(str(uid)) for uid in resolution.resolved_unit_ids)
+                duck_uid_re = re.compile(rf"(?<!\d)(?:{uid_alts})(?!\d)")
+            for leaf_id, raw_lower, name_lower, manifest_lower, anc_labels, _rk, _gk in self._leaf_search_index:
+                is_cdb = leaf_id in cdb_set
+                if is_cdb and exclude_cdb_unconditionally:
+                    continue
+                hit = bool(kw) and (
+                    kw in raw_lower
+                    or kw in name_lower
+                    or kw in manifest_lower
+                    or kw in anc_labels
+                )
+                if not hit and not is_cdb and duck_uid_re is not None:
+                    if duck_uid_re.search(raw_lower) or duck_uid_re.search(name_lower):
+                        hit = True
+                if not hit and not is_cdb and cdn_prefixes:
+                    hit = _matches_cdn_prefixes(raw_lower, manifest_lower, cdn_prefixes)
+                if not hit and not is_cdb and glossary_tokens:
+                    for gtok in glossary_tokens:
+                        if gtok.endswith("/"):
+                            if raw_lower.startswith(gtok):
+                                hit = True
+                                break
+                        elif gtok in raw_lower or gtok in anc_labels:
+                            hit = True
+                            break
+                if hit:
+                    matched_leaves.add(leaf_id)
+
+        visible_nodes: set[str] = set(matched_leaves)
+        visible_nodes.add(ROOT_ALL_ID)
+        filtered_counts: dict[str, list[int]] = {ROOT_ALL_ID: [0, 0]}
+        nodes = self._nodes
+        folder_chain = self._folder_chain
+        for leaf_id in matched_leaves:
+            leaf_node = nodes[leaf_id]
+            leaf_size = leaf_node.total_bytes
+            filtered_counts[leaf_id] = [1, leaf_size]
+            if leaf_node.parent_id is not None:
+                for cid in folder_chain.get(leaf_node.parent_id, ()):
+                    visible_nodes.add(cid)
+                    acc = filtered_counts.get(cid)
+                    if acc is None:
+                        filtered_counts[cid] = [1, leaf_size]
+                    else:
+                        acc[0] += 1
+                        acc[1] += leaf_size
+
+        visible_leaf_fset = frozenset(matched_leaves)
+
+        # Prime the protected active scope cache directly from filtered_counts.
+        active_total: dict[str, int] = {ROOT_ALL_ID: filtered_counts[ROOT_ALL_ID][0]}
+        for cid, pair in filtered_counts.items():
+            if cid in self._checked_count:
+                active_total[cid] = pair[0]
+        active_checked: dict[str, int] = {}
+        if self._checked_leaf_ids and matched_leaves:
+            smaller = (
+                self._checked_leaf_ids
+                if len(self._checked_leaf_ids) <= len(matched_leaves)
+                else matched_leaves
+            )
+            other = matched_leaves if smaller is self._checked_leaf_ids else self._checked_leaf_ids
+            checked_by_parent: Counter[str] = Counter()
+            for lid in smaller:
+                if lid in other:
+                    pid = nodes[lid].parent_id
+                    if pid is not None:
+                        checked_by_parent[pid] += 1
+            for pid, cnt in checked_by_parent.items():
+                for cid in folder_chain.get(pid, ()):
+                    active_checked[cid] = active_checked.get(cid, 0) + cnt
+        self._active_scope_key = visible_leaf_fset
+        self._active_scope_total = active_total
+        self._active_scope_checked = active_checked
+
+        banner_text = _build_intent_banner(
+            cleaned,
+            intent,
+            resolution,
+            matched_glossary_codes=glossary_codes,
+            matched_leaf_count=len(matched_leaves),
+        )
+        return ExplorerFilterResult(
+            query=cleaned,
+            visible_node_ids=frozenset(visible_nodes),
+            visible_leaf_ids=visible_leaf_fset,
+            filtered_counts={k: (v[0], v[1]) for k, v in filtered_counts.items()},
+            matched_leaf_count=len(matched_leaves),
+            total_leaf_count=total_leaves,
+            alias_resolution=resolution,
+            alias_banner_text=banner_text,
+            matched_glossary_codes=tuple(glossary_codes),
+            intent_resolution=intent,
+            active_facet=active_facet,
+            selected_variant_ids=selected_variant_ids,
+        )
+
+
+__all__ = [
+    "CHECK_MARKERS",
+    "CdnExplorerTree",
+    "CheckState",
+    "ExplorerFilterResult",
+    "ExplorerGroupClassification",
+    "ExplorerHandoffPlan",
+    "ExplorerItemPage",
+    "ExplorerItemRow",
+    "ExplorerNode",
+    "ExplorerSelectionStats",
+    "ExplorerSelectionSummary",
+    "ExplorerTarget",
+    "ITEM_PAGE_CACHE_MAX_SIZE",
+    "IconKey",
+    "ItemSortKey",
+    "MAX_ITEM_PAGE_SIZE",
+    "ROOT_ALL_ID",
+    "ROOT_ORDER",
+    "build_explorer_handoff_plan",
+    "classify_explorer_group",
+    "explorer_target_to_metadata_match",
+    "format_bytes",
+    "icon_key_for_target",
+]

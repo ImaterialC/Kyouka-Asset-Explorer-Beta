@@ -1,0 +1,433 @@
+    def list_bundle_objects(
+        self,
+        *,
+        raw_path: str,
+        manifest_name: str = "",
+        truth_version: int | None = None,
+    ) -> list[dict[str, object]]:
+        """Return all indexed objects for one exact manifest/path/version identity."""
+        sql = """
+            SELECT
+                b.truth_version, b.manifest_name, b.raw_path, b.original_name,
+                b.pool_token, b.pool_token AS content_hash, b.manifest_content_md5, b.expected_size, b.actual_size, b.local_md5, b.local_sha256, b.local_path, b.indexed_at,
+                o.path_id, o.object_type, o.object_name, o.container, o.name_error,
+                o.script_name, o.script_namespace, o.script_assembly,
+                o.content_parser, o.content_parse_status, o.content_parse_error,
+                (
+                    SELECT COUNT(*)
+                    FROM unity_object_texts AS t
+                    WHERE t.object_id = o.object_id
+                ) AS japanese_text_count
+            FROM bundles AS b
+            JOIN unity_objects AS o ON o.bundle_id = b.bundle_id
+            WHERE b.raw_path = ?
+        """
+        parameters: list[object] = [str(raw_path).replace("\\", "/")]
+        if manifest_name:
+            sql += " AND b.manifest_name = ?"
+            parameters.append(manifest_name)
+        if truth_version is not None:
+            sql += " AND b.truth_version = ?"
+            parameters.append(max(0, int(truth_version)))
+        sql += " ORDER BY o.object_type, o.path_id"
+
+        with self._connection() as connection:
+            return [dict(row) for row in connection.execute(sql, parameters).fetchall()]
+
+    def search_japanese_text(
+        self,
+        query: str,
+        *,
+        limit: int = 250,
+    ) -> list[dict[str, object]]:
+        """Search extracted Japanese strings with their exact Unity/CDN provenance."""
+        needle = str(query or "").strip()
+        if not needle:
+            raise ValueError("Enter Japanese text or an identifier to search the Unity text index.")
+        escaped = needle.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        pattern = f"%{escaped}%"
+        active_limit = max(1, min(5000, int(limit)))
+        sql = """
+            SELECT
+                t.field_path, t.source_text,
+                o.path_id, o.object_type, o.object_name, o.container,
+                o.script_name, o.script_namespace, o.script_assembly,
+                o.content_parser, o.content_parse_status, o.content_parse_error,
+                b.truth_version, b.manifest_name, b.raw_path, b.original_name,
+                b.pool_token, b.pool_token AS content_hash, b.manifest_content_md5, b.expected_size, b.actual_size, b.local_md5, b.local_sha256, b.local_path, b.indexed_at
+            FROM unity_object_texts AS t
+            JOIN unity_objects AS o ON o.object_id = t.object_id
+            JOIN bundles AS b ON b.bundle_id = o.bundle_id
+            WHERE t.source_text LIKE ? ESCAPE '\\'
+            ORDER BY b.truth_version DESC, b.raw_path, o.path_id, t.field_path
+            LIMIT ?
+        """
+        with self._connection() as connection:
+            return [
+                dict(row)
+                for row in connection.execute(sql, (pattern, active_limit)).fetchall()
+            ]
+
+    def iter_japanese_text_entries(
+        self,
+        *,
+        batch_size: int = 500,
+        limit: int | None = None,
+    ) -> Iterator[dict[str, object]]:
+        """Stream Unity text entries with bundle, object, and serialized field provenance."""
+        active_batch_size = max(1, int(batch_size))
+        active_limit = None if limit is None else max(1, int(limit))
+        connection = self._connect()
+        cursor = None
+        emitted = 0
+        try:
+            cursor = connection.execute(
+                """
+                SELECT
+                    t.field_path, t.source_text,
+                    o.path_id, o.object_type, o.object_name, o.container,
+                    o.script_name, o.script_namespace, o.script_assembly,
+                    o.content_parser, o.content_parse_status, o.content_parse_error,
+                    b.truth_version, b.manifest_name, b.raw_path, b.original_name,
+                    b.pool_token, b.pool_token AS content_hash, b.manifest_content_md5, b.expected_size, b.actual_size, b.local_md5, b.local_sha256, b.local_path, b.indexed_at
+                FROM unity_object_texts AS t
+                JOIN unity_objects AS o ON o.object_id = t.object_id
+                JOIN bundles AS b ON b.bundle_id = o.bundle_id
+                ORDER BY b.truth_version DESC, b.raw_path, o.path_id, t.field_path
+                """
+            )
+            while True:
+                rows = cursor.fetchmany(active_batch_size)
+                if not rows:
+                    break
+                for row in rows:
+                    values = dict(row)
+                    record_key = (
+                        f"truth_version={values['truth_version']}; "
+                        f"manifest={values['manifest_name']}; "
+                        f"path={values['raw_path']}; "
+                        f"pool_token={values['pool_token']}; "
+                        f"path_id={values['path_id']}; "
+                        f"object_type={values['object_type']}"
+                    )
+                    context = {
+                        "truth_version": values["truth_version"],
+                        "manifest_name": values["manifest_name"],
+                        "cdn_path": values["raw_path"],
+                        "bundle_name": values["original_name"],
+                        "bundle_hash": values["pool_token"],
+                        "pool_token": values["pool_token"],
+                        "manifest_content_md5": values["manifest_content_md5"],
+                        "actual_size": values["actual_size"],
+                        "local_md5": values["local_md5"],
+                        "local_sha256": values["local_sha256"],
+                        "bundle_size": values["expected_size"],
+                        "local_path": values["local_path"],
+                        "path_id": values["path_id"],
+                        "object_type": values["object_type"],
+                        "object_name": values["object_name"],
+                        "container": values["container"],
+                        "script_name": values["script_name"],
+                        "script_namespace": values["script_namespace"],
+                        "script_assembly": values["script_assembly"],
+                        "content_parser": values["content_parser"],
+                        "content_parse_status": values["content_parse_status"],
+                        "content_parse_error": values["content_parse_error"],
+                    }
+                    title = (
+                        str(values["object_name"] or "").strip()
+                        or str(values["original_name"] or "").strip()
+                    )
+                    yield build_translation_entry(
+                        source_table="unity_assetbundle",
+                        record_key=record_key,
+                        field_path=str(values["field_path"]),
+                        source_text=str(values["source_text"]),
+                        title=title,
+                        context=context,
+                    )
+                    emitted += 1
+                    if active_limit is not None and emitted >= active_limit:
+                        return
+        finally:
+            if cursor is not None:
+                cursor.close()
+            connection.close()
+
+    def find_object_identifier_matches(
+        self,
+        identifier_queries: Iterable[object],
+        *,
+        truth_version: int | None = None,
+        limit: int = 2500,
+        max_queries: int = 100,
+    ) -> list[dict[str, object]]:
+        """Find typed DB identifiers as complete tokens in scoped Unity objects.
+
+        Query manifest_names are enforced against the local inventory as well as
+        the CDN manifest search. An empty allowlist preserves the prior
+        cross-manifest behavior. Story ID hits may include their indexed Japanese
+        TextAsset fields so the report can inspect parsed Story content directly.
+        """
+        queries: list[tuple[str, str, str, tuple[str, ...]]] = []
+        seen_queries: set[tuple[str, str, tuple[str, ...]]] = set()
+        active_query_limit = max(1, min(100, int(max_queries)))
+        for query in identifier_queries:
+            if isinstance(query, Mapping):
+                value = str(query.get("value", "") or "").strip()
+                role = str(query.get("role", "") or "unclassified_identifier").strip()
+                evidence = str(query.get("evidence", "") or "")
+                kinds = query.get("manifest_kinds")
+                raw_manifest_names = query.get("manifest_names", ())
+            else:
+                value = str(getattr(query, "value", "") or "").strip()
+                role = str(getattr(query, "role", "") or "unclassified_identifier").strip()
+                evidence = str(getattr(query, "evidence", "") or "")
+                kinds = getattr(query, "manifest_kinds", None)
+                raw_manifest_names = getattr(query, "manifest_names", ())
+            if not value or len(value) < 3:
+                continue
+            if isinstance(kinds, str):
+                kinds = (kinds,)
+            if kinds is not None and "asset_bundle" not in tuple(kinds):
+                continue
+            if isinstance(raw_manifest_names, str):
+                raw_manifest_names = (raw_manifest_names,)
+            manifest_names = tuple(sorted({
+                str(name).strip().casefold()
+                for name in (raw_manifest_names or ())
+                if str(name).strip()
+            }))
+            identity = (value.casefold(), role.casefold(), manifest_names)
+            if identity in seen_queries:
+                continue
+            seen_queries.add(identity)
+            queries.append((value, role, evidence, manifest_names))
+            if len(queries) >= active_query_limit:
+                break
+
+        if not queries:
+            return []
+
+        active_limit = max(1, min(10000, int(limit)))
+        token_patterns = {
+            value: re.compile(
+                rf"(?<![A-Za-z0-9]){re.escape(value)}(?![A-Za-z0-9])",
+                re.IGNORECASE,
+            )
+            for value, _role, _evidence, _manifest_names in queries
+        }
+        select_sql = """
+            SELECT
+                b.truth_version, b.manifest_name, b.raw_path, b.original_name,
+                b.pool_token, b.pool_token AS content_hash, b.manifest_content_md5, b.expected_size, b.actual_size, b.local_md5, b.local_sha256, b.local_path, b.indexed_at,
+                o.object_id, o.path_id, o.object_type, o.object_name, o.container,
+                o.name_error, o.script_name, o.script_namespace, o.script_assembly,
+                o.content_parser, o.content_parse_status, o.content_parse_error
+            FROM unity_objects AS o
+            JOIN bundles AS b ON b.bundle_id = o.bundle_id
+        """
+        where_parts: list[str] = []
+        parameters: list[object] = []
+        if truth_version is not None:
+            where_parts.append("b.truth_version = ?")
+            parameters.append(max(0, int(truth_version)))
+        candidate_terms: list[str] = []
+        for value, _role, _evidence, manifest_names in queries:
+            term = (
+                "(instr(lower(o.object_name), lower(?)) > 0 "
+                "OR instr(lower(o.container), lower(?)) > 0)"
+            )
+            parameters.extend((value, value))
+            if manifest_names:
+                placeholders = ", ".join("?" for _name in manifest_names)
+                term = f"({term} AND lower(b.manifest_name) IN ({placeholders}))"
+                parameters.extend(manifest_names)
+            candidate_terms.append(term)
+        where_parts.append("(" + " OR ".join(candidate_terms) + ")")
+        sql = (
+            select_sql
+            + " WHERE "
+            + " AND ".join(where_parts)
+            + " ORDER BY b.truth_version DESC, b.raw_path, o.object_type, o.path_id"
+        )
+
+        results: list[dict[str, object]] = []
+        seen_matches: set[tuple[object, ...]] = set()
+        with self._connection() as connection:
+            rows = connection.execute(sql, tuple(parameters))
+            stop = False
+            for row in rows:
+                record = dict(row)
+                fields = (
+                    ("object_name", str(record.get("object_name", "") or "")),
+                    ("container", str(record.get("container", "") or "")),
+                )
+                for value, role, evidence, manifest_names in queries:
+                    if manifest_names and str(record.get("manifest_name", "")).casefold() not in manifest_names:
+                        continue
+                    pattern = token_patterns[value]
+                    for field_name, field_value in fields:
+                        if not field_value or not pattern.search(field_value):
+                            continue
+                        identity = (
+                            record.get("truth_version"),
+                            record.get("manifest_name"),
+                            record.get("raw_path"),
+                            record.get("pool_token"),
+                            record.get("path_id"),
+                            record.get("object_type"),
+                            field_name,
+                            value.casefold(),
+                            role.casefold(),
+                            manifest_names,
+                        )
+                        if identity in seen_matches:
+                            continue
+                        seen_matches.add(identity)
+                        results.append({
+                            **record,
+                            "matched_query": value,
+                            "match_role": role,
+                            "match_evidence": evidence,
+                            "matched_field": field_name,
+                            "matched_value": field_value,
+                        })
+                        if len(results) >= active_limit:
+                            stop = True
+                            break
+                    if stop:
+                        break
+                if stop:
+                    break
+
+            # Only Story-ID TextAsset hits receive parsed payload text here.
+            # The bounded batch lookup avoids N+1 queries and keeps ordinary
+            # identifier searches metadata-only.
+            story_object_ids = list(dict.fromkeys(
+                int(item["object_id"])
+                for item in results
+                if str(item.get("match_role", "")).casefold() == "story_id"
+                and str(item.get("object_type", "")).casefold() == "textasset"
+            ))
+            story_fields_by_object: dict[int, list[dict[str, str]]] = {}
+            remaining_story_fields = 10000
+            for offset in range(0, len(story_object_ids), 200):
+                object_batch = story_object_ids[offset:offset + 200]
+                placeholders = ", ".join("?" for _object_id in object_batch)
+                text_rows = connection.execute(
+                    f"""
+                    SELECT object_id, field_path, source_text
+                    FROM unity_object_texts
+                    WHERE object_id IN ({placeholders})
+                    ORDER BY object_id, field_path
+                    """,
+                    tuple(object_batch),
+                )
+                for text_row in text_rows:
+                    object_id = int(text_row["object_id"])
+                    object_fields = story_fields_by_object.setdefault(object_id, [])
+                    if len(object_fields) >= 500 or remaining_story_fields <= 0:
+                        continue
+                    object_fields.append({
+                        "field_path": str(text_row["field_path"]),
+                        "source_text": str(text_row["source_text"]),
+                    })
+                    remaining_story_fields -= 1
+                if remaining_story_fields <= 0:
+                    break
+
+        for item in results:
+            object_id = int(item.pop("object_id"))
+            if (
+                str(item.get("match_role", "")).casefold() == "story_id"
+                and str(item.get("object_type", "")).casefold() == "textasset"
+            ):
+                item["japanese_text_fields"] = story_fields_by_object.get(object_id, [])
+        return results
+
+    def find_exact_japanese_texts(
+        self,
+        source_texts: Iterable[str],
+        *,
+        truth_version: int | None = None,
+        limit: int = 5000,
+        batch_size: int = 200,
+    ) -> list[dict[str, object]]:
+        """Find exact serialized Unity strings for DB text cross-reference.
+
+        Unlike search_japanese_text(), this uses equality rather than LIKE, so
+        prefixes, substrings, and SQL wildcard characters can never be treated
+        as an exact text correlation. Results retain full bundle/object/field
+        provenance and may be restricted to one active TruthVersion.
+        """
+        unique_texts = tuple(dict.fromkeys(
+            str(value)
+            for value in source_texts
+            if isinstance(value, str) and value.strip()
+        ))
+        if not unique_texts:
+            return []
+
+        active_limit = max(1, min(10000, int(limit)))
+        active_batch_size = max(1, min(800, int(batch_size)))
+        results: list[dict[str, object]] = []
+        base_sql = """
+            SELECT
+                t.field_path, t.source_text,
+                o.path_id, o.object_type, o.object_name, o.container,
+                o.script_name, o.script_namespace, o.script_assembly,
+                o.content_parser, o.content_parse_status, o.content_parse_error,
+                b.truth_version, b.manifest_name, b.raw_path, b.original_name,
+                b.pool_token, b.pool_token AS content_hash, b.manifest_content_md5, b.expected_size, b.actual_size, b.local_md5, b.local_sha256, b.local_path, b.indexed_at
+            FROM unity_object_texts AS t
+            JOIN unity_objects AS o ON o.object_id = t.object_id
+            JOIN bundles AS b ON b.bundle_id = o.bundle_id
+            WHERE t.source_text IN ({placeholders})
+        """
+        with self._connection() as connection:
+            for offset in range(0, len(unique_texts), active_batch_size):
+                batch = unique_texts[offset:offset + active_batch_size]
+                placeholders = ", ".join("?" for _value in batch)
+                sql = base_sql.format(placeholders=placeholders)
+                parameters: list[object] = list(batch)
+                if truth_version is not None:
+                    sql += " AND b.truth_version = ?"
+                    parameters.append(max(0, int(truth_version)))
+                sql += (
+                    " ORDER BY b.truth_version DESC, b.raw_path, "
+                    "o.path_id, t.field_path LIMIT ?"
+                )
+                remaining = active_limit - len(results)
+                if remaining <= 0:
+                    break
+                parameters.append(remaining)
+                rows = connection.execute(sql, tuple(parameters)).fetchall()
+                results.extend(dict(row) for row in rows)
+                if len(results) >= active_limit:
+                    break
+        return results
+
+    def stats(self) -> AssetInventoryStats:
+        with self._connection() as connection:
+            bundle_count = int(
+                connection.execute("SELECT COUNT(*) FROM bundles").fetchone()[0]
+            )
+            object_count = int(
+                connection.execute("SELECT COUNT(*) FROM unity_objects").fetchone()[0]
+            )
+            japanese_text_count = int(
+                connection.execute("SELECT COUNT(*) FROM unity_object_texts").fetchone()[0]
+            )
+        return AssetInventoryStats(bundle_count, object_count, japanese_text_count)
+
+
+__all__ = [
+    "AssetInventory",
+    "AssetInventoryStats",
+    "INVENTORY_FILENAME",
+    "INVENTORY_SCHEMA_VERSION",
+    "UNITY_TEXT_SCAN_VERSION",
+    "UnityObjectRecord",
+    "UnityTextField",
+]

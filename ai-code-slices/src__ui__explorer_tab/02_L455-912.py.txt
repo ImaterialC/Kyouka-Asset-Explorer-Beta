@@ -1,0 +1,458 @@
+    def _reset_chip_and_variant_state(self) -> None:
+        self._cancel_pending_chip_reflow()
+        self.active_facet = "all"
+        self._explicit_facet = None
+        self.selected_variant_ids = None
+        self._variant_override_all = False
+        self._total_variant_count = 0
+        self._active_variant_ids = ()
+        self._last_applied_query = ""
+        self._last_variant_signature = ("", "", None)
+        self._displayed_variants = ()
+        for idx in range(MAX_VARIANT_CHIPS):
+            self._variant_slot_unit_ids[idx] = None
+            self._variant_slot_tooltips[idx] = ""
+        self._update_what_chip_styles()
+        self._render_variant_chips((), total_count=0, active_ids=())
+
+    def _update_what_chip_styles(self) -> None:
+        for fkey, btn in self.what_chip_buttons.items():
+            if btn is None:
+                continue
+            style_name = (
+                "ExplorerChipActive.TButton"
+                if fkey == self.active_facet
+                else "ExplorerChip.TButton"
+            )
+            try:
+                btn.configure(style=style_name)
+            except (tk.TclError, AttributeError):
+                pass
+
+    def _estimate_chip_width(self, widget: Any) -> int:
+        """Compute deterministic chip width (safe before Tk idle geometry updates)."""
+        req_w = 0
+        try:
+            req_w = int(widget.winfo_reqwidth())
+        except (tk.TclError, AttributeError, ValueError):
+            req_w = 0
+        text = ""
+        try:
+            text = str(widget.cget("text") or "")
+        except (tk.TclError, AttributeError):
+            text = ""
+        measured = 0
+        if text:
+            try:
+                from tkinter import font as tkfont
+
+                base_font = tkfont.nametofont("TkDefaultFont")
+                measured = int(round(base_font.measure(text) * 1.12)) + 28
+            except Exception:
+                measured = len(text) * 8 + 28
+        return max(44, req_w, measured)
+
+    def _cancel_pending_chip_reflow(self) -> None:
+        if self._chip_reflow_after_id is not None:
+            try:
+                self.container.after_cancel(self._chip_reflow_after_id)
+            except (tk.TclError, AttributeError, ValueError):
+                pass
+            self._chip_reflow_after_id = None
+
+    def _schedule_chip_reflow(self) -> None:
+        self._cancel_pending_chip_reflow()
+        after_idle_fn = getattr(self.container, "after_idle", None)
+        if callable(after_idle_fn):
+            try:
+                self._chip_reflow_after_id = after_idle_fn(self._run_scheduled_chip_reflow)
+            except (tk.TclError, AttributeError):
+                self._chip_reflow_after_id = None
+
+    def _run_scheduled_chip_reflow(self) -> None:
+        self._chip_reflow_after_id = None
+        try:
+            exists_fn = getattr(self.container, "winfo_exists", None)
+            if callable(exists_fn) and not exists_fn():
+                return
+            w = int(self.container.winfo_width())
+        except (tk.TclError, AttributeError, ValueError):
+            w = 0
+        reflow_w = (
+            w
+            if w >= 200
+            else (self._last_chip_reflow_width if self._last_chip_reflow_width > 0 else 560)
+        )
+        self._reflow_all_chips(reflow_w)
+
+    def _reflow_chip_pool(
+        self,
+        buttons: Sequence[Any],
+        row_frames: Sequence[Any],
+        max_width: int,
+    ) -> None:
+        if not buttons or not row_frames:
+            return
+        widths = [self._estimate_chip_width(btn) for btn in buttons]
+        placements = compute_chip_grid_layout(
+            widths,
+            max_width,
+            gap_px=DEFAULT_CHIP_GAP_PX,
+            max_rows=len(row_frames),
+        )
+        used_rows: set[int] = set()
+        for btn, (r_idx, c_idx) in zip(buttons, placements):
+            used_rows.add(r_idx)
+            try:
+                btn.grid(
+                    in_=row_frames[r_idx],
+                    row=0,
+                    column=c_idx,
+                    padx=(0, DEFAULT_CHIP_GAP_PX),
+                    pady=1,
+                    sticky="w",
+                )
+            except (tk.TclError, AttributeError):
+                pass
+        for r_idx, rframe in enumerate(row_frames):
+            try:
+                if r_idx in used_rows:
+                    rframe.grid()
+                else:
+                    rframe.grid_remove()
+            except (tk.TclError, AttributeError):
+                pass
+
+    def _reflow_all_chips(self, container_width: int) -> None:
+        usable = min(840, max(240, int(container_width) - 72))
+        what_btns = [
+            self.what_chip_buttons[k]
+            for k in FACET_ORDER
+            if k in self.what_chip_buttons and self.what_chip_buttons[k] is not None
+        ]
+        self._reflow_chip_pool(what_btns, self.what_row_frames, usable)
+        if self._displayed_variants and self.variant_chip_container is not None:
+            active_var_btns: list[Any] = []
+            if self.variant_all_button is not None:
+                active_var_btns.append(self.variant_all_button)
+            for idx in range(len(self._displayed_variants)):
+                if idx < len(self.variant_chip_buttons) and self.variant_chip_buttons[idx] is not None:
+                    active_var_btns.append(self.variant_chip_buttons[idx])
+            if (
+                self.variant_overflow_label is not None
+                and self.variant_overflow_var is not None
+                and str(self.variant_overflow_var.get() or "").strip()
+            ):
+                active_var_btns.append(self.variant_overflow_label)
+            self._reflow_chip_pool(active_var_btns, self.variant_row_frames, usable)
+
+    def _render_variant_chips(
+        self,
+        variants: Sequence[CharacterVariantInfo],
+        *,
+        total_count: int,
+        active_ids: Sequence[int],
+    ) -> None:
+        self._total_variant_count = max(0, int(total_count))
+        self._active_variant_ids = tuple(active_ids)
+        if self.variant_chip_container is None:
+            self._displayed_variants = tuple(variants[:MAX_VARIANT_CHIPS])
+            return
+        if len(variants) < 2:
+            self._displayed_variants = ()
+            self._total_variant_count = 0
+            self._active_variant_ids = ()
+            for idx in range(MAX_VARIANT_CHIPS):
+                self._variant_slot_unit_ids[idx] = None
+                self._variant_slot_tooltips[idx] = ""
+            for btn in self.variant_chip_buttons:
+                try:
+                    btn.grid_remove()
+                except (tk.TclError, AttributeError):
+                    pass
+            if self.variant_all_button is not None:
+                try:
+                    self.variant_all_button.grid_remove()
+                except (tk.TclError, AttributeError):
+                    pass
+            if self.variant_overflow_label is not None:
+                self._set_var(self.variant_overflow_var, "")
+                try:
+                    self.variant_overflow_label.grid_remove()
+                except (tk.TclError, AttributeError):
+                    pass
+            try:
+                self.variant_chip_container.grid_remove()
+            except (tk.TclError, AttributeError):
+                pass
+            return
+
+        # Tempering Lock 3: always include active/typed variants in visible MAX_VARIANT_CHIPS pool.
+        active_set = set(active_ids)
+        if len(variants) > MAX_VARIANT_CHIPS:
+            pinned = [v for v in variants if v.unit_id in active_set]
+            others = [v for v in variants if v.unit_id not in active_set]
+            visible_variants = tuple(
+                sorted((pinned + others)[:MAX_VARIANT_CHIPS], key=lambda v: v.unit_id)
+            )
+        else:
+            visible_variants = tuple(variants)
+
+        self._displayed_variants = visible_variants
+        full_count = max(len(variants), int(total_count))
+        all_selected = self._variant_override_all or (
+            self.selected_variant_ids is None
+            and (not active_set or len(active_set) >= full_count)
+        )
+
+        if self.variant_all_button is not None:
+            all_style = (
+                "ExplorerChipActive.TButton" if all_selected else "ExplorerChip.TButton"
+            )
+            try:
+                self.variant_all_button.configure(
+                    text=f"All ({total_count})",
+                    style=all_style,
+                )
+            except (tk.TclError, AttributeError):
+                pass
+
+        for idx, btn in enumerate(self.variant_chip_buttons):
+            if idx < len(visible_variants):
+                vinfo = visible_variants[idx]
+                self._variant_slot_unit_ids[idx] = vinfo.unit_id
+                self._variant_slot_tooltips[idx] = (
+                    f"Filter to costume variant {vinfo.variant_tag} (unit_id {vinfo.unit_id}). "
+                    "Click again to toggle; click All to include every variant."
+                )
+                is_active = (not all_selected) and (vinfo.unit_id in active_set)
+                chip_style = (
+                    "ExplorerChipActive.TButton" if is_active else "ExplorerChip.TButton"
+                )
+                short_tag = truncate_breadcrumb_label(vinfo.variant_tag, 14)
+                try:
+                    btn.configure(text=short_tag, style=chip_style)
+                except (tk.TclError, AttributeError):
+                    pass
+            else:
+                self._variant_slot_unit_ids[idx] = None
+                self._variant_slot_tooltips[idx] = ""
+                try:
+                    btn.grid_remove()
+                except (tk.TclError, AttributeError):
+                    pass
+
+        hidden_more = max(0, int(total_count) - len(visible_variants))
+        if self.variant_overflow_label is not None:
+            if hidden_more > 0:
+                self._set_var(self.variant_overflow_var, f"+{hidden_more} more")
+            else:
+                self._set_var(self.variant_overflow_var, "")
+                try:
+                    self.variant_overflow_label.grid_remove()
+                except (tk.TclError, AttributeError):
+                    pass
+
+        try:
+            self.variant_chip_container.grid()
+        except (tk.TclError, AttributeError):
+            pass
+
+        reflow_w = self._last_chip_reflow_width if self._last_chip_reflow_width > 0 else 560
+        self._reflow_all_chips(reflow_w)
+        self._schedule_chip_reflow()
+
+    def _variant_slot_tooltip(self, slot_idx: int) -> str:
+        if 0 <= slot_idx < len(self._variant_slot_tooltips) and self._variant_slot_tooltips[slot_idx]:
+            return self._variant_slot_tooltips[slot_idx]
+        return "Toggle this costume variant filter for the resolved character."
+
+    def select_facet(self, facet_key: FacetKey) -> ExplorerFilterResult | None:
+        """Select a What facet chip explicitly (supports explicit All override)."""
+        if self._is_busy() or facet_key not in FACET_SPECS:
+            return None
+        self._explicit_facet = facet_key
+        if facet_key == "event":
+            cur_intent = (
+                self.filter_result.intent_resolution
+                if self.filter_result is not None
+                else None
+            )
+            if cur_intent is not None and cur_intent.collision_kind == "char_vs_event":
+                self.selected_variant_ids = None
+                self._variant_override_all = False
+        return self.apply_filter(origin="facet_chip")
+
+    def toggle_variant(self, unit_id: int) -> ExplorerFilterResult | None:
+        """Toggle a single costume variant chip in the active variant set."""
+        if self._is_busy() or not self._displayed_variants:
+            return None
+        displayed_ids = {v.unit_id for v in self._displayed_variants}
+        if unit_id not in displayed_ids:
+            return None
+        total_count = max(self._total_variant_count, len(displayed_ids))
+        active_set = set(self._active_variant_ids)
+        currently_all = self._variant_override_all or (
+            self.selected_variant_ids is None
+            and (not active_set or len(active_set) >= total_count)
+        )
+        if currently_all:
+            self.selected_variant_ids = frozenset({unit_id})
+            self._variant_override_all = False
+        else:
+            next_set = (
+                set(self.selected_variant_ids)
+                if self.selected_variant_ids is not None
+                else set(active_set)
+            )
+            if unit_id in next_set:
+                next_set.discard(unit_id)
+            else:
+                next_set.add(unit_id)
+            if not next_set or len(next_set) >= total_count:
+                self.selected_variant_ids = None
+                self._variant_override_all = True
+            else:
+                self.selected_variant_ids = frozenset(next_set)
+                self._variant_override_all = False
+        return self.apply_filter(origin="variant_chip")
+
+    def _on_variant_slot_click(self, slot_idx: int) -> None:
+        if 0 <= slot_idx < len(self._variant_slot_unit_ids):
+            uid = self._variant_slot_unit_ids[slot_idx]
+            if uid is not None:
+                self.toggle_variant(uid)
+
+    def select_all_variants(self) -> ExplorerFilterResult | None:
+        """Reset Variant chip selection back to all costume variants (overriding typed variant)."""
+        if self._is_busy():
+            return None
+        self.selected_variant_ids = None
+        self._variant_override_all = True
+        return self.apply_filter(origin="variant_chip")
+
+    def _is_navigable_in_scope(self, folder_id: str) -> bool:
+        """Return True iff ``folder_id`` is a valid navigable destination in the active scope."""
+        if self.model is None or not self.model.is_folder(folder_id):
+            return False
+        if not self._is_filtered() or folder_id == ROOT_ALL_ID:
+            return True
+        assert self.filter_result is not None
+        return self.filter_result.filtered_counts.get(folder_id, (0, 0))[0] > 0
+
+    def _active_back_stack(self) -> deque[str]:
+        return self._filter_back_stack if self._is_filtered() else self.back_stack
+
+    def _is_valid_back_candidate(self, folder_id: str, eff_folder: str) -> bool:
+        return folder_id != eff_folder and self._is_navigable_in_scope(folder_id)
+
+    def resolve_item_scope(self) -> tuple[str, frozenset[str] | None, ScopeMode]:
+        """Resolve (effective_folder_id, visible_leaf_ids_or_None, mode) purely."""
+        if not self._is_filtered():
+            return (self.current_folder_id, None, "folder")
+        assert self.filter_result is not None
+        vis_leaves = self.filter_result.visible_leaf_ids
+        scope_fid = self._search_scope_folder_id
+        if scope_fid == ROOT_ALL_ID or not self._is_navigable_in_scope(scope_fid):
+            return (ROOT_ALL_ID, vis_leaves, "global")
+        return (scope_fid, vis_leaves, "narrowed")
+
+    # ------------------------------------------------------------------
+    # Rendering helpers (Left folder tree & Right bounded item list)
+    # ------------------------------------------------------------------
+    def _clear_treeview(self, tv: Any) -> None:
+        if tv is None:
+            return
+        try:
+            existing = tv.get_children("")
+        except TypeError:
+            existing = tv.get_children()
+        except (tk.TclError, AttributeError):
+            return
+        if not existing:
+            return
+        try:
+            tv.delete(*existing)
+        except TypeError:
+            for iid in list(existing):
+                try:
+                    tv.delete(iid)
+                except (tk.TclError, AttributeError):
+                    continue
+        except (tk.TclError, AttributeError):
+            for iid in list(existing):
+                try:
+                    tv.delete(iid)
+                except (tk.TclError, AttributeError):
+                    continue
+
+    def _clear_all_panes(self) -> None:
+        self._materialized_folder_iids.clear()
+        self._materialized_iids.clear()
+        self.current_page = None
+        self._clear_treeview(self.folder_tree)
+        self._clear_treeview(self.tree)
+        self._set_var(self.right_header_var, "")
+        self._update_pager_ui()
+        self._update_address_bar()
+
+    def _folder_row_payload(self, fid: str) -> tuple[str, tuple[str, str]]:
+        assert self.model is not None
+        node = self.model.get_node(fid)
+        if node is None:
+            return ("", ("[ ]", "0"))
+        show_raw = self._show_raw_path()
+        label = node.raw_label if show_raw else node.friendly_label
+        state = self.model.get_check_state(
+            fid, visible_leaf_ids=self._active_visible_leaf_ids()
+        )
+        compact = self.model.format_folder_compact_count(
+            fid, filter_result=self.filter_result
+        )
+        return (label, (CHECK_MARKERS[state], compact))
+
+    def _render_folder_pane(self) -> None:
+        self._materialized_folder_iids.clear()
+        self._clear_treeview(self.folder_tree)
+        if self.model is None or self.folder_tree is None:
+            return
+
+        visible_nodes = self._active_visible_node_ids()
+        is_filtered = self._is_filtered()
+        folder_icon = self._icon_for("folder")
+
+        def _insert_folder(parent_iid: str, fid: str) -> None:
+            node = self.model.get_node(fid)  # type: ignore[union-attr]
+            if node is None:
+                return
+            child_folders = self.model.folder_children(  # type: ignore[union-attr]
+                fid, visible_node_ids=visible_nodes
+            )
+            if fid == ROOT_ALL_ID:
+                open_node = True
+            elif is_filtered:
+                open_node = bool(child_folders)
+            else:
+                open_node = node.node_kind == "root"
+
+            label, values = self._folder_row_payload(fid)
+            self._insert_tv_row(
+                self.folder_tree,
+                parent_iid,
+                fid,
+                text=label,
+                image=folder_icon,
+                values=values,
+                open_node=open_node,
+            )
+            self._materialized_folder_iids.add(fid)
+            for child_fid in child_folders:
+                _insert_folder(fid, child_fid)
+
+        _insert_folder("", ROOT_ALL_ID)
+        eff_folder, _vis, _mode = self.resolve_item_scope()
+        highlight_target = (
+            eff_folder if eff_folder in self._materialized_folder_iids else ROOT_ALL_ID
+        )
+        self._highlight_left_folder(highlight_target)
+

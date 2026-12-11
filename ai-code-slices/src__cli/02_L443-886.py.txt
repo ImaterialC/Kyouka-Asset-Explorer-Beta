@@ -1,0 +1,444 @@
+def _confirm_and_run(
+    dm: Dataminer,
+    settings: RuntimeSettings,
+    *,
+    manifest_filter: str,
+    assetbundle_filter: str,
+    file_filter: str,
+    except_filter: str = "",
+    literal: bool = False,
+    cdn_path_filter: str = "*",
+) -> None:
+    print("\nChecking manifests and counting target files (preview)...")
+    preview: DataminePreview = dm.preview_targets(
+        manifest_filter=manifest_filter,
+        assetbundle_filter=assetbundle_filter,
+        file_filter=file_filter,
+        except_filter=except_filter,
+        literal=literal,
+        cdn_path_filter=cdn_path_filter,
+        settings=settings,
+    )
+
+    print(f"\nMatching manifests ({len(preview.matched_manifests)}):")
+    for mname in preview.matched_manifests[:12]:
+        print(f"  - {mname:<32} | {explain_manifest_name(mname)}")
+    if len(preview.matched_manifests) > 12:
+        print(f"  ... and {len(preview.matched_manifests) - 12} more manifests.")
+
+    print(
+        f"\nMatching files : {preview.total_files} "
+        f"(Bundle: {len(preview.bundles)}, Audio: {len(preview.sounds)}, Video: {len(preview.movies)})"
+    )
+    print(f"Excluded by Except: {preview.excluded_targets}")
+    print(f"Content profile  : {BundleContentProfile.label(preview.content_profile)}")
+    print(f"Cached non-match : {preview.content_filtered_bundles} bundle(s) skipped before download")
+    print(f"Unknown bundles  : {preview.unknown_content_bundles} queued for one-time scan")
+    print(f"Strict skipped   : {preview.unknown_content_skipped} unindexed bundle(s)")
+    if preview.content_scan_failures:
+        print(f"Scan warnings    : {preview.content_scan_failures}")
+    print(f"Estimated size  : {_format_bytes(preview.total_bytes)}")
+    if preview.unknown_content_bundles:
+        print(
+            "Note: first-use candidates must be downloaded once to inspect their internal Unity objects. "
+            "After indexing, known image-only/Spine-only bundles can be skipped before download."
+        )
+
+    if preview.total_files == 0:
+        print("No files matched the selected filters.")
+        return
+
+    sample_names = (
+        [b.name for b in preview.bundles[:5]]
+        + [s.name for s in preview.sounds[:5]]
+        + [m.name for m in preview.movies[:5]]
+    )[:6]
+    print("Sample files:")
+    for name in sample_names:
+        print(f"  * {name}")
+
+    if not _ask_yes_no("\nContinue downloading with the active settings?", True):
+        print("Cancelled.")
+        return
+
+    summary = dm.datamine(
+        manifest_filter=manifest_filter,
+        assetbundle_filter=assetbundle_filter,
+        file_filter=file_filter,
+        except_filter=except_filter,
+        literal=literal,
+        cdn_path_filter=cdn_path_filter,
+        settings=settings,
+        preview=preview,
+    )
+    _print_summary(summary)
+
+
+def _preset_download_menu(dm: Dataminer, settings: RuntimeSettings) -> None:
+    print("\n================ SELECT DOWNLOAD TARGET ================")
+    print("Presets are verified against the active TruthVersion and restricted to their CDN root path.")
+    for idx, preset in enumerate(PRESETS, start=1):
+        print(f"  [{idx:>2}] [{preset['cdn']:<2}] {preset['label']}")
+        print(f"            {preset['desc']}")
+    print("  [ 0] Back")
+
+    raw = input(f"\nChoose a number [0-{len(PRESETS)}]: ").strip()
+    if raw == "0" or not raw:
+        return
+    if not raw.isdigit() or not (1 <= int(raw) <= len(PRESETS)):
+        print("Invalid selection.")
+        return
+
+    selected = PRESETS[int(raw) - 1]
+    if selected["manifest_filter"] == "__CUSTOM__":
+        print("\nTips: Use Python regular expressions, or leave the field empty to match everything.")
+        print("      Example manifests: bg, storydata, event, spine, unit, icon, sound, movie")
+        manifest_filter = input("  manifest_filter    : ").strip()
+        assetbundle_filter = input("  assetbundle_filter : ").strip()
+        file_filter = input("  file_filter        : ").strip()
+    else:
+        try:
+            candidates = dm.get_manifests(
+                selected["manifest_filter"],
+                base_dir=settings.resolve_output_dir(),
+            )
+            resolution = resolve_preset_targets(selected, candidates)
+        except Exception as exc:
+            print(f"Preset could not be verified against the active CDN: {exc}")
+            print("No download was started. Use the Manifest Browser or Custom Filters.")
+            return
+
+        manifest_filter = resolution.manifest_filter
+        assetbundle_filter = selected["assetbundle_filter"]
+        file_filter = selected["file_filter"]
+        print(
+            f"Verified {resolution.total_targets:,} target(s) across "
+            f"{len(resolution.manifest_names)} exact manifest(s): "
+            f"{', '.join(resolution.manifest_names[:5])}"
+        )
+        if selected.get("target_family") == "cdb":
+            print("Stage A Master Data (CDB) targets are locked to exact .cdb/.sig files.")
+        else:
+            extra = input(
+                "Optional additional name pattern (bundle filename for a/ assets; target filename for audio/video; leave blank for all): "
+            ).strip()
+            if extra:
+                try:
+                    if selected["cdn"] in ("v/", "b/", "s/", "m/"):
+                        file_filter = _compose_preset_extra_filter(file_filter, extra)
+                    else:
+                        assetbundle_filter = _compose_preset_extra_filter(
+                            assetbundle_filter, extra
+                        )
+                except ValueError as exc:
+                    print(f"Invalid additional name pattern: {exc}")
+                    print("No download was started.")
+                    return
+
+    if selected.get("target_family") == "cdb":
+        except_filter = ""
+    else:
+        except_filter = input(
+            "Optional Except keywords (comma-separated; matching downloadable filenames are skipped): "
+        ).strip()
+    _confirm_and_run(
+        dm,
+        settings,
+        manifest_filter=manifest_filter,
+        assetbundle_filter=assetbundle_filter,
+        file_filter=file_filter,
+        except_filter=except_filter,
+        cdn_path_filter=str(selected.get("cdn", "*") or "*"),
+    )
+
+
+def _browse_manifests_menu(dm: Dataminer, settings: RuntimeSettings) -> None:
+    print("\nFetching the manifest list from the CDN...")
+    manifests = dm.list_available_manifests(settings=settings)
+    if not manifests:
+        print("No manifests were found.")
+        return
+
+    kw = input("Filter manifest names (leave empty to show all): ").strip().lower()
+    filtered = [m for m in manifests if not kw or kw in m.name.lower()]
+    if not filtered:
+        print(f"No manifests matched '{kw}'.")
+        return
+
+    print(f"\nManifest List ({len(filtered)} found):")
+    for idx, manifest in enumerate(filtered, start=1):
+        desc = explain_manifest_name(manifest.name)
+        print(f"  [{idx:>3}] {manifest.name:<34} | {desc}")
+
+    pick = input("\nChoose a manifest number to download (or 0 to cancel): ").strip()
+    if not pick.isdigit() or int(pick) == 0:
+        return
+    pos = int(pick) - 1
+    if not (0 <= pos < len(filtered)):
+        print("Number out of range.")
+        return
+
+    chosen = filtered[pos]
+    print(f"\nSelected: {chosen.name} ({explain_manifest_name(chosen.name)})")
+    if chosen.name in ("soundmanifest", "movie2manifest"):
+        bundle_filter = ""
+        file_filter = input("Optional file_filter (regex; leave empty for all): ").strip()
+    else:
+        bundle_filter = input("Optional assetbundle_filter (regex; leave empty for all): ").strip()
+        file_filter = input("Optional file_filter for extraction (regex; leave empty for all): ").strip()
+
+    except_filter = input(
+        "Optional Except keywords (comma-separated; matching downloadable filenames are skipped): "
+    ).strip()
+    _confirm_and_run(
+        dm,
+        settings,
+        manifest_filter=f"^{chosen.name}$",
+        assetbundle_filter=bundle_filter,
+        file_filter=file_filter,
+        except_filter=except_filter,
+    )
+
+
+def _glossary_menu() -> None:
+    while True:
+        print("\n=========== CYGAMES ASSET GLOSSARY & DECODER ===========")
+        print("  [1] Main CDN Folder Map (a/, m/, v/, b/, s/)")
+        print("  [2] Full Developer Codename List (hatsune, shiori, etc.)")
+        print("  [3] Search the Glossary")
+        print("  [4] Decode File Names / Paths / Story IDs (7 digits) / Unit IDs (6 digits)")
+        print("  [0] Back")
+        sub = input("Choose [0-4]: ").strip()
+
+        if sub == "0" or not sub:
+            return
+        if sub == "1":
+            print("\nCDN Folder Map:")
+            for term in ASSET_GLOSSARY:
+                if term.scope == "CDN Path":
+                    print(f"  {term.code:<6} | {term.meaning}")
+                    print(f"         -> {term.notes}")
+        elif sub == "2":
+            print("\nCodename & Term List:")
+            for term in ASSET_GLOSSARY:
+                print(f"  [{term.scope:<10}] {term.code:<16} -> {term.meaning}")
+                print(f"               {term.notes}")
+        elif sub == "3":
+            kw = input("Search keyword: ").strip()
+            results = search_glossary(kw)
+            if not results:
+                print("  No matching terms were found.")
+            for term in results:
+                print(f"  [{term.scope}] {term.code}: {term.meaning}")
+                print(f"      {term.notes}")
+        elif sub == "4":
+            target = input("Enter an asset path, table name, or numeric ID: ").strip()
+            if target:
+                for line in explain_asset_name(target):
+                    print(f"  * {line}")
+        else:
+            print("Invalid selection.")
+
+
+def _skel_builder_menu(dm: Dataminer, settings: RuntimeSettings) -> None:
+    print("\n=========== BUILD SPINE .SKEL FROM .CYSP ===========")
+    uid_str = input("Enter a 6-digit Unit ID (for example, 100111; enter 0 to cancel): ").strip()
+    if not uid_str or uid_str == "0":
+        return
+    if not uid_str.isdigit() or len(uid_str) != 6:
+        print("Unit ID must be exactly 6 digits.")
+        return
+    print(f"Info Unit: {decode_unit_id(uid_str)}")
+    if _ask_yes_no("Download the required Spine assets (000000 + common + unit) first?", False):
+        summary = dm.download_spine_dependencies(int(uid_str), settings=settings)
+        _print_summary(summary)
+    try:
+        dm.get_skel(int(uid_str))
+    except Exception as exc:
+        print(f"[ERROR] Failed to build .skel: {exc}")
+
+
+def _build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description=f"PriconneRe:TL — Kyouka: Asset Explorer v{__version__} (Beta) - GUI & CLI"
+    )
+    parser.add_argument(
+        "--app-version",
+        action="version",
+        version=f"PriconneRe:TL — Kyouka: Asset Explorer v{__version__} (Beta)",
+        help="Show the application version and exit",
+    )
+    parser.add_argument("--gui", action="store_true", help="Launch the desktop GUI (default)")
+    parser.add_argument("--cli", action="store_true", help="Launch the interactive terminal menu")
+    parser.add_argument("--manifest", help="Filter manifest names")
+    parser.add_argument("--bundle", default="", help="Filter asset bundles")
+    parser.add_argument("--file", default="", help="Filter files inside bundles, audio, or video")
+    parser.add_argument(
+        "--content-profile",
+        choices=BundleContentProfile.choices(),
+        help=(
+            "Select AssetBundle contents: all, text_story, story, text, images, or spine. "
+            "Unknown bundles are downloaded once and indexed unless strict cache-only mode is enabled."
+        ),
+    )
+    parser.add_argument(
+        "--skip-unindexed-content-bundles",
+        action="store_true",
+        help="Strict cache-only mode: skip AssetBundles with no cached content index (may miss new text).",
+    )
+    parser.add_argument(
+        "--except",
+        dest="except_filter",
+        default="",
+        help="Skip downloadable filenames containing any comma-separated keyword (case-insensitive)",
+    )
+    parser.add_argument(
+        "--literal",
+        action="store_true",
+        help="Use literal search instead of regular expressions",
+    )
+    parser.add_argument(
+        "--mode",
+        choices=[m.value for m in DownloadMode],
+        help="Existing file handling mode: skip, skip_any, or redownload",
+    )
+    parser.add_argument(
+        "--convert",
+        action="store_true",
+        help="Enable conversion for this CLI run",
+    )
+    parser.add_argument(
+        "--no-convert",
+        action="store_true",
+        help="Disable conversion (raw downloads only)",
+    )
+    parser.add_argument("--workers", type=int, help="Number of parallel download workers")
+    parser.add_argument(
+        "--convert-workers",
+        type=int,
+        help="Number of parallel parsing/conversion worker processes (1-8)",
+    )
+    parser.add_argument("--version", type=int, help="Override TruthVersion manually")
+    parser.add_argument("--output", help="Output folder for downloaded files")
+    parser.add_argument(
+        "--retry-failed",
+        action="store_true",
+        help="Retry failed files recorded in failed_tasks.json",
+    )
+    parser.add_argument(
+        "--explain",
+        help="Explain an asset name, codename, Story ID, or Unit ID using the glossary, then exit",
+    )
+    parser.add_argument(
+        "--resolve-alias",
+        metavar="QUERY",
+        help=(
+            "Resolve a character, costume variant, Romaji, or feature alias using the "
+            "read-only alias catalog, print structured JSON, then exit"
+        ),
+    )
+    parser.add_argument(
+        "--alias-db",
+        metavar="PATH",
+        help="Optional read-only master.db or decoded 0003.cdb SQLite path for --resolve-alias",
+    )
+    parser.add_argument(
+        "--validate-sample",
+        metavar="PATH",
+        help="Run the read-only Parser Validation Lab on one local sample file",
+    )
+    parser.add_argument(
+        "--inspect-cdb",
+        "--extract-cdb",
+        dest="inspect_cdb",
+        metavar="PATH",
+        help="Run the read-only Coneshell V3 CDB inspector on one local .cdb/.sig sample",
+    )
+    parser.add_argument(
+        "--export-cdb-text",
+        metavar="PATH",
+        help="Read-only standalone non-Story text extraction from a V3 .cdb or decoded obfuscated .sqlite",
+    )
+    parser.add_argument(
+        "--export-dir",
+        metavar="PATH",
+        help="Destination directory for --export-cdb-text category files and provenance JSON",
+    )
+    parser.add_argument(
+        "--export-format",
+        choices=("csv", "tsv", "json", "all"),
+        default=None,
+        help="Output format for --export-cdb-text (default: csv)",
+    )
+    parser.add_argument(
+        "--export-categories",
+        metavar="LIST",
+        help=(
+            "Comma-separated subset of homescreen,guildhouse,skill,monster,item,equipment,"
+            "ex_equipment,furniture,caravan,profile_ui or 'all' (default: all 10)"
+        ),
+    )
+    parser.add_argument(
+        "--expected-size",
+        type=int,
+        help="Optional manifest byte size for --validate-sample / --inspect-cdb",
+    )
+    parser.add_argument(
+        "--expected-md5",
+        help="Optional 32-character manifest content MD5 (not the CDN pool token)",
+    )
+    parser.add_argument(
+        "--expected-sha256",
+        help="Optional 64-character expected input SHA-256 for --validate-sample / --inspect-cdb",
+    )
+    parser.add_argument(
+        "--expected-output-sha256",
+        help="Optional 64-character expected decoded SQLite SHA-256 for V3 CDB inspection",
+    )
+    parser.add_argument(
+        "--cdb-cert",
+        metavar="PATH",
+        help="Optional 472-byte VFS certificate for V3 CDB RSA verification",
+    )
+    parser.add_argument(
+        "--cdb-tally",
+        metavar="PATH",
+        help="Optional 524-byte tally for V3 CDB RSA verification (first 472 bytes used)",
+    )
+    parser.add_argument(
+        "--cdb-skip-signature",
+        action="store_true",
+        help="Explicitly skip V3 CDB RSA verification (outcome is partial; exit code 2)",
+    )
+    parser.add_argument(
+        "--cdb-output",
+        metavar="PATH",
+        help="Optional destination path to atomically promote validated V3 SQLite output",
+    )
+    parser.add_argument(
+        "--cdb-overwrite",
+        action="store_true",
+        help="Allow atomic overwrite of an existing --cdb-output regular file",
+    )
+    parser.add_argument(
+        "--report-json",
+        "--report",
+        dest="report_json",
+        metavar="PATH",
+        help="Optional JSON report destination for --validate-sample / --inspect-cdb",
+    )
+    parser.add_argument(
+        "--max-objects",
+        type=int,
+        default=100_000,
+        help="Maximum Unity objects to inspect (default: 100000; capped at 1000000)",
+    )
+    parser.add_argument(
+        "--max-text-samples",
+        type=int,
+        default=20,
+        help="Maximum Japanese text samples to include in the JSON report (default: 20; capped at 100)",
+    )
+    return parser
+
+

@@ -1,0 +1,408 @@
+def _is_uiatlas_enabled(
+    settings: RuntimeSettings | None,
+    content_profile: str,
+) -> bool:
+    if content_profile not in _UIATLAS_PROFILES:
+        return False
+    if settings is None:
+        return True
+    return bool(
+        settings.enable_convert and (settings.convert_images or settings.convert_text)
+    )
+
+
+def _is_subtitle_enabled(
+    settings: RuntimeSettings | None,
+    content_profile: str,
+) -> bool:
+    if content_profile not in _SUBTITLE_PROFILES:
+        return False
+    if settings is None:
+        return True
+    return bool(
+        settings.enable_convert and (settings.convert_storydata or settings.convert_text)
+    )
+
+
+def _matches_subtitle_record_list(record_list: Any) -> bool:
+    if not isinstance(record_list, Sequence) or isinstance(
+        record_list, (str, bytes, bytearray, memoryview)
+    ):
+        return False
+    if not record_list:
+        return False
+    first = record_list[0]
+    return (
+        isinstance(first, Mapping)
+        and "startTime" in first
+        and "endTime" in first
+        and "text" in first
+    )
+
+
+def _peek_object_name(obj: Any) -> str:
+    peek_fn = getattr(obj, "peek_name", None)
+    if callable(peek_fn):
+        try:
+            return _bounded_str(peek_fn(), MAX_ATLAS_STRING_LENGTH).strip()
+        except Exception:
+            return ""
+    return ""
+
+
+def _collect_sorted_uiatlas_sprites(
+    raw_sprites: Sequence[Any],
+    *,
+    texture_width: int | None = None,
+    texture_height: int | None = None,
+) -> list[dict[str, Any]]:
+    has_dims = (
+        texture_width is not None
+        and texture_height is not None
+        and texture_width > 0
+        and texture_height > 0
+    )
+    sprites: list[dict[str, Any]] = []
+    for raw_sprite in raw_sprites:
+        if not isinstance(raw_sprite, Mapping):
+            continue
+        sp_name = _bounded_str(raw_sprite.get("name", ""), MAX_ATLAS_STRING_LENGTH)
+        x = _safe_int(raw_sprite.get("x", 0), 0)
+        y = _safe_int(raw_sprite.get("y", 0), 0)
+        width = _safe_int(raw_sprite.get("width", 0), 0)
+        height = _safe_int(raw_sprite.get("height", 0), 0)
+        derived_uv: dict[str, float] | None
+        if has_dims:
+            assert texture_width is not None and texture_height is not None
+            derived_uv = {
+                "u": x / texture_width,
+                "v": (texture_height - y - height) / texture_height,
+                "w": width / texture_width,
+                "h": height / texture_height,
+            }
+        else:
+            derived_uv = None
+        sprites.append(
+            {
+                "name": sp_name,
+                "x": x,
+                "y": y,
+                "width": width,
+                "height": height,
+                "borderLeft": _safe_int(raw_sprite.get("borderLeft", 0), 0),
+                "borderRight": _safe_int(raw_sprite.get("borderRight", 0), 0),
+                "borderTop": _safe_int(raw_sprite.get("borderTop", 0), 0),
+                "borderBottom": _safe_int(raw_sprite.get("borderBottom", 0), 0),
+                "paddingLeft": _safe_int(raw_sprite.get("paddingLeft", 0), 0),
+                "paddingRight": _safe_int(raw_sprite.get("paddingRight", 0), 0),
+                "paddingTop": _safe_int(raw_sprite.get("paddingTop", 0), 0),
+                "paddingBottom": _safe_int(raw_sprite.get("paddingBottom", 0), 0),
+                "derived_uv": derived_uv,
+            }
+        )
+
+    sprites.sort(
+        key=lambda item: (
+            item["name"],
+            item["x"],
+            item["y"],
+            item["width"],
+            item["height"],
+        )
+    )
+    return sprites
+
+
+def _derive_prospective_uiatlas_meta(
+    *,
+    tree: Mapping[str, Any],
+    data: Any,
+    sf_name: str,
+    mb_container: str | None,
+    raw_objects: dict[tuple[str, int], Any],
+    texture_objects: list[Any],
+    material_cache: dict[tuple[str, int], _LinkedObjectMeta | None],
+    gameobject_cache: dict[tuple[str, int], _LinkedObjectMeta | None],
+) -> tuple[str, str | None, tuple[str, str]] | None:
+    """Derive ``(atlas_name, preferred_container, pre_tex_dedup_key)`` without ``Texture2D.read()``."""
+    raw_sprites = tree.get("mSprites")
+    if not isinstance(raw_sprites, Sequence) or isinstance(
+        raw_sprites, (str, bytes, bytearray, memoryview)
+    ):
+        return None
+    if len(raw_sprites) > MAX_ATLAS_SPRITES:
+        return None
+
+    mat_key = _pptr_key(tree.get("material"), sf_name)
+    go_key = _pptr_key(tree.get("m_GameObject"), sf_name)
+    mat_meta = _read_linked_material_meta(raw_objects, mat_key, material_cache)
+    go_meta = _read_linked_gameobject_meta(raw_objects, go_key, gameobject_cache)
+
+    main_tex_obj: Any = None
+    if mat_meta is not None and mat_meta.main_tex_key is not None:
+        main_tex_obj = (
+            raw_objects.get(mat_meta.main_tex_key)
+            or raw_objects.get(("", mat_meta.main_tex_key[1]))
+        )
+    main_tex_name = _peek_object_name(main_tex_obj) if main_tex_obj is not None else ""
+
+    sole_tex_obj = texture_objects[0] if len(texture_objects) == 1 else None
+    sole_tex_name = _peek_object_name(sole_tex_obj) if sole_tex_obj is not None else ""
+
+    explicit_name = _bounded_str(
+        tree.get("m_Name") or _mapping_or_attr(data, "m_Name", ""),
+        MAX_ATLAS_STRING_LENGTH,
+    ).strip()
+
+    atlas_name = explicit_name
+    if not atlas_name and main_tex_name:
+        atlas_name = main_tex_name
+    if not atlas_name and main_tex_obj is None:
+        if go_meta is not None and go_meta.name:
+            atlas_name = go_meta.name
+        elif mat_meta is not None and mat_meta.name:
+            atlas_name = mat_meta.name
+        elif sole_tex_name:
+            atlas_name = sole_tex_name
+    if not atlas_name:
+        return None
+
+    resolved_tex_obj = main_tex_obj
+    if resolved_tex_obj is None:
+        target_cf = atlas_name.casefold()
+        for tex_obj in texture_objects:
+            t_name = _peek_object_name(tex_obj)
+            if t_name and t_name.casefold() == target_cf:
+                resolved_tex_obj = tex_obj
+                break
+        if resolved_tex_obj is None and sole_tex_obj is not None:
+            resolved_tex_obj = sole_tex_obj
+
+    preferred_container = (
+        mb_container
+        or (_object_container(resolved_tex_obj) if resolved_tex_obj is not None else None)
+        or (mat_meta.container if mat_meta is not None else None)
+        or (go_meta.container if go_meta is not None else None)
+    )
+    tex_identity = (
+        [_object_sf_name(resolved_tex_obj), _object_path_id(resolved_tex_obj)]
+        if resolved_tex_obj is not None
+        else None
+    )
+    pixel_size = _safe_float(tree.get("mPixelSize", 1.0), 1.0)
+    sprites_no_uv = _collect_sorted_uiatlas_sprites(raw_sprites)
+    pre_tex_digest = hashlib.sha256(
+        json.dumps(
+            {
+                "tex_id": tex_identity,
+                "pixel_size": pixel_size,
+                "sprites": sprites_no_uv,
+            },
+            sort_keys=True,
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    ).hexdigest()
+    return atlas_name, preferred_container, (atlas_name.casefold(), pre_tex_digest)
+
+
+def _build_uiatlas_payload(
+    *,
+    tree: Mapping[str, Any],
+    data: Any,
+    sf_name: str,
+    bundle_name: str,
+    path_id: int,
+    raw_objects: dict[tuple[str, int], Any],
+    textures_by_key: dict[tuple[str, int], _TextureInfo],
+    textures_list: list[_TextureInfo],
+    material_cache: dict[tuple[str, int], _LinkedObjectMeta | None],
+    gameobject_cache: dict[tuple[str, int], _LinkedObjectMeta | None],
+    on_log: Callable[[str, str], None] | None,
+) -> tuple[str, dict[str, Any], str, str | None] | None:
+    """Validate and convert one UIAtlas TypeTree into Schema v1 JSON payload.
+
+    Returns ``(atlas_name, payload, canonical_digest, preferred_container)`` or
+    ``None`` when the object is invalid or exceeds bounds.
+    """
+    raw_sprites = tree.get("mSprites")
+    if not isinstance(raw_sprites, Sequence) or isinstance(
+        raw_sprites, (str, bytes, bytearray, memoryview)
+    ):
+        _emit_log(
+            on_log,
+            "warn",
+            f"{bundle_name} (Path ID {path_id}): UIAtlas missing valid mSprites list; skipping.",
+        )
+        return None
+    if len(raw_sprites) > MAX_ATLAS_SPRITES:
+        _emit_log(
+            on_log,
+            "warn",
+            f"{bundle_name} (Path ID {path_id}): UIAtlas mSprites count ({len(raw_sprites)}) "
+            f"exceeds MAX_ATLAS_SPRITES ({MAX_ATLAS_SPRITES}); skipping.",
+        )
+        return None
+
+    mat_key = _pptr_key(tree.get("material"), sf_name)
+    go_key = _pptr_key(tree.get("m_GameObject"), sf_name)
+    mat_meta = _read_linked_material_meta(raw_objects, mat_key, material_cache)
+    go_meta = _read_linked_gameobject_meta(raw_objects, go_key, gameobject_cache)
+
+    # Resolve Texture2D via material._MainTex first, before naming fallback.
+    resolved_tex: _TextureInfo | None = None
+    if mat_meta is not None and mat_meta.main_tex_key is not None:
+        resolved_tex = (
+            textures_by_key.get(mat_meta.main_tex_key)
+            or textures_by_key.get(("", mat_meta.main_tex_key[1]))
+        )
+
+    explicit_name = _bounded_str(
+        tree.get("m_Name") or _mapping_or_attr(data, "m_Name", ""),
+        MAX_ATLAS_STRING_LENGTH,
+    ).strip()
+
+    atlas_name = explicit_name
+    if not atlas_name and resolved_tex is not None and resolved_tex.name:
+        atlas_name = resolved_tex.name
+    if not atlas_name and go_meta is not None and go_meta.name:
+        atlas_name = go_meta.name
+    if not atlas_name and mat_meta is not None and mat_meta.name:
+        atlas_name = mat_meta.name
+    if not atlas_name and len(textures_list) == 1 and textures_list[0].name:
+        atlas_name = textures_list[0].name
+    if not atlas_name:
+        atlas_name = sanitize_bundle_stem(bundle_name)
+
+    # If material._MainTex did not resolve, match Texture2D by name or sole Texture2D.
+    if resolved_tex is None:
+        exact_ci = [
+            tex for tex in textures_list if tex.name and tex.name.casefold() == atlas_name.casefold()
+        ]
+        if exact_ci:
+            resolved_tex = exact_ci[0]
+        elif len(textures_list) == 1:
+            resolved_tex = textures_list[0]
+
+    if resolved_tex is None:
+        texture_name: str | None = None
+        texture_width: int | None = None
+        texture_height: int | None = None
+        _emit_log(
+            on_log,
+            "warn",
+            f"{bundle_name}::{atlas_name}: Could not resolve bundle Texture2D for UIAtlas; "
+            "emitting null texture dimensions and derived_uv.",
+        )
+    else:
+        texture_name = resolved_tex.name or None
+        texture_width = resolved_tex.width
+        texture_height = resolved_tex.height
+        if texture_width is None or texture_height is None:
+            _emit_log(
+                on_log,
+                "warn",
+                f"{bundle_name}::{atlas_name}: Resolved Texture2D has missing/non-positive dimensions; "
+                "emitting null derived_uv.",
+            )
+            texture_width = None
+            texture_height = None
+
+    sprites = _collect_sorted_uiatlas_sprites(
+        raw_sprites,
+        texture_width=texture_width,
+        texture_height=texture_height,
+    )
+    pixel_size = _safe_float(tree.get("mPixelSize", 1.0), 1.0)
+
+    payload: dict[str, Any] = {
+        "schema_version": UIATLAS_SCHEMA_VERSION,
+        "source_type": "NGUI.UIAtlas",
+        "atlas": atlas_name,
+        "source_bundle": bundle_name,
+        "texture_name": texture_name,
+        "texture_width": texture_width,
+        "texture_height": texture_height,
+        "pixel_size": pixel_size,
+        "sprite_count": len(sprites),
+        "coordinate_origin": "top_left_pixels",
+        "derived_uv_origin": "unity_bottom_left",
+        "sprites": sprites,
+    }
+    digest_source = {
+        "texture_name": texture_name,
+        "texture_width": texture_width,
+        "texture_height": texture_height,
+        "pixel_size": pixel_size,
+        "sprites": sprites,
+    }
+    canonical_digest = hashlib.sha256(
+        json.dumps(digest_source, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+    preferred_container = (
+        (resolved_tex.container if resolved_tex is not None else None)
+        or (mat_meta.container if mat_meta is not None else None)
+        or (go_meta.container if go_meta is not None else None)
+    )
+    return atlas_name, payload, canonical_digest, preferred_container
+
+
+def _build_subtitle_payload(
+    *,
+    tree: Mapping[str, Any],
+    data: Any,
+    bundle_name: str,
+    path_id: int,
+    on_log: Callable[[str, str], None] | None,
+) -> tuple[str, dict[str, Any]] | None:
+    record_list = tree.get("recordList")
+    if not isinstance(record_list, Sequence) or isinstance(
+        record_list, (str, bytes, bytearray, memoryview)
+    ):
+        _emit_log(
+            on_log,
+            "warn",
+            f"{bundle_name} (Path ID {path_id}): SubtitleData missing valid recordList; skipping.",
+        )
+        return None
+    if len(record_list) > MAX_SUBTITLE_RECORDS:
+        _emit_log(
+            on_log,
+            "warn",
+            f"{bundle_name} (Path ID {path_id}): SubtitleData recordList count ({len(record_list)}) "
+            f"exceeds MAX_SUBTITLE_RECORDS ({MAX_SUBTITLE_RECORDS}); skipping.",
+        )
+        return None
+
+    name = _bounded_str(
+        tree.get("m_Name") or _mapping_or_attr(data, "m_Name", ""),
+        MAX_ATLAS_STRING_LENGTH,
+    ).strip()
+    if not name:
+        name = sanitize_bundle_stem(bundle_name)
+
+    records: list[dict[str, Any]] = []
+    for idx, item in enumerate(record_list):
+        if not isinstance(item, Mapping):
+            continue
+        records.append(
+            {
+                "index": idx,
+                "startTime": _safe_float(item.get("startTime", 0.0), 0.0),
+                "endTime": _safe_float(item.get("endTime", 0.0), 0.0),
+                "text": _bounded_str(item.get("text", ""), MAX_SUBTITLE_TEXT_LENGTH),
+            }
+        )
+
+    payload: dict[str, Any] = {
+        "schema_version": SUBTITLE_SCHEMA_VERSION,
+        "source_type": "Elements.SubtitleData",
+        "name": name,
+        "source_bundle": bundle_name,
+        "record_count": len(records),
+        "records": records,
+    }
+    return name, payload
+
+

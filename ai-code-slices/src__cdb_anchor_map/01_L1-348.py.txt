@@ -1,0 +1,348 @@
+#!/usr/bin/env python3
+"""Read-only structural + cryptographic anchor mapper and non-Story text exporter for 0003.cdb.
+
+Locates and maps the 20 verified non-Story text tables (6 Phase C2 + 14 Phase C3,
+plus ``unit_data`` for optional unit-name enrichment) inside any obfuscated
+``v1_<hash>`` SQLite database decoded from Coneshell V3 ``0003.cdb``, without
+Robo Ninon and resilient to future ``v1_<hash>`` salt rotations.
+
+Security and product boundaries:
+- Strictly read-only: decoded SQLite databases are opened exclusively via
+  ``file:<uri>?mode=ro&immutable=1`` with ``PRAGMA query_only = ON``.
+- Zero copyrighted game dialogue strings in source code: anchor fingerprints
+  store only deterministic SHA-256 digests of ``f"{key_int}|{text_val}"``.
+- Twin-pair deduplication: both ``v1_<hash>`` twin copies are detected and
+  verified, and ``sorted(matched)[0]`` is selected deterministically so rows are
+  never duplicated.
+- Read-only datamining export only: never modifies input ``.cdb`` or
+  ``.sqlite`` files, never runs CAT/re-inject, and never touches ``UnityPy``.
+"""
+from __future__ import annotations
+
+import csv
+import hashlib
+import itertools
+import json
+import os
+import sqlite3
+import stat
+import tempfile
+from collections.abc import Mapping, Sequence
+from contextlib import ExitStack
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from . import __version__
+from .coneshell_v3 import (
+    SQLITE_MAGIC,
+    CdbError,
+    ReadLimits,
+    _atomic_promote,
+    _ensure_distinct_paths,
+    _hash_expected,
+    _hash_staged_file,
+    _is_reparse_or_symlink,
+    _reject_link_components,
+    _sqlite_uri,
+    _validate_output_target,
+    _write_json_atomic,
+    inspect_cdb_v3,
+    validate_obfuscated_sqlite,
+)
+from .translation_export import spreadsheet_safe_cell
+
+EXPORT_CATEGORIES: tuple[str, ...] = (
+    "homescreen",
+    "guildhouse",
+    "skill",
+    "monster",
+    "item",
+    "equipment",
+    "ex_equipment",
+    "furniture",
+    "caravan",
+    "profile_ui",
+)
+ALL_CDB_CATEGORIES: tuple[str, ...] = EXPORT_CATEGORIES
+EXPORT_FORMATS: tuple[str, ...] = ("csv", "tsv", "json", "all")
+PROVENANCE_FILENAME = "cdb_text_export_provenance.json"
+
+CDB_EXPORT_TABLE_FIELDS: tuple[str, ...] = (
+    "entry_id",
+    "category",
+    "source_table",
+    "obfuscated_table",
+    "record_key",
+    "unit_id",
+    "unit_name",
+    "field",
+    "source_text",
+    "translation",
+)
+
+CATEGORY_LOGICAL_TABLES: dict[str, tuple[str, ...]] = {
+    "homescreen": ("unit_comments",),
+    "guildhouse": ("room_unit_comments",),
+    "skill": ("skill_data", "skill_action"),
+    "monster": ("unit_enemy_data", "enemy_comment_override"),
+    "item": ("item_data",),
+    "equipment": ("equipment_data", "unique_equipment_data"),
+    "ex_equipment": ("ex_equipment_data", "ex_equipment_category"),
+    "furniture": ("room_item", "room_item_detail"),
+    "caravan": ("caravan_dish",),
+    "profile_ui": (
+        "unit_profile",
+        "emblem_data",
+        "tips",
+        "quest_data",
+        "quest_area_data",
+        "daily_mission_data",
+    ),
+}
+
+
+@dataclass(frozen=True)
+class AnchorDigestPair:
+    """One deterministic key -> SHA-256(f"{key}|{text}") anchor fingerprint."""
+
+    key_value: int
+    sha256: str
+
+
+@dataclass(frozen=True)
+class CompositeAnchorDigestPair:
+    """One deterministic composite-key -> SHA-256(f"{k1}|{k2}|...|{text}") anchor fingerprint."""
+
+    key_values: tuple[int, ...]
+    sha256: str
+
+
+@dataclass(frozen=True)
+class TableAnchorSpec:
+    """Structural constraints and cryptographic anchor fingerprints for one logical table."""
+
+    logical_name: str
+    category: str
+    min_cols: int
+    min_int_cols: int
+    min_text_cols: int
+    pk_arity: int
+    key_column: str
+    primary_anchor_key: str
+    primary_anchor_text: str
+    export_fields: tuple[str, ...]
+    column_anchors: Mapping[tuple[str, str], tuple[AnchorDigestPair, ...]]
+    unit_id_column: str | None = None
+    min_anchor_hits: int = 2
+    optional: bool = False
+    pk_columns: tuple[str, ...] = ()
+    composite_column_anchors: Mapping[
+        tuple[tuple[str, ...], str], tuple[CompositeAnchorDigestPair, ...]
+    ] = field(default_factory=dict)
+    value_column_anchors: Mapping[tuple[str, str], tuple[AnchorDigestPair, ...]] = field(
+        default_factory=dict
+    )
+
+
+def _normalize_anchor_scalar(value: Any) -> str:
+    if isinstance(value, bool):
+        return str(int(value))
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        return str(int(value)) if value.is_integer() else format(value, ".12g")
+    return str(value)
+
+
+def anchor_digest_value(key_value: int, value: Any) -> str:
+    """Compute a canonical SHA-256 anchor digest for any scalar (int/float/text) value."""
+    payload = f"{int(key_value)}|{_normalize_anchor_scalar(value)}".encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def anchor_digest(key_value: int, text_value: str) -> str:
+    """Compute the canonical SHA-256 anchor digest for a (key, text) pair."""
+    payload = f"{int(key_value)}|{text_value}".encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def anchor_digest_composite(key_values: Sequence[int], text_value: str) -> str:
+    """Compute the canonical SHA-256 anchor digest for a composite (k1, k2, ..., text) tuple."""
+    joined_keys = "|".join(str(int(k)) for k in key_values)
+    payload = f"{joined_keys}|{text_value}".encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+# All digests below are deterministic SHA-256 hashes of immutable early-game
+# (integer_key, text_value) pairs. No raw game dialogue text is stored here.
+DEFAULT_ANCHOR_SPECS: tuple[TableAnchorSpec, ...] = (
+    TableAnchorSpec(
+        logical_name="unit_comments",
+        category="homescreen",
+        min_cols=16,
+        min_int_cols=12,
+        min_text_cols=1,
+        pk_arity=1,
+        key_column="id",
+        primary_anchor_key="id",
+        primary_anchor_text="description",
+        unit_id_column="unit_id",
+        export_fields=("description",),
+        column_anchors={
+            ("id", "description"): (
+                AnchorDigestPair(1001001, "fc0f91fd753a32e8eb56b326de1c2ec3945993bfbf41f0e14365c792b1a63e6f"),
+                AnchorDigestPair(1002001, "0e286462df5ffdbea354a11b34637e718012e2552c3d1599932b5e71c20c0873"),
+                AnchorDigestPair(1003001, "221fc8229ae09938eb5025571e106ae3743c33fd7561fe80f557dc685f64d077"),
+            ),
+            ("unit_id", "description"): (
+                AnchorDigestPair(100101, "5429c597abe09676e66317297bf36991e70fe6d1aa065c953213cfe8ff212884"),
+                AnchorDigestPair(100201, "f7f34e0ebeac8020581c203fd5b3c5da117e5d712d56956a9148f6931c9d1793"),
+                AnchorDigestPair(100301, "5c8b4468c4b4899bc61d1691a8c322b762ae6f701bd578b87cb77871cd6cbdb0"),
+            ),
+        },
+    ),
+    TableAnchorSpec(
+        logical_name="room_unit_comments",
+        category="guildhouse",
+        min_cols=9,
+        min_int_cols=8,
+        min_text_cols=1,
+        pk_arity=4,
+        key_column="id",
+        primary_anchor_key="unit_id",
+        primary_anchor_text="description",
+        unit_id_column="unit_id",
+        export_fields=("description",),
+        column_anchors={
+            ("unit_id", "description"): (
+                AnchorDigestPair(100201, "0112e5c2c40ed56597bc15a0a53d6af764240b258de7d5b113f4d0c27411b26a"),
+                AnchorDigestPair(100301, "9f69be32e264374d08172b855952d05de2d0a660c1c8133987f71c61ff602849"),
+                AnchorDigestPair(100401, "f11bf385208f3c43803d0e56656454857b4cb1d0d2c58a6e0a1d04ad3c714ab7"),
+            ),
+            ("id", "description"): (
+                AnchorDigestPair(51, "db3e7a3cbd5515b8ce2d0cb1877c17f5a34e3098f5c3b3ad5feae6d869daa4a3"),
+                AnchorDigestPair(101, "247250dc70fb4e1a2fd92d1ba29c974f96b9f316af755548b25e8a4125dfabbf"),
+                AnchorDigestPair(151, "00383b905d6b416595f3d67d2d21896ff2f37ad20850c01ad7f0d507f3875086"),
+            ),
+        },
+    ),
+    TableAnchorSpec(
+        logical_name="skill_data",
+        category="skill",
+        min_cols=48,
+        min_int_cols=44,
+        min_text_cols=2,
+        pk_arity=1,
+        key_column="skill_id",
+        primary_anchor_key="skill_id",
+        primary_anchor_text="name",
+        unit_id_column=None,
+        export_fields=("name", "description"),
+        column_anchors={
+            ("skill_id", "name"): (
+                AnchorDigestPair(1001001, "14eabea23d6da98147684d9dfa48679e4cc58c6e3a2e971a09f192342696a38c"),
+                AnchorDigestPair(1001002, "36161b420ecb4bdf57b9b2763f1ba9d285a681ef53eb996e7113d2b7846dcd7b"),
+                AnchorDigestPair(1001003, "2b61119dc235a08b9c1fd492e0be87e3c8081bc72a6279c3abef5c94d4e70c8c"),
+            ),
+            ("skill_id", "description"): (
+                AnchorDigestPair(1001001, "6f5ce51fd25dcbd79124861af0a2560c95de8126b1bd9797ea20d2feebb5f1f7"),
+                AnchorDigestPair(1001002, "44e3ba2b0d9293d1fd29b49564e07909a27e7b4622f2cd1defa97f7b7a0c30cf"),
+                AnchorDigestPair(1001003, "a9f75d6adb3694077a8c2c4354c2d0f133c97e558aea52409ee36ed4e9dd1289"),
+            ),
+        },
+    ),
+    TableAnchorSpec(
+        logical_name="skill_action",
+        category="skill",
+        min_cols=21,
+        min_int_cols=12,
+        min_text_cols=2,
+        pk_arity=1,
+        key_column="action_id",
+        primary_anchor_key="action_id",
+        primary_anchor_text="level_up_disp",
+        unit_id_column=None,
+        export_fields=("level_up_disp", "description"),
+        column_anchors={
+            ("action_id", "level_up_disp"): (
+                AnchorDigestPair(100100101, "5083501c26b3fffc62ab4406f569a953d4d0bce3e578ba6a180993c19707eb54"),
+                AnchorDigestPair(100100103, "79452d36b741ee685120d034bd7b20d1ab8881cecd6ee9e3bd2706c3f6bed2c2"),
+                AnchorDigestPair(100100201, "e976bf2f3126c3fd20e5449009ff0e1388f8fd4f0add0c8b5875e67f5a98c951"),
+            ),
+            ("action_id", "description"): (
+                AnchorDigestPair(100100101, "f0f2d8773673d9953329439278f4c9db1eb2774b79c72dee6de1c9d5b7a3f25e"),
+                AnchorDigestPair(100100103, "3c7ed14ba736208e8b208fe5c97ca53faf1c15b400df0afbc6a2a1e1ae0b8c17"),
+                AnchorDigestPair(100100201, "fadba6926b65269647018d7a7e952d204cbad116d5effeb27732c754028c3f82"),
+            ),
+        },
+    ),
+    TableAnchorSpec(
+        logical_name="unit_enemy_data",
+        category="monster",
+        min_cols=13,
+        min_int_cols=10,
+        min_text_cols=2,
+        pk_arity=1,
+        key_column="unit_id",
+        primary_anchor_key="unit_id",
+        primary_anchor_text="unit_name",
+        unit_id_column="unit_id",
+        export_fields=("unit_name", "comment"),
+        column_anchors={
+            ("unit_id", "unit_name"): (
+                AnchorDigestPair(200100, "33a00b7c20e80f76341b6e5a2610b16218771eef8a9230aabcd80a441a8c319f"),
+                AnchorDigestPair(200101, "b9d9700d5bbf98cc75b990571288799ec577e253f8fa45f3cdca1b935526cd0a"),
+                AnchorDigestPair(200200, "97a3adf78ecc55d9d00cef5d65d3ede83d0ad37d400053f221088c3295173c0d"),
+            ),
+            ("unit_id", "comment"): (
+                AnchorDigestPair(200100, "dde7354c53a11c3ae4cc24551093343d17a5b7fbf6acc61f4505e4e536c254a8"),
+                AnchorDigestPair(200101, "7ded3efbe5873a3a36ecf7d9a9acf316cbb67431fc3bcdadd53986d412d0e968"),
+                AnchorDigestPair(200200, "b54684795dece930f85ca5298aa5e409d1ef2bb01f991913c658869b41966b64"),
+            ),
+        },
+    ),
+    TableAnchorSpec(
+        logical_name="enemy_comment_override",
+        category="monster",
+        min_cols=2,
+        min_int_cols=1,
+        min_text_cols=1,
+        pk_arity=1,
+        key_column="enemy_id",
+        primary_anchor_key="enemy_id",
+        primary_anchor_text="comment",
+        unit_id_column=None,
+        export_fields=("comment",),
+        column_anchors={
+            ("enemy_id", "comment"): (
+                AnchorDigestPair(105790401, "a0baf046bf10e7afc90a608374b8fee4d1fd8522d8b494e0792f3034f37a5e83"),
+                AnchorDigestPair(105790601, "5dfa8b18b06f02eb3ff3e775694dcdb3893e533b1d755fcccf6512eaf4acc7f6"),
+                AnchorDigestPair(105800101, "2245cf1bf56e827f5f321d4b093d93adc3249ed3cd3196936d035e65243fc09f"),
+            ),
+        },
+    ),
+    TableAnchorSpec(
+        logical_name="unit_data",
+        category="enrichment",
+        min_cols=25,
+        min_int_cols=19,
+        min_text_cols=5,
+        pk_arity=1,
+        key_column="unit_id",
+        primary_anchor_key="unit_id",
+        primary_anchor_text="unit_name",
+        unit_id_column="unit_id",
+        export_fields=(),
+        optional=True,
+        column_anchors={
+            ("unit_id", "unit_name"): (
+                AnchorDigestPair(100101, "98a54acbb41f658fd0a58805d014020a53a9eac1ab0e1b535f1e897edceae969"),
+                AnchorDigestPair(100201, "40114e51ac0127ed0645feca52ffe8e9dfc16ab5e7d9bc3181b9f3b29f8a9c89"),
+                AnchorDigestPair(100301, "24d36f0b42f06e7762597974ebaa1b41f222abf890cd834b2025fad5900901da"),
+            ),
+        },
+    ),
+    # ------------------------------------------------------------------
+    # Phase C3: 14 Probe-1-verified text tables across 6 categories

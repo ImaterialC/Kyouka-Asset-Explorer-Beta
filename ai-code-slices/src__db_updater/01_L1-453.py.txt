@@ -1,0 +1,453 @@
+from __future__ import annotations
+
+import errno
+import hashlib
+import ipaddress
+import json
+import os
+import re
+import shutil
+import socket
+import sqlite3
+import tempfile
+import threading
+import time
+from contextlib import contextmanager
+from dataclasses import dataclass
+from http.client import HTTPSConnection
+from pathlib import Path, PurePosixPath
+from typing import Callable, Iterator, Mapping
+from urllib.parse import quote, unquote, urlsplit
+from urllib.request import (
+    HTTPRedirectHandler,
+    HTTPSHandler,
+    ProxyHandler,
+    Request,
+    build_opener,
+    getproxies,
+)
+
+from .config import (
+    APP_ROOT,
+    MASTER_CDB_DERIVED_FILENAME,
+    MASTER_DB_FILENAME,
+    MASTER_DB_SOURCE_CUSTOM,
+    MASTER_DB_SOURCE_OFFICIAL_CDB,
+    MASTER_DB_SOURCE_ROBO_NINON,
+    DownloadMode,
+    PricoHost,
+    RuntimeSettings,
+    get_master_db_path,
+)
+from .metadata_catalog import validate_metadata_connection
+
+
+ROBONINON_DATABASE_URL = "https://roboninon.win/db/download"
+OFFICIAL_CDB_SOURCE_URL = f"https://{PricoHost.JP.value}/dl/Resources"
+
+# The documented 10071800 mirror snapshot is about 107 MiB; 512 MiB leaves
+# substantial growth headroom while still bounding an untrusted/malformed response.
+MAX_MASTER_DB_DOWNLOAD_BYTES = 512 * 1024 * 1024
+
+
+def _validate_https_endpoint(url: str, *, context: str) -> None:
+    """Require HTTPS, a host, a valid port, and no embedded credentials."""
+    try:
+        parsed = urlsplit(str(url).strip())
+        port = parsed.port
+        valid = (
+            parsed.scheme.casefold() == "https"
+            and bool(parsed.hostname)
+            and parsed.username is None
+            and parsed.password is None
+            and (port is None or 1 <= port <= 65535)
+        )
+    except ValueError:
+        valid = False
+    if not valid:
+        raise DatabaseUpdateError(
+            f"{context} must use HTTPS and include a valid hostname without embedded credentials."
+        )
+
+
+def _resolve_public_addresses(host: str, port: int) -> tuple[str, ...]:
+    """Resolve every A/AAAA destination and reject the host if any result is non-global."""
+    normalized_host = str(host or "").strip()
+    if not normalized_host:
+        raise DatabaseUpdateError("Master DB HTTPS endpoint has no hostname.")
+
+    try:
+        literal = ipaddress.ip_address(normalized_host)
+        resolved = (literal,)
+    except ValueError:
+        try:
+            results = socket.getaddrinfo(
+                normalized_host,
+                int(port),
+                type=socket.SOCK_STREAM,
+            )
+        except OSError as exc:
+            raise DatabaseUpdateError(
+                f"Could not resolve Master DB host {normalized_host!r}: {exc}"
+            ) from exc
+        resolved_values: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = []
+        for result in results:
+            try:
+                address = ipaddress.ip_address(result[4][0])
+            except (IndexError, TypeError, ValueError) as exc:
+                raise DatabaseUpdateError(
+                    f"DNS for Master DB host {normalized_host!r} returned an invalid address."
+                ) from exc
+            if isinstance(address, ipaddress.IPv6Address):
+                if address.scope_id:
+                    raise DatabaseUpdateError(
+                        f"Master DB host {normalized_host!r} resolved to a scoped IPv6 address."
+                    )
+                if address.ipv4_mapped is not None:
+                    address = address.ipv4_mapped
+            resolved_values.append(address)
+        resolved = tuple(resolved_values)
+
+    if not resolved:
+        raise DatabaseUpdateError(
+            f"Master DB host {normalized_host!r} did not resolve to any IP address."
+        )
+
+    unique: list[str] = []
+    for address in resolved:
+        if isinstance(address, ipaddress.IPv6Address):
+            if (
+                address.scope_id
+                or address.sixtofour is not None
+                or address.teredo is not None
+                or any(address in prefix for prefix in _NAT64_PREFIXES)
+            ):
+                raise DatabaseUpdateError(
+                    f"Master DB host {normalized_host!r} resolved to a scoped or translated IPv6 address."
+                )
+            if address.ipv4_mapped is not None:
+                address = address.ipv4_mapped
+        if not address.is_global:
+            raise DatabaseUpdateError(
+                f"Master DB host {normalized_host!r} resolved to a non-public address "
+                f"({address}); private, loopback, link-local, reserved, and shared ranges are blocked."
+            )
+        value = str(address)
+        if value not in unique:
+            unique.append(value)
+    return tuple(unique)
+
+
+def _pinned_https_connection_class(
+    addresses: tuple[str, ...],
+) -> type[HTTPSConnection]:
+    """Create a TLS connection class that connects only to the IPs validated for this hop."""
+    class PinnedHTTPSConnection(HTTPSConnection):
+        def __init__(self, host: str, *args, **kwargs) -> None:
+            super().__init__(host, *args, **kwargs)
+            # HTTPSConnection still uses self.host for SNI and certificate checks;
+            # only the socket destination is replaced with the validated IP list.
+            self._create_connection = self._connect_to_validated_ip
+
+        def _connect_to_validated_ip(self, address, timeout=None, source_address=None):
+            failures: list[OSError] = []
+            for ip_address in addresses:
+                try:
+                    return socket.create_connection(
+                        (ip_address, address[1]),
+                        timeout,
+                        source_address,
+                    )
+                except OSError as exc:
+                    failures.append(exc)
+            if failures:
+                raise failures[-1]
+            raise OSError("No validated public IP address is available for this HTTPS host.")
+
+    return PinnedHTTPSConnection
+
+
+class _PinnedHTTPSHandler(HTTPSHandler):
+    """Resolve and pin every HTTPS request/redirect hop before opening its TLS socket."""
+
+    def https_open(self, request):
+        _validate_https_endpoint(
+            request.full_url,
+            context="Master DB request URL",
+        )
+        parsed = urlsplit(request.full_url)
+        host = parsed.hostname or ""
+        port = parsed.port or 443
+        addresses = _resolve_public_addresses(host, port)
+        connection_class = _pinned_https_connection_class(addresses)
+        return self.do_open(
+            connection_class,
+            request,
+            context=getattr(self, "_context", None),
+            # Older urllib versions may not expose this optional handler field.
+            # Leaving it unset preserves HTTPSConnection's secure default context.
+            check_hostname=getattr(self, "_check_hostname", None),
+        )
+
+
+class _HTTPSOnlyRedirectHandler(HTTPRedirectHandler):
+    """Allow cross-host HTTPS redirects, but never downgrade or embed URL credentials."""
+
+    def redirect_request(self, request, file_pointer, code, message, headers, newurl):
+        _validate_https_endpoint(newurl, context="Master DB redirect target")
+        return super().redirect_request(
+            request,
+            file_pointer,
+            code,
+            message,
+            headers,
+            newurl,
+        )
+
+
+def _open_https_url(request: Request, *, timeout: int):
+    """Open a direct, IP-pinned HTTPS request with safe redirect handling.
+
+    Proxy use is rejected because a proxy would resolve/connect to the target on
+    our behalf and bypass the per-hop destination pinning performed here.
+    """
+    _validate_https_endpoint(request.full_url, context="Master DB source")
+    configured_proxies = {
+        key: value
+        for key, value in getproxies().items()
+        if key.casefold() in {"http", "https", "all"} and value
+    }
+    if configured_proxies:
+        raise DatabaseUpdateError(
+            "Master DB downloads require a direct connection for destination-IP validation; "
+            "environment/system HTTP proxies are not supported by this secure request path."
+        )
+    opener = build_opener(
+        ProxyHandler({}),
+        _HTTPSOnlyRedirectHandler(),
+        _PinnedHTTPSHandler(),
+    )
+    return opener.open(request, timeout=timeout)
+
+
+def master_db_source_details(settings: object | None = None) -> tuple[str, str]:
+    """Resolve a saved provider choice to its display name and endpoint URL."""
+    source = str(
+        getattr(settings, "master_db_source", MASTER_DB_SOURCE_OFFICIAL_CDB)
+        or MASTER_DB_SOURCE_OFFICIAL_CDB
+    )
+    if source == MASTER_DB_SOURCE_OFFICIAL_CDB:
+        return "Official Direct CDN (0003.cdb)", OFFICIAL_CDB_SOURCE_URL
+    if source == MASTER_DB_SOURCE_ROBO_NINON:
+        return "Robo Ninon", ROBONINON_DATABASE_URL
+    if source == MASTER_DB_SOURCE_CUSTOM:
+        url = str(getattr(settings, "master_db_custom_url", "") or "").strip()
+        _validate_https_endpoint(url, context="Custom Master DB source")
+        return "Custom source", url
+    raise DatabaseUpdateError(f"Unknown Master DB source: {source!r}")
+
+
+MASTER_DB_PATH = APP_ROOT / MASTER_DB_FILENAME
+MASTER_CDB_DERIVED_PATH = APP_ROOT / MASTER_CDB_DERIVED_FILENAME
+USER_AGENT = "KyoukaAssetExplorer/1.1 (+https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta)"
+MIN_EXPECTED_TABLES = 50
+MIN_DERIVED_TABLES = 15
+_BUNDLED_DATABASE_PATTERN = re.compile(
+    r"^PriconneMasterDatabase_(\d{8})\.db$", re.IGNORECASE
+)
+_NAT64_PREFIXES = (
+    ipaddress.IPv6Network("64:ff9b::/96"),
+    ipaddress.IPv6Network("64:ff9b:1::/48"),
+)
+
+
+def bundled_database_candidates(app_root: Path | str = APP_ROOT) -> tuple[Path, ...]:
+    """Return versioned repository database snapshots, newest filename version first."""
+    root = Path(app_root)
+    candidates = [
+        path for path in root.glob("PriconneMasterDatabase_*.db")
+        if path.is_file() and _BUNDLED_DATABASE_PATTERN.match(path.name)
+    ]
+    candidates.sort(
+        key=lambda path: _BUNDLED_DATABASE_PATTERN.match(path.name).group(1),
+        reverse=True,
+    )
+    return tuple(candidates)
+
+REQUIRED_TABLE_COLUMNS: dict[str, set[str]] = {
+    "unit_data": {"unit_id", "prefab_id", "prefab_id_battle", "motion_type"},
+    "unit_enemy_data": {"unit_id", "prefab_id", "motion_type"},
+}
+
+
+class DatabaseUpdateError(RuntimeError):
+    """Raised when the remote master database cannot be safely installed."""
+
+
+class DatabaseUpdateCancelledError(DatabaseUpdateError):
+    """Raised when a user cancels a Master DB check or download."""
+
+
+def _raise_if_cancelled(cancel_event: threading.Event | None) -> None:
+    if cancel_event is not None and cancel_event.is_set():
+        raise DatabaseUpdateCancelledError("Master DB update cancelled.")
+
+
+_MASTER_DB_UPDATE_THREAD_LOCK = threading.RLock()
+
+
+@contextmanager
+def _master_db_update_lock(
+    db_path: Path | str,
+    cancel_event: threading.Event | None = None,
+) -> Iterator[None]:
+    """Serialize one canonical Master DB update across threads and processes."""
+    canonical_path = Path(db_path).expanduser().resolve()
+    lock_path = canonical_path.with_name(f".{canonical_path.name}.update.lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # File locks alone have platform-specific thread semantics. Keep one local
+    # RLock as well, while still using an OS lock for independent app processes.
+    while not _MASTER_DB_UPDATE_THREAD_LOCK.acquire(timeout=0.05):
+        _raise_if_cancelled(cancel_event)
+    try:
+        with lock_path.open("a+b") as lock_file:
+            acquired = False
+            if os.name == "nt":
+                import msvcrt
+
+                while not acquired:
+                    _raise_if_cancelled(cancel_event)
+                    lock_file.seek(0)
+                    try:
+                        msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
+                        acquired = True
+                    except OSError as exc:
+                        if exc.errno not in {errno.EACCES, errno.EAGAIN, errno.EDEADLK}:
+                            raise
+                        time.sleep(0.05)
+            else:
+                import fcntl
+
+                while not acquired:
+                    _raise_if_cancelled(cancel_event)
+                    try:
+                        fcntl.flock(
+                            lock_file.fileno(),
+                            fcntl.LOCK_EX | fcntl.LOCK_NB,
+                        )
+                        acquired = True
+                    except BlockingIOError:
+                        time.sleep(0.05)
+                    except OSError as exc:
+                        if exc.errno not in {errno.EACCES, errno.EAGAIN, errno.EDEADLK}:
+                            raise
+                        time.sleep(0.05)
+            try:
+                _raise_if_cancelled(cancel_event)
+                yield
+            finally:
+                if os.name == "nt":
+                    lock_file.seek(0)
+                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+    finally:
+        _MASTER_DB_UPDATE_THREAD_LOCK.release()
+
+
+def _create_unique_staging_path(destination: Path, *, suffix: str) -> Path:
+    """Create a unique staging file next to its destination for atomic promotion."""
+    descriptor, filename = tempfile.mkstemp(
+        prefix=f".{destination.name}.",
+        suffix=suffix,
+        dir=destination.parent,
+    )
+    try:
+        os.close(descriptor)
+    except Exception:
+        Path(filename).unlink(missing_ok=True)
+        raise
+    return Path(filename)
+
+
+def _enforce_master_db_download_limit(size_bytes: int, *, source: str) -> None:
+    """Reject declared Master DB transfer sizes above the application safety ceiling."""
+    if size_bytes > MAX_MASTER_DB_DOWNLOAD_BYTES:
+        raise DatabaseUpdateError(
+            f"Master DB {source} declares {size_bytes:,} bytes, exceeding the "
+            f"{MAX_MASTER_DB_DOWNLOAD_BYTES:,}-byte application safety limit."
+        )
+
+
+@dataclass(frozen=True)
+class RemoteDatabaseInfo:
+    url: str
+    filename: str = ""
+    version: str = ""
+    size_bytes: int = 0
+    etag: str = ""
+    last_modified: str = ""
+    content_md5: str = ""
+    pool_token: str = ""
+    raw_path: str = ""
+    provider: str = ""
+
+
+@dataclass(frozen=True)
+class DatabaseValidation:
+    valid: bool
+    message: str
+    table_count: int = 0
+
+
+def _header(headers: Mapping[str, str], name: str) -> str:
+    wanted = name.casefold()
+    for key, value in headers.items():
+        if str(key).casefold() == wanted:
+            return str(value)
+    return ""
+
+
+def parse_remote_database_info(
+    headers: Mapping[str, str],
+    url: str = ROBONINON_DATABASE_URL,
+) -> RemoteDatabaseInfo:
+    """Parse the versioned filename and transfer metadata from HTTP headers."""
+    disposition = _header(headers, "Content-Disposition")
+    filename = ""
+
+    # Support both ordinary filename= and RFC 5987 filename*= forms.
+    match = re.search(
+        r"""filename\*\s*=\s*(?:UTF-8''|utf-8'')?([^;]+)""",
+        disposition,
+        flags=re.IGNORECASE,
+    )
+    if match:
+        filename = unquote(match.group(1).strip().strip('"'))
+    else:
+        match = re.search(
+            r"""filename\s*=\s*("[^"]+"|[^;]+)""",
+            disposition,
+            flags=re.IGNORECASE,
+        )
+        if match:
+            filename = match.group(1).strip().strip('"')
+
+    version_match = re.search(r"(?<!\d)(\d{8})(?!\d)", filename)
+    length = _header(headers, "Content-Length")
+    try:
+        size_bytes = max(0, int(length)) if length else 0
+    except ValueError:
+        size_bytes = 0
+
+    return RemoteDatabaseInfo(
+        url=url,
+        filename=filename,
+        version=version_match.group(1) if version_match else "",
+        size_bytes=size_bytes,
+        etag=_header(headers, "ETag"),
+        last_modified=_header(headers, "Last-Modified"),
+    )
+
+

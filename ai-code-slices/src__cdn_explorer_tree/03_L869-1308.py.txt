@@ -1,0 +1,440 @@
+def build_explorer_handoff_plan(targets: Sequence[ExplorerTarget]) -> ExplorerHandoffPlan:
+    """Partition selected Explorer targets while isolating ``.cdb`` / ``.sig`` files."""
+    deduped: list[ExplorerTarget] = []
+    seen_ids: set[str] = set()
+    for target in targets:
+        if target.target_id in seen_ids:
+            continue
+        seen_ids.add(target.target_id)
+        deduped.append(target)
+
+    if not deduped:
+        return ExplorerHandoffPlan(action="empty")
+
+    standard: list[ExplorerTarget] = []
+    cdb: list[ExplorerTarget] = []
+    for target in deduped:
+        if (
+            target.is_cdb_or_sig
+            or target.kind == "cdb"
+            or _is_cdb_or_sig_path(target.raw_path, target.asset_name)
+        ):
+            cdb.append(target)
+        else:
+            standard.append(target)
+
+    total_std = sum(t.size for t in standard)
+    total_cdb = sum(t.size for t in cdb)
+
+    if not standard:
+        warning = (
+            f"Selected {len(cdb)} Master Data (.cdb/.sig) file(s). "
+            "CDB and signature files are isolated from Unity/audio/video download filters "
+            "and must be acquired through the dedicated Master Data (CDB) panel."
+        )
+        return ExplorerHandoffPlan(
+            action="cdb_only",
+            cdb_targets=tuple(cdb),
+            total_cdb_bytes=total_cdb,
+            warning_message=warning,
+        )
+
+    warning = ""
+    if cdb:
+        warning = (
+            f"Excluded {len(cdb)} Master Data (.cdb/.sig) file(s) from the Unity/media handoff "
+            "because CDB/signature files are isolated to the dedicated Master Data (CDB) preset."
+        )
+
+    action: HandoffAction = "single_standard" if len(standard) == 1 else "multi_standard"
+    return ExplorerHandoffPlan(
+        action=action,
+        standard_targets=tuple(standard),
+        cdb_targets=tuple(cdb),
+        total_standard_bytes=total_std,
+        total_cdb_bytes=total_cdb,
+        warning_message=warning,
+    )
+
+
+def explorer_target_to_metadata_match(target: ExplorerTarget) -> MetadataAssetMatch:
+    """Convert one standard ``ExplorerTarget`` into a ``MetadataAssetMatch`` for queueing.
+
+    Strictly refuses ``.cdb`` and ``.sig`` entries (Guardrail G-07).
+    """
+    if (
+        target.is_cdb_or_sig
+        or target.kind == "cdb"
+        or _is_cdb_or_sig_path(target.raw_path, target.asset_name)
+    ):
+        raise ValueError(
+            f"Refusing to convert CDB/signature target '{target.asset_name}' into a "
+            "Unity/media download queue item (G-07 isolation)."
+        )
+    if target.kind not in ("asset_bundle", "sound", "movie"):
+        raise ValueError(f"Unsupported Explorer target kind: {target.kind!r}")
+    return MetadataAssetMatch(
+        manifest_name=target.manifest_name,
+        asset_name=target.asset_name,
+        kind=target.kind,
+        size=target.size,
+        path=target.local_rel_path,
+        hash=target.pool_token,
+        matched_queries=("cdn_explorer",),
+        match_roles=("explorer_selection",),
+        match_evidence=("Selected directly from the CDN Explorer virtual folder tree.",),
+        raw_path=target.raw_path,
+        content_md5=target.content_md5,
+    )
+
+
+def _manifest_root_key(manifest: Any) -> RootKey:
+    cls_name = type(manifest).__name__
+    if cls_name == "SoundManifest" or str(getattr(manifest, "name", "")).casefold() == "soundmanifest":
+        return "sound"
+    if cls_name == "MovieManifest" or str(getattr(manifest, "name", "")).casefold() == "movie2manifest":
+        return "movie"
+    return "asset_bundles"
+
+
+def _build_intent_banner(
+    query: str,
+    intent: IntentResolution | None,
+    resolution: AliasResolution | None,
+    *,
+    matched_glossary_codes: Sequence[str],
+    matched_leaf_count: int,
+) -> str:
+    """Compose a concise English-only banner rendered outside both Treeviews (G-06)."""
+    parts: list[str] = []
+    if intent is not None:
+        if intent.blocked_reason:
+            parts.append(f"Alias notice: {intent.blocked_reason}")
+        elif intent.is_character_plus_event_conflict and intent.disambiguation_note:
+            parts.append(intent.disambiguation_note)
+        else:
+            details: list[str] = []
+            # Compact unit-ID preview (keeps explicit unit-ID visibility & regressions green)
+            display_ids: Sequence[int] = (
+                intent.active_variant_ids
+                if intent.active_variant_ids
+                else (resolution.resolved_unit_ids if resolution is not None else ())
+            )
+            if display_ids:
+                uid_list = ", ".join(str(uid) for uid in display_ids[:6])
+                if len(display_ids) > 6:
+                    uid_list += f" (+{len(display_ids) - 6} more)"
+                if intent.total_variant_count > 1:
+                    var_suffix = (
+                        f" ({len(display_ids)}/{intent.total_variant_count} variants)"
+                        if len(display_ids) != intent.total_variant_count
+                        else f" ({intent.total_variant_count} variants)"
+                    )
+                    if intent.variants_truncated or intent.unit_ids_truncated:
+                        var_suffix += " [truncated]"
+                else:
+                    var_suffix = ""
+                details.append(f"Unit ID(s): {uid_list}{var_suffix}")
+            if intent.rarity_hint == 6:
+                details.append("6* rarity")
+            if intent.matched_events:
+                ev_titles = ", ".join(ent.title for ent in intent.matched_events[:2])
+                if len(intent.matched_events) > 2:
+                    ev_titles += f" (+{len(intent.matched_events) - 2} more)"
+                details.append(f"Event: {ev_titles}")
+            if intent.effective_facet != "all":
+                details.append(f"Facet: {FACET_SPECS[intent.effective_facet].label}")
+            if (
+                not details
+                and resolution is not None
+                and resolution.cdn_prefixes
+            ):
+                pfx = ", ".join(resolution.cdn_prefixes[:5])
+                details.append(f"CDN prefixes: {pfx}")
+            if details:
+                label_q = f" for '{query}'" if query else ""
+                prefix = (
+                    "Ambiguous alias"
+                    if (
+                        (resolution is not None and resolution.ambiguous)
+                        or intent.collision_kind == "char_vs_event"
+                    )
+                    else ("Intent match" if intent.is_composite_and else "Alias match")
+                )
+                parts.append(f"{prefix}{label_q}: {'; '.join(details)}.")
+            if intent.candidate_evidence_label:
+                parts.append(f"[{intent.candidate_evidence_label}]")
+            if intent.disambiguation_note:
+                parts.append(intent.disambiguation_note)
+            if intent.db_notice:
+                parts.append(intent.db_notice)
+            if intent.bond_stories_truncated or intent.bond_cgs_truncated:
+                parts.append("DB link list capped at 500 IDs.")
+
+    if not parts:
+        return _build_alias_banner(
+            query,
+            resolution,
+            matched_glossary_codes=matched_glossary_codes,
+            matched_leaf_count=matched_leaf_count,
+        )
+    return f"{' '.join(parts)} ({matched_leaf_count:,} matching file(s))"
+
+
+def _leaf_matches_what(
+    *,
+    root_key: str,
+    group_key: str,
+    raw_lower: str,
+    facet: FacetKey,
+    who_empty: bool,
+    ub_strict_movie: bool,
+    rarity_hint: int | None,
+) -> bool:
+    """O(1) census-verified What-facet predicate (strictly non-CDB)."""
+    if facet == "all":
+        return True
+    if facet == "ub_video":
+        if root_key != "movie":
+            return False
+        if ub_strict_movie:
+            return group_key in ("cutin", "character")
+        return group_key in ("cutin", "character", "new_character")
+    if facet == "bond_story":
+        if root_key == "asset_bundles" and group_key == "storydata":
+            return bool(_STEM_STORYDATA_1_7D_RE.match(raw_lower))
+        if root_key == "sound" and raw_lower.startswith(("v/vo_adv_", "v/t/vo_adv_")):
+            return bool(_STEM_VO_ADV_1_7D_RE.match(raw_lower))
+        return False
+    if facet == "cg_still":
+        return root_key == "asset_bundles" and group_key == "still"
+    if facet == "unit_icon":
+        return root_key == "asset_bundles" and raw_lower.startswith(("a/unit_", "a/icon_unit_"))
+    if facet == "spine":
+        return root_key == "asset_bundles" and group_key == "spine"
+    if facet == "voice":
+        if root_key != "sound" or group_key != "voice":
+            return False
+        if rarity_hint == 6 and raw_lower.startswith(("v/vo_adv_", "v/t/vo_adv_")):
+            return False
+        return True
+    if facet == "event":
+        if root_key == "asset_bundles":
+            if group_key in ("event", "hatsune", "shiori"):
+                return True
+            if group_key == "storydata":
+                return bool(_STEM_STORYDATA_5_7D_RE.match(raw_lower))
+            if group_key == "still":
+                return bool(_STEM_STILL_5_9D_RE.match(raw_lower))
+            return False
+        return root_key == "movie" and group_key == "event"
+    return False
+
+
+def _leaf_matches_who_patterns(
+    *,
+    root_key: str,
+    group_key: str,
+    raw_lower: str,
+    patterns: DerivedCdnPatterns,
+) -> bool:
+    """O(1) prefix-anchored Who-pattern matcher using ``frozenset[str]`` membership."""
+    if root_key == "asset_bundles":
+        if group_key in ("unit", "icon", "spine"):
+            m_art = _STEM_UNIT_ART_RE.match(raw_lower)
+            if m_art is not None and m_art.group(1) in patterns.art_variant_ids:
+                return True
+            if patterns.rarity_hint != 6 and patterns.active_unit_id_strs:
+                m_ex = _STEM_UNIT_EXACT_RE.match(raw_lower)
+                if m_ex is not None and m_ex.group(1) in patterns.active_unit_id_strs:
+                    return True
+            return False
+        if group_key == "storydata":
+            if patterns.rarity_hint != 6 and patterns.bond_story_ids:
+                m_sd = _STEM_STORYDATA_7D_RE.match(raw_lower)
+                if m_sd is not None and m_sd.group(1) in patterns.bond_story_ids:
+                    return True
+            return False
+        if group_key == "still":
+            if patterns.rarity_hint != 6 and patterns.bond_cg_still_ids:
+                m_st = _STEM_STILL_9D_RE.match(raw_lower)
+                if m_st is not None and m_st.group(1) in patterns.bond_cg_still_ids:
+                    return True
+            return False
+        if patterns.collision_codename_prefixes:
+            return any(raw_lower.startswith(pfx) for pfx in patterns.collision_codename_prefixes)
+        return False
+
+    if root_key == "sound":
+        if group_key != "voice":
+            return False
+        if patterns.include_base4_vo_cmn and patterns.active_base4s:
+            m_v4 = _STEM_VO_CMN_4D_RE.match(raw_lower)
+            if m_v4 is not None and m_v4.group(1) in patterns.active_base4s:
+                return True
+        m_v6 = _STEM_VO_CMN_BTL_6D_RE.match(raw_lower)
+        if m_v6 is not None and m_v6.group(1) in patterns.art_variant_ids:
+            return True
+        if patterns.rarity_hint != 6 and patterns.active_unit_id_strs:
+            m_vx = _STEM_VO_EXACT_RE.match(raw_lower)
+            if m_vx is not None and m_vx.group(1) in patterns.active_unit_id_strs:
+                return True
+        if patterns.include_vo_adv_for_voice and patterns.bond_story_ids:
+            m_adv = _STEM_VO_ADV_7D_RE.match(raw_lower)
+            if m_adv is not None and m_adv.group(1) in patterns.bond_story_ids:
+                return True
+        return False
+
+    if root_key == "movie":
+        if group_key == "cutin" and patterns.cutin_ids:
+            m_cut = _STEM_CUTIN_6D_RE.match(raw_lower)
+            return m_cut is not None and m_cut.group(1) in patterns.cutin_ids
+        if group_key == "character" and patterns.art_variant_ids:
+            m_ch = _STEM_CHAR_MOVIE_6D_RE.match(raw_lower)
+            return m_ch is not None and m_ch.group(1) in patterns.art_variant_ids
+        return False
+
+    return False
+
+
+def _leaf_matches_event_patterns(
+    *,
+    root_key: str,
+    group_key: str,
+    raw_lower: str,
+    patterns: DerivedCdnPatterns,
+) -> bool:
+    """O(1) Event Registry pattern matcher (strictly scoped to matched entry IDs/slugs)."""
+    if root_key == "asset_bundles":
+        if group_key == "storydata" and (patterns.event_story_ids or patterns.event_story_group_ids):
+            m_sd = _STEM_STORYDATA_7D_RE.match(raw_lower)
+            if m_sd is not None:
+                sid = m_sd.group(1)
+                if sid in patterns.event_story_ids or sid[:4] in patterns.event_story_group_ids:
+                    return True
+            return False
+        if group_key == "still" and patterns.event_still_ids:
+            m_st = _STEM_STILL_9D_RE.match(raw_lower)
+            return m_st is not None and m_st.group(1) in patterns.event_still_ids
+        if group_key == "event":
+            if patterns.event_shiori_ids:
+                m_sh = _STEM_SHIORI_TEASER_5D_RE.match(raw_lower)
+                if m_sh is not None and m_sh.group(1) in patterns.event_shiori_ids:
+                    return True
+            if patterns.event_cdn_slugs:
+                for slug in patterns.event_cdn_slugs:
+                    if raw_lower.startswith(f"a/event_{slug}_") or raw_lower.startswith(
+                        f"a/event_{slug}."
+                    ):
+                        return True
+        return False
+    if root_key == "movie":
+        if group_key == "event" and patterns.event_movie_ids:
+            m_ev = _STEM_EVENT_MOVIE_RE.match(raw_lower)
+            if m_ev is not None:
+                mid = m_ev.group(1)
+                if mid in patterns.event_movie_ids or (
+                    len(mid) > 2 and mid[:-2] in patterns.event_movie_ids
+                ):
+                    return True
+        return False
+    if root_key == "sound":
+        if group_key == "voice" and patterns.event_story_ids:
+            m_adv = _STEM_VO_ADV_7D_RE.match(raw_lower)
+            return m_adv is not None and m_adv.group(1) in patterns.event_story_ids
+        return False
+    return False
+
+
+def _matches_cdn_prefixes(
+    raw_lower: str,
+    manifest_lower: str,
+    cdn_prefixes: Sequence[str],
+) -> bool:
+    for pfx in cdn_prefixes:
+        if "/" in pfx:
+            if raw_lower.startswith(pfx):
+                return True
+        elif pfx in raw_lower or pfx in manifest_lower:
+            return True
+    return False
+
+
+def _build_alias_banner(
+    query: str,
+    resolution: AliasResolution | None,
+    *,
+    matched_glossary_codes: Sequence[str],
+    matched_leaf_count: int,
+) -> str:
+    """Compose a concise English-only banner string rendered outside the Treeview (G-06)."""
+    parts: list[str] = []
+    if resolution is not None:
+        if resolution.blocked_reason:
+            parts.append(f"Alias notice: {resolution.blocked_reason}")
+        else:
+            details: list[str] = []
+            if resolution.resolved_unit_ids:
+                uid_list = ", ".join(str(uid) for uid in resolution.resolved_unit_ids[:6])
+                if len(resolution.resolved_unit_ids) > 6:
+                    uid_list += f" (+{len(resolution.resolved_unit_ids) - 6} more)"
+                details.append(f"Unit ID(s): {uid_list}")
+            if resolution.cdn_prefixes:
+                pfx = ", ".join(resolution.cdn_prefixes[:5])
+                details.append(f"CDN prefixes: {pfx}")
+            if details:
+                prefix = "Ambiguous alias" if resolution.ambiguous else "Alias match"
+                parts.append(f"{prefix} for '{query}': {'; '.join(details)}.")
+            elif resolution.warnings:
+                parts.append(f"Alias note: {resolution.warnings[0]}")
+            elif resolution.summary_note and resolution.has_expansion:
+                parts.append(resolution.summary_note)
+
+    if matched_glossary_codes and not parts:
+        codes = ", ".join(matched_glossary_codes[:5])
+        parts.append(f"Glossary match for '{query}': {codes}.")
+
+    if not parts:
+        return ""
+    return f"{' '.join(parts)} ({matched_leaf_count:,} matching file(s))"
+
+
+def _match_explorer_glossary_terms(
+    query: str,
+    *,
+    alias_resolution: AliasResolution | None = None,
+) -> tuple[list[str], list[str]]:
+    """Match Explorer glossary terms conservatively without prose over-expansion."""
+    if alias_resolution is not None and alias_resolution.blocked_reason:
+        return [], []
+    cleaned = str(query or "").strip()
+    if not cleaned or cleaned.isdigit():
+        return [], []
+    kw = cleaned.casefold()
+    if len(kw) < 3 and kw not in _EXACT_CDN_ROOT_CODES:
+        return [], []
+
+    word_re = re.compile(rf"\b{re.escape(kw)}\b")
+    glossary_codes: list[str] = []
+    glossary_tokens: list[str] = []
+    for term in ASSET_GLOSSARY:
+        code = term.code.casefold()
+        if code.endswith("/"):
+            matched = kw == code
+        elif len(code) >= 3:
+            matched = (
+                kw == code
+                or code.startswith(kw)
+                or bool(word_re.search(term.meaning.casefold()))
+            )
+        else:
+            matched = False
+        if matched:
+            glossary_codes.append(term.code)
+            glossary_tokens.append(code)
+    # Map glossary codename "movie_subtitle" to its CDN bundle prefix.
+    if "movie_subtitle" in glossary_tokens and "storydata_movie_" not in glossary_tokens:
+        glossary_tokens.append("storydata_movie_")
+    return glossary_codes, glossary_tokens
+
+

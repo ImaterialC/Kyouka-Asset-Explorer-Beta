@@ -1,0 +1,403 @@
+    # ------------------------------------------------------------------
+    # 3. Standard Panel (ASSET_BUNDLE, SOUND, MOVIE, CUSTOM)
+    # ------------------------------------------------------------------
+    standard_panel = ttk.Frame(parent)
+    standard_panel.grid(row=0, column=0, sticky="nsew")
+    standard_panel.columnconfigure(0, weight=1)
+
+    filter_box = ttk.LabelFrame(standard_panel, text="Target Filters", padding=(6, 5))
+    filter_box.grid(row=0, column=0, sticky="ew")
+    filter_box.columnconfigure(1, weight=1)
+
+    filter_header = ttk.Frame(filter_box, style="Card.TFrame")
+    filter_header.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 1))
+    filter_header.columnconfigure(1, weight=1)
+    regex_check = ttk.Checkbutton(
+        filter_header,
+        text="RegEx",
+        variable=literal_search_var,
+        onvalue=False,
+        offvalue=True,
+        command=on_manual_filter_edit,
+    )
+    regex_check.grid(row=0, column=0, sticky="w")
+    filter_status_label = tk.Label(
+        filter_header,
+        text="Valid filter",
+        bg=colors["surface"],
+        fg=colors["success"],
+        font=("Segoe UI", 9, "bold"),
+    )
+    filter_status_label.grid(row=0, column=1, sticky="e")
+    bind_tooltip(
+        regex_check,
+        lambda _event: (
+            "Checked by default: Manifest Filter, AssetBundle Filter, and File Filter use regular expressions "
+            "(for example ^story, voice_.*, or a|b). Uncheck RegEx to treat those three fields as literal text. "
+            "Except is always a comma-separated, case-insensitive filename exclusion; it is not regex."
+        ),
+    )
+
+    cdn_path_combo = ttk.Combobox(
+        filter_box,
+        textvariable=cdn_path_display_var,
+        state="readonly",
+        values=cdn_path_labels,
+    )
+    cdn_path_combo.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(1, 3))
+    cdn_path_combo.bind("<<ComboboxSelected>>", lambda _event: on_manual_filter_edit())
+    bind_tooltip(
+        cdn_path_combo,
+        lambda _event: (
+            "Restrict targets by their original CDN root folder: a/ Unity bundles, v/ character voices, "
+            "b/ background music, s/ sound effects, and m/ videos. The final * option includes every root. "
+            "This filter is applied before download and is separate from the manifest/filename filters."
+        ),
+    )
+
+    filter_help = {
+        "Manifest Filter": (
+            "Filters CDN manifest names before entries are searched, for example assetmanifest, "
+            "soundmanifest, or movie2manifest. It does not filter filenames inside a manifest."
+        ),
+        "AssetBundle Filter": (
+            "For AssetBundle manifests, matches .unity3d bundle filenames before download. "
+            "It is not a content-type filter: a .unity3d file is a container and may hold mixed objects."
+        ),
+        "File Filter": (
+            "Matches downloadable .awb/.usm filenames before download. For Unity AssetBundles, "
+            "it matches indexed/inspected Unity object names after the bundle is local; it cannot "
+            "select a specific object without downloading its containing bundle."
+        ),
+    }
+    manifest_filter_label = ttk.Label(filter_box, text="Manifest Filter", style="Section.TLabel")
+    manifest_filter_label.grid(row=2, column=0, sticky="w", pady=2, padx=(0, 8))
+    manifest_filter_entry = ttk.Entry(filter_box, textvariable=manifest_filter_var)
+    manifest_filter_entry.grid(row=2, column=1, sticky="ew", pady=2)
+
+    bundle_filter_label = ttk.Label(filter_box, text="AssetBundle Filter", style="Section.TLabel")
+    bundle_filter_label.grid(row=3, column=0, sticky="w", pady=2, padx=(0, 8))
+    bundle_filter_entry = ttk.Entry(filter_box, textvariable=bundle_filter_var)
+    bundle_filter_entry.grid(row=3, column=1, sticky="ew", pady=2)
+
+    file_filter_label = ttk.Label(filter_box, text="File Filter", style="Section.TLabel")
+    file_filter_label.grid(row=4, column=0, sticky="w", pady=2, padx=(0, 8))
+    file_filter_entry = ttk.Entry(filter_box, textvariable=file_filter_var)
+    file_filter_entry.grid(row=4, column=1, sticky="ew", pady=2)
+
+    for lbl_text, lbl_widget, entry_widget, var in (
+        ("Manifest Filter", manifest_filter_label, manifest_filter_entry, manifest_filter_var),
+        ("AssetBundle Filter", bundle_filter_label, bundle_filter_entry, bundle_filter_var),
+        ("File Filter", file_filter_label, file_filter_entry, file_filter_var),
+    ):
+        bind_tooltip(lbl_widget, lambda _event, value=filter_help[lbl_text]: value)
+        bind_tooltip(entry_widget, lambda _event, value=filter_help[lbl_text]: value)
+        var.trace_add("write", lambda *_: on_manual_filter_edit())
+
+    except_box = ttk.LabelFrame(standard_panel, text="Exclude Download Targets", padding=(6, 4))
+    except_box.grid(row=1, column=0, sticky="ew", pady=(4, 0))
+    except_box.columnconfigure(1, weight=1)
+    ttk.Label(except_box, text="Skip names containing:", style="Card.TLabel").grid(
+        row=0, column=0, sticky="w", padx=(0, 8)
+    )
+    except_filter_entry = ttk.Entry(except_box, textvariable=except_filter_var)
+    except_filter_entry.grid(row=0, column=1, sticky="ew")
+    bind_tooltip(
+        except_filter_entry,
+        lambda _event: (
+            "Exclude downloadable targets whose filename contains any of these comma-separated keywords. "
+            "Matching is case-insensitive. This is a filename exclusion, not a content/object-type filter."
+        ),
+    )
+    except_filter_var.trace_add("write", lambda *_: on_validate_filters())
+
+    content_box = ttk.LabelFrame(parent, text="Filter by Bundle Content", padding=(6, 4))
+    content_box.grid(row=1, column=0, sticky="ew", pady=(6, 0))
+    content_box.columnconfigure(1, weight=1)
+    asset_content_profile_var = tk.StringVar()
+    asset_content_profile_options = dict(bundle_content_options)
+    ttk.Label(content_box, text="Include bundles containing:", style="Card.TLabel").grid(
+        row=0, column=0, sticky="w", padx=(0, 8), pady=4
+    )
+    asset_content_profile_combo = ttk.Combobox(
+        content_box,
+        textvariable=asset_content_profile_var,
+        state="readonly",
+        values=list(asset_content_profile_options),
+        width=38,
+    )
+    asset_content_profile_combo.grid(row=0, column=1, sticky="ew", padx=(0, 8), pady=4)
+    bind_tooltip(
+        asset_content_profile_combo,
+        lambda _event: (
+            "This is a post-download content-selection step, not a filename filter. A .unity3d file is a "
+            "container, so the bundle must be downloaded before its objects can be inspected. When conversion "
+            "is enabled, only supported matching objects are extracted. An unindexed bundle may need one initial "
+            "download and scan before the local content index can recognise it."
+        ),
+    )
+    asset_content_profile_combo.bind(
+        "<<ComboboxSelected>>", lambda _e: on_content_profile_changed()
+    )
+
+    skip_unindexed_content_var = tk.BooleanVar(value=False)
+    skip_unindexed_content_check = ttk.Checkbutton(
+        content_box,
+        text="Strict cache-only: skip bundles not indexed yet (may miss new content)",
+        variable=skip_unindexed_content_var,
+        command=on_content_profile_changed,
+    )
+    skip_unindexed_content_check.grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 0))
+    bind_tooltip(
+        skip_unindexed_content_check,
+        lambda _event: (
+            "Only consider bundles already present in the local content index. This can skip unindexed "
+            "bundles before download, but may miss genuinely new targets until you perform a normal scan. "
+            "Without this strict option, content filtering inspects a bundle after it has been downloaded."
+        ),
+    )
+
+    run_box = ttk.LabelFrame(parent, text="Download Options", padding=(6, 5))
+    run_box.grid(row=2, column=0, sticky="ew", pady=(6, 0))
+    run_box.columnconfigure(1, weight=1)
+    ttk.Label(run_box, text="Existing File Mode:", style="Card.TLabel").grid(
+        row=0, column=0, sticky="w", padx=(0, 8)
+    )
+    quick_mode_combo = ttk.Combobox(
+        run_box,
+        textvariable=quick_mode_var,
+        state="readonly",
+        values=list(_EXISTING_FILE_MODE_CHOICES),
+    )
+    quick_mode_combo.grid(row=0, column=1, sticky="ew")
+    quick_mode_combo.bind("<<ComboboxSelected>>", lambda _e: on_quick_mode_changed())
+    bind_tooltip(
+        quick_mode_combo,
+        lambda _event: (
+            "Skip reuses an existing file only when the expected size (and AssetBundle content MD5) "
+            "matches. Skip Any reuses any non-empty existing file without verifying its contents. "
+            "Redownload fetches again and atomically replaces the destination only after the new file passes checks."
+        ),
+    )
+
+    quick_enable_conv_var = tk.BooleanVar(value=False)
+    quick_enable_conv_check = ttk.Checkbutton(
+        run_box,
+        text="Enable conversion after download (disable to keep raw files only)",
+        variable=quick_enable_conv_var,
+        command=on_quick_conv_toggled,
+    )
+    quick_enable_conv_check.grid(row=1, column=0, columnspan=2, sticky="w", pady=(5, 3))
+    bind_tooltip(
+        quick_enable_conv_check,
+        lambda _event: (
+            "Run the enabled extractors/converters after a raw file downloads. Turn this off to keep "
+            "the original verified files only. Conversion failures are tracked separately and do not "
+            "discard a valid raw download."
+        ),
+    )
+
+    sub_conv = ttk.Frame(run_box, style="Card.TFrame")
+    sub_conv.grid(row=2, column=0, columnspan=2, sticky="ew", padx=(18, 0))
+    for col in range(3):
+        sub_conv.columnconfigure(col, weight=1)
+
+    quick_conv_img = tk.BooleanVar(value=True)
+    quick_conv_story = tk.BooleanVar(value=True)
+    quick_conv_text = tk.BooleanVar(value=True)
+    quick_conv_spine = tk.BooleanVar(value=False)
+    quick_conv_audio = tk.BooleanVar(value=False)
+    quick_conv_video = tk.BooleanVar(value=False)
+
+    field_var_labels = (
+        ("convert_images", "Images (.png/.webp)", quick_conv_img),
+        ("convert_storydata", "Storydata (.json)", quick_conv_story),
+        ("convert_text", "TextAssets (.txt)", quick_conv_text),
+        ("convert_spine", "Spine (.cysp/.skel)", quick_conv_spine),
+        ("convert_audio", "Audio (.wav)", quick_conv_audio),
+        ("convert_video", "Video (.mp4)", quick_conv_video),
+    )
+    quick_conv_checks: list[ttk.Checkbutton] = []
+    quick_conv_checks_by_field: dict[str, ttk.Checkbutton] = {}
+    for index, (field_name, label, var) in enumerate(field_var_labels):
+        cb = ttk.Checkbutton(
+            sub_conv,
+            text=label,
+            variable=var,
+            command=on_push_quick_settings,
+        )
+        cb.grid(row=index // 3, column=index % 3, sticky="w", padx=(0, 10), pady=2)
+        quick_conv_checks.append(cb)
+        quick_conv_checks_by_field[field_name] = cb
+        bind_tooltip(cb, lambda _event, text=_QUICK_CONV_TOOLTIPS[field_name]: text)
+
+    quick_flatten_output_var = tk.BooleanVar(value=False)
+    quick_prefix_filenames_var = tk.BooleanVar(value=False)
+
+    def _handle_flatten_click() -> None:
+        if on_flatten_toggled is not None:
+            on_flatten_toggled()
+        else:
+            if quick_flatten_output_var.get() and not quick_prefix_filenames_var.get():
+                quick_prefix_filenames_var.set(True)
+            on_push_quick_settings()
+
+    quick_flatten_output_check = ttk.Checkbutton(
+        run_box,
+        text="Flatten extracted output folders",
+        variable=quick_flatten_output_var,
+        command=_handle_flatten_click,
+    )
+    quick_flatten_output_check.grid(
+        row=3, column=0, columnspan=2, sticky="w", pady=(6, 1)
+    )
+    quick_flatten_warn_label = tk.Label(
+        run_box,
+        text=(
+            "Warning: Alters the canonical Unity/CDN derivative folder tree "
+            "(raw .unity3d/.awb/.usm files remain canonical)."
+        ),
+        bg=colors.get("surface", "#FFFFFF"),
+        fg=colors.get("gold", "#9A6700"),
+        font=("Segoe UI", 8),
+        wraplength=480,
+        justify="left",
+        anchor="w",
+        pady=1,
+    )
+    quick_flatten_warn_label.grid(
+        row=4, column=0, columnspan=2, sticky="ew", padx=(18, 0), pady=(0, 2)
+    )
+    quick_prefix_filenames_check = ttk.Checkbutton(
+        run_box,
+        text="Prefix extracted filenames with bundle/folder name",
+        variable=quick_prefix_filenames_var,
+        command=on_push_quick_settings,
+    )
+    quick_prefix_filenames_check.grid(
+        row=5, column=0, columnspan=2, sticky="w", pady=(2, 0)
+    )
+    bind_tooltip(
+        quick_flatten_output_check,
+        lambda _event: (
+            "Write converted/extracted derivatives (.png, .webp, .wav, .mp4, .json, .txt, .skel) "
+            "directly into the root output folder instead of nested container subdirectories. "
+            "Raw CDN files (.unity3d, .awb, .usm, .cdb, .sig), Skip checks, Delta, and Inventory "
+            "stay canonical."
+        ),
+    )
+    bind_tooltip(
+        quick_prefix_filenames_check,
+        lambda _event: (
+            "Prepend <bundle_stem>__ to extracted derivative filenames to avoid collisions when "
+            "flattening or organizing outputs. Uncheck if you prefer bare filenames with hash "
+            "disambiguation only on collision."
+        ),
+    )
+
+    widgets = DownloadRightPanelWidgets(
+        host=parent,
+        delta_panel=delta_panel,
+        cdb_panel=cdb_panel,
+        standard_panel=standard_panel,
+        delta_baseline_status_var=delta_baseline_status_var,
+        delta_scope_var=delta_scope_var,
+        delta_legacy_scope_var=delta_legacy_scope_var,
+        delta_legacy_scope_label=delta_legacy_scope_label,
+        delta_include_media_var=delta_include_media_var,
+        delta_include_media_check=delta_include_media_check,
+        btn_run_delta=btn_run_delta,
+        cdb_mode_combo=cdb_mode_combo,
+        cdb_decode_sqlite_var=cdb_decode_sqlite_var,
+        cdb_decode_sqlite_check=cdb_decode_sqlite_check,
+        cdb_output_sqlite_var=cdb_output_sqlite_var,
+        cdb_output_sqlite_entry=cdb_output_sqlite_entry,
+        cdb_output_sqlite_browse_btn=cdb_output_sqlite_browse_btn,
+        cdb_output_sqlite_hint_var=cdb_output_sqlite_hint_var,
+        cdb_output_sqlite_hint_label=cdb_output_sqlite_hint_label,
+        cdb_export_nonstory_var=cdb_export_nonstory_var,
+        cdb_export_nonstory_check=cdb_export_nonstory_check,
+        cdb_category_vars=cdb_category_vars,
+        cdb_category_checks=cdb_category_checks,
+        cdb_export_format_var=cdb_export_format_var,
+        cdb_export_format_combo=cdb_export_format_combo,
+        cdb_export_dir_var=cdb_export_dir_var,
+        cdb_export_dir_entry=cdb_export_dir_entry,
+        cdb_export_dir_browse_btn=cdb_export_dir_browse_btn,
+        cdb_export_dir_hint_var=cdb_export_dir_hint_var,
+        cdb_export_dir_hint_label=cdb_export_dir_hint_label,
+        cdb_skip_signature_var=cdb_skip_signature_var,
+        cdb_skip_signature_check=cdb_skip_signature_check,
+        cdb_overwrite_var=cdb_overwrite_var,
+        cdb_overwrite_check=cdb_overwrite_check,
+        cdb_cert_path_var=cdb_cert_path_var,
+        cdb_cert_entry=cdb_cert_entry,
+        cdb_cert_browse_btn=cdb_cert_browse_btn,
+        cdb_tally_path_var=cdb_tally_path_var,
+        cdb_tally_entry=cdb_tally_entry,
+        cdb_tally_browse_btn=cdb_tally_browse_btn,
+        cdb_local_input_var=cdb_local_input_var,
+        cdb_local_input_entry=cdb_local_input_entry,
+        cdb_local_input_browse_btn=cdb_local_input_browse_btn,
+        btn_cdb_local_run=btn_cdb_local_run,
+        filter_box=filter_box,
+        except_box=except_box,
+        content_box=content_box,
+        run_box=run_box,
+        regex_check=regex_check,
+        filter_status_label=filter_status_label,
+        cdn_path_display_var=cdn_path_display_var,
+        cdn_path_combo=cdn_path_combo,
+        manifest_filter_var=manifest_filter_var,
+        bundle_filter_var=bundle_filter_var,
+        file_filter_var=file_filter_var,
+        except_filter_var=except_filter_var,
+        literal_search_var=literal_search_var,
+        filter_scope_var=filter_scope_var,
+        manifest_filter_label=manifest_filter_label,
+        manifest_filter_entry=manifest_filter_entry,
+        bundle_filter_label=bundle_filter_label,
+        bundle_filter_entry=bundle_filter_entry,
+        file_filter_label=file_filter_label,
+        file_filter_entry=file_filter_entry,
+        except_filter_entry=except_filter_entry,
+        asset_content_profile_var=asset_content_profile_var,
+        asset_content_profile_options=asset_content_profile_options,
+        asset_content_profile_combo=asset_content_profile_combo,
+        skip_unindexed_content_var=skip_unindexed_content_var,
+        skip_unindexed_content_check=skip_unindexed_content_check,
+        quick_mode_var=quick_mode_var,
+        quick_mode_combo=quick_mode_combo,
+        quick_enable_conv_var=quick_enable_conv_var,
+        quick_enable_conv_check=quick_enable_conv_check,
+        sub_conv=sub_conv,
+        quick_conv_img=quick_conv_img,
+        quick_conv_story=quick_conv_story,
+        quick_conv_text=quick_conv_text,
+        quick_conv_spine=quick_conv_spine,
+        quick_conv_audio=quick_conv_audio,
+        quick_conv_video=quick_conv_video,
+        quick_conv_checks=quick_conv_checks,
+        quick_conv_checks_by_field=quick_conv_checks_by_field,
+        quick_flatten_output_var=quick_flatten_output_var,
+        quick_flatten_output_check=quick_flatten_output_check,
+        quick_flatten_warn_label=quick_flatten_warn_label,
+        quick_prefix_filenames_var=quick_prefix_filenames_var,
+        quick_prefix_filenames_check=quick_prefix_filenames_check,
+        cdb_category_toggle_buttons=cdb_category_toggle_buttons,
+        cdb_info_banner=cdb_info_banner,
+        delta_info_label=delta_info_label,
+        delta_baseline_status_label=delta_baseline_status_label,
+        delta_options_hint_label=delta_options_hint_label,
+    )
+
+    cdb_decode_sqlite_check.configure(command=widgets.sync_cdb_option_states)
+    cdb_export_nonstory_check.configure(command=widgets.sync_cdb_option_states)
+    cdb_skip_signature_check.configure(command=widgets.sync_cdb_option_states)
+    cdb_local_input_var.trace_add(
+        "write",
+        lambda *_args: widgets.update_cdb_default_path_hints(widgets._cdb_default_output_dir),
+    )
+    widgets.sync_cdb_option_states()
+
+    return widgets

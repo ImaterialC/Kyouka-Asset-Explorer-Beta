@@ -1,0 +1,459 @@
+def _save_state(path: Path, state: Mapping[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(dict(state), ensure_ascii=False, indent=2)
+    descriptor, temporary_name = tempfile.mkstemp(
+        prefix=f".{path.name}.",
+        suffix=".tmp",
+        dir=path.parent,
+    )
+    temporary = Path(temporary_name)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            stream.write(payload)
+            stream.flush()
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def prepare_delta_plan(
+    *,
+    output_dir: Path | str,
+    current_truth_version: int,
+    current_targets: Iterable[ManifestTarget],
+    master_db_path: Path | str | None = None,
+    previous_master_db_path: Path | str | None = None,
+    baseline_truth_version: int | None = None,
+    baseline_targets: Iterable[ManifestTarget] | None = None,
+) -> DeltaPlan:
+    """Update the pending Delta queue while retaining unselected Event/Unit changes."""
+    path = _state_path(output_dir)
+    current_list = list(current_targets)
+    current_by_key = {_target_state_key(item): item for item in current_list}
+    with _state_transaction_lock(path):
+        # Snapshot construction belongs inside the transaction. Otherwise a
+        # second process can commit a newer state while this process is still
+        # building its snapshot, then have that newer state overwritten.
+        current_master = (
+            build_master_record_snapshot(master_db_path)
+            if master_db_path is not None
+            else {}
+        )
+        state = _load_state(path)
+        old_version = state.get("truth_version")
+        try:
+            old_version = int(old_version) if old_version is not None else None
+        except (TypeError, ValueError):
+            old_version = None
+
+        old_targets: list[ManifestTarget] = []
+        for item in state.get("manifest_targets", []):
+            if not isinstance(item, Mapping):
+                continue
+            try:
+                target = ManifestTarget.from_dict(item)
+            except (TypeError, ValueError, KeyError):
+                continue
+            if target.manifest_name and target.kind and target.cdn_path:
+                old_targets.append(target)
+        old_master = state.get("master_records", {})
+        if not isinstance(old_master, dict):
+            old_master = {}
+        old_pending_master = state.get("pending_master_records", [])
+        if not isinstance(old_pending_master, list):
+            old_pending_master = []
+        old_recent_master = state.get("recent_master_changes", [])
+        if not isinstance(old_recent_master, list):
+            old_recent_master = []
+        old_pending_translations = state.get("pending_master_translation_records", [])
+        if not isinstance(old_pending_translations, list):
+            old_pending_translations = []
+
+        is_first_baseline = not bool(state)
+        if is_first_baseline and baseline_targets is not None:
+            old_targets = list(baseline_targets)
+            old_version = baseline_truth_version
+
+        master_baseline_available = any(
+            table != "__snapshot_meta__" for table in old_master
+        )
+        if is_first_baseline and not master_baseline_available and previous_master_db_path:
+            old_master = build_master_record_snapshot(previous_master_db_path)
+            master_baseline_available = any(
+                table != "__snapshot_meta__" for table in old_master
+            )
+        master_baseline_initialized = not master_baseline_available
+
+        manifest_baseline_available = bool(old_targets)
+        manifest_diff = (
+            diff_manifest_targets(old_targets, current_list)
+            if manifest_baseline_available
+            else ManifestDiff()
+        )
+
+        previous_meta = old_master.get("__snapshot_meta__", {})
+        current_meta = current_master.get("__snapshot_meta__", {})
+        truncated_tables = sorted(set(
+            str(name)
+            for meta in (previous_meta, current_meta)
+            if isinstance(meta, Mapping)
+            for name in meta.get("truncated_tables", ())
+        ))
+        # A truncated table is not a trustworthy baseline. Skip the table for this
+        # comparison, refresh the persisted snapshot with the latest bounded sample,
+        # and allow a later complete comparison to resume without false "new" claims.
+        safe_old_master = {
+            key: value for key, value in old_master.items()
+            if key != "__snapshot_meta__" and key not in truncated_tables
+        }
+        safe_current_master = {
+            key: value for key, value in current_master.items()
+            if key != "__snapshot_meta__" and key not in truncated_tables
+        }
+        changed_master = (
+            diff_master_record_snapshots(safe_old_master, safe_current_master)
+            if master_baseline_available
+            else []
+        )
+
+        pending_translation_map: dict[tuple[str, str], ChangedMasterRecord] = {}
+        for raw_record in old_pending_translations:
+            if not isinstance(raw_record, Mapping):
+                continue
+            table = str(raw_record.get("table", "") or "")
+            row_key = str(raw_record.get("row_key", "") or "")
+            raw_ids = raw_record.get("identifiers", {})
+            if table and row_key and isinstance(raw_ids, Mapping):
+                pending_translation_map[(table, row_key)] = ChangedMasterRecord(
+                    table=table,
+                    row_key=row_key,
+                    identifiers={str(k): str(v) for k, v in raw_ids.items()},
+                )
+        for record in changed_master:
+            pending_translation_map[(record.table, record.row_key)] = record
+        # Translation rows are essential user work, so retain this queue without
+        # applying the smaller bound used for CDN identifier lookups.
+        pending_translation_items = list(pending_translation_map.values())
+
+        # Retain typed DB changes that have not matched any manifest path yet.
+        # Otherwise the state snapshot would advance and those new IDs would be
+        # lost before a corresponding CDN resource appears in a later update.
+        tracked_master: dict[tuple[str, str], ChangedMasterRecord] = {}
+        for raw_record in old_pending_master:
+            if not isinstance(raw_record, Mapping):
+                continue
+            table = str(raw_record.get("table", "") or "")
+            row_key = str(raw_record.get("row_key", "") or "")
+            raw_ids = raw_record.get("identifiers", {})
+            if table in UNIT_RECORD_FIELDS or table in EVENT_RECORD_FIELDS:
+                if row_key and isinstance(raw_ids, Mapping) and raw_ids:
+                    tracked_master[(table, row_key)] = ChangedMasterRecord(
+                        table=table,
+                        row_key=row_key,
+                        identifiers={str(k): str(v) for k, v in raw_ids.items()},
+                    )
+        for record in changed_master:
+            if (record.table in UNIT_RECORD_FIELDS or record.table in EVENT_RECORD_FIELDS) and record.identifiers:
+                tracked_master[(record.table, record.row_key)] = record
+        active_master_changes = list(tracked_master.values())
+
+        recent_master: dict[tuple[str, str], ChangedMasterRecord] = {}
+        for raw_record in old_recent_master:
+            if not isinstance(raw_record, Mapping):
+                continue
+            table = str(raw_record.get("table", "") or "")
+            row_key = str(raw_record.get("row_key", "") or "")
+            raw_ids = raw_record.get("identifiers", {})
+            if table in UNIT_RECORD_FIELDS or table in EVENT_RECORD_FIELDS:
+                if row_key and isinstance(raw_ids, Mapping) and raw_ids:
+                    recent_master[(table, row_key)] = ChangedMasterRecord(
+                        table=table,
+                        row_key=row_key,
+                        identifiers={str(k): str(v) for k, v in raw_ids.items()},
+                    )
+        for record in changed_master:
+            if (record.table in UNIT_RECORD_FIELDS or record.table in EVENT_RECORD_FIELDS) and record.identifiers:
+                key = (record.table, record.row_key)
+                # Re-observation makes this key recent even if it already existed
+                # near the front of the insertion-ordered retention map.
+                recent_master.pop(key, None)
+                recent_master[key] = record
+        recent_master_values = list(recent_master.values())[-MAX_RECENT_MASTER_CHANGES:]
+
+        raw_changes = [
+            *manifest_diff.added,
+            *manifest_diff.changed,
+        ]
+        # Apply recent typed Master DB IDs only to CDN additions/hash changes.
+        # This catches resources arriving in a later TruthVersion without re-adding
+        # every old bundle that happened to carry the same numeric token.
+        current_master_index = _master_index_records(
+            safe_current_master,
+            excluded_tables=truncated_tables,
+        )
+        current_index_by_key = {
+            (record.table, record.row_key): record
+            for record in current_master_index
+        }
+        # New/changed CDN targets can belong to an existing Unit/Event even when
+        # its Master DB row did not change in this version. Use the current typed
+        # ID catalogue for this classification pass; DB-changing records remain a
+        # separate source of candidates for unchanged CDN bundles below.
+        candidate_index: dict[tuple[str, str], ChangedMasterRecord] = {
+            (record.table, record.row_key): record
+            for record in recent_master_values
+        }
+        # The current DB row is authoritative if its typed IDs changed since the
+        # historical record was first observed.
+        candidate_index.update(current_index_by_key)
+        tagged_changes = classify_manifest_targets(raw_changes, candidate_index.values())
+
+        # Current and not-yet-matched DB changes may discover existing CDN entries
+        # that the user has not downloaded yet.
+        db_candidates = classify_manifest_targets(current_list, active_master_changes)
+        candidate_keys = {
+            target.identity
+            for target in db_candidates
+            if target.tags
+        }
+        current_tagged_by_key = {target.identity: target for target in db_candidates}
+
+        matched_master_ids: dict[tuple[str, str], set[str]] = {}
+        for record in active_master_changes:
+            matched_fields: set[str] = set()
+            for column, value in record.identifiers.items():
+                expected = f"master.db {record.table}.{column}={value};"
+                if any(
+                    any(evidence.startswith(expected) for evidence in target.evidence)
+                    for target in db_candidates
+                ):
+                    matched_fields.add(column)
+            if matched_fields:
+                matched_master_ids[(record.table, record.row_key)] = matched_fields
+
+        pending_master_out = [
+            {
+                "table": record.table,
+                "row_key": record.row_key,
+                "identifiers": {
+                    column: value
+                    for column, value in record.identifiers.items()
+                    if column not in matched_master_ids.get(key, set())
+                },
+            }
+            for key, record in tracked_master.items()
+            if set(record.identifiers) - matched_master_ids.get(key, set())
+        ]
+
+        pending: dict[tuple[str, str, str], ManifestTarget] = {}
+        for item in state.get("pending_targets", []):
+            if not isinstance(item, Mapping):
+                continue
+            try:
+                old_target = ManifestTarget.from_dict(item)
+            except (TypeError, ValueError, KeyError):
+                continue
+            current = current_by_key.get(old_target.identity)
+            if current is not None:
+                pending[current.identity] = ManifestTarget(
+                    manifest_name=current.manifest_name,
+                    kind=current.kind,
+                    asset_name=current.asset_name,
+                    cdn_path=current.cdn_path,
+                    local_path=current.local_path,
+                    content_hash=current.content_hash,
+                    size=current.size,
+                    reason=old_target.reason or current.reason,
+                    tags=tuple(sorted(set(old_target.tags) | set(current.tags))),
+                    evidence=tuple(dict.fromkeys((*old_target.evidence, *current.evidence))),
+                )
+
+        for target in tagged_changes:
+            pending[target.identity] = target
+
+        for key in candidate_keys:
+            target = current_tagged_by_key[key]
+            existing = pending.get(key)
+            if existing is None:
+                pending[key] = ManifestTarget(
+                    **{**target.__dict__, "reason": "master_db"}
+                )
+            else:
+                merged_evidence = tuple(dict.fromkeys((*existing.evidence, *target.evidence)))
+                merged_tags = tuple(sorted(set(existing.tags) | set(target.tags)))
+                pending[key] = ManifestTarget(
+                    **{
+                        **existing.__dict__,
+                        "tags": merged_tags,
+                        "evidence": merged_evidence,
+                    }
+                )
+
+        pending_targets = sorted(
+            pending.values(),
+            key=lambda item: (
+                item.kind,
+                item.manifest_name.casefold(),
+                item.asset_name.casefold(),
+            ),
+        )
+
+        has_current_master_tables = any(
+            table != "__snapshot_meta__" for table in current_master
+        )
+        plan_warnings: list[str] = []
+        if master_db_path is not None and not has_current_master_tables:
+            plan_warnings.append(
+                f"Master DB snapshot unavailable for '{Path(master_db_path).name}': "
+                "database is missing, unresolved, or failed validation."
+            )
+
+        state_out = {
+            "schema_version": 1,
+            "truth_version": int(current_truth_version),
+            "manifest_targets": [item.to_dict() for item in current_list],
+            "master_records": current_master if has_current_master_tables else old_master,
+            "pending_master_records": pending_master_out,
+            "recent_master_changes": [
+                {
+                    "table": record.table,
+                    "row_key": record.row_key,
+                    "identifiers": dict(record.identifiers),
+                }
+                for record in recent_master_values
+            ],
+            "pending_master_translation_records": [
+                {
+                    "table": record.table,
+                    "row_key": record.row_key,
+                    "identifiers": dict(record.identifiers),
+                }
+                for record in pending_translation_items
+            ],
+            "pending_targets": [item.to_dict() for item in pending_targets],
+        }
+        _save_state(path, state_out)
+
+    return DeltaPlan(
+        baseline_initialized=not manifest_baseline_available,
+        baseline_truth_version=old_version,
+        current_truth_version=int(current_truth_version),
+        added_count=len(manifest_diff.added),
+        changed_count=len(manifest_diff.changed),
+        removed_count=len(manifest_diff.removed),
+        changed_master_records=len(changed_master),
+        changed_master_items=changed_master,
+        master_snapshot_truncated_tables=truncated_tables,
+        master_baseline_initialized=master_baseline_initialized,
+        master_snapshot_available=has_current_master_tables,
+        pending_master_translation_items=pending_translation_items,
+        pending_targets=pending_targets,
+        unit_candidate_count=sum("unit" in item.tags for item in pending_targets),
+        event_candidate_count=sum("event" in item.tags for item in pending_targets),
+        state_path=path,
+        warnings=plan_warnings,
+    )
+
+
+def resolve_master_translation_records(
+    plan: DeltaPlan,
+    records: Iterable[ChangedMasterRecord],
+    *,
+    successful: bool,
+) -> int:
+    """Resolve the queued Master DB translation rows only after output is persisted."""
+    if not successful or plan.state_path is None:
+        return 0
+    selected_keys = {(record.table, record.row_key) for record in records}
+    if not selected_keys:
+        return 0
+    with _state_transaction_lock(plan.state_path):
+        state = _load_state(plan.state_path)
+        if not state:
+            return 0
+        old_pending = state.get("pending_master_translation_records", [])
+        if not isinstance(old_pending, list):
+            old_pending = []
+        remaining = []
+        removed = 0
+        for item in old_pending:
+            if not isinstance(item, Mapping):
+                continue
+            key = (
+                str(item.get("table", "") or ""),
+                str(item.get("row_key", "") or ""),
+            )
+            if key in selected_keys:
+                removed += 1
+            else:
+                remaining.append(item)
+        state["pending_master_translation_records"] = remaining
+        _save_state(plan.state_path, state)
+    return removed
+
+
+def resolve_delta_targets(
+    plan: DeltaPlan,
+    selected_targets: Iterable[ManifestTarget],
+    *,
+    successful: bool,
+) -> int:
+    """Remove a completed selection from the pending queue; failures stay retryable."""
+    if not successful or plan.state_path is None:
+        return 0
+    selected_keys = {_target_state_key(item) for item in selected_targets}
+    with _state_transaction_lock(plan.state_path):
+        state = _load_state(plan.state_path)
+        if not state:
+            return 0
+        old_pending: list[ManifestTarget] = []
+        for item in state.get("pending_targets", []):
+            if not isinstance(item, Mapping):
+                continue
+            try:
+                target = ManifestTarget.from_dict(item)
+            except (TypeError, ValueError, KeyError):
+                continue
+            if target.manifest_name and target.kind and target.cdn_path:
+                old_pending.append(target)
+        remaining = [
+            item for item in old_pending
+            if _target_state_key(item) not in selected_keys
+        ]
+        removed_count = len(old_pending) - len(remaining)
+        state["pending_targets"] = [item.to_dict() for item in remaining]
+        _save_state(plan.state_path, state)
+    return removed_count
+
+
+def discover_cached_manifest_versions(output_dir: Path | str, current_version: int) -> list[int]:
+    """List locally cached older TruthVersions without assuming a fixed increment."""
+    root = Path(output_dir).expanduser().resolve() / "manifests"
+    if not root.is_dir():
+        return []
+    versions: list[int] = []
+    for child in root.iterdir():
+        if not child.is_dir() or not child.name.isdigit():
+            continue
+        version = int(child.name)
+        if version < int(current_version):
+            versions.append(version)
+    return sorted(set(versions), reverse=True)
+
+
+__all__ = [
+    "ChangedMasterRecord",
+    "DeltaPlan",
+    "ManifestDiff",
+    "ManifestTarget",
+    "build_manifest_targets",
+    "build_master_record_snapshot",
+    "classify_manifest_targets",
+    "diff_manifest_targets",
+    "diff_master_record_snapshots",
+    "discover_cached_manifest_versions",
+    "export_changed_master_translation_entries",
+    "resolve_master_translation_records",
+    "prepare_delta_plan",
+    "resolve_delta_targets",
+]

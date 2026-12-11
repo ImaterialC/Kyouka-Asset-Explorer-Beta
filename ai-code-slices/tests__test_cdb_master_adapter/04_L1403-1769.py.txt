@@ -1,0 +1,367 @@
+    def test_badge_status_fallback_never_fabricates_authenticated_or_rsa(self) -> None:
+        short_empty, note_empty = KyoukaAssetExplorerApp._format_master_db_badge_status(
+            MASTER_DB_SOURCE_OFFICIAL_CDB, {}
+        )
+        self.assertEqual(short_empty, "Unverified (0003.cdb)")
+        self.assertNotIn("OK", short_empty)
+        self.assertNotIn("authenticated", note_empty)
+        self.assertIn("RSA signature: unknown", note_empty)
+        self.assertIn("AES-GCM: unknown", note_empty)
+
+        short_rsa_only, note_rsa_only = KyoukaAssetExplorerApp._format_master_db_badge_status(
+            MASTER_DB_SOURCE_OFFICIAL_CDB, {"rsa_signature_status": "verified"}
+        )
+        self.assertEqual(short_rsa_only, "Unverified (0003.cdb)")
+        self.assertIn("AES-GCM: unknown", note_rsa_only)
+
+        short_local, note_local = KyoukaAssetExplorerApp._format_master_db_badge_status(
+            MASTER_DB_SOURCE_OFFICIAL_CDB,
+            {"rsa_signature_status": "not_applicable", "aes_gcm_status": "not_applicable"},
+        )
+        self.assertEqual(short_local, "OK (0003.cdb, local SQLite)")
+        self.assertIn("not applicable", note_local)
+
+        short_rsa, note_rsa = KyoukaAssetExplorerApp._format_master_db_badge_status(
+            MASTER_DB_SOURCE_OFFICIAL_CDB,
+            {"rsa_signature_status": "verified", "aes_gcm_status": "authenticated"},
+        )
+        self.assertEqual(short_rsa, "OK (0003.cdb, RSA/GCM)")
+        self.assertIn("RSA-2048", note_rsa)
+
+        # _refresh_master_db_status falls back to cdb_master_provenance.json when .meta.json is absent,
+        # and shows Unverified when both sidecars are absent.
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            derived_db = root / "master_cdb_derived.db"
+            derived_db.write_bytes(b"SQLite format 3\x00" + b"\x00" * 128)
+            prov_path = root / cma.MASTER_CDB_PROVENANCE_FILENAME
+
+            captured: list[tuple[str, str]] = []
+            app = object.__new__(KyoukaAssetExplorerApp)
+            app.settings = RuntimeSettings(master_db_source=MASTER_DB_SOURCE_OFFICIAL_CDB)
+            app._active_master_db_path = lambda: derived_db
+            app._set_master_db_status = lambda short, detail: captured.append((short, detail))
+            app._set_metadata_availability = Mock()
+
+            KyoukaAssetExplorerApp._refresh_master_db_status(app)
+            self.assertEqual(captured[-1][0], "Unverified (0003.cdb)")
+            self.assertIn("AES-GCM: unknown", captured[-1][1])
+
+            prov_path.write_text(
+                json.dumps({
+                    "provider": "official_cdb",
+                    "derived_db_filename": derived_db.name,
+                    "truth_version": "10071800",
+                    "rsa_signature_status": "skipped_by_config",
+                    "aes_gcm_status": "authenticated",
+                }),
+                encoding="utf-8",
+            )
+            KyoukaAssetExplorerApp._refresh_master_db_status(app)
+            self.assertEqual(captured[-1][0], "OK (0003.cdb, partial/GCM)")
+            self.assertIn("10071800", captured[-1][1])
+            self.assertIn("skipped_by_config", captured[-1][1])
+
+    def test_adapter_reuse_checks_expected_size_md5_truth_version_and_provenance_completeness(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src_sqlite = root / "decoded_0003.sqlite"
+            derived_db = root / "master_cdb_derived.db"
+            specs, _ = _build_synthetic_obfuscated_db(src_sqlite)
+            actual_size = src_sqlite.stat().st_size
+            actual_md5 = hashlib.md5(src_sqlite.read_bytes()).hexdigest()
+
+            first = cma.build_derived_master_db(
+                src_sqlite,
+                derived_db,
+                truth_version="",
+                anchor_specs=specs,
+            )
+            self.assertFalse(first.reused)
+            self.assertEqual(first.provenance["derived_db_filename"], derived_db.name)
+
+            # Mismatched expected_size or expected_md5 must reject BEFORE cache reuse.
+            with self.assertRaises(cma.CdbMasterAdapterError) as ctx_size:
+                cma.build_derived_master_db(
+                    src_sqlite,
+                    derived_db,
+                    expected_size=actual_size + 1,
+                    anchor_specs=specs,
+                )
+            self.assertEqual(ctx_size.exception.stage, "manifest_integrity")
+
+            with self.assertRaises(cma.CdbMasterAdapterError) as ctx_md5:
+                cma.build_derived_master_db(
+                    src_sqlite,
+                    derived_db,
+                    expected_size=actual_size,
+                    expected_md5="0" * 32,
+                    anchor_specs=specs,
+                )
+            self.assertEqual(ctx_md5.exception.stage, "manifest_integrity")
+
+            # Empty recorded truth_version -> requested non-empty truth_version must rebuild.
+            rebuilt_tv = cma.build_derived_master_db(
+                src_sqlite,
+                derived_db,
+                truth_version="10071800",
+                expected_size=actual_size,
+                expected_md5=actual_md5,
+                anchor_specs=specs,
+            )
+            self.assertFalse(rebuilt_tv.reused)
+            self.assertEqual(rebuilt_tv.provenance["truth_version"], "10071800")
+
+            # Tampering provenance source_kind or derived_db_filename forces rebuild.
+            prov_data = json.loads(rebuilt_tv.provenance_path.read_text(encoding="utf-8"))
+            prov_data["derived_db_filename"] = "other.db"
+            rebuilt_tv.provenance_path.write_text(json.dumps(prov_data), encoding="utf-8")
+            rebuilt_fn = cma.build_derived_master_db(
+                src_sqlite,
+                derived_db,
+                truth_version="10071800",
+                anchor_specs=specs,
+            )
+            self.assertFalse(rebuilt_fn.reused)
+
+            # _can_reuse_existing rejects cdb_v3 provenance without authenticated AES-GCM.
+            prov_data = json.loads(rebuilt_fn.provenance_path.read_text(encoding="utf-8"))
+            prov_data["source_kind"] = "cdb_v3"
+            prov_data["source_cdb_sha256"] = "a" * 64
+            prov_data["aes_gcm_status"] = "unknown"
+            prov_data["rsa_signature_status"] = "skipped_by_config"
+            rebuilt_fn.provenance_path.write_text(json.dumps(prov_data), encoding="utf-8")
+            self.assertIsNone(
+                cma._can_reuse_existing(
+                    target_db=derived_db,
+                    provenance_path=rebuilt_fn.provenance_path,
+                    source_kind="cdb_v3",
+                    input_sha256="a" * 64,
+                    truth_version="10071800",
+                    skip_signature=True,
+                    force=False,
+                )
+            )
+
+    def test_database_updater_official_cdb_rebuilds_on_missing_provenance_and_rolls_back_on_meta_failure(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            derived_target = root / "master_cdb_derived.db"
+            cdb_cache = root / "cdb_cache" / "a"
+            cdb_cache.mkdir(parents=True)
+            local_cdb = cdb_cache / "masterdata_master_0003.cdb"
+            payload = b"dummy-v1"
+            local_cdb.write_bytes(payload)
+            md5_hex = hashlib.md5(payload).hexdigest()
+
+            fake_cdb_entry = CdbFile(
+                "a/masterdata_master_0003.cdb",
+                "deadbeef" * 4,
+                len(payload),
+                base_dir=root / "cdb_cache",
+                content_md5=md5_hex,
+                manifest_name="masterdata_assetmanifest",
+                truth_version=10071800,
+            )
+            fake_master_manifest = SimpleNamespace(
+                name="masterdata_assetmanifest",
+                bind_downloader=Mock(),
+                files=[fake_cdb_entry],
+            )
+            fake_asset_manifest = SimpleNamespace(files=[fake_master_manifest])
+
+            updater = DatabaseUpdater.for_settings(
+                RuntimeSettings(master_db_source=MASTER_DB_SOURCE_OFFICIAL_CDB),
+                derived_target,
+            )
+            src_sqlite = root / "decoded.sqlite"
+            specs, _ = _build_synthetic_obfuscated_db(src_sqlite)
+            real_build = cma.build_derived_master_db
+
+            def fake_build_derived(_source_cdb, dest_db, **kwargs):
+                return real_build(
+                    src_sqlite,
+                    dest_db,
+                    truth_version=kwargs.get("truth_version", "10071800"),
+                    force=kwargs.get("force", False),
+                    anchor_specs=specs,
+                )
+
+            with (
+                patch("src.version_finder.get_latest_version", return_value=10071800),
+                patch("src.manifests.AssetManifest", return_value=fake_asset_manifest),
+                patch("src.cdb_master_adapter.build_derived_master_db", side_effect=fake_build_derived),
+            ):
+                remote = updater.check_for_update()
+                updater.ensure_latest()
+
+            local_val = DatabaseUpdater.validate_database_file(derived_target)
+            self.assertTrue(local_val.valid)
+            self.assertFalse(updater._needs_update(remote, local_val))
+
+            # Missing cdb_master_provenance.json must force update.
+            prov_path = derived_target.with_name(cma.MASTER_CDB_PROVENANCE_FILENAME)
+            orig_prov_bytes = prov_path.read_bytes()
+            prov_path.unlink()
+            self.assertTrue(updater._needs_update(remote, local_val))
+
+            # Corrupt cdb_master_provenance.json must force update.
+            prov_path.write_text("{bad", encoding="utf-8")
+            self.assertTrue(updater._needs_update(remote, local_val))
+            prov_path.write_bytes(orig_prov_bytes)
+            self.assertFalse(updater._needs_update(remote, local_val))
+
+            # Configuring certificate_path when local metadata is not RSA-verified must force update.
+            cert_updater = DatabaseUpdater.for_settings(
+                RuntimeSettings(master_db_source=MASTER_DB_SOURCE_OFFICIAL_CDB),
+                derived_target,
+                certificate_path=root / "cert.pem",
+            )
+            self.assertTrue(cert_updater._needs_update(remote, local_val))
+
+            # Metadata replace failure must roll back BOTH derived DB and provenance sidecar.
+            orig_db_bytes = derived_target.read_bytes()
+            orig_meta_bytes = updater.meta_path.read_bytes()
+
+            real_replace = os.replace
+
+            def _fail_meta_replace(src_p, dst_p):
+                if Path(dst_p) == updater.meta_path:
+                    raise OSError("Simulated metadata promotion failure")
+                return real_replace(src_p, dst_p)
+
+            with (
+                patch("src.cdb_master_adapter.build_derived_master_db", side_effect=fake_build_derived),
+                patch("src.db_updater.os.replace", side_effect=_fail_meta_replace),
+            ):
+                with self.assertRaises(DatabaseUpdateError):
+                    updater._download_and_install_official_cdb_locked(
+                        remote,
+                        force=True,
+                    )
+
+            self.assertEqual(derived_target.read_bytes(), orig_db_bytes)
+            self.assertEqual(prov_path.read_bytes(), orig_prov_bytes)
+            self.assertEqual(updater.meta_path.read_bytes(), orig_meta_bytes)
+
+    def test_reset_settings_and_dataminer_provider_switch_invalidate_cached_mdb(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src_sqlite = root / "decoded.sqlite"
+            derived_db = root / "master_cdb_derived.db"
+            robo_db = root / "master.db"
+            specs, _ = _build_synthetic_obfuscated_db(src_sqlite)
+            cma.build_derived_master_db(src_sqlite, derived_db, anchor_specs=specs)
+            shutil.copy2(derived_db, robo_db)
+
+            Dataminer.reset_database_cache()
+            try:
+                # 1) _reset_settings_to_default clears Dataminer._mdb & GUI unit caches.
+                Dataminer._mdb = MDB(robo_db)
+                Dataminer._cysp2skel = object()
+                Cysp2Skel._unit_class_data = {"103601": {"prefab_id": "103601"}}
+                MetadataCatalog(Dataminer._mdb).japanese_text_field_inventory()
+                self.assertTrue(MetadataCatalog._japanese_fields_cache_by_database)
+
+                app = object.__new__(KyoukaAssetExplorerApp)
+                app.settings = RuntimeSettings(master_db_source=MASTER_DB_SOURCE_ROBO_NINON)
+                app._dm_lock = __import__("threading").Lock()
+                app._dm = object()
+                app._metadata_units_cache_signature = ("stale",)
+                app._metadata_units = [{"unit_id": 103601}]
+                app._metadata_units_by_label = {"kyouka": 103601}
+                app._sync_settings_to_widgets = Mock()
+                app._refresh_tool_badges = Mock()
+                app._refresh_master_db_status = Mock()
+                app._append_log = Mock()
+
+                cfg_out = root / "kyouka_config.json"
+                with (
+                    patch.object(config_module, "SETTINGS_PATH", cfg_out),
+                    patch("src.gui.SETTINGS_PATH", cfg_out),
+                ):
+                    KyoukaAssetExplorerApp._reset_settings_to_default(app)
+
+                self.assertEqual(app.settings.master_db_source, MASTER_DB_SOURCE_OFFICIAL_CDB)
+                self.assertIsNone(Dataminer._mdb)
+                self.assertIsNone(Dataminer._cysp2skel)
+                self.assertIsNone(Cysp2Skel._unit_class_data)
+                self.assertEqual(MetadataCatalog._japanese_fields_cache_by_database, {})
+                self.assertIsNone(app._metadata_units_cache_signature)
+                self.assertEqual(app._metadata_units, [])
+                self.assertEqual(app._metadata_units_by_label, {})
+
+                # 2) Dataminer.settings setter & distinct Dataminer instances never return stale provider DB.
+                def _fake_for_settings(settings, *_args, **_kwargs):
+                    target = get_master_db_path(settings, app_root=root)
+                    return SimpleNamespace(ensure_latest=lambda **_kw: target)
+
+                with (
+                    patch("src.dataminer.get_master_db_path", side_effect=lambda s=None: get_master_db_path(s, app_root=root)),
+                    patch.object(DatabaseUpdater, "for_settings", side_effect=_fake_for_settings),
+                ):
+                    dm_official = Dataminer(
+                        version=10071800,
+                        settings=RuntimeSettings(master_db_source=MASTER_DB_SOURCE_OFFICIAL_CDB),
+                    )
+                    self.assertEqual(dm_official.mdb.path, derived_db.resolve())
+
+                    # Mutating settings on existing instance invalidates cached MDB.
+                    dm_official.settings = RuntimeSettings(master_db_source=MASTER_DB_SOURCE_ROBO_NINON)
+                    self.assertIsNone(Dataminer._mdb)
+                    self.assertEqual(dm_official.mdb.path, robo_db.resolve())
+
+                    # Second Dataminer configured for official_cdb auto-switches cached MDB.
+                    dm_second = Dataminer(
+                        version=10071800,
+                        settings=RuntimeSettings(master_db_source=MASTER_DB_SOURCE_OFFICIAL_CDB),
+                    )
+                    self.assertEqual(dm_second.mdb.path, derived_db.resolve())
+            finally:
+                Dataminer.reset_database_cache()
+
+    def test_cli_resolve_alias_uses_active_provider_master_db(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src_sqlite = root / "decoded.sqlite"
+            derived_db = root / "master_cdb_derived.db"
+            specs, _ = _build_synthetic_obfuscated_db(src_sqlite)
+            cma.build_derived_master_db(src_sqlite, derived_db, anchor_specs=specs)
+            self.assertFalse((root / "master.db").exists())
+
+            buf = io.StringIO()
+            args = Namespace(
+                validate_sample=None,
+                inspect_cdb=None,
+                export_cdb_text=None,
+                resolve_alias="kyouka",
+                alias_db=None,
+                explain=None,
+                mode=None,
+                convert=False,
+                no_convert=False,
+                workers=None,
+                convert_workers=None,
+                version=None,
+                output=None,
+                content_profile=None,
+                skip_unindexed_content_bundles=False,
+                retry_failed=False,
+                manifest=None,
+            )
+            with (
+                patch.object(config_module, "APP_ROOT", root),
+                redirect_stdout(buf),
+            ):
+                rc = cli_module._run_noninteractive(
+                    args, RuntimeSettings(master_db_source=MASTER_DB_SOURCE_OFFICIAL_CDB)
+                )
+            self.assertEqual(rc, 0)
+            payload = json.loads(buf.getvalue())
+            self.assertIn(103601, payload["resolved_unit_ids"])
+
+
+if __name__ == "__main__":
+    unittest.main()

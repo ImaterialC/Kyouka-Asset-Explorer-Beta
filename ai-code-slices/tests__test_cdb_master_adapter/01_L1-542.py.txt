@@ -1,0 +1,542 @@
+"""Tests for Wave 4B derived 0003.cdb SQLite adapter and provider promotion (149-F7, 149-F8)."""
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import os
+import re
+import shutil
+import sqlite3
+import tempfile
+import unittest
+from argparse import Namespace
+from contextlib import redirect_stdout
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+import src.cdb_anchor_map as cam
+import src.cdb_master_adapter as cma
+import src.cli as cli_module
+import src.config as config_module
+from src.alias_catalog import AliasCatalog, load_units_from_sqlite
+from src.cdb_anchor_map import (
+    AnchorDigestPair,
+    CompositeAnchorDigestPair,
+    MASTER_ADAPTER_ANCHOR_SPECS,
+    TableAnchorSpec,
+    anchor_digest,
+    anchor_digest_composite,
+    anchor_digest_value,
+)
+from src.config import (
+    MASTER_DB_SOURCE_CUSTOM,
+    MASTER_DB_SOURCE_OFFICIAL_CDB,
+    MASTER_DB_SOURCE_ROBO_NINON,
+    RuntimeSettings,
+    VALID_MASTER_DB_SOURCES,
+    get_master_db_path,
+)
+from src.cysp2skel import Cysp2Skel
+from src.dataminer import Dataminer
+from src.db_updater import (
+    DatabaseUpdateError,
+    DatabaseUpdater,
+    OFFICIAL_CDB_SOURCE_URL,
+    ROBONINON_DATABASE_URL,
+)
+from src.delta_update import (
+    build_master_record_snapshot,
+    prepare_delta_plan,
+)
+from src.files import CdbFile
+from src.gui import KyoukaAssetExplorerApp
+from src.mdb import MDB
+from src.metadata_catalog import MetadataCatalog
+
+
+from tests.test_coneshell_v3 import (
+    REAL_0003_CDB,
+    _resolve_cdb_sample_path,
+)
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _make_pairs(rows: list[tuple[int, object]]) -> tuple[AnchorDigestPair, ...]:
+    return tuple(AnchorDigestPair(int(k), anchor_digest_value(k, v)) for k, v in rows)
+
+
+def _build_synthetic_obfuscated_db(
+    sqlite_path: Path,
+) -> tuple[tuple[TableAnchorSpec, ...], dict[str, int]]:
+    """Create a synthetic obfuscated v1_* twin-pair SQLite DB + matching specs."""
+    specs: list[TableAnchorSpec] = []
+    expected_rows: dict[str, int] = {}
+
+    # Sample Japanese strings constructed via Unicode escapes (zero raw JP literals in file).
+    jp_kyouka_name = "\u30ad\u30e7\u30a6\u30ab"
+    jp_kyouka_kana = "\u304d\u3087\u3046\u304b"
+    jp_peco_name = "\u30da\u30b3\u30ea\u30fc\u30cc"
+    jp_peco_kana = "\u307a\u3053\u308a\u30fc\u306c"
+    jp_karyl_name = "\u30ad\u30e3\u30eb"
+    jp_karyl_kana = "\u304d\u3083\u308b"
+    jp_comment_1 = "\u3053\u3093\u306b\u3061\u306f"
+    jp_comment_2 = "\u304a\u306f\u3088\u3046"
+    jp_comment_3 = "\u304a\u3084\u3059\u307f"
+
+    conn = sqlite3.connect(sqlite_path)
+    try:
+        # Helper to create twin pairs (v1_01_<hash> and v1_02_<hash>) with obfuscated columns.
+        def create_twins(
+            logical: str,
+            col_defs: list[tuple[str, str, int]],
+            rows: list[tuple[object, ...]],
+        ) -> dict[str, str]:
+            phys_map = {
+                name: f"c_{hashlib.sha256(f'{logical}.{name}'.encode()).hexdigest()[:12]}"
+                for name, _t, _pk in col_defs
+            }
+            pks = [phys_map[name] for name, _t, pk in sorted(col_defs, key=lambda x: x[2]) if pk > 0]
+            cols_sql = ", ".join(f'"{phys_map[n]}" {t}' for n, t, _pk in col_defs)
+            pk_sql = ", ".join(f'"{pk}"' for pk in pks)
+            placeholders = ", ".join("?" for _ in col_defs)
+            for twin_prefix in ("v1_01_", "v1_02_"):
+                tbl = f"{twin_prefix}{hashlib.sha256(logical.encode()).hexdigest()[:12]}"
+                conn.execute(f'CREATE TABLE "{tbl}" ({cols_sql}, PRIMARY KEY ({pk_sql}))')
+                conn.executemany(f'INSERT INTO "{tbl}" VALUES ({placeholders})', rows)
+            expected_rows[logical] = len(rows)
+            return phys_map
+
+        # 1. unit_data
+        u_rows = [
+            (100101, jp_peco_name, jp_peco_kana, jp_comment_1, 100101, 0, 1),
+            (100201, jp_karyl_name, jp_karyl_kana, jp_comment_2, 100201, 0, 7),
+            (103601, jp_kyouka_name, jp_kyouka_kana, jp_comment_3, 103601, 0, 4),
+        ]
+        create_twins(
+            "unit_data",
+            [
+                ("unit_id", "INTEGER", 1),
+                ("unit_name", "TEXT", 0),
+                ("kana", "TEXT", 0),
+                ("comment", "TEXT", 0),
+                ("prefab_id", "INTEGER", 0),
+                ("prefab_id_battle", "INTEGER", 0),
+                ("motion_type", "INTEGER", 0),
+            ],
+            u_rows,
+        )
+        specs.append(
+            TableAnchorSpec(
+                logical_name="unit_data",
+                category="enrichment",
+                min_cols=7,
+                min_int_cols=4,
+                min_text_cols=3,
+                pk_arity=1,
+                key_column="unit_id",
+                primary_anchor_key="unit_id",
+                primary_anchor_text="unit_name",
+                export_fields=(),
+                column_anchors={("unit_id", "unit_name"): _make_pairs([(r[0], r[1]) for r in u_rows])},
+                value_column_anchors={
+                    ("unit_id", "kana"): _make_pairs([(r[0], r[2]) for r in u_rows]),
+                    ("unit_id", "comment"): _make_pairs([(r[0], r[3]) for r in u_rows]),
+                    ("unit_id", "prefab_id"): _make_pairs([(r[0], r[4]) for r in u_rows]),
+                    ("unit_id", "prefab_id_battle"): _make_pairs([(r[0], r[5]) for r in u_rows]),
+                    ("unit_id", "motion_type"): _make_pairs([(r[0], r[6]) for r in u_rows]),
+                },
+            )
+        )
+
+        # 2. unit_enemy_data
+        ue_rows = [
+            (200100, "Enemy Alpha", "Enemy Alpha desc", 200100, 0),
+            (200101, "Enemy Beta", "Enemy Beta desc", 200100, 1),
+            (200200, "Enemy Gamma", "Enemy Gamma desc", 200200, 2),
+        ]
+        create_twins(
+            "unit_enemy_data",
+            [
+                ("unit_id", "INTEGER", 1),
+                ("unit_name", "TEXT", 0),
+                ("comment", "TEXT", 0),
+                ("prefab_id", "INTEGER", 0),
+                ("motion_type", "INTEGER", 0),
+            ],
+            ue_rows,
+        )
+        specs.append(
+            TableAnchorSpec(
+                logical_name="unit_enemy_data",
+                category="monster",
+                min_cols=5,
+                min_int_cols=3,
+                min_text_cols=2,
+                pk_arity=1,
+                key_column="unit_id",
+                primary_anchor_key="unit_id",
+                primary_anchor_text="unit_name",
+                export_fields=("unit_name", "comment"),
+                column_anchors={
+                    ("unit_id", "unit_name"): _make_pairs([(r[0], r[1]) for r in ue_rows]),
+                    ("unit_id", "comment"): _make_pairs([(r[0], r[2]) for r in ue_rows]),
+                },
+                value_column_anchors={
+                    ("unit_id", "prefab_id"): _make_pairs([(r[0], r[3]) for r in ue_rows]),
+                    ("unit_id", "motion_type"): _make_pairs([(r[0], r[4]) for r in ue_rows]),
+                },
+            )
+        )
+
+        # 3. unit_comments
+        uc_rows = [
+            (1001001, 100101, jp_comment_1),
+            (1002001, 100201, jp_comment_2),
+            (1036001, 103601, jp_comment_3),
+        ]
+        create_twins(
+            "unit_comments",
+            [("id", "INTEGER", 1), ("unit_id", "INTEGER", 0), ("description", "TEXT", 0)],
+            uc_rows,
+        )
+        specs.append(
+            TableAnchorSpec(
+                logical_name="unit_comments",
+                category="homescreen",
+                min_cols=3,
+                min_int_cols=2,
+                min_text_cols=1,
+                pk_arity=1,
+                key_column="id",
+                primary_anchor_key="id",
+                primary_anchor_text="description",
+                export_fields=("description",),
+                column_anchors={
+                    ("id", "description"): _make_pairs([(r[0], r[2]) for r in uc_rows]),
+                    ("unit_id", "description"): _make_pairs([(r[1], r[2]) for r in uc_rows]),
+                },
+            )
+        )
+
+        # 4. room_unit_comments (4-col composite PK!)
+        rc_rows = [
+            (11, 1, 0, 1, 100101, "Room line A"),
+            (22, 2, 1, 1, 100201, "Room line B"),
+            (33, 3, 2, 2, 103601, "Room line C"),
+        ]
+        create_twins(
+            "room_unit_comments",
+            [
+                ("id", "INTEGER", 0),
+                ("voice_id", "INTEGER", 1),
+                ("time", "INTEGER", 2),
+                ("trigger", "INTEGER", 3),
+                ("unit_id", "INTEGER", 4),
+                ("description", "TEXT", 0),
+            ],
+            rc_rows,
+        )
+        specs.append(
+            TableAnchorSpec(
+                logical_name="room_unit_comments",
+                category="guildhouse",
+                min_cols=6,
+                min_int_cols=5,
+                min_text_cols=1,
+                pk_arity=4,
+                key_column="id",
+                primary_anchor_key="unit_id",
+                primary_anchor_text="description",
+                export_fields=("description",),
+                column_anchors={
+                    ("unit_id", "description"): _make_pairs([(r[4], r[5]) for r in rc_rows]),
+                    ("id", "description"): _make_pairs([(r[0], r[5]) for r in rc_rows]),
+                },
+                value_column_anchors={
+                    ("id", "voice_id"): _make_pairs([(r[0], r[1]) for r in rc_rows]),
+                    ("id", "time"): _make_pairs([(r[0], r[2]) for r in rc_rows]),
+                    ("id", "trigger"): _make_pairs([(r[0], r[3]) for r in rc_rows]),
+                },
+            )
+        )
+
+        # 5. unit_skill_data
+        us_rows = [
+            (100101, 1001001, 1001002, 1001003),
+            (100201, 1002001, 1002002, 1002003),
+            (103601, 1036001, 1036002, 1036003),
+        ]
+        create_twins(
+            "unit_skill_data",
+            [
+                ("unit_id", "INTEGER", 1),
+                ("union_burst", "INTEGER", 0),
+                ("main_skill_1", "INTEGER", 0),
+                ("ex_skill_1", "INTEGER", 0),
+            ],
+            us_rows,
+        )
+        specs.append(
+            TableAnchorSpec(
+                logical_name="unit_skill_data",
+                category="skill",
+                min_cols=4,
+                min_int_cols=4,
+                min_text_cols=0,
+                pk_arity=1,
+                key_column="unit_id",
+                primary_anchor_key="unit_id",
+                primary_anchor_text="union_burst",
+                export_fields=(),
+                column_anchors={},
+                value_column_anchors={
+                    ("unit_id", "union_burst"): _make_pairs([(r[0], r[1]) for r in us_rows]),
+                    ("unit_id", "main_skill_1"): _make_pairs([(r[0], r[2]) for r in us_rows]),
+                    ("unit_id", "ex_skill_1"): _make_pairs([(r[0], r[3]) for r in us_rows]),
+                },
+            )
+        )
+
+        # 6. skill_data
+        sd_rows = [
+            (1001001, "Skill A", "Skill A desc", 100100101),
+            (1002001, "Skill B", "Skill B desc", 100200101),
+            (1036001, "Skill C", "Skill C desc", 103600101),
+        ]
+        create_twins(
+            "skill_data",
+            [
+                ("skill_id", "INTEGER", 1),
+                ("name", "TEXT", 0),
+                ("description", "TEXT", 0),
+                ("action_1", "INTEGER", 0),
+            ],
+            sd_rows,
+        )
+        specs.append(
+            TableAnchorSpec(
+                logical_name="skill_data",
+                category="skill",
+                min_cols=4,
+                min_int_cols=2,
+                min_text_cols=2,
+                pk_arity=1,
+                key_column="skill_id",
+                primary_anchor_key="skill_id",
+                primary_anchor_text="name",
+                export_fields=("name", "description"),
+                column_anchors={
+                    ("skill_id", "name"): _make_pairs([(r[0], r[1]) for r in sd_rows]),
+                    ("skill_id", "description"): _make_pairs([(r[0], r[2]) for r in sd_rows]),
+                },
+                value_column_anchors={
+                    ("skill_id", "action_1"): _make_pairs([(r[0], r[3]) for r in sd_rows]),
+                },
+            )
+        )
+
+        # 7. skill_action
+        sa_rows = [
+            (100100101, 1, "Lv+10", "Deal {0} dmg", 1, 10.0, 2.0, 1.5),
+            (100200101, 10, "Lv+20", "Buff {0} ATK", 1, 1.0, 5.0, 3.0),
+            (103600101, 1, "Lv+30", "Magic {0} dmg", 2, 20.0, 4.0, 2.5),
+        ]
+        create_twins(
+            "skill_action",
+            [
+                ("action_id", "INTEGER", 1),
+                ("action_type", "INTEGER", 0),
+                ("level_up_disp", "TEXT", 0),
+                ("description", "TEXT", 0),
+                ("class_id", "INTEGER", 0),
+                ("action_value_1", "REAL", 0),
+                ("action_value_2", "REAL", 0),
+                ("action_value_3", "REAL", 0),
+            ],
+            sa_rows,
+        )
+        specs.append(
+            TableAnchorSpec(
+                logical_name="skill_action",
+                category="skill",
+                min_cols=8,
+                min_int_cols=3,
+                min_text_cols=2,
+                pk_arity=1,
+                key_column="action_id",
+                primary_anchor_key="action_id",
+                primary_anchor_text="level_up_disp",
+                export_fields=("level_up_disp", "description"),
+                column_anchors={
+                    ("action_id", "level_up_disp"): _make_pairs([(r[0], r[2]) for r in sa_rows]),
+                    ("action_id", "description"): _make_pairs([(r[0], r[3]) for r in sa_rows]),
+                },
+                value_column_anchors={
+                    ("action_id", "action_type"): _make_pairs([(r[0], r[1]) for r in sa_rows]),
+                    ("action_id", "class_id"): _make_pairs([(r[0], r[4]) for r in sa_rows]),
+                    ("action_id", "action_value_1"): _make_pairs([(r[0], r[5]) for r in sa_rows]),
+                    ("action_id", "action_value_2"): _make_pairs([(r[0], r[6]) for r in sa_rows]),
+                    ("action_id", "action_value_3"): _make_pairs([(r[0], r[7]) for r in sa_rows]),
+                },
+            )
+        )
+
+        # 8-12. Story tables required by validate_metadata_connection
+        for idx, tbl_name in enumerate(
+            (
+                "story_detail",
+                "event_story_detail",
+                "seven_story_data",
+                "dear_story_detail",
+                "tower_story_detail",
+            ),
+            start=1,
+        ):
+            base = idx * 1000000
+            st_rows = [
+                (base + 1, f"{tbl_name} Title 1", "Ep 1", 103601 if tbl_name == "story_detail" else 0),
+                (base + 2, f"{tbl_name} Title 2", "Ep 2", 100101 if tbl_name == "story_detail" else 0),
+                (base + 3, f"{tbl_name} Title 3", "Ep 3", 100201 if tbl_name == "story_detail" else 0),
+            ]
+            create_twins(
+                tbl_name,
+                [
+                    ("story_id", "INTEGER", 1),
+                    ("title", "TEXT", 0),
+                    ("sub_title", "TEXT", 0),
+                    ("requirement_id", "INTEGER", 0),
+                ],
+                st_rows,
+            )
+            val_anchors = (
+                {("story_id", "requirement_id"): _make_pairs([(r[0], r[3]) for r in st_rows])}
+                if tbl_name == "story_detail"
+                else {}
+            )
+            specs.append(
+                TableAnchorSpec(
+                    logical_name=tbl_name,
+                    category="story",
+                    min_cols=4,
+                    min_int_cols=2,
+                    min_text_cols=2,
+                    pk_arity=1,
+                    key_column="story_id",
+                    primary_anchor_key="story_id",
+                    primary_anchor_text="title",
+                    export_fields=(),
+                    column_anchors={
+                        ("story_id", "title"): _make_pairs([(r[0], r[1]) for r in st_rows]),
+                        ("story_id", "sub_title"): _make_pairs([(r[0], r[2]) for r in st_rows]),
+                    },
+                    value_column_anchors=val_anchors,
+                )
+            )
+
+        # 13-15. Navi comment tables required by validate_metadata_connection
+        for idx, tbl_name in enumerate(
+            ("caravan_navi_comment", "event_navi_comment", "seven_navi_comment"),
+            start=1,
+        ):
+            base = idx * 1000
+            nv_rows = [
+                (base + 1, f"{tbl_name} Line 1"),
+                (base + 2, f"{tbl_name} Line 2"),
+                (base + 3, f"{tbl_name} Line 3"),
+            ]
+            create_twins(
+                tbl_name,
+                [("comment_id", "INTEGER", 1), ("description", "TEXT", 0)],
+                nv_rows,
+            )
+            specs.append(
+                TableAnchorSpec(
+                    logical_name=tbl_name,
+                    category="story",
+                    min_cols=2,
+                    min_int_cols=1,
+                    min_text_cols=1,
+                    pk_arity=1,
+                    key_column="comment_id",
+                    primary_anchor_key="comment_id",
+                    primary_anchor_text="description",
+                    export_fields=(),
+                    column_anchors={
+                        ("comment_id", "description"): _make_pairs([(r[0], r[1]) for r in nv_rows]),
+                    },
+                )
+            )
+
+        # 16. room_item_detail (2-col composite PK)
+        rid_rows = [
+            (1, 1, "Furniture Lv1"),
+            (1, 2, "Furniture Lv2"),
+            (3, 1, "Poster Lv1"),
+        ]
+        create_twins(
+            "room_item_detail",
+            [("room_item_id", "INTEGER", 1), ("level", "INTEGER", 2), ("item_detail", "TEXT", 0)],
+            rid_rows,
+        )
+        specs.append(
+            TableAnchorSpec(
+                logical_name="room_item_detail",
+                category="furniture",
+                min_cols=3,
+                min_int_cols=2,
+                min_text_cols=1,
+                pk_arity=2,
+                key_column="room_item_id",
+                primary_anchor_key="room_item_id",
+                primary_anchor_text="item_detail",
+                pk_columns=("room_item_id", "level"),
+                export_fields=("item_detail",),
+                column_anchors={},
+                composite_column_anchors={
+                    (("room_item_id", "level"), "item_detail"): tuple(
+                        CompositeAnchorDigestPair(
+                            (r[0], r[1]),
+                            anchor_digest_composite((r[0], r[1]), r[2]),
+                        )
+                        for r in rid_rows
+                    )
+                },
+            )
+        )
+
+        # 17. Optional missing table to confirm graceful skipping
+        specs.append(
+            TableAnchorSpec(
+                logical_name="caravan_dish",
+                category="caravan",
+                min_cols=3,
+                min_int_cols=1,
+                min_text_cols=2,
+                pk_arity=1,
+                key_column="dish_id",
+                primary_anchor_key="dish_id",
+                primary_anchor_text="name",
+                optional=True,
+                export_fields=("name",),
+                column_anchors={
+                    ("dish_id", "name"): _make_pairs([(52001, "x1"), (52002, "x2"), (52003, "x3")])
+                },
+            )
+        )
+
+        conn.commit()
+    finally:
+        conn.close()
+
+    return tuple(specs), expected_rows
+
+

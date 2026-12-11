@@ -1,0 +1,509 @@
+def _build_variant_reverse_map(catalog: Any) -> dict[str, str]:
+    """Map canonical JP variant strings to clean English display labels."""
+    out: dict[str, str] = {}
+    for payload in (
+        getattr(catalog, "packaged_payload", {}),
+        getattr(catalog, "user_payload", {}),
+    ):
+        raw_variants = payload.get("variants", {}) if isinstance(payload, Mapping) else {}
+        if not isinstance(raw_variants, Mapping):
+            continue
+        for jp_key, aliases in raw_variants.items():
+            if not isinstance(aliases, Sequence) or isinstance(aliases, str):
+                continue
+            # Choose the first readable multi-char English alias without trailing dot.
+            chosen = ""
+            for alias in aliases:
+                s = str(alias or "").strip()
+                if len(s) >= 3 and not s.endswith(".") and s.isascii():
+                    chosen = s.title()
+                    break
+            if chosen:
+                out[unicodedata.normalize("NFKC", str(jp_key)).strip()] = chosen
+    return out
+
+
+def _format_variant_info(
+    rec: UnitAliasRecord,
+    variant_en_map: Mapping[str, str],
+) -> CharacterVariantInfo:
+    uid = rec.unit_id
+    base4 = str(uid)[:4]
+    raw_name = rec.unit_name or rec.unit_name_jp or str(uid)
+    base_en, var_en = _strip_variant_suffix(rec.unit_name)
+    _base_jp, var_jp = _strip_variant_suffix(rec.unit_name_jp or rec.unit_name)
+
+    if var_en and var_en.isascii():
+        tag = var_en.strip()
+    elif var_jp and var_jp in variant_en_map:
+        tag = variant_en_map[var_jp]
+    elif var_jp:
+        tag = f"Alt {base4}"
+    else:
+        tag = "Default"
+
+    display = f"{tag} ({uid})"
+    if not base_en and rec.unit_name_jp:
+        raw_name = rec.unit_name_jp
+    return CharacterVariantInfo(
+        unit_id=uid,
+        base4=base4,
+        display_label=display,
+        variant_tag=tag,
+        unit_name=raw_name,
+        unit_name_jp=rec.unit_name_jp,
+    )
+
+
+def _load_packaged_event_aliases(
+    path: Path | None,
+) -> tuple[dict[str, dict[str, Any]], str | None]:
+    if path is None or not path.is_file():
+        return {}, None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            raise AliasStoreError("event_aliases.json root must be an object.")
+        if raw.get("schema_version") != SCHEMA_VERSION:
+            raise AliasStoreError(
+                f"Unsupported event_aliases.json schema_version {raw.get('schema_version')!r}."
+            )
+        events = _validate_events_mapping(raw.get("events", {}))
+        return events, None
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, AliasStoreError) as exc:
+        return {}, f"Ignoring invalid {path.name}: {exc}"
+
+
+class _LazyMasterDbCache:
+    """Compact read-only Master DB lookup cache populated at most once per resolver."""
+
+    def __init__(
+        self,
+        *,
+        sqlite_path: Path | None = None,
+        mdb: MDB | None = None,
+    ) -> None:
+        self._sqlite_path = sqlite_path
+        self._mdb = mdb
+        self._loaded = False
+        self.db_available = False
+        self.source_label = "master.db"
+        self.table_notices: list[str] = []
+
+        self.bond_stories_by_req_id: dict[int, list[int]] = {}
+        self.bond_stories_by_group_id: dict[int, list[int]] = {}
+        self.stills_by_story_id: dict[int, list[int]] = {}
+        self.bond_stills_by_unit_id: dict[int, list[int]] = {}
+        self.db_events: list[EventRegistryEntry] = []
+        self.events_truncated = False
+
+    def ensure_loaded(self) -> None:
+        if self._loaded:
+            return
+        self._loaded = True
+        if self._mdb is not None:
+            self._load_from_mdb(self._mdb)
+        elif self._sqlite_path is not None:
+            self._load_from_sqlite(self._sqlite_path)
+
+    def _detect_source_label(self, path: Path | None) -> str:
+        if path is not None and "cdb_derived" in path.name.casefold():
+            return "master_cdb_derived.db"
+        return path.name if path is not None else "master.db"
+
+    def _load_from_mdb(self, db: MDB) -> None:
+        try:
+            tables = {
+                str(r[0])
+                for r in db.fetchall(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+                )
+            }
+        except Exception as exc:
+            self.table_notices.append(f"Master DB inspection unavailable: {exc}")
+            return
+
+        self.db_available = True
+        db_path = getattr(db, "path", None)
+        self.source_label = self._detect_source_label(Path(db_path) if db_path else None)
+
+        def _query(sql: str, params: Sequence[Any] = ()) -> list[tuple[Any, ...]]:
+            return list(db.fetchall(sql, tuple(params)))
+
+        def _cols(table: str) -> set[str]:
+            return {str(r[1]) for r in db.fetchall(f"PRAGMA table_info({_quote_ident(table)})")}
+
+        self._populate(tables, _cols, _query)
+
+    def _load_from_sqlite(self, path: Path) -> None:
+        resolved = path.expanduser()
+        if not resolved.exists():
+            return
+        try:
+            st = resolved.lstat()
+        except OSError:
+            return
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+            return
+
+        ticks = 0
+
+        def _progress() -> int:
+            nonlocal ticks
+            ticks += 1
+            return 1 if ticks > MAX_SQLITE_PROGRESS_TICKS else 0
+
+        conn: sqlite3.Connection | None = None
+        try:
+            conn = sqlite3.connect(_sqlite_ro_uri(resolved), uri=True)
+            conn.set_progress_handler(_progress, 1_000)
+            conn.execute("PRAGMA query_only = ON")
+            cursor = conn.cursor()
+            tables = {
+                str(r[0])
+                for r in cursor.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+                ).fetchall()
+            }
+            self.db_available = True
+            self.source_label = self._detect_source_label(resolved)
+
+            def _query(sql: str, params: Sequence[Any] = ()) -> list[tuple[Any, ...]]:
+                return list(cursor.execute(sql, tuple(params)).fetchall())
+
+            def _cols(table: str) -> set[str]:
+                return {
+                    str(r[1])
+                    for r in cursor.execute(f"PRAGMA table_info({_quote_ident(table)})").fetchall()
+                }
+
+            self._populate(tables, _cols, _query)
+        except Exception as exc:
+            self.table_notices.append(f"Master DB lookup degraded safely: {exc}")
+        finally:
+            if conn is not None:
+                try:
+                    conn.set_progress_handler(None, 0)
+                except sqlite3.Error:
+                    pass
+                conn.close()
+
+    def _populate(
+        self,
+        tables: set[str],
+        get_cols: Any,
+        query: Any,
+    ) -> None:
+        # 1. story_detail -> 7-digit 1xxxxxx character Bond Stories
+        if "story_detail" in tables:
+            cols = get_cols("story_detail")
+            if "story_id" in cols and ("requirement_id" in cols or "story_group_id" in cols):
+                req_expr = '"requirement_id"' if "requirement_id" in cols else "0"
+                grp_expr = '"story_group_id"' if "story_group_id" in cols else "0"
+                rows = query(
+                    f'SELECT "story_id", {req_expr}, {grp_expr} '
+                    f'FROM "story_detail" '
+                    f'WHERE "story_id" >= ? AND "story_id" <= ? '
+                    f'ORDER BY "story_id" ASC LIMIT ?',
+                    (BOND_STORY_ID_MIN, BOND_STORY_ID_MAX, MAX_DB_SCAN_ROWS),
+                )
+                for sid_raw, req_raw, grp_raw in rows:
+                    if isinstance(sid_raw, bool) or not isinstance(sid_raw, int):
+                        continue
+                    req_id = req_raw if (isinstance(req_raw, int) and not isinstance(req_raw, bool)) else 0
+                    grp_id = grp_raw if (isinstance(grp_raw, int) and not isinstance(grp_raw, bool)) else 0
+                    if req_id > 0:
+                        bucket = self.bond_stories_by_req_id.setdefault(req_id, [])
+                        if sid_raw not in bucket:
+                            bucket.append(sid_raw)
+                    elif grp_id > 0:
+                        bucket = self.bond_stories_by_group_id.setdefault(grp_id, [])
+                        if sid_raw not in bucket:
+                            bucket.append(sid_raw)
+        else:
+            self.table_notices.append("Master DB lacks story_detail table; Bond Story links unavailable.")
+
+        # 2. still -> story_id -> still_id & unit_id_* -> Bond CG (1xxxxxxxx only)
+        if "still" in tables:
+            cols = get_cols("still")
+            if "still_id" in cols:
+                has_story = "story_id" in cols
+                unit_cols = [f"unit_id_{i}" for i in range(1, 11) if f"unit_id_{i}" in cols]
+                select_cols = ['"still_id"']
+                if has_story:
+                    select_cols.append('"story_id"')
+                select_cols.extend(_quote_ident(c) for c in unit_cols)
+                rows = query(
+                    f'SELECT {", ".join(select_cols)} FROM "still" '
+                    f'WHERE "still_id" IS NOT NULL AND "still_id" > 0 '
+                    f'ORDER BY "still_id" ASC LIMIT ?',
+                    (MAX_DB_SCAN_ROWS,),
+                )
+                for row in rows:
+                    still_id = row[0]
+                    if isinstance(still_id, bool) or not isinstance(still_id, int) or still_id <= 0:
+                        continue
+                    offset = 1
+                    if has_story:
+                        story_id = row[1]
+                        offset = 2
+                        if isinstance(story_id, int) and not isinstance(story_id, bool) and story_id > 0:
+                            sb = self.stills_by_story_id.setdefault(story_id, [])
+                            if still_id not in sb:
+                                sb.append(still_id)
+                    # Tempering Lock 5: never silently mix 5xxxxxxxx event guest CGs into Bond CGs.
+                    if BOND_STILL_ID_MIN <= still_id <= BOND_STILL_ID_MAX:
+                        for raw_uid in row[offset:]:
+                            if isinstance(raw_uid, int) and not isinstance(raw_uid, bool) and _is_playable_unit_id(raw_uid):
+                                ub = self.bond_stills_by_unit_id.setdefault(raw_uid, [])
+                                if still_id not in ub:
+                                    ub.append(still_id)
+        else:
+            self.table_notices.append("Master DB lacks still table; Bond CG links unavailable.")
+
+        # 3. Event Registry tables (hatsune_schedule, shiori_event_list, event_story_detail, seven_story_data)
+        missing_schedule_tables: list[str] = []
+        hatsune_events: dict[int, dict[str, Any]] = {}
+        shiori_events: dict[int, dict[str, Any]] = {}
+
+        if "hatsune_schedule" in tables:
+            cols = get_cols("hatsune_schedule")
+            if "event_id" in cols:
+                orig_expr = '"original_event_id"' if "original_event_id" in cols else "0"
+                series_expr = '"series_event_id"' if "series_event_id" in cols else "0"
+                rows = query(
+                    f'SELECT "event_id", {orig_expr}, {series_expr} '
+                    f'FROM "hatsune_schedule" WHERE "event_id" IS NOT NULL AND "event_id" > 0 '
+                    f'ORDER BY "event_id" ASC LIMIT ?',
+                    (MAX_DB_EVENT_ROWS + 1,),
+                )
+                if len(rows) > MAX_DB_EVENT_ROWS:
+                    self.events_truncated = True
+                    rows = rows[:MAX_DB_EVENT_ROWS]
+                for eid, orig_id, series_id in rows:
+                    if isinstance(eid, int) and not isinstance(eid, bool) and eid > 0:
+                        hatsune_events[eid] = {
+                            "original_event_id": orig_id if isinstance(orig_id, int) else 0,
+                            "series_event_id": series_id if isinstance(series_id, int) else 0,
+                        }
+        else:
+            missing_schedule_tables.append("hatsune_schedule")
+
+        if "shiori_event_list" in tables:
+            cols = get_cols("shiori_event_list")
+            if "event_id" in cols:
+                orig_expr = '"original_event_id"' if "original_event_id" in cols else "0"
+                rows = query(
+                    f'SELECT "event_id", {orig_expr} '
+                    f'FROM "shiori_event_list" WHERE "event_id" IS NOT NULL AND "event_id" > 0 '
+                    f'ORDER BY "event_id" ASC LIMIT ?',
+                    (MAX_DB_EVENT_ROWS + 1,),
+                )
+                if len(rows) > MAX_DB_EVENT_ROWS:
+                    self.events_truncated = True
+                    rows = rows[:MAX_DB_EVENT_ROWS]
+                for eid, orig_id in rows:
+                    if isinstance(eid, int) and not isinstance(eid, bool) and eid > 0:
+                        shiori_events[eid] = {
+                            "original_event_id": orig_id if isinstance(orig_id, int) else 0,
+                        }
+        else:
+            missing_schedule_tables.append("shiori_event_list")
+
+        if missing_schedule_tables:
+            self.table_notices.append(
+                f"Active {self.source_label} lacks {', '.join(missing_schedule_tables)}; "
+                "event schedule / shiori teaser IDs unavailable."
+            )
+
+        # Group event_story_detail by story_group_id BEFORE capping at MAX_DB_EVENT_ROWS.
+        grouped_event_stories: dict[int, dict[str, Any]] = {}
+        if "event_story_detail" in tables:
+            cols = get_cols("event_story_detail")
+            if "story_id" in cols and "story_group_id" in cols:
+                title_expr = '"title"' if "title" in cols else "''"
+                sub_expr = '"sub_title"' if "sub_title" in cols else "''"
+                rows = query(
+                    f'SELECT "story_group_id", "story_id", {title_expr}, {sub_expr} '
+                    f'FROM "event_story_detail" '
+                    f'WHERE "story_group_id" IS NOT NULL AND "story_group_id" > 0 '
+                    f'ORDER BY "story_group_id" ASC, "story_id" ASC LIMIT ?',
+                    (MAX_DB_SCAN_ROWS,),
+                )
+                for gid, sid, title_val, sub_val in rows:
+                    if isinstance(gid, bool) or not isinstance(gid, int) or gid <= 0:
+                        continue
+                    entry = grouped_event_stories.setdefault(
+                        gid,
+                        {"story_ids": [], "titles": [], "still_ids": []},
+                    )
+                    if isinstance(sid, int) and not isinstance(sid, bool) and sid > 0:
+                        if sid not in entry["story_ids"]:
+                            entry["story_ids"].append(sid)
+                        for st_id in self.stills_by_story_id.get(sid, ()):
+                            if st_id not in entry["still_ids"]:
+                                entry["still_ids"].append(st_id)
+                    for raw_t in (title_val, sub_val):
+                        t_clean = unicodedata.normalize("NFKC", str(raw_t or "")).strip()
+                        if t_clean and t_clean not in entry["titles"] and len(entry["titles"]) < 4:
+                            entry["titles"].append(t_clean)
+
+        # Group seven_story_data by event_id BEFORE capping at MAX_DB_EVENT_ROWS.
+        grouped_seven_stories: dict[int, dict[str, Any]] = {}
+        if "seven_story_data" in tables:
+            cols = get_cols("seven_story_data")
+            if "story_id" in cols and "event_id" in cols:
+                title_expr = '"title"' if "title" in cols else "''"
+                sub_expr = '"sub_title"' if "sub_title" in cols else "''"
+                rows = query(
+                    f'SELECT "event_id", "story_id", {title_expr}, {sub_expr} '
+                    f'FROM "seven_story_data" '
+                    f'WHERE "event_id" IS NOT NULL AND "event_id" > 0 '
+                    f'ORDER BY "event_id" ASC, "story_id" ASC LIMIT ?',
+                    (MAX_DB_SCAN_ROWS,),
+                )
+                for eid, sid, title_val, sub_val in rows:
+                    if isinstance(eid, bool) or not isinstance(eid, int) or eid <= 0:
+                        continue
+                    entry = grouped_seven_stories.setdefault(
+                        eid,
+                        {"story_ids": [], "titles": [], "still_ids": []},
+                    )
+                    if isinstance(sid, int) and not isinstance(sid, bool) and sid > 0:
+                        if sid not in entry["story_ids"]:
+                            entry["story_ids"].append(sid)
+                        for st_id in self.stills_by_story_id.get(sid, ()):
+                            if st_id not in entry["still_ids"]:
+                                entry["still_ids"].append(st_id)
+                    for raw_t in (title_val, sub_val):
+                        t_clean = unicodedata.normalize("NFKC", str(raw_t or "")).strip()
+                        if t_clean and t_clean not in entry["titles"] and len(entry["titles"]) < 4:
+                            entry["titles"].append(t_clean)
+
+        # Materialize bounded EventRegistryEntry list (capped at MAX_DB_EVENT_ROWS).
+        entries: list[EventRegistryEntry] = []
+
+        # Link shiori_event_list entries (shiori_event_ids -> a/event_shiori_teaser_<id>.unity3d)
+        for shiori_eid in sorted(shiori_events.keys()):
+            orig_id = shiori_events[shiori_eid].get("original_event_id", 0)
+            eid_tuple = tuple(dict.fromkeys(x for x in (shiori_eid, orig_id) if x > 0))
+            ev_group_id = (5000 + (orig_id % 1000)) if orig_id > 0 else 0
+            ev_group = grouped_event_stories.get(ev_group_id) if ev_group_id > 0 else None
+            seven = grouped_seven_stories.get(shiori_eid) or grouped_seven_stories.get(orig_id)
+
+            grp_ids: list[int] = []
+            s_ids_list: list[int] = []
+            st_ids_list: list[int] = []
+            titles_list: list[str] = []
+
+            if ev_group is not None:
+                grp_ids.append(ev_group_id)
+                for sid in ev_group["story_ids"]:
+                    if sid not in s_ids_list:
+                        s_ids_list.append(sid)
+                for st_id in ev_group["still_ids"]:
+                    if st_id not in st_ids_list:
+                        st_ids_list.append(st_id)
+                for t_lbl in ev_group["titles"]:
+                    if t_lbl not in titles_list:
+                        titles_list.append(t_lbl)
+
+            if seven is not None:
+                for sid in seven["story_ids"]:
+                    if sid not in s_ids_list:
+                        s_ids_list.append(sid)
+                for st_id in seven["still_ids"]:
+                    if st_id not in st_ids_list:
+                        st_ids_list.append(st_id)
+                for t_lbl in seven["titles"]:
+                    if t_lbl not in titles_list:
+                        titles_list.append(t_lbl)
+
+            title_lbl = (
+                titles_list[0]
+                if titles_list
+                else f"Side Story Event #{shiori_eid}"
+            )
+            entries.append(
+                EventRegistryEntry(
+                    key=f"shiori:{shiori_eid}",
+                    title=title_lbl,
+                    aliases=tuple(titles_list),
+                    event_ids=eid_tuple,
+                    story_group_ids=tuple(grp_ids),
+                    story_ids=tuple(s_ids_list),
+                    still_ids=tuple(st_ids_list),
+                    shiori_event_ids=(shiori_eid,),
+                    source=self.source_label,
+                    evidence="Candidate",
+                    notes="Derived from shiori_event_list (teaser + linked story/still IDs).",
+                )
+            )
+
+        # Group-keyed event_story_detail entries (5xxx families)
+        for gid in sorted(grouped_event_stories.keys()):
+            info = grouped_event_stories[gid]
+            primary_title = info["titles"][0] if info["titles"] else f"Story Event Group {gid}"
+            entries.append(
+                EventRegistryEntry(
+                    key=f"event_group:{gid}",
+                    title=primary_title,
+                    aliases=tuple(info["titles"]),
+                    story_group_ids=(gid,),
+                    story_ids=tuple(info["story_ids"]),
+                    still_ids=tuple(info["still_ids"]),
+                    source=self.source_label,
+                    evidence="Candidate",
+                    notes="Derived from event_story_detail grouped by story_group_id.",
+                )
+            )
+
+        # Event-keyed seven_story_data entries not already emitted via shiori_event_list
+        emitted_eids = {eid for e in entries for eid in e.event_ids}
+        for eid in sorted(grouped_seven_stories.keys()):
+            if eid in emitted_eids:
+                continue
+            info = grouped_seven_stories[eid]
+            primary_title = info["titles"][0] if info["titles"] else f"Event #{eid}"
+            entries.append(
+                EventRegistryEntry(
+                    key=f"seven_event:{eid}",
+                    title=primary_title,
+                    aliases=tuple(info["titles"]),
+                    event_ids=(eid,),
+                    story_ids=tuple(info["story_ids"]),
+                    still_ids=tuple(info["still_ids"]),
+                    source=self.source_label,
+                    evidence="Candidate",
+                    notes="Derived from seven_story_data grouped by event_id.",
+                )
+            )
+
+        # Remaining hatsune_schedule entries
+        emitted_eids = {eid for e in entries for eid in e.event_ids}
+        for eid in sorted(hatsune_events.keys()):
+            if eid in emitted_eids:
+                continue
+            orig_id = hatsune_events[eid].get("original_event_id", 0)
+            eid_tuple = tuple(dict.fromkeys(x for x in (eid, orig_id) if x > 0))
+            entries.append(
+                EventRegistryEntry(
+                    key=f"hatsune:{eid}",
+                    title=f"Story Event #{eid}",
+                    event_ids=eid_tuple,
+                    source=self.source_label,
+                    evidence="Candidate",
+                    notes="Derived from hatsune_schedule.",
+                )
+            )
+
+        if len(entries) > MAX_DB_EVENT_ROWS:
+            self.events_truncated = True
+            entries = entries[:MAX_DB_EVENT_ROWS]
+        if self.events_truncated:
+            self.table_notices.append(
+                f"Event Registry truncated to {MAX_DB_EVENT_ROWS} entries; additional Master DB events may be omitted."
+            )
+        self.db_events = entries
+
+

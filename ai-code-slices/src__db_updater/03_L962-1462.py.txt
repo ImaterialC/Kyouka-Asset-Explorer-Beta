@@ -1,0 +1,501 @@
+    def _ensure_latest_locked(
+        self,
+        *,
+        on_log: Callable[[str, str], None] | None = None,
+        legacy_candidates: tuple[Path | str, ...] = (),
+        force: bool = False,
+        cancel_event: threading.Event | None = None,
+    ) -> Path:
+        """
+        Ensure an up-to-date database is available.
+
+        Valid local candidates are adopted when the canonical file is missing
+        or invalid. The selected provider is checked when reachable, and the
+        local copy is refreshed when its version or transfer metadata differs.
+        """
+        _raise_if_cancelled(cancel_event)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        required_min_tables = (
+            MIN_DERIVED_TABLES
+            if self.provider == MASTER_DB_SOURCE_OFFICIAL_CDB
+            else MIN_EXPECTED_TABLES
+        )
+        local_validation = self.validate_database_file(
+            self.db_path, min_tables=required_min_tables
+        )
+
+        if not local_validation.valid and self.provider != MASTER_DB_SOURCE_OFFICIAL_CDB:
+            for candidate in legacy_candidates:
+                _raise_if_cancelled(cancel_event)
+                legacy_path = Path(candidate).expanduser()
+                if legacy_path.resolve() == self.db_path or not legacy_path.is_file():
+                    continue
+                candidate_validation = self.validate_database_file(
+                    legacy_path, min_tables=MIN_EXPECTED_TABLES
+                )
+                if not candidate_validation.valid:
+                    continue
+
+                adopting_path = _create_unique_staging_path(
+                    self.db_path,
+                    suffix=".adopting",
+                )
+                try:
+                    # Stage and validate the copy before replacing a missing or
+                    # corrupt canonical DB. A failed copy never damages the active path.
+                    shutil.copy2(legacy_path, adopting_path)
+                    staged_validation = self.validate_database_file(
+                        adopting_path, min_tables=MIN_EXPECTED_TABLES
+                    )
+                    if not staged_validation.valid:
+                        self._log(
+                            on_log,
+                            "warn",
+                            f"Could not adopt database snapshot from {legacy_path}: "
+                            f"{staged_validation.message}",
+                        )
+                        continue
+                    _raise_if_cancelled(cancel_event)
+                    os.replace(adopting_path, self.db_path)
+                    local_validation = staged_validation
+                    try:
+                        self._record_adopted_database(legacy_path, staged_validation)
+                    except OSError as exc:
+                        self._log(
+                            on_log,
+                            "warn",
+                            f"Database snapshot was adopted, but its sidecar metadata "
+                            f"could not be saved: {exc}",
+                        )
+                    self._log(
+                        on_log,
+                        "info",
+                        f"Adopted valid database snapshot from {legacy_path}.",
+                    )
+                    break
+                finally:
+                    adopting_path.unlink(missing_ok=True)
+
+        try:
+            remote = self.inspect_remote(cancel_event=cancel_event)
+            _raise_if_cancelled(cancel_event)
+        except DatabaseUpdateCancelledError:
+            raise
+        except DatabaseUpdateError as exc:
+            if cancel_event is not None and cancel_event.is_set():
+                raise DatabaseUpdateCancelledError("Master DB update cancelled.") from exc
+            if local_validation.valid:
+                self._log(
+                    on_log,
+                    "warn",
+                    f"{self.source_name} could not be checked; using the validated local database. {exc}",
+                )
+                return self.db_path
+            raise DatabaseUpdateError(
+                f"No valid local {self.db_path.name} is available and {self.source_name} is unreachable. {exc}"
+            ) from exc
+
+        if not force and not self._needs_update(remote, local_validation):
+            self._log(
+                on_log,
+                "info",
+                f"{self.db_path.name} is current (version {remote.version or 'unknown'}; "
+                f"{local_validation.table_count} tables).",
+            )
+            return self.db_path
+
+        reason = (
+            "installing the initial database"
+            if not local_validation.valid
+            else f"updating to version {remote.version or 'latest'}"
+        )
+        self._log(
+            on_log,
+            "info",
+            f"Downloading {self.source_name} {self.db_path.name} ({reason})...",
+        )
+        if self.provider == MASTER_DB_SOURCE_OFFICIAL_CDB:
+            return self._download_and_install_official_cdb_locked(
+                remote,
+                on_log=on_log,
+                force=force,
+                cancel_event=cancel_event,
+            )
+        self._download_and_install_locked(remote, on_log=on_log, cancel_event=cancel_event)
+        return self.db_path
+
+    def _download_and_install_official_cdb_locked(
+        self,
+        remote: RemoteDatabaseInfo | None = None,
+        *,
+        on_log: Callable[[str, str], None] | None = None,
+        force: bool = False,
+        cancel_event: threading.Event | None = None,
+    ) -> Path:
+        from .cdb_master_adapter import CdbMasterAdapterError, build_derived_master_db
+        from .downloader import DownloadCancelledError, RobustDownloader
+        from .files import CdbFile
+
+        _raise_if_cancelled(cancel_event)
+        if remote is None or not remote.content_md5 or not remote.raw_path:
+            remote = self.inspect_remote(cancel_event=cancel_event)
+        _raise_if_cancelled(cancel_event)
+        _enforce_master_db_download_limit(remote.size_bytes, source="Official CDB manifest")
+
+        raw_cdb_path = self._find_verified_local_cdb(remote.size_bytes, remote.content_md5)
+        if raw_cdb_path is not None:
+            self._log(
+                on_log,
+                "info",
+                f"Reusing verified local {raw_cdb_path.name} "
+                f"(size={remote.size_bytes:,} bytes, md5={remote.content_md5[:12]}...).",
+            )
+        else:
+            cache_dir = self._cdb_cache_dir()
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            cdb_item = CdbFile(
+                remote.raw_path or "a/masterdata_master_0003.cdb",
+                remote.pool_token or "direct",
+                remote.size_bytes,
+                base_dir=cache_dir,
+                content_md5=remote.content_md5,
+                manifest_name="masterdata_assetmanifest",
+                truth_version=int(remote.version or 0),
+            )
+            dl = RobustDownloader(
+                self._downloader_settings(),
+                cancel_event=cancel_event,
+                on_log=on_log,
+                telemetry=getattr(self, "_telemetry", None),
+            )
+            try:
+                dl.download(
+                    remote.url or cdb_item.url,
+                    cdb_item.path,
+                    expected_size=cdb_item.size,
+                    expected_md5=cdb_item.content_md5,
+                    mode=DownloadMode.SKIP,
+                    quiet=True,
+                    max_bytes=MAX_MASTER_DB_DOWNLOAD_BYTES,
+                )
+            except DownloadCancelledError as exc:
+                raise DatabaseUpdateCancelledError("Master DB update cancelled.") from exc
+            except Exception as exc:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise DatabaseUpdateCancelledError("Master DB update cancelled.") from exc
+                raise DatabaseUpdateError(
+                    f"Failed to download verified masterdata_master_0003.cdb: {exc}"
+                ) from exc
+            finally:
+                dl.close()
+            raw_cdb_path = cdb_item.path
+
+        _raise_if_cancelled(cancel_event)
+        from .cdb_master_adapter import MASTER_CDB_PROVENANCE_FILENAME
+
+        skip_signature = self.certificate_path is None and self.tally_path is None
+        prov_path = self.db_path.with_name(MASTER_CDB_PROVENANCE_FILENAME)
+        previous_exists = self.db_path.is_file()
+        previous_prov_exists = prov_path.is_file()
+        rollback_db_backup: Path | None = None
+        rollback_prov_backup: Path | None = None
+        meta_temp: Path | None = None
+
+        try:
+            if previous_exists:
+                rollback_db_backup = _create_unique_staging_path(
+                    self.db_path, suffix=".rollback_src"
+                )
+                shutil.copy2(self.db_path, rollback_db_backup)
+                try:
+                    if self.validate_database_file(
+                        self.db_path, min_tables=MIN_DERIVED_TABLES
+                    ).valid:
+                        shutil.copy2(self.db_path, self.backup_path)
+                except OSError:
+                    pass
+            if previous_prov_exists:
+                rollback_prov_backup = _create_unique_staging_path(
+                    prov_path, suffix=".rollback_src"
+                )
+                shutil.copy2(prov_path, rollback_prov_backup)
+
+            try:
+                derived = build_derived_master_db(
+                    raw_cdb_path,
+                    self.db_path,
+                    truth_version=remote.version,
+                    certificate_path=self.certificate_path,
+                    tally_path=self.tally_path,
+                    skip_signature=skip_signature,
+                    expected_size=remote.size_bytes or None,
+                    expected_md5=remote.content_md5 or None,
+                    force=force,
+                )
+            except CdbMasterAdapterError as exc:
+                raise DatabaseUpdateError(
+                    f"Failed to derive Master DB from {raw_cdb_path.name}: {exc}"
+                ) from exc
+
+            def _rollback_official_cdb_state() -> None:
+                if previous_exists and rollback_db_backup is not None and rollback_db_backup.is_file():
+                    rb_db = _create_unique_staging_path(self.db_path, suffix=".rollback")
+                    try:
+                        shutil.copy2(rollback_db_backup, rb_db)
+                        os.replace(rb_db, self.db_path)
+                    finally:
+                        rb_db.unlink(missing_ok=True)
+                elif not previous_exists:
+                    self.db_path.unlink(missing_ok=True)
+
+                if (
+                    previous_prov_exists
+                    and rollback_prov_backup is not None
+                    and rollback_prov_backup.is_file()
+                ):
+                    rb_prov = _create_unique_staging_path(prov_path, suffix=".rollback")
+                    try:
+                        shutil.copy2(rollback_prov_backup, rb_prov)
+                        os.replace(rb_prov, prov_path)
+                    finally:
+                        rb_prov.unlink(missing_ok=True)
+                elif not previous_prov_exists:
+                    prov_path.unlink(missing_ok=True)
+
+            try:
+                _raise_if_cancelled(cancel_event)
+                metadata = {
+                    "source": self.source_name,
+                    "provider": MASTER_DB_SOURCE_OFFICIAL_CDB,
+                    "source_url": OFFICIAL_CDB_SOURCE_URL,
+                    "download_url": remote.url,
+                    "filename": remote.filename or raw_cdb_path.name,
+                    "version": remote.version,
+                    "content_md5": remote.content_md5,
+                    "pool_token": remote.pool_token,
+                    "size_bytes": self.db_path.stat().st_size,
+                    "etag": remote.etag,
+                    "sha256": derived.derived_db_sha256,
+                    "source_cdb_sha256": derived.source_cdb_sha256,
+                    "decoded_sqlite_sha256": derived.decoded_sqlite_sha256,
+                    "rsa_signature_status": derived.rsa_signature_status,
+                    "aes_gcm_status": derived.aes_gcm_status,
+                    "decryption_outcome": derived.provenance.get("decryption_outcome"),
+                    "provenance_path": str(derived.provenance_path),
+                    "table_count": derived.table_count,
+                    "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                }
+                meta_temp = _create_unique_staging_path(self.meta_path, suffix=".tmp")
+                meta_temp.write_text(
+                    json.dumps(metadata, indent=2, ensure_ascii=False),
+                    encoding="utf-8",
+                )
+                _raise_if_cancelled(cancel_event)
+                os.replace(meta_temp, self.meta_path)
+                meta_temp = None
+            except DatabaseUpdateCancelledError:
+                try:
+                    _rollback_official_cdb_state()
+                except Exception:
+                    pass
+                raise
+            except Exception as metadata_error:
+                try:
+                    _rollback_official_cdb_state()
+                except Exception as rollback_error:
+                    raise DatabaseUpdateError(
+                        "Master DB metadata activation failed and restoring the "
+                        f"previous derived database also failed: {metadata_error}; {rollback_error}"
+                    ) from metadata_error
+                raise DatabaseUpdateError(
+                    "Master DB metadata activation failed; the previous derived database "
+                    f"was restored: {metadata_error}"
+                ) from metadata_error
+        finally:
+            if meta_temp is not None:
+                meta_temp.unlink(missing_ok=True)
+            if rollback_db_backup is not None:
+                rollback_db_backup.unlink(missing_ok=True)
+            if rollback_prov_backup is not None:
+                rollback_prov_backup.unlink(missing_ok=True)
+
+        prov_note = f"{derived.rsa_signature_status}/{derived.aes_gcm_status}"
+        self._log(
+            on_log,
+            "success",
+            f"Installed {self.source_name} {self.db_path.name} version "
+            f"{remote.version or 'unknown'} ({derived.table_count} tables, {prov_note}).",
+        )
+        return self.db_path
+
+    def download_and_install(
+        self,
+        remote: RemoteDatabaseInfo | None = None,
+        *,
+        on_log: Callable[[str, str], None] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> Path:
+        """Download and activate a Master DB under the per-database update lock."""
+        with _master_db_update_lock(self.db_path, cancel_event):
+            if self.provider == MASTER_DB_SOURCE_OFFICIAL_CDB:
+                return self._download_and_install_official_cdb_locked(
+                    remote,
+                    on_log=on_log,
+                    cancel_event=cancel_event,
+                )
+            return self._download_and_install_locked(
+                remote,
+                on_log=on_log,
+                cancel_event=cancel_event,
+            )
+
+    def _download_and_install_locked(
+        self,
+        remote: RemoteDatabaseInfo | None = None,
+        *,
+        on_log: Callable[[str, str], None] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> Path:
+        _raise_if_cancelled(cancel_event)
+        remote = remote or self.inspect_remote()
+        _validate_https_endpoint(remote.url, context="Master DB download URL")
+        _raise_if_cancelled(cancel_event)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        _enforce_master_db_download_limit(remote.size_bytes, source="remote metadata")
+        request = Request(
+            remote.url,
+            headers={"User-Agent": USER_AGENT},
+            method="GET",
+        )
+        temporary = _create_unique_staging_path(self.db_path, suffix=".downloading")
+        digest = hashlib.sha256()
+        downloaded = 0
+        headers: Mapping[str, str] = {}
+
+        try:
+            with self._tracked_https_open(request) as response:
+                headers = response.headers
+                response_info = parse_remote_database_info(headers, remote.url)
+                _enforce_master_db_download_limit(
+                    response_info.size_bytes,
+                    source="GET Content-Length",
+                )
+                expected_size = remote.size_bytes or response_info.size_bytes
+                with temporary.open("wb") as output:
+                    while True:
+                        _raise_if_cancelled(cancel_event)
+                        chunk = response.read(256 * 1024)
+                        if not chunk:
+                            break
+                        next_size = downloaded + len(chunk)
+                        if next_size > MAX_MASTER_DB_DOWNLOAD_BYTES:
+                            raise DatabaseUpdateError(
+                                "Master DB response exceeded the "
+                                f"{MAX_MASTER_DB_DOWNLOAD_BYTES:,}-byte application safety limit "
+                                f"(received at least {next_size:,} bytes)."
+                            )
+                        if expected_size and next_size > expected_size:
+                            raise DatabaseUpdateError(
+                                "Database response exceeded its declared size: "
+                                f"expected {expected_size:,} bytes, received at least {next_size:,} bytes."
+                            )
+                        output.write(chunk)
+                        digest.update(chunk)
+                        downloaded = next_size
+
+            if expected_size and downloaded != expected_size:
+                raise DatabaseUpdateError(
+                    f"Incomplete database download: expected {expected_size:,} bytes, "
+                    f"received {downloaded:,} bytes."
+                )
+
+            _raise_if_cancelled(cancel_event)
+            validation = self.validate_database_file(
+                temporary, min_tables=MIN_EXPECTED_TABLES
+            )
+            if not validation.valid:
+                raise DatabaseUpdateError(
+                    f"Downloaded master.db failed validation: {validation.message}"
+                )
+
+            effective_info = response_info
+            if not effective_info.version and remote.version:
+                effective_info = RemoteDatabaseInfo(
+                    url=remote.url,
+                    filename=remote.filename,
+                    version=remote.version,
+                    size_bytes=remote.size_bytes or downloaded,
+                    etag=remote.etag,
+                    last_modified=remote.last_modified,
+                )
+            metadata = {
+                "source": self.source_name,
+                "source_url": self.remote_url,
+                "download_url": effective_info.url,
+                "filename": effective_info.filename,
+                "version": effective_info.version,
+                "size_bytes": downloaded,
+                "etag": effective_info.etag or remote.etag,
+                "last_modified": effective_info.last_modified or remote.last_modified,
+                "sha256": digest.hexdigest(),
+                "table_count": validation.table_count,
+                "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            }
+            meta_temp = _create_unique_staging_path(self.meta_path, suffix=".tmp")
+            previous_database_exists = self.db_path.is_file()
+            try:
+                # Complete every fallible metadata write before activating either file.
+                meta_temp.write_text(
+                    json.dumps(metadata, indent=2, ensure_ascii=False),
+                    encoding="utf-8",
+                )
+                _raise_if_cancelled(cancel_event)
+                if previous_database_exists:
+                    # Keep the old, known-good database as the user's recovery backup.
+                    shutil.copy2(self.db_path, self.backup_path)
+                _raise_if_cancelled(cancel_event)
+                os.replace(temporary, self.db_path)
+                try:
+                    os.replace(meta_temp, self.meta_path)
+                except Exception as metadata_error:
+                    # The sidecar is still the old one because os.replace is atomic.
+                    # Restore the active DB so it continues to match that sidecar.
+                    try:
+                        if previous_database_exists:
+                            rollback_temp = _create_unique_staging_path(
+                                self.db_path,
+                                suffix=".rollback",
+                            )
+                            try:
+                                shutil.copy2(self.backup_path, rollback_temp)
+                                os.replace(rollback_temp, self.db_path)
+                            finally:
+                                rollback_temp.unlink(missing_ok=True)
+                        else:
+                            self.db_path.unlink(missing_ok=True)
+                    except Exception as rollback_error:
+                        raise DatabaseUpdateError(
+                            "Master DB metadata activation failed and restoring the "
+                            f"previous database also failed: {metadata_error}; {rollback_error}"
+                        ) from metadata_error
+                    raise DatabaseUpdateError(
+                        "Master DB metadata activation failed; the previous database "
+                        f"was restored: {metadata_error}"
+                    ) from metadata_error
+            finally:
+                meta_temp.unlink(missing_ok=True)
+
+            self._log(
+                on_log,
+                "success",
+                f"Installed {self.source_name} master.db version "
+                f"{effective_info.version or 'unknown'} "
+                f"({validation.table_count} tables, {downloaded:,} bytes).",
+            )
+            return self.db_path
+        except DatabaseUpdateError:
+            raise
+        except Exception as exc:
+            raise DatabaseUpdateError(f"Could not download/install master.db: {exc}") from exc
+        finally:
+            temporary.unlink(missing_ok=True)
