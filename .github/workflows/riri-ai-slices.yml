@@ -2,191 +2,25 @@ name: Publish AI Code Slices Mirror
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
   workflow_dispatch:
+    inputs:
+      mode:
+        description: Publish or remove the owned ai-slices mirror
+        type: choice
+        options: [publish, teardown]
+        default: publish
 
-permissions:
-  contents: write
-
-concurrency:
-  group: riri-ai-slices-${{ github.ref }}
-  cancel-in-progress: true
+permissions: {}
 
 jobs:
-  publish-ai-slices:
-    name: Generate & Publish ai-slices Mirror
-    runs-on: ubuntu-latest
-    env:
-      TARGET_BRANCH: ai-slices
-      HANDOFF_DIR: ai-code-slices
-      # Pinned immutable full commit SHA for ImaterialC/Riri-the-splitter (v4.0.69)
-      RIRI_COMMIT: 52fbf644c5302857f8e3413648d7904370e56a51
-
-    steps:
-      - name: Checkout target repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          fetch-depth: 1
-
-      - name: Checkout Riri-the-splitter (pinned SHA)
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          repository: ImaterialC/Riri-the-splitter
-          ref: ${{ env.RIRI_COMMIT }}
-          path: .riri-tool-tmp
-          persist-credentials: false
-
-      - name: Prepare tool & run pre-flight guards
-        run: |
-          set -euo pipefail
-          mv .riri-tool-tmp "${RUNNER_TEMP}/riri"
-
-          if [ "${GITHUB_REF_NAME}" != "main" ]; then
-            echo "::error::Mirror workflow only runs from 'main' (got '${GITHUB_REF_NAME}')."
-            exit 2
-          fi
-
-          if [ -n "$(git status --porcelain)" ]; then
-            echo "::error::Working tree is dirty before Riri generation."
-            exit 2
-          fi
-
-          case "${TARGET_BRANCH,,}" in
-            main|master|head|"${GITHUB_REF_NAME,,}")
-              echo "::error::Refusing unsafe mirror target branch: ${TARGET_BRANCH}"
-              exit 2
-              ;;
-          esac
-          git check-ref-format --branch "${TARGET_BRANCH}" >/dev/null
-
-          if git check-ignore -q "${HANDOFF_DIR}"; then
-            echo "::error::Handoff directory '${HANDOFF_DIR}' is ignored by .gitignore. Add '!${HANDOFF_DIR}' and '!${HANDOFF_DIR}/**' to .gitignore so Riri can publish."
-            exit 2
-          fi
-
-          REMOTE_TIP=""
-          if git ls-remote --exit-code --heads origin "${TARGET_BRANCH}" >/dev/null 2>&1; then
-            git fetch --depth=1 origin "refs/heads/${TARGET_BRANCH}:refs/remotes/origin/${TARGET_BRANCH}"
-            REMOTE_TIP="$(git rev-parse "refs/remotes/origin/${TARGET_BRANCH}")"
-            if ! git log -1 --format=%B "${REMOTE_TIP}" | grep -qx "Riri-Mirror-Branch: true"; then
-              echo "::error::Remote branch '${TARGET_BRANCH}' exists without 'Riri-Mirror-Branch: true' trailer; refusing force-push."
-              exit 2
-            fi
-          fi
-          echo "REMOTE_TIP=${REMOTE_TIP}" >> "${GITHUB_ENV}"
-
-      - name: Generate slices & force-publish ai-slices (main + 1 commit)
-        run: |
-          set -euo pipefail
-          SOURCE_SHA="$(git rev-parse HEAD)"
-          STATE_DIR="$(mktemp -d "${RUNNER_TEMP}/riri-state.XXXXXX")"
-          LOG_FILE="${RUNNER_TEMP}/riri-run.log"
-          trap 'rm -rf "${STATE_DIR}" "${RUNNER_TEMP}/riri"' EXIT
-
-          # Run Riri while checked out on main so 00_MAP.md records Source Base HEAD & refs/heads/main accurately.
-          PYTHONPATH="${RUNNER_TEMP}/riri/src" \
-          XDG_STATE_HOME="${STATE_DIR}" \
-          PYTHONUTF8=1 \
-            python3 -m riri_splitter.cli split . \
-              --repo-mode --use-repo-root --confirm-broad-run \
-              --repo-handoff-dir "${HANDOFF_DIR}" \
-              --inject-doc-banner both --yes \
-              --ignore docs --ignore backups \
-              | tee "${LOG_FILE}"
-
-          # Parse and strictly validate exact published paths from RepoHandoffPublished.
-          mapfile -d '' -t STAGE_PATHS < <(
-            python3 - "${LOG_FILE}" "${HANDOFF_DIR}" <<'PY'
-          import json, pathlib, re, sys
-
-          log_path, expected_handoff = sys.argv[1], sys.argv[2]
-          pat = re.compile(r"^\[[^\]\r\n]+\] \[REPO\] RepoHandoffPublished: (\{.*\})$")
-          payloads = []
-          with open(log_path, encoding="utf-8") as fh:
-              for raw in fh:
-                  m = pat.fullmatch(raw.rstrip("\r\n"))
-                  if m:
-                      payloads.append(json.loads(m.group(1)))
-
-          if len(payloads) != 1 or not isinstance(payloads[0], dict):
-              raise SystemExit(f"Expected exactly 1 RepoHandoffPublished event, got {len(payloads)}.")
-          payload = payloads[0]
-          handoff_rel = payload.get("handoff_rel")
-          if handoff_rel != expected_handoff:
-              raise SystemExit(f"Unexpected handoff_rel: {handoff_rel!r} (expected {expected_handoff!r}).")
-
-          candidates = [handoff_rel]
-          if payload.get("pointer_rel"):
-              candidates.append(payload["pointer_rel"])
-          for key in ("injected_docs", "stripped_docs"):
-              items = payload.get(key) or []
-              if not isinstance(items, list):
-                  raise SystemExit(f"Invalid {key} field in RepoHandoffPublished.")
-              candidates.extend(items)
-
-          root = pathlib.Path.cwd().resolve()
-          approved = []
-          seen = set()
-          for rel in candidates:
-              if not isinstance(rel, str) or not rel or rel.startswith(("-", "/")) or "\\" in rel:
-                  raise SystemExit(f"Unsafe published path: {rel!r}")
-              parts = pathlib.PurePosixPath(rel).parts
-              if any(part in ("", ".", "..", ".git") for part in parts):
-                  raise SystemExit(f"Disallowed path component in: {rel!r}")
-              resolved = (root / rel).resolve()
-              if resolved != root and root not in resolved.parents:
-                  raise SystemExit(f"Path escapes repository root: {rel!r}")
-              if rel not in seen:
-                  seen.add(rel)
-                  approved.append(rel)
-
-          for rel in approved:
-              sys.stdout.write(rel + "\0")
-          PY
-          )
-
-          git checkout -B "${TARGET_BRANCH}" "${SOURCE_SHA}"
-          git add -- "${STAGE_PATHS[@]}"
-
-          # Verify staged files strictly stay within approved paths.
-          python3 - "${HANDOFF_DIR}" "${STAGE_PATHS[@]}" <<'PY'
-          import subprocess, sys
-
-          handoff_dir = sys.argv[1]
-          approved = set(sys.argv[2:])
-          out = subprocess.check_output(["git", "diff", "--cached", "--name-only", "-z"])
-          staged = [item.decode("utf-8") for item in out.split(b"\0") if item]
-          if not staged:
-              raise SystemExit("No files staged for mirror commit.")
-          prefix = handoff_dir.rstrip("/") + "/"
-          unexpected = [p for p in staged if p not in approved and not p.startswith(prefix)]
-          if unexpected:
-              raise SystemExit(f"Unexpected staged paths: {unexpected!r}")
-          print(f"[MIRROR] Verified {len(staged)} staged file(s) for publish.")
-          PY
-
-          git -c commit.gpgsign=false \
-              -c user.name="github-actions[bot]" \
-              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-              commit \
-              -m "chore(ai-slices): publish Riri AI code slices for ${SOURCE_SHA:0:12}" \
-              -m "Source-Base-HEAD: ${SOURCE_SHA}" \
-              -m "Riri-Commit: ${RIRI_COMMIT}" \
-              -m "Riri-Mirror-Branch: true"
-
-          PUBLISHED_SHA="$(git rev-parse HEAD)"
-
-          if [ -n "${REMOTE_TIP:-}" ]; then
-            git push --force-with-lease="refs/heads/${TARGET_BRANCH}:${REMOTE_TIP}" origin "HEAD:refs/heads/${TARGET_BRANCH}"
-          else
-            git push --force-with-lease="refs/heads/${TARGET_BRANCH}:" origin "HEAD:refs/heads/${TARGET_BRANCH}"
-          fi
-
-          {
-            echo "### Riri AI Code Slices Published"
-            echo "- **Mirror branch:** \`${TARGET_BRANCH}\` (\`${PUBLISHED_SHA:0:12}\`)"
-            echo "- **Source Base HEAD (\`main\`):** \`${SOURCE_SHA:0:12}\`"
-            echo "- **Riri-the-splitter:** \`${RIRI_COMMIT:0:12}\` (v4.0.69)"
-            echo "- **Map entrypoint:** \`${HANDOFF_DIR}/00_MAP.md\`"
-          } >> "${GITHUB_STEP_SUMMARY}"
+  publish:
+    permissions:
+      contents: write
+    uses: ImaterialC/Riri-the-splitter/.github/workflows/publish-ai-slices.yml@6ef1e8c69917b7beb095f342d5e6ff2dac5c1e5f # pre-merge test PR #89
+    with:
+      mode: ${{ inputs.mode || 'publish' }}
+      inject_doc_banner: both
+      ignore_patterns: |-
+        docs
+        backups
