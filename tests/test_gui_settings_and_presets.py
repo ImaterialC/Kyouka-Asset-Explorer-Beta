@@ -256,7 +256,6 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
             app.set_retries = FakeValue(5)
             app.set_conv_timeout = FakeValue(240)
             app.set_version = FakeValue("123456")
-            app.version_var = FakeValue("auto")
             app.set_master_db_source = FakeValue("Robo Ninon")
             app.set_master_db_custom_url = FakeValue("")
             app.set_mode = FakeValue("redownload")
@@ -303,6 +302,7 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
             self.assertEqual(loaded.max_retries, 5)
             self.assertEqual(loaded.converter_timeout, 240)
             self.assertEqual(loaded.version, 123456)
+            self.assertEqual(app._effective_truth_version(), 123456)
             self.assertEqual(loaded.download_mode, "redownload")
             self.assertEqual(loaded.image_format, ".webp")
             self.assertTrue(loaded.enable_convert)
@@ -1420,6 +1420,45 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         app._run_in_background.assert_not_called()
 
 
+
+    def test_auto_version_event_replaces_miner_on_next_lookup_without_touching_worker(self):
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app.settings = RuntimeSettings()
+        app._dm_lock = threading.Lock()
+        app._queue_ui_event = Mock()
+        app._busy = True
+        app._dm = active = SimpleNamespace(version=100, settings=object())
+        app._startup_truth_version = 100
+        app._last_preview = object()
+        app._handle_ui_event("version", 101)
+        self.assertIsNone(app.settings.version)
+        self.assertIsNone(app._last_preview)
+        self.assertEqual(app._resolve_active_truth_version_int(), 101)
+        self.assertEqual(active.version, 100)
+        self.assertIsNot(active.settings, app.settings)
+        app._busy = False
+        app.version_var = Mock()
+        with patch("src.gui.Dataminer", return_value=SimpleNamespace(version=101)) as constructor:
+            fresh = app._get_dataminer()
+            self.assertIsNot(fresh, active)
+            self.assertIs(app._get_dataminer(), fresh)
+            constructor.assert_called_once()
+            self.assertEqual(constructor.call_args.kwargs["version"], 101)
+            app.version_var.get.assert_not_called()
+            app._queue_ui_event.assert_called_once_with("version", 101)
+
+    def test_version_event_respects_pinned_settings_and_preview(self):
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app.settings = RuntimeSettings(version=100)
+        app.version_var = FakeValue("100")
+        app._dm_lock = threading.Lock()
+        app._dm = pinned = SimpleNamespace(version=100)
+        app._last_preview = preview = object()
+        app._handle_ui_event("version", 101)
+        self.assertEqual(app.version_var.get(), "100")
+        self.assertEqual(app.settings.version, 100)
+        self.assertIs(app._get_dataminer(), pinned)
+        self.assertIs(app._last_preview, preview)
 
     def test_cancelled_version_detection_does_not_mark_unverified_result_ready(self) -> None:
         app = object.__new__(KyoukaAssetExplorerApp)

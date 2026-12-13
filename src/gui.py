@@ -6209,8 +6209,13 @@ class KyoukaAssetExplorerApp:
             else:
                 self.notebook.select(self.metadata_tab)
 
-    def _resolve_active_truth_version_int(self) -> int | None:
+    def _effective_truth_version(self) -> int | None:
+        """Workers must never read Tk variables, even in automatic mode."""
         version = getattr(getattr(self, "settings", None), "version", None)
+        return version if version is not None else getattr(self, "_startup_truth_version", None)
+
+    def _resolve_active_truth_version_int(self) -> int | None:
+        version = self._effective_truth_version()
         if version is None and hasattr(self, "version_var"):
             version = self.version_var.get()
         try:
@@ -6218,10 +6223,17 @@ class KyoukaAssetExplorerApp:
         except (ValueError, TypeError):
             return None
 
+    def _sync_truth_version_label(self) -> None:
+        version = self._effective_truth_version()
+        if hasattr(self, "version_var"):
+            self.version_var.set(str(version) if version is not None else "auto")
+
     def _set_detected_truth_version(self, version: int) -> None:
         previous = self._resolve_active_truth_version_int()
-        self.version_var.set(str(version))
-        if previous != self._resolve_active_truth_version_int() and getattr(self, "_queued_download_items", ()):
+        pinned = getattr(getattr(self, "settings", None), "version", None)
+        self._startup_truth_version = int(version) if pinned is None else pinned
+        self._sync_truth_version_label()
+        if previous != self._startup_truth_version:
             self._invalidate_download_preview()
             self._render_download_workspace()
 
@@ -6696,38 +6708,7 @@ class KyoukaAssetExplorerApp:
             self._append_log("error", f"Settings were not saved: {exc}")
             return
 
-        previous_version = self.settings.version
-        previous_output_dir = self.settings.resolve_output_dir()
-        self.settings = updated
-        self._auto_detected_codec_paths = {}
-        Config.image_format = updated.image_format
-        self.version_var.set(str(updated.version) if updated.version is not None else "auto")
-        if previous_version != updated.version or previous_output_dir != updated.resolve_output_dir():
-            self._invalidate_download_preview()
-            self._render_download_workspace()
-
-        # Drop cached objects and SQLite/Unit caches bound to the previous provider/version/output dir.
-        Dataminer.reset_database_cache()
-        explorer_widgets = getattr(self, "_explorer_tab_widgets", None)
-        if explorer_widgets is not None and (
-            previous_version != updated.version
-            or previous_output_dir != updated.resolve_output_dir()
-        ):
-            explorer_widgets.reset_tree(
-                "Settings changed (TruthVersion / output folder) — click Load Manifests"
-            )
-        self._invalidate_explorer_alias_cache()
-        with self._dm_lock:
-            self._dm = None
-        if hasattr(self, "_metadata_units_cache_signature"):
-            self._metadata_units_cache_signature = None
-            self._metadata_units = []
-            self._metadata_units_by_label = {}
-        self._last_preview = None
-        self._last_preview_key = None
-        self._sync_settings_to_widgets()
-        self._refresh_tool_badges()
-        self._refresh_master_db_status()
+        self._apply_saved_settings(updated)
         self._append_log(
             "success",
             f"Settings saved to {SETTINGS_PATH} | Output: {updated.resolve_output_dir()}",
@@ -6745,22 +6726,29 @@ class KyoukaAssetExplorerApp:
             messagebox.showerror("Unable to Reset Settings", str(exc))
             self._append_log("error", f"Settings reset failed: {exc}")
             return
-        previous_version = self.settings.version
-        previous_output_dir = self.settings.resolve_output_dir()
-        self.settings = defaults
-        self.version_var.set(str(defaults.version) if defaults.version is not None else "auto")
-        if previous_version != defaults.version or previous_output_dir != defaults.resolve_output_dir():
+        self._apply_saved_settings(defaults)
+        self._append_log("info", f"Settings were reset to defaults and saved to {SETTINGS_PATH}.")
+
+    def _apply_saved_settings(self, updated: RuntimeSettings) -> None:
+        previous = self.settings
+        self.settings = updated
+        self._auto_detected_codec_paths = {}
+        Config.image_format = updated.image_format
+        if previous.version != updated.version:
+            self._startup_truth_version = updated.version
+        self._sync_truth_version_label()
+        targets_changed = (
+            previous.version != updated.version
+            or previous.resolve_output_dir() != updated.resolve_output_dir()
+        )
+        if targets_changed:
             self._invalidate_download_preview()
             self._render_download_workspace()
-        Config.image_format = defaults.image_format
         Dataminer.reset_database_cache()
         explorer_widgets = getattr(self, "_explorer_tab_widgets", None)
-        if explorer_widgets is not None and (
-            previous_version != defaults.version
-            or previous_output_dir != defaults.resolve_output_dir()
-        ):
+        if explorer_widgets is not None and targets_changed:
             explorer_widgets.reset_tree(
-                "Settings reset (TruthVersion / output folder) — click Load Manifests"
+                "Settings changed (TruthVersion / output folder) — click Load Manifests"
             )
         self._invalidate_explorer_alias_cache()
         with self._dm_lock:
@@ -6774,7 +6762,6 @@ class KyoukaAssetExplorerApp:
         self._sync_settings_to_widgets()
         self._refresh_tool_badges()
         self._refresh_master_db_status()
-        self._append_log("info", f"Settings were reset to defaults and saved to {SETTINGS_PATH}.")
 
     def _refresh_tool_badges(self) -> None:
         vgm_ok = self.settings.resolve_vgmstream_path() is not None
@@ -7107,6 +7094,10 @@ class KyoukaAssetExplorerApp:
 
     def _render_download_workspace(self) -> None:
         """Project the reducer state once, including after worker controls unlock."""
+        # Applying capabilities can enable controls. _set_busy(False) renders
+        # the latest state after restoring the pre-run widget states.
+        if getattr(self, "_busy", False):
+            return
         state = getattr(self, "_download_state", DownloadTabState())
         summary = self._queue_summary()
         active = self._active_capability_profile(queue_summary=summary)
@@ -7243,9 +7234,18 @@ class KyoukaAssetExplorerApp:
                 self.preset_tree.selection_set(str(idx))
             return
         selection = self.preset_tree.selection()
-        if not selection:
-            return
         self._active_capability_override = None
+        if not selection:
+            for name in ("btn_delete_preset", "btn_run_delta", "delta_include_media_check"):
+                control = getattr(self, name, None)
+                if control is not None:
+                    control.configure(state="disabled")
+            state = getattr(self, "_download_state", DownloadTabState())
+            if state.highlighted_preset_kind != "none":
+                self._set_legacy_delta_scope_badge("all")
+                self.preset_desc_var.set(state.applied_detail)
+            self._dispatch_download_event(DownloadTabEvent("selection_cleared"))
+            return
         index = int(selection[0])
         entries = getattr(self, "_preset_entries", PRESETS)
         preset = entries[index]
@@ -7708,6 +7708,8 @@ class KyoukaAssetExplorerApp:
         first.errors.extend(second.errors)
         first.satisfied_target_keys.extend(second.satisfied_target_keys)
         first.excluded_target_keys.extend(second.excluded_target_keys)
+        first.satisfied_queue_identities.extend(second.satisfied_queue_identities)
+        first.excluded_queue_identities.extend(second.excluded_queue_identities)
         first.cancelled = first.cancelled or second.cancelled
         return first
 
@@ -9196,12 +9198,10 @@ class KyoukaAssetExplorerApp:
         cancel_event: threading.Event | None = None,
     ) -> Dataminer:
         with self._dm_lock:
-            if (
-                self._dm is None
-                or (self.settings.version is not None and self._dm.version != self.settings.version)
-            ):
+            version = self._effective_truth_version()
+            if self._dm is None or (version is not None and self._dm.version != version):
                 self._dm = Dataminer(
-                    version=self.settings.version,
+                    version=version,
                     settings=self.settings,
                     on_log=callbacks.on_log if callbacks else None,
                     cancel_event=cancel_event,
@@ -9225,12 +9225,9 @@ class KyoukaAssetExplorerApp:
 
         def _detect(cb: DatamineCallbacks, cancel: threading.Event) -> int:
             cb.on_stage("Detecting the latest TruthVersion...")
-            ver = version_finder.get_latest_version(
+            return version_finder.get_latest_version(
                 Config.host, on_log=cb.on_log, cancel_event=cancel
             )
-            with self._dm_lock:
-                self._dm = None
-            return ver
 
         def _done(ver: int) -> None:
             cancel_event = getattr(self, "_cancel_event", None)
@@ -9242,10 +9239,9 @@ class KyoukaAssetExplorerApp:
                 )
                 return
             self._startup_ready = True
-            self._startup_truth_version = int(ver)
-            self._startup_status = f"Ready · TruthVersion {ver}"
             self._set_detected_truth_version(ver)
-            self.stage_var.set(f"Ready (TruthVersion {ver}).")
+            self._startup_status = f"Ready · TruthVersion {self._startup_truth_version}"
+            self.stage_var.set(f"Ready (TruthVersion {self._startup_truth_version}).")
             self.progress_pct_var.set("100%")
             self.progress_bar.configure(maximum=100, value=100)
 
@@ -9254,7 +9250,7 @@ class KyoukaAssetExplorerApp:
                 if self._startup_truth_version is not None:
                     self._startup_ready = True
                     source = "configured" if self.settings.version is not None else "cached"
-                    self.version_var.set(str(self._startup_truth_version))
+                    self._sync_truth_version_label()
                     self._startup_status = (
                         f"Keeping {source} TruthVersion {self._startup_truth_version}; "
                         "detection cancelled"

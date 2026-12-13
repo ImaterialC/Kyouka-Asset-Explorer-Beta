@@ -2309,6 +2309,70 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
         self.assertEqual(app._active_capability_profile().kind, PresetCapabilityKind.MOVIE)
         self.assertEqual(app._effective_filters()[1], "")
 
+    def test_empty_selection_restores_applied_filters_and_preserves_parked_queue(self):
+        app, panel = self._make_capability_app()
+        match = MetadataAssetMatch("manifest", "example", "asset_bundle", 10, "a/example")
+        app._queue_metadata_targets([match], origin="explorer", source_truth_version=100)
+        app._preset_entries.append(dict(preset_type="custom", name="Saved", label="Saved"))
+        app.manifest_filter_var.set("storydata")
+        app._on_manual_filter_edit()
+        applied = app._download_state
+        filters = app._effective_filters()
+        for index in (len(app._preset_entries) - 1, 0, 1):
+            with self.subTest(index=index):
+                app.preset_tree.selection_set(str(index))
+                app._on_preset_selected()
+                if index == 0:
+                    self.assertTrue(panel.delta_panel.mapped)
+                    self.assertEqual(app.delta_include_media_check.state, "normal")
+                elif index == 1:
+                    self.assertTrue(panel.cdb_panel.mapped)
+                else:
+                    self.assertTrue(panel.selected_preset_notice_frame.mapped)
+                    self.assertEqual(app.btn_delete_preset.state, "normal")
+                app.preset_tree.selection_remove(str(index))
+                app._on_preset_selected(object())
+                self.assertEqual(app._download_state, applied)
+                self.assertEqual(app._effective_filters(), filters)
+                self.assertTrue(panel.standard_panel.mapped)
+                self.assertFalse(panel.selected_preset_notice_frame.mapped)
+                self.assertFalse(panel.delta_panel.mapped or panel.cdb_panel.mapped)
+                self.assertFalse(app._queue_active())
+                self.assertEqual([item.match for item in app._queued_download_items], [match])
+                for widget in (app.btn_delete_preset, app.btn_run_delta, app.delta_include_media_check):
+                    self.assertEqual(widget.state, "disabled")
+
+    def test_busy_version_event_preserves_cdb_lock_and_rejects_deselection(self):
+        app, panel = self._make_capability_app()
+        app.version_var = FakeValue("100")
+        match = MetadataAssetMatch("manifest", "example", "asset_bundle", 10, "a/example")
+        app._queue_metadata_targets([match], source_truth_version=100)
+        panel.cdb_decode_sqlite_var.set(True)
+        panel.cdb_export_nonstory_var.set(True)
+        panel.cdb_category_toggle_buttons = (FakeGridWidget("toggle"),)
+        app.preset_tree.selection_set("1")
+        app._on_preset_selected()
+        controls = [
+            panel.cdb_output_sqlite_entry, panel.cdb_output_sqlite_browse_btn,
+            *panel.cdb_category_checks.values(), *panel.cdb_category_toggle_buttons,
+            panel.cdb_export_format_combo, panel.cdb_export_dir_entry, panel.cdb_export_dir_browse_btn,
+            panel.cdb_cert_entry, panel.cdb_cert_browse_btn, panel.cdb_tally_entry, panel.cdb_tally_browse_btn,
+        ]
+        unlocked = [control.state for control in controls]
+        self.assertEqual(set(unlocked), {"normal", "readonly"})
+        app._busy = True
+        for control in controls:
+            control.configure(state="disabled")
+        app.preset_tree.selection_remove("1")
+        app._on_preset_selected(object())
+        self.assertEqual(app.preset_tree.selection(), ("1",))
+        app._handle_ui_event("version", 101)
+        self.assertTrue(app._queue_summary().truth_version_mismatch)
+        self.assertEqual([control.state for control in controls], ["disabled"] * len(controls))
+        app.btn_cancel = FakeGridWidget("cancel")
+        app._set_busy(False)
+        self.assertEqual([control.state for control in controls], unlocked)
+
     def test_stage3_focus_rescue_checks_unmapped_ancestor(self):
         app, panel = self._make_capability_app()
         app.root = Mock()
@@ -2384,6 +2448,21 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
         app._set_busy(False)
         self.assertTrue(app._queue_active())
         self.assertFalse(panel.btn_queue_clear.instate(["disabled"]))
+        app.preset_tree.selection_set("1")
+        root.update()
+        panel.cdb_decode_sqlite_var.set(True)
+        panel.cdb_export_nonstory_var.set(True)
+        panel.sync_cdb_option_states()
+        app._set_busy(True)
+        app._handle_ui_event("version", 10071801)
+        root.update()
+        for control in (panel.cdb_output_sqlite_entry, panel.cdb_export_format_combo,
+                        panel.cdb_export_dir_browse_btn, panel.btn_cdb_local_run):
+            self.assertTrue(control.instate(["disabled"]))
+        app._set_busy(False)
+        self.assertTrue(panel.cdb_export_format_combo.instate(["readonly", "!disabled"]))
+        app._resume_queue()
+        root.update()
         movie = next(i for i, p in enumerate(app._preset_entries) if p.get("cdn") == "m/")
         app.preset_tree.selection_set(str(movie))
         root.update()

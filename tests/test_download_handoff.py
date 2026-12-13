@@ -1,17 +1,21 @@
 """Headless coverage for exact Download handoffs."""
 from dataclasses import replace
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from src.asset_bundle import AssetBundle
 from src.config import RuntimeSettings
 from src.dataminer import Dataminer, DatamineSummary
 from src.download_handoff import (
     DownloadTabEvent, DownloadTabState, QueuedDownloadItem, build_queue_preview_rows,
-    compute_advanced_filter_badge, merge_queued_items, queue_target_key,
+    compute_advanced_filter_badge, merge_queued_items, queue_item_identity, queue_target_key,
     reconcile_queue_after_run, reduce_download_tab_state, summarize_download_queue,
 )
+from src.files.sound_file import SoundFile
+from src.manifests.sound_manifest import SoundManifest
 from src.metadata_asset_links import MetadataAssetMatch
 from src.preset_capabilities import PresetCapabilityKind
 
@@ -78,6 +82,118 @@ class DownloadHandoffTests(unittest.TestCase):
                 miner.download_cdn_assets([self.match], settings=RuntimeSettings())
             pipeline.assert_not_called()
             downloader.return_value.close.assert_called_once()
+
+    def test_exact_resolution_rejects_changed_raw_path_or_field_two_before_download(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            settings = RuntimeSettings(output_dir=tmp)
+            miner = Dataminer(version=100, settings=settings)
+            manifest = Manifest()
+            manifest._base_dir = root
+            bundle = AssetBundle("a/file", "b" * 32, 15, base_dir=root, content_md5="a" * 32)
+            match = replace(self.match, hash=bundle.hash, raw_path=r"a\file", content_md5="A" * 32)
+            with (patch.object(Dataminer, "get_manifests", return_value=[manifest]),
+                  patch.object(manifest, "get_files", return_value=[bundle]),
+                  patch("src.dataminer.RobustDownloader") as downloader,
+                  patch.object(Dataminer, "_run_pipeline") as pipeline):
+                for stale in (replace(match, raw_path="a/moved"),
+                              replace(match, content_md5=bundle.hash)):
+                    with self.subTest(stale=stale), self.assertRaisesRegex(ValueError, "not found"):
+                        miner.download_cdn_assets([match, stale])
+                bundle.content_md5 = ""
+                with self.assertRaisesRegex(ValueError, "not found"):
+                    miner.download_cdn_assets([match])
+                pipeline.assert_not_called()
+                self.assertEqual(downloader.return_value.close.call_count, 3)
+
+    def test_digest_only_difference_survives_resolution_and_prefilter_exclusion(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            settings = RuntimeSettings(output_dir=tmp, skip_unindexed_content_bundles=True)
+            miner = Dataminer(version=100, settings=settings)
+            manifest = Manifest()
+            manifest._base_dir = root
+            bundles = [AssetBundle("a/file", "pool", 15, base_dir=root, content_md5=c * 32)
+                       for c in "ab"]
+            matches = [replace(self.match, hash="pool", raw_path="a/file", content_md5=b.content_md5)
+                       for b in bundles]
+            with (patch.object(Dataminer, "get_manifests", return_value=[manifest]),
+                  patch.object(manifest, "get_files", return_value=bundles),
+                  patch.object(Dataminer, "_run_pipeline") as pipeline):
+                summary = miner.download_cdn_assets(
+                    [*matches, matches[0]], honor_skip_unindexed=True, content_profile="text_story",
+                )
+                pipeline.assert_not_called()
+            self.assertEqual(summary.unknown_content_skipped, 2)
+            self.assertEqual(summary.excluded_queue_identities, list(map(queue_item_identity, matches)))
+            self.assertEqual(summary.excluded_target_keys, list(map(queue_target_key, matches)))
+            with (patch.object(Dataminer, "get_manifests", return_value=[manifest]),
+                  patch.object(manifest, "get_files", return_value=bundles),
+                  patch.object(AssetBundle, "download") as download):
+                with self.assertRaisesRegex(ValueError, "one entry per output path"):
+                    miner.download_cdn_assets(matches)
+                download.assert_not_called()
+
+    def test_inventory_failure_retains_valid_raw_download_for_retry(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            miner = Dataminer(version=100, settings=RuntimeSettings(output_dir=tmp, enable_convert=False))
+            manifest = Manifest()
+            manifest._base_dir = root
+            bundle = AssetBundle("a/file", "pool", 15, base_dir=root)
+            bundle.path.parent.mkdir(parents=True)
+            bundle.path.write_bytes(b"x" * 15)
+            match = replace(self.match, hash="pool", raw_path="a/file")
+            items, _ = merge_queued_items([], [match], origin="metadata", source_truth_version=100)
+            with (patch.object(Dataminer, "get_manifests", return_value=[manifest]),
+                  patch.object(manifest, "get_files", return_value=[bundle]),
+                  patch.object(AssetBundle, "download", return_value="skipped"),
+                  patch("src.dataminer.AssetInventory", side_effect=OSError("unavailable")),
+                  patch.object(Dataminer, "_save_failed_records")):
+                summary = miner.download_cdn_assets([match])
+            self.assertEqual(summary.asset_inventory_failures, 1)
+            self.assertEqual(summary.satisfied_queue_identities, [])
+            self.assertEqual(reconcile_queue_after_run(items, items, summary).remaining_items, items)
+            self.assertEqual(bundle.path.read_bytes(), b"x" * 15)
+
+    def test_media_without_digest_reports_only_the_successful_exact_identity(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            miner = Dataminer(version=100, settings=RuntimeSettings(output_dir=tmp, enable_convert=False))
+            manifest = SoundManifest(100, base_dir=root)
+            sounds = [SoundFile(f"v/{token}/voice.awb", token, 15, base_dir=root, raw_path="v/voice.awb")
+                      for token in ("one", "two")]
+            matches = [MetadataAssetMatch(manifest.name, s.name, "sound", 15,
+                                          s.path.relative_to(root).as_posix(), s.hash, raw_path=s.raw_path)
+                       for s in sounds]
+            items, _ = merge_queued_items([], matches, origin="explorer", source_truth_version=100)
+            with (patch.object(Dataminer, "get_manifests", return_value=[manifest]),
+                  patch.object(manifest, "get_files", return_value=sounds),
+                  patch.object(sounds[0], "download", return_value="downloaded"),
+                  patch.object(sounds[1], "download", side_effect=OSError("unavailable")),
+                  patch.object(Dataminer, "_save_failed_records")):
+                summary = miner.download_cdn_assets(matches)
+            self.assertEqual((summary.downloaded, summary.failed_downloads), (1, 1))
+            self.assertEqual(summary.satisfied_target_keys, [queue_target_key(matches[0])])
+            self.assertEqual(summary.satisfied_queue_identities, [queue_item_identity(matches[0])])
+            self.assertEqual(reconcile_queue_after_run(items, items, summary).remaining_items, items[1:])
+
+    def test_ambiguous_delta_keys_cannot_resolve_a_failed_cancelled_or_excluded_sibling(self):
+        a = replace(self.match, raw_path="a/file", hash="pool", content_md5="a" * 32)
+        for b in (replace(a, hash="other"), replace(a, content_md5="b" * 32)):
+            items, _ = merge_queued_items([], [a, b], origin="metadata", source_truth_version=10)
+            key = queue_target_key(a)
+            self.assertEqual(key, queue_target_key(b))
+            for flags in (dict(failed_converts=1), dict(cancelled=True), dict(excluded_target_keys=[key])):
+                with self.subTest(b=b, flags=flags):
+                    summary = DatamineSummary(satisfied_target_keys=[key], **flags)
+                    self.assertEqual(reconcile_queue_after_run(items, items, summary).remaining_items, items)
+                    summary.satisfied_queue_identities = [queue_item_identity(a)]
+                    if summary.excluded_target_keys:
+                        summary.excluded_queue_identities = [queue_item_identity(b)]
+                    result = reconcile_queue_after_run(items, items, summary)
+                    self.assertEqual(result.remaining_items, items[1:])
+                    self.assertEqual((result.resolved_count, result.retained_count), (1, 1))
 
     def test_preview_containment_and_media(self):
         items, _ = merge_queued_items(

@@ -172,17 +172,26 @@ def reconcile_queue_after_run(
     current_queue: Sequence[QueuedDownloadItem], run_batch: Sequence[QueuedDownloadItem],
     summary: DatamineSummary,
 ) -> QueueReconciliationResult:
-    satisfied = set(getattr(summary, "satisfied_target_keys", ()) or ())
+    exact = set(getattr(summary, "satisfied_queue_identities", ()) or ())
+    blocked = set(getattr(summary, "excluded_queue_identities", ()) or ())
     excluded = set(getattr(summary, "excluded_target_keys", ()) or ())
-    clean = not excluded and not any(getattr(summary, field, 0) for field in (
+    clean = not excluded and not blocked and not any(getattr(summary, field, 0) for field in (
         "cancelled", "failed_downloads", "failed_converts", "content_scan_failures",
         "asset_inventory_failures", "content_filtered_bundles", "unknown_content_skipped",
+        "excluded_targets",
     ))
-    done = {
-        queue_item_identity(item.match) for item in run_batch
-        if clean or (queue_target_key(item.match) in satisfied
-                     and queue_target_key(item.match) not in excluded)
-    }
+    if exact or blocked:
+        done = exact.intersection(queue_item_identity(item.match) for item in run_batch) - blocked
+    elif clean:
+        done = {queue_item_identity(item.match) for item in run_batch}
+    else:
+        # Legacy Delta keys prove completion only when unique within this run.
+        satisfied = set(getattr(summary, "satisfied_target_keys", ()) or ()) - excluded
+        counts = Counter(queue_target_key(item.match) for item in run_batch)
+        done = {
+            queue_item_identity(item.match) for item in run_batch
+            if (key := queue_target_key(item.match)) in satisfied and counts[key] == 1
+        }
     remaining = [item for item in current_queue if queue_item_identity(item.match) not in done]
     retained = len(run_batch) - len(done)
     return QueueReconciliationResult(remaining, len(done), retained, retained > 0)

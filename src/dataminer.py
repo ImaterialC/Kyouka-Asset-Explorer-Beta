@@ -39,7 +39,7 @@ from .config import (
 from .cysp2skel import Cysp2Skel
 from .db_updater import DatabaseUpdater, MASTER_DB_PATH, bundled_database_candidates
 from .downloader import DownloadCancelledError, RobustDownloader, TransferTelemetryMailbox
-from .download_handoff import is_cdb_or_sig_path, validate_queue_match
+from .download_handoff import is_cdb_or_sig_path, queue_item_identity, validate_queue_match
 from .files import CdbFile, MovieFile, SoundFile
 from .files.file_container import (
     compile_filter,
@@ -138,18 +138,32 @@ class DatamineSummary:
     cdb_post_summary: dict[str, Any] | None = None
     satisfied_target_keys: list[tuple[str, str, str]] = field(default_factory=list)
     excluded_target_keys: list[tuple[str, str, str]] = field(default_factory=list)
+    satisfied_queue_identities: list[tuple[str, ...]] = field(default_factory=list)
+    excluded_queue_identities: list[tuple[str, ...]] = field(default_factory=list)
 
 
-def _target_identity_key(kind: str, item: Any) -> tuple[str, str, str]:
-    manifest_name = str(getattr(item, "manifest_name", "") or "")
+@dataclass
+class _ResolvedTarget:
+    """One manifest object may satisfy multiple independently validated selections."""
+    delta_key: tuple[str, str, str]
+    queue_identities: list[tuple[str, ...]]
+
+
+def _manifest_raw_path(item: Any) -> str:
+    raw = getattr(item, "raw_path", None)
+    if raw is None or not str(raw).strip():
+        raw = getattr(item, "_path", "")
+    return str(raw or "").replace("\\", "/")
+
+
+def _target_identity_key(kind: str, item: Any, manifest_name: str = "") -> tuple[str, str, str]:
+    manifest_name = manifest_name or str(getattr(item, "manifest_name", "") or "")
     if not manifest_name:
         if kind == "sound":
             manifest_name = "soundmanifest"
         elif kind == "movie":
             manifest_name = "movie2manifest"
-    raw_path = getattr(item, "raw_path", None)
-    if raw_path is None or not str(raw_path).strip():
-        raw_path = getattr(item, "_path", "")
+    raw_path = _manifest_raw_path(item)
     cdn_path = Path(raw_path).as_posix() if raw_path else str(getattr(item, "name", "") or "")
     return (
         str(kind or "").casefold(),
@@ -1430,8 +1444,8 @@ class Dataminer:
     ) -> DatamineSummary:
         """Download exact manifest entries and preserve the requested bundle profile.
 
-        Resolve each item by manifest, exposed filename, relative CDN path, size,
-        and hash before starting any downloads. Filename-only filters can select
+        Resolve each item by manifest, exposed filename, local and raw paths,
+        size, pool token and optional content MD5. Filename-only filters can select
         multiple AssetBundles when their displayed names collide across folders.
         """
         if not matches:
@@ -1473,8 +1487,8 @@ class Dataminer:
             bundles: list[AssetBundle] = []
             sounds: list[SoundFile] = []
             movies: list[MovieFile] = []
-            seen: set[tuple[str, str, str, str]] = set()
-            identity_by_item_id: dict[int, tuple[str, str, str]] = {}
+            seen: set[tuple[str, ...]] = set()
+            identity_by_item_id: dict[int, _ResolvedTarget] = {}
 
             expected_classes = {
                 "asset_bundle": "AssetBundle",
@@ -1526,6 +1540,8 @@ class Dataminer:
                         "Refresh CDN Explorer or Metadata search for the active TruthVersion and retry."
                     )
 
+                expected_raw = (getattr(match, "raw_path", "") or "").replace("\\", "/")
+                expected_md5 = (getattr(match, "content_md5", "") or "").strip().casefold()
                 candidates = []
                 for item in manifest.get_files(""):
                     if str(getattr(item, "name", "")) != match.asset_name:
@@ -1535,6 +1551,12 @@ class Dataminer:
                         continue
                     item_hash = str(getattr(item, "hash", "") or "")
                     if match.hash and item_hash != match.hash:
+                        continue
+                    if expected_raw and _manifest_raw_path(item) != expected_raw:
+                        continue
+                    # Media rows have no content digest. Never substitute the pool token.
+                    item_md5 = str(getattr(item, "content_md5", "") or "").strip().casefold()
+                    if expected_md5 and item_md5 != expected_md5:
                         continue
 
                     item_path_obj = Path(getattr(item, "path", ""))
@@ -1580,28 +1602,17 @@ class Dataminer:
                         "manifest item type. No files were queued."
                     )
 
-                identity = (
-                    match.kind,
-                    match.manifest_name,
-                    str(getattr(item, "path", "")),
-                    str(getattr(item, "hash", "")),
-                )
+                identity = queue_item_identity(match)
                 if identity in seen:
                     continue
                 seen.add(identity)
 
-                raw_item_path = getattr(item, "raw_path", None)
-                if raw_item_path is None or not str(raw_item_path).strip():
-                    raw_item_path = getattr(item, "_path", "")
-                cdn_key_path = (
-                    Path(raw_item_path).as_posix()
-                    if raw_item_path
-                    else str(getattr(item, "name", "") or "")
-                )
-                identity_by_item_id[id(item)] = (
-                    match.kind.casefold(),
-                    match.manifest_name.casefold(),
-                    cdn_key_path.replace("\\", "/").casefold(),
+                resolved = identity_by_item_id.get(id(item))
+                if resolved is not None:
+                    resolved.queue_identities.append(identity)
+                    continue
+                identity_by_item_id[id(item)] = _ResolvedTarget(
+                    _target_identity_key(match.kind, item, match.manifest_name), [identity],
                 )
 
                 if match.kind == "asset_bundle":
@@ -1626,6 +1637,7 @@ class Dataminer:
         prefiltered_bundles = 0
         unknown_content_skipped = 0
         pre_excluded_keys: list[tuple[str, str, str]] = []
+        pre_excluded_identities: list[tuple[str, ...]] = []
         if bundles:
             if not honor_skip_unindexed:
                 # Explicit CDN targets keep the caller's chosen content profile.
@@ -1657,24 +1669,14 @@ class Dataminer:
                         manifest_content_md5=bundle.content_md5,
                         local_sha256=local_sha256,
                     )
-                    bundle_key = identity_by_item_id.get(
-                        id(bundle), _target_identity_key("asset_bundle", bundle)
-                    )
-                    if cached is None:
-                        unknown_content_skipped += 1
-                        pre_excluded_keys.append(bundle_key)
-                        _emit_telemetry(
-                            callbacks,
-                            {
-                                "kind": "prefilter_settled",
-                                "target_id": item_canonical_telemetry_id(
-                                    "asset_bundle", bundle
-                                ),
-                            },
-                        )
-                    elif not cached.matches(requested_content_profile):
-                        prefiltered_bundles += 1
-                        pre_excluded_keys.append(bundle_key)
+                    if cached is None or not cached.matches(requested_content_profile):
+                        if cached is None:
+                            unknown_content_skipped += 1
+                        else:
+                            prefiltered_bundles += 1
+                        resolved = identity_by_item_id[id(bundle)]
+                        pre_excluded_keys.append(resolved.delta_key)
+                        pre_excluded_identities.extend(resolved.queue_identities)
                         _emit_telemetry(
                             callbacks,
                             {
@@ -1693,6 +1695,7 @@ class Dataminer:
                         content_filtered_bundles=prefiltered_bundles,
                         unknown_content_skipped=unknown_content_skipped,
                         excluded_target_keys=pre_excluded_keys,
+                        excluded_queue_identities=pre_excluded_identities,
                     )
 
         _emit_log(
@@ -1722,6 +1725,7 @@ class Dataminer:
         if pre_excluded_keys:
             summary.total_targets += len(pre_excluded_keys)
             summary.excluded_target_keys = pre_excluded_keys + list(summary.excluded_target_keys)
+            summary.excluded_queue_identities[:0] = pre_excluded_identities
         return summary
 
     @property
@@ -2242,6 +2246,8 @@ class Dataminer:
             aggregate.errors.extend(part.errors)
             aggregate.satisfied_target_keys.extend(part.satisfied_target_keys)
             aggregate.excluded_target_keys.extend(part.excluded_target_keys)
+            aggregate.satisfied_queue_identities.extend(part.satisfied_queue_identities)
+            aggregate.excluded_queue_identities.extend(part.excluded_queue_identities)
             aggregate.cancelled = aggregate.cancelled or part.cancelled
 
         def retry_scope(record: dict[str, Any]) -> tuple[str, bool, str]:
@@ -3237,7 +3243,7 @@ class Dataminer:
         content_scan_failures: int = 0,
         indexed_local_bundles: int = 0,
         index_asset_inventory: bool = False,
-        target_identities: Mapping[int, tuple[str, str, str]] | None = None,
+        target_identities: Mapping[int, _ResolvedTarget] | None = None,
         callbacks: DatamineCallbacks | None = None,
         cancel_event: threading.Event | None = None,
     ) -> DatamineSummary:
@@ -3260,6 +3266,17 @@ class Dataminer:
             + [("sound", s) for s in sounds]
             + [("movie", m) for m in movies]
         )
+        if target_identities:
+            # Distinct manifest rows must never race to replace the same raw file.
+            destinations: set[Path] = set()
+            for _, item in targets:
+                path = Path(item.path)
+                if path in destinations:
+                    raise ValueError(
+                        f"Multiple CDN entries resolve to '{path}'. "
+                        "Select one entry per output path and retry."
+                    )
+                destinations.add(path)
 
         effective_cancel_event = (
             cancel_event if cancel_event is not None else threading.Event()
@@ -3339,15 +3356,23 @@ class Dataminer:
 
         cdb_attempt_records: list[tuple[CdbFile, str, str, str]] = []
         cdb_satisfied_keys: list[tuple[str, str, str]] = []
-        scan_failed_keys: set[tuple[str, str, str]] = set()
+        scan_failed_item_ids: set[int] = set()
         newly_downloaded_bundles: set[str] = set()
 
-        def _item_key(kind: str, item: Any) -> tuple[str, str, str]:
-            if target_identities is not None:
-                mapped = target_identities.get(id(item))
-                if mapped is not None:
-                    return mapped
-            return _target_identity_key(kind, item)
+        def _record_target(kind: str, item: Any, *, excluded: bool = False) -> None:
+            if not excluded and id(item) in scan_failed_item_ids:
+                return
+            resolved = target_identities.get(id(item)) if target_identities else None
+            key = resolved.delta_key if resolved else _target_identity_key(kind, item)
+            if excluded:
+                summary.excluded_target_keys.append(key)
+                if resolved:
+                    summary.excluded_queue_identities.extend(resolved.queue_identities)
+            else:
+                summary.satisfied_target_keys.append(key)
+                if resolved:
+                    summary.satisfied_queue_identities.extend(resolved.queue_identities)
+
         pending_failed_records: list[dict[str, Any]] = []
         pending_resolved_records: list[dict[str, Any]] = []
         ready_targets_sink: list[tuple[str, AssetBundle | SoundFile | MovieFile]] = []
@@ -3464,6 +3489,7 @@ class Dataminer:
                 )
             else:
                 summary.skipped_convert += 1
+                _record_target(kind, item)
             convert_done += 1
             _emit_telemetry(
                 callbacks,
@@ -3494,9 +3520,7 @@ class Dataminer:
             if cancelled:
                 return
             if not settings.enable_convert:
-                key = _item_key(kind, item)
-                if key not in scan_failed_keys:
-                    summary.satisfied_target_keys.append(key)
+                _record_target(kind, item)
                 if kind == "asset_bundle" and (needs_stage2 or index_asset_inventory):
                     _emit_telemetry(
                         callbacks,
@@ -3582,7 +3606,7 @@ class Dataminer:
                     return
 
             summary.content_filtered_bundles += 1
-            summary.excluded_target_keys.append(_item_key("asset_bundle", item))
+            _record_target("asset_bundle", item, excluded=True)
             _emit_telemetry(
                 callbacks,
                 {
@@ -3615,6 +3639,8 @@ class Dataminer:
 
         def _route_bundle_stage2(item: AssetBundle, *, was_downloaded_now: bool) -> None:
             nonlocal inspect_discovered_total, inspect_done
+            if index_asset_inventory and inventory is None:
+                scan_failed_item_ids.add(id(item))
             if not needs_stage2:
                 _enqueue_conversion("asset_bundle", item)
                 return
@@ -3672,7 +3698,7 @@ class Dataminer:
                     inventory_missing = not (already_indexed and text_scan_current)
                 except Exception as exc:
                     summary.asset_inventory_failures += 1
-                    scan_failed_keys.add(_item_key("asset_bundle", item))
+                    scan_failed_item_ids.add(id(item))
                     _emit_log(
                         callbacks,
                         "warn",
@@ -3708,7 +3734,7 @@ class Dataminer:
                 and (local_integrity is None or local_integrity == before_integrity)
             )
             if not safe_to_scan:
-                scan_failed_keys.add(_item_key("asset_bundle", item))
+                scan_failed_item_ids.add(id(item))
                 if content_filtering_active:
                     summary.content_scan_failures += 1
                     if inventory is None or inventory_missing:
@@ -3735,7 +3761,7 @@ class Dataminer:
             inspect_discovered_total += 1
             if inspect_pool_broken:
                 inspect_done += 1
-                scan_failed_keys.add(_item_key("asset_bundle", item))
+                scan_failed_item_ids.add(id(item))
                 if content_filtering_active:
                     summary.content_scan_failures += 1
                 if inventory is None or inventory_missing:
@@ -3784,7 +3810,7 @@ class Dataminer:
             for task in tasks_to_recover:
                 bundle = task["item"]
                 inspect_done += 1
-                scan_failed_keys.add(_item_key("asset_bundle", bundle))
+                scan_failed_item_ids.add(id(bundle))
                 if content_filtering_active:
                     summary.content_scan_failures += 1
                 if inventory is None or task["inventory_missing"]:
@@ -3860,7 +3886,7 @@ class Dataminer:
                 ):
                     return
                 inspect_done += 1
-                scan_failed_keys.add(_item_key("asset_bundle", item))
+                scan_failed_item_ids.add(id(item))
                 if content_filtering_active:
                     summary.content_scan_failures += 1
                     _emit_log(
@@ -3919,7 +3945,7 @@ class Dataminer:
                     summary.asset_inventory_failures += 1
             except Exception as integrity_exc:
                 inspect_done += 1
-                scan_failed_keys.add(_item_key("asset_bundle", item))
+                scan_failed_item_ids.add(id(item))
                 if content_filtering_active:
                     summary.content_scan_failures += 1
                 if inventory is not None and inventory_missing:
@@ -4058,9 +4084,7 @@ class Dataminer:
                     )
                 )
             if not worker_errors:
-                key = _item_key(kind, item)
-                if key not in scan_failed_keys:
-                    summary.satisfied_target_keys.append(key)
+                _record_target(kind, item)
 
             _emit_telemetry(
                 callbacks,
@@ -4290,7 +4314,7 @@ class Dataminer:
                             )
                         )
                         if status in {"downloaded", "skipped"}:
-                            cdb_satisfied_keys.append(_item_key("cdb", obj))
+                            cdb_satisfied_keys.append(_target_identity_key("cdb", obj))
                     if status in {"downloaded", "skipped"}:
                         pending_resolved_records.append(
                             _failed_record_for_target(
