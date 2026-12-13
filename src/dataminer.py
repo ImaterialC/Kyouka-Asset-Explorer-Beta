@@ -39,6 +39,7 @@ from .config import (
 from .cysp2skel import Cysp2Skel
 from .db_updater import DatabaseUpdater, MASTER_DB_PATH, bundled_database_candidates
 from .downloader import DownloadCancelledError, RobustDownloader, TransferTelemetryMailbox
+from .download_handoff import is_cdb_or_sig_path, validate_queue_match
 from .files import CdbFile, MovieFile, SoundFile
 from .files.file_container import (
     compile_filter,
@@ -1435,6 +1436,8 @@ class Dataminer:
         """
         if not matches:
             raise ValueError('Select at least one CDN asset match to download.')
+        for match in matches:
+            validate_queue_match(match)
 
         if isinstance(content_profile, BundleContentProfile):
             requested_content_profile = content_profile.value
@@ -1510,7 +1513,7 @@ class Dataminer:
                     _emit_unmatched_failed(match)
                     raise ValueError(
                         f"Manifest '{match.manifest_name}' is no longer available. "
-                        "Reload the metadata CDN search and try again."
+                        "Refresh CDN Explorer or Metadata search for the active TruthVersion and retry."
                     )
                 if type(manifest).__name__ != {
                     "asset_bundle": "Manifest",
@@ -1520,7 +1523,7 @@ class Dataminer:
                     _emit_unmatched_failed(match)
                     raise ValueError(
                         f"Manifest type changed for '{match.manifest_name}'. "
-                        "Reload the metadata CDN search and try again."
+                        "Refresh CDN Explorer or Metadata search for the active TruthVersion and retry."
                     )
 
                 candidates = []
@@ -1560,10 +1563,15 @@ class Dataminer:
                     raise ValueError(
                         f"Selected CDN entry '{match.asset_name}' in "
                         f"'{match.manifest_name}' is {reason} in the current manifest. "
-                        "No files were queued. Refresh the metadata CDN search and retry."
+                        "No files were queued. Refresh CDN Explorer or Metadata search for the active TruthVersion and retry."
                     )
 
                 item = candidates[0]
+                if isinstance(item, CdbFile) or is_cdb_or_sig_path(
+                    getattr(item, "raw_path", ""), item.name, str(item.path)
+                ):
+                    _emit_unmatched_failed(match)
+                    raise ValueError("CDB and signature files require the Master Data (CDB) panel.")
                 expected_class = expected_classes.get(match.kind)
                 if type(item).__name__ != expected_class:
                     _emit_unmatched_failed(match)
@@ -1690,7 +1698,7 @@ class Dataminer:
         _emit_log(
             callbacks,
             "info",
-            f"[METADATA CDN] Downloading {len(bundles)} selected AssetBundle(s), "
+            f"[EXACT CDN QUEUE] Downloading {len(bundles)} selected AssetBundle(s), "
             f"{len(sounds)} audio file(s), and {len(movies)} video file(s) "
             f"from {len({match.manifest_name for match in matches})} manifest(s).",
         )

@@ -390,7 +390,7 @@ class ScrollHelperTests(unittest.TestCase):
                 pass
 
     def test_gui_panel_switch_and_not_needs_scroll_reset_yview_to_top(self) -> None:
-        # 1. _sync_download_capability_ui resets canvas.yview_moveto(0.0) on panel_mode switch
+        # 1. _render_download_workspace resets canvas.yview_moveto(0.0) on panel_mode switch
         app = object.__new__(KyoukaAssetExplorerApp)
         app._last_right_panel_mode = "cdb"
         app.download_filter_canvas = Mock()
@@ -400,9 +400,10 @@ class ScrollHelperTests(unittest.TestCase):
         app._validate_filters_live = Mock()
         app._update_download_action_summary = Mock()
 
-        KyoukaAssetExplorerApp._sync_download_capability_ui(
-            app, resolve_preset_capability({"cdn": "a/"})
-        )
+        app._active_capability_profile = Mock(return_value=resolve_preset_capability({"cdn": "a/"}))
+        app._effective_filters = Mock(return_value=("", "", "", False, "a/"))
+        app._effective_except_filter = Mock(return_value="")
+        app._render_download_workspace()
         app.download_filter_canvas.yview_moveto.assert_called_once_with(0.0)
 
         # 2. _sync_right_filter_scroll resets yview_moveto(0.0) when not needs_scroll
@@ -650,9 +651,10 @@ class ScrollHelperTests(unittest.TestCase):
             app._validate_filters_live = Mock()
             app._update_download_action_summary = Mock()
 
-            KyoukaAssetExplorerApp._sync_download_capability_ui(
-                app, resolve_preset_capability({"cdn": "v/"})
-            )
+            app._active_capability_profile = Mock(return_value=resolve_preset_capability({"cdn": "v/"}))
+            app._effective_filters = Mock(return_value=("", "", "", False, "v/"))
+            app._effective_except_filter = Mock(return_value="")
+            app._render_download_workspace()
             app.download_filter_canvas.yview_moveto.assert_called_once_with(0.0)
         finally:
             try:

@@ -1,6 +1,7 @@
 # Kyouka Asset Explorer — Implementation Status
 
-**Verified main baseline:** application 1.0.113 · proposed 1.0.114 · commit `c3d0ddde7c7dcdd4f620337888e0ac30b02c2a47` · 10 December 2026.  
+**Verified main baseline:** application 1.0.114 · proposed 1.0.115 · commit `8f4fdce8da260341c0b401a6a17a7ca6e6bf257c` · 13 December 2026.
+
 **Purpose:** compact capability index. This file answers *what exists and how complete it is*. Technical contracts live in one relevant file under [LEDGER.md](LEDGER.md); approved next work lives in [ROADMAP.md](ROADMAP.md).
 
 ## Status key
@@ -15,6 +16,7 @@
 | Capability | Status | Current scope and boundary | Technical source / tests |
 |---|---|---|---|
 | TruthVersion and manifest discovery | **Implemented** | Detects/pins the current version and loads asset, sound, and movie manifests. Network failure is not evidence that a resource is absent. | `src/version_finder.py`, `src/manifests/`; `tests/test_version_finder.py` |
+| Explorer and Metadata Download Queue | **Implemented on the 1.0.115 branch** | Exact selections accumulate with source and TruthVersion information. Preview lists output paths. Partial runs retain unresolved targets. Standard preset highlights preserve applied filters, and Advanced Filters exposes their scope. | `src/download_handoff.py`, `src/gui.py`, `src/ui/download_right_panel.py`, `src/dataminer.py`, tests in `test_download_handoff`, `test_explorer_tab`, `test_gui_settings_and_presets` and `test_preset_capabilities_and_ui` |
 | Manifest filters and target presets | **Implemented** | Explorer UX Stage 2 (`1.0.114`) pruned 14-entry non-leaky anchored `PRESETS` catalog (pinned `Master Data (CDB)` at `PRESETS[0]` and `All CDN Targets` at `PRESETS[-1]`; anchored non-leaky `storydata`, `storydata_still_`, `bg_bg_`, `se_`, `consttext`, `atlasngui`, `storydata_movie_`, `spine`, `vo_`, `bgm_`, plus split `cutin_`/`story_` movie presets; broken `hatsune`/`shiori`/`mypage` and Explorer-superseded `icon`/`unit` removed) and path filters resolve a bounded preview set; no implicit full-CDN download. | `src/cli.py`, `src/preset_resolver.py`, `src/dataminer.py`; `tests/test_preset_resolver.py`, `tests/test_gui_settings_and_presets.py`, `tests/test_preset_capabilities_and_ui.py` |
 | Raw CDN downloads and integrity | **Implemented** | Uses bounded retries, cancellation, isolated staging, exact size/content-MD5 checks when available, and atomic promotion. Keep field-2 content MD5 separate from field-3 pool token and local SHA-256. | `src/downloader.py`, `src/abc/abstract_manifest_file.py`; `tests/test_downloader.py`, `tests/test_manifest_integrity.py` |
 | Unknown-size sound/movie transfer limits | **Implemented** | Configurable defaults: 512 MiB sound, 2 GiB movie; streamed bytes are capped. Unknown-size/no-digest cache entries are not trusted in normal Skip mode. | `src/config.py`, `src/downloader.py`; `tests/test_media_download_limits.py` |

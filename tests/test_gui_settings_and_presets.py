@@ -159,6 +159,7 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         app.preset_tree = Mock()
         app.preset_tree.selection.return_value = ("1",)
         app._on_preset_selected = Mock()
+        app._render_download_workspace = Mock()
 
         KyoukaAssetExplorerApp._set_busy(app, True)
         self.assertEqual(action.current_state, "disabled")
@@ -175,7 +176,8 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         self.assertEqual(classic_entry.current_state, "normal")
         self.assertEqual(save_log.current_state, "normal")
         self.assertEqual(cancel.current_state, "disabled")
-        app._on_preset_selected.assert_called_once()
+        app._on_preset_selected.assert_not_called()
+        app._render_download_workspace.assert_called_once()
 
     def test_background_task_can_switch_to_activity_log_before_start(self) -> None:
         app = object.__new__(KyoukaAssetExplorerApp)
@@ -266,6 +268,10 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
             app.set_conv_spine = FakeValue(False)
             app.set_conv_audio = FakeValue(True)
             app.set_conv_video = FakeValue(True)
+            app._last_queue_preview_sig = (1, "old output")
+            app._preview_render_generation = 1
+            app.preview_tree = Mock()
+            app.preview_tree.get_children.return_value = ("old",)
             app._dm_lock = threading.Lock()
             app._dm = object()
             app._sync_settings_to_widgets = Mock()
@@ -284,6 +290,9 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
                 showerror.assert_not_called()
                 loaded = RuntimeSettings.load(path=config_path)
 
+            self.assertIsNone(app._last_queue_preview_sig)
+            self.assertGreater(app._preview_render_generation, 1)
+            app.preview_tree.delete.assert_called_once_with("old")
             self.assertTrue(output_dir.is_dir())
             self.assertEqual(app.settings.resolve_output_dir(), output_dir.resolve())
             self.assertEqual(loaded.resolve_output_dir(), output_dir.resolve())
@@ -490,7 +499,7 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
 
         self.assertTrue(KyoukaAssetExplorerApp._validate_filters_live(app))
         app.filter_status_label.configure.assert_called_once()
-        app._update_download_action_summary.assert_called_once()
+        app._update_download_action_summary.assert_not_called()
 
     def test_filter_fields_keep_explicit_scopes_without_hidden_extra_join(self) -> None:
         app = object.__new__(KyoukaAssetExplorerApp)
@@ -502,12 +511,12 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
 
         self.assertEqual(
             KyoukaAssetExplorerApp._effective_filters(app),
-            ("movie2manifest", "should-not-be-joined", "cutscene_1001", False, "m/"),
+            ("movie2manifest", "", "cutscene_1001", False, "m/"),
         )
         app.literal_search_var.set(True)
         self.assertEqual(
             KyoukaAssetExplorerApp._effective_filters(app),
-            ("movie2manifest", "should-not-be-joined", "cutscene_1001", True, "m/"),
+            ("movie2manifest", "", "cutscene_1001", True, "m/"),
         )
 
     def test_video_scope_explains_raw_download_vs_mp4_conversion(self) -> None:
@@ -571,7 +580,7 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         self.assertFalse(app.skip_unindexed_content_var.get())
         self.assertFalse(app._exact_target_requires_all_content)
         app._on_asset_content_profile_changed.assert_called_once()
-        app._validate_filters_live.assert_called_once()
+        self.assertTrue(app._download_state.advanced_expanded)
         app._update_download_action_summary.assert_called_once()
         app._show_download_targets_tab.assert_called_once()
 
@@ -585,7 +594,7 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
 
         KyoukaAssetExplorerApp._on_manual_filter_edit(app)
 
-        app._validate_filters_live.assert_called_once()
+        self.assertTrue(app._download_state.applied_manual_modified)
         app.preset_tree.selection_remove.assert_called_once_with("0")
         self.assertIn("Manual filters are active", app.preset_desc_var.get())
         self.assertIn("Manual filters modified", app._preset_status_by_index[0])
@@ -600,7 +609,7 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
 
         KyoukaAssetExplorerApp._on_manual_filter_edit(app)
 
-        app._validate_filters_live.assert_called_once()
+        app._validate_filters_live.assert_not_called()
         app.preset_tree.selection_remove.assert_not_called()
 
 
@@ -995,8 +1004,8 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         )
         app = object.__new__(KyoukaAssetExplorerApp)
         app._metadata_download_queue = []
-        app.btn_metadata_queue = Mock()
-        app.btn_clear_metadata_queue = Mock()
+        app.btn_download = Mock()
+        app.btn_preview = Mock()
         app.notebook = Mock()
         app.download_tab = object()
         app.stage_var = FakeValue("")
@@ -1013,9 +1022,126 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
             {"a/same.unity3d", "b/same.unity3d"},
         )
         app.notebook.select.assert_called_once_with(app.download_tab)
-        app.btn_metadata_queue.configure.assert_called_with(
-            text="Download Metadata (2)", state="normal"
-        )
+        app.btn_download.configure.assert_called_with(text="Download Queue (2)")
+        app.btn_preview.configure.assert_called_with(text="Preview Queue")
+        self.assertEqual(app._queue_summary().source_badge, "From Metadata")
+
+    def test_metadata_results_retain_truth_version_when_settings_change(self):
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app._require_master_db = Mock(return_value=True)
+        app.settings = RuntimeSettings(version=100)
+        app.metadata_tree = Mock()
+        app.metadata_tree.selection.return_value = ("0",)
+        app._metadata_results = [object()]
+        app._set_metadata_detail = Mock()
+        app._run_in_background = Mock()
+        app._get_dataminer = Mock()
+        miner = app._get_dataminer.return_value
+        miner.version = 100
+        miner.find_cdn_asset_queries.return_value = []
+        miner.find_indexed_unity_objects.return_value = []
+        app._show_metadata_asset_matches = Mock()
+        with patch("src.gui.build_metadata_search_plan") as plan:
+            app._start_metadata_asset_search()
+            run = app._run_in_background.call_args
+            results = run.args[0](Mock(), threading.Event())
+            app.settings.version = 101
+            run.kwargs["on_done"](results)
+            app._show_metadata_asset_matches.assert_called_once_with([], plan.return_value, [], 100)
+
+    def test_queue_preview_version_warning_retry_and_cancel(self):
+        from src.download_handoff import DownloadTabEvent, queue_target_key
+        from src.metadata_asset_links import MetadataAssetMatch
+
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app.settings = RuntimeSettings()
+        app._busy = False
+        app.notebook = Mock()
+        app.preview_tab = object()
+        app.download_tab = object()
+        app.stage_var = FakeValue("")
+        app.version_var = FakeValue("100")
+        app.btn_preview = Mock()
+        app.btn_download = Mock()
+        app.preview_tree = Mock()
+        app.preview_tree.get_children.return_value = ()
+        app.preview_summary_var = FakeValue("")
+        app.action_target_summary_var = FakeValue("")
+        app.action_preview_summary_var = FakeValue("")
+        app._append_log = Mock()
+        app._run_in_background = Mock()
+        app._on_pipeline_finished = Mock()
+        app._get_dataminer = Mock()
+        matches = [MetadataAssetMatch("manifest", f"file{i}", "asset_bundle", 10, f"a/file{i}")
+                   for i in range(5)]
+        app._queue_metadata_targets(matches[:1], source_truth_version=100)
+        app._queue_metadata_targets(matches[1:], origin="explorer", source_truth_version=100)
+        self.assertEqual(app._queue_summary().source_badge, "From Explorer & Metadata")
+        app._dispatch_download_event(DownloadTabEvent("preset_highlighted", preset_kind="delta"))
+        self.assertFalse(app._queue_active())
+        self.assertEqual(app._queue_metadata_targets(matches, source_truth_version=100), 0)
+        self.assertTrue(app._queue_active())
+        app._start_preview()
+        self.assertEqual(app.preview_tree.insert.call_count, 5)
+        app.notebook.select.assert_called_with(app.preview_tab)
+        app._render_download_workspace()
+        self.assertIn("current", app.action_preview_summary_var.get())
+        generation = app._preview_render_generation
+        app._handle_ui_event("version", 101)
+        self.assertGreater(app._preview_render_generation, generation)
+        self.assertIsNone(app._last_queue_preview_sig)
+        self.assertTrue(app._queue_summary().truth_version_mismatch)
+        with patch("src.gui.messagebox.showinfo"), patch("src.gui.simpledialog.askstring") as ask:
+            app._save_current_preset()
+            ask.assert_not_called()
+        with patch("src.gui.messagebox.askyesno", return_value=False) as confirm:
+            app._start_download()
+            self.assertIn("TruthVersion 100", confirm.call_args.args[1])
+            app._run_in_background.assert_not_called()
+        with patch("src.gui.messagebox.askyesno", return_value=True):
+            app._start_download()
+            launch = app._run_in_background.call_args
+            launch.args[0](Mock(), threading.Event())
+            worker = app._get_dataminer.return_value.download_cdn_assets
+            self.assertEqual(worker.call_args.args[0], matches)
+            self.assertEqual(worker.call_args.kwargs["settings"].asset_content_profile, "all")
+            launch.kwargs["on_done"](DatamineSummary(
+                failed_converts=2, satisfied_target_keys=list(map(queue_target_key, matches[:3]))
+            ))
+            self.assertEqual(app._metadata_download_queue, matches[3:])
+            app.btn_download.configure.assert_called_with(text="Download Queue (2)")
+            app._start_download()
+            app._run_in_background.call_args.kwargs["on_done"](DatamineSummary(cancelled=True))
+            self.assertTrue(app._queue_active())
+            self.assertEqual(app._metadata_download_queue, matches[3:])
+            app.manifest_filter_var = FakeValue("story")
+            app.bundle_filter_var = FakeValue("storydata")
+            app.file_filter_var = app.except_filter_var = FakeValue("")
+            app.literal_search_var = FakeValue(False)
+            app.cdn_path_display_var = FakeValue("a/ — Unity AssetBundles")
+            app.asset_content_profile_var = FakeValue("All")
+            app._exact_target_requires_all_content = False
+            app._start_download()
+            app._run_in_background.call_args.kwargs["on_done"](DatamineSummary(downloaded=2))
+            self.assertFalse(app._queue_active())
+            self.assertEqual(app._metadata_download_queue, [])
+            app.btn_download.configure.assert_called_with(text="Start Download")
+
+    def test_invalid_filter_expands_on_action_only(self):
+        for action in ("_start_preview", "_start_download"):
+            app = object.__new__(KyoukaAssetExplorerApp)
+            app.manifest_filter_var = FakeValue("[")
+            app.bundle_filter_var = app.file_filter_var = app.except_filter_var = FakeValue("")
+            app.literal_search_var = FakeValue(False)
+            app.cdn_path_display_var = FakeValue("a/ — Unity AssetBundles")
+            app.filter_status_label = Mock()
+            app._run_in_background = Mock()
+            self.assertFalse(app._validate_filters_live())
+            self.assertFalse(hasattr(app, "_download_state"))
+            with patch("src.gui.messagebox.showwarning"):
+                getattr(app, action)()
+            self.assertTrue(app._download_state.advanced_expanded)
+            app._run_in_background.assert_not_called()
 
     def test_metadata_queue_identity_includes_hash(self) -> None:
         from src.metadata_asset_links import MetadataAssetMatch

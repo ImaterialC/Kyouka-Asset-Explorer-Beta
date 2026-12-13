@@ -21,6 +21,7 @@ import time
 import tkinter as tk
 import weakref
 import webbrowser
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -38,6 +39,12 @@ from .cdb_anchor_map import (
     resolve_default_cdb_export_dir,
 )
 from .cli import PRESETS, _format_bytes
+from .download_handoff import (
+    DownloadQueueSummary, DownloadTabEvent, DownloadTabState, QueuedDownloadItem, QueueOrigin,
+    build_queue_preview_rows, compute_advanced_filter_badge, merge_queued_items,
+    queue_item_identity, reconcile_queue_after_run, reduce_download_tab_state,
+    summarize_download_queue,
+)
 from .bundle_content_index import BundleContentProfile
 from .coneshell_v3 import CdbError, inspect_cdb_v3
 from .config import (
@@ -300,11 +307,12 @@ DELTA_PRESET = {
 QUICK_GUIDE_SECTIONS: tuple[tuple[str, str], ...] = (
     (
         "Find One Character or Event (Explorer Tab)",
-        "1. Open the Explorer tab to hunt a specific character (UB / Bond Story / CG / Unit / Spine / Voice) or event without writing RegEx.\n"
+        "1. Open the Explorer tab or click Browse in Explorer… on Download to hunt a specific character (UB / Bond Story / CG / Unit / Spine / Voice) or event without writing RegEx.\n"
         "2. Type a character name, nickname, Romaji/Kana, costume prefix (e.g. s.kyouka or 6* kyouka), or event title/ID in the search box.\n"
         "3. Click What chips (All, UB / Char, Bond Story, CG / Still, Unit / Icon, Spine, Voice, Event) and Variant chips to narrow matches.\n"
         "4. Check the files or folders you want, inspect exact counts and byte sizes, and click Send to Download.\n"
-        "5. Click Alias Inspector or Edit Aliases... in the search status banner to review Candidate DB/Event links or add custom nicknames.",
+        "5. Review the From Explorer Download Queue. Use Preview Queue, then Download Queue (N), or Return to Explorer to add more. Clear Queue removes the selection only.\n"
+        "6. Click Alias Inspector or Edit Aliases... in the search status banner to review Candidate DB/Event links or add custom nicknames.",
     ),
     (
         "What's New After a Game Patch (Delta Update)",
@@ -346,6 +354,7 @@ QUICK_GUIDE_SECTIONS: tuple[tuple[str, str], ...] = (
     ),
     (
         "Custom Filters, Saved Recipes & Glossary Search Aliases",
+        "• Expand Advanced Filters to edit CDN Path, RegEx or literal filters and Exclude keywords. Check the badge and File Filter scope before previewing.\n"
         "• Custom RegEx or literal filters: double-click `All CDN Targets (* — clear filters)` to clear every filter and include all CDN roots, or save your active filters and conversion flags as a reusable recipe in user_presets.json.\n"
         "• Glossary -> Search Aliases: inspect Official Codenames, Built-in Aliases & Intents, User Aliases, and Event Registry / DB entries with Candidate provenance.\n"
         "• Edit user_aliases.json via Options -> Edit User Aliases (user_aliases.json)... and apply changes live with Options -> Reload Aliases.",
@@ -767,7 +776,9 @@ class KyoukaAssetExplorerApp:
         self._last_preview: DataminePreview | None = None
         self._last_preview_key: tuple[Any, ...] | None = None
         self._exact_target_requires_all_content = False
-        self._metadata_download_queue: list[MetadataAssetMatch] = []
+        self._queued_download_items: list[QueuedDownloadItem] = []
+        self._download_state = DownloadTabState()
+        self._last_queue_preview_sig = None
         self._loaded_manifests: list[Any] = []
         self._explorer_tab_widgets: ExplorerTabWidgets | None = None
         self._explorer_load_token: int = 0
@@ -863,6 +874,7 @@ class KyoukaAssetExplorerApp:
             }
             for preset in self._user_presets
         ]
+        previous_entries = getattr(self, "_preset_entries", ())
         self._preset_entries = [dict(DELTA_PRESET), *builtins, *saved]
         if not hasattr(self, "preset_tree"):
             return
@@ -870,7 +882,7 @@ class KyoukaAssetExplorerApp:
         selected_entry = None
         if selected_id:
             try:
-                selected_entry = self._preset_entries[int(selected_id[0])].get("id")
+                selected_entry = previous_entries[int(selected_id[0])].get("id")
             except (IndexError, ValueError):
                 selected_entry = None
         children = self.preset_tree.get_children()
@@ -2038,11 +2050,18 @@ class KyoukaAssetExplorerApp:
         self.preset_desc_var = tk.StringVar(
             value=(
                 "Delta Update is first: compare current CDN and Master DB changes. "
-                "Other presets are one-click shortcuts; saved presets remember your own recipe."
+                "Apply a standard preset to change filters. Saved presets also restore processing options."
             )
         )
+        self.btn_browse_explorer = ttk.Button(
+            left, text="Browse in Explorer…", command=self._open_explorer_tab
+        )
+        self.btn_browse_explorer.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(5, 0))
+        self._bind_tooltip_provider(
+            self.btn_browse_explorer, lambda _: "Browse individual CDN files without loading manifests automatically."
+        )
         preset_actions = ttk.Frame(left)
-        preset_actions.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(5, 0))
+        preset_actions.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(5, 0))
         for column in range(2):
             preset_actions.columnconfigure(column, weight=1)
         self.btn_save_preset = ttk.Button(
@@ -2077,6 +2096,9 @@ class KyoukaAssetExplorerApp:
                 bbox = right_canvas.bbox("all")
                 if bbox is not None:
                     right_canvas.configure(scrollregion=bbox)
+                panel_ref = getattr(self, "_download_right_panel", None)
+                if panel_ref is not None and right_canvas.winfo_width() > 1:
+                    panel_ref.update_wraplengths(right_canvas.winfo_width())
                 needs_scroll = right.winfo_reqheight() > right_canvas.winfo_height() + 2
                 if needs_scroll and not right_scroll.winfo_ismapped():
                     right_scroll.grid(row=0, column=1, sticky="ns")
@@ -2137,7 +2159,13 @@ class KyoukaAssetExplorerApp:
             colors=COLORS,
             cdn_path_choices=CDN_PATH_CHOICES,
             bundle_content_options=bundle_content_options,
-            initial_filter_scope=describe_filter_scope("story", "a/"),
+            initial_filter_scope=describe_filter_scope(r"^storydata2_assetmanifest$", "a/"),
+            on_apply_selected_preset=self._apply_selected_quick_preset,
+            on_toggle_advanced=self._toggle_advanced,
+            on_except_filter_edit=self._on_except_filter_edit,
+            on_queue_resume=self._resume_queue,
+            on_queue_clear=self._clear_metadata_queue,
+            on_queue_return=self._return_to_queue_source,
             initial_mode=DownloadMode.SKIP.value,
             on_manual_filter_edit=self._on_manual_filter_edit,
             on_validate_filters=self._validate_filters_live,
@@ -2335,17 +2363,28 @@ class KyoukaAssetExplorerApp:
         self.action_preview_summary_var = tk.StringVar(
             value="Preview: not generated for the current filters."
         )
-        ttk.Label(
+        self.action_target_summary_label = ttk.Label(
             action_summary,
             textvariable=self.action_target_summary_var,
             style="Section.TLabel",
-        ).grid(row=0, column=0, sticky="w")
-        ttk.Label(
+        )
+        self.action_target_summary_label.grid(row=0, column=0, sticky="w")
+        self.action_preview_summary_label = ttk.Label(
             action_summary,
             textvariable=self.action_preview_summary_var,
             style="Muted.TLabel",
-        ).grid(row=1, column=0, sticky="w", pady=(3, 0))
+        )
+        self.action_preview_summary_label.grid(row=1, column=0, sticky="w", pady=(3, 0))
         action_buttons = ttk.Frame(action_bar, style="Card.TFrame")
+
+        def _wrap_footer(_event: Any) -> None:
+            width = max(200, action_bar.winfo_width() - action_buttons.winfo_reqwidth() - 36)
+            for label in (self.action_target_summary_label, self.action_preview_summary_label):
+                if int(label.cget("wraplength") or 0) != width:
+                    label.configure(wraplength=width)
+
+        action_bar.bind("<Configure>", _wrap_footer)
+        action_buttons.bind("<Configure>", _wrap_footer)
         action_buttons.grid(row=0, column=1, sticky="e")
         self.btn_preview = ttk.Button(
             action_buttons,
@@ -2362,6 +2401,8 @@ class KyoukaAssetExplorerApp:
         self.btn_download.grid(row=0, column=1)
 
         def _download_button_tooltip(_event: Any = None) -> str:
+            if self._queue_active():
+                return f"{self._queue_summary().source_badge}. Confirm and download the exact queued targets."
             active = getattr(self, "_active_capability", None)
             if active is not None and active.panel_mode == "cdb":
                 return (
@@ -2378,26 +2419,19 @@ class KyoukaAssetExplorerApp:
             )
 
         self._bind_tooltip_provider(self.btn_download, _download_button_tooltip)
-        self.btn_metadata_queue = ttk.Button(
-            action_buttons,
-            text="Download Metadata (0)",
-            command=self._download_metadata_queue,
-            state="disabled",
-        )
-        self.btn_metadata_queue.grid(row=0, column=2, padx=(8, 0))
-        self.btn_clear_metadata_queue = ttk.Button(
-            action_buttons,
-            text="Clear",
-            command=self._clear_metadata_queue,
-            state="disabled",
-        )
-        self.btn_clear_metadata_queue.grid(row=0, column=3, padx=(4, 0))
+
+        def _preview_tooltip(_event: Any) -> str:
+            if self._queue_active():
+                return f"{self._queue_summary().source_badge}. Inspect queued paths and sizes without downloading."
+            if self._active_capability_profile().panel_mode == "cdb":
+                return "Preview the locked Stage A CDB and signature targets."
+            return "Resolve the applied filters and review exact paths and sizes before downloading."
+
+        self._bind_tooltip_provider(self.btn_preview, _preview_tooltip)
 
         # Select the first preset so the initial capability panel matches Delta Update.
         self.preset_tree.selection_set("0")
         self._on_preset_selected()
-        self._validate_filters_live()
-        self._update_download_action_summary()
 
     # ------------------------------------------------------------------
     # Tab 1B: Virtual CDN Folder Tree Explorer (Stage 3, Issue #146)
@@ -2629,8 +2663,7 @@ class KyoukaAssetExplorerApp:
             self._active_capability_override = capability_profile_for_kind(
                 PresetCapabilityKind.CDB
             )
-            if hasattr(self, "_sync_download_capability_ui"):
-                self._sync_download_capability_ui()
+            self._dispatch_download_event(DownloadTabEvent("preset_highlighted", preset_kind="cdb"))
         if hasattr(self, "_show_download_targets_tab"):
             self._show_download_targets_tab()
         elif hasattr(self, "notebook") and hasattr(self, "download_tab"):
@@ -2658,24 +2691,6 @@ class KyoukaAssetExplorerApp:
             )
             return True
 
-        if plan.action == "single_standard":
-            target = plan.standard_targets[0]
-            ok = self._apply_exact_download_target(
-                target.manifest_name,
-                target.asset_name,
-                raw_cdn_path=target.raw_path,
-                source="CDN Explorer",
-            )
-            if plan.warning_message:
-                self._append_log("warn", plan.warning_message)
-                messagebox.showwarning(
-                    "CDB Targets Isolated",
-                    plan.warning_message,
-                    parent=dialog_parent,
-                )
-            return ok
-
-        # Multi-target exact queue handoff (Refinements #4 & #5)
         count = len(plan.standard_targets)
         if count > EXPLORER_LARGE_BATCH_CONFIRM_THRESHOLD:
             confirmed = messagebox.askyesno(
@@ -2689,18 +2704,10 @@ class KyoukaAssetExplorerApp:
                 return False
 
         matches = [explorer_target_to_metadata_match(t) for t in plan.standard_targets]
-        # Clear any active Delta/CDB preset lock so Download Metadata (N) is visible.
-        if hasattr(self, "_set_legacy_delta_scope_badge"):
-            self._set_legacy_delta_scope_badge("all")
-        self._active_capability_override = None
-        if hasattr(self, "_clear_preset_selection"):
-            self._clear_preset_selection()
-        if hasattr(self, "_sync_download_capability_ui"):
-            self._sync_download_capability_ui()
-        if hasattr(self, "_show_download_targets_tab"):
-            self._show_download_targets_tab()
-
-        self._queue_metadata_targets(matches)
+        model = getattr(getattr(self, "_explorer_tab_widgets", None), "model", None)
+        self._queue_metadata_targets(
+            matches, origin="explorer", source_truth_version=getattr(model, "truth_version", None)
+        )
         if plan.warning_message:
             self._append_log("warn", plan.warning_message)
             messagebox.showwarning(
@@ -3862,6 +3869,7 @@ class KyoukaAssetExplorerApp:
     def _build_tab_metadata(self) -> None:
         """Build a focused, schema-aware browser for metadata stored in master.db."""
         tab = ttk.Frame(self.notebook, padding=10)
+        self.metadata_tab = tab
         self.notebook.add(tab, text="Metadata")
         tab.columnconfigure(0, weight=1)
         tab.rowconfigure(1, weight=1)
@@ -5730,7 +5738,7 @@ class KyoukaAssetExplorerApp:
 
         def _task(
             cb: DatamineCallbacks, cancel: threading.Event
-        ) -> tuple[list[MetadataAssetMatch], list[dict[str, object]] | None]:
+        ) -> tuple[list[MetadataAssetMatch], list[dict[str, object]] | None, int]:
             dm = self._get_dataminer(cb, cancel)
             queries = plan.search_queries
             typed_queries = plan.typed_queries
@@ -5757,15 +5765,15 @@ class KyoukaAssetExplorerApp:
                         "[ASSET INVENTORY] Local object search failed: "
                         f"{type(exc).__name__}: {exc}",
                     )
-            return matches, indexed_objects
+            return matches, indexed_objects, dm.version
 
         def _done(
             result_pair: tuple[
-                list[MetadataAssetMatch], list[dict[str, object]] | None
+                list[MetadataAssetMatch], list[dict[str, object]] | None, int
             ]
         ) -> None:
-            matches, indexed_objects = result_pair
-            self._show_metadata_asset_matches(matches, plan, indexed_objects)
+            matches, indexed_objects, version = result_pair
+            self._show_metadata_asset_matches(matches, plan, indexed_objects, version)
 
         self._run_in_background(_task, on_done=_done)
 
@@ -5774,6 +5782,7 @@ class KyoukaAssetExplorerApp:
         matches: list[MetadataAssetMatch],
         plan: Any,
         indexed_objects: list[dict[str, object]] | None = None,
+        source_truth_version: int | None = None,
     ) -> None:
         if not matches and not indexed_objects:
             inventory_path = self.settings.resolve_output_dir() / ".kyouka_asset_inventory.sqlite3"
@@ -5953,13 +5962,17 @@ class KyoukaAssetExplorerApp:
             row = tree.identify_row(event.y)
             if not row:
                 return None
-            self._queue_metadata_targets([matches[int(row)]])
+            if self._busy:
+                return "break"
+            self._queue_metadata_targets([matches[int(row)]], source_truth_version=source_truth_version)
             win.destroy()
             return "break"
 
         tree.bind("<Double-1>", _on_candidate_double_click)
 
         def _queue_selected() -> None:
+            if self._busy:
+                return
             selected_ids = tree.selection()
             if not selected_ids:
                 messagebox.showinfo(
@@ -5969,7 +5982,7 @@ class KyoukaAssetExplorerApp:
                 )
                 return
             chosen = [matches[int(item)] for item in selected_ids]
-            added = self._queue_metadata_targets(chosen)
+            added = self._queue_metadata_targets(chosen, source_truth_version=source_truth_version)
             status_var.set(
                 f"Queued {added} new exact target(s). The queue is available in the Download tab."
             )
@@ -6164,90 +6177,120 @@ class KyoukaAssetExplorerApp:
                     ),
                 )
 
-    @staticmethod
-    def _metadata_match_identity(match: MetadataAssetMatch) -> tuple[str, str, str, str, str]:
-        return (
-            match.manifest_name.casefold(),
-            match.path.replace("\\", "/").casefold(),
-            match.hash.casefold(),
-            match.asset_name.casefold(),
-            match.kind.casefold(),
+    _metadata_match_identity = staticmethod(queue_item_identity)
+
+    @property
+    def _metadata_download_queue(self) -> list[MetadataAssetMatch]:
+        return [item.match for item in self._queued_download_items]
+
+    @_metadata_download_queue.setter
+    def _metadata_download_queue(self, matches: list[MetadataAssetMatch]) -> None:
+        self._queued_download_items = [QueuedDownloadItem(m, frozenset({"metadata"})) for m in matches]
+
+    def _open_explorer_tab(self) -> None:
+        if getattr(self, "_busy", False):
+            return
+        self.notebook.select(self.explorer_tab)
+
+        def _focus() -> None:
+            widgets = self._explorer_tab_widgets
+            if widgets is None or self.notebook.select() != str(self.explorer_tab):
+                return
+            target = widgets.search_entry if widgets.model is not None else widgets.btn_load_manifests
+            if target.winfo_exists():
+                target.focus_set()
+
+        self.root.after_idle(_focus)
+
+    def _return_to_queue_source(self) -> None:
+        if not self._busy:
+            if self._queue_summary().explorer_count:
+                self._open_explorer_tab()
+            else:
+                self.notebook.select(self.metadata_tab)
+
+    def _resolve_active_truth_version_int(self) -> int | None:
+        version = getattr(getattr(self, "settings", None), "version", None)
+        if version is None and hasattr(self, "version_var"):
+            version = self.version_var.get()
+        try:
+            return int(version)
+        except (ValueError, TypeError):
+            return None
+
+    def _set_detected_truth_version(self, version: int) -> None:
+        previous = self._resolve_active_truth_version_int()
+        self.version_var.set(str(version))
+        if previous != self._resolve_active_truth_version_int() and getattr(self, "_queued_download_items", ()):
+            self._invalidate_download_preview()
+            self._render_download_workspace()
+
+    def _queue_summary(self) -> DownloadQueueSummary:
+        return summarize_download_queue(
+            getattr(self, "_queued_download_items", ()),
+            active_truth_version=self._resolve_active_truth_version_int(),
         )
 
-    def _refresh_metadata_queue_controls(self) -> None:
-        queue_items = getattr(self, "_metadata_download_queue", [])
-        count = len(queue_items)
-        if hasattr(self, "btn_metadata_queue"):
-            self.btn_metadata_queue.configure(
-                text=f"Download Metadata ({count})",
-                state="normal" if count else "disabled",
-            )
-        if hasattr(self, "btn_clear_metadata_queue"):
-            self.btn_clear_metadata_queue.configure(
-                state="normal" if count else "disabled"
-            )
+    def _queue_active(self) -> bool:
+        return (getattr(self, "_download_state", DownloadTabState()).mode == "queue"
+                and bool(getattr(self, "_queued_download_items", ())))
 
-    def _queue_metadata_targets(self, matches: list[MetadataAssetMatch]) -> int:
-        """Add exact manifest/path/hash identities to the Download workspace queue."""
-        if getattr(self, "_busy", False):
+    def _queue_metadata_targets(
+        self, matches: list[MetadataAssetMatch], *, origin: QueueOrigin = "metadata",
+        source_truth_version: int | None = None,
+    ) -> int:
+        if getattr(self, "_busy", False) or not matches:
             return 0
-        queue_items = getattr(self, "_metadata_download_queue", None)
-        if queue_items is None:
-            queue_items = []
-            self._metadata_download_queue = queue_items
-        existing = {self._metadata_match_identity(item) for item in queue_items}
-        added = 0
-        for match in matches:
-            identity = self._metadata_match_identity(match)
-            if identity in existing:
-                continue
-            queue_items.append(match)
-            existing.add(identity)
-            added += 1
-        self._refresh_metadata_queue_controls()
-        if hasattr(self, "notebook") and hasattr(self, "download_tab"):
-            self.notebook.select(self.download_tab)
-        if added:
-            total = len(queue_items)
-            self.stage_var.set(
-                f"Added {added} exact Metadata target(s) to Download Queue ({total} queued)."
+        try:
+            self._queued_download_items, added = merge_queued_items(
+                getattr(self, "_queued_download_items", ()), matches, origin=origin,
+                source_truth_version=source_truth_version,
             )
-            self._append_log(
-                "info",
-                f"Added {added} exact Metadata CDN target(s) to the Download queue; "
-                "manifest path and hash are retained.",
-            )
-        else:
-            self.stage_var.set("The selected Metadata target(s) are already in the Download Queue.")
+        except ValueError as exc:
+            messagebox.showwarning("Unable to Queue Targets", str(exc))
+            return 0
+        self._resume_queue("queue_added")
+        self._show_download_targets_tab()
+        total = len(self._queued_download_items)
+        message = f"Added {added:,} exact {origin.title()} target(s) to Download Queue ({total:,})."
+        self.stage_var.set(message)
+        self._append_log("info", message)
         return added
+
+    def _resume_queue(self, event: str = "queue_resumed") -> None:
+        if getattr(self, "_busy", False) or not self._queued_download_items:
+            return
+        self._set_legacy_delta_scope_badge("all")
+        self._active_capability_override = None
+        self._clear_preset_selection()
+        self._dispatch_download_event(DownloadTabEvent(event))
 
     def _clear_metadata_queue(self) -> None:
         if getattr(self, "_busy", False):
             return
-        self._metadata_download_queue.clear()
-        self._refresh_metadata_queue_controls()
-        self.stage_var.set("Metadata Download Queue cleared.")
-        self._append_log("info", "Cleared the exact Metadata Download queue.")
+        self._queued_download_items.clear()
+        self._dispatch_download_event(DownloadTabEvent("queue_cleared"))
+        self.stage_var.set("Download Queue cleared.")
+        self._append_log("info", "Cleared the exact Download Queue.")
 
     def _download_metadata_queue(self) -> None:
-        if self._busy:
-            messagebox.showinfo(
-                "Task In Progress",
-                "Wait for the current task to finish before starting the Metadata queue.",
-            )
+        if self._busy or not self._queue_active():
             return
-        queued = list(getattr(self, "_metadata_download_queue", []))
-        if not queued:
-            return
-        estimate = sum(max(0, int(match.size)) for match in queued)
+        batch = tuple(self._queued_download_items)
+        queued = [item.match for item in batch]
+        summary = self._queue_summary()
+        warning = f"{summary.truth_version_notice}\n\n" if summary.truth_version_mismatch else ""
         if not messagebox.askyesno(
-            "Download Exact Metadata Targets",
-            f"Download {len(queued):,} exact CDN target(s)?\n"
-            f"Estimated total: {_format_bytes(estimate)}\n\n"
+            "Download Exact CDN Targets",
+            f"{warning}Download {summary.count:,} exact CDN target(s)?\n"
+            f"Estimated total: {_format_bytes(summary.total_bytes)}\n\n"
             "Each target will be revalidated against its manifest path and hash.",
         ):
             return
-        run_settings = replace(self.settings)
+        run_settings = sanitize_settings_for_capability(
+            self.settings, self._active_capability_profile(queue_summary=summary),
+            force_all_bundle_content=True,
+        )
 
         def _task(cb: DatamineCallbacks, cancel: threading.Event) -> DatamineSummary:
             dm = self._get_dataminer(cb, cancel)
@@ -6259,23 +6302,14 @@ class KyoukaAssetExplorerApp:
             )
 
         def _done(summary: DatamineSummary) -> None:
-            if not summary.cancelled and summary.failed_downloads == 0:
-                completed_ids = {self._metadata_match_identity(item) for item in queued}
-                self._metadata_download_queue = [
-                    item for item in self._metadata_download_queue
-                    if self._metadata_match_identity(item) not in completed_ids
-                ]
-                self._append_log(
-                    "success",
-                    f"Completed the Metadata queue ({len(queued)} target(s)); "
-                    "downloaded/skipped files are no longer queued.",
-                )
-            else:
-                self._append_log(
-                    "warn",
-                    "Metadata queue retained because the run was cancelled or some downloads failed.",
-                )
-            self._refresh_metadata_queue_controls()
+            result = reconcile_queue_after_run(self._queued_download_items, batch, summary)
+            self._queued_download_items = result.remaining_items
+            self._dispatch_download_event(DownloadTabEvent("queue_run_finished"))
+            self._append_log(
+                "warn" if result.had_unresolved else "success",
+                f"Download Queue: {result.resolved_count:,} resolved, "
+                f"{result.retained_count:,} retained for retry.",
+            )
             self._on_pipeline_finished(summary)
 
         self._run_in_background(_task, on_done=_done, show_log=True, pipeline_mode=True)
@@ -6668,6 +6702,9 @@ class KyoukaAssetExplorerApp:
         self._auto_detected_codec_paths = {}
         Config.image_format = updated.image_format
         self.version_var.set(str(updated.version) if updated.version is not None else "auto")
+        if previous_version != updated.version or previous_output_dir != updated.resolve_output_dir():
+            self._invalidate_download_preview()
+            self._render_download_workspace()
 
         # Drop cached objects and SQLite/Unit caches bound to the previous provider/version/output dir.
         Dataminer.reset_database_cache()
@@ -6711,6 +6748,10 @@ class KyoukaAssetExplorerApp:
         previous_version = self.settings.version
         previous_output_dir = self.settings.resolve_output_dir()
         self.settings = defaults
+        self.version_var.set(str(defaults.version) if defaults.version is not None else "auto")
+        if previous_version != defaults.version or previous_output_dir != defaults.resolve_output_dir():
+            self._invalidate_download_preview()
+            self._render_download_workspace()
         Config.image_format = defaults.image_format
         Dataminer.reset_database_cache()
         explorer_widgets = getattr(self, "_explorer_tab_widgets", None)
@@ -6792,26 +6833,29 @@ class KyoukaAssetExplorerApp:
             except (tk.TclError, AttributeError):
                 pass
 
+    @contextmanager
+    def _suppressing_filter_traces(self):
+        previous = getattr(self, "_applying_preset", False)
+        self._suppress_filter_var_traces = self._applying_preset = True
+        try:
+            yield
+        finally:
+            self._suppress_filter_var_traces = self._applying_preset = previous
+
+    def _on_except_filter_edit(self) -> None:
+        self._on_manual_filter_edit()
+
     def _on_manual_filter_edit(self) -> None:
-        """Invalidate preset verification when a user edits filters manually."""
-        if getattr(self, "_applying_preset", False):
-            if hasattr(self, "_validate_filters_live"):
-                self._validate_filters_live()
+        """Only user edits supersede the applied preset."""
+        if (getattr(self, "_suppress_filter_var_traces", False)
+                or getattr(self, "_applying_preset", False) or getattr(self, "_busy", False)):
             return
         self._set_legacy_delta_scope_badge("all")
         self._active_capability_override = None
         self._clear_preset_selection(mark_manual_edit=True)
-        if hasattr(self, "preset_desc_var"):
-            self.preset_desc_var.set(
-                "Manual filters are active. Preset verification no longer describes these edited values."
-            )
-        if hasattr(self, "_last_preview"):
-            self._last_preview = None
-            self._last_preview_key = None
-        if hasattr(self, "_download_right_panel"):
-            self._sync_download_capability_ui()
-        elif hasattr(self, "_validate_filters_live"):
-            self._validate_filters_live()
+        detail = "Manual filters are active. Review the current filters before downloading."
+        self.preset_desc_var.set(detail)
+        self._dispatch_download_event(DownloadTabEvent("manual_filter_edit", detail=detail))
 
     def _update_filter_scope_hint(self) -> None:
         """Refresh the File Filter explanation when the manifest or CDN root changes."""
@@ -6911,35 +6955,58 @@ class KyoukaAssetExplorerApp:
         return "break"
 
 
-    def _selected_preset_entry(self) -> dict[str, Any] | None:
-        if not hasattr(self, "preset_tree"):
-            return None
-        try:
-            selection = self.preset_tree.selection()
-        except (tk.TclError, AttributeError):
-            return None
-        if not selection:
-            return None
-        try:
-            idx = int(selection[0])
-            entries = getattr(self, "_preset_entries", PRESETS)
-            return dict(entries[idx])
-        except (IndexError, TypeError, ValueError):
-            return None
-
-    def _active_capability_profile(self) -> CapabilityProfile:
+    def _active_capability_profile(
+        self, *, queue_summary: DownloadQueueSummary | None = None,
+    ) -> CapabilityProfile:
+        state = getattr(self, "_download_state", DownloadTabState())
+        if self._queue_active():
+            return capability_profile_for_kind((queue_summary or self._queue_summary()).capability_kind)
         override = getattr(self, "_active_capability_override", None)
-        if isinstance(override, CapabilityProfile):
+        if isinstance(override, CapabilityProfile) and override.is_special:
             return override
-        if hasattr(self, "preset_tree"):
-            selected = self._selected_preset_entry()
-            if selected is not None:
-                return resolve_preset_capability(selected)
-            if hasattr(self, "cdn_path_display_var"):
-                return resolve_preset_capability(
-                    {"cdn_path_filter": self._cdn_path_filter_value()}
-                )
-        return resolve_preset_capability(None)
+        if state.highlighted_preset_kind == "delta":
+            return capability_profile_for_kind(PresetCapabilityKind.DELTA)
+        if state.highlighted_preset_kind == "cdb":
+            return capability_profile_for_kind(PresetCapabilityKind.CDB)
+        # Never read a highlighted standard row. Filters are sanitized with this
+        # profile, so a speculative movie selection could drop the bundle regex.
+        if state.applied_kind is not None:
+            return capability_profile_for_kind(state.applied_kind)
+        root = self._cdn_path_filter_value() if hasattr(self, "cdn_path_display_var") else "*"
+        return resolve_preset_capability({"cdn_path_filter": root})
+
+    def _toggle_advanced(self) -> None:
+        if not self._busy:
+            self._dispatch_download_event(DownloadTabEvent("drawer_toggled"))
+
+    def _invalidate_download_preview(self) -> None:
+        self._last_preview = self._last_preview_key = self._last_queue_preview_sig = None
+        self._preview_render_generation = getattr(self, "_preview_render_generation", 0) + 1
+        tree = getattr(self, "preview_tree", None)
+        if tree is not None:
+            rows = tree.get_children()
+            if rows:
+                tree.delete(*rows)
+        if hasattr(self, "preview_summary_var"):
+            self.preview_summary_var.set("Preview the current targets to see their paths and sizes.")
+
+    def _dispatch_download_event(self, event: DownloadTabEvent) -> None:
+        previous = getattr(self, "_download_state", DownloadTabState())
+        self._download_state = reduce_download_tab_state(
+            previous, event, queue_count=len(getattr(self, "_queued_download_items", ())),
+        )
+        # A standard highlight cannot invalidate a preview, including while queued.
+        special = {"delta", "cdb"}
+        changed_special = (
+            previous.highlighted_preset_kind != self._download_state.highlighted_preset_kind
+            and (previous.highlighted_preset_kind in special
+                 or self._download_state.highlighted_preset_kind in special)
+        )
+        if (changed_special or previous.mode != self._download_state.mode
+                or event.kind not in {"preset_highlighted", "selection_cleared", "drawer_toggled",
+                                      "validation_error_on_action"}):
+            self._invalidate_download_preview()
+        self._render_download_workspace()
 
     def _schedule_download_panel_refresh(self) -> None:
         canvas = getattr(self, "download_filter_canvas", None)
@@ -6993,39 +7060,39 @@ class KyoukaAssetExplorerApp:
         except (tk.TclError, AttributeError):
             self._right_panel_refresh_after_id = None
 
+    @staticmethod
+    def _is_widget_effectively_visible(widget: Any, stop_at: Any) -> bool:
+        try:
+            while widget is not None and widget is not stop_at:
+                if not widget.winfo_exists() or not widget.winfo_ismapped() or not widget.winfo_manager():
+                    return False
+                widget = widget.master
+            return True
+        except (tk.TclError, AttributeError):
+            return False
+
     def _move_focus_from_unmapped_widget(self, profile: CapabilityProfile) -> None:
         root = getattr(self, "root", None)
-        if root is None:
-            return
         try:
             focused = root.focus_get()
-        except (tk.TclError, AttributeError):
+        except (tk.TclError, AttributeError, KeyError):
             return
-        if focused is None:
+        if focused is None or self._is_widget_effectively_visible(focused, root):
             return
-        try:
-            if focused.winfo_ismapped():
+        panel = self._download_right_panel
+        if profile.panel_mode == "delta":
+            candidates = [panel.delta_include_media_check, panel.btn_run_delta]
+        elif profile.panel_mode == "cdb":
+            candidates = [panel.cdb_mode_combo, panel.btn_cdb_local_run]
+        elif self._queue_active():
+            candidates = [panel.btn_queue_return, panel.btn_queue_clear, self.btn_download]
+        else:
+            candidates = [panel.btn_apply_selected_preset, panel.btn_advanced_toggle,
+                          panel.manifest_filter_entry, panel.cdn_path_combo]
+        for target in [*candidates, self.btn_browse_explorer, self.preset_tree]:
+            if self._is_widget_effectively_visible(target, root):
+                target.focus_set()
                 return
-        except (tk.TclError, AttributeError):
-            return
-        panel = getattr(self, "_download_right_panel", None)
-        candidates: list[Any] = []
-        if panel is not None:
-            if profile.panel_mode == "delta":
-                candidates = [panel.delta_include_media_check, panel.btn_run_delta]
-            elif profile.panel_mode == "cdb":
-                candidates = [panel.cdb_mode_combo, panel.btn_cdb_local_run]
-            else:
-                candidates = [panel.manifest_filter_entry, panel.cdn_path_combo]
-        if hasattr(self, "preset_tree"):
-            candidates.append(self.preset_tree)
-        for target in candidates:
-            try:
-                if target.winfo_exists() and target.winfo_ismapped():
-                    target.focus_set()
-                    return
-            except (tk.TclError, AttributeError):
-                continue
 
     def _refresh_cdb_default_path_hints(self) -> None:
         panel = getattr(self, "_download_right_panel", None)
@@ -7038,18 +7105,26 @@ class KyoukaAssetExplorerApp:
         except OSError:
             pass
 
-    def _sync_download_capability_ui(
-        self, profile: CapabilityProfile | None = None
-    ) -> None:
-        active = profile or self._active_capability_profile()
-        prev_mode = getattr(self, "_last_right_panel_mode", None)
-        prev_kind = getattr(self, "_last_right_panel_kind", None)
+    def _render_download_workspace(self) -> None:
+        """Project the reducer state once, including after worker controls unlock."""
+        state = getattr(self, "_download_state", DownloadTabState())
+        summary = self._queue_summary()
+        active = self._active_capability_profile(queue_summary=summary)
+        queued = state.mode == "queue" and summary.count > 0
+        changed = (
+            getattr(self, "_last_right_panel_mode", None) != active.panel_mode
+            or getattr(self, "_last_right_panel_kind", None) != active.kind
+            or getattr(self, "_last_queue_active", False) != queued
+        )
         self._active_capability = active
         self._last_right_panel_mode = active.panel_mode
         self._last_right_panel_kind = active.kind
+        self._last_queue_active = queued
         panel = getattr(self, "_download_right_panel", None)
         if panel is not None:
-            if active.panel_mode == "delta" and hasattr(self, "settings"):
+            panel.apply_capability(active, queue_mode_active=queued)
+            panel.update_queue_strip(summary, mode=state.mode)
+            if active.panel_mode == "delta":
                 try:
                     panel.delta_baseline_status_var.set(
                         _delta_baseline_summary(self.settings.resolve_output_dir())
@@ -7058,59 +7133,49 @@ class KyoukaAssetExplorerApp:
                     pass
             elif active.panel_mode == "cdb":
                 self._refresh_cdb_default_path_hints()
-            panel.apply_capability(active)
-            panel_changed = (
-                (prev_mode is not None and active.panel_mode != prev_mode)
-                or (prev_kind is not None and active.kind != prev_kind)
-            )
-            if panel_changed:
-                canvas = getattr(self, "download_filter_canvas", None)
-                if canvas is not None:
-                    try:
-                        canvas.yview_moveto(0.0)
-                    except (tk.TclError, AttributeError):
-                        pass
+            elif not queued:
+                panel.target_summary_title_label.configure(text=state.applied_label)
+                panel.target_summary_desc_label.configure(text=state.applied_detail)
+                if (state.highlighted_preset_label and
+                        (state.highlighted_preset_label != state.applied_label
+                         or state.highlighted_preset_index != state.applied_preset_index)):
+                    panel.selected_preset_notice_label.configure(
+                        text=f"Selected (not applied): {state.highlighted_preset_label}"
+                    )
+                    panel.selected_preset_notice_frame.grid()
+                else:
+                    panel.selected_preset_notice_frame.grid_remove()
+                panel.set_advanced_expanded(state.advanced_expanded)
+                self._update_filter_scope_hint()
+                valid = self._validate_filters_live()
+                panel.update_advanced_badge(compute_advanced_filter_badge(
+                    *self._effective_filters(), self._effective_except_filter(),
+                    filters_valid=valid, applied_origin=state.applied_origin,
+                    applied_manual_modified=state.applied_manual_modified,
+                ))
+            if changed and hasattr(self, "download_filter_canvas"):
+                self.download_filter_canvas.yview_moveto(0.0)
             self._move_focus_from_unmapped_widget(active)
             self._schedule_download_panel_refresh()
 
+        if hasattr(self, "btn_save_preset"):
+            self.btn_save_preset.configure(
+                state="disabled" if queued or getattr(self, "_busy", False) else "normal"
+            )
         if hasattr(self, "btn_preview"):
-            try:
-                if active.show_preview_targets_button:
-                    self.btn_preview.grid()
-                else:
-                    self.btn_preview.grid_remove()
-            except (tk.TclError, AttributeError):
-                pass
+            self.btn_preview.configure(text="Preview Queue" if queued else "Preview Targets")
+            if active.show_preview_targets_button:
+                self.btn_preview.grid()
+            else:
+                self.btn_preview.grid_remove()
         if hasattr(self, "btn_download"):
-            try:
-                if active.panel_mode != "delta":
-                    self.btn_download.configure(
-                        text=(
-                            "Download / Update Raw CDB"
-                            if active.panel_mode == "cdb"
-                            else "Start Download"
-                        )
-                    )
-                    self.btn_download.grid()
-                else:
-                    self.btn_download.grid_remove()
-            except (tk.TclError, AttributeError):
-                pass
-        for attr in ("btn_metadata_queue", "btn_clear_metadata_queue"):
-            btn = getattr(self, attr, None)
-            if btn is not None:
-                try:
-                    if active.show_download_metadata_button:
-                        btn.grid()
-                    else:
-                        btn.grid_remove()
-                except (tk.TclError, AttributeError):
-                    pass
-
-        if hasattr(self, "_validate_filters_live"):
-            self._validate_filters_live()
-        else:
-            self._update_download_action_summary()
+            if active.panel_mode == "delta":
+                self.btn_download.grid_remove()
+            else:
+                text = "Download / Update Raw CDB" if active.panel_mode == "cdb" else "Start Download"
+                self.btn_download.configure(text=f"Download Queue ({summary.count:,})" if queued else text)
+                self.btn_download.grid()
+        self._update_download_action_summary(queue_summary=summary)
 
     def _apply_cdb_panel_fields(self, preset: Mapping[str, Any]) -> None:
         panel = getattr(self, "_download_right_panel", None)
@@ -7167,6 +7232,15 @@ class KyoukaAssetExplorerApp:
     def _on_preset_selected(self, _event: Any = None) -> None:
         """Show selected preset guidance and enable only the action relevant to its type."""
         if getattr(self, "_busy", False):
+            if _event is None:
+                return
+            # Keep tree selection consistent with the committed reducer state.
+            current = self.preset_tree.selection()
+            idx = getattr(self, "_download_state", DownloadTabState()).highlighted_preset_index
+            if idx is None and current:
+                self.preset_tree.selection_remove(*current)
+            elif idx is not None and current != (str(idx),):
+                self.preset_tree.selection_set(str(idx))
             return
         selection = self.preset_tree.selection()
         if not selection:
@@ -7244,8 +7318,16 @@ class KyoukaAssetExplorerApp:
             )
             self.delta_include_media_check.configure(state="disabled")
 
-        if hasattr(self, "_download_right_panel"):
-            self._sync_download_capability_ui(profile)
+        if is_delta_recipe or is_cdb_recipe:
+            preset_kind = profile.panel_mode
+        elif kind == "custom":
+            preset_kind = "saved"
+        else:
+            preset_kind = "all_cdn" if preset.get("manifest_filter") == "__CUSTOM__" else "builtin"
+        self._dispatch_download_event(DownloadTabEvent(
+            "preset_highlighted", index, preset_kind,
+            preset.get("name") or preset.get("label", ""), self.preset_desc_var.get(),
+        ))
 
 
     def _apply_selected_quick_preset(self) -> None:
@@ -7263,6 +7345,11 @@ class KyoukaAssetExplorerApp:
         preset_index = int(selection[0])
         preset = dict(self._preset_entries[preset_index])
         preset_type = preset.get("preset_type", "builtin")
+        if resolve_preset_capability(preset).kind == PresetCapabilityKind.CDB:
+            self._on_preset_selected()
+            if preset_type == "custom":
+                self._apply_saved_preset(preset)
+            return
         if preset_type == "delta":
             self.preset_desc_var.set(
                 "Delta Update compares version snapshots and cannot be represented as fixed filename filters. "
@@ -7316,16 +7403,13 @@ class KyoukaAssetExplorerApp:
                 self._handle_preset_no_match(preset_index, preset, payload)
                 return
             resolution = payload
-            self._applying_preset = True
-            try:
+            with self._suppressing_filter_traces():
                 self._set_cdn_path_filter_value(preset.get("cdn", "*"))
                 self.manifest_filter_var.set(resolution.manifest_filter)
                 self.bundle_filter_var.set(preset["assetbundle_filter"])
                 self.file_filter_var.set(preset["file_filter"])
                 self.literal_search_var.set(False)
                 self._exact_target_requires_all_content = False
-            finally:
-                self._applying_preset = False
             self._last_preview = None
             self._last_preview_key = None
             targets = resolution.total_targets
@@ -7342,7 +7426,10 @@ class KyoukaAssetExplorerApp:
                 f"{resolved_names}. Preview before downloading."
             )
             self._active_capability_override = None
-            self._sync_download_capability_ui(resolve_preset_capability(preset))
+            self._dispatch_download_event(DownloadTabEvent(
+                "preset_applied", preset_index, "builtin", preset["label"],
+                self.preset_desc_var.get(), resolve_preset_capability(preset).kind,
+            ))
             self._show_download_targets_tab()
             self.stage_var.set(
                 f"Preset verified: {targets:,} matching targets across "
@@ -7361,6 +7448,7 @@ class KyoukaAssetExplorerApp:
             selected = self.preset_tree.selection()
             if str(preset_index) in selected:
                 self.preset_tree.selection_remove(str(preset_index))
+            self._dispatch_download_event(DownloadTabEvent("selection_cleared"))
             self.preset_desc_var.set(
                 f"[NOT APPLIED] Technical verification failure: {exc}"
             )
@@ -7382,15 +7470,8 @@ class KyoukaAssetExplorerApp:
         if getattr(self, "_busy", False):
             return
         saved_profile = resolve_preset_capability(preset)
-        self._applying_preset = True
-        try:
+        with self._suppressing_filter_traces():
             if saved_profile.kind == PresetCapabilityKind.CDB:
-                self._set_cdn_path_filter_value(CDB_CDN_PATH_FILTER)
-                self.manifest_filter_var.set(CDB_MANIFEST_FILTER)
-                self.bundle_filter_var.set(CDB_ASSETBUNDLE_FILTER)
-                self.file_filter_var.set("")
-                self.except_filter_var.set("")
-                self.literal_search_var.set(False)
                 self._apply_cdb_panel_fields(preset)
             else:
                 self._set_cdn_path_filter_value(preset.get("cdn_path_filter", "*"))
@@ -7423,18 +7504,18 @@ class KyoukaAssetExplorerApp:
                 self.quick_flatten_output_var.set(bool(preset.get("flatten_extracted_output", False)))
             if hasattr(self, "quick_prefix_filenames_var"):
                 self.quick_prefix_filenames_var.set(bool(preset.get("prefix_extracted_filenames", False)))
-            self._exact_target_requires_all_content = False
-        finally:
-            self._applying_preset = False
+            if saved_profile.kind != PresetCapabilityKind.CDB:
+                self._exact_target_requires_all_content = False
 
         self._on_asset_content_profile_changed()
         self._on_quick_mode_changed()
         self._on_quick_conv_toggled()
         self._active_capability_override = None
-        self._sync_download_capability_ui(saved_profile)
-        self._last_preview = None
-        self._last_preview_key = None
-        self._update_download_action_summary()
+        self._dispatch_download_event(DownloadTabEvent(
+            "preset_applied", getattr(self, "_download_state", DownloadTabState()).highlighted_preset_index,
+            "cdb" if saved_profile.panel_mode == "cdb" else "saved", preset["name"],
+            "Saved filters and processing options restored.", saved_profile.kind,
+        ))
         self._show_download_targets_tab()
         self.preset_desc_var.set(
             f"SAVED RECIPE APPLIED · {preset['name']} · The recorded filters and handling/conversion choices are active."
@@ -7444,6 +7525,11 @@ class KyoukaAssetExplorerApp:
 
     def _save_current_preset(self) -> None:
         """Save the complete current download recipe, not just its visible filter strings."""
+        if getattr(self, "_busy", False):
+            return
+        if self._queue_active():
+            messagebox.showinfo("Download Queue", "Apply filters before saving a preset.")
+            return
         name = simpledialog.askstring(
             "Save Download Preset",
             "Name this download recipe (for example: Event text translation):",
@@ -7590,6 +7676,7 @@ class KyoukaAssetExplorerApp:
         if deleted:
             self._refresh_preset_entries()
             self.btn_delete_preset.configure(state="disabled")
+            self._dispatch_download_event(DownloadTabEvent("selection_cleared"))
             self.preset_desc_var.set("Saved preset deleted. Your active Download filters were not changed.")
             self._append_log("info", f"Deleted saved user preset '{preset['name']}'.")
         else:
@@ -8375,6 +8462,7 @@ class KyoukaAssetExplorerApp:
         selected = self.preset_tree.selection()
         if str(preset_index) in selected:
             self.preset_tree.selection_remove(str(preset_index))
+        self._dispatch_download_event(DownloadTabEvent("selection_cleared"))
         self.preset_desc_var.set(
             f"[NOT APPLIED] {detail} Previous filters remain active."
         )
@@ -8410,8 +8498,7 @@ class KyoukaAssetExplorerApp:
         """Make the final * preset a predictable reset to all CDN paths/targets."""
         if getattr(self, "_busy", False):
             return
-        self._applying_preset = True
-        try:
+        with self._suppressing_filter_traces():
             self._set_cdn_path_filter_value("*")
             self.manifest_filter_var.set("")
             self.bundle_filter_var.set("")
@@ -8423,8 +8510,6 @@ class KyoukaAssetExplorerApp:
             )
             self.skip_unindexed_content_var.set(False)
             self._exact_target_requires_all_content = False
-        finally:
-            self._applying_preset = False
 
         self._on_asset_content_profile_changed()
         self._last_preview = None
@@ -8432,11 +8517,10 @@ class KyoukaAssetExplorerApp:
         self._set_legacy_delta_scope_badge("all")
         self._active_capability_override = None
         self._clear_preset_selection()
-        if hasattr(self, "_download_right_panel"):
-            self._sync_download_capability_ui()
-        else:
-            self._validate_filters_live()
-            self._update_download_action_summary()
+        self._dispatch_download_event(DownloadTabEvent(
+            "preset_all_cdn_cleared", label="All CDN Targets (*)",
+            detail="All roots are selected. Narrow the filters before downloading.",
+        ))
         self._show_download_targets_tab()
         self.preset_desc_var.set(
             "ALL CDN PATHS (*) · CDN Path is unrestricted and Manifest, AssetBundle, File, and Except are empty. "
@@ -8479,11 +8563,23 @@ class KyoukaAssetExplorerApp:
             ),
         )
 
-    def _update_download_action_summary(self) -> None:
+    def _update_download_action_summary(
+        self, *, queue_summary: DownloadQueueSummary | None = None,
+    ) -> None:
         """Use the persistent action footer to summarize active filters and preview state."""
         if not hasattr(self, "action_target_summary_var"):
             return
 
+        if self._queue_active():
+            summary = queue_summary or self._queue_summary()
+            self.action_target_summary_var.set(
+                f"{summary.source_badge} · Download Queue ({summary.count:,}) · {_format_bytes(summary.total_bytes)}"
+            )
+            self.action_preview_summary_var.set(
+                "Preview Queue is current." if getattr(self, "_last_queue_preview_sig", None)
+                else "Use Preview Queue to review exact targets."
+            )
+            return
         profile = self._active_capability_profile()
         if profile.kind == PresetCapabilityKind.DELTA:
             content_label = (
@@ -8581,11 +8677,9 @@ class KyoukaAssetExplorerApp:
             self.filter_status_label.configure(
                 text=f"Valid filter ({mode_tag}; {exclude_count} exclusions)", fg=COLORS["success"]
             )
-            self._update_download_action_summary()
             return True
         except ValueError as exc:
             self.filter_status_label.configure(text=str(exc), fg=COLORS["danger"])
-            self._update_download_action_summary()
             return False
 
     # ------------------------------------------------------------------
@@ -8656,13 +8750,7 @@ class KyoukaAssetExplorerApp:
         if btn_tray is not None:
             btn_tray.configure(state="normal" if busy else "disabled")
         if not busy and hasattr(self, "preset_tree"):
-            try:
-                # Preset rows remain selectable during a task. Recompute the
-                # dependent Apply/Delta controls after restoring their states.
-                if self.preset_tree.selection():
-                    self._on_preset_selected()
-            except (tk.TclError, AttributeError, IndexError, ValueError):
-                pass
+            self._render_download_workspace()
         explorer_widgets = getattr(self, "_explorer_tab_widgets", None)
         if explorer_widgets is not None:
             try:
@@ -8958,7 +9046,7 @@ class KyoukaAssetExplorerApp:
                 f"FAIL CONV: {summ.failed_converts}"
             )
         elif kind == "version":
-            self.version_var.set(str(payload))
+            self._set_detected_truth_version(payload)
         elif kind == TRAY_ACTION_RESTORE:
             self._restore_from_tray()
         elif kind == TRAY_ACTION_QUIT:
@@ -9156,7 +9244,7 @@ class KyoukaAssetExplorerApp:
             self._startup_ready = True
             self._startup_truth_version = int(ver)
             self._startup_status = f"Ready · TruthVersion {ver}"
-            self.version_var.set(str(ver))
+            self._set_detected_truth_version(ver)
             self.stage_var.set(f"Ready (TruthVersion {ver}).")
             self.progress_pct_var.set("100%")
             self.progress_bar.configure(maximum=100, value=100)
@@ -9231,6 +9319,21 @@ class KyoukaAssetExplorerApp:
         _insert_batch()
 
     def _start_preview(self, *, confirm_download: bool = False) -> None:
+        if getattr(self, "_busy", False):
+            return
+        if self._queue_active():
+            output = self.settings.resolve_output_dir()
+            summary = self._queue_summary()
+            rows = build_queue_preview_rows(self._queued_download_items, output)
+            self._populate_preview_tree(rows)
+            self._last_queue_preview_sig = (self._preview_render_generation, str(output))
+            self.preview_summary_var.set(
+                f"{summary.source_badge} · {summary.count:,} targets · {_format_bytes(summary.total_bytes)} "
+                f"{summary.truth_version_notice}"
+            )
+            self._update_download_action_summary(queue_summary=summary)
+            self.notebook.select(self.preview_tab)
+            return
         if self._active_capability_profile().kind == PresetCapabilityKind.DELTA:
             messagebox.showinfo(
                 "Delta Update",
@@ -9240,6 +9343,7 @@ class KyoukaAssetExplorerApp:
             )
             return
         if not self._validate_filters_live():
+            self._dispatch_download_event(DownloadTabEvent("validation_error_on_action"))
             messagebox.showwarning("Invalid Filter", self.filter_status_label.cget("text"))
             return
         mf, bf, ff, literal, cdn_path = self._effective_filters()
@@ -9677,6 +9781,11 @@ class KyoukaAssetExplorerApp:
         self._run_in_background(_task, on_done=_done, on_error=_error, show_log=True)
 
     def _start_download(self) -> None:
+        if getattr(self, "_busy", False):
+            return
+        if self._queue_active():
+            self._download_metadata_queue()
+            return
         active_profile = self._active_capability_profile()
         if active_profile.kind == PresetCapabilityKind.DELTA:
             messagebox.showinfo(
@@ -9686,6 +9795,7 @@ class KyoukaAssetExplorerApp:
             )
             return
         if not self._validate_filters_live():
+            self._dispatch_download_event(DownloadTabEvent("validation_error_on_action"))
             messagebox.showwarning("Invalid Filter", self.filter_status_label.cget("text"))
             return
 
@@ -10238,16 +10348,13 @@ class KyoukaAssetExplorerApp:
             )
             return False
 
-        self._applying_preset = True
-        try:
+        with self._suppressing_filter_traces():
             self._set_cdn_path_filter_value(filters.cdn_path_filter)
             self.manifest_filter_var.set(filters.manifest_filter)
             self.bundle_filter_var.set(filters.assetbundle_filter)
             self.file_filter_var.set(filters.file_filter)
             self.literal_search_var.set(False)
             self._exact_target_requires_all_content = filters.requires_all_bundle_content
-        finally:
-            self._applying_preset = False
 
         self._last_preview = None
         self._last_preview_key = None
@@ -10272,11 +10379,9 @@ class KyoukaAssetExplorerApp:
             f"CDN {filters.cdn_path_filter}. {detail}"
         )
         self._show_download_targets_tab()
-        if hasattr(self, "_download_right_panel"):
-            self._sync_download_capability_ui()
-        else:
-            self._validate_filters_live()
-            self._update_download_action_summary()
+        self._dispatch_download_event(DownloadTabEvent(
+            "exact_target_applied", label=target_name, detail=self.preset_desc_var.get(),
+        ))
         self.stage_var.set(
             f"Exact target prepared: {target_name} ({filters.cdn_path_filter}). Run Preview Targets before downloading."
         )
@@ -10301,16 +10406,13 @@ class KyoukaAssetExplorerApp:
             return
 
         pattern = "|".join(f"^{re.escape(m.name)}$" for m in selected)
-        self._applying_preset = True
-        try:
+        with self._suppressing_filter_traces():
             self._exact_target_requires_all_content = False
             self.literal_search_var.set(False)
             self._set_cdn_path_filter_value(cdn_path_filter)
             self.manifest_filter_var.set(pattern)
             self.bundle_filter_var.set("")
             self.file_filter_var.set("")
-        finally:
-            self._applying_preset = False
         self._last_preview = None
         self._last_preview_key = None
         if hasattr(self, "_set_legacy_delta_scope_badge"):
@@ -10322,10 +10424,9 @@ class KyoukaAssetExplorerApp:
             "Review the actual targets in Preview."
         )
         self._show_download_targets_tab()
-        if hasattr(self, "_download_right_panel"):
-            self._sync_download_capability_ui()
-        else:
-            self._update_download_action_summary()
+        self._dispatch_download_event(DownloadTabEvent(
+            "manifest_sent", label=f"{len(selected)} selected manifest(s)", detail=self.preset_desc_var.get(),
+        ))
         self._append_log(
             "info",
             f"Manifest filter sent to Download tab: {pattern}; CDN roots: {cdn_path_filter}",

@@ -18,6 +18,8 @@ from unittest.mock import Mock, patch
 from src.alias_catalog import AliasCatalog, AliasResolution
 from src.cli import PRESETS
 from src.config import RuntimeSettings
+from src.download_handoff import DownloadTabEvent, DownloadTabState
+from src.metadata_asset_links import MetadataAssetMatch
 from src.gui import CDN_PATH_VALUE_TO_LABEL, DELTA_PRESET, KyoukaAssetExplorerApp
 from src.mdb import MDB
 from src.metadata_catalog import MetadataCatalog, MetadataSearchResult
@@ -182,6 +184,15 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
 
     def _make_fake_panel(self) -> DownloadRightPanelWidgets:
         panel = object.__new__(DownloadRightPanelWidgets)
+        for name in (
+            "queue_card", "queue_parked_bar", "queue_parked_label", "btn_queue_resume",
+            "queue_headline_label", "queue_source_badge_label", "queue_detail_label",
+            "queue_version_warn_label", "btn_queue_return", "target_summary_box",
+            "target_summary_title_label", "target_summary_desc_label", "selected_preset_notice_frame",
+            "selected_preset_notice_label", "advanced_toggle_bar", "advanced_drawer_frame",
+            "btn_advanced_toggle", "advanced_badge_label",
+        ):
+            setattr(panel, name, FakeGridWidget(name))
         panel.delta_panel = FakeGridWidget("delta_panel")
         panel.cdb_panel = FakeGridWidget("cdb_panel")
         panel.standard_panel = FakeGridWidget("standard_panel")
@@ -236,8 +247,7 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
         app.btn_run_delta = FakeGridWidget("btn_run_delta")
         app.btn_preview = FakeGridWidget("btn_preview")
         app.btn_download = FakeGridWidget("btn_download")
-        app.btn_metadata_queue = FakeGridWidget("btn_metadata_queue")
-        app.btn_clear_metadata_queue = FakeGridWidget("btn_clear_metadata_queue")
+        app.btn_save_preset = FakeGridWidget("btn_save_preset")
         app.delta_include_media_check = FakeGridWidget("delta_include_media_check")
         app.delta_scope_var = panel.delta_scope_var
         app.delta_legacy_scope_var = panel.delta_legacy_scope_var
@@ -321,6 +331,11 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
         )
         app.preset_tree.selection_set(voice_idx)
         KyoukaAssetExplorerApp._on_preset_selected(app)
+        self.assertEqual(app._active_capability.kind, PresetCapabilityKind.CUSTOM)
+        app._set_cdn_path_filter_value("v/")
+        app._dispatch_download_event(DownloadTabEvent(
+            "preset_applied", int(voice_idx), "builtin", capability=PresetCapabilityKind.SOUND
+        ))
         self.assertEqual(app._active_capability.kind, PresetCapabilityKind.SOUND)
         self.assertTrue(panel.quick_conv_checks_by_field["convert_audio"].mapped)
         self.assertFalse(panel.quick_conv_checks_by_field["convert_images"].mapped)
@@ -520,6 +535,7 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
 
         # DELTA must clear manual filters and flatten/prefix, while honoring Bundle Content & conversions
         app.preset_tree.selection_set("0")
+        app._download_state = DownloadTabState(highlighted_preset_kind="delta")
         self.assertEqual(KyoukaAssetExplorerApp._effective_filters(app), ("", "", "", False, "*"))
         self.assertEqual(KyoukaAssetExplorerApp._effective_except_filter(app), "")
         delta_settings = KyoukaAssetExplorerApp._settings_for_current_target(app)
@@ -534,6 +550,7 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
 
         # CDB must lock filters to canonical Stage A CDB target and disable all conversions
         app.preset_tree.selection_set("1")
+        app._download_state = DownloadTabState(highlighted_preset_kind="cdb")
         self.assertEqual(
             KyoukaAssetExplorerApp._effective_filters(app),
             (CDB_MANIFEST_FILTER, CDB_ASSETBUNDLE_FILTER, "", False, CDB_CDN_PATH_FILTER),
@@ -553,6 +570,7 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
 
         # SOUND must clear hidden assetbundle_filter & non-audio conversions
         app.preset_tree.selection_set("2")
+        app._download_state = DownloadTabState(applied_kind=PresetCapabilityKind.SOUND)
         mf, bf, ff, _lit, _cdn = KyoukaAssetExplorerApp._effective_filters(app)
         self.assertEqual(bf, "")
         self.assertEqual(ff, "secret_obj")
@@ -564,6 +582,7 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
 
         # MOVIE must clear hidden assetbundle_filter & non-video conversions
         app.preset_tree.selection_set("3")
+        app._download_state = DownloadTabState(applied_kind=PresetCapabilityKind.MOVIE)
         _mf, bf, _ff, _lit, _cdn = KyoukaAssetExplorerApp._effective_filters(app)
         self.assertEqual(bf, "")
         movie_settings = KyoukaAssetExplorerApp._settings_for_current_target(app)
@@ -573,6 +592,7 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
 
         # ASSET_BUNDLE must clear audio/video conversions
         app.preset_tree.selection_set("4")
+        app._download_state = DownloadTabState(applied_kind=PresetCapabilityKind.ASSET_BUNDLE)
         ab_settings = KyoukaAssetExplorerApp._settings_for_current_target(app)
         self.assertTrue(ab_settings.convert_images)
         self.assertFalse(ab_settings.convert_audio)
@@ -1157,6 +1177,12 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
             ):
                 app.preset_tree.selection_set(idx)
                 KyoukaAssetExplorerApp._on_preset_selected(app)
+                if expected_kind not in (PresetCapabilityKind.DELTA, PresetCapabilityKind.CDB):
+                    entry = app._preset_entries[int(idx)]
+                    app._set_cdn_path_filter_value(entry["cdn"])
+                    app._dispatch_download_event(DownloadTabEvent(
+                        "preset_applied", int(idx), "builtin", entry["label"], capability=expected_kind
+                    ))
                 root.update_idletasks()
                 self.assertEqual(
                     KyoukaAssetExplorerApp._active_capability_profile(app).kind,
@@ -1236,6 +1262,7 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
             app.preset_tree = FakeTreeview()
             app._preset_entries = [dict(DELTA_PRESET), dict(PRESETS[0])]
             app.preset_tree.selection_set("1")  # CDB
+            app._download_state = DownloadTabState(highlighted_preset_kind="cdb")
             app.manifest_filter_var = FakeValue(CDB_MANIFEST_FILTER)
             app.bundle_filter_var = FakeValue(CDB_ASSETBUNDLE_FILTER)
             app.file_filter_var = FakeValue("")
@@ -2232,6 +2259,161 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
         self.assertIn("ex_equipment=6 (partial)", gui_detail)
         self.assertIn("caravan=0 (optional_missing)", gui_detail)
         self.assertIn("(+2 more)", gui_detail)
+
+    def test_story_capability_survives_movie_highlight_and_failed_verification(self):
+        app, panel = self._make_capability_app()
+        app.version_var = FakeValue("10071800")
+        app.notebook = Mock()
+        app.preview_tab = object()
+        app.preview_tree = Mock()
+        app.preview_tree.get_children.return_value = ()
+        app.preview_summary_var = FakeValue("")
+        app._run_in_background = Mock()
+        app._get_dataminer = Mock()
+        story = next(i for i, p in enumerate(app._preset_entries)
+                     if p["label"].startswith("Story Dialogue"))
+        movie = next(i for i, p in enumerate(app._preset_entries)
+                     if p["label"].startswith("Union Burst"))
+        entry = app._preset_entries[story]
+        app.preset_tree.selection_set(str(story))
+        app._on_preset_selected()
+        app._apply_selected_quick_preset()
+        app._run_in_background.call_args.kwargs["on_done"](("resolved", SimpleNamespace(
+            manifest_filter=entry["manifest_filter"], manifest_names=["storydata2_assetmanifest"],
+            total_targets=4,
+        )))
+        app.preset_tree.selection_set(str(movie))
+        app._on_preset_selected()
+        self.assertTrue(panel.selected_preset_notice_frame.mapped)
+        self.assertEqual(app._active_capability_profile().kind, PresetCapabilityKind.ASSET_BUNDLE)
+        self.assertEqual(app._effective_filters()[1], entry["assetbundle_filter"])
+        self.assertEqual(app._download_state.applied_label, entry["label"])
+        for start, method in ((app._start_preview, "preview_targets"), (app._start_download, "datamine")):
+            start()
+            task = app._run_in_background.call_args.args[0]
+            task(Mock(), threading.Event())
+            call = getattr(app._get_dataminer.return_value, method).call_args
+            self.assertEqual(call.kwargs["assetbundle_filter"], entry["assetbundle_filter"])
+            self.assertEqual(call.kwargs["cdn_path_filter"], "a/")
+        app._apply_selected_quick_preset()
+        with patch("src.gui.messagebox.showerror"):
+            app._run_in_background.call_args.kwargs["on_error"](RuntimeError("cancelled"))
+        self.assertEqual(app._effective_filters()[1], entry["assetbundle_filter"])
+        self.assertFalse(panel.selected_preset_notice_frame.mapped)
+        app.preset_tree.selection_set(str(movie))
+        app._on_preset_selected()
+        app._apply_selected_quick_preset()
+        app._run_in_background.call_args.kwargs["on_done"](("resolved", SimpleNamespace(
+            manifest_filter="movie2manifest", manifest_names=["movie2manifest"], total_targets=1,
+        )))
+        self.assertEqual(app._active_capability_profile().kind, PresetCapabilityKind.MOVIE)
+        self.assertEqual(app._effective_filters()[1], "")
+
+    def test_stage3_focus_rescue_checks_unmapped_ancestor(self):
+        app, panel = self._make_capability_app()
+        app.root = Mock()
+        child = app.root.focus_get.return_value
+        child.master.winfo_manager.return_value = ""
+        panel.btn_apply_selected_preset = Mock()
+        panel.btn_apply_selected_preset.winfo_ismapped.return_value = False
+        panel.btn_advanced_toggle = Mock(master=app.root)
+        panel.manifest_filter_entry = Mock()
+        panel.cdn_path_combo = Mock()
+        app.btn_browse_explorer = Mock()
+        app._move_focus_from_unmapped_widget(resolve_preset_capability({"cdn": "a/"}))
+        panel.btn_advanced_toggle.focus_set.assert_called_once()
+
+    def test_stage3_tk_inner_viewport_and_busy_transitions(self):
+        try:
+            root = tk.Tk()
+        except tk.TclError as exc:
+            self.skipTest(f"Real Tk display unavailable: {exc}")
+        self.addCleanup(root.destroy)
+        root.geometry("980x680")
+        root.tk.call("tk", "scaling", 2.0)
+        errors = []
+        root.report_callback_exception = lambda *error: errors.append(error)
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app.root = root
+        app._setup_style()
+        app.settings = RuntimeSettings()
+        app._preset_entries = [dict(DELTA_PRESET), *[dict(p) for p in PRESETS]]
+        app._preset_status_by_index = {}
+        app._busy = app._exact_target_requires_all_content = False
+        app._queued_download_items = []
+        app._append_log = Mock()
+        app.version_var = tk.StringVar(value="10071800")
+        app.stage_var = tk.StringVar()
+        app.notebook = ttk.Notebook(root)
+        app.notebook.pack(fill="both", expand=True)
+        app.btn_cancel = ttk.Button(root)
+        app._build_tab_download()
+        root.update()
+        panel = app._download_right_panel
+        canvas = app.download_filter_canvas
+
+        def fits(viewport, *buttons):
+            root.update()
+            self.assertFalse(errors)
+            for button in buttons:
+                with self.subTest(button=button.cget("text"), width=viewport.winfo_width()):
+                    self.assertTrue(button.winfo_ismapped())
+                    self.assertGreaterEqual(button.winfo_width(), button.winfo_reqwidth())
+                    left = button.winfo_rootx() - viewport.winfo_rootx()
+                    self.assertGreaterEqual(left, 0)
+                    self.assertLessEqual(left + button.winfo_width(), viewport.winfo_width())
+
+        def footer():
+            fits(app.download_tab, app.btn_preview, app.btn_download)
+            self.assertLessEqual(app.btn_download.master.master.winfo_reqwidth(), 980)
+
+        fits(canvas, panel.btn_run_delta)
+        app.preset_tree.selection_set("1")
+        root.update()
+        fits(canvas, panel.btn_cdb_local_run)
+        footer()
+        match = MetadataAssetMatch("manifest", "example", "asset_bundle", 10, "a/example")
+        app._queue_metadata_targets([match], origin="explorer", source_truth_version=10071700)
+        fits(canvas, panel.btn_queue_return, panel.btn_queue_clear)
+        footer()
+        self.assertTrue(panel.queue_version_warn_label.winfo_ismapped())
+        self.assertFalse(panel.advanced_toggle_bar.winfo_ismapped())
+        app._set_busy(True)
+        self.assertTrue(panel.btn_queue_clear.instate(["disabled"]))
+        self.assertTrue(app.btn_browse_explorer.instate(["disabled"]))
+        app._set_busy(False)
+        self.assertTrue(app._queue_active())
+        self.assertFalse(panel.btn_queue_clear.instate(["disabled"]))
+        movie = next(i for i, p in enumerate(app._preset_entries) if p.get("cdn") == "m/")
+        app.preset_tree.selection_set(str(movie))
+        root.update()
+        self.assertTrue(app._queue_active())
+        app._apply_all_target_fallback()
+        app._preset_entries[movie]["label"] += " long preset name" * 8
+        app.preset_tree.selection_set(str(movie))
+        root.update()
+        for expanded in (True, False):
+            self.assertEqual(app._download_state.advanced_expanded, expanded)
+            fits(canvas, panel.btn_queue_resume, panel.btn_queue_parked_clear,
+                 panel.btn_apply_selected_preset, panel.btn_advanced_toggle)
+            footer()
+            panel.btn_advanced_toggle.invoke()
+            root.update()
+        panel.btn_queue_resume.configure(text="Use Queue (1,234,567)")
+        panel.update_wraplengths(canvas.winfo_width())
+        fits(canvas, panel.btn_queue_resume, panel.btn_queue_parked_clear)
+        panel.manifest_filter_entry.focus_force()
+        root.update()
+        panel.btn_advanced_toggle.invoke()
+        root.update()
+        self.assertFalse(panel.advanced_drawer_frame.winfo_ismapped())
+        self.assertIsNot(root.focus_get(), panel.manifest_filter_entry)
+        app._resume_queue()
+        self.assertFalse(panel.advanced_toggle_bar.winfo_ismapped())
+        app._clear_metadata_queue()
+        fits(canvas, panel.btn_advanced_toggle)
+        footer()
+        self.assertFalse(errors)
 
     def test_wave5a_cdb_panel_simplification_tooltips_and_neutral_browse_fallback(self) -> None:
         from src.ui.download_right_panel import CDB_EXPORT_CATEGORY_LABELS
