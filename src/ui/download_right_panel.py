@@ -7,6 +7,8 @@ from pathlib import Path
 from tkinter import filedialog, ttk
 from typing import Any, Callable, Mapping, Sequence
 
+from ..cdn_explorer_tree import format_bytes
+from ..download_handoff import AdvancedFilterBadgeState, DownloadQueueSummary
 from ..preset_capabilities import (
     ALL_CONVERSION_FIELDS,
     CDB_ASSETBUNDLE_FILTER,
@@ -81,6 +83,20 @@ _EXISTING_FILE_MODE_CHOICES: tuple[str, ...] = (
 )
 
 
+BADGE_COLORS = {
+    "muted": ("#59506B", "#EEE9F7"),
+    "info": ("#39334F", "#E5DDF4"),
+    "accent": ("#29243A", "#E6EFFA"),
+    "custom": ("#39334F", "#F4ECDC"),
+    "danger": ("#A33F58", "#FDEEEF"),
+}
+
+
+def _paint_badge(label: tk.Label, text: str, tone: str) -> None:
+    foreground, background = BADGE_COLORS[tone]
+    label.configure(text=text, fg=foreground, bg=background)
+
+
 @dataclass
 class DownloadRightPanelWidgets:
     """References to the stacked Delta, CDB, and Standard right-hand panels."""
@@ -89,6 +105,29 @@ class DownloadRightPanelWidgets:
     delta_panel: ttk.Frame
     cdb_panel: ttk.Frame
     standard_panel: ttk.Frame
+
+    queue_card: ttk.Frame
+    queue_source_badge_label: tk.Label
+    queue_headline_label: ttk.Label
+    queue_detail_label: ttk.Label
+    queue_version_warn_label: tk.Label
+    btn_queue_return: ttk.Button
+    btn_queue_clear: ttk.Button
+    queue_parked_bar: ttk.Frame
+    queue_parked_label: ttk.Label
+    btn_queue_resume: ttk.Button
+    btn_queue_parked_clear: ttk.Button
+    target_summary_box: ttk.LabelFrame
+    target_summary_title_label: ttk.Label
+    target_summary_desc_label: ttk.Label
+    selected_preset_notice_frame: ttk.Frame
+    selected_preset_notice_label: ttk.Label
+    btn_apply_selected_preset: ttk.Button
+    advanced_toggle_bar: ttk.Frame
+    btn_advanced_toggle: ttk.Button
+    advanced_badge_label: tk.Label
+    advanced_drawer_frame: ttk.Frame
+    filter_scope_label: ttk.Label
 
     # Delta panel controls
     delta_baseline_status_var: tk.StringVar
@@ -187,6 +226,77 @@ class DownloadRightPanelWidgets:
     delta_options_hint_label: ttk.Label | None = None
     _last_wrap_width: int | None = None
 
+    def set_advanced_expanded(self, expanded: bool) -> None:
+        self.btn_advanced_toggle.configure(text=("▾" if expanded else "▸") + " Advanced Filters")
+        if expanded:
+            self.advanced_drawer_frame.grid()
+        else:
+            self.advanced_drawer_frame.grid_remove()
+
+    def update_advanced_badge(self, badge: AdvancedFilterBadgeState) -> None:
+        tone = "custom" if badge.tone == "accent" else badge.tone
+        _paint_badge(self.advanced_badge_label, badge.badge_text, tone)
+
+    def update_queue_strip(self, summary: DownloadQueueSummary, *, mode: str) -> None:
+        title = f"Download Queue ({summary.count:,}) · {format_bytes(summary.total_bytes)}"
+        if mode != "queue":
+            self.queue_card.grid_remove()
+            if summary.count:
+                self.queue_parked_label.configure(text=f"Paused: {title} ({summary.source_badge})")
+                self.btn_queue_resume.configure(text=f"Use Queue ({summary.count:,})")
+                self.queue_parked_bar.grid()
+            else:
+                self.queue_parked_bar.grid_remove()
+            return
+        self.queue_parked_bar.grid_remove()
+        self.queue_card.grid()
+        _paint_badge(self.queue_source_badge_label, summary.source_badge,
+                     "accent" if summary.explorer_count else "info")
+        self.queue_headline_label.configure(text=title)
+        labels = {"asset_bundle": "Bundles", "sound": "Audio", "movie": "Video"}
+        detail = " · ".join(f"{labels[kind]} {count:,}"
+                            for kind, count in summary.by_kind.items() if count)
+        if summary.by_kind["asset_bundle"]:
+            detail += " · All bundle content"
+        samples = ", ".join(name[:90] for name in summary.sample_names)
+        self.queue_detail_label.configure(text=f"{detail}\n{samples}")
+        if summary.truth_version_mismatch:
+            _paint_badge(self.queue_version_warn_label, summary.truth_version_notice, "danger")
+            self.queue_version_warn_label.grid()
+        else:
+            self.queue_version_warn_label.grid_remove()
+        self.btn_queue_return.configure(
+            text="Return to Explorer" if summary.explorer_count else "Return to Metadata"
+        )
+
+    def _wrap_action_rows(self, width: int) -> None:
+        # Button text can change while the canvas width stays fixed. Reserve
+        # requested widths, including padding, before assigning the label space.
+        rows = (
+            (self.queue_parked_label, (self.btn_queue_resume, self.btn_queue_parked_clear), 28),
+            (self.selected_preset_notice_label, (self.btn_apply_selected_preset,), 32),
+            (self.advanced_badge_label, (self.btn_advanced_toggle,), 24),
+        )
+        for label, buttons, inset in rows:
+            room = width - inset - sum(button.winfo_reqwidth() + 8 for button in buttons)
+            stacked = room < 90
+            toggle = label is self.advanced_badge_label
+            length = max(1, width - inset if stacked else room)
+            layout = (length, stacked)
+            if getattr(label, "_wrap_layout", None) == layout:
+                continue
+            label._wrap_layout = layout
+            label.configure(wraplength=length)
+            label.grid(row=int(stacked and toggle), column=0 if stacked else int(toggle),
+                       columnspan=len(buttons) + 1 if stacked else 1, sticky="w")
+            for i, button in enumerate(buttons):
+                button.grid(row=int(stacked and not toggle),
+                            column=i if stacked or toggle else i + 1,
+                            sticky="w", padx=(0, 6))
+        headline = max(1, width - self.queue_source_badge_label.winfo_reqwidth() - 36)
+        if int(self.queue_headline_label.cget("wraplength")) != headline:
+            self.queue_headline_label.configure(wraplength=headline)
+
     def update_wraplengths(self, available_width: int) -> None:
         """Adjust wrapped label wraplengths dynamically to match panel width."""
         try:
@@ -195,12 +305,19 @@ class DownloadRightPanelWidgets:
             return
         if width <= 0:
             return
+        self._wrap_action_rows(width)
         prev = getattr(self, "_last_wrap_width", None)
         if prev is not None and abs(width - prev) < 4:
             return
         self._last_wrap_width = width
 
         targets = (
+            ("queue_detail_label", 32),
+            ("queue_version_warn_label", 44),
+            ("target_summary_title_label", 32),
+            ("target_summary_desc_label", 32),
+            ("filter_scope_label", 36),
+            ("filter_status_label", 140),
             ("delta_info_label", 28),
             ("delta_baseline_status_label", 28),
             ("delta_legacy_scope_label", 28),
@@ -273,7 +390,7 @@ class DownloadRightPanelWidgets:
         except (tk.TclError, AttributeError):
             pass
 
-    def apply_capability(self, profile: CapabilityProfile) -> None:
+    def apply_capability(self, profile: CapabilityProfile, *, queue_mode_active: bool = False) -> None:
         """Switch stacked panel and toggle child controls according to ``profile``."""
         mode = profile.panel_mode
         if mode == "cdb":
@@ -294,6 +411,13 @@ class DownloadRightPanelWidgets:
         else:
             self.delta_panel.grid_remove()
             self.standard_panel.grid()
+            if queue_mode_active:
+                self.target_summary_box.grid_remove()
+                self.advanced_toggle_bar.grid_remove()
+                self.advanced_drawer_frame.grid_remove()
+            else:
+                self.target_summary_box.grid()
+                self.advanced_toggle_bar.grid()
             if profile.show_assetbundle_filter:
                 self.bundle_filter_label.grid()
                 self.bundle_filter_entry.grid()
@@ -314,7 +438,7 @@ class DownloadRightPanelWidgets:
                 self.except_box.grid_remove()
 
         if hasattr(self, "content_box"):
-            if profile.show_bundle_content_filter:
+            if profile.show_bundle_content_filter and not queue_mode_active:
                 self.content_box.grid()
             else:
                 self.content_box.grid_remove()
@@ -400,6 +524,12 @@ def build_download_right_panel(
     on_run_delta: Callable[[], None],
     on_run_cdb_local: Callable[[], None],
     bind_tooltip: Callable[[tk.Widget, Callable[[Any], str]], None],
+    on_apply_selected_preset: Callable[[], None] | None = None,
+    on_toggle_advanced: Callable[[], None] | None = None,
+    on_except_filter_edit: Callable[[], None] | None = None,
+    on_queue_resume: Callable[[], None] | None = None,
+    on_queue_clear: Callable[[], None] | None = None,
+    on_queue_return: Callable[[], None] | None = None,
     on_flatten_toggled: Callable[[], None] | None = None,
 ) -> DownloadRightPanelWidgets:
     """Build the stacked Delta, CDB, and Standard Download right-hand panels."""
@@ -420,8 +550,8 @@ def build_download_right_panel(
         value="Baseline status: run Delta Update to inspect saved manifest and Master DB snapshots."
     )
 
-    manifest_filter_var = tk.StringVar(value="story")
-    bundle_filter_var = tk.StringVar(value="storydata")
+    manifest_filter_var = tk.StringVar(value=r"^storydata2_assetmanifest$")
+    bundle_filter_var = tk.StringVar(value=r"^storydata_\d+\.unity3d$")
     file_filter_var = tk.StringVar(value="")
     except_filter_var = tk.StringVar(value="")
     literal_search_var = tk.BooleanVar(value=False)
@@ -944,7 +1074,76 @@ def build_download_right_panel(
     standard_panel.grid(row=0, column=0, sticky="nsew")
     standard_panel.columnconfigure(0, weight=1)
 
-    filter_box = ttk.LabelFrame(standard_panel, text="Target Filters", padding=(6, 5))
+    def _badge(parent: ttk.Frame) -> tk.Label:
+        return tk.Label(parent, padx=5, pady=2, justify="left", wraplength=180)
+
+    queue_card = ttk.Frame(standard_panel, padding=6)
+    queue_card.grid(row=0, column=0, sticky="ew")
+    queue_card.columnconfigure(1, weight=1)
+    queue_source_badge_label = _badge(queue_card)
+    queue_source_badge_label.grid(row=0, column=0, sticky="w", padx=(0, 6))
+    queue_headline_label = ttk.Label(queue_card, style="Section.TLabel", wraplength=200)
+    queue_headline_label.grid(row=0, column=1, sticky="w")
+    queue_detail_label = ttk.Label(queue_card, wraplength=300)
+    queue_detail_label.grid(row=1, column=0, columnspan=2, sticky="w", pady=5)
+    queue_version_warn_label = _badge(queue_card)
+    queue_version_warn_label.grid(row=2, column=0, columnspan=2, sticky="w")
+    queue_version_warn_label.grid_remove()
+    actions = ttk.Frame(queue_card)
+    actions.grid(row=3, column=0, columnspan=2, sticky="w", pady=4)
+    btn_queue_return = ttk.Button(actions, text="Return to Explorer", command=on_queue_return)
+    btn_queue_return.grid(row=0, column=0, padx=(0, 6))
+    btn_queue_clear = ttk.Button(actions, text="Clear Queue", command=on_queue_clear)
+    btn_queue_clear.grid(row=0, column=1)
+    queue_card.grid_remove()
+
+    queue_parked_bar = ttk.Frame(standard_panel, padding=4)
+    queue_parked_bar.grid(row=0, column=0, sticky="ew")
+    queue_parked_bar.columnconfigure(0, weight=1)
+    queue_parked_label = ttk.Label(queue_parked_bar, wraplength=140)
+    btn_queue_resume = ttk.Button(queue_parked_bar, text="Use Queue", command=on_queue_resume)
+    btn_queue_parked_clear = ttk.Button(queue_parked_bar, text="Clear", command=on_queue_clear)
+    queue_parked_bar.grid_remove()
+
+    target_summary_box = ttk.LabelFrame(standard_panel, text="Active Target", padding=6)
+    target_summary_box.grid(row=1, column=0, sticky="ew")
+    target_summary_box.columnconfigure(0, weight=1)
+    target_summary_title_label = ttk.Label(target_summary_box, style="Section.TLabel")
+    target_summary_title_label.grid(row=0, column=0, sticky="w")
+    target_summary_desc_label = ttk.Label(target_summary_box, style="Muted.TLabel")
+    target_summary_desc_label.grid(row=1, column=0, sticky="w")
+    selected_preset_notice_frame = ttk.Frame(target_summary_box)
+    selected_preset_notice_frame.grid(row=2, column=0, sticky="ew", pady=(4, 0))
+    selected_preset_notice_frame.columnconfigure(0, weight=1)
+    selected_preset_notice_label = ttk.Label(selected_preset_notice_frame, wraplength=180)
+    btn_apply_selected_preset = ttk.Button(
+        selected_preset_notice_frame, text="Apply Preset", command=on_apply_selected_preset
+    )
+    selected_preset_notice_frame.grid_remove()
+
+    advanced_toggle_bar = ttk.Frame(standard_panel)
+    advanced_toggle_bar.grid(row=2, column=0, sticky="ew", pady=5)
+    advanced_toggle_bar.columnconfigure(1, weight=1)
+    btn_advanced_toggle = ttk.Button(
+        advanced_toggle_bar, text="▸ Advanced Filters", command=on_toggle_advanced
+    )
+    advanced_badge_label = _badge(advanced_toggle_bar)
+    if on_toggle_advanced:
+        advanced_badge_label.bind("<Button-1>", lambda _event: on_toggle_advanced())
+    advanced_drawer_frame = ttk.Frame(standard_panel)
+    advanced_drawer_frame.grid(row=3, column=0, sticky="ew")
+    advanced_drawer_frame.columnconfigure(0, weight=1)
+    advanced_drawer_frame.grid_remove()
+
+    bind_tooltip(btn_queue_return, lambda _: "Go back to the source tab to add more exact targets.")
+    bind_tooltip(btn_queue_clear, lambda _: "Remove queued targets without deleting downloaded files.")
+    bind_tooltip(btn_queue_resume, lambda _: "Use the paused exact targets and retain your filters.")
+    bind_tooltip(btn_queue_parked_clear, lambda _: "Discard the paused queue and keep active filters.")
+    bind_tooltip(btn_apply_selected_preset, lambda _: "Apply this selection to filters without downloading.")
+    bind_tooltip(btn_advanced_toggle, lambda _: "Show or hide path, name and exclusion filters.")
+    bind_tooltip(advanced_badge_label, lambda _: "Inspect the applied filters and any validation errors.")
+
+    filter_box = ttk.LabelFrame(advanced_drawer_frame, text="Target Filters", padding=(6, 5))
     filter_box.grid(row=0, column=0, sticky="ew")
     filter_box.columnconfigure(1, weight=1)
 
@@ -1033,7 +1232,9 @@ def build_download_right_panel(
         bind_tooltip(entry_widget, lambda _event, value=filter_help[lbl_text]: value)
         var.trace_add("write", lambda *_: on_manual_filter_edit())
 
-    except_box = ttk.LabelFrame(standard_panel, text="Exclude Download Targets", padding=(6, 4))
+    filter_scope_label = ttk.Label(filter_box, textvariable=filter_scope_var, style="Muted.TLabel")
+    filter_scope_label.grid(row=5, column=0, columnspan=2, sticky="w")
+    except_box = ttk.LabelFrame(advanced_drawer_frame, text="Exclude Download Targets", padding=(6, 4))
     except_box.grid(row=1, column=0, sticky="ew", pady=(4, 0))
     except_box.columnconfigure(1, weight=1)
     ttk.Label(except_box, text="Skip names containing:", style="Card.TLabel").grid(
@@ -1048,7 +1249,7 @@ def build_download_right_panel(
             "Matching is case-insensitive. This is a filename exclusion, not a content/object-type filter."
         ),
     )
-    except_filter_var.trace_add("write", lambda *_: on_validate_filters())
+    except_filter_var.trace_add("write", lambda *_: (on_except_filter_edit or on_validate_filters)())
 
     content_box = ttk.LabelFrame(parent, text="Filter by Bundle Content", padding=(6, 4))
     content_box.grid(row=1, column=0, sticky="ew", pady=(6, 0))
@@ -1063,7 +1264,7 @@ def build_download_right_panel(
         textvariable=asset_content_profile_var,
         state="readonly",
         values=list(asset_content_profile_options),
-        width=38,
+        width=24,
     )
     asset_content_profile_combo.grid(row=0, column=1, sticky="ew", padx=(0, 8), pady=4)
     bind_tooltip(
@@ -1239,6 +1440,28 @@ def build_download_right_panel(
         delta_panel=delta_panel,
         cdb_panel=cdb_panel,
         standard_panel=standard_panel,
+        queue_card=queue_card,
+        queue_source_badge_label=queue_source_badge_label,
+        queue_headline_label=queue_headline_label,
+        queue_detail_label=queue_detail_label,
+        queue_version_warn_label=queue_version_warn_label,
+        btn_queue_return=btn_queue_return,
+        btn_queue_clear=btn_queue_clear,
+        queue_parked_bar=queue_parked_bar,
+        queue_parked_label=queue_parked_label,
+        btn_queue_resume=btn_queue_resume,
+        btn_queue_parked_clear=btn_queue_parked_clear,
+        target_summary_box=target_summary_box,
+        target_summary_title_label=target_summary_title_label,
+        target_summary_desc_label=target_summary_desc_label,
+        selected_preset_notice_frame=selected_preset_notice_frame,
+        selected_preset_notice_label=selected_preset_notice_label,
+        btn_apply_selected_preset=btn_apply_selected_preset,
+        advanced_toggle_bar=advanced_toggle_bar,
+        btn_advanced_toggle=btn_advanced_toggle,
+        advanced_badge_label=advanced_badge_label,
+        advanced_drawer_frame=advanced_drawer_frame,
+        filter_scope_label=filter_scope_label,
         delta_baseline_status_var=delta_baseline_status_var,
         delta_scope_var=delta_scope_var,
         delta_legacy_scope_var=delta_legacy_scope_var,
@@ -1338,5 +1561,6 @@ def build_download_right_panel(
         lambda *_args: widgets.update_cdb_default_path_hints(widgets._cdb_default_output_dir),
     )
     widgets.sync_cdb_option_states()
+    widgets._wrap_action_rows(480)
 
     return widgets

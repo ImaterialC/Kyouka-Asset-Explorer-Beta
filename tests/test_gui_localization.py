@@ -11,6 +11,9 @@ class GuiLocalizationContractTests(unittest.TestCase):
         source = gui_path.read_text(encoding="utf-8")
 
         expected_labels = (
+            "Browse in Explorer",
+            "Download Queue",
+            "Advanced Filters",
             "Audio Codec:",
             "Video Codec:",
             "Auto-Detect",

@@ -263,6 +263,9 @@ class QuickGuideDialogRegressionTests(unittest.TestCase):
         # Task-first coverage: Stage 1 Explorer chips/aliases first and Glossary Search Aliases documented
         first_heading, first_body = QUICK_GUIDE_SECTIONS[0]
         self.assertIn("Explorer", first_heading)
+        for phrase in ("Browse in Explorer", "Download Queue", "Preview Queue", "Return to Explorer"):
+            self.assertIn(phrase, QUICK_GUIDE_SECTIONS[0][1])
+        self.assertIn("Advanced Filters", QUICK_GUIDE_SECTIONS[6][1])
         for token in ("UB / Char", "Bond Story", "CG / Still", "Event", "Alias Inspector", "Send to Download"):
             self.assertIn(token, first_body)
         self.assertIn("Glossary -> Search Aliases", all_body_text)

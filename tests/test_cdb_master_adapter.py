@@ -1668,9 +1668,12 @@ class CdbMasterAdapterTests(unittest.TestCase):
                 self.assertTrue(MetadataCatalog._japanese_fields_cache_by_database)
 
                 app = object.__new__(KyoukaAssetExplorerApp)
-                app.settings = RuntimeSettings(master_db_source=MASTER_DB_SOURCE_ROBO_NINON)
+                app.settings = RuntimeSettings(
+                    master_db_source=MASTER_DB_SOURCE_ROBO_NINON, version=10071800,
+                )
                 app._dm_lock = __import__("threading").Lock()
                 app._dm = object()
+                app._last_queue_preview_sig = ("stale",)
                 app._metadata_units_cache_signature = ("stale",)
                 app._metadata_units = [{"unit_id": 103601}]
                 app._metadata_units_by_label = {"kyouka": 103601}
@@ -1686,6 +1689,10 @@ class CdbMasterAdapterTests(unittest.TestCase):
                 ):
                     KyoukaAssetExplorerApp._reset_settings_to_default(app)
 
+                self.assertFalse(hasattr(app, "version_var"))
+                self.assertIsNone(app.settings.version)
+                self.assertIsNone(app._last_queue_preview_sig)
+                self.assertIsNone(app._dm)
                 self.assertEqual(app.settings.master_db_source, MASTER_DB_SOURCE_OFFICIAL_CDB)
                 self.assertIsNone(Dataminer._mdb)
                 self.assertIsNone(Dataminer._cysp2skel)

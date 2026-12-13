@@ -424,10 +424,12 @@ class ExplorerTabHeadlessTests(unittest.TestCase):
         app._busy = False
         app._active_capability_override = PresetCapabilityKind.DELTA
         app._clear_preset_selection = Mock()
-        app._sync_download_capability_ui = Mock()
+        app._render_download_workspace = Mock()
         app._show_download_targets_tab = Mock()
         app._apply_exact_download_target = Mock(return_value=True)
         app._queue_metadata_targets = Mock(return_value=2)
+        app._explorer_tab_widgets = Mock()
+        app._explorer_tab_widgets.model.truth_version = 10071800
         app._append_log = Mock()
         app.stage_var = _FakeVar("")
         app._preset_entries = [
@@ -461,17 +463,17 @@ class ExplorerTabHeadlessTests(unittest.TestCase):
             pool_token="pcdb",
         )
 
-        # 1) Single standard target -> _apply_exact_download_target (clears Delta/CDB lock).
+        # 1) Single standard target also uses the exact queue.
         ok_single = KyoukaAssetExplorerApp._handle_explorer_send_to_download(
             app, cet.build_explorer_handoff_plan([std1])
         )
         self.assertTrue(ok_single)
-        app._apply_exact_download_target.assert_called_once_with(
-            "unit_assetmanifest",
-            "unit_unit_103601.unity3d",
-            raw_cdn_path="a/unit_unit_103601.unity3d",
-            source="CDN Explorer",
-        )
+        app._apply_exact_download_target.assert_not_called()
+        app._queue_metadata_targets.assert_called_once()
+        self.assertEqual(app._queue_metadata_targets.call_args.kwargs["origin"], "explorer")
+        self.assertEqual(app._queue_metadata_targets.call_args.kwargs["source_truth_version"], 10071800)
+        self.assertEqual(app._queue_metadata_targets.call_args.args[0][0].raw_path, std1.raw_path)
+        app._queue_metadata_targets.reset_mock()
 
         # 2) Multi standard + mixed CDB -> clears Delta/CDB lock, queues ONLY standard targets, warns on CDB.
         with patch("src.gui.messagebox.showwarning") as warn_box:
@@ -479,9 +481,6 @@ class ExplorerTabHeadlessTests(unittest.TestCase):
                 app, cet.build_explorer_handoff_plan([std1, std2, cdb1])
             )
         self.assertTrue(ok_mixed)
-        self.assertIsNone(app._active_capability_override)
-        app._clear_preset_selection.assert_called()
-        app._sync_download_capability_ui.assert_called()
         app._queue_metadata_targets.assert_called_once()
         queued_matches = app._queue_metadata_targets.call_args[0][0]
         self.assertEqual(len(queued_matches), 2)
@@ -857,7 +856,7 @@ class ExplorerTabHeadlessTests(unittest.TestCase):
         app._append_log = Mock()
         app._show_download_targets_tab = Mock()
         app._download_right_panel = object()
-        app._sync_download_capability_ui = Mock()
+        app._render_download_workspace = Mock()
         app._set_legacy_delta_scope_badge = Mock()
         app.preset_tree = Mock()
         app.preset_tree.selection.return_value = ("0",)
@@ -882,18 +881,40 @@ class ExplorerTabHeadlessTests(unittest.TestCase):
         self.assertIsNone(app._active_capability_override)
         app._set_legacy_delta_scope_badge.assert_called_with("all")
         app.preset_tree.selection_remove.assert_called_with("0")
-        app._sync_download_capability_ui.assert_called_once()
-        self.assertEqual(app.manifest_filter_var.get(), "^(?:unit_assetmanifest)$")
-        self.assertEqual(app.bundle_filter_var.get(), r"^(?:unit_unit_103601\.unity3d)$")
+        app._render_download_workspace.assert_called_once()
+        self.assertEqual(app.manifest_filter_var.get(), "")
+        self.assertEqual(app.bundle_filter_var.get(), "")
+        self.assertEqual(app._queue_summary().source_badge, "From Explorer")
+        self.assertTrue(app._queue_active())
 
         # _activate_cdb_panel_for_explorer falls back to CDB capability override on TclError.
         app._preset_entries = [{"id": "masterdata_cdb", "preset_kind": "cdb", "target_family": "cdb"}]
         app.preset_tree.selection_set.side_effect = tk.TclError("bad item")
-        app._sync_download_capability_ui.reset_mock()
+        app._render_download_workspace.reset_mock()
         KyoukaAssetExplorerApp._activate_cdb_panel_for_explorer(app)
         self.assertIsNotNone(app._active_capability_override)
         self.assertEqual(app._active_capability_override.kind, PresetCapabilityKind.CDB)
-        app._sync_download_capability_ui.assert_called_once()
+        app._render_download_workspace.assert_called_once()
+
+    def test_browse_explorer_focus_is_deferred_and_respects_tab_changes(self):
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app.root = Mock()
+        app.notebook = Mock()
+        app.explorer_tab = "explorer"
+        app.notebook.select.return_value = "explorer"
+        widgets = app._explorer_tab_widgets = Mock(model=None)
+        app._open_explorer_tab()
+        widgets.btn_load_manifests.focus_set.assert_not_called()
+        app.root.after_idle.call_args.args[0]()
+        widgets.btn_load_manifests.focus_set.assert_called_once()
+        widgets.btn_load_manifests.invoke.assert_not_called()
+        widgets.model = object()
+        app._open_explorer_tab()
+        app.root.after_idle.call_args.args[0]()
+        widgets.search_entry.focus_set.assert_called_once()
+        app.notebook.select.return_value = "other"
+        app.root.after_idle.call_args.args[0]()
+        widgets.search_entry.focus_set.assert_called_once()
 
     def test_set_tree_version_selection_persistence_and_reset_tree(self) -> None:
         targets_full = [
