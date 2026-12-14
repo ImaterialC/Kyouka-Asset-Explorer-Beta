@@ -118,6 +118,15 @@ The limit applies only when the target is a SoundFile/MovieFile and its manifest
 
 A partial transfer is never promoted to the final destination. Manifest size/MD5 mismatches are non-retryable integrity failures. The CDN pool token and the full manifest content MD5 remain separate values.
 
+### Download accounting and raw retention (1.0.116)
+
+`DatamineSummary.downloaded_bytes` sums the committed file sizes recorded by `_handle_download_result()` for downloaded targets before inspection or conversion. A failed stat logs an incomplete count. Skips, partial transfers and local conversion contribute zero. Retry and Delta summary merges sum the same field. Deletion never reduces it.
+
+The standard GUI Filter path can pass `delete_raw_after_convert=True` to `datamine()` for one run. The keyword defaults to false. Exact Queue, Delta, CDB, offline conversion, retries and CLI do not grant permission. The separate bundle content-profile exclusion policy is unchanged.
+
+- `RawCleanup` records identity and digest for fresh eligible downloads. Writers record installed derivative paths and file metadata only during tracked conversions. Missing evidence, a zero result, changed files, links, collisions and active retry dependencies prevent removal. Tracking is bounded to 256 outputs per item and 8,192 targets or outputs per run. Exceeding the item limit keeps that input. Exceeding a run limit skips cleanup.
+- Worker, inspection, inventory, index or download errors and accepted cancellation veto cleanup. The parent waits for worker shutdown and the failed-task flush. Under the retry queue lock, `RunCancellation` serializes GUI cancellation against committing the cleanup pass. Close waits if cleanup already committed. The parent rechecks the derivatives and original before unlinking. A locked file logs a warning without changing conversion success.
+
 ### Persistent failed-task queue
 
 `failed_tasks.json` is a retry queue, not a report for only the most recent run.

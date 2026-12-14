@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Callable, Pattern
 
 from .bundle_content_index import BundleContentProfile
+from .raw_cleanup import note_output
 from .config import RuntimeSettings
 from .derivative_layout import (
     DerivativeClaimRequest,
@@ -1188,6 +1189,7 @@ def extract_monobehaviour_structures(
                 continue
 
             _write_json_atomic(target_path, item.payload)
+            note_output(target_path)
             emitted_paths_in_bundle.add(target_key)
             extracted += 1
             _emit_log(on_log, "success", f"EX {target_path.name} -> {target_path.absolute()}")

@@ -25,6 +25,7 @@ from src.bundle_content_index import (
 from src.config import Config, DownloadMode, RuntimeSettings
 from src.dataminer import (
     DatamineCallbacks,
+    DataminePreview,
     DatamineSummary,
     Dataminer,
     _convert_target_worker,
@@ -33,6 +34,7 @@ from src.dataminer import (
 )
 from src.files import CdbFile, MovieFile, SoundFile
 from src.gui import KyoukaAssetExplorerApp
+from src.raw_cleanup import RawCleanup, RunCancellation, capture_outputs, note_output
 from src.path_safety import _normalize_resolved_path
 from src.process_control import ExternalProcessCancelledError
 
@@ -95,6 +97,174 @@ def _spawn_probe_convert_worker(payload):
 
 
 class PipelinedDataminerTests(unittest.TestCase):
+    def test_cleanup_requires_fresh_verified_outputs_and_a_clean_terminal_run(self):
+        for scenario in (
+            "success", "off", "skip", "zero", "disabled", "worker_error", "partial",
+            "missing", "changed", "output_changed", "late_cancel", "scan", "inventory",
+            "inventory_open", "locked", "retry", "ambiguous", "late_failure",
+        ):
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                raw = SoundFile("v/music.awb", "hash", 5, base_dir=root)
+                other = SoundFile("v/other.awb", "hash2", 5, base_dir=root)
+                raw.path.parent.mkdir(parents=True, exist_ok=True)
+                files = [raw, other] if scenario == "late_failure" else [raw]
+                preview = DataminePreview(
+                    sounds=files, content_scan_failures=int(scenario == "scan"),
+                    asset_inventory_failures=int(scenario == "inventory"),
+                )
+                if scenario == "inventory_open":
+                    preview.bundles = [AssetBundle("a/test.unity3d", "hash", 5, base_dir=root)]
+                    preview.content_profile = BundleContentProfile.ALL.value
+                cfg = RuntimeSettings(output_dir=td, enable_convert=scenario != "disabled",
+                                      convert_audio=True, max_workers=1, max_convert_workers=1)
+                miner = Dataminer(version=10071800, settings=cfg)
+                cancel = RunCancellation()
+                logs = []
+                queue = root / "failed_tasks.json"
+                if scenario == "retry":
+                    queue.write_text(json.dumps([{"kind": "sound", "hash": "hash",
+                        "raw_path": raw.raw_path, "failure_stage": "conversion",
+                        "file_filter": "other", "literal": True}]), encoding="utf-8")
+
+                def download(item, **kwargs):
+                    item.path.write_bytes(b"valid")
+                    return "skipped" if scenario == "skip" else "downloaded"
+
+                def convert(item, **kwargs):
+                    if scenario == "worker_error" or item.name == other.name:
+                        raise RuntimeError("converter failed")
+                    if scenario == "zero":
+                        return "skipped"
+                    output = item.path.with_suffix(".wav")
+                    output.write_bytes(b"audio")
+                    if scenario != "ambiguous":
+                        note_output(output)
+                    if scenario == "partial":
+                        raise RuntimeError("second output failed")
+                    if scenario == "missing":
+                        output.unlink()
+                    if scenario == "changed":
+                        item.path.write_bytes(b"newer")
+                    if scenario == "output_changed":
+                        output.write_bytes(b"replaced")
+                    return "converted"
+
+                def progress(stage, *_args):
+                    if stage == "convert" and scenario == "late_cancel":
+                        cancel.set()
+
+                original_unlink = Path.unlink
+
+                def unlink(path, *args, **kwargs):
+                    if scenario == "locked" and path == raw.path:
+                        raise PermissionError("in use")
+                    return original_unlink(path, *args, **kwargs)
+
+                with (
+                    patch.object(Config, "disable_multiprocessing", True),
+                    patch("src.dataminer.RobustDownloader", _FakeDownloader),
+                    patch("src.dataminer.runtime_state_path", return_value=queue),
+                    patch.object(SoundFile, "download", download),
+                    patch.object(SoundFile, "convert", convert),
+                    patch.object(Dataminer, "preview_targets", return_value=preview),
+                    patch.object(Path, "unlink", unlink),
+                ):
+                    callbacks = DatamineCallbacks(
+                        on_progress=progress, on_log=lambda level, message: logs.append(message)
+                    )
+                    if scenario == "inventory_open":
+                        with (patch("src.dataminer.AssetInventory", side_effect=OSError("locked")),
+                              patch.object(AssetBundle, "download", return_value="skipped")):
+                            result = miner._run_pipeline(
+                                bundles=preview.bundles, sounds=files, movies=[],
+                                settings=cfg, file_filter="", literal=False, workers=1,
+                                index_asset_inventory=True, delete_raw_after_convert=True,
+                                callbacks=callbacks,
+                            )
+                    else:
+                        result = miner.datamine(
+                            manifest_filter="demo", settings=cfg, callbacks=callbacks,
+                            cancel_event=cancel, delete_raw_after_convert=scenario != "off",
+                        )
+                self.assertEqual(result.downloaded_bytes, 0 if scenario == "skip" else 5 * len(files))
+                if scenario == "success":
+                    self.assertFalse(raw.path.exists())
+                    self.assertEqual(raw.path.with_suffix(".wav").read_bytes(), b"audio")
+                    cancel.set()
+                    self.assertFalse(cancel.is_set())
+                    cancel.clear()
+                    cancel.set()
+                    self.assertTrue(cancel.is_set())
+                else:
+                    self.assertEqual(raw.path.read_bytes(), b"newer" if scenario == "changed" else b"valid")
+                if scenario == "locked":
+                    self.assertTrue(any("in use" in line for line in logs))
+                    self.assertEqual((result.converted, result.failed_converts), (1, 0))
+                if scenario == "late_cancel":
+                    self.assertTrue(result.cancelled)
+                if scenario == "late_failure":
+                    self.assertEqual(result.failed_converts, 1)
+                    self.assertTrue(other.path.exists())
+                if scenario == "retry":
+                    self.assertEqual(json.loads(queue.read_text())[0]["file_filter"], "other")
+
+    def test_cleanup_rejects_shared_paths_and_cancel_during_final_digest(self):
+        from src.asset_inventory import _local_file_integrity
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            item = AssetBundle("a/test.unity3d", "pool", 3, base_dir=root)
+            item.path.parent.mkdir(parents=True)
+            item.path.write_bytes(b"raw")
+            targets = [("asset_bundle", item)]
+            duplicate = RawCleanup(root, targets * 2)
+            duplicate.downloaded(item)
+            self.assertFalse(duplicate.originals)
+            cleanup = RawCleanup(root, targets)
+            cleanup.downloaded(item)
+            with capture_outputs() as outputs:
+                derivative = root / "test.png"
+                derivative.write_bytes(b"output")
+                note_output(derivative)
+            cleanup.converted(item, {"converted": 1, "written_outputs": outputs})
+            cancel = RunCancellation()
+
+            def cancel_during_verification(*args, **kwargs):
+                result = _local_file_integrity(*args, **kwargs)
+                cancel.set()
+                return result
+
+            with patch("src.raw_cleanup._local_file_integrity", side_effect=cancel_during_verification):
+                cleanup.remove_verified([], self.fail, cancel)
+            self.assertTrue(cancel.is_set())
+            self.assertEqual(item.path.read_bytes(), b"raw")
+            cancel.clear()
+            cleanup.remove_verified([], self.fail, cancel)
+            self.assertFalse(item.path.exists())
+            self.assertEqual(derivative.read_bytes(), b"output")
+
+    def test_download_bytes_ignore_estimates_skips_partials_and_stat_errors(self):
+        with tempfile.TemporaryDirectory() as td:
+            summary = DatamineSummary()
+            warnings = []
+            for index, (status, size) in enumerate((
+                ("downloaded", 1024), ("skipped", 4096), ("downloaded", 2048),
+                ("failed", 3), ("cancelled", 4), ("downloaded", None),
+            )):
+                item = SoundFile(f"v/{index}.awb", "hash", 9999, base_dir=Path(td))
+                item.path.parent.mkdir(exist_ok=True, parents=True)
+                if size is not None:
+                    item.path.write_bytes(b"x" * size)
+                Dataminer._handle_download_result(
+                    index, 6, "sound", item, status, "", "", False, summary, [], [],
+                    DatamineCallbacks(on_log=lambda lvl, msg: warnings.append(msg)),
+                )
+            self.assertEqual(summary.downloaded_bytes, 3072)
+            self.assertEqual((summary.downloaded, summary.skipped, summary.failed_downloads), (3, 1, 1))
+            self.assertTrue(summary.cancelled)
+            self.assertTrue(any("Total Size incomplete" in msg for msg in warnings))
+
     def test_streaming_overlap_starts_conversion_before_next_download_finishes(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)

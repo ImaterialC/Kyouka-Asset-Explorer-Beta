@@ -45,6 +45,7 @@ class UserPresetStoreTests(unittest.TestCase):
                     "skip_unindexed_content_bundles": False,
                     "download_mode": "skip",
                     "enable_convert": True,
+                    "delete_raw_after_convert": True,  # stale or hand-edited input
                     "convert_images": False,
                     "convert_text": True,
                     "convert_storydata": True,
@@ -57,6 +58,8 @@ class UserPresetStoreTests(unittest.TestCase):
 
             loaded = load_user_presets(path)
             self.assertEqual(len(loaded), 1)
+            self.assertNotIn("delete_raw_after_convert", loaded[0])
+            self.assertNotIn("delete_raw_after_convert", path.read_text(encoding="utf-8"))
             self.assertEqual(loaded[0]["id"], saved["id"])
             self.assertEqual(loaded[0]["cdn_path_filter"], "a/")
             self.assertEqual(loaded[0]["manifest_filter"], "story|hatsune")

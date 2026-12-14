@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import os
 import subprocess
 import sys
@@ -11,13 +12,15 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from PIL import Image
+from PIL import Image, ImageSequence
 
 from src.config import RuntimeSettings
 from src.dataminer import DatamineSummary
 from src.gui import KyoukaAssetExplorerApp
 from src.ui.completion_dialog import (
     DEFAULT_DONE_GIF_PATH,
+    DONE_GIF_PATHS,
+    format_total_download_size,
     DownloadCompleteDialog,
     MAX_GIF_FRAMES,
     MAX_GIF_SIZE,
@@ -67,14 +70,14 @@ class _FakeWidget:
         self._after_counter = 0
         self.active_afters: dict[str, object] = {}
         self.cancelled_afters: list[str] = []
-        self.pack_calls: list[dict] = []
+        self.grid_options: dict = {}
         self.inserted_text: list[tuple[str, str]] = []
 
     def set(self, *_args) -> None:
         pass
 
-    def pack(self, **kwargs) -> None:
-        self.pack_calls.append(dict(kwargs))
+    def rowconfigure(self, *_args, **_kwargs) -> None:
+        pass
 
     def insert(self, index: str, text: str) -> None:
         self.inserted_text.append((index, text))
@@ -82,8 +85,8 @@ class _FakeWidget:
     def yview(self, *_args) -> tuple[float, float]:
         return (0.0, 1.0)
 
-    def grid(self, **_kwargs) -> None:
-        pass
+    def grid(self, **kwargs) -> None:
+        self.grid_options = kwargs
 
     def columnconfigure(self, *_args, **_kwargs) -> None:
         pass
@@ -157,16 +160,33 @@ class _FakeWidget:
 
 
 class CompletionPopupAndTrayTests(unittest.TestCase):
-    def test_done1_gif_exists_and_under_500kb_budget(self) -> None:
+    def test_bundled_gifs_preserve_loop_and_each_fit_the_frame_and_byte_budget(self):
         self.assertEqual(MAX_GIF_SIZE, (420, 200))
-        self.assertTrue(DEFAULT_DONE_GIF_PATH.is_file(), f"Missing {DEFAULT_DONE_GIF_PATH}")
-        size_bytes = DEFAULT_DONE_GIF_PATH.stat().st_size
-        self.assertLessEqual(size_bytes, 512_000, f"Done1.gif exceeds 500 KiB: {size_bytes}")
-        with Image.open(DEFAULT_DONE_GIF_PATH) as img:
-            n_frames = int(getattr(img, "n_frames", 1))
-            self.assertGreater(n_frames, 1)
-            self.assertLessEqual(n_frames, MAX_GIF_FRAMES)
-            self.assertEqual((img.width, img.height), (240, 130))
+        self.assertEqual(len(DONE_GIF_PATHS), 2)
+        first, second = DONE_GIF_PATHS
+        self.assertNotEqual(first.read_bytes(), second.read_bytes())
+        self.assertEqual(hashlib.sha256(second.read_bytes()).hexdigest(),
+                         "d17eeb77d2d5fe771ed0f0b844228052955cc8b578a1827d75186f0e9d5dbf16")
+        for path in DONE_GIF_PATHS:
+            with self.subTest(path=path), Image.open(path) as img:
+                self.assertLessEqual(path.stat().st_size, 512_000)
+                self.assertGreater(img.n_frames, 1)
+                self.assertLessEqual(img.n_frames, MAX_GIF_FRAMES)
+                self.assertEqual(img.size, (240, 130))
+                self.assertEqual(img.info["loop"], 0)
+                self.assertEqual(sum(f.info["duration"] for f in ImageSequence.Iterator(img)), 6240)
+
+    def test_size_threshold_and_summary_merge(self):
+        mb = 1024**2
+        for size, expected in ((None, "0.00 MB"), (-1, "0.00 MB"), (0, "0.00 MB"),
+                               (1000 * mb, "1000.00 MB"), (1000 * mb + 1, "0.98 GB"),
+                               (1024 * mb, "1.00 GB")):
+            self.assertEqual(format_total_download_size(size), expected)
+        both = KyoukaAssetExplorerApp._merge_download_summaries(
+            DatamineSummary(downloaded_bytes=1024), DatamineSummary(downloaded_bytes=2048, cancelled=True)
+        )
+        self.assertEqual(both.downloaded_bytes, 3072)
+        self.assertTrue(both.cancelled)
 
     def test_architecture_isolation_and_no_eager_pystray_import(self) -> None:
         for rel in ("src/ui/completion_dialog.py", "src/ui/tray_controller.py"):
@@ -270,6 +290,7 @@ class CompletionPopupAndTrayTests(unittest.TestCase):
         summary = DatamineSummary(
             total_targets=10,
             downloaded=6,
+            downloaded_bytes=2097152,
             skipped=2,
             converted=5,
             failed_downloads=1,
@@ -340,13 +361,19 @@ class CompletionPopupAndTrayTests(unittest.TestCase):
             self.assertEqual(dlg.header_text, "Datamine Complete (with warnings/failures)")
             self.assertIn("1m 15s", dlg.duration_label.cget("text"))
             self.assertIn("Downloaded", dlg.stat_labels)
-            self.assertIn("Content Filtered", dlg.stat_labels)
+            self.assertEqual(list(dlg.stat_labels), [
+                "Downloaded", "Converted", "Total Size", "Skipped", "Failed DL", "Failed Conv"
+            ])
+            for i, label in enumerate(dlg.stat_labels.values()):
+                opts = label.args[0].grid_options
+                self.assertEqual((opts["row"], opts["column"]), divmod(i, 3))
+            self.assertIn("Content Filtered: 3", dlg.duration_label.cget("text"))
             self.assertEqual(dlg.stat_labels["Downloaded"].cget("text"), "6")
             self.assertEqual(dlg.stat_labels["Skipped"].cget("text"), "2")
             self.assertEqual(dlg.stat_labels["Converted"].cget("text"), "5")
             self.assertEqual(dlg.stat_labels["Failed DL"].cget("text"), "1")
             self.assertEqual(dlg.stat_labels["Failed Conv"].cget("text"), "1")
-            self.assertEqual(dlg.stat_labels["Content Filtered"].cget("text"), "3")
+            self.assertEqual(dlg.stat_labels["Total Size"].cget("text"), "2.00 MB")
 
             self.assertIn("Outcome: partial", dlg.cdb_section_text)
             self.assertIn("First failed stage: signature", dlg.cdb_section_text)
@@ -395,6 +422,25 @@ class CompletionPopupAndTrayTests(unittest.TestCase):
             dlg2.btn_open_output.kwargs["command"]()
             self.assertEqual(opened_dirs, [Path("D:/Out/cdb_nonstory_export/run_1")])
             self.assertTrue(dlg2._closed)
+
+            for path in DONE_GIF_PATHS:
+                chooser = Mock(return_value=path)
+                chosen = DownloadCompleteDialog(_FakeWidget(), summary, gif_chooser=chooser)
+                chooser.assert_called_once_with(DONE_GIF_PATHS)
+                self.assertEqual(chosen._gif_path, path)
+                self.assertTrue(chosen._frames)
+                chosen.close()
+                self.assertFalse(chosen.window.active_afters)
+            with tempfile.TemporaryDirectory() as tmp:
+                corrupt = Path(tmp) / "broken.gif"
+                corrupt.write_bytes(b"GIF89a")
+                for backup in (DEFAULT_DONE_GIF_PATH, Path(tmp) / "missing.gif"):
+                    with patch("src.ui.completion_dialog.DONE_GIF_PATHS", (corrupt, backup)):
+                        fallback = DownloadCompleteDialog(_FakeWidget(), summary, gif_chooser=lambda paths: paths[0])
+                        self.assertEqual(fallback._gif_path, backup)
+                        self.assertEqual(bool(fallback._frames), backup.is_file())
+                        self.assertEqual(len(fallback.window.active_afters), int(backup.is_file()))
+                        fallback.close()
 
             dlg3 = DownloadCompleteDialog(
                 _FakeWidget(),
@@ -868,6 +914,39 @@ class CompletionPopupAndTrayTests(unittest.TestCase):
             except tk.TclError:
                 pass
 
+    def test_compact_grid_and_mapped_actions_at_150_percent(self):
+        try:
+            root = tk.Tk()
+        except tk.TclError as exc:
+            self.skipTest(str(exc))
+        root.attributes("-alpha", 0.0)
+        old_scale = root.tk.call("tk", "scaling")
+        try:
+            root.geometry("980x680")
+            root.tk.call("tk", "scaling", 2.0)
+            with (patch.object(tk.Toplevel, "winfo_screenheight", return_value=680),
+                  patch.object(tk.Toplevel, "winfo_screenwidth", return_value=980)):
+                for path in DONE_GIF_PATHS:
+                    for cdb in (None, {"outcome": "success", "message": "long " * 140}):
+                        summary = DatamineSummary(downloaded=12000, downloaded_bytes=1490000000,
+                                                  content_filtered_bundles=12, cdb_post_summary=cdb)
+                        dlg = DownloadCompleteDialog(root, summary, gif_path=path, grab=False)
+                        dlg.window.attributes("-alpha", 0.0)
+                        dlg.window.update()
+                        self.assertTrue(dlg._frames)
+                        self.assertLessEqual(dlg.banner_frame.winfo_width(), dlg._frames[0].width() + 18)
+                        self.assertGreaterEqual(dlg.banner_frame.winfo_height(), dlg._frames[0].height())
+                        self.assertLessEqual(dlg.window.winfo_width(), 940)
+                        for widget in (*dlg.stat_labels.values(), dlg.btn_open_output, dlg.btn_explore_again):
+                            self.assertTrue(widget.winfo_ismapped())
+                            bottom = widget.winfo_rooty() + widget.winfo_height() - dlg.window.winfo_rooty()
+                            self.assertLessEqual(bottom, dlg.window.winfo_height())
+                            self.assertGreaterEqual(widget.winfo_width(), widget.winfo_reqwidth())
+                        dlg.close()
+        finally:
+            root.tk.call("tk", "scaling", old_scale)
+            root.destroy()
+
     def test_completion_dialog_high_dpi_gif_cap_scrollable_cdb_and_bottom_first_actions(self) -> None:
         # 1. Dynamic DPI / screen-height GIF budget matrix (100%, 125%, 150%)
         self.assertEqual(compute_gif_budget(1080, has_cdb=False), (420, 200))
@@ -968,9 +1047,9 @@ class CompletionPopupAndTrayTests(unittest.TestCase):
                     self.assertLessEqual(h_px, 140)
                     self.assertGreater(w_px, h_px)
 
-                # actions_frame packed bottom-first inside body (created_frames[0] is body, [1] is actions_frame)
+                # Actions have a dedicated bottom row outside the scrollable details.
                 self.assertIs(dlg.actions_frame, created_frames[1])
-                self.assertEqual(dlg.actions_frame.pack_calls[0].get("side"), "bottom")
+                self.assertEqual(dlg.actions_frame.grid_options["row"], 5)
 
                 # >6 line CDB summary uses bounded height=6 disabled tk.Text
                 self.assertIsNone(dlg.cdb_detail_label)
@@ -1057,9 +1136,9 @@ class CompletionPopupAndTrayTests(unittest.TestCase):
                     self.assertIsNotNone(real_dlg.cdb_detail_text)
                     self.assertEqual(int(real_dlg.cdb_detail_text.cget("height")), 6)
                     self.assertEqual(str(real_dlg.cdb_detail_text.cget("state")), "disabled")
-                    self.assertEqual(real_dlg.actions_frame.pack_info().get("side"), "bottom")
-                    self.assertEqual(real_dlg.btn_open_output.winfo_manager(), "pack")
-                    self.assertEqual(real_dlg.btn_explore_again.winfo_manager(), "pack")
+                    self.assertEqual(int(real_dlg.actions_frame.grid_info()["row"]), 5)
+                    self.assertEqual(real_dlg.btn_open_output.winfo_manager(), "grid")
+                    self.assertEqual(real_dlg.btn_explore_again.winfo_manager(), "grid")
                     self.assertGreater(real_dlg.btn_open_output.winfo_reqheight(), 1)
                     self.assertGreater(real_dlg.btn_explore_again.winfo_reqheight(), 1)
                     self.assertLessEqual(real_dlg.window.winfo_reqheight(), 720 - 40)

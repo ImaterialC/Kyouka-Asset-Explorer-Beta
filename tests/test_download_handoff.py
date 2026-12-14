@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from src.asset_bundle import AssetBundle
-from src.config import RuntimeSettings
+from src.config import Config, RuntimeSettings
 from src.dataminer import Dataminer, DatamineSummary
 from src.download_handoff import (
     DownloadTabEvent, DownloadTabState, QueuedDownloadItem, build_queue_preview_rows,
@@ -155,6 +155,38 @@ class DownloadHandoffTests(unittest.TestCase):
             self.assertEqual(summary.satisfied_queue_identities, [])
             self.assertEqual(reconcile_queue_after_run(items, items, summary).remaining_items, items)
             self.assertEqual(bundle.path.read_bytes(), b"x" * 15)
+
+    def test_successful_queue_conversions_release_both_selections_and_keep_raw(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            settings = RuntimeSettings(output_dir=tmp, enable_convert=True, convert_audio=True)
+            miner = Dataminer(version=100, settings=settings)
+            manifest = SoundManifest(100, base_dir=root)
+            sounds = [SoundFile(f"v/{token}.awb", token, 15, base_dir=root)
+                      for token in ("one", "two")]
+            matches = [MetadataAssetMatch(manifest.name, item.name, "sound", 15,
+                                          item.raw_path, item.hash, raw_path=item.raw_path)
+                       for item in sounds]
+            items, _ = merge_queued_items([], matches, origin="explorer", source_truth_version=100)
+
+            def download(item, **kwargs):
+                item.path.parent.mkdir(exist_ok=True, parents=True)
+                item.path.write_bytes(b"x" * 15)
+                return "downloaded"
+
+            with (patch.object(Config, "disable_multiprocessing", True),
+                  patch.object(Dataminer, "get_manifests", return_value=[manifest]),
+                  patch.object(manifest, "get_files", return_value=sounds),
+                  patch.object(SoundFile, "download", download),
+                  patch.object(SoundFile, "convert", return_value="converted"),
+                  patch("src.dataminer.RawCleanup") as cleanup,
+                  patch.object(Dataminer, "_save_failed_records")):
+                summary = miner.download_cdn_assets(matches)
+                cleanup.assert_not_called()
+            self.assertEqual((summary.converted, summary.downloaded_bytes), (2, 30))
+            self.assertEqual(reconcile_queue_after_run(items, items, summary).remaining_items, [])
+            for item in sounds:
+                self.assertEqual(item.path.read_bytes(), b"x" * 15)
 
     def test_media_without_digest_reports_only_the_successful_exact_identity(self):
         with TemporaryDirectory() as tmp:

@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..abc import AbstractManifestFile
+from ..raw_cleanup import note_output
 from ..config import AssetType, Config, RuntimeSettings
 from ..downloader import RobustDownloader
 from ..derivative_layout import (
@@ -292,6 +293,7 @@ class SoundFile(AbstractManifestFile, Extractable):
             # Keep partial subsongs private until the full output set is validated.
             for source, target in planned_outputs:
                 output_file = source.replace(target)
+                note_output(output_file)
                 msg = f"EX {self.name} -> {output_file.absolute()}"
                 if on_log:
                     on_log("success", msg)

@@ -117,6 +117,9 @@ class TelemetrySnapshot:
     single_maximum: float
     stage_hint: str
     failed: bool = False
+    dl_active_name: str = ""
+    dl_active_bytes_written: int = 0
+    dl_active_bytes_expected: int = 0
 
 
 class PipelineTelemetryState:
@@ -130,7 +133,6 @@ class PipelineTelemetryState:
         self._dl_settled: dict[str, str] = {}
         self._proc_eligible: set[str] = set()
         self._proc_resolved: dict[str, str] = {}
-        self._max_dl_fraction: float = 0.0
         self._max_total_fraction: float = 0.0
         self._cancelled: bool = False
         self._failed: bool = False
@@ -343,17 +345,24 @@ class PipelineTelemetryState:
                         matched_inflight[tid] = transfer
 
             inflight_count = len(matched_inflight)
-            inflight_label = (
-                next(iter(matched_inflight.values())).name if matched_inflight else ""
-            )
+            # Mailbox iteration order can change between ticks. Stay on the
+            # oldest live transfer until it settles or its token is reset.
+            primary = min(matched_inflight.values(), key=lambda t: t.token, default=None)
+            inflight_label = primary.name if primary else ""
+            primary_written = expected = 0
+            dl_fraction = 0.0
+            if primary is not None:
+                primary_written = max(0, int(primary.bytes_written))
+                expected = (max(0, int(primary.expected_bytes))
+                            or self._dl_targets[primary.target_id])
+                dl_fraction = (min(1.0, primary_written / expected) if expected
+                               else min(0.95, primary_written / (primary_written + 65536)))
+            elif n_dl and self._completed and not (self._cancelled or self._failed):
+                dl_fraction = 1.0
 
             known_total = 0
-            known_count = 0
-            unknown_count = 0
             settled_known_bytes = 0
-            settled_unknown_count = 0
             inflight_known_bytes = 0
-            inflight_unknown_units = 0.0
             dl_work_units = 0.0
 
             for tid, expected_size in self._dl_targets.items():
@@ -361,7 +370,6 @@ class PipelineTelemetryState:
                 active_transfer = None if settled else matched_inflight.get(tid)
                 if expected_size > 0:
                     known_total += expected_size
-                    known_count += 1
                     if settled:
                         settled_known_bytes += expected_size
                         dl_work_units += 1.0
@@ -371,9 +379,7 @@ class PipelineTelemetryState:
                         inflight_known_bytes += min(written, cap)
                         dl_work_units += min(0.99, written / float(expected_size))
                 else:
-                    unknown_count += 1
                     if settled:
-                        settled_unknown_count += 1
                         dl_work_units += 1.0
                     elif active_transfer is not None:
                         written = max(0, int(active_transfer.bytes_written))
@@ -384,7 +390,6 @@ class PipelineTelemetryState:
                             else:
                                 denom = max(written + 64 * 1024, exp)
                                 unit_frac = min(0.95, written / float(denom))
-                            inflight_unknown_units += unit_frac
                             dl_work_units += unit_frac
 
             capped_inflight_bytes = min(
@@ -396,37 +401,6 @@ class PipelineTelemetryState:
                 if known_total > 0
                 else 0
             )
-
-            if n_dl <= 0:
-                raw_dl_fraction = 0.0
-            elif known_total > 0 and unknown_count == 0:
-                raw_dl_fraction = dl_bytes_done / float(known_total)
-            elif known_total == 0:
-                rem_unknown = max(0, n_dl - settled_unknown_count)
-                active_u = min(float(rem_unknown), inflight_unknown_units)
-                raw_dl_fraction = (settled_unknown_count + active_u) / float(n_dl)
-            else:
-                known_ratio = (
-                    dl_bytes_done / float(known_total) if known_total > 0 else 1.0
-                )
-                rem_unknown = max(0, unknown_count - settled_unknown_count)
-                active_u = min(float(rem_unknown), inflight_unknown_units)
-                unknown_ratio = (
-                    (settled_unknown_count + active_u) / float(unknown_count)
-                    if unknown_count > 0
-                    else 1.0
-                )
-                raw_dl_fraction = (
-                    (known_count / float(n_dl)) * known_ratio
-                    + (unknown_count / float(n_dl)) * unknown_ratio
-                )
-
-            raw_dl_fraction = max(0.0, min(1.0, raw_dl_fraction))
-            if self._cancelled or self._failed:
-                dl_fraction = raw_dl_fraction
-            else:
-                self._max_dl_fraction = max(self._max_dl_fraction, raw_dl_fraction)
-                dl_fraction = self._max_dl_fraction
 
             proc_disabled = n_proc <= 0
             proc_fraction = (
@@ -467,6 +441,9 @@ class PipelineTelemetryState:
                 active_http_count=active_http,
                 inflight_count=inflight_count,
                 inflight_label=inflight_label,
+                dl_active_name=inflight_label,
+                dl_active_bytes_written=primary_written,
+                dl_active_bytes_expected=expected,
                 proc_disabled=proc_disabled,
                 cancelled=self._cancelled,
                 completed=self._completed,

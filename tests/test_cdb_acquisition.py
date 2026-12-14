@@ -221,8 +221,10 @@ class CdbRawAcquisitionTests(unittest.TestCase):
                     settings=settings,
                     workers=1,
                     content_profile=BundleContentProfile.TEXT_AND_STORY.value,
+                    delete_raw_after_convert=True,  # even an invalid caller cannot opt CDB in
                 )
 
+            self.assertEqual(summary.downloaded_bytes, len(payload))
             self.assertEqual(observed_modes, [DownloadMode.SKIP])
             self.assertEqual(summary.total_targets, 1)
             self.assertEqual(summary.downloaded, 1)

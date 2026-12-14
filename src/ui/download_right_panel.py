@@ -204,6 +204,8 @@ class DownloadRightPanelWidgets:
     quick_mode_combo: ttk.Combobox
     quick_enable_conv_var: tk.BooleanVar
     quick_enable_conv_check: ttk.Checkbutton
+    quick_delete_raw_var: tk.BooleanVar
+    quick_delete_raw_check: ttk.Checkbutton
     sub_conv: ttk.Frame
     quick_conv_img: tk.BooleanVar
     quick_conv_story: tk.BooleanVar
@@ -393,6 +395,12 @@ class DownloadRightPanelWidgets:
     def apply_capability(self, profile: CapabilityProfile, *, queue_mode_active: bool = False) -> None:
         """Switch stacked panel and toggle child controls according to ``profile``."""
         mode = profile.panel_mode
+        if hasattr(self, "quick_delete_raw_check"):
+            if mode == "standard" and not queue_mode_active and profile.allowed_conversion_fields:
+                self.quick_delete_raw_check.grid()
+            else:
+                self.quick_delete_raw_var.set(False)
+                self.quick_delete_raw_check.grid_remove()
         if mode == "cdb":
             self.delta_panel.grid_remove()
             self.standard_panel.grid_remove()
@@ -692,8 +700,8 @@ def build_download_right_panel(
     bind_tooltip(
         cdb_mode_combo,
         lambda _e: (
-            "Stage A Existing File Mode for raw CDB/.sig downloads: Skip reuses an existing file when size "
-            "and MD5 match; Skip Any trusts any non-empty existing file; Redownload forces a fresh download "
+            "⚠️ Stage A Existing File Mode for raw CDB/.sig downloads: Skip reuses an existing file when size "
+            "and MD5 match. Skip Any still verifies size and MD5 here. Redownload forces a fresh download "
             "and atomic replacement."
         ),
     )
@@ -932,7 +940,7 @@ def build_download_right_panel(
     bind_tooltip(
         cdb_overwrite_check,
         lambda _e: (
-            "Disabled by default to prevent overwriting an existing decoded SQLite database, "
+            "⚠️ Disabled by default to prevent overwriting an existing decoded SQLite database, "
             "non-Story export files, or provenance JSON."
         ),
     )
@@ -955,7 +963,7 @@ def build_download_right_panel(
     bind_tooltip(
         cdb_skip_signature_check,
         lambda _e: (
-            "Explicitly bypass RSA-2048 publisher signature verification when no 472-byte cert or "
+            "⚠️ Explicitly bypass RSA-2048 publisher signature verification when no 472-byte cert or "
             "524-byte tally is provided. Produces a 'partial' outcome."
         ),
     )
@@ -1136,9 +1144,9 @@ def build_download_right_panel(
     advanced_drawer_frame.grid_remove()
 
     bind_tooltip(btn_queue_return, lambda _: "Go back to the source tab to add more exact targets.")
-    bind_tooltip(btn_queue_clear, lambda _: "Remove queued targets without deleting downloaded files.")
+    bind_tooltip(btn_queue_clear, lambda _: "⚠️ Remove queued targets without deleting downloaded files.")
     bind_tooltip(btn_queue_resume, lambda _: "Use the paused exact targets and retain your filters.")
-    bind_tooltip(btn_queue_parked_clear, lambda _: "Discard the paused queue and keep active filters.")
+    bind_tooltip(btn_queue_parked_clear, lambda _: "⚠️ Discard the paused queue and keep active filters.")
     bind_tooltip(btn_apply_selected_preset, lambda _: "Apply this selection to filters without downloading.")
     bind_tooltip(btn_advanced_toggle, lambda _: "Show or hide path, name and exclusion filters.")
     bind_tooltip(advanced_badge_label, lambda _: "Inspect the applied filters and any validation errors.")
@@ -1314,7 +1322,7 @@ def build_download_right_panel(
     bind_tooltip(
         quick_mode_combo,
         lambda _event: (
-            "Skip reuses an existing file only when the expected size (and AssetBundle content MD5) "
+            "⚠️ Skip reuses an existing file only when the expected size (and AssetBundle content MD5) "
             "matches. Skip Any reuses any non-empty existing file without verifying its contents. "
             "Redownload fetches again and atomically replaces the destination only after the new file passes checks."
         ),
@@ -1416,6 +1424,20 @@ def build_download_right_panel(
     )
     quick_prefix_filenames_check.grid(
         row=5, column=0, columnspan=2, sticky="w", pady=(2, 0)
+    )
+    quick_delete_raw_var = tk.BooleanVar(value=False)
+    quick_delete_raw_check = ttk.Checkbutton(
+        run_box, text="Delete raw file after conversion",
+        variable=quick_delete_raw_var, state="disabled",
+    )
+    quick_delete_raw_check.grid(row=6, column=0, columnspan=2, sticky="w", pady=(4, 0))
+    bind_tooltip(
+        quick_delete_raw_check,
+        lambda _: (
+            "⚠️ Permanently removes newly downloaded originals after verified conversion "
+            "on this standard run only. Keep this off to retain source files. "
+            "Download Queue always keeps originals."
+        ),
     )
     bind_tooltip(
         quick_flatten_output_check,
@@ -1532,6 +1554,8 @@ def build_download_right_panel(
         quick_mode_combo=quick_mode_combo,
         quick_enable_conv_var=quick_enable_conv_var,
         quick_enable_conv_check=quick_enable_conv_check,
+        quick_delete_raw_var=quick_delete_raw_var,
+        quick_delete_raw_check=quick_delete_raw_check,
         sub_conv=sub_conv,
         quick_conv_img=quick_conv_img,
         quick_conv_story=quick_conv_story,

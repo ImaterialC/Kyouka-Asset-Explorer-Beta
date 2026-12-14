@@ -1914,6 +1914,9 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
                 KyoukaAssetExplorerApp._install_control_tooltips(app, app.notebook)
 
                 self.assertGreaterEqual(len(app._settings_tab_widgets), 28)
+                for control in (app.set_mode_combo, app.btn_reset_settings):
+                    self.assertTrue(app._tooltip_widget_text(control).startswith("⚠️"))
+                self.assertFalse(app._tooltip_widget_text(app.btn_browse_output_dir).startswith("⚠"))
                 for widget in app._settings_tab_widgets:
                     self.assertIn(widget, app._explicit_widget_tooltips)
                     tip = KyoukaAssetExplorerApp._tooltip_widget_text(app, widget)
@@ -2431,10 +2434,17 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
             fits(app.download_tab, app.btn_preview, app.btn_download)
             self.assertLessEqual(app.btn_download.master.master.winfo_reqwidth(), 980)
 
+        self.assertIn("Skip Any still verifies size and MD5", app._tooltip_widget_text(panel.cdb_mode_combo))
+        for control in (panel.cdb_mode_combo, panel.cdb_skip_signature_check, panel.cdb_overwrite_check,
+                        panel.quick_mode_combo, panel.quick_delete_raw_check, app.btn_delete_preset,
+                        panel.btn_queue_clear, panel.btn_queue_parked_clear):
+            self.assertTrue(app._tooltip_widget_text(control).startswith("⚠️"), control)
         fits(canvas, panel.btn_run_delta)
+        self.assertFalse(panel.quick_delete_raw_check.winfo_ismapped())
         app.preset_tree.selection_set("1")
         root.update()
         fits(canvas, panel.btn_cdb_local_run)
+        self.assertFalse(panel.quick_delete_raw_check.winfo_ismapped())
         footer()
         match = MetadataAssetMatch("manifest", "example", "asset_bundle", 10, "a/example")
         app._queue_metadata_targets([match], origin="explorer", source_truth_version=10071700)
@@ -2487,7 +2497,20 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
         root.update()
         self.assertFalse(panel.advanced_drawer_frame.winfo_ismapped())
         self.assertIsNot(root.focus_get(), panel.manifest_filter_entry)
+        app.settings.enable_convert = True
+        app.settings.convert_images = True
+        app.quick_enable_conv_var.set(True)
+        app._update_quick_conv_state()
+        fits(canvas, panel.quick_delete_raw_check)
+        panel.quick_delete_raw_check.invoke()
+        self.assertTrue(app.quick_delete_raw_var.get())
+        app._set_busy(True)
+        self.assertTrue(panel.quick_delete_raw_check.instate(["disabled"]))
+        app._set_busy(False)
         app._resume_queue()
+        root.update()
+        self.assertFalse(app.quick_delete_raw_var.get())
+        self.assertFalse(panel.quick_delete_raw_check.winfo_ismapped())
         self.assertFalse(panel.advanced_toggle_bar.winfo_ismapped())
         app._clear_metadata_queue()
         fits(canvas, panel.btn_advanced_toggle)
