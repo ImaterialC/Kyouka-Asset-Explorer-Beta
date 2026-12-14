@@ -1,12 +1,14 @@
 """Download completion summary dialog with bounded animated GIF playback."""
 from __future__ import annotations
 
+import random
 import tkinter as tk
 from pathlib import Path
 from tkinter import ttk
 from typing import Any, Callable, Mapping
 
 DEFAULT_DONE_GIF_PATH = Path(__file__).resolve().parents[2] / "assets" / "Done1.gif"
+DONE_GIF_PATHS = (DEFAULT_DONE_GIF_PATH, DEFAULT_DONE_GIF_PATH.with_name("Done2.gif"))
 MAX_GIF_FRAMES = 40
 MAX_GIF_SIZE = (420, 200)
 
@@ -30,6 +32,11 @@ def compute_gif_budget(
     effective_h = max(360, int(sh / scale))
     cap_h = min(base_max_h, max(120, int(effective_h * 0.25) - (40 if has_cdb else 0)))
     return (max_w, cap_h)
+
+
+def format_total_download_size(size_bytes: int | None) -> str:
+    mb = max(0, int(size_bytes or 0)) / (1024 * 1024)
+    return f"{mb / 1024:.2f} GB" if mb > 1000 else f"{mb:.2f} MB"
 
 
 def format_elapsed_duration(elapsed_seconds: float | None) -> str:
@@ -95,7 +102,7 @@ def build_completion_header(summary: Any) -> tuple[str, str]:
 
 
 class DownloadCompleteDialog:
-    """Unified run-completion popup displaying Done1.gif, counts, and CDB C1/C2 truth."""
+    """Unified run-completion popup displaying a bounded animation, counts, and CDB C1/C2 truth."""
 
     BG = "#F6F3FB"
     SURFACE = "#FFFFFF"
@@ -120,6 +127,7 @@ class DownloadCompleteDialog:
         on_explore_again: Callable[[], None] | None = None,
         on_close_callback: Callable[[], None] | None = None,
         gif_path: Path | None = None,
+        gif_chooser: Callable[[tuple[Path, ...]], Path] = random.choice,
         grab: bool = True,
     ) -> None:
         self.parent = parent
@@ -129,7 +137,11 @@ class DownloadCompleteDialog:
         self._on_open_output = on_open_output
         self._on_explore_again = on_explore_again
         self._on_close_callback = on_close_callback
-        self._gif_path = Path(gif_path) if gif_path is not None else DEFAULT_DONE_GIF_PATH
+        if gif_path is not None:
+            self._gif_candidates = (Path(gif_path),)
+        else:
+            first = gif_chooser(DONE_GIF_PATHS)
+            self._gif_candidates = (first, *(path for path in DONE_GIF_PATHS if path != first))
 
         self._frames: list[Any] = []
         self._frame_durations: list[int] = []
@@ -170,7 +182,11 @@ class DownloadCompleteDialog:
 
     def _build_contents(self) -> None:
         body = tk.Frame(self.window, bg=self.BG, padx=20, pady=16)
-        body.pack(fill="both", expand=True)
+        self.window.columnconfigure(0, weight=1)
+        self.window.rowconfigure(0, weight=1)
+        body.grid(row=0, column=0, sticky="nsew")
+        body.columnconfigure(0, weight=1)
+        body.rowconfigure(0, weight=2)
 
         cdb_info = getattr(self.summary, "cdb_post_summary", None)
         self.resolved_output_path = resolve_completion_output_dir(
@@ -178,10 +194,11 @@ class DownloadCompleteDialog:
             cdb_info if isinstance(cdb_info, Mapping) else None,
         )
 
-        # Pack action buttons FIRST anchored to the bottom so High-DPI or long
-        # CDB summaries can never clip Open Kyouka Output / Explore Again.
+        # Keep the actions outside rows that shrink on short screens.
         actions = tk.Frame(body, bg=self.BG)
-        actions.pack(side="bottom", fill="x", pady=(8, 0))
+        actions.grid(row=5, column=0, sticky="ew", pady=(4, 0))
+        for column in (0, 1):
+            actions.columnconfigure(column, weight=1, uniform="action")
         self.actions_frame = actions
 
         self.btn_open_output = ttk.Button(
@@ -190,14 +207,14 @@ class DownloadCompleteDialog:
             style="Primary.TButton",
             command=self._handle_open_output,
         )
-        self.btn_open_output.pack(side="left", fill="x", expand=True, padx=(0, 6))
+        self.btn_open_output.grid(row=0, column=0, sticky="ew", padx=(0, 6))
 
         self.btn_explore_again = ttk.Button(
             actions,
             text="Explore Again",
             command=self._handle_explore_again,
         )
-        self.btn_explore_again.pack(side="left", fill="x", expand=True, padx=(6, 0))
+        self.btn_explore_again.grid(row=0, column=1, sticky="ew", padx=(6, 0))
 
         # Animated GIF banner area
         self.banner_frame = tk.Frame(
@@ -206,7 +223,7 @@ class DownloadCompleteDialog:
             highlightthickness=1,
             highlightbackground=self.BORDER,
         )
-        self.banner_frame.pack(fill="x", pady=(0, 12))
+        self.banner_frame.grid(row=0, column=0, pady=(0, 6))
 
         self.image_label = tk.Label(
             self.banner_frame,
@@ -217,7 +234,7 @@ class DownloadCompleteDialog:
             padx=12,
             pady=12,
         )
-        self.image_label.pack(fill="both", expand=True)
+        self.image_label.grid(row=0, column=0, padx=5, pady=5)
 
         header_text, tone = build_completion_header(self.summary)
         header_fg = {
@@ -235,7 +252,7 @@ class DownloadCompleteDialog:
             bg=self.BG,
             justify="center",
         )
-        self.header_label.pack(fill="x")
+        self.header_label.grid(row=1, column=0, sticky="ew")
 
         duration_str = format_elapsed_duration(self.elapsed_seconds)
         total_targets = int(getattr(self.summary, "total_targets", 0) or 0)
@@ -244,15 +261,18 @@ class DownloadCompleteDialog:
             if total_targets > 0
             else f"Elapsed: {duration_str}"
         )
+        filtered = int(getattr(self.summary, "content_filtered_bundles", 0) or 0)
+        if filtered:
+            subtitle_text += f"  ·  Content Filtered: {filtered:,}"
         self.duration_label = tk.Label(
-            body,
+            body, wraplength=400,
             text=subtitle_text,
             font=("Segoe UI", 9),
             fg=self.MUTED,
             bg=self.BG,
             justify="center",
         )
-        self.duration_label.pack(fill="x", pady=(2, 10))
+        self.duration_label.grid(row=2, column=0, sticky="ew", pady=(2, 6))
 
         # Run counters grid
         stats_box = tk.Frame(
@@ -263,29 +283,29 @@ class DownloadCompleteDialog:
             padx=12,
             pady=10,
         )
-        stats_box.pack(fill="x", pady=(0, 10))
+        stats_box.grid(row=3, column=0, sticky="ew", pady=(0, 6))
 
         downloaded = int(getattr(self.summary, "downloaded", 0) or 0)
         skipped = int(getattr(self.summary, "skipped", 0) or 0)
         converted = int(getattr(self.summary, "converted", 0) or 0)
         failed_dl = int(getattr(self.summary, "failed_downloads", 0) or 0)
         failed_conv = int(getattr(self.summary, "failed_converts", 0) or 0)
-        content_filtered = int(getattr(self.summary, "content_filtered_bundles", 0) or 0)
-
-        counters: list[tuple[str, str, str]] = [
-            ("Downloaded", f"{downloaded:,}", self.SUCCESS if downloaded > 0 else self.TEXT),
-            ("Skipped", f"{skipped:,}", self.MUTED),
-            ("Converted", f"{converted:,}", self.ACCENT if converted > 0 else self.TEXT),
-            ("Failed DL", f"{failed_dl:,}", self.DANGER if failed_dl > 0 else self.MUTED),
-            ("Failed Conv", f"{failed_conv:,}", self.DANGER if failed_conv > 0 else self.MUTED),
+        size = format_total_download_size(getattr(self.summary, "downloaded_bytes", 0))
+        if getattr(self.summary, "unmeasured_downloads", 0):
+            size += " (incomplete)"
+        counters = [
+            ("Downloaded", f"{downloaded:,}", "#6C5CE7"),
+            ("Converted", f"{converted:,}", "#C42C77"),
+            ("Total Size", size, "#A36200"),
+            ("Skipped", f"{skipped:,}", "#64748B"),
+            ("Failed DL", f"{failed_dl:,}", "#C62828" if failed_dl else self.MUTED),
+            ("Failed Conv", f"{failed_conv:,}", "#B45309" if failed_conv else self.MUTED),
         ]
-        if content_filtered > 0:
-            counters.append(("Content Filtered", f"{content_filtered:,}", self.WARN))
 
         self.stat_labels: dict[str, tk.Label] = {}
         cols = 3
         for c in range(cols):
-            stats_box.columnconfigure(c, weight=1)
+            stats_box.columnconfigure(c, weight=1, uniform="stat")
         for idx, (label, val_text, val_fg) in enumerate(counters):
             r, c = divmod(idx, cols)
             cell = tk.Frame(stats_box, bg=self.SURFACE, padx=6, pady=4)
@@ -297,7 +317,8 @@ class DownloadCompleteDialog:
                 fg=val_fg,
                 bg=self.SURFACE,
             )
-            lbl_val.pack()
+            cell.columnconfigure(0, weight=1)
+            lbl_val.grid(row=0, column=0)
             lbl_key = tk.Label(
                 cell,
                 text=label,
@@ -305,7 +326,7 @@ class DownloadCompleteDialog:
                 fg=self.MUTED,
                 bg=self.SURFACE,
             )
-            lbl_key.pack()
+            lbl_key.grid(row=1, column=0)
             self.stat_labels[label] = lbl_val
 
         # Optional unified CDB C1/C2 post-download section
@@ -323,7 +344,9 @@ class DownloadCompleteDialog:
                 padx=12,
                 pady=8,
             )
-            cdb_box.pack(fill="x", pady=(0, 10))
+            cdb_box.grid(row=4, column=0, sticky="nsew", pady=(0, 4))
+            cdb_box.columnconfigure(0, weight=1)
+            cdb_box.rowconfigure(1, weight=1)
             cdb_title = tk.Label(
                 cdb_box,
                 text="Master Data (CDB C1/C2)",
@@ -332,7 +355,7 @@ class DownloadCompleteDialog:
                 bg=self.SURFACE_ALT,
                 anchor="w",
             )
-            cdb_title.pack(fill="x")
+            cdb_title.grid(row=0, column=0, sticky="ew")
             dpi_scale = self._dpi_scale()
             chars_per_line = max(32, int(60 / dpi_scale))
             visual_source_lines = self.cdb_section_text.splitlines() or [""]
@@ -342,11 +365,17 @@ class DownloadCompleteDialog:
             )
             if len(visual_source_lines) > 6 or estimated_visual_lines > 6:
                 cdb_text_frame = tk.Frame(cdb_box, bg=self.SURFACE_ALT)
-                cdb_text_frame.pack(fill="x", pady=(4, 0))
+                # The decoder has already budgeted the banner. Let the
+                # scrollable viewport absorb any remaining height constraint.
+                body.rowconfigure(0, weight=0)
+                body.rowconfigure(4, weight=1)
+                cdb_text_frame.grid(row=1, column=0, sticky="nsew", pady=(4, 0))
+                cdb_text_frame.columnconfigure(0, weight=1)
+                cdb_text_frame.rowconfigure(0, weight=1)
                 self.cdb_detail_text = tk.Text(
                     cdb_text_frame,
                     height=6,
-                    width=58,
+                    width=46,
                     wrap="word",
                     font=("Segoe UI", 9),
                     fg=self.TEXT,
@@ -363,8 +392,8 @@ class DownloadCompleteDialog:
                     command=self.cdb_detail_text.yview,
                 )
                 self.cdb_detail_text.configure(yscrollcommand=cdb_scroll.set)
-                cdb_scroll.pack(side="right", fill="y")
-                self.cdb_detail_text.pack(side="left", fill="both", expand=True)
+                cdb_scroll.grid(row=0, column=1, sticky="ns")
+                self.cdb_detail_text.grid(row=0, column=0, sticky="nsew")
                 self.cdb_detail_text.insert("1.0", self.cdb_section_text)
                 self.cdb_detail_text.configure(state="disabled")
             else:
@@ -378,7 +407,7 @@ class DownloadCompleteDialog:
                     anchor="w",
                     wraplength=460,
                 )
-                self.cdb_detail_label.pack(fill="x", pady=(4, 0))
+                self.cdb_detail_label.grid(row=1, column=0, sticky="ew", pady=(4, 0))
 
     def _dpi_scale(self) -> float:
         try:
@@ -443,11 +472,17 @@ class DownloadCompleteDialog:
             pass
 
     def _load_gif(self) -> None:
-        """Load bounded frames from Done1.gif via Pillow, degrading gracefully."""
-        if not self._gif_path.is_file():
-            self._show_static_banner()
-            return
+        """Try the chosen asset first. An explicit override is never randomized."""
+        for path in self._gif_candidates:
+            self._gif_path = path
+            if self._try_gif(path):
+                return
+        self._show_static_banner()
+
+    def _try_gif(self, path: Path) -> bool:
         try:
+            if not path.is_file():
+                return False
             from PIL import Image, ImageSequence, ImageTk
 
             try:
@@ -459,11 +494,18 @@ class DownloadCompleteDialog:
                 has_cdb=bool(self.cdb_section_text),
                 dpi_scale=self._dpi_scale(),
             )
+            # Reserve the measured counters, actions and CDB details before
+            # decoding. A tiny display can shrink the scrollable text further.
+            self.window.update_idletasks()
+            fixed_height = self.window.winfo_reqheight() - self.banner_frame.winfo_reqheight()
+            available = screen_h - max(80, int(72 * self._dpi_scale())) - fixed_height - 16
+            minimum = 80 if self.cdb_detail_text is not None else 32
+            gif_budget = (gif_budget[0], min(gif_budget[1], max(minimum, available)))
             self._gif_budget = gif_budget
 
             decoded_frames: list[Any] = []
             durations: list[int] = []
-            with Image.open(self._gif_path) as img:
+            with Image.open(path) as img:
                 n_frames = max(1, int(getattr(img, "n_frames", 1)))
                 step = max(1, (n_frames + MAX_GIF_FRAMES - 1) // MAX_GIF_FRAMES)
                 for idx, raw_frame in enumerate(ImageSequence.Iterator(img)):
@@ -484,8 +526,7 @@ class DownloadCompleteDialog:
                     durations.append(max(40, min(3000, raw_dur * step)))
 
             if not decoded_frames:
-                self._show_static_banner()
-                return
+                return False
 
             self._frames = decoded_frames
             self._frame_durations = durations
@@ -499,11 +540,12 @@ class DownloadCompleteDialog:
             )
             if len(self._frames) > 1:
                 self._schedule_next_frame()
+            return True
         except Exception:
             self._frames.clear()
             self._frame_durations.clear()
             self._anim_after_id = None
-            self._show_static_banner()
+            return False
 
     def _schedule_next_frame(self) -> None:
         if self._closed or self._anim_stopped or len(self._frames) <= 1:
@@ -580,14 +622,14 @@ class DownloadCompleteDialog:
     def _position_window(self, parent: tk.Misc) -> None:
         try:
             self.window.update_idletasks()
-            screen_w = max(480, int(self.window.winfo_screenwidth()))
-            screen_h = max(480, int(self.window.winfo_screenheight()))
+            screen_w = max(1, int(self.window.winfo_screenwidth()))
+            screen_h = max(1, int(self.window.winfo_screenheight()))
             dpi_scale = self._dpi_scale()
             margin_y = max(80, int(72 * dpi_scale))
-            req_w = max(480, int(self.window.winfo_reqwidth()))
+            req_w = max(280, int(self.window.winfo_reqwidth()))
             req_h = max(360, int(self.window.winfo_reqheight()))
-            width = min(req_w, max(440, screen_w - 40))
-            height = min(req_h, max(360, screen_h - margin_y))
+            width = min(req_w, max(1, screen_w - 40))
+            height = min(req_h, max(1, screen_h - margin_y))
             px = int(parent.winfo_rootx()) if hasattr(parent, "winfo_rootx") else 0
             py = int(parent.winfo_rooty()) if hasattr(parent, "winfo_rooty") else 0
             pw = int(parent.winfo_width()) if hasattr(parent, "winfo_width") else 0

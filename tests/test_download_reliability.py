@@ -24,6 +24,7 @@ from src.dataminer import (
     _failed_record_for_target,
     _failed_record_identity,
 )
+from src.raw_cleanup import capture_outputs
 from src.files.movie_file import MovieFile
 from src.files.sound_file import SoundFile
 from src.process_control import ExternalProcessCancelledError, run_external_process
@@ -426,14 +427,16 @@ class FailedTaskQueueTests(unittest.TestCase):
 
             def fake_pipeline(_self, **kwargs):
                 captured["bundle"] = kwargs["bundles"][0]
-                return DatamineSummary()
+                self.assertFalse(kwargs.get("delete_raw_after_convert", False))
+                return DatamineSummary(downloaded=1, downloaded_bytes=128)
 
             settings = RuntimeSettings(output_dir=str(root), enable_convert=False)
             with (
                 patch("src.dataminer.runtime_state_path", return_value=failed_path),
                 patch.object(Dataminer, "_run_pipeline", new=fake_pipeline),
             ):
-                Dataminer(version=123456, settings=settings).retry_failed()
+                summary = Dataminer(version=123456, settings=settings).retry_failed()
+                self.assertEqual(summary.downloaded_bytes, 128)
 
             self.assertEqual(captured["bundle"].content_md5, expected_md5)
 
@@ -737,7 +740,9 @@ class ConverterFallbackTests(unittest.TestCase):
             raw = root / "intro.usm"
             raw.write_bytes(b"raw-usm")
             old_output = root / "intro.mp4"
-            old_output.write_bytes(b"old-mp4")
+            # The refresh check compares (size, mtime_ns). Make the sizes
+            # distinct even when Windows timestamps both writes identically.
+            old_output.write_bytes(b"previous-mp4")
             tool = root / "UsmToolkit.exe"
             tool.write_bytes(b"tool")
             movie = MovieFile.from_local(raw)
@@ -751,9 +756,11 @@ class ConverterFallbackTests(unittest.TestCase):
             with (
                 patch.object(settings, "resolve_usmtoolkit_path", return_value=tool),
                 patch("src.files.movie_file.run_external_process", side_effect=fake_converter),
+                capture_outputs() as outputs,
             ):
                 status = movie.convert(settings=settings, overwrite=True)
 
+            self.assertEqual([Path(name) for name, _ in outputs], [old_output])
             self.assertEqual(status, "converted")
             self.assertEqual(old_output.read_bytes(), b"new-mp4")
             self.assertEqual(raw.read_bytes(), b"raw-usm")
@@ -803,9 +810,12 @@ class ConverterFallbackTests(unittest.TestCase):
             with (
                 patch.object(settings, "resolve_vgmstream_path", return_value=tool),
                 patch("src.files.sound_file.subprocess.run", side_effect=fake_vgmstream),
+                capture_outputs() as outputs,
             ):
                 status = sound.convert(settings=settings)
 
+            self.assertEqual({Path(name).name for name, _ in outputs},
+                             {"voice.wav", "voice_1.wav", "voice_2.wav"})
             self.assertEqual(status, "converted")
             self.assertEqual((root / "voice.wav").read_bytes(), b"track-one")
             self.assertEqual((root / "voice_1.wav").read_bytes(), b"track-two")

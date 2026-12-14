@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..abc import AbstractManifestFile
+from ..raw_cleanup import note_output
 from ..config import AssetType, Config, RuntimeSettings
 from ..downloader import RobustDownloader
 from ..derivative_layout import (
@@ -195,6 +196,7 @@ class MovieFile(AbstractManifestFile, Extractable):
 
             # Install only after conversion succeeds. Existing output survives cancel.
             staged_output.replace(extract_path)
+            note_output(extract_path)
 
         msg = f"EX {self.name} -> {extract_path.absolute()}"
         if on_log:

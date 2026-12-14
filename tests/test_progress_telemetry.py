@@ -555,7 +555,8 @@ class PipelineTelemetryStateTests(unittest.TestCase):
             }
         )
         snap1 = state.snapshot()
-        self.assertAlmostEqual(snap1.dl_fraction, 1.0)
+        self.assertEqual(snap1.dl_fraction, 0.0)
+        self.assertEqual(snap1.dl_bytes_done, 1024)
         self.assertAlmostEqual(snap1.total_fraction, 1.0)
 
     def test_stage2_only_inspection_and_exact_once_resolution(self) -> None:
@@ -629,7 +630,8 @@ class PipelineTelemetryStateTests(unittest.TestCase):
         mid = state.snapshot()
         self.assertEqual(mid.n_dl, 2)
         self.assertEqual(mid.dl_done, 1)
-        self.assertAlmostEqual(mid.dl_fraction, 0.25)
+        self.assertEqual(mid.dl_fraction, 0.0)
+        self.assertEqual((mid.dl_bytes_done, mid.dl_bytes_total), (100, 400))
         self.assertAlmostEqual(mid.proc_fraction, 0.5)
 
         state.handle_event(
@@ -730,7 +732,7 @@ class PipelineTelemetryStateTests(unittest.TestCase):
             self.assertAlmostEqual(final.total_fraction, 1.0)
             self.assertEqual(observed_totals, sorted(observed_totals))
 
-    def test_byte_weighted_unknown_size_zero_byte_and_gzip_overflow_clamping(
+    def test_active_unknown_size_zero_byte_and_gzip_overflow_clamping(
         self,
     ) -> None:
         state = PipelineTelemetryState(run_token=1)
@@ -749,8 +751,8 @@ class PipelineTelemetryStateTests(unittest.TestCase):
             ),
         )
         snap = state.snapshot(t_snap)
-        self.assertGreater(snap.dl_fraction, 0.0)
-        self.assertLess(snap.dl_fraction, 0.5)
+        self.assertEqual(snap.dl_fraction, 1.0)
+        self.assertLess(snap.total_fraction, 0.5)
 
         state.handle_event(
             {"kind": "dl_settled", "target_id": "u1", "status": "downloaded", "expected_size": 0}
@@ -758,6 +760,8 @@ class PipelineTelemetryStateTests(unittest.TestCase):
         state.handle_event(
             {"kind": "dl_settled", "target_id": "u2", "status": "downloaded", "expected_size": 0}
         )
+        self.assertEqual(state.snapshot().dl_fraction, 0.0)
+        state.handle_event({"kind": "run_finished"})
         self.assertAlmostEqual(state.snapshot().dl_fraction, 1.0)
 
         mixed = PipelineTelemetryState(run_token=1)
@@ -765,11 +769,37 @@ class PipelineTelemetryStateTests(unittest.TestCase):
         mixed.handle_event(
             {"kind": "dl_settled", "target_id": "k1", "status": "downloaded", "expected_size": 1000}
         )
-        self.assertAlmostEqual(mixed.snapshot().dl_fraction, 0.5)
+        self.assertAlmostEqual(mixed.snapshot().total_fraction, 0.5)
+        self.assertEqual(mixed.snapshot().dl_fraction, 0.0)
         mixed.handle_event(
             {"kind": "dl_settled", "target_id": "u1", "status": "downloaded", "expected_size": 0}
         )
-        self.assertAlmostEqual(mixed.snapshot().dl_fraction, 1.0)
+        self.assertAlmostEqual(mixed.snapshot().total_fraction, 1.0)
+
+    def test_primary_file_tracks_token_not_mailbox_order_or_prior_high_water(self):
+        state = PipelineTelemetryState()
+        state.declare_plan(dl_targets=[("a", 100), ("b", 0)], proc_ids=[])
+        a = InFlightTransfer(1, "first", 80, 0, 0.0, "a")
+        b = InFlightTransfer(2, "second", 65536, 0, 0.0, "b")
+        duplicate = InFlightTransfer(3, "duplicate", 80, 100, 0.0, "a")
+        for order in ((a, duplicate), (duplicate, a)):
+            snap = state.snapshot(TransferSnapshot(2, order))
+            self.assertEqual((snap.dl_active_name, snap.inflight_count), ("first", 1))
+        for order in ((b, a), (a, b)):
+            snap = state.snapshot(TransferSnapshot(2, order))
+            self.assertEqual((snap.dl_active_name, snap.inflight_count), ("first", 2))
+            self.assertEqual((snap.dl_active_bytes_written, snap.dl_active_bytes_expected), (80, 100))
+            self.assertAlmostEqual(snap.dl_fraction, 0.8)
+        retry = InFlightTransfer(1, "first", 0, 100, 0.0, "a")
+        reset = state.snapshot(TransferSnapshot(2, (retry, b)))
+        self.assertEqual(reset.dl_fraction, 0)
+        self.assertEqual(reset.total_fraction, snap.total_fraction)
+        state.handle_event({"kind": "dl_settled", "target_id": "a", "status": "downloaded"})
+        next_file = state.snapshot(TransferSnapshot(2, (a, b)))
+        self.assertEqual(next_file.dl_active_name, "second")
+        self.assertEqual(next_file.dl_fraction, 0.5)
+        unknown = InFlightTransfer(2, "second", 10**9, 0, 0.0, "b")
+        self.assertEqual(state.snapshot(TransferSnapshot(1, (unknown,))).dl_fraction, 0.95)
 
     def test_local_converter_zero_download_denominator(self) -> None:
         state = PipelineTelemetryState(run_token=1)
@@ -843,14 +873,15 @@ class PipelineTelemetryStateTests(unittest.TestCase):
         self.assertLess(snap.total_fraction, 1.0)
         self.assertAlmostEqual(snap.total_fraction, 0.5)
 
-    def test_unequal_size_batch_work_unit_total_vs_byte_weighted_dl(self) -> None:
+    def test_unequal_size_batch_work_unit_total_vs_per_file_dl(self) -> None:
         s1 = PipelineTelemetryState(run_token=1)
         s1.declare_plan(dl_targets=[("small", 100), ("large", 900)], proc_ids=["small", "large"])
         s1.handle_event(
             {"kind": "dl_settled", "target_id": "small", "status": "downloaded", "expected_size": 100}
         )
         snap1 = s1.snapshot()
-        self.assertAlmostEqual(snap1.dl_fraction, 0.10)
+        self.assertEqual(snap1.dl_fraction, 0.0)
+        self.assertEqual(snap1.dl_bytes_done, 100)
         self.assertAlmostEqual(snap1.total_fraction, 0.25)
         self.assertAlmostEqual(snap1.proc_fraction, 0.0)
 
@@ -860,7 +891,8 @@ class PipelineTelemetryStateTests(unittest.TestCase):
             {"kind": "dl_settled", "target_id": "large", "status": "downloaded", "expected_size": 900}
         )
         snap2 = s2.snapshot()
-        self.assertAlmostEqual(snap2.dl_fraction, 0.90)
+        self.assertEqual(snap2.dl_fraction, 0.0)
+        self.assertEqual(snap2.dl_bytes_done, 900)
         self.assertAlmostEqual(snap2.total_fraction, 0.25)
 
         s1.handle_event({"kind": "proc_settled", "target_id": "small", "outcome": "converted"})
@@ -878,7 +910,8 @@ class PipelineTelemetryStateTests(unittest.TestCase):
             ),
         )
         snap_mid = s1.snapshot(t_snap)
-        self.assertAlmostEqual(snap_mid.dl_fraction, 0.55)
+        self.assertAlmostEqual(snap_mid.dl_fraction, 0.5)
+        self.assertEqual(snap_mid.dl_bytes_done, 550)
         self.assertAlmostEqual(snap_mid.total_fraction, 0.625)
 
     def test_cancel_and_fail_clear_inflight_watermarks_and_distinguish_failed_flag(self) -> None:
@@ -2012,6 +2045,18 @@ class ProgressTelemetryUITests(unittest.TestCase):
                 self.assertGreaterEqual(hidpi_footer.dl_bar.winfo_reqwidth(), 80)
                 self.assertGreaterEqual(hidpi_footer.conv_bar.winfo_reqwidth(), 80)
                 self.assertLessEqual(hidpi_container.winfo_reqwidth(), 960)
+                root.deiconify()
+                root.update()
+                for view in (footer, hidpi_footer):
+                    view.set_subbars_visible(True)
+                    root.update_idletasks()
+                    bars = (view.total_bar, view.dl_bar, view.conv_bar)
+                    self.assertTrue(all(bar.winfo_ismapped() for bar in bars))
+                    self.assertEqual(len({(bar.winfo_rootx(), bar.winfo_width()) for bar in bars}), 1)
+                    self.assertEqual(len({bar.winfo_rooty() for bar in bars}), 3)
+                    view.set_subbars_visible(False)
+                    root.update_idletasks()
+                    self.assertFalse(any(w.winfo_ismapped() for w in view.subbars_widgets))
             finally:
                 root.tk.call("tk", "scaling", orig_scaling)
         finally:

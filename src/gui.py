@@ -64,6 +64,7 @@ from .config import (
     normalize_image_format,
     runtime_state_path,
 )
+from .raw_cleanup import RunCancellation
 from .dataminer import (
     DatamineCallbacks,
     DataminePreview,
@@ -468,6 +469,13 @@ COLORS = {
 }
 
 
+DANGER_TOOLTIP_COLORS = ("#FFF5F5", "#991B1B", "#DC2626")
+
+
+def is_danger_tooltip(content: str, *, danger: bool = False) -> bool:
+    return danger or content.lstrip().startswith("⚠")
+
+
 class HoverTooltip:
     """Small delayed tooltip helper used for dense tables and preset descriptions."""
 
@@ -488,7 +496,9 @@ class HoverTooltip:
         text_provider: Callable[[Any], str],
         *,
         delay_ms: int = 90,
+        danger: bool = False,
     ) -> None:
+        self.danger = danger
         self.widget = widget
         self.text_provider = text_provider
         setattr(widget, "_kyouka_tooltip_attached", True)
@@ -545,22 +555,27 @@ class HoverTooltip:
             popup = tk.Toplevel(self.widget)
             popup.wm_overrideredirect(True)
             popup.attributes("-topmost", True)
-            popup.configure(bg=COLORS["border"])
+            danger = is_danger_tooltip(content, danger=self.danger)
+            bg, fg, border = (DANGER_TOOLTIP_COLORS if danger else
+                              (COLORS["surface"], COLORS["text"], COLORS["border"]))
+            if danger:
+                content = "⚠️ " + content.lstrip(" ⚠️\n\t")
+            popup.configure(bg=border)
             label = tk.Label(
                 popup,
                 text=content,
                 justify="left",
                 anchor="w",
                 wraplength=wraplength,
-                bg=COLORS["surface"],
-                fg=COLORS["text"],
+                bg=bg,
+                fg=fg,
                 padx=10,
                 pady=8,
-                relief="solid",
-                bd=1,
+                relief="flat",
+                bd=0,
                 font=("Segoe UI", 9),
             )
-            label.pack()
+            label.grid(row=0, column=0, padx=1, pady=1)
             popup.update_idletasks()
 
             # Keep the popup inside its containing app/dialog window. Flip
@@ -604,7 +619,7 @@ class HoverTooltip:
             y = min(max(y, min_y), max_y)
             popup.geometry(f"+{x}+{y}")
             self._window = popup
-            self._visible_text = content
+            self._visible_text = self._pending_text
             HoverTooltip._active_tooltips.add(self)
         except tk.TclError:
             self._window = None
@@ -770,7 +785,7 @@ class KyoukaAssetExplorerApp:
         # progress/log updates, they must never be evicted by queue backpressure.
         self._ui_control_queue: queue.SimpleQueue[tuple[str, Any]] = queue.SimpleQueue()
         self._dropped_ui_events = 0
-        self._cancel_event = threading.Event()
+        self._cancel_event = RunCancellation()
         self._worker_thread: threading.Thread | None = None
         self._busy: bool = False
         self._last_preview: DataminePreview | None = None
@@ -980,17 +995,17 @@ class KyoukaAssetExplorerApp:
             "Download Selected Manifests": "Download the selected manifest targets. Review the selection first because a manifest can contain many files.",
             "Add Files...": "Add one or more existing .unity3d, .awb, or .usm files for offline conversion.",
             "Add Folder...": "Add a folder of supported raw assets for offline conversion. The files are not downloaded from the CDN.",
-            "Clear List": "Remove the selected local conversion queue. This does not delete source files.",
+            "Clear List": "⚠️ Remove the selected local conversion queue. This does not delete source files.",
             "Run Local Conversion": "Convert the supported raw files already on disk using the enabled conversion options.",
             "Decode": "Explain a Unit ID, Story ID, or asset filename using the project's known identifier conventions.",
             "Reload List": "Reload the persisted failed download/conversion tasks from the application state file.",
             "Retry All Failed": "Retry queued failures through their recorded stage. Existing validated raw files are reused for conversion retries.",
-            "Clear Failed List": "Remove all saved failure records. This does not delete raw downloads or converted files.",
+            "Clear Failed List": "⚠️ Remove all saved failure records. This does not delete raw downloads or converted files.",
             "Build .skel": "Build a Spine skeleton file from the selected Unit's available CYSP dependencies.",
             "Download Dependencies": "Download the required Spine CYSP resources for the selected Unit before building its skeleton.",
             "Check / Download Latest": "Validate the local Master DB, compare its published version, and download only when it is missing or outdated.",
             "Save Settings to kyouka_config.json": "Validate and save the current output folder, worker limits, converter paths, and conversion choices.",
-            "Reset to Defaults": "Restore the default application settings and save them. This does not delete downloaded assets.",
+            "Reset to Defaults": "⚠️ Restore the default application settings and save them. This does not delete downloaded assets.",
             "Search Metadata": "Search the validated local Master DB by ID or text. Leave the query blank to browse the first records in the selected category.",
             "Audit Tables": "Check required Master DB tables and lookup columns.",
             "All DB Tables": "Browse the tables and columns discovered in the local Master DB.",
@@ -1002,16 +1017,16 @@ class KyoukaAssetExplorerApp:
             "Export Unity Text": "Export Japanese text fields indexed from local Unity bundles. This is separate from the Master DB translation corpus.",
             "Find Related CDN Assets": "Search current CDN manifests for candidates linked to the selected Master DB record. Matches are evidence to inspect, not guaranteed semantic ownership.",
             "Cross-reference Unity": "Compare the selected database record with the local Unity object inventory while preserving evidence strength and source provenance.",
-            "Clear Log": "Clear the activity history shown in the Log tab. This does not change downloaded files or saved failure records.",
+            "Clear Log": "⚠️ Clear the activity history shown in the Log tab. This does not change downloaded files or saved failure records.",
             "Save Log...": "Save the complete visible activity history to a text file for troubleshooting or sharing.",
-            "Cancel": "Request safe cancellation. Active downloads/processes finish or stop at their next safe boundary and temporary partial files are cleaned up.",
+            "Cancel": "⚠️ Request safe cancellation. Active downloads/processes finish or stop at their next safe boundary and temporary partial files are cleaned up.",
 
             "Close": "Close this information window. No downloaded files or saved settings are changed.",
             "Project Repository": "Open the Kyouka Asset Explorer source repository, including releases, documentation, issues, and development history.",
             "Support the Author": "Open the project's support page. This is optional and does not affect application features.",
             "Robo Ninon Site ↗": "Open the external Robo Ninon Master DB source page to review the database release information.",
             "Download Metadata (0)": "Download the exact selected CDN resources discovered from the current Master DB search. The number in the label is the current selection count.",
-            "Clear": "Remove the selected entries from the metadata download queue. This does not delete files already downloaded.",
+            "Clear": "⚠️ Remove the selected entries from the metadata download queue. This does not delete files already downloaded.",
             "Send to Download Tab (Edit Filters)": "Copy the selected manifest/target into the Download tab so you can review or adjust its filters before downloading.",
             "Download & Inspect Selected Bundle": "Download the selected exact AssetBundle if needed, then inspect its serialized Unity objects and metadata. This is a one-bundle investigation action.",
             "Export Evidence Report (JSON)": "Save the current DB/CDN/Unity relationship findings as JSON, including evidence labels and provenance. Candidate matches are not guaranteed semantic links.",
@@ -1023,7 +1038,7 @@ class KyoukaAssetExplorerApp:
             "Double-click preset": "For an ordinary Quick Target Preset, double-click verifies the current TruthVersion against live manifests and applies the resolved filters only. A saved download recipe restores its filters and processing choices. Neither action opens Preview or starts a download; press Preview Targets and Start Download yourself. Delta recipes use the separate Run Delta Update action.",
             "Run Delta Update": "Run the live Delta comparison, not a static filename preset. It checks the selected Master DB source and current CDN snapshot against saved baselines, applies your Bundle Content, Include A/V, and Download Options, exports changed Japanese DB rows, then presents the target breakdown for review and confirmation. This does not replace Start Download for manual filters.",
             "Save Preset…": "Save the current Manifest/AssetBundle/File filters, exclusions, RegEx choice, content profile, existing-file mode, and conversion options as a reusable download recipe.",
-            "Delete Preset": "Delete the selected user-saved recipe. Built-in shortcuts and Delta Update cannot be deleted.",
+            "Delete Preset": "⚠️ Delete the selected user-saved recipe. Built-in shortcuts and Delta Update cannot be deleted.",
             "Include A/V": "Include new or changed audio (.awb) and video (.usm) manifest targets in Delta Update. When Enable conversion after download is active, Audio (.wav) and Video (.mp4) conversion options apply to these files; otherwise they are kept as raw files.",
             "RegEx": "Checked by default: Manifest Filter, AssetBundle Filter, and File Filter use regular expressions. Uncheck RegEx to treat those three fields as literal text. Except is always a comma-separated, case-insensitive filename exclusion and is not regex.",
             "Strict cache-only: skip bundles not indexed yet (may miss new content)": "Only consider AssetBundles already present in the local content index when applying the selected content profile. This is faster and avoids downloading unknown bundles, but can miss new content or targets that have not been indexed.",
@@ -1934,7 +1949,7 @@ class KyoukaAssetExplorerApp:
         HoverTooltip(
             self.btn_clear_log,
             lambda _event: (
-                "Clear the visible activity history. This does not delete downloaded files "
+                "⚠️ Clear the visible activity history. This does not delete downloaded files "
                 "or failure records. Clearing is disabled while a task is running so its live output cannot be lost."
             ),
             delay_ms=90,
@@ -2073,6 +2088,9 @@ class KyoukaAssetExplorerApp:
             state="disabled",
         )
         self.btn_delete_preset.grid(row=0, column=1, sticky="ew", padx=(4, 0))
+        self._register_widget_tooltip(
+            self.btn_delete_preset, "⚠️ Delete the selected saved recipe. Built-in presets are kept."
+        )
 
         right_host = ttk.Frame(targets_tab)
         right_host.grid(row=0, column=1, sticky="nsew")
@@ -2272,6 +2290,8 @@ class KyoukaAssetExplorerApp:
         self.skip_unindexed_content_check = panel.skip_unindexed_content_check
         self.quick_mode_var = panel.quick_mode_var
         self.quick_mode_combo = panel.quick_mode_combo
+        self.quick_delete_raw_var = panel.quick_delete_raw_var
+        self.quick_delete_raw_check = panel.quick_delete_raw_check
         self.quick_enable_conv_var = panel.quick_enable_conv_var
         self.quick_enable_conv_check = panel.quick_enable_conv_check
         self.quick_conv_img = panel.quick_conv_img
@@ -2813,17 +2833,18 @@ class KyoukaAssetExplorerApp:
         )
         info.grid(row=0, column=0, sticky="ew")
         btn_bar = ttk.Frame(info, style="Card.TFrame")
-        btn_bar.pack(fill="x")
+        info.columnconfigure(0, weight=1)
+        btn_bar.grid(row=0, column=0, sticky="ew")
 
-        ttk.Button(btn_bar, text="Add Files...", command=self._add_local_files).pack(
-            side="left", padx=(0, 6)
+        ttk.Button(btn_bar, text="Add Files...", command=self._add_local_files).grid(
+            row=0, column=0, padx=(0, 6)
         )
-        ttk.Button(btn_bar, text="Add Folder...", command=self._add_local_folder).pack(
-            side="left", padx=(0, 6)
+        ttk.Button(btn_bar, text="Add Folder...", command=self._add_local_folder).grid(
+            row=0, column=1, padx=(0, 6)
         )
-        ttk.Button(btn_bar, text="Clear List", command=self._clear_local_files).pack(
-            side="left"
-        )
+        clear_button = ttk.Button(btn_bar, text="Clear List", command=self._clear_local_files)
+        clear_button.grid(row=0, column=2)
+        self._register_widget_tooltip(clear_button, self._tooltip_widget_text(clear_button))
 
         # Selected files list
         list_frame = ttk.Frame(tab)
@@ -2855,9 +2876,13 @@ class KyoukaAssetExplorerApp:
         ttk.Entry(opt, textvariable=self.local_filter_var).grid(row=0, column=1, sticky="ew")
 
         self.local_overwrite_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(
+        overwrite = ttk.Checkbutton(
             opt, text="Overwrite existing converted files", variable=self.local_overwrite_var
-        ).grid(row=0, column=2, padx=(12, 0))
+        )
+        overwrite.grid(row=0, column=2, padx=(12, 0))
+        self._register_widget_tooltip(
+            overwrite, "⚠️ Replace existing converted files. Local source files are always kept."
+        )
 
         chk_row = ttk.Frame(opt, style="Card.TFrame")
         chk_row.grid(row=1, column=0, columnspan=3, sticky="w", pady=(8, 8))
@@ -3015,15 +3040,16 @@ class KyoukaAssetExplorerApp:
             style="Primary.TButton",
             command=self._start_retry_failed,
         )
-        self.btn_retry_all.pack(side="left", padx=(0, 8))
-        ttk.Button(top, text="Reload List", command=self._refresh_failed_table).pack(
-            side="left", padx=(0, 8)
+        top.columnconfigure(3, weight=1)
+        self.btn_retry_all.grid(row=0, column=0, padx=(0, 8))
+        ttk.Button(top, text="Reload List", command=self._refresh_failed_table).grid(
+            row=0, column=1, padx=(0, 8)
         )
-        ttk.Button(top, text="Clear Failed List", command=self._clear_failed_list).pack(
-            side="left"
-        )
+        clear_button = ttk.Button(top, text="Clear Failed List", command=self._clear_failed_list)
+        clear_button.grid(row=0, column=2)
+        self._register_widget_tooltip(clear_button, self._tooltip_widget_text(clear_button))
         self.failed_count_var = tk.StringVar(value="0 failed files")
-        ttk.Label(top, textvariable=self.failed_count_var, style="Muted.TLabel").pack(side="right")
+        ttk.Label(top, textvariable=self.failed_count_var, style="Muted.TLabel").grid(row=0, column=3, sticky="e")
 
         t_frame = ttk.Frame(tab)
         t_frame.grid(row=1, column=0, sticky="nsew")
@@ -3471,7 +3497,7 @@ class KyoukaAssetExplorerApp:
             "Pin a specific game TruthVersion number, or enter 'auto' to detect the latest published CDN TruthVersion at startup."
         )
         mode_tip = (
-            "Default Existing File Mode for downloads: skip verifies size/MD5, skip_any trusts any non-empty local file, "
+            "⚠️ Default Existing File Mode for downloads: skip verifies size/MD5, skip_any trusts any non-empty local file, "
             "and redownload always fetches and replaces."
         )
         img_fmt_tip = (
@@ -3481,7 +3507,7 @@ class KyoukaAssetExplorerApp:
             "Validate paths, worker limits, and Master DB source, then persist all Settings tab values to kyouka_config.json."
         )
         reset_settings_tip = (
-            "Restore default application settings and save them to kyouka_config.json. Downloaded assets on disk are not deleted."
+            "⚠️ Restore default application settings and save them to kyouka_config.json. Downloaded assets on disk are not deleted."
         )
 
         explicit_pairs: list[tuple[tk.Misc, str]] = [
@@ -3706,6 +3732,7 @@ class KyoukaAssetExplorerApp:
     # State Sync & Validation Helpers
     # ------------------------------------------------------------------
     def _sync_settings_to_widgets(self) -> None:
+        self._clear_raw_consent()
         self._auto_detected_codec_paths = {}
         s = self.settings
         # Settings tab
@@ -3765,10 +3792,30 @@ class KyoukaAssetExplorerApp:
         self._refresh_cdb_default_path_hints()
         self._update_download_action_summary()
 
+    def _clear_raw_consent(self) -> None:
+        choice = getattr(self, "quick_delete_raw_var", None)
+        if choice is not None:
+            choice.set(False)
+
+    def _sync_raw_consent(self) -> None:
+        check = getattr(self, "quick_delete_raw_check", None)
+        if check is None or getattr(self, "_busy", False):
+            return
+        profile = self._active_capability_profile()
+        allowed = (
+            profile.panel_mode == "standard" and not self._queue_active()
+            and self.quick_enable_conv_var.get()
+            and any(getattr(self.settings, key, False) for key in profile.allowed_conversion_fields)
+        )
+        if not allowed:
+            self._clear_raw_consent()
+        check.configure(state="normal" if allowed else "disabled")
+
     def _update_quick_conv_state(self) -> None:
         state = "normal" if self.quick_enable_conv_var.get() else "disabled"
         for cb in self._quick_conv_checks:
             cb.configure(state=state)
+        self._sync_raw_consent()
 
     def _current_preview_key(
         self,
@@ -3805,6 +3852,7 @@ class KyoukaAssetExplorerApp:
         )
         if not changed:
             return
+        self._clear_raw_consent()
         self.settings.asset_content_profile = profile
         self.settings.skip_unindexed_content_bundles = strict_cache_only
         try:
@@ -3825,6 +3873,9 @@ class KyoukaAssetExplorerApp:
         self._update_download_action_summary()
 
     def _on_quick_mode_changed(self, _event: Any = None) -> None:
+        if getattr(self, "_busy", False):
+            return
+        self._clear_raw_consent()
         selected = self.quick_mode_combo.get().split(" ", 1)[0].strip()
         self.settings.download_mode = selected
         self.set_mode.set(selected)
@@ -3842,10 +3893,14 @@ class KyoukaAssetExplorerApp:
         self._push_quick_settings()
 
     def _on_quick_conv_toggled(self) -> None:
+        if getattr(self, "_busy", False):
+            return
         self._update_quick_conv_state()
         self._push_quick_settings()
 
     def _push_quick_settings(self) -> None:
+        if getattr(self, "_busy", False):
+            return
         self.settings.enable_convert = self.quick_enable_conv_var.get()
         self.settings.convert_images = self.quick_conv_img.get()
         self.settings.convert_storydata = self.quick_conv_story.get()
@@ -3857,6 +3912,7 @@ class KyoukaAssetExplorerApp:
             self.settings.flatten_extracted_output = bool(self.quick_flatten_output_var.get())
         if hasattr(self, "quick_prefix_filenames_var"):
             self.settings.prefix_extracted_filenames = bool(self.quick_prefix_filenames_var.get())
+        self._sync_raw_consent()
         self.set_enable_conv.set(self.settings.enable_convert)
         self.set_conv_img.set(self.settings.convert_images)
         self.set_conv_story.set(self.settings.convert_storydata)
@@ -6730,6 +6786,7 @@ class KyoukaAssetExplorerApp:
         self._append_log("info", f"Settings were reset to defaults and saved to {SETTINGS_PATH}.")
 
     def _apply_saved_settings(self, updated: RuntimeSettings) -> None:
+        self._clear_raw_consent()
         previous = self.settings
         self.settings = updated
         self._auto_detected_codec_paths = {}
@@ -6967,6 +7024,7 @@ class KyoukaAssetExplorerApp:
             self._dispatch_download_event(DownloadTabEvent("drawer_toggled"))
 
     def _invalidate_download_preview(self) -> None:
+        self._clear_raw_consent()
         self._last_preview = self._last_preview_key = self._last_queue_preview_sig = None
         self._preview_render_generation = getattr(self, "_preview_render_generation", 0) + 1
         tree = getattr(self, "preview_tree", None)
@@ -7114,6 +7172,7 @@ class KyoukaAssetExplorerApp:
         panel = getattr(self, "_download_right_panel", None)
         if panel is not None:
             panel.apply_capability(active, queue_mode_active=queued)
+            self._sync_raw_consent()
             panel.update_queue_strip(summary, mode=state.mode)
             if active.panel_mode == "delta":
                 try:
@@ -7469,6 +7528,7 @@ class KyoukaAssetExplorerApp:
         """Restore all user-recorded filters and download/conversion decisions."""
         if getattr(self, "_busy", False):
             return
+        self._clear_raw_consent()
         saved_profile = resolve_preset_capability(preset)
         with self._suppressing_filter_traces():
             if saved_profile.kind == PresetCapabilityKind.CDB:
@@ -7690,6 +7750,8 @@ class KyoukaAssetExplorerApp:
         for name in (
             "total_targets",
             "downloaded",
+            "downloaded_bytes",
+            "unmeasured_downloads",
             "skipped",
             "failed_downloads",
             "converted",
@@ -8809,6 +8871,7 @@ class KyoukaAssetExplorerApp:
             messagebox.showinfo("Task in Progress", "Wait for the current task to finish or click Cancel.")
             return
 
+        self._clear_raw_consent()
         if show_log:
             self.notebook.select(self.log_tab)
             self.log_text.see("end")
@@ -8892,7 +8955,10 @@ class KyoukaAssetExplorerApp:
                 self._queue_ui_event("error", (on_error, exc))
 
         self._worker_thread = threading.Thread(target=_worker, daemon=True)
-        self._worker_thread.start()
+        try:
+            self._worker_thread.start()
+        except Exception as exc:
+            self._handle_ui_event("error", (on_error, exc))
 
     def _queue_ui_event(self, kind: str, payload: Any) -> None:
         """Queue UI activity with bounded loss, while preserving control signals."""
@@ -8937,19 +9003,18 @@ class KyoukaAssetExplorerApp:
                     if len(item_label) > 36:
                         item_label = "…" + item_label[-35:]
                     if p_snap.n_dl > 0:
-                        dl_pct = p_snap.dl_fraction * 100.0
                         if p_snap.n_proc > 0 and p_snap.dl_done >= p_snap.n_dl:
                             prefix = (
-                                f"DL {p_snap.dl_done:,}/{p_snap.n_dl:,} (100%) · "
+                                f"DL {p_snap.dl_done:,}/{p_snap.n_dl:,} · "
                                 f"{stage_label} {p_snap.proc_resolved:,}/{p_snap.n_proc:,}"
                             )
                         elif p_snap.n_proc > 0:
                             prefix = (
-                                f"DL {p_snap.dl_done:,}/{p_snap.n_dl:,} ({dl_pct:.1f}%) · "
+                                f"DL {p_snap.dl_done:,}/{p_snap.n_dl:,} · "
                                 f"Proc {p_snap.proc_resolved:,}/{p_snap.n_proc:,}"
                             )
                         else:
-                            prefix = f"DL {p_snap.dl_done:,}/{p_snap.n_dl:,} ({dl_pct:.1f}%)"
+                            prefix = f"DL {p_snap.dl_done:,}/{p_snap.n_dl:,}"
                     else:
                         prefix = f"{stage_label} {p_snap.proc_resolved:,}/{p_snap.n_proc:,}"
                     status_text = f"{prefix}: {item_label}" if item_label else prefix
@@ -9213,6 +9278,9 @@ class KyoukaAssetExplorerApp:
 
     def _request_cancel(self) -> None:
         self._cancel_event.set()
+        if not self._cancel_event.is_set():
+            self.stage_var.set("Finishing verified cleanup...")
+            return
         self.stage_var.set("Stopping safely...")
         self._append_log("warn", "Cancellation requested. Waiting for active workers and cleaning up partial files...")
 
@@ -9779,6 +9847,9 @@ class KyoukaAssetExplorerApp:
     def _start_download(self) -> None:
         if getattr(self, "_busy", False):
             return
+        choice = getattr(self, "quick_delete_raw_var", None)
+        requested_cleanup = choice is not None and choice.get()
+        self._clear_raw_consent()
         if self._queue_active():
             self._download_metadata_queue()
             return
@@ -9824,6 +9895,12 @@ class KyoukaAssetExplorerApp:
             else None
         )
         run_settings = self._settings_for_current_target()
+        delete_raw = bool(
+            requested_cleanup
+            and active_profile.panel_mode == "standard" and not self._queue_active()
+            and run_settings.enable_convert
+            and any(getattr(run_settings, key, False) for key in active_profile.allowed_conversion_fields)
+        )
 
         def _task(cb: DatamineCallbacks, cancel: threading.Event) -> DatamineSummary:
             dm = self._get_dataminer(cb, cancel)
@@ -9835,6 +9912,7 @@ class KyoukaAssetExplorerApp:
                 literal=literal,
                 cdn_path_filter=cdn_path,
                 settings=run_settings,
+                delete_raw_after_convert=delete_raw,
                 preview=cached_preview,
                 callbacks=cb,
                 cancel_event=cancel,

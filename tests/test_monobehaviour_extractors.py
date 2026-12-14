@@ -417,8 +417,9 @@ class MonoBehaviourExtractorTests(unittest.TestCase):
             settings = RuntimeSettings(output_dir=str(root), enable_convert=True, convert_images=True)
             logs: list[tuple[str, str]] = []
             env = FakeUnityEnvironment([tex, stripped_atlas, throwing_atlas])
+            from src.raw_cleanup import capture_outputs
 
-            with patch("src.asset_bundle.UnityPy", SimpleNamespace(load=lambda _p: env)):
+            with capture_outputs() as outputs, patch("src.asset_bundle.UnityPy", SimpleNamespace(load=lambda _p: env)):
                 ex, sk, errs = ab.extract_matching(
                     settings=settings,
                     on_log=lambda lvl, msg: logs.append((lvl, msg)),
@@ -427,6 +428,7 @@ class MonoBehaviourExtractorTests(unittest.TestCase):
             self.assertEqual(ex, 1)
             self.assertEqual(sk, 0)
             self.assertEqual(errs, [])
+            self.assertEqual(outputs, [])
             self.assertTrue((root / "a" / "atlasngui" / "safe" / "SafeTex.png").is_file())
             self.assertEqual(list(root.rglob("*.atlas.json")), [])
             warn_msgs = [msg for lvl, msg in logs if lvl == "warn"]

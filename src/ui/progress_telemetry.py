@@ -443,7 +443,8 @@ class ProgressTelemetryFooter:
         container: ttk.Frame,
         status_row: ttk.Frame,
         progress_row: ttk.Frame,
-        subbars_row: ttk.Frame,
+        subbars_widgets: tuple[tk.Widget, ...] = (),
+        subbars_row: ttk.Frame | None = None,
         signal_canvas: ConnectionSignalCanvas,
         total_bar: GradientProgressBar,
         dl_bar: GradientProgressBar,
@@ -460,7 +461,7 @@ class ProgressTelemetryFooter:
         self.container = container
         self.status_row = status_row
         self.progress_row = progress_row
-        self.subbars_row = subbars_row
+        self.subbars_widgets = subbars_widgets or ((subbars_row,) if subbars_row is not None else ())
         self.signal_canvas = signal_canvas
         self.total_bar = total_bar
         self.dl_bar = dl_bar
@@ -483,7 +484,8 @@ class ProgressTelemetryFooter:
         self._anim_after_id: str | None = None
         self._facade = ProgressBarFacade(self)
 
-        self.subbars_row.grid_remove()
+        for widget in self.subbars_widgets:
+            widget.grid_remove()
         self.container.bind("<Unmap>", self._on_container_unmap, add="+")
         self.container.bind("<Map>", self._on_container_map, add="+")
         self.container.bind("<Destroy>", self._on_container_destroy, add="+")
@@ -499,10 +501,11 @@ class ProgressTelemetryFooter:
             return
         self._subbars_visible = want
         try:
-            if want:
-                self.subbars_row.grid()
-            else:
-                self.subbars_row.grid_remove()
+            for widget in self.subbars_widgets:
+                if want:
+                    widget.grid()
+                else:
+                    widget.grid_remove()
         except tk.TclError:
             return
 
@@ -597,16 +600,19 @@ class ProgressTelemetryFooter:
 
             if snapshot.n_dl > 0:
                 self.dl_bar.set_fraction(snapshot.dl_fraction)
-                if snapshot.dl_bytes_total > 0:
-                    self.dl_detail_var.set(
-                        f"{format_compact_bytes(snapshot.dl_bytes_done)}/"
-                        f"{format_compact_bytes(snapshot.dl_bytes_total)} · "
-                        f"{snapshot.dl_done:,}/{snapshot.n_dl:,}"
-                    )
-                else:
-                    self.dl_detail_var.set(
-                        f"{snapshot.dl_done:,}/{snapshot.n_dl:,}"
-                    )
+                detail = f"{snapshot.dl_done:,}/{snapshot.n_dl:,}"
+                if snapshot.dl_active_name:
+                    size = snapshot.dl_active_bytes_expected
+                    expected = format_compact_bytes(size) if size else "?"
+                    suffix = f" · {format_compact_bytes(snapshot.dl_active_bytes_written)}/{expected}"
+                    if snapshot.inflight_count > 1:
+                        suffix += f" (+{snapshot.inflight_count - 1})"
+                    room = max(4, 34 - len(suffix))
+                    name = snapshot.dl_active_name
+                    detail = (name if len(name) <= room else "…" + name[1-room:]) + suffix
+                elif snapshot.completed and not (snapshot.cancelled or snapshot.failed):
+                    detail = "Done · " + detail
+                self.dl_detail_var.set(detail)
             else:
                 self.dl_bar.set_fraction(0.0)
                 self.dl_detail_var.set("Local only")
@@ -788,62 +794,31 @@ def build_progress_telemetry_footer(
     )
     btn_cancel.grid(row=0, column=4)
 
-    subbars_row = ttk.Frame(parent, style="Card.TFrame")
-    subbars_row.grid(row=2, column=0, sticky="ew", pady=(3, 0))
-    subbars_row.columnconfigure(1, weight=1, uniform="subbar")
-    subbars_row.columnconfigure(4, weight=1, uniform="subbar")
+    secondary: list[tk.Widget] = []
 
-    ttk.Label(subbars_row, text="DL", style="Muted.TLabel").grid(
-        row=0, column=0, sticky="w", padx=(0, 4)
-    )
-    dl_bar = GradientProgressBar(
-        subbars_row,
-        width=80,
-        height=8,
-        segments=DEFAULT_GRADIENT_SEGMENTS,
-        track_bg=track_bg,
-        border_color=border_color,
-        canvas_bg=surface_bg,
-    )
-    dl_bar.grid(row=0, column=1, sticky="ew", padx=(0, 6))
+    def add_subbar(row: int, title: str, initial: str) -> tuple[GradientProgressBar, tk.StringVar]:
+        label = ttk.Label(progress_row, text=title, style="Muted.TLabel")
+        label.grid(row=row, column=0, sticky="w", padx=(0, 6), pady=(2, 0))
+        bar = GradientProgressBar(
+            progress_row, width=120, height=6, segments=DEFAULT_GRADIENT_SEGMENTS,
+            track_bg=track_bg, border_color=border_color, canvas_bg=surface_bg,
+        )
+        bar.grid(row=row, column=1, sticky="ew", padx=(0, 6), pady=(2, 0))
+        value = tk.StringVar(value=initial)
+        detail = ttk.Label(progress_row, textvariable=value, style="Muted.TLabel",
+                           width=35, anchor="w")
+        detail.grid(row=row, column=2, columnspan=3, sticky="ew", pady=(2, 0))
+        secondary.extend((label, bar, detail))
+        return bar, value
 
-    dl_detail_var = tk.StringVar(value="0/0")
-    ttk.Label(
-        subbars_row,
-        textvariable=dl_detail_var,
-        style="Muted.TLabel",
-        width=-28,
-        anchor="w",
-    ).grid(row=0, column=2, sticky="w", padx=(0, 12))
-
-    ttk.Label(subbars_row, text="Conv", style="Muted.TLabel").grid(
-        row=0, column=3, sticky="w", padx=(0, 4)
-    )
-    conv_bar = GradientProgressBar(
-        subbars_row,
-        width=80,
-        height=8,
-        segments=DEFAULT_GRADIENT_SEGMENTS,
-        track_bg=track_bg,
-        border_color=border_color,
-        canvas_bg=surface_bg,
-    )
-    conv_bar.grid(row=0, column=4, sticky="ew", padx=(0, 6))
-
-    conv_detail_var = tk.StringVar(value="Disabled / Raw only")
-    ttk.Label(
-        subbars_row,
-        textvariable=conv_detail_var,
-        style="Muted.TLabel",
-        width=-19,
-        anchor="w",
-    ).grid(row=0, column=5, sticky="w")
+    dl_bar, dl_detail_var = add_subbar(1, "DL", "0/0")
+    conv_bar, conv_detail_var = add_subbar(2, "Conv", "Disabled / Raw only")
 
     footer = ProgressTelemetryFooter(
         container=parent,  # type: ignore[arg-type]
         status_row=status_row,
         progress_row=progress_row,
-        subbars_row=subbars_row,
+        subbars_widgets=tuple(secondary),
         signal_canvas=signal_canvas,
         total_bar=total_bar,
         dl_bar=dl_bar,
@@ -869,7 +844,7 @@ def build_progress_telemetry_footer(
         bind_tooltip(
             btn_cancel,
             lambda _event: (
-                "Request safe cancellation. Active downloads/processes finish or stop at their "
+                "⚠️ Request safe cancellation. Active downloads/processes finish or stop at their "
                 "next safe boundary and temporary partial files are cleaned up."
             ),
         )
@@ -891,8 +866,8 @@ def build_progress_telemetry_footer(
         bind_tooltip(
             dl_bar.canvas,
             lambda _event: (
-                "Download stage progress weighted by expected manifest bytes with live in-flight "
-                "bytes when known, or target count when sizes are unavailable."
+                "Progress of one active file. (+N) counts other transfers. "
+                "An unknown file size appears as ? and progress is estimated."
             ),
         )
         bind_tooltip(

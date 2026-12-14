@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from src.story_deserializer import deserialize_story
 
+from ..raw_cleanup import note_output, veto_cleanup
 from ..config import BundleType, Config, RuntimeSettings, normalize_image_format
 from ..bundle_content_index import BundleContentProfile, classify_text_asset_name
 from ..derivative_layout import (
@@ -385,6 +386,7 @@ class BundleFile(Extractable):
 
         self.process_data()
         if self._read_error is not None:
+            veto_cleanup()
             msg = (
                 f"Skipping corrupted object in {self._parent_bundle_name} "
                 f"(Path ID {self._path_id}): {self._read_error}"
@@ -435,6 +437,7 @@ class BundleFile(Extractable):
         target_path.parent.mkdir(parents=True, exist_ok=True)
         if self.image is not None:
             self._extract_image(target_path)
+            note_output(target_path)
             msg = f"EX {target_path.name} -> {target_path.absolute()}"
             if on_log:
                 on_log("success", msg)
@@ -443,6 +446,7 @@ class BundleFile(Extractable):
             return "extracted"
         if self.script is not None:
             self._extract_text(target_path, overwrite=should_overwrite)
+            note_output(target_path)
             msg = f"EX {target_path.name} -> {target_path.absolute()}"
             if on_log:
                 on_log("success", msg)

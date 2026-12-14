@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Sequence
 
 from . import version_finder
+from .raw_cleanup import RawCleanup, capture_outputs
 from .abc.abstract_manifest_file import AbstractManifestFile
 from .asset_bundle import AssetBundle
 from .asset_inventory import (
@@ -140,6 +141,8 @@ class DatamineSummary:
     excluded_target_keys: list[tuple[str, str, str]] = field(default_factory=list)
     satisfied_queue_identities: list[tuple[str, ...]] = field(default_factory=list)
     excluded_queue_identities: list[tuple[str, ...]] = field(default_factory=list)
+    downloaded_bytes: int = 0
+    unmeasured_downloads: int = 0
 
 
 @dataclass
@@ -395,9 +398,22 @@ def _inspect_bundle_content_worker(
 
 
 def _convert_target_worker(
-    payload: tuple[str, str, str, RuntimeSettings, str, bool, str],
+    payload: tuple[Any, ...],
     *,
     cancel_event: Any | None = None,
+) -> dict[str, Any]:
+    if len(payload) == 8 and payload[-1] is True:
+        with capture_outputs() as written:
+            result = _convert_file(payload[:-1], cancel_event=cancel_event)
+            result["written_outputs"] = written
+            return result
+    return _convert_file(payload, cancel_event=cancel_event)
+
+
+def _convert_file(
+    payload: tuple[str, str, str, RuntimeSettings, str, bool, str],
+    *,
+    cancel_event: Any | None,
 ) -> dict[str, Any]:
     """Convert one file in an isolated worker; only plain data crosses process boundaries."""
     kind, raw_path, base_dir, settings, file_filter, literal, content_profile = payload
@@ -2140,6 +2156,7 @@ class Dataminer:
         settings: RuntimeSettings | None = None,
         preview: DataminePreview | None = None,
         callbacks: DatamineCallbacks | None = None,
+        delete_raw_after_convert: bool = False,
         cancel_event: threading.Event | None = None,
     ) -> DatamineSummary:
         """
@@ -2199,6 +2216,9 @@ class Dataminer:
             prefiltered_bundles=resolved.content_filtered_bundles,
             unknown_content_skipped=resolved.unknown_content_skipped,
             content_scan_failures=resolved.content_scan_failures,
+            delete_raw_after_convert=(
+                delete_raw_after_convert is True and not resolved.asset_inventory_failures
+            ),
             indexed_local_bundles=resolved.indexed_local_bundles,
             callbacks=callbacks,
             cancel_event=cancel_event,
@@ -2224,6 +2244,8 @@ class Dataminer:
             for name in (
                 "total_targets",
                 "downloaded",
+                "downloaded_bytes",
+                "unmeasured_downloads",
                 "skipped",
                 "failed_downloads",
                 "converted",
@@ -3245,6 +3267,7 @@ class Dataminer:
         index_asset_inventory: bool = False,
         target_identities: Mapping[int, _ResolvedTarget] | None = None,
         callbacks: DatamineCallbacks | None = None,
+        delete_raw_after_convert: bool = False,
         cancel_event: threading.Event | None = None,
     ) -> DatamineSummary:
         cdb_files = list(cdb_files or ())
@@ -3323,6 +3346,15 @@ class Dataminer:
         needs_stage2 = bool(
             bundles and (content_filtering_active or (index_asset_inventory and inventory is not None))
         )
+
+        cleanup = None
+        if (
+            delete_raw_after_convert is True and settings.enable_convert
+            and not cdb_files and target_identities is None
+            and not content_scan_failures
+            and (not content_filtering_active or inventory is not None)
+        ):
+            cleanup = RawCleanup(output_dir, targets)
 
         download_inflight_cap = max(download_workers, download_workers * 2)
         inspect_inflight_cap = max(2, inspect_workers * 2)
@@ -4084,6 +4116,8 @@ class Dataminer:
                     )
                 )
             if not worker_errors:
+                if cleanup is not None:
+                    cleanup.converted(item, result)
                 _record_target(kind, item)
 
             _emit_telemetry(
@@ -4169,6 +4203,8 @@ class Dataminer:
                         literal,
                         content_profile,
                     )
+                    if cleanup is not None and id(c_item) in cleanup.originals:
+                        payload += (True,)
                     if use_patched_iter:
                         try:
                             for _idx, res, err in _iter_worker_results(
@@ -4329,6 +4365,7 @@ class Dataminer:
                         )
                     download_done += 1
                     ready_count_before = len(ready_targets_sink)
+                    track = cleanup is not None and _conversion_enabled_for_kind(k, settings)
                     self._handle_download_result(
                         download_done,
                         summary.total_targets,
@@ -4343,6 +4380,7 @@ class Dataminer:
                         pending_failed_records,
                         callbacks,
                         content_profile,
+                        cleanup=cleanup if track else None,
                     )
                     _emit_telemetry(
                         callbacks,
@@ -4382,8 +4420,9 @@ class Dataminer:
             for pool in (download_pool, inspect_pool, convert_pool):
                 try:
                     pool.shutdown(wait=True, cancel_futures=True)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    cleanup = None
+                    _emit_log(callbacks, "warn", f"Worker shutdown failed: {exc}")
             dl.close()
             if content_index is not None and content_index.dirty:
                 try:
@@ -4424,6 +4463,27 @@ class Dataminer:
                 summary.errors.append(f"CDB provenance report failed: {type(exc).__name__}: {exc}")
                 _emit_log(callbacks, "error", summary.errors[-1])
 
+        if (
+            cleanup is not None and not summary.cancelled and not cancelled
+            and not effective_cancel_event.is_set() and not scan_failed_item_ids
+            and not summary.content_scan_failures and not summary.asset_inventory_failures
+            and not summary.failed_downloads and not summary.failed_converts
+            and not summary.errors and not inspect_pool_broken and not convert_pool_broken
+        ):
+            if cleanup.blocked:
+                _emit_log(callbacks, "warn", "Cleanup skipped: unsafe paths or tracking limit reached.")
+            elif cleanup.outputs:
+                def warn(message: str) -> None:
+                    _emit_log(callbacks, "warn", message)
+
+                try:
+                    queue = runtime_state_path("failed_tasks.json")
+                    with _FAILED_TASKS_LOCK, _failed_tasks_process_lock(queue):
+                        pending = self.load_failed_records(path=queue)
+                        cleanup.remove_verified(pending, warn, effective_cancel_event)
+                except (OSError, RuntimeError, ValueError) as exc:
+                    warn(f"Raw cleanup stopped: {exc}")
+
         if summary.cancelled or effective_cancel_event.is_set():
             summary.cancelled = True
             _emit_stage(callbacks, "Cancelled by user.")
@@ -4453,9 +4513,19 @@ class Dataminer:
         failed_records: list[dict[str, Any]],
         callbacks: DatamineCallbacks | None,
         content_profile: str = BundleContentProfile.ALL.value,
+        *,
+        cleanup: RawCleanup | None = None,
     ) -> None:
         if status == "downloaded":
             summary.downloaded += 1
+            try:
+                path = Path(obj.path)
+                summary.downloaded_bytes += path.stat().st_size
+                if cleanup is not None and not is_cdb_or_sig_path(_manifest_raw_path(obj), obj.name, str(path)):
+                    cleanup.downloaded(obj)
+            except (OSError, ValueError) as exc:
+                summary.unmeasured_downloads += 1
+                _emit_log(callbacks, "warn", f"Total Size incomplete for {obj.name}: {exc}")
             if kind != "cdb":
                 ready_targets.append((kind, obj))
             _emit_log(

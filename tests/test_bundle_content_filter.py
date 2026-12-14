@@ -218,6 +218,38 @@ class BundleFileLazyReadTests(unittest.TestCase):
             self.assertFalse((root / "a" / "invalid_container" / "broken_texture.png").exists())
 
 
+    def test_mixed_bundle_only_vetoes_cleanup_for_selected_corruption(self):
+        from src.dataminer import _convert_target_worker
+        from src.raw_cleanup import RawCleanup, RunCancellation
+
+        class BrokenObject(FakeUnityObject):
+            def read(self, check_read=True):
+                raise ValueError("bad payload")
+
+        for pattern in ("", "good"):
+            with self.subTest(pattern=pattern), tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                bundle = AssetBundle("a/mixed.unity3d", "token", 3, base_dir=root)
+                bundle.path.parent.mkdir(parents=True)
+                bundle.path.write_bytes(b"raw")
+                cleanup = RawCleanup(root, [("asset_bundle", bundle)])
+                cleanup.downloaded(bundle)
+                env = FakeUnityEnvironment([
+                    FakeUnityObject("TextAsset", "good", script=b"data"),
+                    BrokenObject("TextAsset", "broken", path_id=2),
+                ])
+                settings = RuntimeSettings(output_dir=td, enable_convert=True, convert_text=True)
+                payload = ("asset_bundle", str(bundle.path), td, settings, pattern,
+                           False, BundleContentProfile.ALL.value, True)
+                with patch("src.asset_bundle.UnityPy", SimpleNamespace(load=lambda p: env)):
+                    result = _convert_target_worker(payload)
+                self.assertEqual(result["errors"], [])
+                self.assertEqual((result["converted"], result["skipped"]), (1, int(not pattern)))
+                self.assertEqual(bool(result["written_outputs"]), bool(pattern))
+                cleanup.converted(bundle, result)
+                cleanup.remove_verified([], self.fail, RunCancellation())
+                self.assertEqual(bundle.path.exists(), not pattern)
+
     def test_image_format_is_allowlisted_before_bundle_output_path_creation(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)

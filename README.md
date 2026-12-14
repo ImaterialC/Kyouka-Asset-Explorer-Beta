@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer
 
-**Version 1.0.115** · A desktop and command-line toolkit for discovering, downloading, inspecting, and extracting Princess Connect! Re:Dive assets.
+**Version 1.0.116** · A desktop and command-line toolkit for discovering, downloading, inspecting, and extracting Princess Connect! Re:Dive assets.
 
 Kyouka brings CDN manifests, Master DB metadata, and local Unity AssetBundle inspection into one workflow. It helps you find the files behind game content and examine them locally.
 
@@ -26,13 +26,17 @@ This is an independent community project. It is not affiliated with, endorsed by
 4. Inspect local Unity bundles and extract supported content.
 5. Use Master DB Explorer and Unity inventory to research metadata and local asset evidence.
 
+**Keep original files** by leaving **Delete raw file after conversion** unchecked. For a standard filter download, you can check it once to remove newly downloaded originals after successful conversion. It resets for the next run. Download Queue, Delta, CDB, retries and Local Converter always leave this option off.
+
+**Total** tracks the batch. **DL** follows one active file and shows how many others are transferring. **Total Size** counts newly downloaded bytes, including originals removed after conversion. Red ⚠️ tips explain risky actions.
+
 For guided help inside the application, press **F1** or open **Help → Quick Guide**.
 
 Use **Delta Update** to compare changes between CDN manifest versions and the available Master DB state.
 
 ## Kyouka's place in the translation workflow
 
-Kyouka is the **datamining stage**: after a game/CDN update, identify new or changed resources, preview and selectively download them, inspect/index them, and retain the original raw files. Text downloads remain raw; supported parsers may additionally emit readable text or JSON. Other resource types may be converted when supported. Parsed/converted files are derivatives and never replace the raw source.
+Kyouka is the **datamining stage**: after a game/CDN update, identify new or changed resources, preview and selectively download them, inspect/index them, and retain the original raw files. Text downloads stay raw by default. Supported parsers can also emit readable text or JSON. Other resource types may be converted when supported. Parsers and converters write derivatives separately from the raw source.
 
 The downstream responsibilities are separate:
 
