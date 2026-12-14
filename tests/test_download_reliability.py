@@ -740,7 +740,9 @@ class ConverterFallbackTests(unittest.TestCase):
             raw = root / "intro.usm"
             raw.write_bytes(b"raw-usm")
             old_output = root / "intro.mp4"
-            old_output.write_bytes(b"old-mp4")
+            # The refresh check compares (size, mtime_ns). Make the sizes
+            # distinct even when Windows timestamps both writes identically.
+            old_output.write_bytes(b"previous-mp4")
             tool = root / "UsmToolkit.exe"
             tool.write_bytes(b"tool")
             movie = MovieFile.from_local(raw)
