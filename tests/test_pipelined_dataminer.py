@@ -1,6 +1,7 @@
 """Regression tests for the 3-stage streaming dataminer pipeline (Issue #151 PR A)."""
 from __future__ import annotations
 
+import gc
 import hashlib
 import json
 import os
@@ -37,6 +38,13 @@ from src.gui import KyoukaAssetExplorerApp
 from src.raw_cleanup import RawCleanup, RunCancellation, capture_outputs, note_output
 from src.path_safety import _normalize_resolved_path
 from src.process_control import ExternalProcessCancelledError
+
+
+def setUpModule() -> None:
+    # Real-Tk fixtures from earlier modules can leave reference cycles. Reap
+    # those on the test runner's main thread before converters collect cycles
+    # in a thread pool (Tcl must never finalize an interpreter on a worker).
+    gc.collect()
 
 
 def _md5_hex(data: bytes) -> str:
