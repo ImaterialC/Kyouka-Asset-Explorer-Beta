@@ -439,7 +439,7 @@ class DatabaseUpdaterTests(unittest.TestCase):
             RuntimeSettings(master_db_source="robo_ninon")
         )
         self.assertEqual(updater.provider, "robo_ninon")
-        self.assertEqual(updater.source_name, "Robo Ninon")
+        self.assertEqual(updater.source_name, "Third-Party Mirror")
         self.assertEqual(updater.remote_url, "https://roboninon.win/db/download")
         self.assertEqual(updater.db_path.name, "master.db")
 
@@ -996,7 +996,7 @@ class DatabaseUpdaterTests(unittest.TestCase):
             self.assertTrue(validation.valid, validation.message)
 
             metadata = json.loads(updater.meta_path.read_text(encoding="utf-8"))
-            self.assertEqual(metadata["source"], "Robo Ninon")
+            self.assertEqual(metadata["source"], "Third-Party Mirror")
             self.assertEqual(metadata["version"], "10071800")
             self.assertEqual(metadata["table_count"], 63)
             self.assertEqual(metadata["size_bytes"], len(database_bytes))

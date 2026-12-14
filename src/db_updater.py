@@ -239,7 +239,7 @@ def master_db_source_details(settings: object | None = None) -> tuple[str, str]:
     if source == MASTER_DB_SOURCE_OFFICIAL_CDB:
         return "Official Direct CDN (0003.cdb)", OFFICIAL_CDB_SOURCE_URL
     if source == MASTER_DB_SOURCE_ROBO_NINON:
-        return "Robo Ninon", ROBONINON_DATABASE_URL
+        return "Third-Party Mirror", ROBONINON_DATABASE_URL
     if source == MASTER_DB_SOURCE_CUSTOM:
         url = str(getattr(settings, "master_db_custom_url", "") or "").strip()
         _validate_https_endpoint(url, context="Custom Master DB source")
@@ -459,7 +459,7 @@ class DatabaseUpdater:
         db_path: Path | str = MASTER_DB_PATH,
         *,
         remote_url: str = ROBONINON_DATABASE_URL,
-        source_name: str = "Robo Ninon",
+        source_name: str = "Third-Party Mirror",
         timeout: int = 30,
         provider: str = "",
         settings: object | None = None,
@@ -478,7 +478,10 @@ class DatabaseUpdater:
             else:
                 resolved_provider = MASTER_DB_SOURCE_CUSTOM
         self.provider = resolved_provider
-        if self.provider == MASTER_DB_SOURCE_OFFICIAL_CDB and source_name == "Robo Ninon":
+        if self.provider == MASTER_DB_SOURCE_OFFICIAL_CDB and source_name in (
+            "Third-Party Mirror",
+            "Robo Ninon",
+        ):
             source_name = "Official Direct CDN (0003.cdb)"
         self.source_name = str(source_name).strip() or "Custom source"
         self.timeout = max(5, int(timeout))

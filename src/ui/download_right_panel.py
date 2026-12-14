@@ -29,9 +29,6 @@ CDB_EXPORT_CATEGORY_LABELS: tuple[tuple[str, str], ...] = (
     ("caravan", "Caravan"),
     ("profile_ui", "Profile / UI"),
 )
-_CDB_C2_CORE_CATEGORIES: frozenset[str] = frozenset(
-    {"homescreen", "guildhouse", "skill", "monster"}
-)
 _CDB_CATEGORY_TOOLTIPS: dict[str, str] = {
     "homescreen": "Include Homescreen unit comments (unit_comments) in the non-Story CDB export.",
     "guildhouse": "Include Guildhouse / Room unit comments (room_unit_comments) in the non-Story CDB export.",
@@ -779,13 +776,9 @@ def build_download_right_panel(
     cdb_cat_row.grid(row=4, column=0, columnspan=3, sticky="ew", padx=(16, 0), pady=2)
 
     def _set_cdb_categories(mode: str) -> None:
-        for cat_key, var in cdb_category_vars.items():
-            if mode == "all":
-                var.set(True)
-            elif mode == "c2":
-                var.set(cat_key in _CDB_C2_CORE_CATEGORIES)
-            else:
-                var.set(False)
+        select_all = mode == "all"
+        for var in cdb_category_vars.values():
+            var.set(select_all)
 
     cdb_cat_toggle_bar = ttk.Frame(cdb_cat_row, style="Card.TFrame")
     cdb_cat_toggle_bar.grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 3))
@@ -796,21 +789,14 @@ def build_download_right_panel(
         command=lambda: _set_cdb_categories("all"),
     )
     btn_cdb_cat_all.grid(row=0, column=0, padx=(0, 4))
-    btn_cdb_cat_c2 = ttk.Button(
-        cdb_cat_toggle_bar,
-        text="C2 Core",
-        width=9,
-        command=lambda: _set_cdb_categories("c2"),
-    )
-    btn_cdb_cat_c2.grid(row=0, column=1, padx=(0, 4))
     btn_cdb_cat_none = ttk.Button(
         cdb_cat_toggle_bar,
         text="None",
         width=7,
         command=lambda: _set_cdb_categories("none"),
     )
-    btn_cdb_cat_none.grid(row=0, column=2)
-    cdb_category_toggle_buttons = (btn_cdb_cat_all, btn_cdb_cat_c2, btn_cdb_cat_none)
+    btn_cdb_cat_none.grid(row=0, column=1)
+    cdb_category_toggle_buttons = (btn_cdb_cat_all, btn_cdb_cat_none)
 
     cdb_category_checks: dict[str, ttk.Checkbutton] = {}
     for col_idx in range(4):
@@ -991,10 +977,6 @@ def build_download_right_panel(
     bind_tooltip(
         btn_cdb_cat_all,
         lambda _e: "Select all 10 non-Story CDB export-category checkboxes.",
-    )
-    bind_tooltip(
-        btn_cdb_cat_c2,
-        lambda _e: "Select only the 4 Phase C2 core categories (Homescreen, Guildhouse, Skill, Monster).",
     )
     bind_tooltip(
         btn_cdb_cat_none,

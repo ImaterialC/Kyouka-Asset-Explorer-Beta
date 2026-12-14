@@ -317,7 +317,17 @@ def configure_settings_wizard(settings: RuntimeSettings) -> RuntimeSettings:
     )
     if settings.enable_convert:
         vgm_ok = settings.resolve_vgmstream_path() is not None
-        usm_ok = settings.resolve_usmtoolkit_path() is not None
+        usm_path = settings.resolve_usmtoolkit_path()
+        usm_adx_ok = (
+            usm_path is not None
+            and settings.resolve_usmtoolkit_adx_vgmstream_path(usm_path) is not None
+        )
+        if usm_path is None:
+            usm_status_label = "not detected"
+        elif usm_adx_ok:
+            usm_status_label = "ready"
+        else:
+            usm_status_label = "partial (missing vgmstream\\test.exe for ADX audio)"
         settings.convert_images = _ask_yes_no(
             f"      - Convert Unity Images (.unity3d -> {settings.image_format})?",
             settings.convert_images,
@@ -355,7 +365,7 @@ def configure_settings_wizard(settings: RuntimeSettings) -> RuntimeSettings:
             settings.convert_audio,
         )
         settings.convert_video = _ask_yes_no(
-            f"      - Convert Video (.usm -> .mp4) [UsmToolkit: {_tool_status(usm_ok)}]?",
+            f"      - Convert Video (.usm -> .mp4) [UsmToolkit: {usm_status_label}]?",
             settings.convert_video,
         )
 

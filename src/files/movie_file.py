@@ -8,7 +8,7 @@ from typing import Any, Callable
 
 from ..abc import AbstractManifestFile
 from ..raw_cleanup import note_output
-from ..config import AssetType, Config, RuntimeSettings
+from ..config import AssetType, Config, RuntimeSettings, usmtoolkit_adx_test_exe_path
 from ..downloader import RobustDownloader
 from ..derivative_layout import (
     resolve_and_claim_derivative_path,
@@ -165,7 +165,45 @@ class MovieFile(AbstractManifestFile, Extractable):
                 creationflags=_subprocess_creationflags(),
             )
             if proc.returncode != 0:
-                err = (proc.stderr or proc.stdout or "").strip()
+                stdout_text = (proc.stdout or "").strip()
+                stderr_text = (proc.stderr or "").strip()
+                combined_output = "\n".join(
+                    part for part in (stderr_text, stdout_text) if part
+                )
+                err = combined_output
+                lowered = combined_output.casefold()
+                expected_test_exe = usmtoolkit_adx_test_exe_path(usmtoolkit)
+                missing_test_exe = not expected_test_exe.is_file()
+                has_missing_file_evidence = any(
+                    marker in lowered
+                    for marker in (
+                        "cannot find the file specified",
+                        "no such file",
+                        "file not found",
+                    )
+                )
+                has_adx_or_launch_context = any(
+                    marker in lowered
+                    for marker in (
+                        "adx",
+                        "vgmstream",
+                        "test.exe",
+                        "executeprocess",
+                    )
+                )
+                adx_missing_file = (
+                    missing_test_exe
+                    and has_missing_file_evidence
+                    and has_adx_or_launch_context
+                )
+                if adx_missing_file:
+                    detail = f" Underlying error: {err}" if err else ""
+                    raise RuntimeError(
+                        f"UsmToolkit failed (code {proc.returncode}) for {self.name}: "
+                        f"missing {expected_test_exe} required by UsmToolkit for ADX audio conversion. "
+                        f"Copy vgmstream-cli.exe to {expected_test_exe} (vgmstream\\test.exe) and retry."
+                        f"{detail}"
+                    )
                 raise RuntimeError(
                     f"UsmToolkit failed (code {proc.returncode}) for {self.name}: {err}"
                 )
