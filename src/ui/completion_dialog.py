@@ -291,6 +291,8 @@ class DownloadCompleteDialog:
         failed_dl = int(getattr(self.summary, "failed_downloads", 0) or 0)
         failed_conv = int(getattr(self.summary, "failed_converts", 0) or 0)
         size = format_total_download_size(getattr(self.summary, "downloaded_bytes", 0))
+        if getattr(self.summary, "unmeasured_downloads", 0):
+            size += " (incomplete)"
         counters = [
             ("Downloaded", f"{downloaded:,}", "#6C5CE7"),
             ("Converted", f"{converted:,}", "#C42C77"),

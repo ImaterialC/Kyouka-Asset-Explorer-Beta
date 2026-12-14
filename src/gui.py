@@ -619,7 +619,7 @@ class HoverTooltip:
             y = min(max(y, min_y), max_y)
             popup.geometry(f"+{x}+{y}")
             self._window = popup
-            self._visible_text = content
+            self._visible_text = self._pending_text
             HoverTooltip._active_tooltips.add(self)
         except tk.TclError:
             self._window = None
@@ -7751,6 +7751,7 @@ class KyoukaAssetExplorerApp:
             "total_targets",
             "downloaded",
             "downloaded_bytes",
+            "unmeasured_downloads",
             "skipped",
             "failed_downloads",
             "converted",
@@ -8870,6 +8871,7 @@ class KyoukaAssetExplorerApp:
             messagebox.showinfo("Task in Progress", "Wait for the current task to finish or click Cancel.")
             return
 
+        self._clear_raw_consent()
         if show_log:
             self.notebook.select(self.log_tab)
             self.log_text.see("end")
@@ -9845,6 +9847,9 @@ class KyoukaAssetExplorerApp:
     def _start_download(self) -> None:
         if getattr(self, "_busy", False):
             return
+        choice = getattr(self, "quick_delete_raw_var", None)
+        requested_cleanup = choice is not None and choice.get()
+        self._clear_raw_consent()
         if self._queue_active():
             self._download_metadata_queue()
             return
@@ -9890,15 +9895,12 @@ class KyoukaAssetExplorerApp:
             else None
         )
         run_settings = self._settings_for_current_target()
-        choice = getattr(self, "quick_delete_raw_var", None)
         delete_raw = bool(
-            choice is not None and choice.get()
+            requested_cleanup
             and active_profile.panel_mode == "standard" and not self._queue_active()
             and run_settings.enable_convert
             and any(getattr(run_settings, key, False) for key in active_profile.allowed_conversion_fields)
         )
-        # Consume on the Tk thread, before even starting the worker can fail.
-        self._clear_raw_consent()
 
         def _task(cb: DatamineCallbacks, cancel: threading.Event) -> DatamineSummary:
             dm = self._get_dataminer(cb, cancel)

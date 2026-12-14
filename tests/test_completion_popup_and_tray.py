@@ -408,6 +408,7 @@ class CompletionPopupAndTrayTests(unittest.TestCase):
             patch("src.ui.completion_dialog.ttk.Button", side_effect=make_button),
             patch("PIL.ImageTk.PhotoImage", side_effect=lambda img, **_kw: f"photo:{id(img)}"),
         ):
+            summary.unmeasured_downloads = 1
             dlg2 = DownloadCompleteDialog(
                 _FakeWidget(),
                 summary,
@@ -417,6 +418,7 @@ class CompletionPopupAndTrayTests(unittest.TestCase):
                 gif_path=Path("nonexistent_missing.gif"),
             )
             # Missing GIF degrades cleanly to static banner with zero after() handles
+            self.assertEqual(dlg2.stat_labels["Total Size"].cget("text"), "2.00 MB (incomplete)")
             self.assertIsNone(dlg2._anim_after_id)
             self.assertEqual(dlg2._frames, [])
             dlg2.btn_open_output.kwargs["command"]()

@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from src.story_deserializer import deserialize_story
 
-from ..raw_cleanup import note_output
+from ..raw_cleanup import note_output, veto_cleanup
 from ..config import BundleType, Config, RuntimeSettings, normalize_image_format
 from ..bundle_content_index import BundleContentProfile, classify_text_asset_name
 from ..derivative_layout import (
@@ -386,6 +386,7 @@ class BundleFile(Extractable):
 
         self.process_data()
         if self._read_error is not None:
+            veto_cleanup()
             msg = (
                 f"Skipping corrupted object in {self._parent_bundle_name} "
                 f"(Path ID {self._path_id}): {self._read_error}"

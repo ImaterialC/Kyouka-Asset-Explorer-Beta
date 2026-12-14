@@ -1,6 +1,7 @@
 """One-shot cleanup of verified downloads. No preference is persisted."""
 from __future__ import annotations
 
+import stat
 import threading
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -9,6 +10,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 from .asset_inventory import _local_file_integrity
+from .path_safety import _normalize_resolved_path
 
 
 class RunCancellation(threading.Event):
@@ -63,6 +65,14 @@ def capture_outputs() -> Iterator[list[_Output]]:
         _outputs.reset(token)
 
 
+def veto_cleanup() -> None:
+    """Discard this conversion's evidence and ignore subsequent writes."""
+    outputs = _outputs.get()
+    if outputs is not None:
+        outputs.clear()
+        _outputs.set(None)
+
+
 def note_output(path: Path) -> None:
     """Called only after a writer has installed its output, never from a log."""
     outputs = _outputs.get()
@@ -87,7 +97,7 @@ class RawCleanup:
     """Parent-only state. A worker result can nominate a file, never delete it."""
 
     def __init__(self, root: Path, targets: list[tuple[str, Any]]) -> None:
-        self.root = root.resolve()
+        self.root = _normalize_resolved_path(root.resolve())
         self.originals: dict[int, _Original] = {}
         self.outputs: dict[int, list[_Output]] = {}
         self._count = 0
@@ -98,7 +108,7 @@ class RawCleanup:
         if not self.blocked:
             for _, item in targets:
                 try:
-                    dest = Path(item.path).resolve()
+                    dest = _normalize_resolved_path(Path(item.path).resolve())
                     if dest in self._raw_paths:
                         self._shared.add(dest)
                     self._raw_paths.add(dest)
@@ -107,12 +117,19 @@ class RawCleanup:
                     break
 
     def _checked_path(self, path: Path) -> Path:
-        # Reject symlinks and junctions within the selected directory.
+        # Windows expands 8.3 names during resolve. Inspect the original
+        # components first so resolution cannot hide even an in-root link.
         absolute = path.absolute()
-        absolute.relative_to(self.root)
-        if absolute.resolve(strict=True) != absolute:
-            raise ValueError("redirected path")
-        return absolute
+        if ".." in absolute.parts:
+            raise ValueError("parent traversal")
+        for component in (*reversed(absolute.parents), absolute):
+            info = component.lstat()
+            if (stat.S_ISLNK(info.st_mode) or
+                    getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                raise ValueError("redirected path")
+        resolved = _normalize_resolved_path(absolute.resolve(strict=True))
+        resolved.relative_to(self.root)
+        return resolved
 
     def downloaded(self, item: Any) -> None:
         if self.blocked:
@@ -145,7 +162,10 @@ class RawCleanup:
             self.blocked = True
             return
         for path, _ in outputs:
-            dest = Path(path)
+            try:
+                dest = self._checked_path(Path(path))
+            except (OSError, RuntimeError, ValueError):
+                return
             if dest in self._written:
                 self._shared.add(dest)
             self._written.add(dest)
@@ -158,12 +178,24 @@ class RawCleanup:
         cancel: threading.Event,
     ) -> None:
         """Hold the retry queue lock in the caller until the last unlink."""
-        pending = {
-            str(record.get("raw_path", "")).replace(chr(92), "/").casefold()
-            for record in failures
-        }
-        local = {Path(record["local_path"]).resolve() for record in failures
-                 if record.get("local_path")}
+        if self.blocked or not isinstance(cancel, RunCancellation):
+            warn("Cleanup skipped: unsafe tracking state or missing cancellation gate.")
+            return
+        pending: set[str] = set()
+        local: set[Path] = set()
+        for record in failures:
+            keys = {"raw_path", "local_path"}.intersection(record)
+            if not keys or any(
+                not isinstance(record[k], str) or not record[k].strip()
+                or "\0" in record[k] or ".." in Path(record[k]).parts
+                for k in keys
+            ):
+                warn("Cleanup skipped: malformed failed-task identity.")
+                return
+            if "raw_path" in keys:
+                pending.add(record["raw_path"].replace(chr(92), "/").casefold())
+            if "local_path" in keys:
+                local.add(_normalize_resolved_path(Path(record["local_path"]).resolve()))
         committed = False
         for key, outputs in self.outputs.items():
             if cancel.is_set():
@@ -186,7 +218,7 @@ class RawCleanup:
                 # Remain cancellable through verification, right up to the
                 # first irreversible operation. GUI cancellation and close use
                 # the same gate and cannot turn a committed run into a cancel.
-                if not committed and isinstance(cancel, RunCancellation):
+                if not committed:
                     if not cancel.commit_cleanup():
                         return
                     committed = True

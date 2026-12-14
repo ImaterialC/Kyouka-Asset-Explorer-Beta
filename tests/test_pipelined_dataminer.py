@@ -25,6 +25,7 @@ from src.bundle_content_index import (
 )
 from src.config import Config, DownloadMode, RuntimeSettings
 from src.dataminer import (
+    _StreamingStagePool,
     DatamineCallbacks,
     DataminePreview,
     DatamineSummary,
@@ -92,16 +93,14 @@ class _FakeProgressBar:
 
 def _spawn_probe_convert_worker(payload):
     """Top-level pickleable worker for verifying real spawn ProcessPoolExecutor."""
-    kind, raw_path, _base_dir, _settings, _ff, _lit, _profile = payload
-    path = Path(raw_path)
-    out = path.with_suffix(".spawn_ok")
-    out.write_text(f"{kind}:{os.getpid()}", encoding="utf-8")
-    return {
-        "converted": 1,
-        "skipped": 0,
-        "errors": [],
-        "logs": [],
-    }
+    def convert(item, **kwargs):
+        out = item.path.with_suffix(".spawn_ok")
+        out.write_text(f"{payload[0]}:{os.getpid()}", encoding="utf-8")
+        note_output(out)
+        return "converted"
+
+    with patch.object(SoundFile, "convert", convert):
+        return _convert_target_worker(payload)
 
 
 class PipelinedDataminerTests(unittest.TestCase):
@@ -109,6 +108,7 @@ class PipelinedDataminerTests(unittest.TestCase):
         for scenario in (
             "success", "off", "skip", "zero", "disabled", "worker_error", "partial",
             "missing", "changed", "output_changed", "late_cancel", "scan", "inventory",
+            "shutdown", "plain_event", "missing_identity", "bad_local",
             "inventory_open", "locked", "retry", "ambiguous", "late_failure",
         ):
             with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as td:
@@ -127,9 +127,12 @@ class PipelinedDataminerTests(unittest.TestCase):
                 cfg = RuntimeSettings(output_dir=td, enable_convert=scenario != "disabled",
                                       convert_audio=True, max_workers=1, max_convert_workers=1)
                 miner = Dataminer(version=10071800, settings=cfg)
-                cancel = RunCancellation()
+                cancel = threading.Event() if scenario == "plain_event" else RunCancellation()
                 logs = []
                 queue = root / "failed_tasks.json"
+                if scenario in ("missing_identity", "bad_local"):
+                    row = {} if scenario == "missing_identity" else {"local_path": 42}
+                    queue.write_text(json.dumps([row]), encoding="utf-8")
                 if scenario == "retry":
                     queue.write_text(json.dumps([{"kind": "sound", "hash": "hash",
                         "raw_path": raw.raw_path, "failure_stage": "conversion",
@@ -162,10 +165,17 @@ class PipelinedDataminerTests(unittest.TestCase):
                     if stage == "convert" and scenario == "late_cancel":
                         cancel.set()
 
+                original_shutdown = _StreamingStagePool.shutdown
+
+                def shutdown(pool, **kwargs):
+                    original_shutdown(pool, **kwargs)
+                    if scenario == "shutdown":
+                        raise RuntimeError("shutdown probe")
+
                 original_unlink = Path.unlink
 
                 def unlink(path, *args, **kwargs):
-                    if scenario == "locked" and path == raw.path:
+                    if scenario == "locked" and path.resolve() == raw.path.resolve():
                         raise PermissionError("in use")
                     return original_unlink(path, *args, **kwargs)
 
@@ -177,6 +187,7 @@ class PipelinedDataminerTests(unittest.TestCase):
                     patch.object(SoundFile, "convert", convert),
                     patch.object(Dataminer, "preview_targets", return_value=preview),
                     patch.object(Path, "unlink", unlink),
+                    patch.object(_StreamingStagePool, "shutdown", shutdown),
                 ):
                     callbacks = DatamineCallbacks(
                         on_progress=progress, on_log=lambda level, message: logs.append(message)
@@ -209,6 +220,10 @@ class PipelinedDataminerTests(unittest.TestCase):
                 if scenario == "locked":
                     self.assertTrue(any("in use" in line for line in logs))
                     self.assertEqual((result.converted, result.failed_converts), (1, 0))
+                if scenario in ("shutdown", "plain_event", "missing_identity", "bad_local"):
+                    self.assertEqual((result.converted, result.failed_converts), (1, 0))
+                    expected = {"shutdown": "shutdown probe", "plain_event": "cancellation gate"}
+                    self.assertTrue(any(expected.get(scenario, "malformed failed-task") in line for line in logs))
                 if scenario == "late_cancel":
                     self.assertTrue(result.cancelled)
                 if scenario == "late_failure":
@@ -216,6 +231,58 @@ class PipelinedDataminerTests(unittest.TestCase):
                     self.assertTrue(other.path.exists())
                 if scenario == "retry":
                     self.assertEqual(json.loads(queue.read_text())[0]["file_filter"], "other")
+
+    @unittest.skipUnless(os.name == "nt", "Windows extended paths")
+    def test_cleanup_accepts_extended_alias(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td).resolve() / "raw"
+            path.write_bytes(b"raw")
+            alias = Path("\\\\?\\" + str(path))
+            self.assertEqual(RawCleanup(Path(td), [])._checked_path(alias), path)
+
+    @unittest.skipUnless(os.name == "nt", "Windows short names")
+    def test_cleanup_accepts_windows_short_directory_alias(self):
+        import ctypes
+
+        with tempfile.TemporaryDirectory(prefix="Long Cleanup Directory ") as td:
+            buf = ctypes.create_unicode_buffer(32768)
+            length = ctypes.windll.kernel32.GetShortPathNameW(td, buf, len(buf))
+            self.assertTrue(0 < length < len(buf))
+            root = Path(buf.value)
+            if root == Path(td):
+                self.skipTest("volume does not create short names")
+            item = AssetBundle("a/test.unity3d", "pool", 3, base_dir=root)
+            cleanup = RawCleanup(root, [("asset_bundle", item)])
+            item.path.parent.mkdir(parents=True, exist_ok=True)
+            item.path.write_bytes(b"raw")
+            self.assertEqual(cleanup._checked_path(item.path), item.path.resolve())
+            cleanup.downloaded(item)
+            self.assertIn(id(item), cleanup.originals)
+
+    def test_cleanup_rejects_redirects_hard_links_and_escapes(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "root"
+            folder = root / "real"
+            folder.mkdir(parents=True)
+            item = AssetBundle("a/test.unity3d", "pool", 3, base_dir=root)
+            item.path.parent.mkdir(parents=True, exist_ok=True)
+            item.path.write_bytes(b"raw")
+            (folder / "copy").hardlink_to(item.path)
+            cleanup = RawCleanup(root, [("asset_bundle", item)])
+            cleanup.downloaded(item)
+            self.assertFalse(cleanup.originals)
+            outside = Path(td) / "outside"
+            outside.write_bytes(b"raw")
+            with self.assertRaises(ValueError):
+                cleanup._checked_path(outside)
+            alias = root / "alias"
+            if os.name == "nt":
+                import _winapi
+                _winapi.CreateJunction(str(folder), str(alias))
+            else:
+                alias.symlink_to(folder, target_is_directory=True)
+            with self.assertRaisesRegex(ValueError, "redirected"):
+                cleanup._checked_path(alias / "copy")
 
     def test_cleanup_rejects_shared_paths_and_cancel_during_final_digest(self):
         from src.asset_inventory import _local_file_integrity
@@ -268,6 +335,7 @@ class PipelinedDataminerTests(unittest.TestCase):
                     index, 6, "sound", item, status, "", "", False, summary, [], [],
                     DatamineCallbacks(on_log=lambda lvl, msg: warnings.append(msg)),
                 )
+            self.assertEqual(summary.unmeasured_downloads, 1)
             self.assertEqual(summary.downloaded_bytes, 3072)
             self.assertEqual((summary.downloaded, summary.skipped, summary.failed_downloads), (3, 1, 1))
             self.assertTrue(summary.cancelled)
@@ -368,12 +436,15 @@ class PipelinedDataminerTests(unittest.TestCase):
                 patch("src.dataminer.RobustDownloader", _FakeDownloader),
                 patch.object(SoundFile, "download", fake_download),
                 patch("src.dataminer._convert_target_worker", new=_spawn_probe_convert_worker),
+                patch("src.dataminer.runtime_state_path", return_value=root / "failed_tasks.json"),
                 patch.object(Dataminer, "_save_failed_records"),
             ):
                 summary = Dataminer(version=10071800, settings=settings)._run_pipeline(
                     bundles=[],
                     sounds=sounds,
                     movies=[],
+                    delete_raw_after_convert=True,
+                    cancel_event=RunCancellation(),
                     file_filter="",
                     literal=False,
                     settings=settings,
@@ -384,6 +455,7 @@ class PipelinedDataminerTests(unittest.TestCase):
             self.assertEqual(summary.converted, 2)
             self.assertEqual(summary.failed_converts, 0)
             for s in sounds:
+                self.assertFalse(s.path.exists())
                 marker = s.path.with_suffix(".spawn_ok")
                 self.assertTrue(marker.is_file())
                 kind, pid_str = marker.read_text(encoding="utf-8").split(":", 1)

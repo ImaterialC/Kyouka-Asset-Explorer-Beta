@@ -17,6 +17,7 @@ from src.cli import PRESETS
 from src.gui import (
     KyoukaAssetExplorerApp,
     DANGER_TOOLTIP_COLORS,
+    HoverTooltip,
     is_danger_tooltip,
     _preview_display_rows,
     _delta_review_page_indices,
@@ -85,6 +86,21 @@ class FakeBusyWidget:
 
 
 class GuiSettingsAndPresetTests(unittest.TestCase):
+    def test_danger_motion_reuses_visible_popup(self):
+        from unittest.mock import MagicMock
+
+        for content, danger in (("⚠ Delete", False), ("Delete", True)):
+            with patch("src.gui.tk.Toplevel") as popup, patch("src.gui.tk.Label") as label:
+                widget = MagicMock()
+                tip = HoverTooltip(widget, lambda event: content, danger=danger)
+                tip._on_motion(None)
+                widget.after.call_args.args[1]()
+                self.assertEqual(label.call_args.kwargs["text"], "⚠️ Delete")
+                tip._on_motion(None)
+                widget.after.assert_called_once()
+                popup.return_value.destroy.assert_not_called()
+                tip._hide()
+
     def test_danger_tooltip_marker_and_wcag_contrast(self):
         for text in ("⚠ Single", "  ⚠️ Emoji"):
             self.assertTrue(is_danger_tooltip(text))
@@ -127,6 +143,32 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         app._run_in_background = Mock(side_effect=RuntimeError("start failed"))
         with self.assertRaises(RuntimeError):
             app._start_download()
+        self.assertFalse(app.quick_delete_raw_var.get())
+
+    def test_aborted_download_and_unrelated_background_run_disarm_cleanup(self):
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app._busy = False
+        app.settings = RuntimeSettings()
+        app.quick_delete_raw_var = FakeValue(True)
+        app._dispatch_download_event = Mock()
+        app.filter_status_label = Mock()
+        app._validate_filters_live = Mock(return_value=False)
+        with patch("src.gui.messagebox.showwarning"):
+            app._start_download()
+        self.assertFalse(app.quick_delete_raw_var.get())
+        app.quick_delete_raw_var.set(True)
+        app._validate_filters_live.return_value = True
+        app._effective_filters = Mock(return_value=("", "", "", False, "*"))
+        app._effective_except_filter = Mock(return_value="")
+        app._current_preview_key = Mock(return_value=())
+        with patch("src.gui.messagebox.askyesno", return_value=False) as confirm:
+            app._start_download()
+            confirm.assert_called_once()
+        self.assertFalse(app.quick_delete_raw_var.get())
+        app.quick_delete_raw_var.set(True)
+        app._purge_stale_ui_progress_events = Mock(side_effect=RuntimeError("startup"))
+        with self.assertRaisesRegex(RuntimeError, "startup"):
+            app._run_in_background(Mock())
         self.assertFalse(app.quick_delete_raw_var.get())
 
     def test_control_events_survive_a_full_activity_queue(self) -> None:

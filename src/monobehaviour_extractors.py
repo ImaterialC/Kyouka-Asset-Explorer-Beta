@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Callable, Pattern
 
 from .bundle_content_index import BundleContentProfile
-from .raw_cleanup import note_output
+from .raw_cleanup import note_output, veto_cleanup
 from .config import RuntimeSettings
 from .derivative_layout import (
     DerivativeClaimRequest,
@@ -644,6 +644,7 @@ def _build_uiatlas_payload(
     if not isinstance(raw_sprites, Sequence) or isinstance(
         raw_sprites, (str, bytes, bytearray, memoryview)
     ):
+        veto_cleanup()
         _emit_log(
             on_log,
             "warn",
@@ -651,6 +652,7 @@ def _build_uiatlas_payload(
         )
         return None
     if len(raw_sprites) > MAX_ATLAS_SPRITES:
+        veto_cleanup()
         _emit_log(
             on_log,
             "warn",
@@ -775,6 +777,7 @@ def _build_subtitle_payload(
     if not isinstance(record_list, Sequence) or isinstance(
         record_list, (str, bytes, bytearray, memoryview)
     ):
+        veto_cleanup()
         _emit_log(
             on_log,
             "warn",
@@ -782,6 +785,7 @@ def _build_subtitle_payload(
         )
         return None
     if len(record_list) > MAX_SUBTITLE_RECORDS:
+        veto_cleanup()
         _emit_log(
             on_log,
             "warn",
@@ -912,6 +916,7 @@ def extract_monobehaviour_structures(
         try:
             data = obj.read(check_read=False)
         except Exception as exc:
+            veto_cleanup()
             _emit_log(
                 on_log,
                 "warn",
@@ -940,6 +945,7 @@ def extract_monobehaviour_structures(
             script_namespace=script_namespace,
             script_assembly=script_assembly,
         ):
+            veto_cleanup()
             _emit_log(
                 on_log,
                 "warn",
@@ -951,6 +957,7 @@ def extract_monobehaviour_structures(
         try:
             tree = _read_typetree_safe(obj)
         except Exception as exc:
+            veto_cleanup()
             _emit_log(
                 on_log,
                 "warn",

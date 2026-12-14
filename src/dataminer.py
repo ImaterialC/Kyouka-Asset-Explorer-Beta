@@ -142,6 +142,7 @@ class DatamineSummary:
     satisfied_queue_identities: list[tuple[str, ...]] = field(default_factory=list)
     excluded_queue_identities: list[tuple[str, ...]] = field(default_factory=list)
     downloaded_bytes: int = 0
+    unmeasured_downloads: int = 0
 
 
 @dataclass
@@ -2244,6 +2245,7 @@ class Dataminer:
                 "total_targets",
                 "downloaded",
                 "downloaded_bytes",
+                "unmeasured_downloads",
                 "skipped",
                 "failed_downloads",
                 "converted",
@@ -4418,8 +4420,9 @@ class Dataminer:
             for pool in (download_pool, inspect_pool, convert_pool):
                 try:
                     pool.shutdown(wait=True, cancel_futures=True)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    cleanup = None
+                    _emit_log(callbacks, "warn", f"Worker shutdown failed: {exc}")
             dl.close()
             if content_index is not None and content_index.dirty:
                 try:
@@ -4521,6 +4524,7 @@ class Dataminer:
                 if cleanup is not None and not is_cdb_or_sig_path(_manifest_raw_path(obj), obj.name, str(path)):
                     cleanup.downloaded(obj)
             except (OSError, ValueError) as exc:
+                summary.unmeasured_downloads += 1
                 _emit_log(callbacks, "warn", f"Total Size incomplete for {obj.name}: {exc}")
             if kind != "cdb":
                 ready_targets.append((kind, obj))

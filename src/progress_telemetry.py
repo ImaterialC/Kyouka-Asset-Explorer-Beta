@@ -341,7 +341,9 @@ class PipelineTelemetryState:
                     if not tid or tid not in self._dl_targets or tid in self._dl_settled:
                         continue
                     existing = matched_inflight.get(tid)
-                    if existing is None or int(transfer.bytes_written) >= int(existing.bytes_written):
+                    if existing is None or (
+                        int(transfer.bytes_written), -transfer.token
+                    ) > (int(existing.bytes_written), -existing.token):
                         matched_inflight[tid] = transfer
 
             inflight_count = len(matched_inflight)

@@ -781,6 +781,10 @@ class PipelineTelemetryStateTests(unittest.TestCase):
         state.declare_plan(dl_targets=[("a", 100), ("b", 0)], proc_ids=[])
         a = InFlightTransfer(1, "first", 80, 0, 0.0, "a")
         b = InFlightTransfer(2, "second", 65536, 0, 0.0, "b")
+        duplicate = InFlightTransfer(3, "duplicate", 80, 100, 0.0, "a")
+        for order in ((a, duplicate), (duplicate, a)):
+            snap = state.snapshot(TransferSnapshot(2, order))
+            self.assertEqual((snap.dl_active_name, snap.inflight_count), ("first", 1))
         for order in ((b, a), (a, b)):
             snap = state.snapshot(TransferSnapshot(2, order))
             self.assertEqual((snap.dl_active_name, snap.inflight_count), ("first", 2))
