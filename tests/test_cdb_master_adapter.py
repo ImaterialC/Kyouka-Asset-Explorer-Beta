@@ -849,7 +849,7 @@ class CdbMasterAdapterTests(unittest.TestCase):
             app.set_conv_timeout = SimpleNamespace(get=lambda: 180)
             app.set_version = SimpleNamespace(get=lambda: "auto")
             app.version_var = Mock()
-            app.set_master_db_source = SimpleNamespace(get=lambda: "Robo Ninon")
+            app.set_master_db_source = SimpleNamespace(get=lambda: "Third-Party Mirror")
             app.set_master_db_custom_url = SimpleNamespace(get=lambda: "")
             app.set_mode = SimpleNamespace(get=lambda: "skip")
             app.set_img_fmt = SimpleNamespace(get=lambda: ".png")
@@ -888,7 +888,7 @@ class CdbMasterAdapterTests(unittest.TestCase):
             self.assertIsNone(app._metadata_units_cache_signature)
             self.assertEqual(app._metadata_units, [])
 
-            # Honest badge formatting for official_cdb vs Robo Ninon
+            # Honest badge formatting for official_cdb vs Third-Party Mirror
             short_partial, note_partial = KyoukaAssetExplorerApp._format_master_db_badge_status(
                 MASTER_DB_SOURCE_OFFICIAL_CDB,
                 {"rsa_signature_status": "skipped_by_config", "aes_gcm_status": "authenticated"},
@@ -898,7 +898,7 @@ class CdbMasterAdapterTests(unittest.TestCase):
             short_robo, _ = KyoukaAssetExplorerApp._format_master_db_badge_status(
                 MASTER_DB_SOURCE_ROBO_NINON, {}
             )
-            self.assertEqual(short_robo, "OK (Robo Ninon)")
+            self.assertEqual(short_robo, "OK (Third-Party Mirror)")
 
     def test_database_updater_official_cdb_reuses_verified_local_cdb_and_inspects_manifest(self) -> None:
         with tempfile.TemporaryDirectory() as td:

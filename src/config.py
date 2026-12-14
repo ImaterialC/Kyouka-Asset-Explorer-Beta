@@ -57,6 +57,11 @@ MASTER_DB_FILENAME = "master.db"
 MASTER_CDB_DERIVED_FILENAME = "master_cdb_derived.db"
 
 
+def usmtoolkit_adx_test_exe_path(usmtoolkit_path: Path | str) -> Path:
+    """Return the vgmstream/test.exe path legacy UsmToolkit invokes for ADX audio."""
+    return Path(usmtoolkit_path).expanduser().parent / "vgmstream" / "test.exe"
+
+
 def get_master_db_path(
     settings: object | None = None,
     app_root: Path | None = None,
@@ -369,6 +374,18 @@ class RuntimeSettings:
         for path in candidates:
             if path.is_file():
                 return path.resolve()
+        return None
+
+    def resolve_usmtoolkit_adx_vgmstream_path(
+        self, usmtoolkit_path: Path | None = None
+    ) -> Path | None:
+        """Return vgmstream/test.exe beside UsmToolkit when present for ADX .usm audio."""
+        resolved = usmtoolkit_path if usmtoolkit_path is not None else self.resolve_usmtoolkit_path()
+        if resolved is None:
+            return None
+        candidate = usmtoolkit_adx_test_exe_path(resolved)
+        if candidate.is_file():
+            return candidate.resolve()
         return None
 
     def save(self, path: Path | None = None) -> None:

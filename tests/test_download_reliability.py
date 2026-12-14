@@ -790,6 +790,51 @@ class ConverterFallbackTests(unittest.TestCase):
                     movie.convert(settings=settings)
             self.assertEqual(stale_output.read_bytes(), b"old-mp4")
 
+    def test_movie_adx_missing_vgmstream_test_exe_reports_remediation_without_mutating_tools(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            tool_dir = root / "usmtoolkit"
+            vgm_dir = tool_dir / "vgmstream"
+            vgm_dir.mkdir(parents=True)
+            usm_exe = tool_dir / "UsmToolkit.exe"
+            usm_exe.write_bytes(b"tool")
+            vgm_cli = vgm_dir / "vgmstream-cli.exe"
+            vgm_cli.write_bytes(b"cli")
+            raw = root / "character_100161.usm"
+            raw.write_bytes(b"raw-usm")
+
+            movie = MovieFile.from_local(raw)
+            settings = RuntimeSettings(
+                enable_convert=True,
+                convert_video=True,
+                usmtoolkit_path=str(usm_exe),
+                vgmstream_path=str(vgm_cli),
+            )
+            failed_proc = SimpleNamespace(
+                returncode=1,
+                stdout="adx audio detected, convert to wav...\n",
+                stderr=(
+                    "FATAL ERROR: The system cannot find the file specified. "
+                    "at UsmToolkit.Helpers.ExecuteProcess(String fileName, String arguments)"
+                ),
+            )
+            with patch(
+                "src.files.movie_file.run_external_process",
+                return_value=failed_proc,
+            ):
+                with self.assertRaises(RuntimeError) as ctx:
+                    movie.convert(settings=settings)
+
+            msg = str(ctx.exception)
+            self.assertIn("vgmstream-cli.exe", msg)
+            self.assertIn("vgmstream\\test.exe", msg)
+            self.assertIn("The system cannot find the file specified", msg)
+            # Never silently copy/mutate files inside external tool folders
+            self.assertFalse((vgm_dir / "test.exe").exists())
+            self.assertEqual(raw.read_bytes(), b"raw-usm")
+
     def test_multiple_awb_subsongs_keep_distinct_wav_outputs(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)

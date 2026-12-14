@@ -63,6 +63,7 @@ from .config import (
     SETTINGS_PATH,
     normalize_image_format,
     runtime_state_path,
+    usmtoolkit_adx_test_exe_path,
 )
 from .raw_cleanup import RunCancellation
 from .dataminer import (
@@ -195,7 +196,7 @@ CDN_PATH_VALUE_TO_LABEL = {value: label for label, value in CDN_PATH_CHOICES}
 
 MASTER_DB_PROVIDER_LABELS: tuple[tuple[str, str], ...] = (
     ("Official Direct CDN (0003.cdb)", MASTER_DB_SOURCE_OFFICIAL_CDB),
-    ("Robo Ninon", MASTER_DB_SOURCE_ROBO_NINON),
+    ("Third-Party Mirror", MASTER_DB_SOURCE_ROBO_NINON),
     ("Custom URL", MASTER_DB_SOURCE_CUSTOM),
 )
 
@@ -1024,7 +1025,7 @@ class KyoukaAssetExplorerApp:
             "Close": "Close this information window. No downloaded files or saved settings are changed.",
             "Project Repository": "Open the Kyouka Asset Explorer source repository, including releases, documentation, issues, and development history.",
             "Support the Author": "Open the project's support page. This is optional and does not affect application features.",
-            "Robo Ninon Site ↗": "Open the external Robo Ninon Master DB source page to review the database release information.",
+            "Third-Party Mirror Site ↗": "Open the external Third-Party Mirror Master DB source page to review the database release information.",
             "Download Metadata (0)": "Download the exact selected CDN resources discovered from the current Master DB search. The number in the label is the current selection count.",
             "Clear": "⚠️ Remove the selected entries from the metadata download queue. This does not delete files already downloaded.",
             "Send to Download Tab (Edit Filters)": "Copy the selected manifest/target into the Download tab so you can review or adjust its filters before downloading.",
@@ -1860,10 +1861,7 @@ class KyoukaAssetExplorerApp:
         )
         HoverTooltip(
             self.badge_usm,
-            lambda _event: (
-                "Video conversion backend: UsmToolkit. It processes supported .usm game video containers. "
-                "Click this indicator to open the upstream project."
-            ),
+            lambda _event: self._video_codec_badge_tooltip(),
             delay_ms=90,
         ) 
 
@@ -3156,8 +3154,6 @@ class KyoukaAssetExplorerApp:
         self.set_output_dir = tk.StringVar()
         self.set_vgm_path = tk.StringVar()
         self.set_usm_path = tk.StringVar()
-        self.audio_codec_hint_var = tk.StringVar(value="Not detected")
-        self.video_codec_hint_var = tk.StringVar(value="Not detected")
         self.set_workers = tk.IntVar(value=self.settings.max_workers)
         self.set_convert_workers = tk.IntVar(value=self.settings.max_convert_workers)
         self.set_conn_timeout = tk.IntVar(value=15)
@@ -3189,40 +3185,24 @@ class KyoukaAssetExplorerApp:
             command=lambda: self._browse_exe(self.set_vgm_path, "vgmstream-cli"),
         )
         self.btn_browse_vgm.grid(row=0, column=2, pady=2)
-        self.audio_codec_hint_label = ttk.Label(
-            ext_tools_box,
-            textvariable=self.audio_codec_hint_var,
-            style="Muted.TLabel",
-            wraplength=420,
-            justify="left",
-        )
-        self.audio_codec_hint_label.grid(row=1, column=1, columnspan=2, sticky="ew", padx=6, pady=(0, 4))
 
         self.video_codec_label = ttk.Label(ext_tools_box, text="Video Codec:", style="Card.TLabel")
-        self.video_codec_label.grid(row=2, column=0, sticky="w", pady=2)
+        self.video_codec_label.grid(row=1, column=0, sticky="w", pady=2)
         self.set_usm_entry = ttk.Entry(ext_tools_box, textvariable=self.set_usm_path)
-        self.set_usm_entry.grid(row=2, column=1, sticky="ew", padx=6, pady=2)
+        self.set_usm_entry.grid(row=1, column=1, sticky="ew", padx=6, pady=2)
         self.btn_browse_usm = ttk.Button(
             ext_tools_box,
             text="Browse...",
             command=lambda: self._browse_exe(self.set_usm_path, "UsmToolkit"),
         )
-        self.btn_browse_usm.grid(row=2, column=2, pady=2)
-        self.video_codec_hint_label = ttk.Label(
-            ext_tools_box,
-            textvariable=self.video_codec_hint_var,
-            style="Muted.TLabel",
-            wraplength=420,
-            justify="left",
-        )
-        self.video_codec_hint_label.grid(row=3, column=1, columnspan=2, sticky="ew", padx=6, pady=(0, 4))
+        self.btn_browse_usm.grid(row=1, column=2, pady=2)
 
         self.btn_auto_detect_codecs = ttk.Button(
             ext_tools_box,
             text="Auto-Detect",
             command=self._auto_detect_codecs,
         )
-        self.btn_auto_detect_codecs.grid(row=4, column=0, sticky="w", pady=(2, 0))
+        self.btn_auto_detect_codecs.grid(row=2, column=0, sticky="w", pady=(4, 0))
 
         if not isinstance(getattr(self, "_auto_detected_codec_paths", None), dict):
             self._auto_detected_codec_paths = {}
@@ -3293,11 +3273,9 @@ class KyoukaAssetExplorerApp:
             self.audio_codec_label,
             self.set_vgm_entry,
             self.btn_browse_vgm,
-            self.audio_codec_hint_label,
             self.video_codec_label,
             self.set_usm_entry,
             self.btn_browse_usm,
-            self.video_codec_hint_label,
             self.btn_auto_detect_codecs,
         ]
         for idx, (label, var, lo, hi, tip) in enumerate(spin_rows, start=2):
@@ -3321,7 +3299,7 @@ class KyoukaAssetExplorerApp:
         db_provider_lbl.grid(row=0, column=0, sticky="w", padx=(0, 8), pady=3)
         self.master_db_source_combo = ttk.Combobox(
             db_source_box, textvariable=self.set_master_db_source,
-            values=("Official Direct CDN (0003.cdb)", "Robo Ninon", "Custom URL"),
+            values=tuple(label for label, _ in MASTER_DB_PROVIDER_LABELS),
             state="readonly", width=28,
         )
         self.master_db_source_combo.grid(row=0, column=1, sticky="w", pady=3)
@@ -3331,7 +3309,7 @@ class KyoukaAssetExplorerApp:
         db_provider_tip = (
             "Choose which provider supplies the Master DB. Official Direct CDN (0003.cdb) is the default "
             "(derives a read-only SQLite cache in master_cdb_derived.db from the official JP CDN). "
-            "Robo Ninon and Custom URL store a separate master.db and remain selectable fallback providers. "
+            "Third-Party Mirror and Custom URL store a separate master.db and remain selectable fallback providers. "
             "Custom URL accepts a direct HTTPS download endpoint returning a valid SQLite Master DB."
         )
         db_url_lbl = ttk.Label(db_source_box, text="Custom HTTPS URL:", style="Card.TLabel")
@@ -3487,7 +3465,9 @@ class KyoukaAssetExplorerApp:
         )
         video_codec_tip = (
             "Optional explicit path to the Video Codec executable (UsmToolkit) used to convert .usm cutscenes to .mp4. "
-            "Leave blank to auto-detect from bundled usmtoolkit/ or PATH."
+            "Leave blank to auto-detect from bundled usmtoolkit/ or PATH. "
+            "ADX-audio .usm files also require vgmstream\\test.exe beside UsmToolkit.exe "
+            "(copy vgmstream-cli.exe to vgmstream\\test.exe if missing)."
         )
         auto_detect_tip = (
             "Probe bundled directories and system PATH for Audio Codec (vgmstream-cli) and Video Codec (UsmToolkit), "
@@ -3523,19 +3503,11 @@ class KyoukaAssetExplorerApp:
                 self.btn_browse_vgm,
                 "Browse for a custom vgmstream-cli executable for Audio (.awb -> .wav) conversion.",
             ),
-            (
-                self.audio_codec_hint_label,
-                "Shows whether Audio Codec (vgmstream-cli) is auto-detected, overridden by a custom path, or not detected.",
-            ),
             (self.video_codec_label, video_codec_tip),
             (self.set_usm_entry, video_codec_tip),
             (
                 self.btn_browse_usm,
                 "Browse for a custom UsmToolkit executable for Video (.usm -> .mp4) conversion.",
-            ),
-            (
-                self.video_codec_hint_label,
-                "Shows whether Video Codec (UsmToolkit) is auto-detected, overridden by a custom path, or not detected.",
             ),
             (self.btn_auto_detect_codecs, auto_detect_tip),
             (version_lbl, version_tip),
@@ -3570,44 +3542,7 @@ class KyoukaAssetExplorerApp:
             ]
         )
         self._settings_tab_widgets = settings_widgets
-        self._refresh_codec_status_hints()
-
-    @staticmethod
-    def _resolve_codec_display(
-        configured_raw: str,
-        resolved_path: Path | None,
-        *,
-        base_label: str,
-        tool_name: str,
-        auto_detected_unsaved_path: str = "",
-    ) -> tuple[str, str]:
-        """Compute dynamic codec label and muted status hint without mutating settings."""
-        raw = str(configured_raw or "").strip()
-        unsaved_raw = str(auto_detected_unsaved_path or "").strip()
-        if raw:
-            custom_path = Path(raw).expanduser()
-            if custom_path.is_file():
-                if unsaved_raw and raw == unsaved_raw:
-                    return (
-                        f"{base_label} ({tool_name}):",
-                        f"Auto-detected (unsaved): {custom_path.resolve()}",
-                    )
-                return (
-                    f"{base_label} ({tool_name}):",
-                    f"Custom override: {custom_path.resolve()}",
-                )
-            if resolved_path is not None:
-                return (
-                    f"{base_label} ({tool_name}):",
-                    f"Auto-detected: {resolved_path} (custom path not found)",
-                )
-            return (f"{base_label}:", "Not detected (custom path not found)")
-        if resolved_path is not None:
-            return (
-                f"{base_label} ({tool_name}):",
-                f"Auto-detected: {resolved_path}",
-            )
-        return (f"{base_label}:", "Not detected")
+        self._populate_codec_entries_from_settings()
 
     def _on_codec_entry_changed(self, kind: str, var: tk.StringVar) -> None:
         auto_map = getattr(self, "_auto_detected_codec_paths", None)
@@ -3615,70 +3550,70 @@ class KyoukaAssetExplorerApp:
             current = str(var.get() or "").strip()
             if current != auto_map[kind]:
                 auto_map.pop(kind, None)
-        self._refresh_codec_status_hints()
 
-    def _refresh_codec_status_hints(self) -> None:
-        """Refresh Audio/Video Codec labels and status hints without modifying saved settings."""
+    def _populate_codec_entries_from_settings(self) -> None:
+        """Populate Audio/Video codec boxes from settings or auto-detect when blank without saving."""
         if not hasattr(self, "set_vgm_path") or not hasattr(self, "set_usm_path"):
             return
-        cur_vgm = str(self.set_vgm_path.get() or "").strip()
-        cur_usm = str(self.set_usm_path.get() or "").strip()
-        auto_map = getattr(self, "_auto_detected_codec_paths", None)
-        unsaved_vgm = auto_map.get("audio", "") if isinstance(auto_map, dict) else ""
-        unsaved_usm = auto_map.get("video", "") if isinstance(auto_map, dict) else ""
-        if isinstance(auto_map, dict):
-            if unsaved_vgm and cur_vgm != unsaved_vgm:
-                auto_map.pop("audio", None)
-                unsaved_vgm = ""
-            if unsaved_usm and cur_usm != unsaved_usm:
-                auto_map.pop("video", None)
-                unsaved_usm = ""
-        probe = replace(self.settings, vgmstream_path=cur_vgm, usmtoolkit_path=cur_usm)
-        resolved_vgm = probe.resolve_vgmstream_path()
-        resolved_usm = probe.resolve_usmtoolkit_path()
-
-        audio_label, audio_hint = self._resolve_codec_display(
-            cur_vgm,
-            resolved_vgm,
-            base_label="Audio Codec",
-            tool_name="vgmstream-cli",
-            auto_detected_unsaved_path=unsaved_vgm,
-        )
-        video_label, video_hint = self._resolve_codec_display(
-            cur_usm,
-            resolved_usm,
-            base_label="Video Codec",
-            tool_name="UsmToolkit",
-            auto_detected_unsaved_path=unsaved_usm,
-        )
-
-        if hasattr(self, "audio_codec_label"):
-            self.audio_codec_label.configure(text=audio_label)
-        if hasattr(self, "audio_codec_hint_var"):
-            self.audio_codec_hint_var.set(audio_hint)
-        if hasattr(self, "video_codec_label"):
-            self.video_codec_label.configure(text=video_label)
-        if hasattr(self, "video_codec_hint_var"):
-            self.video_codec_hint_var.set(video_hint)
-
-    def _auto_detect_codecs(self) -> None:
-        """Probe Audio/Video codecs and populate blank fields without overwriting valid overrides."""
         if not isinstance(getattr(self, "_auto_detected_codec_paths", None), dict):
             self._auto_detected_codec_paths = {}
+        else:
+            self._auto_detected_codec_paths.clear()
+
+        s = self.settings
+        raw_vgm = str(getattr(s, "vgmstream_path", "") or "").strip()
+        if raw_vgm:
+            self.set_vgm_path.set(raw_vgm)
+        else:
+            resolved_vgm = s.resolve_vgmstream_path()
+            if resolved_vgm is not None:
+                resolved_str = str(resolved_vgm)
+                self._auto_detected_codec_paths["audio"] = resolved_str
+                self.set_vgm_path.set(resolved_str)
+            else:
+                self.set_vgm_path.set("")
+
+        raw_usm = str(getattr(s, "usmtoolkit_path", "") or "").strip()
+        if raw_usm:
+            self.set_usm_path.set(raw_usm)
+        else:
+            resolved_usm = s.resolve_usmtoolkit_path()
+            if resolved_usm is not None:
+                resolved_str = str(resolved_usm)
+                self._auto_detected_codec_paths["video"] = resolved_str
+                self.set_usm_path.set(resolved_str)
+            else:
+                self.set_usm_path.set("")
+
+    def _auto_detect_codecs(self) -> None:
+        """Probe Audio/Video codecs and populate blank/auto-detected fields without saving."""
+        if not isinstance(getattr(self, "_auto_detected_codec_paths", None), dict):
+            self._auto_detected_codec_paths = {}
+        auto_map = self._auto_detected_codec_paths
         cur_vgm = str(self.set_vgm_path.get() or "").strip() if hasattr(self, "set_vgm_path") else ""
         cur_usm = str(self.set_usm_path.get() or "").strip() if hasattr(self, "set_usm_path") else ""
 
-        probe = replace(self.settings, vgmstream_path=cur_vgm, usmtoolkit_path=cur_usm)
+        vgm_is_auto = (not cur_vgm) or (cur_vgm == auto_map.get("audio"))
+        usm_is_auto = (not cur_usm) or (cur_usm == auto_map.get("video"))
+        probe = replace(
+            self.settings,
+            vgmstream_path="" if vgm_is_auto else cur_vgm,
+            usmtoolkit_path="" if usm_is_auto else cur_usm,
+        )
         resolved_vgm = probe.resolve_vgmstream_path()
         resolved_usm = probe.resolve_usmtoolkit_path()
 
         report_lines: list[str] = []
-        if not cur_vgm:
+        if vgm_is_auto:
             if resolved_vgm is not None:
-                self._auto_detected_codec_paths["audio"] = str(resolved_vgm)
-                self.set_vgm_path.set(str(resolved_vgm))
+                resolved_str = str(resolved_vgm)
+                auto_map["audio"] = resolved_str
+                self.set_vgm_path.set(resolved_str)
                 report_lines.append(f"Audio Codec (vgmstream-cli): Auto-detected at {resolved_vgm}")
             else:
+                auto_map.pop("audio", None)
+                if cur_vgm:
+                    self.set_vgm_path.set("")
                 report_lines.append("Audio Codec (vgmstream-cli): Not detected")
         else:
             if Path(cur_vgm).expanduser().is_file():
@@ -3695,19 +3630,28 @@ class KyoukaAssetExplorerApp:
                     f"Audio Codec (vgmstream-cli): Preserved custom entry {cur_vgm} (not found)"
                 )
 
-        if not cur_usm:
+        effective_usm: Path | None = None
+        if usm_is_auto:
             if resolved_usm is not None:
-                self._auto_detected_codec_paths["video"] = str(resolved_usm)
-                self.set_usm_path.set(str(resolved_usm))
+                resolved_str = str(resolved_usm)
+                auto_map["video"] = resolved_str
+                self.set_usm_path.set(resolved_str)
+                effective_usm = resolved_usm
                 report_lines.append(f"Video Codec (UsmToolkit): Auto-detected at {resolved_usm}")
             else:
+                auto_map.pop("video", None)
+                if cur_usm:
+                    self.set_usm_path.set("")
                 report_lines.append("Video Codec (UsmToolkit): Not detected")
         else:
-            if Path(cur_usm).expanduser().is_file():
+            custom_usm = Path(cur_usm).expanduser()
+            if custom_usm.is_file():
+                effective_usm = custom_usm.resolve()
                 report_lines.append(
                     f"Video Codec (UsmToolkit): Preserved custom override {cur_usm}"
                 )
             elif resolved_usm is not None:
+                effective_usm = resolved_usm
                 report_lines.append(
                     f"Video Codec (UsmToolkit): Preserved custom entry {cur_usm} "
                     f"(not found on disk; auto-detected fallback: {resolved_usm})"
@@ -3717,10 +3661,24 @@ class KyoukaAssetExplorerApp:
                     f"Video Codec (UsmToolkit): Preserved custom entry {cur_usm} (not found)"
                 )
 
-        self._refresh_codec_status_hints()
+        adx_missing_warning = ""
+        if effective_usm is not None:
+            expected_test_exe = usmtoolkit_adx_test_exe_path(effective_usm)
+            if not expected_test_exe.is_file():
+                adx_missing_warning = (
+                    f"Warning: {expected_test_exe} is missing. Copy vgmstream-cli.exe to "
+                    "vgmstream\\test.exe for ADX-audio .usm video conversion."
+                )
+                report_lines.append(adx_missing_warning)
+
         summary_msg = "\n".join(report_lines)
         if hasattr(self, "_append_log"):
-            level = "success" if (resolved_vgm is not None or resolved_usm is not None) else "info"
+            if adx_missing_warning:
+                level = "warn"
+            elif resolved_vgm is not None or resolved_usm is not None:
+                level = "success"
+            else:
+                level = "info"
             self._append_log(level, "[SETTINGS] Codec Auto-Detect: " + " | ".join(report_lines))
         messagebox.showinfo(
             "Codec Auto-Detection",
@@ -3733,12 +3691,10 @@ class KyoukaAssetExplorerApp:
     # ------------------------------------------------------------------
     def _sync_settings_to_widgets(self) -> None:
         self._clear_raw_consent()
-        self._auto_detected_codec_paths = {}
         s = self.settings
         # Settings tab
         self.set_output_dir.set(str(s.resolve_output_dir()))
-        self.set_vgm_path.set(s.vgmstream_path)
-        self.set_usm_path.set(s.usmtoolkit_path)
+        self._populate_codec_entries_from_settings()
         self.set_master_db_source.set(
             _master_db_source_label(s.master_db_source)
         )
@@ -3788,7 +3744,6 @@ class KyoukaAssetExplorerApp:
         if hasattr(self, "quick_prefix_filenames_var"):
             self.quick_prefix_filenames_var.set(bool(getattr(s, "prefix_extracted_filenames", False)))
         self._update_quick_conv_state()
-        self._refresh_codec_status_hints()
         self._refresh_cdb_default_path_hints()
         self._update_download_action_summary()
 
@@ -4382,7 +4337,7 @@ class KyoukaAssetExplorerApp:
                 f"RSA signature: {rsa_status}; AES-GCM: {aes_status}",
             )
         if source == MASTER_DB_SOURCE_ROBO_NINON:
-            return ("OK (Robo Ninon)", "Source: Robo Ninon mirror")
+            return ("OK (Third-Party Mirror)", "Source: Third-Party Mirror")
         return ("OK (Custom URL)", "Source: Custom HTTPS URL")
 
     def _require_master_db(self) -> bool:
@@ -4457,7 +4412,10 @@ class KyoukaAssetExplorerApp:
                         metadata["version"] = prov_fallback.get("truth_version")
             version = str(metadata.get("version") or "version not recorded")
             size_mb = active_db.stat().st_size / (1024 * 1024)
-            local_source = str(metadata.get("source") or "source not recorded")
+            raw_local_source = str(metadata.get("source") or "source not recorded")
+            local_source = (
+                "Third-Party Mirror" if raw_local_source == "Robo Ninon" else raw_local_source
+            )
             local_url = str(metadata.get("source_url") or "")
             source_changed = bool(
                 active_source != MASTER_DB_SOURCE_OFFICIAL_CDB
@@ -6820,9 +6778,36 @@ class KyoukaAssetExplorerApp:
         self._refresh_tool_badges()
         self._refresh_master_db_status()
 
+    def _video_codec_badge_tooltip(self) -> str:
+        usm_path = self.settings.resolve_usmtoolkit_path()
+        if usm_path is None:
+            return (
+                "Video conversion backend: UsmToolkit (not found). "
+                "Configure Video Codec in Settings to convert .usm videos to .mp4. "
+                "Click this indicator to open the upstream project."
+            )
+        expected_test_exe = usmtoolkit_adx_test_exe_path(usm_path)
+        if not expected_test_exe.is_file():
+            return (
+                f"Video conversion backend: UsmToolkit found at {usm_path}, "
+                f"but {expected_test_exe} is missing. "
+                "Non-ADX .usm videos can convert, but ADX-audio .usm videos (such as character_*.usm) "
+                "will fail until vgmstream-cli.exe is copied to vgmstream\\test.exe. "
+                "Click this indicator to open the upstream project."
+            )
+        return (
+            "Video conversion backend: UsmToolkit (vgmstream\\test.exe present for ADX audio). "
+            "It processes supported .usm game video containers. "
+            "Click this indicator to open the upstream project."
+        )
+
     def _refresh_tool_badges(self) -> None:
         vgm_ok = self.settings.resolve_vgmstream_path() is not None
-        usm_ok = self.settings.resolve_usmtoolkit_path() is not None
+        usm_path = self.settings.resolve_usmtoolkit_path()
+        usm_adx_ok = (
+            usm_path is not None
+            and self.settings.resolve_usmtoolkit_adx_vgmstream_path(usm_path) is not None
+        )
 
         def _style_badge(lbl: tk.Label, name: str, ok: bool) -> None:
             if ok:
@@ -6832,7 +6817,16 @@ class KyoukaAssetExplorerApp:
 
         _style_badge(self.badge_unity, "UnityPy", HAS_UNITYPY)
         _style_badge(self.badge_vgm, "Audio codec", vgm_ok)
-        _style_badge(self.badge_usm, "Video codec", usm_ok)
+        if usm_path is None:
+            _style_badge(self.badge_usm, "Video codec", False)
+        elif not usm_adx_ok:
+            self.badge_usm.configure(
+                text="Video codec: Missing vgmstream\\test.exe",
+                bg="#F7ECD3",
+                fg=COLORS["warn"],
+            )
+        else:
+            _style_badge(self.badge_usm, "Video codec", True)
 
     def _open_vgmstream_repository(self) -> None:
         """Open the upstream vgmstream audio conversion repository."""
