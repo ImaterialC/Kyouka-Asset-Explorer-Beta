@@ -835,6 +835,99 @@ class ConverterFallbackTests(unittest.TestCase):
             self.assertFalse((vgm_dir / "test.exe").exists())
             self.assertEqual(raw.read_bytes(), b"raw-usm")
 
+    def test_movie_adx_diagnostic_handles_file_not_found_and_negative_controls(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            tool_dir = root / "usmtoolkit"
+            vgm_dir = tool_dir / "vgmstream"
+            vgm_dir.mkdir(parents=True)
+            usm_exe = tool_dir / "UsmToolkit.exe"
+            usm_exe.write_bytes(b"tool")
+            vgm_cli = vgm_dir / "vgmstream-cli.exe"
+            vgm_cli.write_bytes(b"cli")
+            raw = root / "character_100161.usm"
+            raw.write_bytes(b"raw-usm")
+
+            movie = MovieFile.from_local(raw)
+            settings = RuntimeSettings(
+                enable_convert=True,
+                convert_video=True,
+                usmtoolkit_path=str(usm_exe),
+                vgmstream_path=str(vgm_cli),
+            )
+
+            # 1. Positive case: missing test.exe + "file not found" via ExecuteProcess without "adx" text
+            file_not_found_proc = SimpleNamespace(
+                returncode=1,
+                stdout="",
+                stderr=(
+                    "Win32Exception: File not found "
+                    "at UsmToolkit.Helpers.ExecuteProcess(String fileName, String arguments)"
+                ),
+            )
+            with patch(
+                "src.files.movie_file.run_external_process",
+                return_value=file_not_found_proc,
+            ):
+                with self.assertRaises(RuntimeError) as ctx:
+                    movie.convert(settings=settings)
+            self.assertIn("vgmstream\\test.exe", str(ctx.exception))
+            self.assertFalse((vgm_dir / "test.exe").exists())
+
+            # 2. Negative control: missing test.exe + non-missing-file ADX error must NOT blame test.exe
+            adx_decode_err = SimpleNamespace(
+                returncode=1,
+                stdout="adx audio detected, convert to wav...\n",
+                stderr="ADX decode error: unsupported channel layout",
+            )
+            with patch(
+                "src.files.movie_file.run_external_process",
+                return_value=adx_decode_err,
+            ):
+                with self.assertRaises(RuntimeError) as ctx:
+                    movie.convert(settings=settings)
+            self.assertNotIn("Copy vgmstream-cli.exe", str(ctx.exception))
+            self.assertIn("ADX decode error", str(ctx.exception))
+
+            # 3. Negative control: missing test.exe + generic ExecuteProcess failure without missing-file evidence
+            generic_exec_err = SimpleNamespace(
+                returncode=1,
+                stdout="",
+                stderr=(
+                    "Access is denied "
+                    "at UsmToolkit.Helpers.ExecuteProcess(String fileName, String arguments)"
+                ),
+            )
+            with patch(
+                "src.files.movie_file.run_external_process",
+                return_value=generic_exec_err,
+            ):
+                with self.assertRaises(RuntimeError) as ctx:
+                    movie.convert(settings=settings)
+            self.assertNotIn("Copy vgmstream-cli.exe", str(ctx.exception))
+            self.assertIn("Access is denied", str(ctx.exception))
+
+            # 4. Negative control: when vgmstream/test.exe ALREADY exists, never blame missing test.exe
+            (vgm_dir / "test.exe").write_bytes(b"cli")
+            other_missing_file_err = SimpleNamespace(
+                returncode=1,
+                stdout="adx audio detected, convert to wav...\n",
+                stderr=(
+                    "The system cannot find the file specified. "
+                    "at UsmToolkit.Helpers.ExecuteProcess(String fileName, String arguments)"
+                ),
+            )
+            with patch(
+                "src.files.movie_file.run_external_process",
+                return_value=other_missing_file_err,
+            ):
+                with self.assertRaises(RuntimeError) as ctx:
+                    movie.convert(settings=settings)
+            self.assertNotIn("Copy vgmstream-cli.exe", str(ctx.exception))
+            self.assertIn("The system cannot find the file specified", str(ctx.exception))
+
     def test_multiple_awb_subsongs_keep_distinct_wav_outputs(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)

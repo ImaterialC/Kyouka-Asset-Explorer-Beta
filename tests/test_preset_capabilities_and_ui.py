@@ -15,6 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import src.config as config_module
 from src.alias_catalog import AliasCatalog, AliasResolution
 from src.cli import PRESETS
 from src.config import MASTER_DB_SOURCE_ROBO_NINON, RuntimeSettings
@@ -1870,7 +1871,7 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
                     self.assertFalse(config_file.exists())
 
                 # 4. Explicit valid manual override is NEVER overwritten by Auto-Detect
-                #    and missing vgmstream/test.exe triggers an Auto-Detect warning
+                #    and missing vgmstream/test.exe triggers a showwarning dialog (not showinfo)
                 app.settings = RuntimeSettings(
                     output_dir=str(tmp),
                     vgmstream_path=str(custom_vgm),
@@ -1881,6 +1882,7 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
                     patch("src.config.Config.usmtoolkit_path", bundled_usm),
                     patch("src.config.shutil.which", return_value=None),
                     patch("src.gui.messagebox.showinfo") as info,
+                    patch("src.gui.messagebox.showwarning") as warn,
                 ):
                     KyoukaAssetExplorerApp._sync_settings_to_widgets(app)
                     self.assertEqual(app.set_vgm_path.get(), str(custom_vgm))
@@ -1890,11 +1892,102 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
                     self.assertEqual(Path(app.set_usm_path.get()).resolve(), bundled_usm.resolve())
                     self.assertEqual(app.audio_codec_label.cget("text"), "Audio Codec:")
                     self.assertEqual(app.video_codec_label.cget("text"), "Video Codec:")
-                    dialog_msg = info.call_args.args[1]
+                    info.assert_not_called()
+                    warn.assert_called_once()
+                    dialog_msg = warn.call_args.args[1]
                     self.assertIn("vgmstream\\test.exe", dialog_msg)
                     self.assertIn("vgmstream-cli.exe", dialog_msg)
                     self.assertFalse((bundled_vgm_dir / "test.exe").exists())
                     self.assertFalse(config_file.exists())
+            finally:
+                root.destroy()
+
+    def test_unrelated_settings_save_does_not_pin_auto_detected_codec_paths(self) -> None:
+        try:
+            root = tk.Tk()
+            root.withdraw()
+        except tk.TclError as exc:
+            self.skipTest(f"Real Tk display unavailable in this environment: {exc}")
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            bundled_dir = tmp / "usmtoolkit"
+            bundled_vgm_dir = bundled_dir / "vgmstream"
+            bundled_vgm_dir.mkdir(parents=True)
+            bundled_vgm = bundled_vgm_dir / "vgmstream-cli.exe"
+            bundled_usm = bundled_dir / "UsmToolkit.exe"
+            custom_vgm = tmp / "custom_vgm.exe"
+            for f in (bundled_vgm, bundled_usm, custom_vgm):
+                f.write_bytes(b"exe")
+            config_file = tmp / "kyouka_config.json"
+
+            try:
+                app = object.__new__(KyoukaAssetExplorerApp)
+                app.root = root
+                app.settings = RuntimeSettings(output_dir=str(tmp))
+                app._explicit_widget_tooltips = {}
+                app._settings_tab_widgets = []
+                app._append_log = Mock()
+                app._sync_truth_version_label = Mock()
+                app._invalidate_download_preview = Mock()
+                app._render_download_workspace = Mock()
+                app._invalidate_explorer_alias_cache = Mock()
+                app._refresh_tool_badges = Mock()
+                app._refresh_master_db_status = Mock()
+                app._dm_lock = threading.Lock()
+                app._dm = None
+                app.notebook = ttk.Notebook(root)
+                app.quick_mode_combo = Mock()
+                app.quick_enable_conv_var = FakeValue(False)
+                app.quick_conv_img = FakeValue(True)
+                app.quick_conv_story = FakeValue(True)
+                app.quick_conv_text = FakeValue(True)
+                app.quick_conv_spine = FakeValue(False)
+                app.quick_conv_audio = FakeValue(False)
+                app.quick_conv_video = FakeValue(False)
+                app._quick_conv_checks = []
+                app.asset_content_profile_var = FakeValue("All supported")
+                app.skip_unindexed_content_var = FakeValue(False)
+                app._update_download_action_summary = Mock()
+
+                with (
+                    patch("src.config.Config.vgmstream_path", bundled_vgm),
+                    patch("src.config.Config.usmtoolkit_path", bundled_usm),
+                    patch("src.config.shutil.which", return_value=None),
+                    patch.object(config_module, "SETTINGS_PATH", config_file),
+                    patch("src.gui.SETTINGS_PATH", config_file),
+                    patch("src.gui.messagebox.showinfo"),
+                    patch("src.gui.messagebox.showerror") as showerror,
+                ):
+                    KyoukaAssetExplorerApp._build_tab_settings(app)
+                    KyoukaAssetExplorerApp._sync_settings_to_widgets(app)
+                    self.assertEqual(Path(app.set_vgm_path.get()).resolve(), bundled_vgm.resolve())
+                    self.assertEqual(Path(app.set_usm_path.get()).resolve(), bundled_usm.resolve())
+
+                    # 1. Edit an unrelated setting and save -> auto-detected codec paths stay "" in config
+                    app.set_workers.set(6)
+                    KyoukaAssetExplorerApp._save_settings_from_tab(app)
+                    showerror.assert_not_called()
+                    loaded = RuntimeSettings.load(path=config_file)
+                    self.assertEqual(loaded.max_workers, 6)
+                    self.assertEqual(loaded.vgmstream_path, "")
+                    self.assertEqual(loaded.usmtoolkit_path, "")
+                    self.assertEqual(Path(app.set_vgm_path.get()).resolve(), bundled_vgm.resolve())
+                    self.assertEqual(Path(app.set_usm_path.get()).resolve(), bundled_usm.resolve())
+
+                    # 2. Explicit custom override IS saved
+                    app.set_vgm_path.set(str(custom_vgm))
+                    KyoukaAssetExplorerApp._save_settings_from_tab(app)
+                    loaded = RuntimeSettings.load(path=config_file)
+                    self.assertEqual(loaded.vgmstream_path, str(custom_vgm))
+                    self.assertEqual(loaded.usmtoolkit_path, "")
+
+                    # 3. Clearing the custom override back to blank reverts config to ""
+                    app.set_vgm_path.set("")
+                    KyoukaAssetExplorerApp._save_settings_from_tab(app)
+                    loaded = RuntimeSettings.load(path=config_file)
+                    self.assertEqual(loaded.vgmstream_path, "")
+                    self.assertEqual(Path(app.set_vgm_path.get()).resolve(), bundled_vgm.resolve())
             finally:
                 root.destroy()
 
@@ -2018,8 +2111,58 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
                 KyoukaAssetExplorerApp._refresh_tool_badges(app)
                 self.assertEqual(app.badge_usm.cget("text"), "Video codec: OK")
                 self.assertEqual(app.badge_usm.cget("fg"), COLORS["success"])
+
+                # 4. Badge tooltips describe file presence only, and badge colors meet WCAG AA (>= 4.5:1)
+                audio_tip = KyoukaAssetExplorerApp._audio_codec_badge_tooltip(app)
+                video_tip = KyoukaAssetExplorerApp._video_codec_badge_tooltip(app)
+                self.assertIn("file presence check only", audio_tip.casefold())
+                self.assertIn("file presence check only", video_tip.casefold())
+
+                def _rel_lum(hex_color: str) -> float:
+                    vals = [int(hex_color.lstrip("#")[i : i + 2], 16) / 255.0 for i in (0, 2, 4)]
+                    lin = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in vals]
+                    return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+
+                def _contrast(fg: str, bg: str) -> float:
+                    l1, l2 = _rel_lum(fg), _rel_lum(bg)
+                    return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+
+                self.assertGreaterEqual(_contrast(str(app.badge_usm.cget("fg")), str(app.badge_usm.cget("bg"))), 4.5)
+                self.assertGreaterEqual(_contrast(COLORS["warn"], "#F7ECD3"), 4.5)
+                self.assertGreaterEqual(_contrast(COLORS["success"], "#E3F2E9"), 4.5)
+
+                app.master_db_status_var = FakeValue("")
+                app.master_db_info_label = tk.Label(root)
+                KyoukaAssetExplorerApp._set_master_db_status(app, "Checking...", "checking")
+                self.assertGreaterEqual(
+                    _contrast(str(app.master_db_info_label.cget("fg")), str(app.master_db_info_label.cget("bg"))),
+                    4.5,
+                )
             finally:
                 root.destroy()
+
+    def test_orphaned_roboninon_mirror_tooltip_and_helper_removed(self) -> None:
+        self.assertFalse(hasattr(KyoukaAssetExplorerApp, "_open_roboninon_site"))
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app._explicit_widget_tooltips = {}
+
+        class TooltipWidget:
+            master = None
+
+            def __init__(self, text: str) -> None:
+                self.text = text
+
+            def cget(self, option: str) -> str:
+                return self.text if option == "text" else ""
+
+            def winfo_class(self) -> str:
+                return "Label"
+
+        for label in ("Third-Party Mirror Site ↗", "Robo Ninon Site ↗"):
+            with self.subTest(label=label):
+                tooltip = KyoukaAssetExplorerApp._tooltip_widget_text(app, TooltipWidget(label))
+                self.assertNotIn("Third-Party Mirror Site", tooltip)
+                self.assertNotIn("Robo Ninon Site", tooltip)
 
     def test_visible_ui_hides_robo_ninon_while_preserving_internal_key(self) -> None:
         self.assertEqual(

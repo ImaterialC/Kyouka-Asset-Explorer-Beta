@@ -462,8 +462,8 @@ COLORS = {
     "blue": "#BFD7F2",
     "navy": "#39334F",
     "gold": "#D7B45D",
-    "success": "#438866",
-    "warn": "#A87824",
+    "success": "#2E6A4D",
+    "warn": "#805812",
     "danger": "#B84F67",
     "danger_hover": "#A33F58",
     "skip": "#8B839A",
@@ -1025,7 +1025,6 @@ class KyoukaAssetExplorerApp:
             "Close": "Close this information window. No downloaded files or saved settings are changed.",
             "Project Repository": "Open the Kyouka Asset Explorer source repository, including releases, documentation, issues, and development history.",
             "Support the Author": "Open the project's support page. This is optional and does not affect application features.",
-            "Third-Party Mirror Site ↗": "Open the external Third-Party Mirror Master DB source page to review the database release information.",
             "Download Metadata (0)": "Download the exact selected CDN resources discovered from the current Master DB search. The number in the label is the current selection count.",
             "Clear": "⚠️ Remove the selected entries from the metadata download queue. This does not delete files already downloaded.",
             "Send to Download Tab (Edit Filters)": "Copy the selected manifest/target into the Download tab so you can review or adjust its filters before downloading.",
@@ -1816,7 +1815,7 @@ class KyoukaAssetExplorerApp:
         self.master_db_info_label = tk.Label(
             badge_row, text="Master DB: Checking… ⓘ", padx=8, pady=2,
             font=("Segoe UI", 8, "bold"), cursor="hand2",
-            bg="#E8EAF7", fg=COLORS["accent"],
+            bg="#E8EAF7", fg="#634699",
         )
         self.master_db_info_label.pack(side="left", padx=3)
         self.master_db_info_label.bind(
@@ -1853,10 +1852,7 @@ class KyoukaAssetExplorerApp:
         )
         HoverTooltip(
             self.badge_vgm,
-            lambda _event: (
-                "Audio conversion backend: vgmstream / vgmstream-cli. It decodes supported game audio such as "
-                ".awb files. Click this indicator to open the upstream project."
-            ),
+            lambda _event: self._audio_codec_badge_tooltip(),
             delay_ms=90,
         )
         HoverTooltip(
@@ -3470,8 +3466,8 @@ class KyoukaAssetExplorerApp:
             "(copy vgmstream-cli.exe to vgmstream\\test.exe if missing)."
         )
         auto_detect_tip = (
-            "Probe bundled directories and system PATH for Audio Codec (vgmstream-cli) and Video Codec (UsmToolkit), "
-            "populating blank fields while preserving any valid custom override."
+            "Probe bundled directories and system PATH for Audio Codec (vgmstream-cli) and Video Codec (UsmToolkit) "
+            "executable files (file presence check only), populating blank fields while preserving any valid custom override."
         )
         version_tip = (
             "Pin a specific game TruthVersion number, or enter 'auto' to detect the latest published CDN TruthVersion at startup."
@@ -3680,11 +3676,23 @@ class KyoukaAssetExplorerApp:
             else:
                 level = "info"
             self._append_log(level, "[SETTINGS] Codec Auto-Detect: " + " | ".join(report_lines))
-        messagebox.showinfo(
-            "Codec Auto-Detection",
-            summary_msg + "\n\nClick Save Settings to persist updated paths.",
-            parent=getattr(self, "root", None),
+        dialog_msg = (
+            summary_msg
+            + "\n\nAuto-detected paths stay automatic (unpinned in kyouka_config.json) on Save Settings; "
+            "enter or browse a custom path to save an explicit override."
         )
+        if adx_missing_warning:
+            messagebox.showwarning(
+                "Codec Auto-Detection",
+                dialog_msg,
+                parent=getattr(self, "root", None),
+            )
+        else:
+            messagebox.showinfo(
+                "Codec Auto-Detection",
+                dialog_msg,
+                parent=getattr(self, "root", None),
+            )
 
     # ------------------------------------------------------------------
     # State Sync & Validation Helpers
@@ -4208,7 +4216,7 @@ class KyoukaAssetExplorerApp:
             if "ready" in lowered or "current" in lowered:
                 bg, fg = "#E3F2E9", COLORS["success"]
             elif "checking" in lowered:
-                bg, fg = "#E8EAF7", COLORS["accent"]
+                bg, fg = "#E8EAF7", "#634699"
             else:
                 bg, fg = "#F7ECD3", COLORS["warn"]
             label.configure(text=f"Master DB: {short_status} ⓘ", bg=bg, fg=fg)
@@ -6681,11 +6689,21 @@ class KyoukaAssetExplorerApp:
             )
             DatabaseUpdater.for_settings(candidate_settings)
 
+            auto_codec_map = getattr(self, "_auto_detected_codec_paths", None)
+            if not isinstance(auto_codec_map, dict):
+                auto_codec_map = {}
+            vgm_entry = self.set_vgm_path.get().strip()
+            if vgm_entry and vgm_entry == auto_codec_map.get("audio"):
+                vgm_entry = ""
+            usm_entry = self.set_usm_path.get().strip()
+            if usm_entry and usm_entry == auto_codec_map.get("video"):
+                usm_entry = ""
+
             updated = replace(
                 candidate_settings,
                 output_dir=str(output_path),
-                vgmstream_path=self.set_vgm_path.get().strip(),
-                usmtoolkit_path=self.set_usm_path.get().strip(),
+                vgmstream_path=vgm_entry,
+                usmtoolkit_path=usm_entry,
                 max_workers=max(1, min(MAX_DOWNLOAD_WORKERS, int(self.set_workers.get()))),
                 max_convert_workers=max(
                     1,
@@ -6778,6 +6796,21 @@ class KyoukaAssetExplorerApp:
         self._refresh_tool_badges()
         self._refresh_master_db_status()
 
+    def _audio_codec_badge_tooltip(self) -> str:
+        vgm_path = self.settings.resolve_vgmstream_path()
+        if vgm_path is None:
+            return (
+                "Audio conversion backend: vgmstream / vgmstream-cli (not found). "
+                "Configure Audio Codec in Settings to convert .awb audio to .wav. "
+                "Click this indicator to open the upstream project."
+            )
+        return (
+            f"Audio conversion backend: vgmstream-cli executable file found at {vgm_path} "
+            "(file presence check only; binary execution is not tested here). "
+            "It decodes supported game audio such as .awb files. "
+            "Click this indicator to open the upstream project."
+        )
+
     def _video_codec_badge_tooltip(self) -> str:
         usm_path = self.settings.resolve_usmtoolkit_path()
         if usm_path is None:
@@ -6789,14 +6822,15 @@ class KyoukaAssetExplorerApp:
         expected_test_exe = usmtoolkit_adx_test_exe_path(usm_path)
         if not expected_test_exe.is_file():
             return (
-                f"Video conversion backend: UsmToolkit found at {usm_path}, "
-                f"but {expected_test_exe} is missing. "
-                "Non-ADX .usm videos can convert, but ADX-audio .usm videos (such as character_*.usm) "
+                f"Video conversion backend: UsmToolkit executable file found at {usm_path} "
+                f"(file presence check only), but {expected_test_exe} is missing. "
+                "Non-ADX .usm videos may convert, but ADX-audio .usm videos (such as character_*.usm) "
                 "will fail until vgmstream-cli.exe is copied to vgmstream\\test.exe. "
                 "Click this indicator to open the upstream project."
             )
         return (
-            "Video conversion backend: UsmToolkit (vgmstream\\test.exe present for ADX audio). "
+            f"Video conversion backend: UsmToolkit executable file found at {usm_path} and "
+            f"{expected_test_exe} is present on disk (file presence check only; binary execution is not tested here). "
             "It processes supported .usm game video containers. "
             "Click this indicator to open the upstream project."
         )
@@ -6835,10 +6869,6 @@ class KyoukaAssetExplorerApp:
     def _open_usmtoolkit_repository(self) -> None:
         """Open the upstream UsmToolkit source repository."""
         webbrowser.open_new_tab("https://github.com/Rikux3/UsmToolkit")
-
-    def _open_roboninon_site(self) -> None:
-        """Open Robo Ninon's main site, beyond the database endpoint integrated here."""
-        webbrowser.open_new_tab("https://roboninon.win/")
 
     def _show_download_targets_tab(self) -> None:
         """Return to the single Download workspace."""

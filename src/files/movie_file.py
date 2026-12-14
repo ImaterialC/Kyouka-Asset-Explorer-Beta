@@ -174,21 +174,27 @@ class MovieFile(AbstractManifestFile, Extractable):
                 lowered = combined_output.casefold()
                 expected_test_exe = usmtoolkit_adx_test_exe_path(usmtoolkit)
                 missing_test_exe = not expected_test_exe.is_file()
+                has_missing_file_evidence = any(
+                    marker in lowered
+                    for marker in (
+                        "cannot find the file specified",
+                        "no such file",
+                        "file not found",
+                    )
+                )
+                has_adx_or_launch_context = any(
+                    marker in lowered
+                    for marker in (
+                        "adx",
+                        "vgmstream",
+                        "test.exe",
+                        "executeprocess",
+                    )
+                )
                 adx_missing_file = (
-                    "adx" in lowered
-                    and (
-                        missing_test_exe
-                        or "cannot find the file specified" in lowered
-                        or "no such file" in lowered
-                        or "file not found" in lowered
-                        or "executeprocess" in lowered
-                    )
-                ) or (
                     missing_test_exe
-                    and (
-                        "cannot find the file specified" in lowered
-                        or "executeprocess" in lowered
-                    )
+                    and has_missing_file_evidence
+                    and has_adx_or_launch_context
                 )
                 if adx_missing_file:
                     detail = f" Underlying error: {err}" if err else ""
