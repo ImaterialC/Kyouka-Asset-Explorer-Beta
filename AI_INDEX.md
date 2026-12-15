@@ -53,7 +53,7 @@
 - **Do not replace CDN mining with a DB-only shortcut.** Master DB rows, SQL exports, public mirrors, IDs, and filename matches are useful evidence/candidates, not proof of CDN ownership or substitutes for the original resource.
 - **Never blanket-download the CDN.** Resolve a bounded candidate set, preview exact targets, then let the user explicitly acquire it.
 - **Downstream responsibilities stay separate:** Story editing is Misora-Editor; translation/runtime and asset-swap application is PriconneRe-TL. Kyouka does not run CAT, edit/repack assets, Apply/Replace, or deploy into the game.
-- **CDB remains gated:** Beta has raw Stage A acquisition only. No CDB reader/writer/signature/repack integration; Issue #100 Phase B remains open and Phase C is not authorized.
+- **CDB read scope:** Authorized read-only Coneshell V3 `0003.cdb` decoding supports standalone non-Story text export and the derived read-only `master_cdb_derived.db`. `0004.cdb`, detached `.sig` verification, CDB writing/signing/repacking, and game deployment remain prohibited or unsupported.
 
 ## Evidence vocabulary
 

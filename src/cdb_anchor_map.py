@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Read-only structural + cryptographic anchor mapper and non-Story text exporter for 0003.cdb.
 
-Locates and maps the 20 verified non-Story text tables (6 Phase C2 + 14 Phase C3,
-plus ``unit_data`` for optional unit-name enrichment) inside any obfuscated
-``v1_<hash>`` SQLite database decoded from Coneshell V3 ``0003.cdb``, without
-Robo Ninon and resilient to future ``v1_<hash>`` salt rotations.
+Locates and maps the 38 verified non-Story text tables (6 Phase C2 + 14 Phase C3
++ 18 M-04A Option A, plus ``unit_data`` for optional unit-name enrichment)
+inside any obfuscated ``v1_<hash>`` SQLite database decoded from Coneshell V3
+``0003.cdb``, without Robo Ninon and resilient to future ``v1_<hash>`` salt
+rotations.
 
 Security and product boundaries:
 - Strictly read-only: decoded SQLite databases are opened exclusively via
@@ -64,6 +65,8 @@ EXPORT_CATEGORIES: tuple[str, ...] = (
     "furniture",
     "caravan",
     "profile_ui",
+    "talent_knight",
+    "abyss_deep",
 )
 ALL_CDB_CATEGORIES: tuple[str, ...] = EXPORT_CATEGORIES
 EXPORT_FORMATS: tuple[str, ...] = ("csv", "tsv", "json", "all")
@@ -91,7 +94,15 @@ CATEGORY_LOGICAL_TABLES: dict[str, tuple[str, ...]] = {
     "equipment": ("equipment_data", "unique_equipment_data"),
     "ex_equipment": ("ex_equipment_data", "ex_equipment_category"),
     "furniture": ("room_item", "room_item_detail"),
-    "caravan": ("caravan_dish",),
+    "caravan": (
+        "caravan_dish",
+        "caravan_buddy",
+        "caravan_buff_disp",
+        "caravan_treasure",
+        "caravan_navi_comment",
+        "caravan_event_effect",
+        "caravan_rival_bonus",
+    ),
     "profile_ui": (
         "unit_profile",
         "emblem_data",
@@ -99,6 +110,22 @@ CATEGORY_LOGICAL_TABLES: dict[str, tuple[str, ...]] = {
         "quest_data",
         "quest_area_data",
         "daily_mission_data",
+    ),
+    "talent_knight": (
+        "talent",
+        "talent_quest_data",
+        "talent_quest_battle_effect",
+        "talent_quest_enemy_parameter",
+        "knight_mission_data",
+        "unit_role_type",
+        "unit_role_mastery_slot_data",
+    ),
+    "abyss_deep": (
+        "abyss_schedule",
+        "abyss_quest_data",
+        "abyss_battle_effect",
+        "abyss_enemy_parameter",
+        "tdf_battle_effect",
     ),
 }
 
@@ -177,7 +204,7 @@ def anchor_digest_composite(key_values: Sequence[int], text_value: str) -> str:
 
 # All digests below are deterministic SHA-256 hashes of immutable early-game
 # (integer_key, text_value) pairs. No raw game dialogue text is stored here.
-DEFAULT_ANCHOR_SPECS: tuple[TableAnchorSpec, ...] = (
+_PHASE_C2_C3_ANCHOR_SPECS: tuple[TableAnchorSpec, ...] = (
     TableAnchorSpec(
         logical_name="unit_comments",
         category="homescreen",
@@ -769,6 +796,510 @@ DEFAULT_ANCHOR_SPECS: tuple[TableAnchorSpec, ...] = (
     ),
 )
 
+OPTION_A_ANCHOR_SPECS: tuple[TableAnchorSpec, ...] = (
+    TableAnchorSpec(
+        logical_name="talent",
+        category="talent_knight",
+        min_cols=3,
+        min_int_cols=1,
+        min_text_cols=2,
+        pk_arity=1,
+        key_column="talent_id",
+        primary_anchor_key="talent_id",
+        primary_anchor_text="talent_name",
+        unit_id_column=None,
+        optional=True,
+        export_fields=("talent_name",),
+        column_anchors={
+            ("talent_id", "talent_name"): (
+                AnchorDigestPair(1, "da707ccb1e51cd70a3339e275312c4ac4f669dcda7004849ed1c9eef2736942a"),
+                AnchorDigestPair(2, "caff172e62b9f323dadce668b919f835b1898341787cd6afe69a610a1aec7ebc"),
+                AnchorDigestPair(3, "687e6533e74478a71ed6193668f6a41e8425bbd3f9ab76c5a7fa8a673e0934ce"),
+            ),
+        },
+    ),
+    TableAnchorSpec(
+        logical_name="talent_quest_data",
+        category="talent_knight",
+        min_cols=26,
+        min_int_cols=23,
+        min_text_cols=3,
+        pk_arity=1,
+        key_column="quest_id",
+        primary_anchor_key="quest_id",
+        primary_anchor_text="quest_name",
+        unit_id_column=None,
+        optional=True,
+        export_fields=("quest_name",),
+        column_anchors={
+            ("quest_id", "quest_name"): (
+                AnchorDigestPair(81001001, "3764d1867073db4f9f40727dae775b548e73d5c73e0ab76ee1a5727a733ea1ca"),
+                AnchorDigestPair(81001002, "2f1aa07b9510b81460aa0f08d712f6641e3d386f849e90a4d07de74c80f5f207"),
+                AnchorDigestPair(81001003, "ccf3314bf4848cf88d0c22a341f0a0a26a88bc18a729d8c9c18c071e90dc8c55"),
+            ),
+        },
+    ),
+    TableAnchorSpec(
+        logical_name="talent_quest_battle_effect",
+        category="talent_knight",
+        min_cols=5,
+        min_int_cols=2,
+        min_text_cols=3,
+        pk_arity=1,
+        key_column="id",
+        primary_anchor_key="id",
+        primary_anchor_text="effect_name",
+        unit_id_column=None,
+        optional=True,
+        export_fields=("effect_name", "description"),
+        column_anchors={
+            ("id", "description"): (
+                AnchorDigestPair(100100101, "78b774944dbf0b7f1731f571abbd38e0b70d49cdf1eb139726f03cb072031dc4"),
+                AnchorDigestPair(100100102, "8f48debc61b0f4eba659e3e978345a27658cdad0b2994941edc329d1debb3a01"),
+                AnchorDigestPair(100100103, "d0aacd2e902ba1023ab0b689c17b33806fdcf69841d95e824b860d5c922373ae"),
+            ),
+            ("id", "effect_name"): (
+                AnchorDigestPair(100100101, "8b9366be80f169f129baa06afa5d18af336642e8eb2afb657b173daf6b89fb09"),
+                AnchorDigestPair(100100102, "ab3c34662d3645b9caee4140504b00d63e73418aa9bec26836a678e81443408c"),
+                AnchorDigestPair(100100103, "7383a01de02f36a31a654750c0a2c5991861c5313be43ab2c3ff92665aaea686"),
+            ),
+        },
+    ),
+    TableAnchorSpec(
+        logical_name="talent_quest_enemy_parameter",
+        category="talent_knight",
+        min_cols=44,
+        min_int_cols=43,
+        min_text_cols=1,
+        pk_arity=1,
+        key_column="enemy_id",
+        primary_anchor_key="enemy_id",
+        primary_anchor_text="name",
+        unit_id_column=None,
+        optional=True,
+        export_fields=("name",),
+        column_anchors={
+            ("enemy_id", "name"): (
+                AnchorDigestPair(810100100, "d6859c96c3589aadbbb67c3730ac9f52d62d4f4ce5b1f56c3d295200200625d3"),
+                AnchorDigestPair(810100101, "9191b50249a24d57d73455456f6287b3e0e9c5fe92cadee464b16ef39a40c7e5"),
+                AnchorDigestPair(810100102, "88281ac38a6c986c77ad9fb31860854fcb39c87439af563667dbd9bdbfaad683"),
+            ),
+        },
+    ),
+    TableAnchorSpec(
+        logical_name="knight_mission_data",
+        category="talent_knight",
+        min_cols=9,
+        min_int_cols=8,
+        min_text_cols=1,
+        pk_arity=1,
+        key_column="mission_id",
+        primary_anchor_key="mission_id",
+        primary_anchor_text="description",
+        unit_id_column=None,
+        optional=True,
+        export_fields=("description",),
+        column_anchors={
+            ("mission_id", "description"): (
+                AnchorDigestPair(1001, "63c0a79842216679c0321dac3a1d0508ef5dd288600afcdb8436a306a780dfea"),
+                AnchorDigestPair(1002, "9de50fef46d7ce5d0ac76d4a4bcdb72fad58634052bb3926ad652ba642644f55"),
+                AnchorDigestPair(1003, "d62eb3ae22d877de33fa1b0201c5ddabc3615efc93be56749691818ba9d193ad"),
+            ),
+        },
+    ),
+    TableAnchorSpec(
+        logical_name="unit_role_type",
+        category="talent_knight",
+        min_cols=2,
+        min_int_cols=1,
+        min_text_cols=1,
+        pk_arity=1,
+        key_column="unit_role_id",
+        primary_anchor_key="unit_role_id",
+        primary_anchor_text="unit_role_name",
+        unit_id_column=None,
+        optional=True,
+        export_fields=("unit_role_name",),
+        column_anchors={
+            ("unit_role_id", "unit_role_name"): (
+                AnchorDigestPair(1, "b3412342cc4ca1f4162211da68840011de4e4b3920b64d1bd530ff0ed74bc57a"),
+                AnchorDigestPair(2, "7eb5e7c52aca7cbce2bc3380b2c64fb662ecdcea374108f3988d6352b75a5a0a"),
+                AnchorDigestPair(3, "91bcda1107dbd8bd2b52a176b83de232402d0bd69249a6c9a91cbfec80a966c5"),
+            ),
+        },
+    ),
+    TableAnchorSpec(
+        logical_name="unit_role_mastery_slot_data",
+        category="talent_knight",
+        min_cols=4,
+        min_int_cols=3,
+        min_text_cols=1,
+        pk_arity=2,
+        key_column="slot_level",
+        primary_anchor_key="slot_level",
+        primary_anchor_text="name",
+        unit_id_column=None,
+        optional=True,
+        pk_columns=("slot_level", "mastery_id"),
+        export_fields=("name",),
+        column_anchors={},
+        composite_column_anchors={
+            (("slot_level", "mastery_id"), "name"): (
+                CompositeAnchorDigestPair((1, 10101), "4b6f407cf34512f2f79cdc8239f48929af37696295c913c7af997d9a8aa7e0a0"),
+                CompositeAnchorDigestPair((1, 10102), "9cff764e373ce61694e8913c2d72a7f608a6cf4f4ef2f963aa58af6e1604b342"),
+                CompositeAnchorDigestPair((1, 10103), "686e8108dcbc2e67926a4035cc2618fd22222d9dd37ee4a634ecbbfaf8a9f979"),
+            ),
+        },
+    ),
+    TableAnchorSpec(
+        logical_name="abyss_schedule",
+        category="abyss_deep",
+        min_cols=6,
+        min_int_cols=3,
+        min_text_cols=3,
+        pk_arity=1,
+        key_column="abyss_id",
+        primary_anchor_key="abyss_id",
+        primary_anchor_text="title",
+        unit_id_column=None,
+        optional=True,
+        export_fields=("title",),
+        column_anchors={
+            ("abyss_id", "title"): (
+                AnchorDigestPair(92407, "a77780de537d9c0be9492e00278c496f0ab9451607b597db1fae3c5f6ab735bc"),
+                AnchorDigestPair(92408, "423c28dda30911caac8964bd5c7c26f438ea76e0c5e4ced952d965f4f10deb99"),
+                AnchorDigestPair(92409, "0fa73a00841f8496bdd3be56ef3989bebb2b2b5e85e29fc19ae2657ad6ba82a6"),
+            ),
+        },
+    ),
+    TableAnchorSpec(
+        logical_name="abyss_quest_data",
+        category="abyss_deep",
+        min_cols=15,
+        min_int_cols=14,
+        min_text_cols=1,
+        pk_arity=1,
+        key_column="quest_id",
+        primary_anchor_key="quest_id",
+        primary_anchor_text="quest_name",
+        unit_id_column=None,
+        optional=True,
+        export_fields=("quest_name",),
+        column_anchors={
+            ("quest_id", "quest_name"): (
+                AnchorDigestPair(92407010, "1a5801e11dd14c79731b4dd0750320a80386d567e62eeec9f31e2b68a6910781"),
+                AnchorDigestPair(92407020, "a8be43054fdee64f4cdd1ddbe3ab0d53c707b313216554b6b55b692bf7e9ddcd"),
+                AnchorDigestPair(92407030, "d4e67bcec4dd1d77b5dce456019c3d92f5fbafc9a5221266f744102b55687b3a"),
+            ),
+        },
+    ),
+    TableAnchorSpec(
+        logical_name="abyss_battle_effect",
+        category="abyss_deep",
+        min_cols=5,
+        min_int_cols=2,
+        min_text_cols=3,
+        pk_arity=1,
+        key_column="id",
+        primary_anchor_key="id",
+        primary_anchor_text="effect_name",
+        unit_id_column=None,
+        optional=True,
+        export_fields=("effect_name", "description"),
+        column_anchors={
+            ("id", "description"): (
+                AnchorDigestPair(1, "b26924fe4cd411a27e6df45280ecb28546abb98d7f386552cc35be4b57c03e6f"),
+                AnchorDigestPair(2, "ba2237163010af0ba89d14ef8a1f7f5c181ea42fade424784a762bccb929ece8"),
+                AnchorDigestPair(3, "60b6344e8f5cb7a4981ce0624caba98a2e446c67b7fbd0b0e86722558383c228"),
+            ),
+            ("id", "effect_name"): (
+                AnchorDigestPair(1, "429836cd025d559cfb5e1b52fc026d53dbb4244132367857cec47faaee2e151e"),
+                AnchorDigestPair(2, "3fec2c2a421219b56e79ed8a1c1b82d51c9ae57c684be50fd42f0c8d59acdd61"),
+                AnchorDigestPair(3, "667b4c68bb61179a7af46f8a0f3e8692b19c674f7ba866e34a64c33ff3697ca6"),
+            ),
+        },
+    ),
+    TableAnchorSpec(
+        logical_name="abyss_enemy_parameter",
+        category="abyss_deep",
+        min_cols=44,
+        min_int_cols=43,
+        min_text_cols=1,
+        pk_arity=1,
+        key_column="enemy_id",
+        primary_anchor_key="enemy_id",
+        primary_anchor_text="name",
+        unit_id_column=None,
+        optional=True,
+        export_fields=("name",),
+        column_anchors={
+            ("enemy_id", "name"): (
+                AnchorDigestPair(924010101, "5505b98db08f819fb9679ede6f41b82dcb8bae87d1b6e1a218ad6870b4984968"),
+                AnchorDigestPair(924010102, "6785fc3b1b9ab3ef62f432cab561eae0b63be9e35153423bdd11bac8a50a9bd3"),
+                AnchorDigestPair(924010103, "b5c8d42443d6cfac0e174b60a80571eb8a2692edda1308b79288782e00dbd083"),
+            ),
+        },
+    ),
+    TableAnchorSpec(
+        logical_name="tdf_battle_effect",
+        category="abyss_deep",
+        min_cols=5,
+        min_int_cols=2,
+        min_text_cols=3,
+        pk_arity=1,
+        key_column="id",
+        primary_anchor_key="id",
+        primary_anchor_text="effect_name",
+        unit_id_column=None,
+        optional=True,
+        export_fields=("effect_name", "description"),
+        column_anchors={
+            ("id", "description"): (
+                AnchorDigestPair(1, "4e09d25d7aaf04b86b38c5d24875dbca6c5f8009f278a82d065eac40d9355f7e"),
+                AnchorDigestPair(2, "9f7041b329f1d21d4f8d7e38e3dabdd03f66a6faaa115e0103a7f2f4c1b9f114"),
+                AnchorDigestPair(3, "407543061730e32f9b94d3b9d7d0088a25acb5adf8bd2f856f2b913fea8f89bb"),
+            ),
+            ("id", "effect_name"): (
+                AnchorDigestPair(1, "6036c1cf7fbdc985aae4178e1fa69576f5debc387f718c3ee226a884da71bebd"),
+                AnchorDigestPair(2, "6f231f5e4144bfbd57612dd5983ef7864b48d1b60f16e3bf46a243d30855e944"),
+                AnchorDigestPair(3, "c785f2431aa457d330fa31a5035c00819e3194c2587a2d9c834e3b07d4dd5461"),
+            ),
+        },
+    ),
+    TableAnchorSpec(
+        logical_name="caravan_buddy",
+        category="caravan",
+        min_cols=10,
+        min_int_cols=6,
+        min_text_cols=4,
+        pk_arity=1,
+        key_column="buddy_id",
+        primary_anchor_key="buddy_id",
+        primary_anchor_text="name",
+        unit_id_column="unit_id",
+        optional=True,
+        export_fields=("name", "description", "effect_description1", "effect_description2"),
+        column_anchors={
+            ("buddy_id", "description"): (
+                AnchorDigestPair(1001, "2f3efc4c19829707c93140bb15cddc1521bf09ca72c2511bb017d3911841eb74"),
+                AnchorDigestPair(1002, "cf2f54b30413c5a38192feae0d4ba6f8a2adb3a39e81b34f5c4575ebfe4e6f4e"),
+                AnchorDigestPair(1003, "0d886bc3d79baee80ff7ccc7b9abc9ee5b7e1b3a93e0d914d02a94a4fe0e20ef"),
+            ),
+            ("buddy_id", "effect_description1"): (
+                AnchorDigestPair(1004, "3e75a5937f3aeacff44eadb198a2e31150d203f14c29e9b5470a4ab047d6cb30"),
+                AnchorDigestPair(1006, "84a49319f13a57cec69bae792633c885fce169f92e67ab8e6a64db25b4bbfc47"),
+                AnchorDigestPair(1016, "7198f3a50a666af7be78cacc9ea634da351e789efb5135392e354bbf0ab707fa"),
+            ),
+            ("buddy_id", "effect_description2"): (
+                AnchorDigestPair(1004, "a5aed93ce8156464cd16af1cd8184a13b3a2cfa830b57b24dbe39dae13c54dbc"),
+                AnchorDigestPair(1005, "b49292a3e4721e324b2327069450069f1bc4df092931125b4019c00c49083cd4"),
+                AnchorDigestPair(1012, "9db2057fe6ca4d3422a139f67c49121ed782f3fbde93439b5c4132ed388619bc"),
+            ),
+            ("buddy_id", "name"): (
+                AnchorDigestPair(1001, "5af93aaf0f1d268c0d8a54902215ea13b869dbb2c8a6e256fc5038429293d043"),
+                AnchorDigestPair(1002, "def24f11e07404b8796c95a82abcd17046dbf0ce742726d309f00493f95046fd"),
+                AnchorDigestPair(1003, "d1133a8ec01c5238d1c116d8eb56d6e0730c6bbb15a15d7518c9cf48a4dc1dda"),
+            ),
+        },
+        value_column_anchors={
+            ("buddy_id", "unit_id"): (
+                AnchorDigestPair(1001, "da7d0a69563c58a39989ef595f54669e1d1e0013ba36e6fbd645a2328e53ffd9"),
+                AnchorDigestPair(1002, "5f2e7a53eb533e555b303f71d4b445def9f5eb76dcb50dd32523f89b7cfe6eaf"),
+                AnchorDigestPair(1003, "02a83dfb57fad967a86500e705eee48560a9271dcb7c6af901c5ea1c854fbfdb"),
+            ),
+        },
+    ),
+    TableAnchorSpec(
+        logical_name="caravan_buff_disp",
+        category="caravan",
+        min_cols=8,
+        min_int_cols=7,
+        min_text_cols=1,
+        pk_arity=1,
+        key_column="id",
+        primary_anchor_key="id",
+        primary_anchor_text="description",
+        unit_id_column=None,
+        optional=True,
+        export_fields=("description",),
+        column_anchors={
+            ("id", "description"): (
+                AnchorDigestPair(1, "7c3c278d2fff624eef94a62e44bef1ea458dd7b703b29dd5d44b21a2b44f37f9"),
+                AnchorDigestPair(2, "b86d75b15231bfac4aa6f7aa9c1bb4ea739146b1e2542f861f59ba71ecf4a5f8"),
+                AnchorDigestPair(3, "edb5e70700306ba55bb00bfb792eb55becc3ac26795a8b8f1c09c761ea496197"),
+            ),
+        },
+    ),
+    TableAnchorSpec(
+        logical_name="caravan_treasure",
+        category="caravan",
+        min_cols=8,
+        min_int_cols=5,
+        min_text_cols=3,
+        pk_arity=1,
+        key_column="id",
+        primary_anchor_key="id",
+        primary_anchor_text="name",
+        unit_id_column=None,
+        optional=True,
+        export_fields=("name", "new_line_name", "description"),
+        column_anchors={
+            ("id", "description"): (
+                AnchorDigestPair(53001, "00c04cc5b21d0e8cb0d324c59cb4ca7ef088aa2ce9388bb23638f2ee9d70d40d"),
+                AnchorDigestPair(53003, "89c7bd166f473d9abf45179157523bab7f6808ba6886a7e8e73bffcc12860589"),
+                AnchorDigestPair(53004, "aabe35b55113f146d3e89c003c282d1d32977bd4d604f2cc4c320a350af522e5"),
+            ),
+            ("id", "name"): (
+                AnchorDigestPair(53001, "94da60804b2050f3a3c3e71239654622cb5967e4bcf42f24bd31f3fb02d88934"),
+                AnchorDigestPair(53002, "085ab3538411bf745c63a84c60197fab322c1d323aa8ffc8bc0f2a207f772f9f"),
+                AnchorDigestPair(53003, "82b96cd275884271a01b9df48a18b177a5c569298503d3fdf4d44957c161d6d5"),
+            ),
+            ("id", "new_line_name"): (
+                AnchorDigestPair(53001, "e257422292c3e78a0521208e732a513571cbf564b7a693facb43d2135a60db22"),
+                AnchorDigestPair(53002, "5170efa7ecee279804a48ef59b5c1e999665297be3c4f4fc7aa752fa8f888e11"),
+                AnchorDigestPair(53003, "d46f0142ab514667a33466347f17e6ae03b50f295b41359145f89a202c44ca4c"),
+            ),
+        },
+    ),
+    TableAnchorSpec(
+        logical_name="caravan_navi_comment",
+        category="caravan",
+        min_cols=14,
+        min_int_cols=7,
+        min_text_cols=4,
+        pk_arity=1,
+        key_column="comment_id",
+        primary_anchor_key="comment_id",
+        primary_anchor_text="character_name",
+        unit_id_column=None,
+        optional=True,
+        export_fields=("character_name", "description"),
+        column_anchors={
+            ("comment_id", "character_name"): (
+                AnchorDigestPair(10001, "eb75ca5fa086ad3ed832f35ffcc883a964631064c2ffcbbf6365f6bcf925fb80"),
+                AnchorDigestPair(10003, "6673cb2dccca5ae0661bd002c1b82a5aa7126ac31b04d0109e534dc6a72b4866"),
+                AnchorDigestPair(10005, "a049709fcf038e424af416e3c9520f410d79b775f334909df22c87d58c4d759e"),
+            ),
+            ("comment_id", "description"): (
+                AnchorDigestPair(10001, "324dc33cdfe32911b19a5c2d9e16d32e085482b47ed05e7a5d30660020c0e6ef"),
+                AnchorDigestPair(10002, "543f64abe9c855c34695dd1be573ed39795b78e85752949c948c162cfa2d386d"),
+                AnchorDigestPair(10003, "fe6c55cd76922aab0e5a11d3de026c88016ee757504aac89476bbfc2d808fe67"),
+            ),
+        },
+    ),
+    TableAnchorSpec(
+        logical_name="caravan_event_effect",
+        category="caravan",
+        min_cols=7,
+        min_int_cols=6,
+        min_text_cols=1,
+        pk_arity=1,
+        key_column="event_id",
+        primary_anchor_key="event_id",
+        primary_anchor_text="description",
+        unit_id_column=None,
+        optional=True,
+        export_fields=("description",),
+        column_anchors={
+            ("event_id", "description"): (
+                AnchorDigestPair(1, "d5b61fb9f9d9c5b32289911fd66c45d4b22f8b512abf93ad27601ac465e471ca"),
+                AnchorDigestPair(2, "9e19ee10d84c3df823f5ae3072b1e79a0bac0bdaca6a8df9cf04a94d4fb65cea"),
+                AnchorDigestPair(3, "3afe4f4554abe906876c02637822618f98ce7b24cc801c47e6e6fa58f0454a0a"),
+            ),
+        },
+    ),
+    TableAnchorSpec(
+        logical_name="caravan_rival_bonus",
+        category="caravan",
+        min_cols=10,
+        min_int_cols=9,
+        min_text_cols=1,
+        pk_arity=1,
+        key_column="id",
+        primary_anchor_key="id",
+        primary_anchor_text="label_text",
+        unit_id_column=None,
+        optional=True,
+        export_fields=("label_text",),
+        column_anchors={
+            ("id", "label_text"): (
+                AnchorDigestPair(10003, "35db7a16e6c3be4741e0c8212370568313c1b51fbaf433eb37070689457be511"),
+                AnchorDigestPair(10006, "fdc1feaf68b8b2f0976e873d23b374f711e4fdbb8d37648b58840248fdb09801"),
+                AnchorDigestPair(10009, "405eb9935d73017a479b225d3aa91eb53e7020ba433eb2f8275c47a89f7ad985"),
+            ),
+        },
+    ),
+)
+
+def _validate_unique_anchor_specs(
+    anchor_specs: Sequence[TableAnchorSpec],
+    *,
+    stage: str = "anchor_resolution",
+) -> tuple[TableAnchorSpec, ...]:
+    """Ensure every ``TableAnchorSpec`` has a unique ``logical_name`` (fail closed)."""
+    specs = tuple(anchor_specs)
+    seen: set[str] = set()
+    duplicates: list[str] = []
+    for spec in specs:
+        if spec.logical_name in seen and spec.logical_name not in duplicates:
+            duplicates.append(spec.logical_name)
+        seen.add(spec.logical_name)
+    if duplicates:
+        raise CdbError(
+            stage,
+            f"Duplicate TableAnchorSpec logical_name(s): {', '.join(sorted(duplicates))}.",
+        )
+    return specs
+
+
+DEFAULT_ANCHOR_SPECS: tuple[TableAnchorSpec, ...] = _validate_unique_anchor_specs(
+    _PHASE_C2_C3_ANCHOR_SPECS + OPTION_A_ANCHOR_SPECS,
+    stage="anchor_resolution",
+)
+
+
+def _group_logical_tables_by_category(
+    anchor_specs: Sequence[TableAnchorSpec],
+) -> dict[str, tuple[str, ...]]:
+    """Group non-enrichment logical table names by category from ``anchor_specs``."""
+    grouped: dict[str, list[str]] = {}
+    for spec in anchor_specs:
+        if spec.category == "enrichment":
+            continue
+        grouped.setdefault(spec.category, []).append(spec.logical_name)
+    return {category: tuple(names) for category, names in grouped.items()}
+
+
+def _canonical_pk_columns(
+    spec: TableAnchorSpec,
+    col_map: Mapping[str, str],
+    raw_phys_pk_cols: Sequence[str],
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Return ``(logical_pk_cols, phys_pk_cols)`` ordered by ``spec.pk_columns`` when fully mapped."""
+    phys_to_logical = {phys: logical for logical, phys in col_map.items()}
+    mapped_raw_logical = tuple(
+        phys_to_logical[phys_pk]
+        for phys_pk in raw_phys_pk_cols
+        if phys_pk in phys_to_logical
+    )
+    if (
+        spec.pk_columns
+        and len(set(spec.pk_columns)) == len(spec.pk_columns)
+        and (spec.pk_arity <= 0 or len(spec.pk_columns) == spec.pk_arity)
+        and all(pk in col_map for pk in spec.pk_columns)
+        and (
+            not raw_phys_pk_cols
+            or (
+                len(mapped_raw_logical) == len(raw_phys_pk_cols)
+                and len(spec.pk_columns) == len(mapped_raw_logical)
+                and set(spec.pk_columns) == set(mapped_raw_logical)
+            )
+        )
+    ):
+        logical_pks = tuple(spec.pk_columns)
+        return logical_pks, tuple(col_map[pk] for pk in logical_pks)
+    return mapped_raw_logical, tuple(raw_phys_pk_cols)
+
 
 def _quote_ident(name: str) -> str:
     return '"' + str(name).replace('"', '""') + '"'
@@ -1311,7 +1842,10 @@ def resolve_cdb_anchor_map(
     Returns a dictionary containing ``status`` (``"passed"`` or ``"failed"``),
     ``resolved_tables``, ``unresolved_tables``, ``table_statuses``, and ``warnings``.
     """
-    active_specs = tuple(DEFAULT_ANCHOR_SPECS if anchor_specs is None else anchor_specs)
+    active_specs = _validate_unique_anchor_specs(
+        DEFAULT_ANCHOR_SPECS if anchor_specs is None else anchor_specs,
+        stage="anchor_resolution",
+    )
     if categories is not None:
         selected_categories = _normalize_categories(categories)
         cat_specs = [spec for spec in active_specs if spec.category in selected_categories]
@@ -1331,6 +1865,8 @@ def resolve_cdb_anchor_map(
         if required_tables is not None
         else {spec.logical_name for spec in scoped_specs if not spec.optional}
     )
+    scoped_names = {spec.logical_name for spec in scoped_specs}
+    missing_required_specs = sorted(required_set - scoped_names)
 
     connection, _ticks = _open_readonly_sqlite(path, limits)
     try:
@@ -1341,6 +1877,17 @@ def resolve_cdb_anchor_map(
         unresolved_tables: dict[str, dict[str, Any]] = {}
         table_statuses: dict[str, str] = {}
         warnings: list[str] = []
+
+        for missing_name in missing_required_specs:
+            unresolved_tables[missing_name] = {
+                "reason": "unconfigured_required_table",
+                "message": (
+                    f"Required table '{missing_name}' is not present in the active "
+                    f"scoped anchor_specs."
+                ),
+                "candidate_count": 0,
+            }
+            table_statuses[missing_name] = "failed"
 
         for spec in scoped_specs:
             is_required = spec.logical_name in required_set
@@ -1510,6 +2057,41 @@ def resolve_cdb_anchor_map(
                 "pk_cols_by_table": pk_cols_by_table,
             }
 
+        # Cross-spec physical table ownership guard: never allow two distinct
+        # logical specs to share any matched physical v1_* table.
+        phys_owners: dict[str, list[str]] = {}
+        for logical_name, info in resolved_tables.items():
+            for phys_table in info["twin_tables"]:
+                phys_owners.setdefault(phys_table, []).append(logical_name)
+
+        colliding_specs: dict[str, set[str]] = {}
+        for phys_table, owners in phys_owners.items():
+            if len(owners) > 1:
+                for owner in owners:
+                    colliding_specs.setdefault(owner, set()).add(phys_table)
+
+        for logical_name in sorted(colliding_specs):
+            resolved_tables.pop(logical_name, None)
+            shared_phys = sorted(colliding_specs[logical_name])
+            other_owners = sorted(
+                {
+                    owner
+                    for phys_table in shared_phys
+                    for owner in phys_owners[phys_table]
+                    if owner != logical_name
+                }
+            )
+            unresolved_tables[logical_name] = {
+                "reason": "physical_table_collision",
+                "message": (
+                    f"Physical table ownership collision for {logical_name}: "
+                    f"{', '.join(shared_phys)} also matched by {', '.join(other_owners)}."
+                ),
+                "colliding_tables": shared_phys,
+                "colliding_specs": other_owners,
+            }
+            table_statuses[logical_name] = "failed"
+
         status = "passed" if not unresolved_tables else "failed"
         return {
             "status": status,
@@ -1655,7 +2237,9 @@ def _export_categories_from_sqlite(
     limits: ReadLimits,
 ) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
     """Stream non-Story entries from canonical ``v1_<hash>`` tables into staged files."""
-    specs_by_name = {spec.logical_name: spec for spec in anchor_specs}
+    validated_specs = _validate_unique_anchor_specs(anchor_specs, stage="export_config")
+    specs_by_name = {spec.logical_name: spec for spec in validated_specs}
+    grouped_tables = _group_logical_tables_by_category(validated_specs)
     resolved = anchor_result["resolved_tables"]
     table_statuses = dict(anchor_result.get("table_statuses") or {})
 
@@ -1673,7 +2257,12 @@ def _export_categories_from_sqlite(
         unit_names = _load_unit_names(cursor, resolved.get("unit_data"))
 
         for category in categories:
-            table_names = CATEGORY_LOGICAL_TABLES[category]
+            table_names = grouped_tables.get(category, ())
+            if not table_names:
+                raise CdbError(
+                    "export_config",
+                    f"No anchor specs configured for requested category '{category}'.",
+                )
             active_tables = [tbl for tbl in table_names if tbl in resolved]
             cat_statuses: list[str] = []
             for missing_tbl in table_names:
@@ -1764,7 +2353,10 @@ def _export_categories_from_sqlite(
                                     key=lambda r: int(r[5]),
                                 )
                             )
-                        pk_phys_cols = raw_pk_cols or (key_phys,)
+                        _canonical_logical_pks, canonical_phys_pks = _canonical_pk_columns(
+                            spec, col_map, raw_pk_cols
+                        )
+                        pk_phys_cols = canonical_phys_pks or (key_phys,)
                         uid_phys = col_map[spec.unit_id_column] if spec.unit_id_column else None
                         field_phys_list = [(field, col_map[field]) for field in spec.export_fields]
 
@@ -2024,11 +2616,25 @@ def export_cdb_nonstory_texts(
     temp_dir_ctx: tempfile.TemporaryDirectory[str] | None = None
 
     try:
+        active_specs = _validate_unique_anchor_specs(active_specs, stage="export_config")
         selected_categories = _normalize_categories(categories)
         selected_format = _normalize_export_format(export_format)
         formats = _formats_for_mode(selected_format)
         report["requested_categories"] = list(selected_categories)
         report["export_format"] = selected_format
+        grouped_tables = _group_logical_tables_by_category(active_specs)
+        unconfigured_categories = [
+            category for category in selected_categories if not grouped_tables.get(category)
+        ]
+        if unconfigured_categories:
+            for category in unconfigured_categories:
+                report["category_statuses"][category] = "failed"
+            raise CdbError(
+                "export_config",
+                "No anchor specs configured for requested category(ies): "
+                + ", ".join(unconfigured_categories)
+                + ".",
+            )
 
         _reject_link_components(source)
         _validate_export_dir(dest_dir)
@@ -2170,11 +2776,12 @@ def export_cdb_nonstory_texts(
             }
 
         specs_by_name = {spec.logical_name: spec for spec in active_specs}
+        grouped_tables = _group_logical_tables_by_category(active_specs)
         required_logical_tables = [
             tbl
             for category in selected_categories
-            for tbl in CATEGORY_LOGICAL_TABLES[category]
-            if not (specs_by_name.get(tbl) and specs_by_name[tbl].optional)
+            for tbl in grouped_tables.get(category, ())
+            if not specs_by_name[tbl].optional
         ]
         required_logical_set = set(required_logical_tables)
         anchor_result = resolve_cdb_anchor_map(
@@ -2187,7 +2794,7 @@ def export_cdb_nonstory_texts(
         table_statuses = dict(anchor_result.get("table_statuses") or {})
         category_statuses: dict[str, str] = {}
         for category in selected_categories:
-            cat_tables = CATEGORY_LOGICAL_TABLES[category]
+            cat_tables = grouped_tables.get(category, ())
             cat_tbl_statuses = [
                 table_statuses.get(
                     tbl,
@@ -2222,7 +2829,7 @@ def export_cdb_nonstory_texts(
             report["outcome"] = "failed"
             report["exit_code"] = 1
             report["first_failed_stage"] = "anchor_resolution"
-            report["message"] = f"Failed to resolve required obfuscated table(s): {unresolved_names}."
+            report["message"] = f"Failed to resolve obfuscated table(s): {unresolved_names}."
             return report
 
         counts_summary, output_files = _export_categories_from_sqlite(
@@ -2323,10 +2930,12 @@ def _pairs(items: Sequence[tuple[int, str]]) -> tuple[AnchorDigestPair, ...]:
 def _build_master_adapter_anchor_specs() -> tuple[TableAnchorSpec, ...]:
     """Return extended zero-JP anchor specs required by Master DB consumers.
 
-    Builds upon ``DEFAULT_ANCHOR_SPECS`` without modifying the 21-table
-    Phase C2/C3 export list, adding integer/real column anchors (``prefab_id``,
-    ``motion_type``, ``action_1``, PK columns of ``room_unit_comments``, etc.)
-    plus the remaining required/optional ``METADATA_GROUPS`` tables.
+    Builds upon the 21-table ``_PHASE_C2_C3_ANCHOR_SPECS`` registry (decoupled
+    from ``OPTION_A_ANCHOR_SPECS`` so ``master_cdb_derived.db`` stays lean at 34
+    tables and avoids duplicating ``caravan_navi_comment``), adding integer/real
+    column anchors (``prefab_id``, ``motion_type``, ``action_1``, PK columns of
+    ``room_unit_comments``, etc.) plus the remaining required/optional
+    ``METADATA_GROUPS`` tables.
     """
     extra_value_anchors: dict[str, dict[tuple[str, str], tuple[AnchorDigestPair, ...]]] = {
         "unit_data": {
@@ -2584,7 +3193,7 @@ def _build_master_adapter_anchor_specs() -> tuple[TableAnchorSpec, ...]:
     }
 
     enriched: list[TableAnchorSpec] = []
-    for spec in DEFAULT_ANCHOR_SPECS:
+    for spec in _PHASE_C2_C3_ANCHOR_SPECS:
         extras = extra_value_anchors.get(spec.logical_name)
         if spec.logical_name == "unit_data":
             enriched.append(
@@ -3114,7 +3723,7 @@ def _build_master_adapter_anchor_specs() -> tuple[TableAnchorSpec, ...]:
             },
         ),
     )
-    return tuple(enriched) + additional
+    return _validate_unique_anchor_specs(tuple(enriched) + additional, stage="anchor_resolution")
 
 
 MASTER_ADAPTER_ANCHOR_SPECS: tuple[TableAnchorSpec, ...] = _build_master_adapter_anchor_specs()
@@ -3130,6 +3739,7 @@ __all__ = [
     "EXPORT_CATEGORIES",
     "EXPORT_FORMATS",
     "MASTER_ADAPTER_ANCHOR_SPECS",
+    "OPTION_A_ANCHOR_SPECS",
     "PROVENANCE_FILENAME",
     "TableAnchorSpec",
     "anchor_digest",
